@@ -109,6 +109,7 @@ impl Context<'_> {
             linq: self.linq,
             in_lambda: self.in_lambda,
             forwarding: false,
+            overflow: self.overflow,
             probe_budget,
             result: None,
             observed: None,
@@ -321,7 +322,13 @@ impl Catalog {
         }
         let accepts = |a: &Type, b: &Type| {
             self.implicit(plain(a), plain(b), 0)
-                || (*a == Type::Int && matches!(b, Type::Byte | Type::Enum(_)))
+                || matches!(
+                    (a, b),
+                    (
+                        Type::Int,
+                        Type::Byte | Type::UInt | Type::ULong | Type::Enum(_)
+                    ) | (Type::Long, Type::ULong)
+                )
         };
         for (i, formal) in candidate.0.params.iter().enumerate() {
             let is_reference = matches!(args[i].kind, E::OutVar(..) | E::ByRef(..));

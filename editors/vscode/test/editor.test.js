@@ -166,7 +166,7 @@ test('string receivers preserve types through calls, arrays and iteration', () =
     assert.deepEqual(labels('var words = "a, b".Trim().Split(","); words.'), arrayMembers);
     assert.deepEqual(labels('string.'), ['Join']);
     assert.deepEqual(labels('System.String.'), ['Join']);
-    assert.deepEqual(labels('int value = 0; value.'), []);
+    assert.deepEqual(labels('int value = 0; value.'), ['ToString']);
     assert.deepEqual(labels('string text = ""; text.Contains("x").'), []);
     assert.deepEqual(labels('var sample = "foo.Trim().'), []);
     assert.deepEqual(labels('/* "hidden".'), []);
@@ -209,11 +209,13 @@ test('text signatures and overload definitions point to the bundled System API',
 test('integer TryParse resolves type aliases and infers out variables in conditionals', () => {
     for (const [type, value] of [
         ['int', 'int'], ['long', 'long'], ['Int32', 'int'], ['Int64', 'long'],
-        ['System.Int32', 'int'], ['System.Int64', 'long']
+        ['System.Int32', 'int'], ['System.Int64', 'long'],
+        ['uint', 'uint'], ['ulong', 'ulong'], ['UInt32', 'uint'], ['UInt64', 'ulong'],
+        ['System.UInt32', 'uint'], ['System.UInt64', 'ulong']
     ]) {
         const call = 'using System; if (' + type + '.TryParse(args[0].Trim(), ';
         const code = call + 'out var parsed)) { Console.WriteLine(pars';
-        assert.deepEqual(labels('using System; ' + type + '.'), ['Parse', 'TryParse']);
+        assert.deepEqual(labels('using System; ' + type + '.'), ['MinValue', 'MaxValue', 'Parse', 'TryParse']);
         assert.equal(complete(code, code.length)[0].detail, value);
         const hints = signatureHelp(call, call.length);
         assert.equal(hints.activeParameter, 1);
@@ -376,7 +378,7 @@ test('JSON chains infer object entries, array elements, out variables and typed 
         'root.EnumerateObject()[0].Key.', 'JsonSerializer.Serialize(root).',
         'JsonSerializer.Deserialize<string[]>(text)[0].', 'try {} catch (JsonException ex) { ex.Message.'
     ]) assert.deepEqual(labels(source + expr), stringMembers, expr);
-    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), []);
+    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), ['ToString']);
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), arrayMembers);
     assert.deepEqual(labels(source + 'root.GetBoolean().'), []);
 });
@@ -1754,6 +1756,16 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     server.stdin.write(frame(37, 'textDocument/definition', at(queue.indexOf('TryTake'))));
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Concurrent.txt')).href);
 
+    const frameHeader = 'using System; var mask = 0xFFFF_FFFFu; ReadOnlySpan<byte> data = bytes; data.Slice(4, ';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 14 }, contentChanges: [{ text: frameHeader }] }),
+        frame(38, 'textDocument/hover', at(frameHeader.indexOf('mask')))
+    ]));
+    assert.equal((await receive()).result.contents.value, 'uint mask');
+    server.stdin.write(frame(39, 'textDocument/signatureHelp', at(frameHeader.length)));
+    const slice = (await receive()).result;
+    assert.equal(slice.signatures[slice.activeSignature].label, 'ReadOnlySpan<byte> Slice(int start, int length)');
+
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));
     assert.deepEqual((await receive()).params, { uri, diagnostics: [] });
@@ -1804,4 +1816,80 @@ test('SQLite member types, signatures and definition targets', async () => {
     const symbol = definition(code, code.indexOf('Execute'));
     const target = await location(symbol, code, 'Program.csxx');
     assert.equal(path.basename(target.file), 'Sqlite.txt');
+});
+
+test('unsigned literal widths drive hover, definitions and overload hints without JS rounding', async () => {
+    for (const word of ['checked', 'unchecked', 'uint', 'ulong']) assert.ok(labels(word).includes(word));
+    const choices = ['int', 'uint', 'long', 'ulong'];
+    const api = 'class A { ' + choices.map(t => 'public static void Read(' + t + ' value) {}').join(' ') + ' } ';
+    for (const [literal, expected] of [
+        ['2147483647', 'int'], ['2147483648', 'uint'], ['4294967296', 'long'], ['0xFFFF_FFFF', 'uint'],
+        ['0b1_001U', 'uint'], ['1U', 'uint'], ['4294967296u', 'ulong'], ['4294967295L', 'long'],
+        ['-0x8000_0000', 'int'], ['-2147483648u', 'long'], ['-9223372036854775808', 'long'],
+        ['9223372036854775807', 'long'], ['9223372036854775808', 'ulong'],
+        ['18446744073709551615', 'ulong'], ['0xffff_ffff_ffff_ffffLu', 'ulong'], ['0uL', 'ulong'],
+        ['0b' + '0'.repeat(70) + '1u', 'uint'], ['checked(1u)', 'uint'], ['unchecked((ulong)-1)', 'ulong']
+    ]) {
+        const code = 'var x = ' + literal + '; x';
+        assert.equal(hover(code, code.length), expected + ' x', literal);
+        const call = api + 'A.Read(' + literal + ')';
+        assert.equal(signatureHelp(call, call.length - 1).activeSignature, choices.indexOf(expected));
+        assert.equal(definition(call, call.lastIndexOf('Read')).offset, api.indexOf('Read(' + expected + ' '));
+    }
+    for (const value of ['int.MinValue', 'byte.MaxValue', 'uint.MaxValue', 'System.UInt64.Parse("5")', '1UL']) {
+        const format = value + '.ToString("X8")';
+        const hint = signatureHelp(format, format.length - 1);
+        assert.equal(hint.signatures[hint.activeSignature].label, 'string ToString(string format)');
+        const target = await location(definition(format, format.lastIndexOf('ToString')), format, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'System.txt');
+        assert.match((await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line],
+            /string ToString\(string format\)/);
+    }
+    assert.deepEqual(labels('using System; class UInt64 { public static int Own; } UInt64.'), ['Own']);
+    assert.deepEqual(labels('var x = 18446744073709551616; x.'), []);
+});
+
+test('worker overloads use signed and unsigned conversions independently', () => {
+    const worker = 'using System.Threading.Tasks; static class W { public static ulong Run(ulong value) => value; } ';
+    function result(argument) {
+        return labels(worker + 'Task.Run(() => W.Run(' + argument + ')).Result.');
+    }
+    for (const value of ['12', '42L', '18446744073709551615UL', '1u']) {
+        assert.deepEqual(result(value), ['ToString'], value);
+    }
+    for (const value of ['-1', '-1L', '0.5']) assert.deepEqual(result(value), [], value);
+});
+
+test('ReadOnlySpan<byte> retains read-only slice and index signatures across receiver chains', async () => {
+    const source = 'using System; byte[] data = [1,2,3]; ReadOnlySpan<byte> bytes = data; ';
+    const members = ['Length', 'IsEmpty', 'Slice'];
+    const create = source + 'new ReadOnlySp';
+    assert.equal(complete(create, create.length)[0].detail, 'ReadOnlySpan<byte>()');
+    assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.'), ['Empty']);
+    assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.Empty.'), members);
+    assert.deepEqual(labels(source + 'bytes.'), members);
+    assert.deepEqual(labels(source + 'bytes.Slice(1).Slice(0, 1).'), members);
+    assert.deepEqual(labels(source + 'new System.ReadOnlySpan<byte>(data).'), members);
+    assert.deepEqual(labels(source + 'var copy = bytes.Slice(1); copy[0].'), ['ToString']);
+    assert.deepEqual(labels(source + 'foreach (var b in bytes) { b.'), ['ToString']);
+    assert.deepEqual(labels(source + 'ReadOnlySpan<int> other; other.'), []);
+    for (const [use, signature] of [
+        ['new ReadOnlySpan<byte>()', 'ReadOnlySpan<byte>()'],
+        ['new ReadOnlySpan<byte>(data)', 'ReadOnlySpan<byte>(byte[] array)'],
+        ['new ReadOnlySpan<byte>(data, 1, 2)', 'ReadOnlySpan<byte>(byte[] array, int start, int length)'],
+        ['bytes.Slice(1)', 'ReadOnlySpan<byte> Slice(int start)'],
+        ['bytes.Slice(1, 1)', 'ReadOnlySpan<byte> Slice(int start, int length)'],
+        ['bytes[0]', 'byte this[int index]']
+    ]) {
+        const code = source + use;
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info.signatures[info.activeSignature].label, signature);
+    }
+    const invalid = source + 'new ReadOnlySpan<int>(';
+    assert.equal(signatureHelp(invalid, invalid.length), null);
+    const call = source + 'bytes.Slice(0, 1)';
+    const target = await location(definition(call, call.lastIndexOf('Slice')), call, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'System.txt');
+    assert.match((await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line],
+        /Slice\(int start, int length\)/);
 });

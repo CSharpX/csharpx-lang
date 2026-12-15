@@ -1,0 +1,11 @@
+using System;
+
+uint hi = 4294967295u;
+uint zero = 0u;
+uint one = 1u;
+Console.WriteLine(hi >> 1);
+Console.WriteLine(hi >> 31);
+Console.WriteLine(hi >> 32);
+Console.WriteLine(one << -1);
+Console.WriteLine(one << 32);
+Console.WriteLine(one << 33);

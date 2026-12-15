@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.19 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.20 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -54,6 +54,8 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `bool` | `i1` | C runtime flags use `i32` at the call boundary |
 | [`byte`](byte.md) | `i8` | Unsigned extension and a one-byte array stride |
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
+| [`uint`, `ulong`](numerics.md) | `i32`, `i64` | Zero extension, unsigned comparisons, division, remainder and checked arithmetic intrinsics |
+| [`ReadOnlySpan<byte>`](byte-views.md) | Named aggregate | GC-traced array, 32-bit start and count. The private layout cannot escape through user fields or calls to native code. |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
 | `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
 | Arrays | `ptr` | Reference identity, checked indexing, zero-filled elements with target-dependent stride |
@@ -164,11 +166,11 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.19 preview is an implementation milestone. The last column records work that remains open.
+The 0.20 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, unsigned bytes, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, checked arithmetic, unsigned integers, read-only byte views, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |

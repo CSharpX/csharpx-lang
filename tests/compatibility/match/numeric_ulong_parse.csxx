@@ -1,0 +1,7 @@
+using System;
+
+Console.WriteLine(ulong.Parse("18446744073709551615"));
+try { Console.WriteLine(ulong.Parse("-1")); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(ulong.Parse("18446744073709551616")); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }

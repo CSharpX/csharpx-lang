@@ -1,0 +1,3 @@
+using System;
+
+byte n = 256; Console.WriteLine(n);

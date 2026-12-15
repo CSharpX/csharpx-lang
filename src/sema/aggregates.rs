@@ -6,6 +6,10 @@ use ast::Struct;
 pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
+    ensure!(
+        ty.byte_view() || !ty.contains_byte_view(),
+        "{loc}: error CSXX2028: ReadOnlySpan<byte> cannot be stored in arrays, tasks or indirect storage"
+    );
     match ty {
         Void | Null | Type::Annotated(_) | Type::Generic(..) => {
             bail!("{loc}: error CSXX2003: invalid value type '{ty}'")
@@ -57,6 +61,10 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
                 name != base && names.insert(name),
                 "{loc}: error CSXX2002: conflicting field '{name}'"
             );
+            ensure!(
+                !ty.byte_view(),
+                "{loc}: error CSXX2028: a field cannot store or capture a ReadOnlySpan<byte>"
+            );
             validate(loc, ty, &layouts)?;
         }
     }
@@ -105,7 +113,7 @@ impl Checker<'_> {
         validate(loc, ty, self.layouts)
     }
 
-    fn field(&self, loc: &Loc, ty: &Type, name: &str) -> Result<(usize, Type)> {
+    pub(super) fn field(&self, loc: &Loc, ty: &Type, name: &str) -> Result<(usize, Type)> {
         if let Type::Struct(key) = ty
             && let Some(s) = self.layouts.get(key.as_str())
             && let Some((i, (_, field, _))) =
@@ -117,6 +125,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if base.ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
+            return self.view_property(loc, base, name);
+        }
         if let Type::Class(class) = &base.ty
             && let Some((property, ty)) = stdlib::queue_property(class, name)
         {
@@ -186,6 +197,13 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let ty = Type::Struct(name.into());
         self.validate_type(loc, &ty)?;
+        if ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
+            ensure!(
+                fields.is_empty(),
+                "{loc}: error CSXX2028: ReadOnlySpan<byte> has no writable fields"
+            );
+            return self.construct_view(loc, args);
+        }
         if stdlib::is_pair(name) {
             ensure!(
                 fields.is_empty(),
@@ -260,6 +278,10 @@ impl Checker<'_> {
             !matches!(element, Type::Pointer(_)),
             "{loc}: error CSXX2015: pointers cannot escape into arrays"
         );
+        ensure!(
+            !element.byte_view(),
+            "{loc}: error CSXX2028: arrays cannot contain ReadOnlySpan<byte>"
+        );
         self.validate_type(loc, &element)?;
         let values = values
             .into_iter()
@@ -309,6 +331,10 @@ impl Checker<'_> {
 
     pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
+        if base.ty.byte_view() {
+            let index = self.value_as(index, Int)?;
+            return self.view_call(loc, "Read", vec![base, index]);
+        }
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
             if let Type::Class(class) = &base.ty
@@ -357,6 +383,18 @@ impl Checker<'_> {
 
     pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
         let target = self.expr(expr)?;
+        if let E::Call(index, _) = &target.kind
+            && let Some([(read, _)]) = self
+                .symbols
+                .get(&(stdlib::BYTE_VIEW_OPS, "Read"))
+                .map(Vec::as_slice)
+            && read == index
+        {
+            bail!(
+                "{}: error CSXX2028: a ReadOnlySpan<byte> index is read-only",
+                expr.loc
+            );
+        }
         // A collection indexer returns its value by copy. A direct write
         // uses SetItem, but a nested struct field is not an assignable slot.
         if matches!(target.kind, E::Item { .. }) {
@@ -364,6 +402,11 @@ impl Checker<'_> {
         }
         let mut base = &target;
         while let E::Field(object, _) = &base.kind {
+            ensure!(
+                !object.ty.byte_view(),
+                "{}: error CSXX2028: ReadOnlySpan<byte> properties are read-only",
+                expr.loc
+            );
             ensure!(
                 !matches!(&object.ty, Type::Struct(name) if stdlib::is_pair(name)),
                 "{}: error CSXX2017: KeyValuePair members are read-only",
@@ -413,8 +456,25 @@ impl Checker<'_> {
         self.locals.extend([ty_source.clone(), Int]);
         let receiver = || local(source_slot, ty_source.clone());
         let index = || local(ix, Int);
+        let indexed = |item, length| -> Result<_> {
+            let cond = binary(loc, "<", index(), length)?;
+            let step = update(
+                loc,
+                index(),
+                "+",
+                constant(Int, 1),
+                false,
+                Overflow::Default,
+            )?;
+            Ok((item, 0, cond, Some(step)))
+        };
         let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
         let (item, first, cond, step) = match &ty_source {
+            ty if ty.byte_view() => {
+                let item = self.view_call(loc, "Read", vec![receiver(), index()])?;
+                let length = self.view_property(loc, receiver(), "Length")?;
+                indexed(item, length)?
+            }
             Type::Array(elem) | Type::Matrix(elem) => {
                 let item = Expr {
                     ty: *elem.clone(),
@@ -424,9 +484,7 @@ impl Checker<'_> {
                     ty: Int,
                     kind: E::Length(Box::new(receiver())),
                 };
-                let cond = binary(loc, "<", index(), length)?;
-                let step = update(loc, index(), "+", constant(Int, 1), false)?;
-                (item, 0, cond, Some(step))
+                indexed(item, length)?
             }
             Type::Class(name)
                 if matches!(
@@ -460,7 +518,7 @@ impl Checker<'_> {
                 (item, -1, cond, None)
             }
             _ => bail!(
-                "{loc}: error CSXX2010: foreach requires an array, List<T> or Dictionary<TKey, TValue>"
+                "{loc}: error CSXX2010: foreach requires an array, ReadOnlySpan<byte> or an iterable collection"
             ),
         };
         self.scopes.push(Scope::default());

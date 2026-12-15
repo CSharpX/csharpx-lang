@@ -147,8 +147,8 @@ impl Emitter {
         match t {
             Type::Bool => self.value(format_args!("zext i1 {v} to i32")),
             Type::Byte => self.value(format_args!("zext i8 {v} to i32")),
-            Type::Int => v.to_owned(),
-            Type::Long => self.fold_word(v),
+            Type::Int | Type::UInt => v.to_owned(),
+            Type::Long | Type::ULong => self.fold_word(v),
             Type::Enum(def) => {
                 if def.wide {
                     self.fold_word(v)

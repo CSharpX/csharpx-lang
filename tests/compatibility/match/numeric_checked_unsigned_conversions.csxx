@@ -1,0 +1,16 @@
+using System;
+
+int i = -1;
+uint u = 4294967295U;
+ulong w = 18446744073709551615UL;
+try { Console.WriteLine(checked((uint)i)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked((ulong)i)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked((int)u)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked((long)u));
+try { Console.WriteLine(checked((long)w)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked((uint)w)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }

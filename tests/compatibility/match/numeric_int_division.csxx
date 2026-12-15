@@ -1,0 +1,11 @@
+using System;
+
+int x = -7;
+int y = 3;
+int zero = 0;
+Console.WriteLine(x / y);
+Console.WriteLine(x % y);
+try { Console.WriteLine(x / zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }
+try { Console.WriteLine(x % zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }

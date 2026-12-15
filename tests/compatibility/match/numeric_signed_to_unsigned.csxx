@@ -1,0 +1,8 @@
+using System;
+
+int i = -1;
+long l = -1L;
+Console.WriteLine((uint)i);
+Console.WriteLine((ulong)i);
+Console.WriteLine((uint)l);
+Console.WriteLine((ulong)l);

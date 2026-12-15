@@ -124,6 +124,8 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/ResilientBatch --release
 {command} run examples/BatchReport --release
 {command} run examples/FileHash --release
+{command} run examples/ByteViews --release
+{command} run examples/FrameInspector --release
 {command} run examples/AsyncCopy --release
 {command} run examples/BoundedQueue --release
 {command} run examples/Channels --release
@@ -142,6 +144,8 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 [runtime faults](docs/runtime-faults.md) in worker tasks and totals the valid readings.
 [BatchReport](examples/BatchReport/README.md) uses [task groups](docs/task-composition.md)
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
+[FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
+[unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
 [FileHash](examples/FileHash/README.md) reads binary files with a reusable buffer.
 [AsyncCopy](examples/AsyncCopy/README.md) uses [asynchronous disposal](docs/async-disposal.md)
 and stream transfers to copy a file to a fresh path.
@@ -319,8 +323,8 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "bounded-queue", "byte", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "roadmap",
+        "async-disposal", "bounded-queue", "byte", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

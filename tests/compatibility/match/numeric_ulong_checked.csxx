@@ -1,0 +1,12 @@
+using System;
+
+ulong hi = 18446744073709551615UL;
+ulong zero = 0UL;
+ulong one = 1UL;
+try { Console.WriteLine(checked(hi + one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(zero - one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(hi * 2UL)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked(one << 63));

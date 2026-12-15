@@ -98,6 +98,11 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/ByteViews", "--release", expected="63\n65\nTrue\n")
+    run("run", "examples/FrameInspector", "--release",
+        expected="1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes\n")
+    run("test", "examples/FrameInspector", expected="PASS Png.TestBigEndian\nPASS Png.TestCrc\n"
+        "PASS Png.TestCorruptHeader\nPASS Png.TestTruncatedHeader\nPASS Png.TestSizeOverflow\n")
     run("run", "examples/Json", expected='{"project":"CSharpX","completed":2,"total":3}\n')
     run("run", "examples/Async", expected='{"first":12,"second":6,"total":18}\n')
     run("run", "examples/ResilientBatch", "--release",

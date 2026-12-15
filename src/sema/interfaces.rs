@@ -111,6 +111,10 @@ impl Contracts {
 
 impl Checker<'_> {
     pub(super) fn convert(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+        if ty.view_of(&value.ty) {
+            let array = convert(loc, value, Type::Array(Box::new(Byte)))?;
+            return self.view_call(loc, "FromArray", vec![array]);
+        }
         if self.contracts.accepts(&ty, &value.ty) {
             return Ok(Expr {
                 ty,
@@ -128,7 +132,7 @@ impl Checker<'_> {
                 lhs = self.convert(loc, lhs, rhs.ty.clone())?;
             }
         }
-        binary(loc, op, lhs, rhs)
+        binary_with(loc, op, lhs, rhs, self.overflow)
     }
 
     pub(super) fn dispatcher(self) -> Result<Function> {

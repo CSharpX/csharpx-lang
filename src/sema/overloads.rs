@@ -93,6 +93,7 @@ impl Argument {
 impl<'a> Checker<'a> {
     fn implicit(&self, source: &Type, target: &Type) -> bool {
         source == target
+            || target.view_of(source)
             || widens(source, target)
             || (*source == Null && target.reference())
             || self.contracts.accepts(target, source)
@@ -113,7 +114,7 @@ impl<'a> Checker<'a> {
 
     fn accepts_argument(&self, value: &Argument, arg: &ast::Expr, target: &Type) -> bool {
         let accepts = |v: &Expr, ty: &Type| {
-            self.implicit(&v.ty, ty) || enums::zero(v, ty) || (*ty == Byte && byte_constant(v))
+            self.implicit(&v.ty, ty) || enums::zero(v, ty) || numbers::implicit_constant(v, ty)
         };
         match (value, &arg.kind, target) {
             (Argument::Items(items), _, Type::Array(ty)) => {
@@ -171,7 +172,9 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
-        self.implicit(a, b) && !self.implicit(b, a)
+        // Signed targets win ties against an unsigned target of equal or greater width.
+        matches!((a, b), (Int, UInt | ULong) | (Long, ULong))
+            || self.implicit(a, b) && !self.implicit(b, a)
     }
 
     fn better(&self, left: Applicable, right: Applicable, args: &[Argument]) -> bool {

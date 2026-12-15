@@ -1,0 +1,6 @@
+using System;
+
+uint x = 4294967295u;
+Console.WriteLine(unchecked(x + 1u));
+try { Console.WriteLine(checked(x + 1u)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }

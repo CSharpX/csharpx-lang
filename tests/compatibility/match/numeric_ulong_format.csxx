@@ -1,0 +1,9 @@
+using System;
+
+ulong hi = 18446744073709551615UL;
+ulong zero = 0UL;
+ulong one = 1UL;
+Console.WriteLine(hi.ToString());
+Console.WriteLine(hi.ToString("X16"));
+Console.WriteLine(zero.ToString("D3"));
+Console.WriteLine(one.ToString("x2"));

@@ -200,7 +200,7 @@ impl<'a> Rewrite<'a> {
                     self.stmt(body)?;
                 }
             }
-            S::Unsafe(block) => self.stmt(block)?,
+            S::Unsafe(block) | S::Overflow(_, block) => self.stmt(block)?,
             S::Expr(e) | S::Return(Some(e)) => self.expr(e)?,
             S::Do(cond, body) | S::While(cond, body) => {
                 self.expr(cond)?;
@@ -238,7 +238,7 @@ impl<'a> Rewrite<'a> {
                 self.ty(loc, ty)?;
                 self.expr(value)?;
             }
-            E::EnumValue(..) => {}
+            E::ScalarConstant(..) => {}
             E::Default(ty) => {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;

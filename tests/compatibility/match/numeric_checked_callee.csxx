@@ -1,0 +1,8 @@
+using System;
+
+int x = 2147483647;
+try { Console.WriteLine(unchecked(Methods.AddOne(x))); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(unchecked(Methods.AddOne(x + 1)));
+
+static class Methods { public static int AddOne(int x) => checked(x + 1); }

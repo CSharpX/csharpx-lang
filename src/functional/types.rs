@@ -484,6 +484,13 @@ impl Catalog {
     }
 
     pub fn field(&self, owner: &Type, id: &str) -> Option<Type> {
+        if owner.byte_view() {
+            return match id {
+                "Length" => Some(Type::Int),
+                "IsEmpty" => Some(Type::Bool),
+                _ => None,
+            };
+        }
         if let Some((class, _)) = parts(owner)
             && let Some((_, ty)) = stdlib::queue_property(class, id)
         {
@@ -565,10 +572,10 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
     match (a, b) {
         (Some(a), Some(b)) if a != b => {
             use Type::*;
-            if a == Null {
+            if a == Null || b.view_of(&a) {
                 return Some(b);
             }
-            if b == Null {
+            if b == Null || a.view_of(&b) {
                 return Some(a);
             }
             if let (Task(x), Task(y)) = (&a, &b)
@@ -576,9 +583,13 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
             {
                 return Some(Task(Box::new(Void)));
             }
-            let order = [Byte, Int, Long, Float, Double];
-            let rank = |ty: &Type| order.iter().position(|t| t == ty);
-            Some(order[rank(&a)?.max(rank(&b)?)].clone())
+            if crate::sema::widens(&a, &b) {
+                Some(b)
+            } else if crate::sema::widens(&b, &a) {
+                Some(a)
+            } else {
+                None
+            }
         }
         (a, b) => a.or(b),
     }

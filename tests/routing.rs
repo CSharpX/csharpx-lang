@@ -21,14 +21,14 @@ fn packaged_routes_dispatch_and_isolate_handler_faults() {
         "pack",
         lib.to_str().unwrap(),
         "--version",
-        "0.19.0-alpha.1",
+        env!("CARGO_PKG_VERSION"),
         "--output",
         ".",
     ]);
     run(&["new", "App"]);
     run(&[
         "add",
-        "CSharpX.Routing.0.19.0-alpha.1.csxxpkg",
+        concat!("CSharpX.Routing.", env!("CARGO_PKG_VERSION"), ".csxxpkg"),
         "--project",
         "App",
     ]);

@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+uint high = uint.MaxValue;
+ulong wide = ulong.MaxValue;
+var sum = Task.Run(() => (ulong)high + 1UL);
+var low = Task.Run(() => unchecked(high + 1u));
+var wideValues = await Task.WhenAll(sum, Task.Run(() => wide), sum);
+var narrow = await low;
+Console.WriteLine(narrow);
+Console.WriteLine(wideValues[0]);
+Console.WriteLine(wideValues[1]);
+Console.WriteLine(wideValues[2]);
+
+var keys = new Dictionary<ulong, uint>();
+keys[0UL] = narrow;
+keys[wideValues[0]] = high;
+keys[wideValues[1]] = high - 1u;
+Console.WriteLine(keys.Count);
+Console.WriteLine(keys[0UL]);
+Console.WriteLine(keys[4294967296UL]);
+Console.WriteLine(keys[ulong.MaxValue]);
+
+try { Console.WriteLine(await Task.Run(() => checked(high + 1u))); }
+catch (OverflowException) { Console.WriteLine("overflow"); }

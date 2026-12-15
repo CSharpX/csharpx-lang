@@ -1,0 +1,11 @@
+using System;
+
+Console.WriteLine(uint.Parse("4294967295"));
+try { Console.WriteLine(uint.Parse("-1")); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(uint.Parse("4294967296")); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(uint.Parse("0xFF")); }
+catch (FormatException) { Console.WriteLine("FormatException"); }
+Console.WriteLine(uint.TryParse("4294967296", out uint n));
+Console.WriteLine(n);

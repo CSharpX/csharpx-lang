@@ -1,0 +1,5 @@
+using System;
+
+int x = 2147483647;
+unchecked { x++; }
+Console.WriteLine(x);

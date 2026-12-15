@@ -234,6 +234,9 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
+        if receiver.ty.byte_view() {
+            return self.slice_view(loc, receiver, name, args);
+        }
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
             return tasks::wait(loc, receiver, true);
         }
@@ -249,10 +252,14 @@ impl Checker<'_> {
                 ),
             });
         }
-        if receiver.ty == Byte && name == "ToString" && args.is_empty() {
+        if receiver.ty.integral() && name == "ToString" && args.len() <= 1 {
+            let mut values = vec![receiver];
+            if let [format] = args {
+                values.push(self.value_as(format, Type::String)?);
+            }
             return Ok(Expr {
                 ty: Type::String,
-                kind: E::Builtin(crate::hir::Builtin::ScalarText, vec![receiver]),
+                kind: E::Builtin(crate::hir::Builtin::ScalarText, values),
             });
         }
         if matches!(receiver.ty, Type::Enum(_)) {

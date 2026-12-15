@@ -4,6 +4,11 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const READONLY_SPAN: &str = "System.ReadOnlySpan";
+pub const BYTE_VIEW: &str = "System.ReadOnlySpan<byte>";
+// '#' cannot appear in a source identifier.
+pub const BYTE_VIEW_OPS: &str = "System.#ByteViewOps";
+
 pub const LINQ: &str = "System.Linq.Enumerable";
 pub const LOOKUP: &str = "System.Linq.ILookup";
 pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
@@ -83,6 +88,11 @@ const FAULT_TYPES: &[&str] = &[
 pub fn types() -> HashSet<String> {
     [
         "System.Byte",
+        "System.UInt32",
+        "System.UInt64",
+        "System.Int32",
+        "System.Int64",
+        READONLY_SPAN,
         FILE_MODE,
         DISPOSABLE,
         ASYNC_DISPOSABLE,
@@ -253,6 +263,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .any(|t| required.contains(*t));
     for (name, path, source) in [
         (
+            READONLY_SPAN,
+            "stdlib/ReadOnlySpan.csxx",
+            include_str!("../stdlib/ReadOnlySpan.csxx"),
+        ),
+        (
             ASYNC_DISPOSABLE,
             "stdlib/AsyncDisposable.csxx",
             include_str!("../stdlib/AsyncDisposable.csxx"),
@@ -344,7 +359,9 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
-            || name == EXCEPTION && FAULT_TYPES.iter().any(|ty| required.contains(*ty))
+            || name == EXCEPTION
+                && (required.contains(READONLY_SPAN)
+                    || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
@@ -361,6 +378,15 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         // The reserved System namespace cannot be provided by user code.
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
+            // The byte view has a private layout and compiler-only operations.
+            if name == READONLY_SPAN {
+                for s in &mut file.structs {
+                    s.name.push_str("<byte>");
+                }
+                for class in &mut file.classes {
+                    class.name.insert(0, '#');
+                }
+            }
             // Keep the C# spelling of both Channel declarations in the
             // library. Give only the static factory a private compiler name.
             if name == CHANNEL {

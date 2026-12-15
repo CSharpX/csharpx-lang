@@ -1,0 +1,11 @@
+using System;
+
+ulong hi = 18446744073709551615UL;
+ulong zero = 0UL;
+ulong one = 1UL;
+Console.WriteLine(hi / 2UL);
+Console.WriteLine(hi % 2UL);
+try { Console.WriteLine(hi / zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }
+try { Console.WriteLine(one % zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }

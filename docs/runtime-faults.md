@@ -41,13 +41,16 @@ the supported operations. CSharpX implements a subset of the .NET APIs.
 
 | Operation | Exception |
 | --- | --- |
+| Checked runtime integral addition, subtraction, multiplication, negation, update or conversion outside the target range | `OverflowException` |
+| Invalid `ReadOnlySpan<byte>` slice or constructor range | `ArgumentOutOfRangeException` |
+| Invalid `ReadOnlySpan<byte>` index | `IndexOutOfRangeException` |
 | Integer division or remainder with a zero divisor | `DivideByZeroException` |
 | Minimum signed integer divided by −1 or used with remainder by −1, or `Math.Abs` of the minimum signed integer | `OverflowException` |
 | Negative array dimension or a rectangular array with more than `int.MaxValue` elements | `OverflowException` |
 | Invalid vector index, rectangular coordinate or `GetLength` axis | `IndexOutOfRangeException` |
 | Null object receiver, null array or string member access, null task access or `throw null` | `NullReferenceException` |
 | Malformed numeric input to `Parse` | `FormatException` |
-| Out-of-range decimal integer input to `int.Parse` or `long.Parse` | `OverflowException` |
+| Out-of-range decimal integer input to `byte.Parse`, `int.Parse`, `uint.Parse`, `long.Parse` or `ulong.Parse` | `OverflowException` |
 | Null numeric input, null search string in `Contains` or `Replace`, null array in `string.Join` or null dictionary key | `ArgumentNullException` |
 | Empty search string in `Replace` or a duplicate `Dictionary.Add` | `ArgumentException` |
 | Invalid substring range, including a boundary inside a surrogate pair | `ArgumentOutOfRangeException` |
@@ -120,5 +123,5 @@ encoding failures, invalid runtime configuration, some native resource
 failures and internal invariant violations can still terminate the
 process without cleanup. This mechanism cannot recover from invalid
 native pointers, OS signals or failures inside arbitrary linked C code.
-Integer addition, subtraction and multiplication still wrap at runtime.
+Integer addition, subtraction and multiplication wrap at runtime outside [checked contexts](numerics.md).
 Floating-point division follows IEEE arithmetic.

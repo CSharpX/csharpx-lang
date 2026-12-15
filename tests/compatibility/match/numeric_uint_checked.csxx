@@ -1,0 +1,12 @@
+using System;
+
+uint hi = 4294967295u;
+uint zero = 0u;
+uint one = 1u;
+try { Console.WriteLine(checked(hi + one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(zero - one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(hi * 2u)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked(one << 31));

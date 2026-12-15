@@ -1,0 +1,9 @@
+using System;
+
+int hi = 2147483647;
+int lo = -2147483648;
+int one = 1;
+Console.WriteLine(hi + one);
+Console.WriteLine(lo - one);
+Console.WriteLine(hi * 2);
+Console.WriteLine(-lo);

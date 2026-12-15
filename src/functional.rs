@@ -141,6 +141,17 @@ impl Binding {
             uninitialized: false,
         }
     }
+    fn check_capture(&self, at: &Loc, id: &str) -> Result<()> {
+        if let Some(ty) = &self.ty
+            && ty.contains_byte_view()
+        {
+            bail!(
+                "{at}: error CSXX2028: cannot capture '{id}' of type '{ty}' in a closure or task"
+            );
+        }
+        Ok(())
+    }
+
     fn value(&self, at: &Loc) -> Expr {
         let mut e = self.storage.clone();
         e.loc = at.clone();
@@ -169,6 +180,7 @@ struct Context<'a> {
     linq: bool,
     in_lambda: bool,
     forwarding: bool,
+    overflow: Option<bool>,
     probe_budget: usize,
     result: Option<Type>,
     observed: Option<Type>,
@@ -200,6 +212,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 linq,
                 in_lambda: false,
                 forwarding: false,
+                overflow: None,
                 probe_budget: PROBE_BUDGET,
                 observed: None,
                 result: None,
@@ -246,6 +259,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     linq,
                     in_lambda: false,
                     forwarding: false,
+                    overflow: None,
                     probe_budget: PROBE_BUDGET,
                     observed: None,
                     result: Some(method.result().clone()),
@@ -350,6 +364,18 @@ impl Context<'_> {
         Ok(())
     }
 
+    // Closures and workers are moved to a synthetic method after parsing.
+    // Preserve the enclosing lexical overflow context in that method only.
+    fn closure_body(&self, body: Stmt) -> Stmt {
+        match self.overflow {
+            Some(mode) => Stmt {
+                loc: body.loc.clone(),
+                kind: S::Overflow(mode, Box::new(body)),
+            },
+            None => body,
+        }
+    }
+
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let loc = &stmt.loc;
         let using = matches!(stmt.kind, S::Using(..));
@@ -362,6 +388,11 @@ impl Context<'_> {
                 self.vars = saved;
             }
             S::Unsafe(body) => self.stmt(body)?,
+            S::Overflow(mode, body) => {
+                let saved = self.overflow.replace(*mode);
+                self.stmt(body)?;
+                self.overflow = saved;
+            }
             S::Local(ty, id, rhs) | S::Using(ty, id, rhs, _) => {
                 let callable = matches!(rhs.kind, E::Lambda(_))
                     || matches!(&rhs.kind, E::NewInstance(t, ..) if self.catalog.signature(t).is_some());
@@ -423,7 +454,10 @@ impl Context<'_> {
             }
             S::ForEach(ty, id, source, body) => {
                 let src = self.expr(source, None)?;
-                let item = ty.clone().or_else(|| src.as_ref().and_then(element));
+                let item = ty.clone().or_else(|| match src.as_ref()? {
+                    t if t.byte_view() => Some(Type::Byte),
+                    t => element(t),
+                });
                 let saved = self.vars.clone();
                 let mut b = Binding::plain(loc, id, item);
                 b.readonly = true;

@@ -1,4 +1,4 @@
-# CSharpX 0.19 preview language guide
+# CSharpX 0.20 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -94,6 +94,8 @@ or collection local can supply the type to `new`, for example
 | `bool` | Boolean values and logical operations |
 | [`byte`](byte.md) | Unsigned integer from 0 to 255, one byte per array element |
 | `int`, `long` | Signed 32-bit and 64-bit integers |
+| [`uint`, `ulong`](numerics.md) | Unsigned 32-bit and 64-bit integers |
+| [`ReadOnlySpan<byte>`](byte-views.md) | Synchronous read-only view of a byte array with a tracked owner |
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
@@ -102,7 +104,7 @@ or collection local can supply the type to `new`, for example
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
 
-Implicit numeric conversions widen in the order `byte`, `int`, `long`, `float`, `double`. Integer-to-floating-point conversion can lose precision. Constant integer overflow is a diagnostic. Runtime integer addition, subtraction and multiplication wrap. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
+[Numeric promotions](numerics.md) depend on signedness, width and constant values. Integer-to-floating-point conversion can lose precision. Integer constants are checked by default. Runtime integer addition, subtraction and multiplication wrap by default. Use `checked` or `unchecked` around an expression or block to override that behavior within its lexical scope. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
 
 Use `int[,] grid = {{1, 2}, {3, 4}};` or `new int[rows, columns]` for
 two-dimensional storage. Initializer rows must have equal lengths. Access
@@ -490,9 +492,9 @@ unsafe
 System.Console.WriteLine(count);
 ```
 
-Inside an `unsafe` block, a pointer local can take the address of a mutable `bool`, `int`, `long`, `float` or `double` local or value parameter. Its type must be explicit and match the target. The pointer can read and write the target. Rebinding, arithmetic on addresses, pointer fields, returning pointers and passing them across the C boundary are unsupported.
+Inside an `unsafe` block, a pointer local can take the address of a mutable `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float` or `double` local or value parameter. Its type must be explicit and match the target. The pointer can read and write the target. Rebinding, arithmetic on addresses, pointer fields, returning pointers and passing them across the C boundary are unsupported.
 
-The [Native example](../examples/Native) binds `[DllImport("__Internal")] public static extern double Scale(double value, int factor);` to a linked C function. Import `System.Runtime.InteropServices` and list the C file in `NativeCompile`. The C implementation must match the declaration. Use `int32_t`, `int64_t`, `float` and `double` for numeric arguments and results, or `void` for a function with no result. The compiler cannot verify the C implementation's ABI. Only build and run trusted native code. This preview does not load dynamic libraries.
+The [Native example](../examples/Native) binds `[DllImport("__Internal")] public static extern double Scale(double value, int factor);` to a linked C function. Import `System.Runtime.InteropServices` and list the C file in `NativeCompile`. The C implementation must match the declaration. Use `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float` and `double` for numeric arguments and results, or `void` for a function with no result. The compiler cannot verify the C implementation's ABI. Only build and run trusted native code. This preview does not load dynamic libraries.
 
 ## Projects and tests
 

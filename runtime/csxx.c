@@ -1139,6 +1139,38 @@ void *csxx_from_i64(int64_t value) {
     return csxx_string(number, length);
 }
 
+// Only standard decimal and hexadecimal integer formats are supported.
+// Read the length from Text so embedded NULs do not hide invalid suffixes.
+void *csxx_format_integer(int64_t value, int32_t bits, void *format) {
+    Text *spec = format;
+    int width = 0;
+    char kind = spec && spec->bytes ? spec->data[0] : 'D';
+    if (kind == 'G' || kind == 'g') {
+        if (spec->bytes != 1) goto invalid;
+    } else if (kind != 'D' && kind != 'd' && kind != 'X' && kind != 'x') {
+        goto invalid;
+    }
+    for (int i = 1; spec && i < spec->bytes; ++i) {
+        unsigned digit = (unsigned)(spec->data[i] - '0');
+        if (digit > 9 || width > 9) goto invalid;
+        width = width * 10 + (int)digit;
+    }
+    char number[101]; // Sign, 99 digits and the trailing sentinel.
+    if (!width) width = 1; // Precision zero must still print a zero digit.
+    // A negative int prints only its original 32 bits in hexadecimal.
+    uint64_t raw = bits == 32 ? (uint32_t)value : (uint64_t)value;
+    int n;
+    if (kind == 'X') n = snprintf(number, sizeof number, "%.*" PRIX64, width, raw);
+    else if (kind == 'x') n = snprintf(number, sizeof number, "%.*" PRIx64, width, raw);
+    else if (bits < 0) n = snprintf(number, sizeof number, "%.*" PRIu64, width, raw);
+    else n = snprintf(number, sizeof number, "%.*" PRId64, width, value);
+    if (n < 0 || (size_t)n >= sizeof number) FAIL("cannot format number");
+    return csxx_string(number, n);
+invalid:
+    runtime_fault(FAULT_FORMAT, "expected G, D or X with precision from 0 to 99 for D and X");
+    return NULL;
+}
+
 // C programs start in the "C" locale. Find a precision that round-trips the
 // original type, keeping fixed-point notation for small integral powers of ten.
 void *csxx_from_double(double value, int32_t single) {
@@ -1173,7 +1205,9 @@ static int number_space(unsigned char c) {
 
 static int parse_integer_bytes(const char *data, int32_t length, int32_t bits, int64_t *result) {
     *result = 0;
-    if (!data || (bits != 8 && bits != 32 && bits != 64)) return INTEGER_INVALID;
+    // Positive codes retain the original ABI. -32 and -64 are uint and ulong.
+    if (!data || (bits != 8 && bits != 32 && bits != 64 && bits != -32 && bits != -64))
+        return INTEGER_INVALID;
     const unsigned char *p = (const unsigned char *)data;
     const unsigned char *end = p + length;
     // Up to nine unsigned decimal digits fit the signed target widths.
@@ -1196,21 +1230,27 @@ static int parse_integer_bytes(const char *data, int32_t length, int32_t bits, i
     uint64_t magnitude = 0;
     int overflow = 0;
     while (p < end && (unsigned)(*p - '0') < 10) {
-        // A larger prefix cannot fit even INT64_MIN after another digit.
-        // Keep scanning after unsigned wrap to diagnose a malformed suffix.
-        overflow |= magnitude > (uint64_t)INT64_MAX / 10;
-        magnitude = magnitude * 10 + (*p++ - '0');
+        // Keep scanning after overflow to diagnose a malformed suffix.
+        unsigned digit = *p++ - '0';
+        if (magnitude > UINT64_MAX / 10 ||
+            (magnitude == UINT64_MAX / 10 && digit > UINT64_MAX % 10))
+            overflow = 1;
+        else magnitude = magnitude * 10 + digit;
     }
     if (p == digits) return INTEGER_INVALID;
     while (p < end && number_space(*p)) ++p;
     if (p != end) return INTEGER_INVALID; // Includes embedded NULs.
-    uint64_t limit = bits == 32 ? INT32_MAX : INT64_MAX;
-    // A leading minus is valid for byte only when the magnitude is zero.
-    if (overflow || (bits == 8 ? magnitude > (negative ? 0u : UINT8_MAX)
-                               : magnitude > limit + negative))
-        return INTEGER_OVERFLOW;
-    if (magnitude > INT64_MAX) *result = INT64_MIN;
-    else *result = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+    uint64_t limit;
+    if (bits == 8 || bits < 0) {
+        // A leading minus is valid for an unsigned zero.
+        limit = negative ? 0 : bits == 8 ? UINT8_MAX : bits == -32 ? UINT32_MAX : UINT64_MAX;
+    } else {
+        limit = (uint64_t)(bits == 32 ? INT32_MAX : INT64_MAX) + negative;
+    }
+    if (overflow || magnitude > limit) return INTEGER_OVERFLOW;
+    // The C ABI carries every bit, including ulong.MaxValue and long.MinValue.
+    uint64_t raw = negative ? 0 - magnitude : magnitude;
+    memcpy(result, &raw, sizeof raw);
     return INTEGER_OK;
 }
 
@@ -1314,15 +1354,15 @@ int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
 #else
         memcpy(out_storage, &narrow, sizeof narrow);
 #endif
-    } else if (bits == 32) {
-        int32_t narrow = (int32_t)number;
+    } else if (bits == 32 || bits == -32) {
+        uint32_t narrow = (uint32_t)number;
 #ifdef CSXX_TASKS
-        atomic_store_explicit((_Atomic int32_t *)out_storage, narrow, memory_order_relaxed);
+        atomic_store_explicit((_Atomic uint32_t *)out_storage, narrow, memory_order_relaxed);
 #else
         memcpy(out_storage, &narrow, sizeof narrow);
 #endif
     } else {
-        if (bits != 64) FAIL("invalid integer size");
+        if (bits != 64 && bits != -64) FAIL("invalid integer size");
 #ifdef CSXX_TASKS
         atomic_store_explicit((_Atomic int64_t *)out_storage, number, memory_order_relaxed);
 #else

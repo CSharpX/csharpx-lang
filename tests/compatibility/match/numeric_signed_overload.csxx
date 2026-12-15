@@ -1,0 +1,14 @@
+using System;
+
+byte b = 255;
+Console.WriteLine(Select.Kind(b));
+Console.WriteLine(Select.Kind(b + b));
+Console.WriteLine(Select.Kind(b + 1L));
+Console.WriteLine(Select.Kind(255));
+
+static class Select
+{
+    public static string Kind(byte n) => "byte";
+    public static string Kind(int n) => "int";
+    public static string Kind(long n) => "long";
+}

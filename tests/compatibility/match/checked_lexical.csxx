@@ -1,0 +1,31 @@
+using System;
+
+int hi = int.MaxValue;
+int count = 0;
+try
+{
+    checked
+    {
+        Console.WriteLine(unchecked(hi + 1));
+        Console.WriteLine(Numbers.Add(hi));
+        Console.WriteLine(false && ++count > 0);
+        Console.WriteLine(true ? 42 : hi + 1);
+        Console.WriteLine(Numbers.Add(hi + ++count));
+    }
+}
+catch (OverflowException) { Console.WriteLine("overflow"); }
+finally { Console.WriteLine(count); }
+Console.WriteLine(hi + 1);
+Console.WriteLine(unchecked(checked(hi - 1) + 2));
+try { Console.WriteLine(unchecked(Numbers.AddChecked(hi))); }
+catch (OverflowException) { Console.WriteLine("callee"); }
+Console.WriteLine(unchecked((uint)-1));
+Console.WriteLine(unchecked((long)ulong.MaxValue));
+Console.WriteLine(unchecked(uint.MaxValue + 1));
+Console.WriteLine(unchecked(ulong.MaxValue * 2));
+
+static class Numbers
+{
+    public static int Add(int value) => value + 1;
+    public static int AddChecked(int value) => checked(value + 1);
+}

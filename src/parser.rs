@@ -232,6 +232,8 @@ impl<'a> Reader<'a> {
             "byte" => Ok(Type::Byte),
             "int" => Ok(Type::Int),
             "long" => Ok(Type::Long),
+            "uint" => Ok(Type::UInt),
+            "ulong" => Ok(Type::ULong),
             "float" => Ok(Type::Float),
             "double" => Ok(Type::Double),
             "string" => Ok(Type::String),
@@ -310,10 +312,7 @@ impl<'a> Reader<'a> {
         let ty = if ty.kind() == "pointer_type" {
             self.require_unsafe(*ty)?;
             let element = self.ty(self.field(*ty, "type")?, false)?;
-            if !matches!(
-                element,
-                Type::Bool | Type::Byte | Type::Int | Type::Long | Type::Float | Type::Double
-            ) {
+            if !element.numeric() && element != Type::Bool {
                 return Err(self.unsupported(*ty));
             }
             Some(Type::Pointer(Box::new(element)))
@@ -378,6 +377,12 @@ impl<'a> Reader<'a> {
                 named(node).map(|n| self.stmt(n)).collect::<Result<_>>()?,
             )?),
             "using_statement" => self.using_statement(node)?,
+            "checked_statement" => match parts(node).as_slice() {
+                [mode, body] if body.kind() == "block" => {
+                    S::Overflow(mode.kind() == "checked", Box::new(self.stmt(*body)?))
+                }
+                _ => return Err(self.unsupported(node)),
+            },
             "unsafe_statement" => match parts(node).as_slice() {
                 [_, body] if body.kind() == "block" => S::Unsafe(Box::new(self.stmt(*body)?)),
                 _ => return Err(self.unsupported(node)),
@@ -515,7 +520,14 @@ impl<'a> Reader<'a> {
             "identifier"
                 if matches!(
                     self.text(node),
-                    "@byte" | "@int" | "@long" | "@float" | "@double" | "@string"
+                    "@byte"
+                        | "@int"
+                        | "@uint"
+                        | "@long"
+                        | "@ulong"
+                        | "@float"
+                        | "@double"
+                        | "@string"
                 ) =>
             {
                 Err(self.unsupported(node))
@@ -523,7 +535,7 @@ impl<'a> Reader<'a> {
             "predefined_type"
                 if matches!(
                     self.text(node),
-                    "byte" | "int" | "long" | "float" | "double" | "string"
+                    "byte" | "int" | "uint" | "long" | "ulong" | "float" | "double" | "string"
                 ) =>
             {
                 Ok(self.text(node).to_owned())
@@ -553,6 +565,25 @@ impl<'a> Reader<'a> {
                     qualifier: Some(Qualifier::Collection),
                     loc: self.loc(*value),
                     kind: self.array_init(None, *value)?,
+                });
+            }
+            // In an ordinary argument, the grammar can read `x * y` as
+            // a pointer declaration. A declaration here requires `out`,
+            // which the two-part argument path handles separately.
+            [value] if value.kind() == "declaration_expression" => {
+                let ty = self.field(*value, "type")?;
+                if ty.kind() != "pointer_type" {
+                    return Err(self.unsupported(*value));
+                }
+                let left = self.field(ty, "type")?;
+                let right = self.field(*value, "name")?;
+                if !matches!(left.kind(), "identifier" | "qualified_name") {
+                    return Err(self.unsupported(*value));
+                }
+                return Ok(Expr {
+                    qualifier: None,
+                    loc: self.loc(*value),
+                    kind: choices::binary("*".into(), self.operand(left)?, self.operand(right)?),
                 });
             }
             [value] => return self.expr(*value),
@@ -730,6 +761,12 @@ impl<'a> Reader<'a> {
                     .map(|ty| self.ty(ty, false))
                     .transpose()?,
             ),
+            "checked_expression" => match parts(node).as_slice() {
+                [mode, _, inner, _] => {
+                    E::Unary(mode.kind().to_owned(), Box::new(self.expr(*inner)?))
+                }
+                _ => return Err(self.unsupported(node)),
+            },
             "cast_expression" => E::Cast(
                 self.ty(self.field(node, "type")?, false)?,
                 self.operand(self.field(node, "value")?)?,
@@ -749,11 +786,16 @@ impl<'a> Reader<'a> {
                 [_, inner, _] => E::Group(Box::new(self.expr(*inner)?)),
                 _ => return Err(self.unsupported(node)),
             },
-            "member_access_expression" => match parts(node).as_slice() {
-                [base, dot, id] if dot.kind() == "." && self.text(*base) == "byte" => {
+            "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
+                [base, dot, id]
+                    if dot.kind() == "."
+                        && base.kind() == "predefined_type"
+                        && Type::integer_alias(self.text(*base)).is_some() =>
+                {
                     let name = self.ident(*id)?;
-                    E::byte_bound(&loc, &name).ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2005: 'byte' has no field '{name}'")
+                    let ty = self.ty(*base, false)?;
+                    E::integer_bound(ty.clone(), &name).ok_or_else(|| {
+                        anyhow!("{loc}: error CSXX2005: '{ty}' has no field '{name}'")
                     })?
                 }
                 [base, dot, id] if dot.kind() == "." => {

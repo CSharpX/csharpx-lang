@@ -151,7 +151,7 @@ impl Uses {
                 self.expr(e);
                 self.stmt(body);
             }
-            S::Unsafe(s) => self.stmt(s),
+            S::Unsafe(s) | S::Overflow(_, s) => self.stmt(s),
             S::Local(_, id, e) | S::Using(_, id, e, _) => {
                 self.declare(&stmt.loc, id);
                 let worker = usize::from(

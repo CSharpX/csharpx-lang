@@ -20,6 +20,7 @@ public struct Byte
     public static byte Parse(string s);
     public static bool TryParse(string s, out byte result);
     public string ToString();
+    public string ToString(string format);
 }
 
 public sealed class String
@@ -36,14 +37,56 @@ public sealed class String
 
 public struct Int32
 {
+    public static int MinValue;
+    public static int MaxValue;
     public static int Parse(string s);
     public static bool TryParse(string s, out int result);
+    public string ToString();
+    public string ToString(string format);
+}
+
+public struct UInt32
+{
+    public static uint MinValue;
+    public static uint MaxValue;
+    public static uint Parse(string s);
+    public static bool TryParse(string s, out uint result);
+    public string ToString();
+    public string ToString(string format);
 }
 
 public struct Int64
 {
+    public static long MinValue;
+    public static long MaxValue;
     public static long Parse(string s);
     public static bool TryParse(string s, out long result);
+    public string ToString();
+    public string ToString(string format);
+}
+
+public struct UInt64
+{
+    public static ulong MinValue;
+    public static ulong MaxValue;
+    public static ulong Parse(string s);
+    public static bool TryParse(string s, out ulong result);
+    public string ToString();
+    public string ToString(string format);
+}
+
+// Only byte elements are supported.
+public struct ReadOnlySpan<T>
+{
+    public ReadOnlySpan();
+    public ReadOnlySpan(T[] array);
+    public ReadOnlySpan(T[] array, int start, int length);
+    public static ReadOnlySpan<T> Empty { get; }
+    public int Length { get; }
+    public bool IsEmpty { get; }
+    public T this[int index] { get; }
+    public ReadOnlySpan<T> Slice(int start);
+    public ReadOnlySpan<T> Slice(int start, int length);
 }
 
 public class Exception

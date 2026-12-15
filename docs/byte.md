@@ -27,8 +27,8 @@ This prints `386`, `130`, `True` and `255`, each on its own line. The explicit c
 ## Conversions and operations
 
 - `byte.MinValue` is 0 and `byte.MaxValue` is 255. `default(byte)` and elements of a newly allocated `byte[]` start at zero.
-- An `int` constant expression in range converts implicitly to `byte`. A nonconstant `int` or a `long` needs a cast. Constant overflow is a compile-time error, even with an explicit cast. For example, both `byte b = 256;` and `byte b = (byte)-1;` fail.
-- Implicit widening to `int`, `long`, `float` and `double` preserves all 256 values. A byte can serve as an array index. Arithmetic, shifts and bitwise operators on two bytes promote to `int`. For example, adding two 255 values produces 510. `++`, `--` and supported compound assignments store a byte again and wrap on overflow.
+- An `int` constant expression in range converts implicitly to `byte`. A nonconstant `int` or a `long` needs a cast. By default a constant overflow is a compile-time error, even with an explicit cast. Use `unchecked((byte)-1)` for intentional truncation to 255. For example, both `byte b = 256;` and `byte b = (byte)-1;` fail.
+- Implicit widening to `int`, `uint`, `long`, `ulong`, `float` and `double` preserves all 256 values. A byte can serve as an array index. Arithmetic, shifts and bitwise operators on two bytes promote to `int`. For example, adding two 255 values produces 510. `++`, `--` and supported compound assignments store a byte again. In a [checked context](numerics.md) overflow throws before the store.
 - `Math.Min` and `Math.Max` compare two bytes as unsigned values and return a byte. For a byte and an in-range `int` literal, cast one operand to disambiguate the two overloads. `Math.Abs` widens a byte to `int` because CSharpX lacks the `short` overload.
 - `byte.Parse(string)` and `byte.TryParse(string, out byte)` accept decimal digits, an optional leading sign and surrounding ASCII whitespace. `-0` is valid. `Parse` reports invalid text with `FormatException`, out-of-range numbers with `OverflowException` and null input with `ArgumentNullException`. `TryParse` returns false and writes zero on failure.
 - Console output, interpolation, concatenation and parameterless `ToString()` render decimal values. Use the binary File APIs or streams to read and write raw bytes.
@@ -37,7 +37,7 @@ This prints `386`, `130`, `True` and `255`, each on its own line. The explicit c
 
 Struct fields, generic methods, collections, task results and array elements preserve the byte type. Worker tasks can share a byte array. Individual loads and stores of shared elements use one-byte atomics. A compound update such as `buffer[i]++` still performs a separate load and store. Use disjoint ranges or explicit synchronization to coordinate writers. Wait for worker completion before consuming a complete buffer.
 
-The current subset omits `sbyte`, byte-backed enum declarations, explicit floating-point to byte casts, `checked` and `unchecked` blocks, `Span<T>`, byte parameters in native imports, custom format strings and culture-specific parsing. An explicit integral cast between an existing enum and a byte is supported.
+The current subset omits `sbyte`, byte-backed enum declarations, writable `Span<T>`, byte parameters in native imports, custom format strings and culture-specific parsing. An explicit integral cast between an existing enum and a byte is supported. Use [read-only byte views](byte-views.md) to inspect a buffer without copying its payload.
 
 ## Verification
 

@@ -581,14 +581,23 @@ impl Reader<'_> {
             .count()..];
         let body = match (external, flags.dispatch == Dispatch::Abstract, rest) {
             (true, false, [semi]) if semi.kind() == ";" => {
-                let scalar =
-                    |ty: &Type| matches!(ty, Type::Int | Type::Long | Type::Float | Type::Double);
+                let scalar = |ty: &Type| {
+                    matches!(
+                        ty,
+                        Type::Int
+                            | Type::UInt
+                            | Type::Long
+                            | Type::ULong
+                            | Type::Float
+                            | Type::Double
+                    )
+                };
                 if !name.is_ascii()
                     || !(ret == Type::Void || scalar(&ret))
                     || !params.iter().all(|(_, ty, _)| scalar(ty))
                 {
                     bail!(
-                        "{}: error CSXX1002: extern methods require ASCII names and int, long, float or double values, with void allowed as a return type",
+                        "{}: error CSXX1002: extern methods require ASCII names and int, uint, long, ulong, float or double values, with void allowed as a return type",
                         self.loc(node)
                     );
                 }

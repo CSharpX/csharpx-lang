@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime
+from hashlib import sha256
 from html import escape as h
 from html.parser import HTMLParser
 import json
@@ -9,15 +10,19 @@ from pathlib import Path
 import posixpath
 import re
 from string import Template
+import sys
 from urllib.parse import urlsplit
 
 from metrics import benchmarks
 
 SITE = Path(__file__).resolve().parent
 ROOT = SITE.parent
-REPO = "https://github.com/CSharpX/csharpx-lang"
+sys.path.insert(0, str(ROOT / "tools"))
+import package_managers as packages
+
+REPO = packages.REPOSITORY
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-VERSION = re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+VERSION = packages.version()
 TAG = f"v{VERSION}"
 RELEASE = f"{REPO}/releases/tag/{TAG}"
 DOWNLOAD = f"{REPO}/releases/download/{TAG}"
@@ -80,12 +85,17 @@ class Preview:
         self.commit = data["commit"]
         self.compatibility = data.get("compatibility") is True
         self.homebrew = data.get("homebrew") is True
+        installers = packages.candidate_installers()
         for asset in data["assets"]:
             name = asset["name"]
             if (not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in self.assets
                     or type(asset["size"]) is not int or asset["size"] <= 0
                     or not re.fullmatch("[0-9a-fA-F]{64}", asset["sha256"])):
                 raise ValueError(f"Invalid or duplicate release asset {name!r}")
+            if name in installers:
+                script = installers[name]
+                if len(script) != asset["size"] or sha256(script).hexdigest() != asset["sha256"].lower():
+                    raise ValueError(f"Published {name} differs from the tested installer")
             self.assets[name] = asset
 
     @property
@@ -108,6 +118,7 @@ def installation(preview):
     if not preview.published:
         return "", (f'<p>Preview downloads are unavailable for this build. '
                     f'{link("./contribute/", "Build from source")} with Rust and Clang.</p>')
+    public = f"{REPO}/releases/download/v{packages.public_version()}"
     buttons, panels = [], []
     for name, label, os in (("macos", "macOS", "macOS"), ("linux", "Linux", "Ubuntu"),
                             ("windows", "Windows", "Windows")):
@@ -128,9 +139,12 @@ def installation(preview):
                 if name == "macos":
                     command = command.replace(" --with-tools", "")
                     hint = "Install Xcode Command Line Tools first."
-            if f"{DOWNLOAD}/{script}" not in command:
+            if command.count(f"{public}/{script}") != 1:
                 raise ValueError(f"Stale README download for {script}")
-            recipe = code(command) + f'<p>{hint} Use an empty folder. {link(preview.source + "/" + script, "Inspect installer")}</p>'
+            # The source tree still targets the previous public release.
+            # Use the script whose digest was checked against this manifest.
+            command = command.replace(public, DOWNLOAD)
+            recipe = code(command) + f'<p>{hint} Use an empty folder. {link(DOWNLOAD + "/" + script, "Download installer for review")}</p>'
         else:
             recipe = '<p>Use the matching ZIP on the <a href="./download/">downloads page</a>.</p>'
         panels.append(f'<article id="{name}"><h4>{label}</h4>{recipe}</article>')
@@ -292,6 +306,9 @@ def compatibility(preview):
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
+    "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
+    "FrameInspector": ("Check a PNG header", "Checks CRC32 and estimates RGBA16 storage. Pass a PNG path after -- to inspect a file.",
+                       "1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes"),
     "FileHash": ("Hash a byte stream", "The default input is nine bytes in memory. Pass paths after -- for files.", "300286872"),
     "AsyncCopy": ("Copy asynchronously", "Uses two memory streams. For files pass two paths. The destination must be new.", "Verified 131077 bytes in memory"),
     "Channels": ("Bound work in flight", "One producer sends 1,000 values through an eight-slot channel.", "Processed 1000 items, sum 500500"),
@@ -300,11 +317,11 @@ SAMPLES = {
 
 def examples(preview):
     parts = ['<p>Run these commands in a writable copy of the extracted SDK or a checkout with '
-             '<code>csxx</code> on PATH. The first four examples need only the native build tools.</p>']
+             f'<code>csxx</code> on PATH. The first {len(SAMPLES)} examples need only the native build tools.</p>']
     for name, (title, context, expected) in SAMPLES.items():
         source = link(f"{preview.source}/examples/{name}/Program.csxx", f"{name} source")
         parts.append(f"""<article id="{name}"><h2>{title}</h2><p>{h(context)} {source}</p>
-            {code(f'csxx run examples/{name} --release')}<p>Expected output · <samp>{h(expected)}</samp></p></article>""")
+            {code(f'csxx run examples/{name} --release')}<p>Expected output</p><pre><samp>{h(expected)}</samp></pre></article>""")
     for name, heading, app, client, result in [
         ("ConcurrentApi", "Summarize a batch of readings", "8090 1",
          'Http -- http://127.0.0.1:8090/reports "[7,-2,12]"',
@@ -322,10 +339,15 @@ def examples(preview):
 
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
-        <h2>{TAG} · Alpha</h2>
-        <p>HTTP/1.1 connection reuse, request routing and SQLite persistence now work together
-        in <a href="../examples/#StoreApi">a local notes service</a>. Generic inference covers more
-        collection arguments and method groups. The tracing collector remains the default.</p>
+        <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Use <code>uint</code> and <code>ulong</code> for unsigned values.
+        <code>checked</code> arithmetic and conversions report overflow, while
+        <code>unchecked</code> allows integer wraparound. Try
+        {link(preview.source + "/examples/FrameInspector/Program.csxx", "FrameInspector")}.</p>
+        <p>Read regions of a byte array with
+        {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}.
+        Slices share the array without copying its bytes. This preview restricts views
+        to locals and by-value parameters in synchronous code.</p>
         <p>Language behavior, runtime interfaces and source packages can change. Review the
         <a href="../compatibility/">known differences</a> and rebuild applications and native
         dependencies together. Use VS Code extension version {h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])}.</p>
@@ -396,7 +418,7 @@ def validate(files, preview):
 def build(manifest=None, reports=None):
     preview = Preview(manifest)
     files = {name: read(SITE / name) for name in ("compiler.svg", "mark.svg", "style.css", "site.js")}
-    summary, results = benchmarks(reports, files, preview.commit)
+    summary, results = benchmarks(reports, files, preview.commit, VERSION)
     pages = {
         "": ("A native systems language with C# syntax", home(preview, summary)),
         "download": ("Download the SDK", downloads(preview)),

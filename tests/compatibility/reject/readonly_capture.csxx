@@ -1,0 +1,6 @@
+using System;
+
+byte[] data = [1, 2];
+ReadOnlySpan<byte> bytes = data;
+Func<byte> read = () => bytes[0];
+Console.WriteLine(read());

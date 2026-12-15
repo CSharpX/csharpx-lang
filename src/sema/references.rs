@@ -32,6 +32,10 @@ impl Checker<'_> {
 
     fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
         ensure!(
+            !target.ty.byte_view(),
+            "{loc}: error CSXX2028: pass ReadOnlySpan<byte> by value, without ref or out"
+        );
+        ensure!(
             !matches!(target.kind, E::Item { .. }),
             "{loc}: error CSXX2021: a collection indexer cannot be passed by reference"
         );

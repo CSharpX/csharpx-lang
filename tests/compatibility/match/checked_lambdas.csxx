@@ -1,0 +1,17 @@
+using System;
+
+int top = int.MaxValue;
+checked
+{
+    Func<int> plus = () => top + 1;
+    try { Console.WriteLine(plus()); }
+    catch (OverflowException) { Console.WriteLine("overflow"); }
+    Func<int> wrap = () => unchecked(top + 1);
+    Console.WriteLine(wrap());
+}
+unchecked
+{
+    Func<int> plus = () => checked(top + 1);
+    try { Console.WriteLine(plus()); }
+    catch (OverflowException) { Console.WriteLine("checked"); }
+}

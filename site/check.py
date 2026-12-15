@@ -1,6 +1,7 @@
 """Exercise the static site and its allowlisted first-run examples offline."""
 
 import argparse
+from hashlib import sha256
 from html import unescape
 import json
 from pathlib import Path
@@ -8,8 +9,11 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 import build
+import metrics
+from site_release import extract_reports
 
 
 def expect_error(function, *args):
@@ -20,14 +24,52 @@ def expect_error(function, *args):
     raise AssertionError("Invalid website data was accepted")
 
 
+def check_bundle(folder):
+    # Exercise the downloader's local verification without contacting GitHub.
+    archive = folder / "fixture.zip"
+    reports = folder / "extracted"
+    version, commit = build.VERSION, "a" * 40
+    series = ".".join(version.split(".")[:2])
+    names = [f"{slug}-{series}-final.json" for slug, _, _ in metrics.REPORTS]
+
+    def bundle(sdk=version, files=names):
+        with ZipFile(archive, "w") as output:
+            output.writestr("source.json", json.dumps(dict(commit=commit, version=sdk)))
+            for name in files:
+                output.writestr(name, "{}")
+        return sha256(archive.read_bytes()).hexdigest()
+
+    def reject(reason, digest, sha=commit):
+        try:
+            extract_reports(archive, reports, digest, sha, version)
+        except SystemExit as error:
+            assert reason in str(error) and not reports.exists()
+        else:
+            raise AssertionError(f"Invalid benchmark {reason} was accepted")
+
+    digest = bundle()
+    reject("digest", "0" * 64)
+    reject("commit", digest, "b" * 40)
+    reject("version", bundle("0.0.0-stale"))
+    reject(names[-1], bundle(files=names[:-1]))
+    extract_reports(archive, reports, bundle(), commit, version)
+    assert {f.name for f in reports.iterdir()} == {"source.json", *names}
+
+
 def fixtures(folder):
     data = dict(version=build.VERSION, commit="a" * 40, run_id=1, published_at="2026-01-01T00:00:00Z")
-    names = ["install.ps1", "install.sh", "SHA256SUMS"]
+    installers = build.packages.candidate_installers()
+    names = [*installers, "SHA256SUMS"]
     names += [f"csharpx-sdk-{build.VERSION}-{host}.zip" for host in build.HOSTS.values()]
-    data["assets"] = [dict(name=name, size=20, sha256="b" * 64) for name in names]
+    data["assets"] = []
+    for name in names:
+        content = installers.get(name, b"fixture")
+        data["assets"].append(dict(name=name, size=len(content), sha256=sha256(content).hexdigest()))
 
     draft = build.build()
-    assert build.DOWNLOAD not in draft["index.html"] + draft["download/index.html"]
+    assert "/releases/download/" not in draft["index.html"] + draft["download/index.html"]
+    assert "Development" in draft["releases/index.html"]
+    assert "ReadOnlySpan&lt;byte&gt;" in draft["releases/index.html"]
     assert "Not measured" in draft["benchmarks/index.html"]
     assert "Unverified" in draft["compatibility/index.html"]
     manifest = folder / "release.json"
@@ -35,6 +77,23 @@ def fixtures(folder):
     first = build.build(manifest)
     assert "brew install" not in first["index.html"]
     assert "Unverified" in first["compatibility/index.html"]
+    assert f"curl -fsSLO {build.DOWNLOAD}/install.sh" in first["index.html"]
+    assert f"Invoke-WebRequest -UseBasicParsing {build.DOWNLOAD}/install.ps1" in first["index.html"]
+    assert f'/blob/{data["commit"]}/install.' not in first["index.html"]
+    assert "/releases/download/" not in first["index.html"].replace(build.DOWNLOAD, "")
+
+    manifest.write_text(json.dumps({**data, "version": "0.0.0-stale"}))
+    expect_error(build.build, manifest)
+    for script in data["assets"][:len(installers)]:
+        for key, bad in (("sha256", "0" * 64), ("size", script["size"] + 1)):
+            previous = script[key]
+            script[key] = bad
+            manifest.write_text(json.dumps(data))
+            expect_error(build.build, manifest)
+            script[key] = previous
+    missing = [a for a in data["assets"] if a["name"] != "SHA256SUMS"]
+    manifest.write_text(json.dumps({**data, "assets": missing}))
+    assert "/releases/download/" not in build.build(manifest)["index.html"]
 
     data.update(compatibility=True, homebrew=True)
     manifest.write_text(json.dumps(data))
@@ -48,29 +107,47 @@ def fixtures(folder):
     manifest.write_text(json.dumps(data))
     expect_error(build.build, manifest)
     data["assets"].pop()
-    data["assets"][0]["sha256"] = "wrong"
+    data["assets"][-1]["sha256"] = "wrong"
     manifest.write_text(json.dumps(data))
     expect_error(build.build, manifest)
     for bad in ("/subpath", "../outside", "missing/", "#nonexistent", build.DOWNLOAD + "/extra.zip"):
         expect_error(build.validate, {"index.html": f'<a href="{bad}">bad</a>'}, build.Preview(None))
 
-    # A report from a different commit must never be featured on the home page.
-    data["assets"][0]["sha256"] = "b" * 64
+    # A report from a different commit or SDK cannot be featured on the home page.
+    check_bundle(folder)
+    data["assets"][-1]["sha256"] = "b" * 64
     manifest.write_text(json.dumps(data))
     origin = folder / "source.json"
     report = folder / "log-ab-0.19-final.json"
-    origin.write_text(json.dumps({"commit": "c" * 40, "platform": "Fixture"}))
+    origin.write_text(json.dumps({"commit": data["commit"], "platform": "Fixture"}))
     values = dict(elapsed_ms=11, rows_per_second=90909, peak_rss_bytes=2000, allocated_bytes_per_row=12)
     result = dict(rows=1000, rounds=6, input_sha256="d" * 64, medians=dict(original=values, block=values))
     report.write_text(json.dumps(result))
+    historical = build.build(manifest, folder)
+    assert "Not measured" in historical["index.html"]
+    assert "CSharpX 0.19" in historical["benchmarks/index.html"]
+    assert f"benchmarks/{report.name}" in historical
+    origin.write_text(json.dumps(dict(commit=data["commit"], version="0.19.0-alpha.1")))
+    historical = build.build(manifest, folder)
+    assert "Not measured" in historical["index.html"]
+    assert "CSharpX 0.19.0-alpha.1" in historical["benchmarks/index.html"]
+    origin.write_text(json.dumps(dict(commit=data["commit"], version="../invalid")))
+    expect_error(build.build, manifest, folder)
+    report = folder / metrics.report_name("log-ab", build.VERSION)
+    report.write_text(json.dumps(result))
+    origin.write_text(json.dumps(dict(commit="c" * 40, version=build.VERSION)))
     assert "Not measured" in build.build(manifest, folder)["index.html"]
-    origin.write_text(json.dumps({"commit": data["commit"], "platform": "Fixture"}))
+    origin.write_text(json.dumps(dict(commit=data["commit"], version=build.VERSION)))
     assert "Buffered log parsing" in build.build(manifest, folder)["index.html"]
     result["medians"].update(eager=values, copy=values)
     report.write_text(json.dumps(result))
     measured = build.build(manifest, folder)
     assert "eager split" in measured["index.html"] and "copy each key" in measured["benchmarks/index.html"]
+    assert f"--output {report.name}" in measured["benchmarks/index.html"]
+    assert "log-ab-0.19-final.json" not in measured["benchmarks/index.html"]
     assert json.loads(measured[f"benchmarks/{report.name}"]) == result
+    report.write_text(json.dumps({**result, "builds": {"block": {"compiler": "csxx 0.0.0-stale"}}}))
+    expect_error(build.build, manifest, folder)
     result["rounds"] = 0
     report.write_text(json.dumps(result))
     expect_error(build.build, manifest, folder)
@@ -103,7 +180,7 @@ def programs(folder, compiler, home):
         shutil.copytree(build.ROOT / "examples" / name, folder / name,
                         ignore=shutil.ignore_patterns("bin", "obj"))
         assert csxx("run", name, "--release") == output + "\n"
-    print("Verified HelloWorld, the standalone executable, three snippets and four SDK examples.")
+    print(f"Verified HelloWorld, the standalone executable, three snippets and {len(build.SAMPLES)} SDK examples.")
 
 
 def main():

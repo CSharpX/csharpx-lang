@@ -331,6 +331,10 @@ impl Expansion {
             "{loc}: error CSXX2014: '{base}' expects {} type arguments",
             params.len()
         );
+        ensure!(
+            !key.1.iter().any(Type::contains_byte_view),
+            "{loc}: error CSXX2028: ReadOnlySpan<byte> cannot be used as a generic type argument"
+        );
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }

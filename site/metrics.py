@@ -57,7 +57,7 @@ def logs(report):
     note = (f"{size:,} rows, {count} measured runs per mode and program. Whole-process elapsed time "
             "includes startup and exit. Empty mode uses the same executable. Sizes exclude system libraries.")
     command = (f"python3 benchmarks/workload.py --csxx \"$(command -v csxx)\" --rows {size} "
-               f"--rounds {count} --warmups {report['warmups']} --output log.json")
+               f"--rounds {count} --warmups {report['warmups']}")
     return note, table(["Executable", "Rows/s", "Elapsed ms", "Empty ms", "RSS MiB", "Bytes"], rows), command
 
 
@@ -77,8 +77,7 @@ def blocks(report):
     note = (f"{size:,} rows, {count} rounds. The line variants use the same source with different compiler settings. "
             "The block variants use an explicit byte buffer and vary when they copy a route key. "
             "Managed allocation per row and process peak RSS measure different costs.")
-    command = (f'python3 benchmarks/log_ab.py --compiler "$(command -v csxx)" --rows {size} '
-               f'--rounds {count} --output log-ab-0.19-final.json')
+    command = f'python3 benchmarks/log_ab.py --compiler "$(command -v csxx)" --rows {size} --rounds {count}'
     return note, table(["Input strategy", "Rows/s", "Elapsed ms", "RSS MiB", "Allocated B/row"], rows), command
 
 
@@ -93,7 +92,7 @@ def store(report):
             "and {rounds} rounds per mode. Both modes exercise the same local SQLite service. "
             "Timings include client and loopback costs.").format(**settings)
     command = ('python3 benchmarks/store_api.py --compiler "$(command -v csxx)" --clients {clients} '
-               '--workers {workers} --slots {slots} --records {records} --rounds {rounds} --output store.json').format(**settings)
+               '--workers {workers} --slots {slots} --records {records} --rounds {rounds}').format(**settings)
     return note, table(["Connection", "Requests/s", "p50 ms", "p95 ms", "TCP opens"], rows), command
 
 
@@ -107,7 +106,7 @@ def tasks(report):
             "Collection counts and peak bytes cover the initial heap only. Set CSXX_BASELINE to the path "
             "of the baseline compiler.").format(**report["settings"])
     command = ('python3 benchmarks/task_gc.py --compiler "$(command -v csxx)" --baseline "$CSXX_BASELINE" '
-               '--rounds {rounds} --jobs {jobs} --entries {entries} --output tasks.json').format(**report["settings"])
+               '--rounds {rounds} --jobs {jobs} --entries {entries}').format(**report["settings"])
     return note, table(["Compiler", "Elapsed ms", "Jobs/s", "Collections", "Peak bytes"], rows), command
 
 
@@ -120,7 +119,30 @@ REPORTS = (
 )
 
 
-def benchmarks(directory, files, commit):
+def report_name(slug, version):
+    # Older local snapshots omitted the patch and prerelease metadata.
+    # Read those as historical 0.19 reports only, never as a new release.
+    if version is None:
+        return f"{slug}-0.19-final.json"
+    match = isinstance(version, str) and re.fullmatch(r"(\d+\.\d+)\.\d+(?:-[a-zA-Z0-9.-]+)?", version)
+    if not match:
+        raise ValueError("Invalid benchmark SDK version")
+    return f"{slug}-{match[1]}-final.json"
+
+
+def check_compilers(report, version):
+    # The four report formats record their compiler identities differently.
+    # A comparison may deliberately include a distinct baseline compiler.
+    compilers = [report.get("settings", {}).get("compiler"),
+                 report.get("versions", {}).get("current"),
+                 report.get("build", {}).get("versions", {}).get("CSharpX")]
+    compilers.extend(build.get("compiler") for key, build in report.get("builds", {}).items()
+                     if key != "baseline")
+    if any(value is not None and value != f"csxx {version}" for value in compilers):
+        raise ValueError("Benchmark compiler does not match source.json")
+
+
+def benchmarks(directory, files, commit, version):
     empty = "<p>Not measured for this release.</p>"
     intro = (f'<p>Use the <a href="{REPO}/tree/{commit}/benchmarks/workload">benchmark guide</a> '
              'to reproduce the log workload. Measurements describe one machine and input at a time.</p>')
@@ -130,17 +152,22 @@ def benchmarks(directory, files, commit):
     sha = source["commit"]
     if not re.fullmatch("[a-f0-9]{40}", sha):
         raise ValueError("Invalid benchmark commit")
+    recorded = source.get("version")
+    current = sha == commit and recorded == version
     articles, anchors = [], []
     summary = empty
     for slug, title, render in REPORTS:
-        name = f"{slug}-0.19-final.json"
+        name = report_name(slug, recorded)
         if not (directory / name).is_file():
             continue
         report = read_json(directory / name)
+        if recorded is not None:
+            check_compilers(report, recorded)
         platform = report.get("platform") or report.get("settings", {}).get("platform") or source.get("platform")
         note, comparison, command = render(report)
+        command += f" --output {name}"
         description = f'<p>{h(str(platform or "Platform not recorded"))} · {h(note)}</p>'
-        if not articles and sha == commit:
+        if not articles and current:
             summary = f"<h3>{h(title)}</h3>{description}{comparison}"
         anchors.append(f'<a href="#{slug}">{h(title)}</a>')
         articles.append(f"""<article id="{slug}"><h2>{h(title)}</h2>{description}{comparison}
@@ -149,7 +176,8 @@ def benchmarks(directory, files, commit):
         files[f"benchmarks/{name}"] = json.dumps(report, allow_nan=False, indent=2) + "\n"
     if not articles:
         return empty, intro + empty
-    note = f'<p>Medians from <a href="{REPO}/commit/{sha}">{sha[:10]}</a>. Build times were not measured.</p>'
-    if sha != commit:
+    label = recorded or "0.19 (exact SDK version unavailable)"
+    note = f'<p>CSharpX {h(label)} · Medians from <a href="{REPO}/commit/{sha}">{sha[:10]}</a>. Build times were not measured.</p>'
+    if not current:
         note = empty + "<p>The following results come from a separate source snapshot.</p>" + note
     return summary, intro + note + '<div class="downloads">' + "".join(anchors) + "</div>" + "".join(articles)

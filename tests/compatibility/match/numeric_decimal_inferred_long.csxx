@@ -1,0 +1,6 @@
+using System;
+
+var x = 4294967296;
+Console.WriteLine(x);
+Console.WriteLine(~x);
+Console.WriteLine(x >> 32);

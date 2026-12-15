@@ -1,5 +1,6 @@
 //! Resolved, typed program. Function and local indices are stable within one build.
 pub use crate::ast::Type;
+pub(crate) mod walk;
 
 #[derive(Debug)]
 pub struct Program {
@@ -148,6 +149,7 @@ pub enum Builtin {
     QueueSnapshot,
     QueueClear { dispose: bool },
     NumericCast,
+    CheckedNumericCast,
     ScalarText,
     HasFlag,
     Dimension,

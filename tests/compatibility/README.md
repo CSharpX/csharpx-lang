@@ -7,23 +7,52 @@ Run from the repository root with Clang, Rust and a stable .NET 10 SDK on
 ```sh
 cargo build --locked
 python3 tools/verify_compat.py
+python3 tools/verify_compat.py --prefix numeric_
+python3 tools/verify_compat.py --prefix checked_ --jobs 1
 ```
 
 The default compiler is `target/debug/csxx`. Pass `--compiler /path/to/csxx`
-to test a different build. The runner selects the newest installed stable
-10.0 SDK and its newest 10.0 reference pack, prints the versions and invokes
-Roslyn's `csc.dll` with `-langversion:14.0`. It uses local reference assemblies
-without a project file, implicit usings or a NuGet restore.
+to test a different build. The optional `--prefix` selects fixture names in
+all three groups. An empty selection fails. Up to two fixtures run in parallel
+by default. Set `--jobs 1` for serial execution. Results appear in manifest
+order regardless of the number of workers.
 
-Each fixture goes into separate temporary directories as byte-identical
-`Program.cs` and `Program.csxx` files. [cases.json](cases.json) records inputs,
-outputs, exit codes and diagnostic IDs.
+The runner selects the newest installed stable 10.0 SDK and its newest 10.0
+reference pack, prints the versions and invokes Roslyn's `csc.dll` with
+`-langversion:14.0`. It uses local reference assemblies without a project
+file, implicit usings or a NuGet restore.
+
+Each fixture, profile and compiler has its own temporary working directory.
+The runner writes byte-identical `Program.cs` and `Program.csxx` files and
+removes the working directories after all workers finish. [cases.json](cases.json)
+records inputs, outputs, exit codes and diagnostic IDs.
 
 | Group | Coverage | Expected result |
 | --- | --- | --- |
 | [match](match) | Evaluation order and wrapping, CLI arguments, recursion, constrained generic dispatch and variance, generic method inference, enum constants and flags, delegate invocation lists, closures across suspension, deferred LINQ queries, grouping, joins and stable sorting, struct copies, reference parameters, virtual dispatch, interpolation, UTF-16 and embedded NUL, patterns and switch guards, conditional evaluation, nullable reference annotations, rectangular arrays, collections, JSON, worker captures, atomic updates, awaited tasks, overlapping groups, mixed task results, asynchronous text and line operations, typed runtime faults and cancellation | Roslyn matches the recorded output. Both native Debug and Release executables match Roslyn. |
 | [reject](reject) | Syntax, unreachable exception handlers, switch fallthrough, skipped writes, local and `out` assignment, ambiguous calls, narrowing, overflow, invalid captures, lambda arity, nested output inference, incorrect query type arguments, writes to iteration variables and `await` in a synchronous method | Each compiler rejects the source with its recorded error ID. |
-| [unsupported](unsupported) | Record declarations | Roslyn compiles and runs the program. `csxx check` reports the recorded error. These are known gaps. |
+| [unsupported](unsupported) | Record declarations and blocking collection waits | Roslyn compiles and runs the program. `csxx check` reports the recorded error. These are known gaps. |
+
+The `numeric_` corpus contains 46 executable programs and 14 rejection
+cases. It covers literal width and suffixes, signed and unsigned arithmetic,
+checked and unchecked blocks and expressions, narrowing, shifts, division,
+overload selection, formatting, parsing and dictionary keys.
+
+The five additional `checked_` programs and three rejection cases exercise
+exception ordering, lvalue evaluation, unchanged storage after overflow,
+constant folding, conditional expressions, floating conversions and lexical
+scope. Keep the rejected expression on the final line of each `numeric_` or
+`checked_` rejection fixture so native tests can verify the diagnostic location.
+Two `unsigned_` programs exercise aliases and task handoffs. One `readonly_`
+program and three rejection cases exercise array-backed byte views, aliasing,
+bounds, rejected writes, captures and field storage.
+
+Roslyn compiles every fixture with `-checked-` in both Debug and Release.
+Each accepted source runs in both profiles. Negative tests require the exact
+recorded error ID from each compiler. Rejecting a program for an unsupported
+type cannot substitute for its expected overflow or conversion diagnostic.
+The [native integer tests](../integers.rs) also exercise a selection in both
+profiles with GC stress on every supported host.
 
 The oracle runs with invariant globalization for reproducible numeric
 parsing and formatting across hosts. This suite does not test localized

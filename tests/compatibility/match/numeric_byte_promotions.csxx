@@ -1,0 +1,11 @@
+using System;
+
+byte high = 255;
+byte low = 0;
+Console.WriteLine(high + high);
+Console.WriteLine(~high);
+Console.WriteLine(high >> 1);
+Console.WriteLine(high << 8);
+Console.WriteLine((int)high);
+Console.WriteLine((long)high);
+Console.WriteLine(low - high);

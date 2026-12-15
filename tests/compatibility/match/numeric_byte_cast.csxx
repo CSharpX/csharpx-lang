@@ -1,0 +1,6 @@
+using System;
+
+int x = -257;
+long y = 256L;
+Console.WriteLine((byte)x);
+Console.WriteLine((byte)y);

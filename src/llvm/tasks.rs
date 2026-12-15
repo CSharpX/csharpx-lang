@@ -7,8 +7,8 @@ impl Emitter {
         match t {
             Type::Void => "0".into(),
             Type::Enum(def) => self.pack(&def.underlying(), value),
-            Type::Long => value,
-            Type::Bool | Type::Byte | Type::Int => {
+            Type::Long | Type::ULong => value,
+            Type::Bool | Type::Byte | Type::Int | Type::UInt => {
                 self.value(format_args!("zext {} {value} to i64", ty(t)))
             }
             Type::Float => {
@@ -25,8 +25,8 @@ impl Emitter {
         match t {
             Type::Void => String::new(),
             Type::Enum(def) => self.unpack(&def.underlying(), bits),
-            Type::Long => bits,
-            Type::Bool | Type::Byte | Type::Int => {
+            Type::Long | Type::ULong => bits,
+            Type::Bool | Type::Byte | Type::Int | Type::UInt => {
                 self.value(format_args!("trunc i64 {bits} to {}", ty(t)))
             }
             Type::Float => {

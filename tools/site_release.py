@@ -5,9 +5,13 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 from zipfile import ZipFile
 
-from package_managers import REPOSITORY, version
+from package_managers import REPOSITORY, ROOT, version
+
+sys.path.insert(0, str(ROOT / "site"))
+from metrics import REPORTS, report_name
 
 REPO = REPOSITORY.removeprefix("https://github.com/")
 
@@ -21,13 +25,31 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def extract_reports(path, reports, digest, sha, sdk):
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == digest,
+            "Incorrect benchmark bundle digest")
+    names = ["source.json", *(report_name(slug, sdk) for slug, _, _ in REPORTS)]
+    with ZipFile(path) as archive:
+        entries = archive.namelist()
+        for name in names:
+            require(entries.count(name) == 1, f"Expected one benchmark file named {name}")
+            require(archive.getinfo(name).file_size < 32 * 1024 * 1024, "Oversized benchmark report")
+        source = json.loads(archive.read("source.json"))
+        require(source.get("commit") == sha, "Benchmark commit does not match the release")
+        require(source.get("version") == sdk, "Benchmark SDK version does not match the release")
+        reports.mkdir()
+        for name in names:
+            (reports / name).write_bytes(archive.read(name))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=int, required=True)
     parser.add_argument("--homebrew", action="store_true", help="tap was independently installed and tested")
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
-    tag = "v" + version()
+    sdk = version()
+    tag = "v" + sdk
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     run = api(f"actions/runs/{args.run}")
     require(run["head_sha"] == sha and run["head_branch"] == "main" and run["event"] == "push"
@@ -40,25 +62,16 @@ def main():
     for item in release["assets"]:
         digest = item.get("digest") or ""
         require(item["state"] == "uploaded" and digest.startswith("sha256:"), "Missing release digest")
+        require(item["name"] not in assets, "Duplicate release asset")
         assets[item["name"]] = dict(name=item["name"], size=item["size"], sha256=digest[7:])
+    bundle = f"csharpx-measurements-{sdk}.zip"
+    require(bundle in assets, f"Missing benchmark bundle {bundle}")
     folder = args.folder
     folder.mkdir(parents=True, exist_ok=False)
-    reports = folder / "benchmarks"
-    reports.mkdir()
-    bundle = f"csharpx-measurements-{version()}.zip"
     subprocess.run(["gh", "release", "download", tag, "--repo", REPO, "--pattern", bundle,
                     "--dir", str(folder)], check=True)
-    path = folder / bundle
-    require(hashlib.sha256(path.read_bytes()).hexdigest() == assets[bundle]["sha256"],
-            "Incorrect benchmark bundle digest")
-    with ZipFile(path) as archive:
-        for name in ("source.json", "macos-arm64-0.19-final.json", "store-0.19-final.json",
-                     "store-small-0.19-final.json", "task-gc-0.19-final.json", "log-ab-0.19-final.json"):
-            require(archive.getinfo(name).file_size < 32 * 1024 * 1024, "Oversized benchmark report")
-            (reports / name).write_bytes(archive.read(name))
-    require(json.loads((reports / "source.json").read_bytes())["commit"] == sha,
-            "Benchmark commit does not match the release")
-    manifest = dict(version=version(), commit=sha, run_id=args.run, published_at=release["published_at"],
+    extract_reports(folder / bundle, folder / "benchmarks", assets[bundle]["sha256"], sha, sdk)
+    manifest = dict(version=sdk, commit=sha, run_id=args.run, published_at=release["published_at"],
                     assets=list(assets.values()), compatibility=True, homebrew=args.homebrew)
     (folder / "release.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 

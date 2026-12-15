@@ -1,0 +1,5 @@
+using System;
+
+Console.WriteLine(0u);
+Console.WriteLine(4294967295u);
+Console.WriteLine(0xFFFF_FFFFU);

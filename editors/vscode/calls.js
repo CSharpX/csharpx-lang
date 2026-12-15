@@ -42,11 +42,44 @@ function argumentsAt(source, code, open, stop = code.length) {
     return values;
 }
 
+// Keep the low bits of 64-bit constants. Number would round ulong.MaxValue
+// up to an invalid literal before overload resolution.
+function integerLiteral(value) {
+    const m = /^([+-]?)(0x[\da-f_]*[\da-f]|0b[01_]*[01]|\d(?:[\d_]*\d)?)(ul?|lu?)?$/i.exec(value);
+    if (!m) return;
+    const [, sign, digits, suffix = ''] = m;
+    // Avoid feeding an unbounded paste into BigInt in the editor process.
+    const prefix = /^0[xb]/i.exec(digits)?.[0] || '';
+    const normalized = digits.slice(prefix.length).replace(/_/g, '').replace(/^0+/, '');
+    if (normalized.length > 64) return;
+    const magnitude = BigInt(prefix + (normalized || '0'));
+    if (magnitude > 0xffffffffffffffffn) return;
+    const long = /l/i.test(suffix);
+    const unsigned = /u/i.test(suffix);
+    if (sign === '-') {
+        // Only an immediately negated signed literal can spell the signed minimum.
+        if (!long && !unsigned && magnitude <= 0x80000000n) return { type: 'int', value: -magnitude };
+        if (unsigned ? !long && magnitude <= 0xffffffffn : magnitude <= 0x8000000000000000n) {
+            return { type: 'long', value: -magnitude };
+        }
+        return;
+    }
+    if (!long && !unsigned && magnitude <= 0x7fffffffn) return { type: 'int', value: magnitude };
+    if (!long && magnitude <= 0xffffffffn) return { type: 'uint', value: magnitude };
+    if (!unsigned && magnitude <= 0x7fffffffffffffffn) return { type: 'long', value: magnitude };
+    return { type: 'ulong', value: magnitude };
+}
+
 function literalType(value) {
     if (value === '"' || value === 'null') return 'string';
     if (/^(true|false)$/.test(value)) return 'bool';
-    const integer = /^[+-]?(?:0x[\da-f_]+|0b[01_]+|\d[\d_]*)(l?)$/i.exec(value);
-    if (integer) return integer[1] ? 'long' : 'int';
+    const context = /^(?:un)?checked\s*\((.*)\)$/.exec(value);
+    if (context) value = context[1].trim();
+    const cast = /^\(\s*(byte|int|uint|long|ulong)\s*\)\s*(.*)$/.exec(value);
+    if (cast && integerLiteral(cast[2])) return cast[1];
+    const integer = integerLiteral(value);
+    if (integer) return integer.type;
+    if (/^[+-]?\d+$/.test(value)) return;
     if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[fd]?$/i.test(value)) {
         return /f$/i.test(value) ? 'float' : 'double';
     }
@@ -89,4 +122,4 @@ function bestOverload(options, args, locals) {
     return best;
 }
 
-module.exports = { activeCall, argumentsAt, bestOverload, literalType };
+module.exports = { activeCall, argumentsAt, bestOverload, integerLiteral, literalType };

@@ -1,0 +1,8 @@
+using System;
+
+Console.WriteLine("field");
+
+class Holder
+{
+    public ReadOnlySpan<byte> Data;
+}

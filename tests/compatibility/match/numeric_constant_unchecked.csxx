@@ -1,0 +1,5 @@
+using System;
+
+Console.WriteLine(unchecked(2147483647 + 1));
+Console.WriteLine(unchecked((byte)-1));
+Console.WriteLine(unchecked((int)4294967295L));

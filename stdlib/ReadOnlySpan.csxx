@@ -1,0 +1,50 @@
+namespace System;
+
+// The compiler reserves this closed layout and hides its fields. The owner
+// stays visible to the ordinary struct GC map, including between calls.
+public struct ReadOnlySpan
+{
+    public byte[] Owner;
+    public int Start;
+    public int Count;
+}
+
+static class ByteViewOps
+{
+    private static ReadOnlySpan<byte> FromArray(byte[] owner)
+    {
+        if (owner == null) return default;
+        return new ReadOnlySpan<byte> { Owner = owner, Count = owner.Length };
+    }
+
+    private static ReadOnlySpan<byte> FromRange(byte[] owner, int start, int length)
+    {
+        return Range(FromArray(owner), start, length);
+    }
+
+    private static ReadOnlySpan<byte> Tail(ReadOnlySpan<byte> view, int start)
+    {
+        if (start < 0 || start > view.Count)
+            throw new ArgumentOutOfRangeException();
+        return Range(view, start, view.Count - start);
+    }
+
+    private static ReadOnlySpan<byte> Range(ReadOnlySpan<byte> view, int start, int length)
+    {
+        // Check the relative range before adding to the absolute offset.
+        if (start < 0 || start > view.Count || length < 0 || length > view.Count - start)
+            throw new ArgumentOutOfRangeException();
+        return new ReadOnlySpan<byte> {
+            Owner = view.Owner,
+            Start = view.Start + start,
+            Count = length
+        };
+    }
+
+    private static byte Read(ReadOnlySpan<byte> view, int index)
+    {
+        if (index < 0 || index >= view.Count)
+            throw new IndexOutOfRangeException();
+        return view.Owner[view.Start + index];
+    }
+}

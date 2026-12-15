@@ -1,0 +1,3 @@
+using System;
+
+uint u = 1u; int n = u; Console.WriteLine(n);

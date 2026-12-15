@@ -4,12 +4,12 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
+import package_managers as packages
+
 WINDOWS = os.name == "nt"
 
 
@@ -50,7 +50,9 @@ def verify_tools(command, folder, env):
 
 
 def verify(folder, archive, with_llvm):
-    version = re.search(r'^version = "(.+)"$', (ROOT / "Cargo.toml").read_text(), re.M)[1]
+    version = packages.version()
+    scripts = folder / "Candidate Installers"
+    packages.installers(scripts)
     home = folder / "Clean Home"
     assets = folder / "SDK Assets"
     home.mkdir()
@@ -63,14 +65,14 @@ def verify(folder, archive, with_llvm):
         # Always opt out of persistent changes to the real user's registry.
         root = home / "CSharpX"
         command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-                   ROOT / "install.ps1", "-NoModifyPath", "-AssetDir", assets]
+                   scripts / "install.ps1", "-NoModifyPath", "-AssetDir", assets]
         if with_llvm:
             command.append("-WithLLVM")
             env.pop("CSXX_CLANG", None)
             env.pop("CSXX_CLANG_FORMAT", None)
     else:
         root = home / ".csharpx"
-        command = ["sh", ROOT / "install.sh", "--asset-dir", assets]
+        command = ["sh", scripts / "install.sh", "--asset-dir", assets]
     sdk = root / version
     binary = sdk / "bin" / ("csxx.exe" if WINDOWS else "csxx")
     checksums = assets / "SHA256SUMS"

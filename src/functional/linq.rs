@@ -134,7 +134,14 @@ impl Context<'_> {
                 choose(b(), n("0"), n("1")),
                 choose(b(), negative(), n("0")),
             ),
-            Type::Byte | Type::Int | Type::Long | Type::Float | Type::Double | Type::Enum(_) => {
+            Type::Byte
+            | Type::Int
+            | Type::UInt
+            | Type::Long
+            | Type::ULong
+            | Type::Float
+            | Type::Double
+            | Type::Enum(_) => {
                 let high = choose(test(">", a(), b()), n("1"), n("0"));
                 let numeric = choose(test("<", a(), b()), negative(), high);
                 // Order all NaNs before any number. A pair of NaNs ties.

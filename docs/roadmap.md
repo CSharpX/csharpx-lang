@@ -5,7 +5,7 @@ This is a dependency plan. Versions describe evaluation windows. Passing the acc
 | Window | Work and acceptance criteria |
 | --- | --- |
 | 0.19 alpha | Ship reproducible [log measurements](log-performance.md), [per-heap accounting](gc-profile.md), checked native SDKs, first-run tools, local persistent HTTP and a public site. Keep installation, diagnostics and differential testing in every later milestone. |
-| 0.20 | Define checked numeric overflow and conversions. Start with array-backed read-only byte views. Require overflow-safe bounds checks, owner liveness and rejected escapes. |
+| 0.20 development | Exercise [checked and unsigned arithmetic](numerics.md) and [array-backed read-only byte views](byte-views.md) with [FrameInspector](../examples/FrameInspector/README.md). Require overflow-safe bounds checks, owner liveness and rejected escapes. |
 | 0.21 | Add writable slices, overlap-safe copying, restricted stack allocation and C layout probes. Reject stale addresses in returns, captures, heap fields, tasks and native calls. |
 | 0.22 | Give asynchronous I/O explicit buffer ownership and leases until underlying completion. Exercise cancellation, partial operations, concurrent close, double disposal and resource limits. |
 | 0.23 | Measure listener capacity, latency and overload with scheduled arrivals. Compare platform readiness APIs only against a verified baseline, including slow clients and cancellation. |

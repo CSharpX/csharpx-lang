@@ -11,6 +11,8 @@ from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "packaging"
 REPOSITORY = "https://github.com/CSharpX/csharpx-lang"
+VERSION = r"\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?"
+INSTALLERS = ("install.sh", "install.ps1")
 TARGETS = {
     "mac_arm": "aarch64-apple-darwin",
     "mac_intel": "x86_64-apple-darwin",
@@ -20,11 +22,72 @@ TARGETS = {
 
 
 def version():
+    """The candidate SDK built from this checkout."""
     cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    match = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?)"\s*$', cargo, re.M)
+    match = re.search(rf'^version\s*=\s*"({VERSION})"\s*$', cargo, re.M)
     if not match:
         raise ValueError("Expected an SDK release version in Cargo.toml")
     return match[1]
+
+
+def installer_pin(name, text):
+    """Find the single SDK assignment. Preserve the independent LLVM-MinGW pin."""
+    key = r"\$" if name == "install.ps1" else ""
+    quote = "'" if key else ""
+    assignment = rf"(?im)^[ \t]*{key}version[ \t]*=[ \t]*"
+    pin = re.search(rf"{assignment}{quote}({VERSION}){quote}$", text)
+    releases = re.findall(rf"(?im)^[ \t]*{key}release[ \t]*=[ \t]*(.*)$", text)
+    if not pin or len(re.findall(assignment, text)) != 1:
+        raise ValueError(f"Expected one SDK version pin in {name}")
+    if releases != [f'"{REPOSITORY}/releases/download/v$version"']:
+        raise ValueError(f"Unexpected release URL in {name}")
+    return pin
+
+
+def public_version(root=ROOT):
+    """Check user-facing links against the SDK currently offered by both scripts."""
+    pins = {installer_pin(name, (root / name).read_text(encoding="utf-8"))[1] for name in INSTALLERS}
+    if len(pins) != 1:
+        raise ValueError("Public installer versions differ")
+    published = pins.pop()
+    base = f"{REPOSITORY}/releases/download/v{published}/"
+    allowed = {*INSTALLERS, "SHA256SUMS", f"csharpx-{published.split('-')[0]}.vsix",
+               f"CSharpX.Routing.{published}.csxxpkg"}
+    allowed.update(f"csharpx-sdk-{published}-{host}.zip" for host in TARGETS.values())
+    downloads = {base + name for name in allowed}
+    for doc in ("README.md", "docs/install.md"):
+        text = (root / doc).read_text(encoding="utf-8")
+        urls = re.findall(r"[^\s(`]*/releases/download/[^\s)`]+", text)
+        tags = re.findall(rf"{re.escape(REPOSITORY)}/releases/tag/([^\s)]+)", text)
+        sources = re.findall(rf"{re.escape(REPOSITORY)}/blob/([^/]+)/install\.(?:sh|ps1)", text)
+        if (set(tags + sources) != {f"v{published}"} or not tags or
+                not all(base + name in urls for name in INSTALLERS) or not set(urls) <= downloads):
+            raise ValueError(f"Missing or stale public release URL in {doc}")
+    return published
+
+
+def candidate_installers():
+    """Render the exact bytes used for clean installs, staging and site checks."""
+    public_version()
+    candidate = version()
+    scripts = {}
+    for name in INSTALLERS:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        pin = installer_pin(name, text)
+        text = text[:pin.start(1)] + candidate + text[pin.end(1):]
+        if installer_pin(name, text)[1] != candidate:
+            raise ValueError(f"Failed to pin {name} to {candidate}")
+        scripts[name] = text.encode("utf-8")
+    return scripts
+
+
+def installers(output):
+    """Write the candidate scripts only into a fresh, isolated directory."""
+    scripts = candidate_installers()
+    output.mkdir()
+    for name, data in scripts.items():
+        (output / name).write_bytes(data)
+    return [output / name for name in scripts]
 
 
 def sdk_name(key):

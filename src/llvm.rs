@@ -12,6 +12,7 @@ mod exceptions;
 mod faults;
 mod gc;
 mod library;
+mod numbers;
 mod objects;
 mod shared;
 mod tasks;
@@ -140,8 +141,8 @@ fn ty(t: &Type) -> String {
         Type::Void => "void",
         Type::Bool => "i1",
         Type::Byte => "i8",
-        Type::Int => "i32",
-        Type::Long => "i64",
+        Type::Int | Type::UInt => "i32",
+        Type::Long | Type::ULong => "i64",
         Type::Enum(def) => {
             if def.wide {
                 "i64"
@@ -587,21 +588,13 @@ impl Emitter {
             }
             ExprKind::Widen(e) => {
                 let arg = self.expr(e);
-                let op = if e.ty == Type::Byte {
-                    if expr.ty.floating() { "uitofp" } else { "zext" }
-                } else if expr.ty == Type::Long {
-                    "sext"
-                } else if e.ty == Type::Float {
-                    "fpext"
-                } else {
-                    "sitofp"
-                };
-                self.value(format_args!("{op} {} {arg} to {t}", ty(&e.ty)))
+                self.numeric_cast(&e.ty, &expr.ty, arg, false)
             }
             ExprKind::Unary(op, e) => {
                 let arg = self.expr(e);
                 match op.as_str() {
                     "-" if expr.ty.floating() => self.value(format_args!("fneg {t} {arg}")),
+                    "checked-" => self.checked_arithmetic("-", &expr.ty, "0", &arg),
                     "-" => self.value(format_args!("sub {t} 0, {arg}")),
                     "~" | "!" => self.value(format_args!("xor {t} {arg}, -1")),
                     _ => unreachable!("unknown unary operator {op}"),
@@ -796,8 +789,10 @@ impl Emitter {
             // Only compound updates retain a byte lvalue in HIR.
             let wide = self.value(format_args!("zext i8 {left} to i32"));
             let result = self.binary(op, &Type::Int, wide, b);
-            return self.value(format_args!("trunc i32 {result} to i8"));
+            return self.numeric_cast(&Type::Int, lhs, result, op.starts_with("checked"));
         }
+        let checked = op.starts_with("checked");
+        let op = op.strip_prefix("checked").unwrap_or(op);
         let t = ty(lhs);
         if op == "??" {
             let flag = self.value(format_args!("icmp eq ptr {left}, null"));
@@ -868,10 +863,17 @@ impl Emitter {
             };
             return self.value(format_args!("{op} {t} {left}, {right}"));
         }
+        if checked && matches!(op, "+" | "-" | "*") {
+            return self.checked_arithmetic(op, lhs, &left, &right);
+        }
         if matches!(op, "/" | "%") {
-            // Both sdiv and srem have undefined behavior for these inputs.
             let zero = self.value(format_args!("icmp eq {t} {right}, 0"));
             self.fault_if(&zero, "System.DivideByZeroException", "division by zero");
+            if lhs.unsigned() {
+                let instruction = if op == "/" { "udiv" } else { "urem" };
+                return self.value(format_args!("{instruction} {t} {left}, {right}"));
+            }
+            // Both sdiv and srem have undefined behavior at MinValue / -1.
             let min = if *lhs == Type::Int {
                 i32::MIN as i64
             } else {
@@ -887,9 +889,9 @@ impl Emitter {
             );
         } else if matches!(op, "<<" | ">>" | ">>>") {
             // C# takes the low five or six bits of an int shift count.
-            let mask = if *lhs == Type::Int { 31 } else { 63 };
+            let mask = if t == "i32" { 31 } else { 63 };
             right = self.value(format_args!("and i32 {right}, {mask}"));
-            if *lhs == Type::Long {
+            if t == "i64" {
                 right = self.value(format_args!("zext i32 {right} to i64"));
             }
         }
@@ -903,10 +905,15 @@ impl Emitter {
             "|" => "or",
             "^" => "xor",
             "<<" => "shl",
+            ">>" if lhs.unsigned() => "lshr",
             ">>" => "ashr",
             ">>>" => "lshr",
             "==" => "icmp eq",
             "!=" => "icmp ne",
+            "<" if lhs.unsigned() => "icmp ult",
+            "<=" if lhs.unsigned() => "icmp ule",
+            ">" if lhs.unsigned() => "icmp ugt",
+            ">=" if lhs.unsigned() => "icmp uge",
             "<" => "icmp slt",
             "<=" => "icmp sle",
             ">" => "icmp sgt",

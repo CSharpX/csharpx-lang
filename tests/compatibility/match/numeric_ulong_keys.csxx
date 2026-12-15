@@ -1,0 +1,10 @@
+using System;
+
+var map = new System.Collections.Generic.Dictionary<ulong, string>();
+map[0UL] = "zero";
+map[4294967296UL] = "upper";
+map[18446744073709551615UL] = "max";
+Console.WriteLine(map.Count);
+Console.WriteLine(map[0UL]);
+Console.WriteLine(map[4294967296UL]);
+Console.WriteLine(map[18446744073709551615UL]);

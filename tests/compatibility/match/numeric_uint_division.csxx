@@ -1,0 +1,11 @@
+using System;
+
+uint hi = 4294967295u;
+uint zero = 0u;
+uint one = 1u;
+Console.WriteLine(hi / 2u);
+Console.WriteLine(hi % 2u);
+try { Console.WriteLine(hi / zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }
+try { Console.WriteLine(one % zero); }
+catch (DivideByZeroException) { Console.WriteLine("DivideByZeroException"); }

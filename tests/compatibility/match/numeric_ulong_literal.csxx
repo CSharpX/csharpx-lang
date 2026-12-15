@@ -1,0 +1,5 @@
+using System;
+
+Console.WriteLine(0UL);
+Console.WriteLine(18446744073709551615UL);
+Console.WriteLine(0xffff_ffff_ffff_ffffLU);

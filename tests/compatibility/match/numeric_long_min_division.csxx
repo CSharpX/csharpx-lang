@@ -1,0 +1,8 @@
+using System;
+
+long x = -9223372036854775808L;
+long y = -1L;
+try { Console.WriteLine(x / y); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(x % y); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }

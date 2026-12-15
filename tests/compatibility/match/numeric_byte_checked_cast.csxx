@@ -1,0 +1,10 @@
+using System;
+
+int x = -1;
+int y = 255;
+int z = 256;
+try { Console.WriteLine(checked((byte)x)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked((byte)y));
+try { Console.WriteLine(checked((byte)z)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }

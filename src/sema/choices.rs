@@ -42,8 +42,28 @@ impl Checker<'_> {
             .ok_or_else(|| anyhow!("{loc}: error CSXX2003: incompatible branches '{a}' and '{b}'"))
     }
 
+    // Unlike ??, a conditional can convert its selected array to a view.
+    fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+        if a.view_of(b) {
+            return Ok(a.clone());
+        }
+        if b.view_of(a) {
+            return Ok(b.clone());
+        }
+        self.result_type(loc, a, b)
+    }
+
     pub(super) fn choice(&self, loc: &Loc, test: Expr, yes: Expr, no: Expr) -> Result<Expr> {
-        let ty = self.result_type(loc, &yes.ty, &no.ty)?;
+        // Conditional expressions allow constant conversions when neither
+        // branch type widens to the other. Best-common-type inference for
+        // switch arms and implicitly typed arrays does not.
+        let ty = if numbers::implicit_constant(&yes, &no.ty) && !widens(&no.ty, &yes.ty) {
+            no.ty.clone()
+        } else if numbers::implicit_constant(&no, &yes.ty) && !widens(&yes.ty, &no.ty) {
+            yes.ty.clone()
+        } else {
+            self.branch_type(loc, &yes.ty, &no.ty)?
+        };
         let yes = self.convert(loc, yes, ty.clone())?;
         let no = self.convert(loc, no, ty.clone())?;
         Ok(Expr {
@@ -71,7 +91,7 @@ impl Checker<'_> {
         } else {
             let initial = self.result_type(loc, &fallback.ty, &fallback.ty)?;
             values.iter().try_fold(initial, |ty, (_, value)| {
-                self.result_type(loc, &ty, &value.ty)
+                self.branch_type(loc, &ty, &value.ty)
             })?
         };
         let mut result = self.convert(loc, fallback, ty.clone())?;

@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 import shutil
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -56,24 +55,13 @@ def prepare(inputs, output):
     if package["name"] != "CSharpX.Routing" or package["version"] != version:
         raise ValueError("Invalid routing package")
     files.extend([vsix, routes])
-    for name in ("install.sh", "install.ps1"):
-        script = ROOT / name
-        if not re.search(rf"(?m)^\s*\$?version\s*=\s*['\"]?{re.escape(version)}['\"]?\s*$",
-                         script.read_text(encoding="utf-8")):
-            raise ValueError(f"Stale release pin in {name}")
-        files.append(script)
-    for doc in ("README.md", "docs/install.md"):
-        content = (ROOT / doc).read_text(encoding="utf-8")
-        urls = re.findall(r"/releases/download/([^/\s]+)/([a-zA-Z0-9_.-]+)", content)
-        if not urls or any(tag != f"v{version}" or name not in {f.name for f in files} | {"SHA256SUMS"}
-                           for tag, name in urls):
-            raise ValueError(f"Missing or stale release URL in {doc}")
     if output.exists():
         raise ValueError(f"Use a fresh output directory: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as directory:
         staging = Path(directory) / "assets"
         staging.mkdir()
+        files.extend(packages.installers(Path(directory) / "installers"))
         formula, _, local_manifest = packages.generate(inputs, Path(directory) / "packages")
         files.extend([formula, local_manifest])
         checksums = []

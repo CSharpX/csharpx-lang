@@ -65,7 +65,7 @@ impl Context<'_> {
                     None
                 }
             }
-            E::Integer(s) => Some(if s.ends_with(['l', 'L']) { Long } else { Int }),
+            E::Integer(s) => Some(crate::sema::numbers::literal(&at, s, false)?.ty),
             E::Float(s) => Some(if s.ends_with(['f', 'F']) {
                 Float
             } else {
@@ -75,7 +75,7 @@ impl Context<'_> {
             E::String(_) => Some(Type::String),
             E::Null => Some(Type::Null),
             E::Default(t) => t.clone().or_else(|| expected.cloned()),
-            E::TypeName(t) | E::EnumValue(t, _) => Some(t.clone()),
+            E::TypeName(t) | E::ScalarConstant(t, _) => Some(t.clone()),
             E::Cast(t, x) => {
                 self.expr(x, None)?;
                 Some(t.clone())
@@ -175,11 +175,23 @@ impl Context<'_> {
                 self.vars.remove(id);
                 result
             }
+            E::Unary(op, x) if matches!(op.as_str(), "checked" | "unchecked") => {
+                let saved = self.overflow.replace(op == "checked");
+                let t = self.expr(x, expected)?;
+                self.overflow = saved;
+                t
+            }
             E::Unary(op, x) => {
+                if op == "-"
+                    && let E::Integer(s) = &x.kind
+                {
+                    return Ok(Some(crate::sema::numbers::literal(&at, s, true)?.ty));
+                }
                 let inner = self.expr(x, None)?;
                 match (op.as_str(), inner) {
                     ("await", Some(Type::Task(t))) => Some(*t),
                     ("!", _) => Some(Bool),
+                    ("-", Some(Type::UInt)) => Some(Long),
                     ("+" | "-" | "~", Some(Type::Byte)) => Some(Int),
                     (_, other) => other,
                 }
@@ -188,6 +200,7 @@ impl Context<'_> {
                 let t = self.expr(owner, None)?;
                 self.expr(i, None)?;
                 match &t {
+                    Some(view) if view.byte_view() => Some(Type::Byte),
                     Some(Type::Generic(n, args)) if n == stdlib::LOOKUP => args
                         .get(1)
                         .map(|t| named(stdlib::SEQUENCE, vec![t.clone()])),
@@ -203,7 +216,16 @@ impl Context<'_> {
             }
             E::Choice(test, a, b) => {
                 self.expr(test, None)?;
-                common(self.expr(a, expected)?, self.expr(b, expected)?)
+                let left = self.expr(a, expected)?;
+                let right = self.expr(b, expected)?;
+                let constant_target = |value: &Expr, target: Option<&Type>| {
+                    let ty = target.filter(|t| matches!(t, Type::UInt | Type::ULong))?;
+                    let value = crate::sema::enums::constant_operand(value)?;
+                    crate::sema::numbers::implicit_constant(&value, ty).then(|| ty.clone())
+                };
+                common(left.clone(), right.clone())
+                    .or_else(|| constant_target(a, right.as_ref()))
+                    .or_else(|| constant_target(b, left.as_ref()))
             }
             E::Switch(arms, other) => {
                 let mut ty = None;
@@ -239,14 +261,14 @@ impl Context<'_> {
                 // A predicate such as x => x > 1 only fits numeric inputs.
                 // An unknown operand cannot establish the other overload's
                 // return type merely because the operator returns bool.
-                if self.probe_budget < PROBE_BUDGET {
-                    let (Some(a), Some(b)) = (&lhs, &rhs) else {
-                        return Ok(None);
-                    };
-                    if let Some(result) = crate::sema::primitive_binary(&at, op, plain(a), plain(b))
+                if let (Some(left), Some(right)) = (&lhs, &rhs) {
+                    if let Some(result) =
+                        crate::sema::primitive_binary(&at, op, (plain(left), a), (plain(right), b))
                     {
                         return Ok(result.ok());
                     }
+                } else if self.probe_budget < PROBE_BUDGET {
+                    return Ok(None);
                 }
                 match (op.as_str(), &lhs, &rhs) {
                     ("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||", _, _) => Some(Bool),
@@ -758,6 +780,7 @@ impl Context<'_> {
 fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
     use Type::*;
     match (plain(owner), name) {
+        (ty, "Slice") if ty.byte_view() => Some(ty.clone()),
         (String, "StartsWith" | "EndsWith" | "Contains" | "Equals") => Some(Bool),
         (String, "IndexOf") => Some(Int),
         (
@@ -789,8 +812,10 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
         (Struct(n), "Parse") => match n.as_str() {
             "byte" | "System.Byte" => Some(Byte),
-            "int" => Some(Int),
-            "long" => Some(Long),
+            "int" | "System.Int32" => Some(Int),
+            "long" | "System.Int64" => Some(Long),
+            "uint" | "System.UInt32" => Some(UInt),
+            "ulong" | "System.UInt64" => Some(ULong),
             "float" => Some(Float),
             "double" => Some(Double),
             _ => None,

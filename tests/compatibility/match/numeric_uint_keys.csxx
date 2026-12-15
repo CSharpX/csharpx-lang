@@ -1,0 +1,10 @@
+using System;
+
+var map = new System.Collections.Generic.Dictionary<uint, string>();
+map[0u] = "zero";
+map[4294967295u] = "max";
+map[2147483648u] = "top bit";
+Console.WriteLine(map.Count);
+Console.WriteLine(map[0u]);
+Console.WriteLine(map[4294967295u]);
+Console.WriteLine(map[2147483648u]);

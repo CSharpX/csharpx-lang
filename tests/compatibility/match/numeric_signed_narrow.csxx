@@ -1,0 +1,6 @@
+using System;
+
+long x = 4294967295L;
+long y = -2147483649L;
+Console.WriteLine((int)x);
+Console.WriteLine((int)y);

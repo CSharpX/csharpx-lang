@@ -45,9 +45,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             .combine(expression(c, calls))
             .combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
-        ObjectField(obj, _) | Length(obj) => expression(obj, calls),
-        Unary(_, obj)
-        | Field(obj, _)
+        ObjectField(obj, _) | Length(obj) | Unary(_, obj) => expression(obj, calls),
+        Field(obj, _)
         | AsInterface(obj)
         | IsInstance(obj, _)
         | Borrow(obj)
@@ -144,7 +143,10 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         | ObjectField(..)
         | InstanceCall(..)
         | Item { .. } => true,
-        Binary(op, ..) | Assign { op: Some(op), .. } => matches!(op.as_str(), "/" | "%"),
+        Unary(op, _) | Binary(op, ..) | Assign { op: Some(op), .. } => {
+            op.starts_with("checked") || matches!(op.as_str(), "/" | "%")
+        }
+        Builtin(Op::ScalarText, args) => args.len() == 2,
         Builtin(op, _) => matches!(
             op,
             Op::Spawn(_)
@@ -166,6 +168,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::Rank
                 | Op::Dimension
                 | Op::Abs
+                | Op::CheckedNumericCast
                 | Op::Parse
                 | Op::DecodeUtf8
                 | Op::ReadBytes
@@ -245,7 +248,14 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(Op::Print { .. }, args) => args.first().is_some_and(|a| {
             matches!(
                 a.ty,
-                Type::Enum(_) | Type::Byte | Type::Int | Type::Long | Type::Float | Type::Double
+                Type::Enum(_)
+                    | Type::Byte
+                    | Type::Int
+                    | Type::Long
+                    | Type::UInt
+                    | Type::ULong
+                    | Type::Float
+                    | Type::Double
             )
         }),
         _ => false,

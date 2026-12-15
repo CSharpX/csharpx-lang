@@ -1,0 +1,8 @@
+using System;
+
+int x = 2147483647;
+int n = 0;
+try { checked { x++; } }
+catch (OverflowException) { n++; }
+Console.WriteLine(n);
+Console.WriteLine(x);

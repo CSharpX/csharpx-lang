@@ -59,6 +59,25 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
+## Try 0.20 from source
+
+The installers above deliver the published **0.19 preview**. To try the
+new compiler, [build from source](#build-from-source) and run the commands
+below from this checkout.
+
+```sh
+cargo build --release --locked
+target/release/csxx run examples/FrameInspector --release
+target/release/csxx test examples/FrameInspector
+```
+
+[FrameInspector](examples/FrameInspector/README.md) reads a PNG header,
+verifies its CRC32 and checks a 64-bit buffer size. It uses
+[`uint`, `ulong` and checked arithmetic](docs/numerics.md) with an
+[array-backed `ReadOnlySpan<byte>`](docs/byte-views.md). The
+[ByteViews example](examples/ByteViews/Program.csxx) shows how a slice
+reflects later writes to the original array.
+
 ## What's in the preview
 
 The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.

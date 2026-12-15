@@ -1,0 +1,23 @@
+using System;
+
+uint u = 1u;
+int i = -2;
+byte b = 1;
+Console.WriteLine(Select.Kind(u + i));
+Console.WriteLine(Select.Kind(u + 1));
+Console.WriteLine(Select.Kind(u + b));
+Console.WriteLine(Select.Kind(-u));
+Console.WriteLine(Select.Kind(u + 1UL));
+Console.WriteLine(Select.Kind(2147483648));
+Console.WriteLine(Select.Kind(4294967296u));
+Console.WriteLine(Select.Kind(4294967296));
+Console.WriteLine(Select.Kind(0xFFFFFFFF));
+Console.WriteLine(Select.Kind(1));
+
+static class Select
+{
+    public static string Kind(uint n) => "uint";
+    public static string Kind(int n) => "int";
+    public static string Kind(ulong n) => "ulong";
+    public static string Kind(long n) => "long";
+}

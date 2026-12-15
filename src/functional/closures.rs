@@ -53,6 +53,8 @@ impl Context<'_> {
                                 | "string"
                                 | "int"
                                 | "long"
+                                | "uint"
+                                | "ulong"
                                 | "double"
                                 | "float"
                         ))
@@ -232,6 +234,8 @@ impl Context<'_> {
                 !l.is_static,
                 "{at}: error CSXX2025: a static lambda cannot capture '{id}'"
             );
+            // Read-only and uninitialized bindings skip capture cell creation.
+            b.check_capture(at, &id)?;
             ensure!(
                 !b.uninitialized,
                 "{at}: error CSXX2025: initialize '{id}' at its declaration before capture"
@@ -268,6 +272,7 @@ impl Context<'_> {
             linq: self.linq,
             in_lambda: true,
             forwarding: forwarding && self.probe_budget == PROBE_BUDGET,
+            overflow: self.overflow,
             probe_budget: self.probe_budget,
             result: ret.clone(),
             observed: None,
@@ -314,7 +319,8 @@ impl Context<'_> {
         };
         self.require_template(at, &target);
         c.interfaces.push((at.clone(), target.clone()));
-        c.methods.push(invoke(at, params, ret, l.body));
+        c.methods
+            .push(invoke(at, params, ret, self.closure_body(l.body)));
         super::multicast::metadata(
             &mut c,
             &target,

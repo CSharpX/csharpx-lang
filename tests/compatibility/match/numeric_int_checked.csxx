@@ -1,0 +1,15 @@
+using System;
+
+int hi = 2147483647;
+int lo = -2147483648;
+int one = 1;
+try { Console.WriteLine(checked(hi + one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(lo - one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(hi * 2)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(-lo)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked(hi - one));
+Console.WriteLine(checked(one << 31));

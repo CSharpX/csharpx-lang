@@ -1,0 +1,8 @@
+using System;
+
+int i = -1;
+long l = -1L;
+Console.WriteLine(i >>> 1);
+Console.WriteLine(i >>> 32);
+Console.WriteLine(l >>> 1);
+Console.WriteLine(l >>> 64);

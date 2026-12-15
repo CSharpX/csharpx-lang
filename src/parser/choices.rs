@@ -460,7 +460,7 @@ fn pattern_key(test: &Expr, source: &str) -> String {
         match kind {
             E::Integer(text) => {
                 let raw = text.replace('_', "").to_ascii_lowercase();
-                let digits = raw.trim_end_matches('l');
+                let digits = raw.trim_end_matches(['u', 'l']);
                 let (base, digits) = if let Some(n) = digits.strip_prefix("0x") {
                     (16, n)
                 } else if let Some(n) = digits.strip_prefix("0b") {

@@ -1,0 +1,10 @@
+using System;
+
+int x = -8;
+int one = 1;
+Console.WriteLine(x >> 1);
+Console.WriteLine(one << 31);
+Console.WriteLine(one << 32);
+Console.WriteLine(one << 33);
+Console.WriteLine(one << -1);
+Console.WriteLine(x >> -1);

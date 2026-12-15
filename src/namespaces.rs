@@ -261,12 +261,12 @@ impl Resolver<'_> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if let Some(resolved) = self.lookup(loc, name)? {
-                    if resolved == "System.Byte" {
+                    if let Some(integer) = Type::integer_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
-                            "{loc}: error CSXX2014: byte has no type parameters"
+                            "{loc}: error CSXX2014: {integer} has no type parameters"
                         );
-                        *ty = Type::Byte;
+                        *ty = integer;
                         return Ok(());
                     }
                     if resolved.starts_with("System.") {
@@ -281,6 +281,18 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     *name = resolved;
+                }
+                if name == stdlib::READONLY_SPAN {
+                    if let Type::Generic(_, args) = ty
+                        && let [t] = args.as_mut_slice()
+                    {
+                        self.ty(loc, t)?;
+                        if *t == Type::Byte {
+                            *ty = Type::Struct(stdlib::BYTE_VIEW.into());
+                            return Ok(());
+                        }
+                    }
+                    bail!("{loc}: error CSXX2028: only System.ReadOnlySpan<byte> is supported");
                 }
                 if matches!(
                     name.as_str(),
@@ -398,7 +410,7 @@ impl Resolver<'_> {
                 }
             }
             S::Expr(value) | S::Return(Some(value)) => self.expr(value)?,
-            S::Unsafe(body) => self.stmt(body)?,
+            S::Unsafe(body) | S::Overflow(_, body) => self.stmt(body)?,
             S::Do(test, yes) | S::While(test, yes) | S::If(test, yes, _) => {
                 self.expr(test)?;
                 self.stmt(yes)?;
@@ -456,8 +468,10 @@ impl Resolver<'_> {
     }
 
     fn scalar_constant(&self, loc: &Loc, owner: &str, member: &str) -> Result<Option<E>> {
-        if owner == "byte" {
-            return Ok(E::byte_bound(loc, member));
+        if !owner.contains('.')
+            && let Some(ty) = Type::integer_alias(owner)
+        {
+            return Ok(E::integer_bound(ty, member));
         }
         if self
             .values
@@ -469,8 +483,8 @@ impl Resolver<'_> {
         let Some(name) = self.lookup(loc, owner)? else {
             return Ok(None);
         };
-        if name == "System.Byte" {
-            return Ok(E::byte_bound(loc, member));
+        if let Some(ty) = Type::integer_alias(&name) {
+            return Ok(E::integer_bound(ty, member));
         }
         let Some(ty @ Type::Enum(def)) = self.enum_type(&name)? else {
             return Ok(None);
@@ -481,7 +495,7 @@ impl Resolver<'_> {
                 def.name
             );
         };
-        Ok(Some(E::EnumValue(ty.clone(), *value)))
+        Ok(Some(E::ScalarConstant(ty.clone(), *value)))
     }
 
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
@@ -504,7 +518,7 @@ impl Resolver<'_> {
                 self.stmt(&mut lambda.body)?;
                 self.values.pop();
             }
-            E::EnumValue(..) => {}
+            E::ScalarConstant(..) => {}
             E::Cast(ty, value) => {
                 self.ty(loc, ty)?;
                 self.expr(value)?;
@@ -554,6 +568,12 @@ impl Resolver<'_> {
                     e.kind = value;
                 } else {
                     self.expr(owner)?;
+                    if member == "Empty"
+                        && let E::TypeName(t) = &owner.kind
+                        && t.byte_view()
+                    {
+                        e.kind = E::Default(Some(t.clone()));
+                    }
                 }
             }
             E::Switch(arms, other) => {
@@ -658,7 +678,7 @@ impl Resolver<'_> {
                     let first = owner.split('.').next().unwrap();
                     if matches!(
                         first,
-                        "byte" | "int" | "long" | "float" | "double" | "string"
+                        "byte" | "int" | "long" | "uint" | "ulong" | "float" | "double" | "string"
                     ) {
                         e.qualifier = Some(Qualifier::Predefined);
                     } else if self.values.iter().any(|scope| scope.contains(first)) {

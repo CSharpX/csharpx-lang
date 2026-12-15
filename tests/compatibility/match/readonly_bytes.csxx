@@ -1,0 +1,33 @@
+using System;
+
+byte[] bytes = [0, 0x43, 0x58, 255];
+ReadOnlySpan<byte> all = bytes;
+var prefix = new ReadOnlySpan<byte>(bytes, 1, 2);
+var nested = new ReadOnlySpan<byte>(bytes).Slice(1).Slice(0, 2);
+Console.WriteLine($"{all.Length} {prefix.Length} {nested[1]}");
+Console.WriteLine(Views.Sum(prefix));
+bytes[2] = 42;
+Console.WriteLine(nested[1]);
+Console.WriteLine(Views.Sum(bytes));
+Console.WriteLine(Views.Kind(bytes));
+Console.WriteLine(Views.Kind(all));
+ReadOnlySpan<byte> empty = default;
+Console.WriteLine(empty.Length);
+Console.WriteLine(empty.IsEmpty);
+Console.WriteLine(all.Slice(all.Length, 0).IsEmpty);
+try { Console.WriteLine(prefix[2]); }
+catch (IndexOutOfRangeException) { Console.WriteLine("index"); }
+try { Console.WriteLine(all.Slice(1, 2147483647).Length); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("range"); }
+
+static class Views
+{
+    public static int Sum(ReadOnlySpan<byte> data)
+    {
+        int total = 0;
+        foreach (var b in data) total += b;
+        return total;
+    }
+    public static string Kind(byte[] data) => "array";
+    public static string Kind(ReadOnlySpan<byte> data) => "view";
+}

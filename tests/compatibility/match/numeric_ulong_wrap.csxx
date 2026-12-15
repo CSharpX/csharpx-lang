@@ -1,0 +1,11 @@
+using System;
+
+ulong hi = 18446744073709551615UL;
+ulong zero = 0UL;
+ulong one = 1UL;
+Console.WriteLine(hi + one);
+Console.WriteLine(zero - one);
+Console.WriteLine(hi * 2UL);
+Console.WriteLine(hi > zero);
+Console.WriteLine(hi < one);
+Console.WriteLine(~zero);

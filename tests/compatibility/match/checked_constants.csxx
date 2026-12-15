@@ -1,0 +1,20 @@
+using System;
+
+Console.WriteLine(unchecked((uint)(-2.0 + 1)));
+Console.WriteLine(unchecked((int)(0.0 / 0.0)));
+Console.WriteLine((uint)(1.9 - 2));
+Console.WriteLine(checked((int)(16777216.0f + 1.0f)));
+bool select = true;
+uint u = uint.MaxValue;
+ulong v = ulong.MaxValue;
+uint a = select ? u : 1 + 2;
+ulong b = select ? v : 42L;
+Console.WriteLine(a);
+Console.WriteLine(b);
+byte small = 3;
+var c = select ? small : 1;
+Console.WriteLine(c + 255);
+Console.WriteLine(small * small);
+unchecked { Console.WriteLine(u * u); }
+try { checked { Console.WriteLine(u * u); } }
+catch (OverflowException) { Console.WriteLine("product"); }

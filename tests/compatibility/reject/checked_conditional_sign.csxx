@@ -1,0 +1,3 @@
+uint x = 1u;
+int y = 1;
+var z = true ? x : y;

@@ -49,6 +49,12 @@ def verify_winget(sdk, manifests, bundle, schemas):
 
 
 def verify(assets, output, schemas):
+    # A four-ZIP input needs no installers. On the staged release require
+    # both scripts and compare every byte to the clean-install candidates.
+    if any((assets / name).exists() for name in (*packages.INSTALLERS, "csharpx.rb")):
+        for name, data in packages.candidate_installers().items():
+            require((assets / name).is_file() and (assets / name).read_bytes() == data,
+                    f"Missing or stale staged {name}")
     formula, manifests, bundle = packages.generate(assets, output)
     text = formula.read_text(encoding="utf-8")
     for key in ("mac_arm", "mac_intel", "linux"):
@@ -60,6 +66,44 @@ def verify(assets, output, schemas):
     if shutil.which("ruby"):
         subprocess.run(["ruby", "-c", str(formula)], check=True, timeout=30)
     verify_winget(assets / packages.sdk_name("windows"), manifests, bundle, schemas)
+
+
+def check_installers(folder):
+    public = packages.public_version()
+    candidate = packages.version()
+    originals = {name: (packages.ROOT / name).read_bytes() for name in packages.INSTALLERS}
+    paths = packages.installers(folder / "candidate")
+    require({p.name for p in paths} == originals.keys(), "Missing installer")
+    for path in paths:
+        original = originals[path.name]
+        require((packages.ROOT / path.name).read_bytes() == original, "Changed the public installer")
+        require(path.read_bytes() == original.replace(public.encode(), candidate.encode(), 1),
+                f"Unexpected changes to candidate {path.name}")
+
+    # Reject public version drift even while the candidate version differs.
+    checkout = folder / "public"
+    (checkout / "docs").mkdir(parents=True)
+    for name in (*packages.INSTALLERS, "README.md", "docs/install.md"):
+        shutil.copyfile(packages.ROOT / name, checkout / name)
+    require(packages.public_version(checkout) == public, "Unexpected public SDK version")
+    for name, old, new in (
+        ("install.ps1", public, "0.0.0-stale"),
+        ("install.sh", f"version={public}", f"version={public}\nversion={public}"),
+        ("install.ps1", packages.REPOSITORY, "https://example.org"),
+        ("README.md", f"/v{public}/install.ps1", "/v0.0.0-stale/install.ps1"),
+        ("README.md", "/SHA256SUMS", "/missing.zip"),
+        ("docs/install.md", f"/v{public}/install.sh", "/v0.0.0-stale/install.sh"),
+    ):
+        path = checkout / name
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+        try:
+            packages.public_version(checkout)
+        except ValueError:
+            path.write_text(text, encoding="utf-8")
+        else:
+            raise SystemExit(f"Failed to reject invalid public {name}")
+    print(f"Verified public v{public} and candidate v{candidate} installers.")
 
 
 def fixtures(assets):
@@ -85,6 +129,17 @@ def reject_invalid(assets, output, sums):
         else:
             raise SystemExit(f"Failed to reject invalid {reason}")
 
+    for name in packages.INSTALLERS:
+        script = assets / name
+        data = script.read_bytes()
+        script.write_bytes(data + b"# unexpected edit\n")
+        try:
+            verify(assets, output, None)
+        except SystemExit as error:
+            require(f"stale staged {name}" in str(error), f"Unexpected error: {error}")
+        else:
+            raise SystemExit(f"Accepted modified {name}")
+        script.write_bytes(data)
     checksums = assets / "SHA256SUMS"
     for invalid in (sums + sums, sums[1:], "0" * 64 + sums[64:]):
         checksums.write_text(invalid, encoding="utf-8")
@@ -114,8 +169,11 @@ def main():
             verify(args.assets, root, args.schemas)
             print("Verified Homebrew and WinGet packages for four SDKs.")
         else:
+            check_installers(root)
             assets = root / "assets"
             sums = fixtures(assets)
+            for name in packages.INSTALLERS:
+                shutil.copyfile(root / "candidate" / name, assets / name)
             (assets / "SHA256SUMS").write_text(sums, encoding="utf-8")
             verify(assets, root, args.schemas)
             reject_invalid(assets, root, sums)

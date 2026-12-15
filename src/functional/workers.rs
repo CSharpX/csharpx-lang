@@ -109,6 +109,7 @@ impl Context<'_> {
         if !usage.captured {
             return Ok(false);
         }
+        b.check_capture(at, id)?;
         if !usage.shared {
             return Ok(true);
         }
@@ -203,6 +204,8 @@ impl Context<'_> {
                 !l.is_static,
                 "{at}: error CSXX2027: a static worker cannot capture '{id}'"
             );
+            // Read-only and uninitialized bindings skip capture cell creation.
+            b.check_capture(at, &id)?;
             ensure!(
                 !b.uninitialized,
                 "{at}: error CSXX2027: initialize '{id}' at its declaration before capture"
@@ -241,6 +244,7 @@ impl Context<'_> {
             linq: self.linq,
             in_lambda: true,
             forwarding: false,
+            overflow: self.overflow,
             probe_budget: self.probe_budget,
             result: target.clone(),
             observed: None,
@@ -265,7 +269,7 @@ impl Context<'_> {
             l.body.kind = S::Expr(value);
         }
         let task = Type::Task(Box::new(result));
-        let mut entry = invoke(at, params, task.clone(), l.body);
+        let mut entry = invoke(at, params, task.clone(), self.closure_body(l.body));
         entry.name = "#run".into();
         entry.instance = false;
         entry.is_async = true;

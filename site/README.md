@@ -17,10 +17,13 @@ Without a release manifest, the site shows development docs and suppresses previ
 - `version` is the Cargo version without a leading v. `commit` is the full lowercase Git SHA.
 - `published_at` is an ISO timestamp. `run_id` is the integer ID of the tested workflow run.
 - Each object in `assets` has `name`, `size` in bytes and a hexadecimal `sha256`. All download URLs derive from the official repository, tag and asset names.
+- The website checks the installer sizes and SHA-256 digests against the copies generated for the candidate SDK. It updates the commands from the public README to the verified tag in the rendered site. The checked-in scripts and README keep their public pins throughout staging.
 - Set `compatibility` to true only after the full Roslyn comparison passed on that commit. Set `homebrew` to true only after verifying the published tap.
 
 ## Performance inputs
 
-Optionally pass `--benchmarks DIR`. Include a `source.json` with a full `commit` and optional `platform` plus the named 0.19 JSON reports listed in [metrics.py](metrics.py). Use one measured source revision per directory. If its commit differs from the release, results appear in a separate snapshot section and the home page withholds performance claims.
+Optionally pass `--benchmarks DIR` to a local build. Include `source.json` with the full Git `commit`, exact Cargo `version` and optional `platform`. Keep one measured SDK per directory. Only results matching both the release commit and SDK version can appear on the home page. Earlier measurements remain visible on the benchmarks page with their original version and revision. Old local inputs without a version can only supply historical 0.19 reports.
+
+Release publication checks the SHA-256 of `csharpx-measurements-<version>.zip` against GitHub and requires the exact release commit and version in `source.json`. The ZIP must also contain one report for each of the five workloads in [metrics.py](metrics.py). Name each report `<workload>-<major>.<minor>-final.json`, for example `log-ab-0.19-final.json` for the 0.19 measurements. Reproduction commands use the measured SDK's filenames. A new release needs fresh measurements from that revision.
 
 The generator includes the complete recognized JSON reports as public downloads. Review them before deployment. Never include secrets, personal paths or raw machine logs. Missing data stays unmeasured. Reproduction commands target a Unix shell with the benchmark dependencies and the tested compiler on PATH.

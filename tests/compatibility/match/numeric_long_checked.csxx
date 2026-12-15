@@ -1,0 +1,14 @@
+using System;
+
+long hi = 9223372036854775807L;
+long lo = -9223372036854775808L;
+long one = 1L;
+try { Console.WriteLine(checked(hi + one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(lo - one)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(hi * 2)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+try { Console.WriteLine(checked(-lo)); }
+catch (OverflowException) { Console.WriteLine("OverflowException"); }
+Console.WriteLine(checked(hi - one));

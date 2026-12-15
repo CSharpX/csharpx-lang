@@ -49,7 +49,7 @@ read only
 ## Expressions and conversions
 
 - An integral constant with value zero converts implicitly to an enum. For other integers, use an explicit cast such as `(Access)raw`. Use `(long)mask` or `(int)mask` to extract a number. Converting between different enum types also requires a cast.
-- A cast may produce a value without a declared member. Constant narrowing must fit the destination. Runtime narrowing keeps the low 32 bits and widening sign-extends.
+- A cast may produce a value without a declared member. By default, constant narrowing must fit the destination and runtime narrowing keeps the low bits. [Checked and unchecked contexts](numerics.md) apply to integral conversions.
 - Values of the same enum support equality, ordering, bitwise operations and subtraction. Subtracting two enum values yields their underlying integer type. Adding or subtracting an underlying integer offset yields an enum. Increment, decrement and bitwise complement are available.
 - A qualified member works as a constant pattern in `is`, `switch` statements and `switch` expressions. Include a fallback for unnamed values.
 - `value.HasFlag(mask)` tests whether every bit in `mask` is set. A zero mask always passes. A mask of another enum type requires an explicit conversion.

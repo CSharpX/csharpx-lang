@@ -24,6 +24,7 @@ declare i64 @csxx_view_integer(ptr, i32, i32)
 declare ptr @csxx_decode_utf8(ptr, i32, i32)
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
+declare ptr @csxx_format_integer(i64, i32, ptr)
 declare ptr @csxx_from_double(double, i32)
 declare ptr @csxx_cancel_new(i64)
 declare void @csxx_cancel(ptr)
@@ -109,6 +110,23 @@ declare ptr @csxx_at(ptr, i32, i64)
 declare i32 @csxx_length(ptr)
 declare ptr @csxx_args(i32, ptr)
 declare void @csxx_fail(ptr) noreturn
+declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.usub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.umul.with.overflow.i32(i32, i32)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
+declare double @llvm.trunc.f64(double)
+declare i32 @llvm.fptosi.sat.i32.f64(double)
+declare i32 @llvm.fptoui.sat.i32.f64(double)
+declare i64 @llvm.fptosi.sat.i64.f64(double)
+declare i64 @llvm.fptoui.sat.i64.f64(double)
 declare double @llvm.sqrt.f64(double)
 declare double @llvm.fabs.f64(double)
 declare float @llvm.fabs.f32(float)
@@ -118,7 +136,28 @@ declare double @llvm.maximum.f64(double, double)
 declare float @llvm.maximum.f32(float, float)
 "#;
 
+// Retain the original C ABI for byte, int and long. A negative code
+// selects the unsigned range at that width for parsing and formatting.
+fn integer_code(kind: &Type) -> i32 {
+    match kind {
+        Type::Byte => 8,
+        Type::Int => 32,
+        Type::Long => 64,
+        Type::UInt => -32,
+        Type::ULong => -64,
+        _ => unreachable!("expected an integral type"),
+    }
+}
+
 impl Emitter {
+    fn integer_text(&mut self, t: &Type, value: String, format: &str) -> String {
+        let n = self.numeric_cast(t, &Type::Long, value, false);
+        let code = integer_code(t);
+        self.value(format_args!(
+            "call ptr @csxx_format_integer(i64 {n}, i32 {code}, ptr {format})"
+        ))
+    }
+
     pub(super) fn stringify(&mut self, t: &Type, v: String) -> String {
         match t {
             Type::Enum(def) => self.enum_text(def, &v),
@@ -128,16 +167,11 @@ impl Emitter {
                 let no = self.literal("False");
                 self.value(format_args!("select i1 {v}, ptr {yes}, ptr {no}"))
             }
-            Type::Byte | Type::Int | Type::Long => {
-                let value = if t == &Type::Byte {
-                    self.value(format_args!("zext i8 {v} to i64"))
-                } else if t == &Type::Int {
-                    self.value(format_args!("sext i32 {v} to i64"))
-                } else {
-                    v
-                };
+            Type::Byte | Type::Int | Type::Long | Type::UInt => {
+                let value = self.numeric_cast(t, &Type::Long, v, false);
                 self.value(format_args!("call ptr @csxx_from_i64(i64 {value})"))
             }
+            Type::ULong => self.integer_text(t, v, "null"),
             Type::Double | Type::Float => {
                 let single = t == &Type::Float;
                 let value = if single {
@@ -235,22 +269,16 @@ impl Emitter {
             }
         }
         let operand = match op {
-            NumericCast => {
-                if *result == Type::Float {
-                    return self.value(format_args!("fptrunc double {} to float", values[0]));
-                }
-                let from = ty(&args[0].ty);
-                if from == t {
-                    return values[0].clone();
-                }
-                let op = if from == "i8" {
-                    "zext"
-                } else if t == "i64" {
-                    "sext"
-                } else {
-                    "trunc"
-                };
-                self.value(format_args!("{op} {from} {} to {t}", values[0]))
+            NumericCast | CheckedNumericCast => self.numeric_cast(
+                &args[0].ty,
+                result,
+                values[0].clone(),
+                matches!(op, CheckedNumericCast),
+            ),
+            ScalarText if values.len() == 2 => {
+                let text = self.integer_text(&args[0].ty, values[0].clone(), &values[1]);
+                self.checked_pointer(&text);
+                text
             }
             ScalarText => self.stringify(&args[0].ty, values[0].clone()),
             HasFlag => {
@@ -725,8 +753,13 @@ impl Emitter {
             )),
             HttpReceive => self.value("call ptr @csxx_http_receive()"),
             TryParse { bits } => {
+                let Type::ByRef(output, true) = &args[1].ty else {
+                    unreachable!("TryParse requires an out parameter")
+                };
+                let code = integer_code(output);
+                debug_assert_eq!(code.abs(), i32::from(bits));
                 let ok = self.value(format_args!(
-                    "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {bits})",
+                    "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {code})",
                     values[0], values[1]
                 ));
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
@@ -788,12 +821,7 @@ impl Emitter {
                 }
             }
             Parse | ViewInteger => {
-                let bits = match result {
-                    Type::Byte => 8,
-                    Type::Int => 32,
-                    Type::Long => 64,
-                    _ => unreachable!("integral parse type"),
-                };
+                let bits = integer_code(result);
                 let n = if matches!(op, ViewInteger) {
                     self.value(format_args!(
                         "call i64 @csxx_view_integer(ptr {}, i32 {}, i32 {bits})",
@@ -805,7 +833,7 @@ impl Emitter {
                         values[0]
                     ))
                 };
-                if bits != 64 {
+                if bits.abs() != 64 {
                     self.value(format_args!("trunc i64 {n} to {t}"))
                 } else {
                     n
@@ -847,11 +875,11 @@ impl Emitter {
                 self.value(format_args!("select i1 {neg}, {t} {abs}, {t} {v}"))
             }
             Min | Max => {
-                let pred = match (result, op) {
-                    (Type::Byte, Min) => "ult",
-                    (Type::Byte, _) => "ugt",
-                    (_, Min) => "slt",
-                    _ => "sgt",
+                let pred = match (result.unsigned(), op) {
+                    (true, Min) => "ult",
+                    (true, _) => "ugt",
+                    (false, Min) => "slt",
+                    (false, _) => "sgt",
                 };
                 let cmp = self.value(format_args!("icmp {pred} {t} {}, {}", values[0], values[1]));
                 self.value(format_args!(

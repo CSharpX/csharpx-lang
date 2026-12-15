@@ -1,0 +1,35 @@
+using System;
+
+int index = 0;
+int rhs = 1;
+uint[] words = [uint.MaxValue, 0u, 7u];
+try { checked { words[index++] += (uint)rhs++; } }
+catch (OverflowException) { Console.WriteLine("add"); }
+Console.WriteLine($"{index} {rhs} {words[0]}");
+try { checked { --words[index++]; } }
+catch (OverflowException) { Console.WriteLine("subtract"); }
+Console.WriteLine($"{index} {words[1]}");
+unchecked
+{
+    Console.WriteLine(words[0]++);
+    Console.WriteLine(--words[1]);
+    try { checked { words[1] *= 2u; } }
+    catch (OverflowException) { Console.WriteLine("multiply"); }
+}
+Console.WriteLine($"{words[0]} {words[1]}");
+byte b = 128;
+try { checked { b <<= 1; } }
+catch (OverflowException) { Console.WriteLine("shift"); }
+Console.WriteLine(b);
+checked
+{
+    b = 255;
+    try { b++; }
+    catch (OverflowException) { Console.WriteLine("increment"); }
+    Console.WriteLine(b);
+    unchecked { b++; }
+    Console.WriteLine(b);
+    try { b--; }
+    catch (OverflowException) { Console.WriteLine("decrement"); }
+}
+Console.WriteLine(b);

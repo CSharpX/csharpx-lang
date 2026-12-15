@@ -1,0 +1,10 @@
+using System;
+
+long x = -8L;
+long one = 1L;
+Console.WriteLine(x >> 1);
+Console.WriteLine(one << 63);
+Console.WriteLine(one << 64);
+Console.WriteLine(one << 65);
+Console.WriteLine(one << -1);
+Console.WriteLine(x >> -1);

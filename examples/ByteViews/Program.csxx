@@ -1,0 +1,28 @@
+using System;
+
+// A two-byte, big-endian payload length followed by three sensor readings.
+byte[] frame = [0, 3, 20, 21, 22];
+ReadOnlySpan<byte> packet = frame;
+int length = Packet.ReadLength(packet.Slice(0, 2));
+var readings = packet.Slice(2, length);
+Console.WriteLine(Packet.Sum(readings));
+
+// The read-only view sees changes through another alias of the same array.
+frame[4] = 24;
+Console.WriteLine(Packet.Sum(readings));
+Console.WriteLine(packet.Slice(packet.Length).IsEmpty);
+
+static class Packet
+{
+    public static int ReadLength(ReadOnlySpan<byte> header)
+    {
+        return (header[0] << 8) | header[1];
+    }
+
+    public static int Sum(ReadOnlySpan<byte> data)
+    {
+        int total = 0;
+        foreach (byte reading in data) total += reading;
+        return total;
+    }
+}

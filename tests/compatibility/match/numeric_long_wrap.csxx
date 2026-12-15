@@ -1,0 +1,9 @@
+using System;
+
+long hi = 9223372036854775807L;
+long lo = -9223372036854775808L;
+long one = 1L;
+Console.WriteLine(hi + one);
+Console.WriteLine(lo - one);
+Console.WriteLine(hi * 2);
+Console.WriteLine(-lo);

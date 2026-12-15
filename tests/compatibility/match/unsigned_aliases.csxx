@@ -1,0 +1,20 @@
+using System;
+
+System.UInt32 x = UInt32.MaxValue;
+UInt64 y = System.UInt64.MaxValue;
+Console.WriteLine($"{x} {y}");
+Console.WriteLine($"{UInt32.MinValue} {System.UInt64.MinValue}");
+Console.WriteLine($"{System.Int32.MinValue} {Int64.MaxValue}");
+Console.WriteLine(UInt32.TryParse(" +4294967295 ", out var maximum));
+Console.WriteLine(maximum);
+Console.WriteLine(ulong.TryParse("-0", out var zero));
+Console.WriteLine(zero);
+Console.WriteLine(System.UInt64.TryParse("18446744073709551616", out y));
+Console.WriteLine(y);
+Console.WriteLine(ulong.TryParse("18446744073709551615", out y));
+Console.WriteLine(y);
+string missing = null;
+Console.WriteLine(UInt64.TryParse(missing, out y));
+Console.WriteLine(y);
+try { Console.WriteLine(uint.Parse(missing)); }
+catch (ArgumentNullException) { Console.WriteLine("null"); }

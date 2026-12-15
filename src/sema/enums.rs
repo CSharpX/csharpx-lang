@@ -62,10 +62,11 @@ impl Constants<'_> {
         );
         self.visiting[i] = true;
         let n = if let Some(expr) = expr {
-            let result = Self::eval(Some(self), expr, depth + 1)?;
+            let result = Self::eval(Some(self), expr, depth + 1, Overflow::Default)?;
             ensure!(
-                self.decl.wide || matches!(result.ty, Byte | Int),
-                "{}: error CSXX2003: cannot convert '{}' to 'int' in enum member '{name}'",
+                matches!(result.ty, Byte | Int)
+                    || (self.decl.wide && matches!(result.ty, Long | UInt)),
+                "{}: error CSXX2003: cannot convert '{}' to the underlying type in enum member '{name}'",
                 expr.loc,
                 result.ty
             );
@@ -88,15 +89,24 @@ impl Constants<'_> {
         Ok(n)
     }
 
-    fn eval(mut scope: Option<&mut Self>, node: &ast::Expr, depth: usize) -> Result<Expr> {
+    fn eval(
+        mut scope: Option<&mut Self>,
+        node: &ast::Expr,
+        depth: usize,
+        mode: Overflow,
+    ) -> Result<Expr> {
         let loc = &node.loc;
         ensure!(
             depth < 128,
             "{loc}: error CSXX2009: enum constant nesting exceeds 128 levels"
         );
         match &node.kind {
+            A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
+            A::Unary(op, inner) if matches!(op.as_str(), "checked" | "unchecked") => {
+                Self::eval(scope, inner, depth + 1, Overflow::explicit(op == "checked"))
+            }
             A::Integer(text) => numbers::literal(loc, text, false),
-            A::Group(inner) => Self::eval(scope, inner, depth + 1),
+            A::Group(inner) => Self::eval(scope, inner, depth + 1, mode),
             A::Name(name) | A::Member(_, name) => {
                 let context =
                     scope.ok_or_else(|| anyhow!("{loc}: expected an integral constant"))?;
@@ -112,15 +122,24 @@ impl Constants<'_> {
                 let n = context.member(i, depth + 1)?;
                 Ok(constant(if context.decl.wide { Long } else { Int }, n))
             }
-            A::Unary(op, inner) if op == "+" => Self::eval(scope, inner, depth + 1),
+            A::Unary(op, inner) if op == "+" => Self::eval(scope, inner, depth + 1, mode),
             A::Unary(op, inner) if matches!(op.as_str(), "-" | "~") => {
                 if op == "-"
                     && let A::Integer(text) = &inner.kind
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = promote_byte(loc, Self::eval(scope, inner, depth + 1)?)?;
-                numbers::unary(loc, value.ty.clone(), op, scalar(value))
+                let value = promote_byte(loc, Self::eval(scope, inner, depth + 1, mode)?)?;
+                let ty = if op == "-" && value.ty == UInt {
+                    Long
+                } else {
+                    value.ty.clone()
+                };
+                ensure!(
+                    op != "-" || ty != ULong,
+                    "{loc}: error CSXX2007: cannot apply '-' to 'ulong'"
+                );
+                numbers::unary(loc, ty, op, scalar(value), mode)
             }
             A::Binary(op, a, b)
                 if matches!(
@@ -128,13 +147,16 @@ impl Constants<'_> {
                     "+" | "-" | "*" | "/" | "%" | "<<" | ">>" | ">>>" | "|" | "&" | "^"
                 ) =>
             {
-                let a = Self::eval(scope.as_deref_mut(), a, depth + 1)?;
-                let b = Self::eval(scope, b, depth + 1)?;
-                super::binary(loc, op, a, b)
+                let a = Self::eval(scope.as_deref_mut(), a, depth + 1, mode)?;
+                let b = Self::eval(scope, b, depth + 1, mode)?;
+                super::binary_with(loc, op, a, b, mode)
             }
-            A::Cast(ty @ (Byte | Int | Long), value) => {
-                cast(loc, Self::eval(scope, value, depth + 1)?, ty.clone())
-            }
+            A::Cast(ty @ (Byte | Int | UInt | Long | ULong), value) => cast(
+                loc,
+                Self::eval(scope, value, depth + 1, mode)?,
+                ty.clone(),
+                mode,
+            ),
             _ => bail!("{loc}: error CSXX2009: expected an integral constant enum initializer"),
         }
     }
@@ -144,7 +166,8 @@ impl Constants<'_> {
 // choosing a byte target. Names here have no enclosing enum to resolve.
 pub(crate) fn fits_byte(expr: &ast::Expr) -> bool {
     matches!(expr.kind, A::Default(_))
-        || Constants::eval(None, expr, 0).is_ok_and(|value| byte_constant(&value))
+        || Constants::eval(None, expr, 0, Overflow::Default)
+            .is_ok_and(|value| byte_constant(&value))
 }
 
 fn scalar(value: Expr) -> i64 {
@@ -158,15 +181,19 @@ pub(super) fn zero(value: &Expr, target: &Type) -> bool {
     matches!(target, Type::Enum(_)) && value.ty.integral() && matches!(value.kind, E::Const(0))
 }
 
+pub(crate) fn constant_operand(expr: &ast::Expr) -> Option<Expr> {
+    Constants::eval(None, expr, 0, Overflow::Default).ok()
+}
+
 fn underlying(ty: &Type) -> Option<Type> {
     match ty {
-        Byte | Int | Long => Some(ty.clone()),
+        Byte | Int | UInt | Long | ULong => Some(ty.clone()),
         Type::Enum(def) => Some(def.underlying()),
         _ => None,
     }
 }
 
-pub(super) fn cast(loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<Expr> {
     if ty.floating() && value.ty.numeric() {
         if ty == Float && value.ty == Double {
             return Ok(Expr {
@@ -176,28 +203,39 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
         }
         return convert(loc, value, ty);
     }
-    let (Some(_), Some(target)) = (underlying(&value.ty), underlying(&ty)) else {
-        bail!(
-            "{loc}: error CSXX1002: casts support byte, int, long and enums, or numeric values to float and double, found '{}' to '{ty}'",
-            value.ty
-        )
-    };
-    if let E::Const(n) = value.kind {
-        ensure!(
-            target == Long
-                || (target == Int && i32::try_from(n).is_ok())
-                || (target == Byte && u8::try_from(n).is_ok()),
-            "{loc}: error CSXX2009: constant '{n}' overflows '{ty}'"
-        );
-        return Ok(constant(ty, n));
+    if value.ty.floating() && ty.integral() {
+        if let Some(n) = numbers::real_constant(&value) {
+            return numbers::float_cast(loc, ty, n, mode);
+        }
+    } else {
+        let (Some(source), Some(_)) = (underlying(&value.ty), underlying(&ty)) else {
+            bail!(
+                "{loc}: error CSXX1002: unsupported cast from '{}' to '{ty}', casts support numeric values and enum conversions",
+                value.ty
+            )
+        };
+        if let E::Const(n) = value.kind {
+            return numbers::narrow(loc, ty, numbers::decode(&source, n), mode);
+        }
     }
+    let op = if mode == Overflow::Checked {
+        Builtin::CheckedNumericCast
+    } else {
+        Builtin::NumericCast
+    };
     Ok(Expr {
         ty,
-        kind: E::Builtin(Builtin::NumericCast, vec![value]),
+        kind: E::Builtin(op, vec![value]),
     })
 }
 
-pub(super) fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
+pub(super) fn binary(
+    loc: &Loc,
+    op: &str,
+    mut lhs: Expr,
+    mut rhs: Expr,
+    mode: Overflow,
+) -> Result<Expr> {
     let ty = if matches!(lhs.ty, Type::Enum(_)) {
         lhs.ty.clone()
     } else {
@@ -231,13 +269,13 @@ pub(super) fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Resul
         ),
     };
     if let (E::Const(a), E::Const(b)) = (&lhs.kind, &rhs.kind) {
-        let mut folded = numbers::fold(loc, if result == Bool { Bool } else { base }, op, *a, *b)?;
+        let mut folded = numbers::fold(loc, &base, op, *a, *b, mode)?;
         folded.ty = result;
         return Ok(folded);
     }
     Ok(Expr {
         ty: result,
-        kind: E::Binary(op.into(), Box::new(lhs), Box::new(rhs)),
+        kind: E::Binary(mode.operator(op, &base), Box::new(lhs), Box::new(rhs)),
     })
 }
 

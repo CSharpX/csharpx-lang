@@ -93,7 +93,9 @@ impl Expansion {
             }
             Type::Byte
             | Type::Int
+            | Type::UInt
             | Type::Long
+            | Type::ULong
             | Type::Float
             | Type::Double
             | Type::Bool

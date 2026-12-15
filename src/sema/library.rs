@@ -264,6 +264,10 @@ impl Checker<'_> {
                     | "byte.TryParse"
                     | "int.Parse"
                     | "long.Parse"
+                    | "uint.Parse"
+                    | "ulong.Parse"
+                    | "uint.TryParse"
+                    | "ulong.TryParse"
                     | "float.Parse"
                     | "double.Parse"
                     | "int.TryParse"
@@ -328,6 +332,18 @@ impl Checker<'_> {
                 Bool,
                 vec![string, Type::ByRef(Box::new(Long), true)],
             ),
+            "uint.TryParse" | "UInt32.TryParse" => (
+                B::TryParse { bits: 32 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(UInt), true)],
+            ),
+            "ulong.TryParse" | "UInt64.TryParse" => (
+                B::TryParse { bits: 64 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(ULong), true)],
+            ),
+            "uint.Parse" | "UInt32.Parse" => (B::Parse, UInt, vec![string]),
+            "ulong.Parse" | "UInt64.Parse" => (B::Parse, ULong, vec![string]),
             "byte.Parse" | "Byte.Parse" => (B::Parse, Byte, vec![string]),
             "int.Parse" | "Int32.Parse" => (B::Parse, Int, vec![string]),
             "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
@@ -410,13 +426,23 @@ impl Checker<'_> {
                         "{loc}: error CSXX2008: ambiguous call between '{name}(byte, byte)' and '{name}(int, int)'. Cast one argument explicitly"
                     );
                 }
-                let mut ty = common_type(&values[0].ty, &values[n - 1].ty)
-                    .filter(Type::numeric)
-                    .ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2003: '{name}' requires numeric arguments")
-                    })?;
-                if ty == Byte && matches!(op, B::Abs) {
-                    ty = Int;
+                let a = &values[0];
+                let b = &values[n - 1];
+                let mut ty = if a.ty.numeric() && b.ty.numeric() && a.ty != b.ty {
+                    numbers::promotion(a, b)
+                } else {
+                    common_type(&a.ty, &b.ty).filter(Type::numeric)
+                }
+                .ok_or_else(|| {
+                    anyhow!("{loc}: error CSXX2003: '{name}' requires numeric arguments")
+                })?;
+                if matches!(op, B::Abs) {
+                    ty = match ty {
+                        Byte => Int,
+                        UInt => Long,
+                        ULong => bail!("{loc}: error CSXX2008: Math.Abs has no ulong overload"),
+                        _ => ty,
+                    };
                 }
                 values = values
                     .into_iter()

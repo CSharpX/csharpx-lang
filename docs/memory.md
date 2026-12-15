@@ -1,8 +1,8 @@
 # Memory management in CSharpX
 
-All CSharpX 0.19 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+All CSharpX 0.20 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
 
-| Profile | Audience | Status in 0.19 |
+| Profile | Audience | Status in 0.20 |
 | --- | --- | --- |
 | Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
 | Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |
@@ -12,7 +12,7 @@ These names describe a roadmap. There is no project switch to select a different
 
 ## What to use today
 
-Use ordinary managed values for application code. Use `using` for deterministic cleanup of streams and database connections. The collector cannot guarantee when external resources will close. In a hot loop, reuse a `byte[]` buffer where possible. See [streams](streams.md) and [SQLite](sqlite.md).
+Use ordinary managed values for application code. Use `using` for deterministic cleanup of streams and database connections. The collector cannot guarantee when external resources will close. In a hot loop, reuse a `byte[]` buffer where possible. A synchronous [`ReadOnlySpan<byte>`](byte-views.md) keeps that array alive and slices it without copying bytes. Writes through another alias remain visible. See [streams](streams.md) and [SQLite](sqlite.md).
 
 For a short-lived scalar pointer, see [Memory](../examples/Memory/Program.csxx). For a statically linked C function, see [Native](../examples/Native/Program.csxx). An `unsafe` block does not turn off collection. Native code owns the storage it allocates. Keep allocation and release paired inside C and never retain a borrowed pointer after its permitted lifetime.
 

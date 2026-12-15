@@ -20,7 +20,9 @@ pub enum Type {
     Bool,
     Byte,
     Int,
+    UInt,
     Long,
+    ULong,
     Float,
     Double,
     String,
@@ -233,6 +235,7 @@ pub enum StmtKind {
     Uninitialized(Type, String),
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
+    Overflow(bool, Box<Stmt>),
     Local(Option<Type>, String, Expr),
     Using(Option<Type>, String, Expr, Disposal),
     Expr(Expr),
@@ -281,7 +284,7 @@ pub struct Lambda {
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Lambda(Box<Lambda>),
-    EnumValue(Type, i64),
+    ScalarConstant(Type, i64),
     Cast(Type, Box<Expr>),
     Default(Option<Type>),
     Integer(String),
@@ -320,21 +323,22 @@ pub enum ExprKind {
 }
 
 impl ExprKind {
-    // Expand the keyword form before enum initializers are folded. The
-    // System.Byte spelling is resolved separately during namespace lookup.
-    pub fn byte_bound(loc: &Loc, name: &str) -> Option<Self> {
-        let n = match name {
-            "MinValue" => u8::MIN,
-            "MaxValue" => u8::MAX,
+    pub fn integer_bound(ty: Type, name: &str) -> Option<Self> {
+        let (low, high) = match ty {
+            Type::Byte => (0, i64::from(u8::MAX)),
+            Type::Int => (i64::from(i32::MIN), i64::from(i32::MAX)),
+            Type::UInt => (0, i64::from(u32::MAX)),
+            Type::Long => (i64::MIN, i64::MAX),
+            Type::ULong => (0, u64::MAX as i64),
             _ => return None,
         };
-        Some(Self::Cast(
-            Type::Byte,
-            Box::new(Expr {
-                loc: loc.clone(),
-                qualifier: None,
-                kind: Self::Integer(n.to_string()),
-            }),
+        Some(Self::ScalarConstant(
+            ty,
+            match name {
+                "MinValue" => low,
+                "MaxValue" => high,
+                _ => return None,
+            },
         ))
     }
 }
@@ -359,6 +363,38 @@ impl Type {
         Self::Task(Box::new(output))
     }
 
+    pub fn integer_alias(name: &str) -> Option<Self> {
+        Some(match name {
+            "byte" | "System.Byte" => Type::Byte,
+            "int" | "System.Int32" => Type::Int,
+            "uint" | "System.UInt32" => Type::UInt,
+            "long" | "System.Int64" => Type::Long,
+            "ulong" | "System.UInt64" => Type::ULong,
+            _ => return None,
+        })
+    }
+
+    pub fn integer_width(&self) -> u32 {
+        match self {
+            Type::Bool => 1,
+            Type::Byte => 8,
+            Type::Int | Type::UInt => 32,
+            Type::Long | Type::ULong => 64,
+            Type::Enum(def) => {
+                if def.wide {
+                    64
+                } else {
+                    32
+                }
+            }
+            _ => unreachable!("expected an integer, found {self}"),
+        }
+    }
+
+    pub fn unsigned(&self) -> bool {
+        matches!(self, Type::Byte | Type::UInt | Type::ULong)
+    }
+
     pub fn shared_cell(&self) -> bool {
         matches!(self, Type::Class(name) if name.starts_with("#Shared<"))
     }
@@ -367,7 +403,9 @@ impl Type {
             self,
             Type::Byte
                 | Type::Int
+                | Type::UInt
                 | Type::Long
+                | Type::ULong
                 | Type::Float
                 | Type::Double
                 | Type::Bool

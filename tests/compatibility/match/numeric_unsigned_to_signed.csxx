@@ -1,0 +1,10 @@
+using System;
+
+uint i = 4294967295U;
+ulong l = 18446744073709551615UL;
+Console.WriteLine((int)i);
+Console.WriteLine((long)i);
+Console.WriteLine((int)l);
+Console.WriteLine((long)l);
+Console.WriteLine((byte)i);
+Console.WriteLine((uint)l);

@@ -9,8 +9,8 @@ depend on acceptance into the respective public indexes.
 
 ## Homebrew
 
-Once the release and its [tap](https://github.com/CSharpX/homebrew-tap)
-are published, use the fully qualified formula name.
+Use the fully qualified formula name from the
+[CSharpX tap](https://github.com/CSharpX/homebrew-tap).
 
 ```sh
 brew install csharpx/tap/csharpx
@@ -57,29 +57,55 @@ Then run `csxx new HelloWorld` and `csxx run HelloWorld`.
 
 ## Release checks
 
+The public installer scripts at the repository root target the released
+0.19.0-alpha.1 SDK. Keep those pins, the links in the root README and
+[installation guide](../docs/install.md), and the public WinGet example
+above together. Update them after the next SDK has been published and its
+downloads verified.
+
+Cargo.toml determines the candidate SDK version. The clean-install check
+and release staging both validate the public pins and links, then write
+copies of both scripts into a fresh temporary directory. Only the SDK pin
+changes. The LLVM-MinGW download and its checksum stay intact.
+The clean-install check runs the host's copy in an isolated user profile.
+
+```sh
+python3 tools/verify_install.py target/sdk/csharpx-sdk-*.zip
+```
+
+Use a directory containing only the host's current SDK ZIP for this check.
+On Windows pass the ZIP path and add `--with-llvm` to test the private
+toolchain as well.
+
 Generate the packages only from SDKs built and verified at the same commit.
-Place all four final ZIPs in one directory. The tool reads the version
-from Cargo.toml, checks archive layout, hashes each file and checks
-`SHA256SUMS` if present. A checksum list cannot establish provenance by
-itself. Only use release artifacts from a trusted build.
+Collect all four ZIPs, the matching VSIX and the routing package from CI
+in `target/downloads`. Staging requires a fresh output directory. It checks
+the archive layout and host binaries, generates both installers and
+package-manager files, then hashes all the assets. A checksum list cannot
+establish provenance by itself. Only use artifacts from a trusted build.
 
 ```sh
 python3 tools/verify_packages.py
+python3 tools/prepare_release.py target/downloads target/release-assets
 python3 tools/package_managers.py --assets target/release-assets --output target/packages
 python3 tools/verify_packages.py --assets target/release-assets
+(cd target/release-assets && sha256sum -c SHA256SUMS)
 ```
 
-The first check runs offline with fixtures and rejects missing or malformed
-SDKs and ambiguous or incorrect checksums. On a Windows runner with only
+Use `shasum -a 256 -c SHA256SUMS` on macOS. The first check runs offline
+with fixtures and rejects public version drift, missing or malformed SDKs
+and ambiguous or incorrect checksums. On a Windows runner with only
 the Windows ZIP, pass `--winget-sdk PATH` to `verify_packages.py`. It runs
 `winget validate` when the CLI is available. For additional schema checks,
 install PyYAML and jsonschema in a test environment and pass `--schemas DIR`.
 Store Microsoft's [1.10 schemas](https://github.com/microsoft/winget-cli/tree/master/schemas/JSON/manifests/v1.10.0)
 there as `installer.json`, `defaultLocale.json` and `version.json`.
 
-1. Include `target/packages/csharpx-winget-0.19.0-alpha.1.zip` and
-   `target/packages/Formula/csharpx.rb` in the release and final checksums.
-   Retain the SDK archives byte for byte.
+1. Publish the contents of `target/release-assets` together, including the
+   two generated installers, `csharpx-winget-<version>.zip`, `csharpx.rb`
+   and `SHA256SUMS`. Retain the SDK archives byte for byte. The website
+   requires a verified manifest for that checkout and checks the installer
+   sizes and digests before displaying the candidate commands.
 2. After the downloads work, publish `Formula/csharpx.rb` from the
    generated output to [the project tap](https://docs.brew.sh/How-to-Create-and-Maintain-a-Tap).
    [Homebrew core](https://docs.brew.sh/Acceptable-Formulae) requires a

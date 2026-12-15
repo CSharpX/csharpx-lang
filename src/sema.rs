@@ -2,7 +2,7 @@
 use crate::{
     ast::{
         self, ExprKind as A, Loc, Method, StmtKind as S, Type,
-        Type::{Bool, Byte, Double, Float, Int, Long, Null, Void},
+        Type::{Bool, Byte, Double, Float, Int, Long, Null, UInt, ULong, Void},
     },
     hir::{Expr, ExprKind as E, Function, Program, Stmt},
 };
@@ -18,20 +18,22 @@ mod flow;
 mod hierarchy;
 mod interfaces;
 mod library;
-mod numbers;
+pub(crate) mod numbers;
+use numbers::Overflow;
 mod objects;
 mod overloads;
 mod references;
+mod spans;
 mod tasks;
 mod test_runner;
 use overloads::Receiver;
 
 impl Type {
-    fn numeric(&self) -> bool {
+    pub(crate) fn numeric(&self) -> bool {
         self.integral() || self.floating()
     }
     fn integral(&self) -> bool {
-        matches!(self, Byte | Int | Long)
+        matches!(self, Byte | Int | UInt | Long | ULong)
     }
     pub fn floating(&self) -> bool {
         matches!(self, Float | Double)
@@ -57,6 +59,8 @@ impl std::fmt::Display for Type {
             Byte => "byte",
             Int => "int",
             Long => "long",
+            UInt => "uint",
+            ULong => "ulong",
             Type::String => "string",
             Float => "float",
             Double => "double",
@@ -203,6 +207,7 @@ pub fn check(
     let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
         let m = &def.method;
+        spans::validate_signature(def)?;
         tasks::validate_method(m, &def.class)?;
         let key = (def.class.as_str(), m.name.as_str());
         let params = m
@@ -302,7 +307,8 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
         }
         S::Block(body) => body.iter().any(returns_value),
         S::If(_, yes, no) => returns_value(yes) || no.as_deref().is_some_and(returns_value),
-        S::Unsafe(body)
+        S::Overflow(_, body)
+        | S::Unsafe(body)
         | S::Do(_, body)
         | S::While(_, body)
         | S::For(_, _, _, body)
@@ -333,6 +339,7 @@ struct Checker<'a> {
     scopes: Vec<Scope>,
     loop_depth: usize,
     unsafe_depth: usize,
+    overflow: Overflow,
     tracked: Vec<(usize, Loc, String)>,
     catch_slot: Option<usize>,
     finally_loop: Option<usize>,
@@ -360,6 +367,7 @@ impl<'a> Checker<'a> {
             scopes: vec![Scope::default()],
             loop_depth: 0,
             unsafe_depth: 0,
+            overflow: Overflow::Default,
             tracked: vec![],
             catch_slot: None,
             finally_loop: None,
@@ -391,6 +399,11 @@ impl<'a> Checker<'a> {
         };
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
+        }
+        if layouts.contains_key(crate::stdlib::BYTE_VIEW)
+            && (method.is_async || def.class.is_empty())
+        {
+            spans::validate_suspension(method, &checker.locals, &mut body)?;
         }
         let name = if def.class.is_empty() {
             "Program.Main".to_owned()
@@ -481,6 +494,13 @@ impl<'a> Checker<'a> {
         let loc = &node.loc;
         let mut terminated = false;
         let stmt = match &node.kind {
+            S::Overflow(checked, body) => {
+                let outer = self.overflow;
+                self.overflow = Overflow::explicit(*checked);
+                let result = self.stmt(body);
+                self.overflow = outer;
+                return result;
+            }
             S::Unsafe(body) => {
                 self.unsafe_depth += 1;
                 let result = self.stmt(body);
@@ -673,8 +693,16 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, node: &ast::Expr) -> Result<Expr> {
         let loc = &node.loc;
         match &node.kind {
-            A::EnumValue(ty, n) => Ok(constant(ty.clone(), *n)),
-            A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone()),
+            A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
+            A::Cast(ty, value) if ty.byte_view() => self.value_as(value, ty.clone()),
+            A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone(), self.overflow),
+            A::Unary(op, value) if matches!(op.as_str(), "checked" | "unchecked") => {
+                let outer = self.overflow;
+                self.overflow = Overflow::explicit(op == "checked");
+                let result = self.expr(value);
+                self.overflow = outer;
+                result
+            }
             A::Bind(name, init, body) => {
                 let (slot, value) = self.bind_temp(loc, name, init)?;
                 let result = self.expr(body)?;
@@ -869,10 +897,13 @@ impl<'a> Checker<'a> {
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = promote_byte(loc, self.expr(arg)?)?;
+                let mut value = promote_byte(loc, self.expr(arg)?)?;
+                if op == "-" && value.ty == UInt {
+                    value = convert(loc, value, Long)?;
+                }
                 let ty = value.ty.clone();
                 ensure!(
-                    matches!(op.as_str(), "-" | "+") && ty.numeric()
+                    matches!(op.as_str(), "-" | "+") && ty.numeric() && (op != "-" || ty != ULong)
                         || op == "~" && (ty.integral() || matches!(ty, Type::Enum(_)))
                         || op == "!" && ty == Bool,
                     "{loc}: error CSXX2007: cannot apply '{op}' to '{ty}'"
@@ -881,11 +912,19 @@ impl<'a> Checker<'a> {
                     return Ok(value);
                 }
                 if let E::Const(n) = value.kind {
-                    return numbers::unary(loc, ty, op, n);
+                    return numbers::unary(loc, ty, op, n, self.overflow);
+                }
+                if op == "-"
+                    && let E::Float(n) = value.kind
+                {
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Float(-n),
+                    });
                 }
                 Ok(Expr {
+                    kind: E::Unary(self.overflow.operator(op, &ty), Box::new(value)),
                     ty,
-                    kind: E::Unary(op.clone(), Box::new(value)),
                 })
             }
             A::Binary(op, lhs, rhs) => {
@@ -909,7 +948,14 @@ impl<'a> Checker<'a> {
                     ))
                 } else {
                     let value = self.expr(rhs)?;
-                    update(loc, target, op.trim_end_matches('='), value, false)
+                    update(
+                        loc,
+                        target,
+                        op.trim_end_matches('='),
+                        value,
+                        false,
+                        self.overflow,
+                    )
                 }
             }
             A::Increment(target, inc, prefix) => {
@@ -924,6 +970,7 @@ impl<'a> Checker<'a> {
                     if *inc { "+" } else { "-" },
                     constant(Int, 1),
                     !*prefix,
+                    self.overflow,
                 )
             }
             A::GenericCall(name, types, args) => {
@@ -961,15 +1008,17 @@ impl<'a> Checker<'a> {
                 receiver = self.member(loc, receiver, part)?;
             }
             ensure!(
-                matches!(
-                    receiver.ty,
-                    Byte | Type::Class(_)
-                        | Type::Enum(_)
-                        | Type::String
-                        | Type::Task(_)
-                        | Type::Matrix(_)
-                        | Type::Array(_)
-                ),
+                receiver.ty.byte_view()
+                    || (receiver.ty.integral() && method == "ToString")
+                    || matches!(
+                        receiver.ty,
+                        Type::Class(_)
+                            | Type::Enum(_)
+                            | Type::String
+                            | Type::Task(_)
+                            | Type::Matrix(_)
+                            | Type::Array(_)
+                    ),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );
@@ -986,7 +1035,18 @@ impl<'a> Checker<'a> {
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
         if type_args.is_none()
-            && (qualifier.is_none() || matches!(explicit, Some(("System.Byte", _))))
+            && (qualifier.is_none()
+                || matches!(
+                    explicit,
+                    Some((
+                        "System.Byte"
+                            | "System.Int32"
+                            | "System.Int64"
+                            | "System.UInt32"
+                            | "System.UInt64",
+                        _
+                    ))
+                ))
             && let Some(result) = self.builtin(loc, name, args)?
         {
             return Ok(result);
@@ -1078,7 +1138,14 @@ fn assign(target: Expr, op: Option<String>, value: Expr, postfix: bool) -> Expr 
 
 // Use the ordinary binary promotion rules, but retain the target as an address.
 // In particular, a[i++] += f() must evaluate the index only once and before f().
-fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Result<Expr> {
+fn update(
+    loc: &Loc,
+    target: Expr,
+    op: &str,
+    value: Expr,
+    postfix: bool,
+    mode: Overflow,
+) -> Result<Expr> {
     let ty = target.ty.clone();
     // Compound byte updates use promoted int arithmetic. Keep the lvalue
     // intact for a single address evaluation and narrow only at the store.
@@ -1095,12 +1162,12 @@ fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Resu
         };
         return Ok(assign(
             target,
-            Some(op.into()),
+            Some(mode.operator(op, &Byte)),
             convert(loc, value, Int)?,
             postfix,
         ));
     }
-    let result = binary(loc, op, target, value)?;
+    let result = binary_with(loc, op, target, value, mode)?;
     ensure!(
         result.ty == ty,
         "{loc}: error CSXX2003: cannot store '{}' in '{ty}'",
@@ -1115,9 +1182,10 @@ fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Resu
 pub(crate) fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
-        (Byte, Int | Long | Float | Double)
+        (Byte, Int | UInt | Long | ULong | Float | Double)
             | (Int, Long | Float | Double)
-            | (Long, Float | Double)
+            | (UInt, Long | ULong | Float | Double)
+            | (Long | ULong, Float | Double)
             | (Float, Double)
     )
 }
@@ -1141,15 +1209,10 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if enums::zero(&value, &ty) {
         return Ok(constant(ty, 0));
     }
-    if ty == Byte
-        && value.ty == Int
+    if matches!((&value.ty, &ty), (Int, Byte | UInt | ULong) | (Long, ULong))
         && let E::Const(n) = value.kind
     {
-        ensure!(
-            byte_constant(&value),
-            "{loc}: error CSXX2009: constant '{n}' is outside the byte range 0..255"
-        );
-        return Ok(constant(Byte, n));
+        return numbers::narrow(loc, ty, n.into(), Overflow::Checked);
     }
     if value.ty == Null && ty.reference() {
         value.ty = ty;
@@ -1175,10 +1238,11 @@ fn common_type(a: &Type, b: &Type) -> Option<Type> {
     if a == b {
         return Some(a.clone());
     }
-    if a.numeric() && b.numeric() {
-        return [Double, Float, Long, Int]
-            .into_iter()
-            .find(|t| t == a || t == b);
+    if widens(a, b) {
+        return Some(b.clone());
+    }
+    if widens(b, a) {
+        return Some(a.clone());
     }
     if a == &Null && b.reference() {
         return Some(b.clone());
@@ -1191,30 +1255,59 @@ fn common_type(a: &Type, b: &Type) -> Option<Type> {
 
 // Contextual inference can inspect primitive operators before generic classes
 // have layouts. Placeholder locals carry only types and never enter the IR.
-pub(crate) fn primitive_binary(loc: &Loc, op: &str, a: &Type, b: &Type) -> Option<Result<Type>> {
+pub(crate) fn primitive_binary(
+    loc: &Loc,
+    op: &str,
+    a: (&Type, &ast::Expr),
+    b: (&Type, &ast::Expr),
+) -> Option<Result<Type>> {
     let primitive = |ty: &Type| ty.printable() && !matches!(ty, Type::Enum(_));
-    (primitive(a) && primitive(b))
-        .then(|| binary(loc, op, local(0, a.clone()), local(1, b.clone())).map(|e| e.ty))
+    if !primitive(a.0) || !primitive(b.0) {
+        return None;
+    }
+    // Only the signed operand can require a constant conversion to the
+    // other operand's unsigned type. Leave one operand nonconstant so a
+    // contextual type query cannot accidentally fold checked arithmetic.
+    let operand = |slot, (ty, node): (&Type, &ast::Expr), other: &Type| {
+        if matches!(other, UInt | ULong)
+            && matches!(ty, Int | Long)
+            && let Some(n) = enums::constant_operand(node)
+        {
+            return n;
+        }
+        local(slot, ty.clone())
+    };
+    Some(binary(loc, op, operand(0, a, b.0), operand(1, b, a.0)).map(|e| e.ty))
 }
 
-fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
+fn binary(loc: &Loc, op: &str, lhs: Expr, rhs: Expr) -> Result<Expr> {
+    binary_with(loc, op, lhs, rhs, Overflow::Default)
+}
+
+fn binary_with(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr, mode: Overflow) -> Result<Expr> {
     if (matches!(lhs.ty, Type::Enum(_)) || matches!(rhs.ty, Type::Enum(_)))
         && lhs.ty != Type::String
         && rhs.ty != Type::String
     {
-        return enums::binary(loc, op, lhs, rhs);
+        return enums::binary(loc, op, lhs, rhs, mode);
     }
     let ty = if lhs.ty.numeric() && rhs.ty.numeric() {
-        lhs = promote_byte(loc, lhs)?;
-        rhs = promote_byte(loc, rhs)?;
         if matches!(op, "<<" | ">>" | ">>>") {
+            lhs = promote_byte(loc, lhs)?;
+            rhs = promote_byte(loc, rhs)?;
             ensure!(
                 lhs.ty.integral() && rhs.ty == Int,
                 "{loc}: error CSXX2007: shifts require an integer and an int count"
             );
             lhs.ty.clone()
         } else {
-            let common = common_type(&lhs.ty, &rhs.ty).unwrap();
+            let common = numbers::promotion(&lhs, &rhs).ok_or_else(|| {
+                anyhow!(
+                    "{loc}: error CSXX2007: cannot apply '{op}' to '{}' and '{}'",
+                    lhs.ty,
+                    rhs.ty
+                )
+            })?;
             lhs = convert(loc, lhs, common.clone())?;
             rhs = convert(loc, rhs, common.clone())?;
             match op {
@@ -1250,10 +1343,10 @@ fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
         );
     };
     if let (E::Const(a), E::Const(b)) = (&lhs.kind, &rhs.kind) {
-        return numbers::fold(loc, ty, op, *a, *b);
+        return numbers::fold(loc, &lhs.ty, op, *a, *b, mode);
     }
     Ok(Expr {
+        kind: E::Binary(mode.operator(op, &ty), Box::new(lhs), Box::new(rhs)),
         ty,
-        kind: E::Binary(op.into(), Box::new(lhs), Box::new(rhs)),
     })
 }

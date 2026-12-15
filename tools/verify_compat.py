@@ -1,6 +1,7 @@
 """Compare the CSharpX subset with the .NET 10 SDK's C# 14 compiler."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -38,8 +39,8 @@ def roslyn(root):
                                     encoding="utf-8").strip()
     print(f".NET SDK {version}, Roslyn {build}, C# 14.0, reference pack {pack.name}")
     return ["dotnet", compiler, "-noconfig", "-nologo", "-nostdlib+", "-langversion:14.0",
-            "-preferreduilang:en-US", "-utf8output", "-deterministic+", "-optimize+",
-            "-target:exe", "-out:Program.dll", f"@{response}", "Program.cs"]
+            "-preferreduilang:en-US", "-utf8output", "-deterministic+", "-checked-",
+            "-target:exe", "-out:Program.dll", f"@{response}"]
 
 
 def compile_source(label, command, directory, error=None):
@@ -65,31 +66,40 @@ def run_program(label, command, directory, case, expected):
 
 def compare(root, source, group, case, csc, csxx):
     work = root / group / source.stem
-    oracle = work / "roslyn"
-    native = work / "native"
-    oracle.mkdir(parents=True)
-    native.mkdir()
     data = source.read_bytes()
-    (oracle / "Program.cs").write_bytes(data)
-    (native / "Program.csxx").write_bytes(data)
 
-    compile_source("Roslyn", csc, oracle, case["roslyn"] if group == "reject" else None)
     if group != "match":
-        compile_source("CSharpX", [csxx, "check", "Program.csxx"], native, case["csxx"])
-    if group == "reject":
-        return
+        work.mkdir(parents=True)
+        (work / "Program.csxx").write_bytes(data)
+        compile_source("CSharpX", [csxx, "check", "Program.csxx"], work, case["csxx"])
 
     config = {"runtimeOptions": {"tfm": "net10.0", "framework": {
         "name": "Microsoft.NETCore.App", "version": "10.0.0"
     }}}
     # Use the same numeric spellings on hosts with different ICU defaults.
     config["runtimeOptions"]["configProperties"] = {"System.Globalization.Invariant": True}
-    (oracle / "Program.runtimeconfig.json").write_text(json.dumps(config), encoding="utf-8")
-    golden = (case.get("exit", 0), case["stdout"].encode(), case.get("stderr", "").encode())
-    reference = run_program("Roslyn", ["dotnet", "Program.dll"], oracle, case, golden)
-    if group == "unsupported":
-        return
-    for profile, flags in [("Debug", []), ("Release", ["--release"])]:
+    profiles = [
+        ("Debug", ["-optimize-", "-debug:portable"], []),
+        ("Release", ["-optimize+", "-debug-"], ["--release"]),
+    ]
+    for profile, options, flags in profiles:
+        # File I/O in one run must not leave inputs for the next one.
+        oracle = work / profile / "roslyn"
+        oracle.mkdir(parents=True)
+        (oracle / "Program.cs").write_bytes(data)
+        (oracle / "Program.runtimeconfig.json").write_text(json.dumps(config), encoding="utf-8")
+        compiler = f"Roslyn {profile}"
+        compile_source(compiler, [*csc, *options, "Program.cs"], oracle,
+                       case["roslyn"] if group == "reject" else None)
+        if group == "reject":
+            continue
+        golden = (case.get("exit", 0), case["stdout"].encode(), case.get("stderr", "").encode())
+        reference = run_program(compiler, ["dotnet", "Program.dll"], oracle, case, golden)
+        if group == "unsupported":
+            continue
+        native = work / profile / "native"
+        native.mkdir()
+        (native / "Program.csxx").write_bytes(data)
         label = f"CSharpX {profile}"
         compile_source(label, [csxx, "build", "Program.csxx", *flags], native)
         program = native / "bin" / profile / f"Program{EXE}"
@@ -99,13 +109,24 @@ def compare(root, source, group, case, csc, csxx):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=COMPILER, help="Path to a built csxx")
-    csxx = parser.parse_args().compiler.resolve()
+    parser.add_argument("--prefix", default="", help="Only run fixture names with this prefix")
+    parser.add_argument("--jobs", type=int, default=min(2, os.cpu_count() or 1),
+                        help="Concurrent fixtures (default up to 2, use 1 for serial execution)")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be a positive integer")
+    csxx = args.compiler.resolve()
     if not csxx.is_file():
         raise SystemExit(f"Missing {csxx}. Run cargo build --locked or specify --compiler.")
     cases = json.loads((CASES / "cases.json").read_text(encoding="utf-8"))
     fixtures = {CASES / group / f"{name}.csxx" for group in cases for name in cases[group]}
     if set(cases) != {"match", "reject", "unsupported"} or fixtures != set(CASES.rglob("*.csxx")):
         raise SystemExit("The compatibility fixtures and cases.json disagree.")
+    if args.prefix:
+        cases = {group: {key: case for key, case in entries.items() if key.startswith(args.prefix)}
+                 for group, entries in cases.items()}
+        if not any(cases.values()):
+            raise SystemExit(f"No compatibility fixture matches {args.prefix!r}.")
 
     failed = 0
     with TemporaryDirectory(prefix="csxx-compat-") as directory:
@@ -117,15 +138,21 @@ def main():
             csc = roslyn(root)
         except (OSError, subprocess.SubprocessError) as error:
             raise SystemExit(f"Cannot start the .NET 10 reference compiler: {error}") from error
-        for group, entries in cases.items():
-            for name, case in entries.items():
-                source = CASES / group / f"{name}.csxx"
+        # Only the immutable reference list is shared. Report in manifest
+        # order and join all workers before deleting the temporary tree.
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            checks = {
+                f"{group}/{name}": pool.submit(compare, root, CASES / group / f"{name}.csxx",
+                                              group, case, csc, csxx)
+                for group, entries in cases.items() for name, case in entries.items()
+            }
+            for name, check in checks.items():
                 try:
-                    compare(root, source, group, case, csc, csxx)
-                    print(f"PASS {group}/{name}")
+                    check.result()
+                    print(f"PASS {name}")
                 except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                     failed += 1
-                    print(f"FAIL {group}/{name} {error}")
+                    print(f"FAIL {name} {error}")
     if failed:
         raise SystemExit(f"{failed} compatibility cases failed")
     print(f"{len(cases['match'])} matched programs (Debug and Release), "

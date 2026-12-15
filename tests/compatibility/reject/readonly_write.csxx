@@ -1,0 +1,5 @@
+using System;
+
+byte[] data = [1, 2];
+ReadOnlySpan<byte> bytes = data;
+bytes[0] = 42;

@@ -1,0 +1,23 @@
+using System;
+
+double below = -0.9;
+double invalid = double.Parse("NaN");
+double infinite = double.Parse("Infinity");
+double large = 18446744073709551616.0;
+double edge = 4294967295.75;
+float low = -1.5f;
+Console.WriteLine(checked((uint)below));
+Console.WriteLine(checked((uint)edge));
+Console.WriteLine(checked((long)low));
+try { Console.WriteLine(checked((ulong)invalid)); }
+catch (OverflowException) { Console.WriteLine("nan"); }
+try { Console.WriteLine(checked((int)infinite)); }
+catch (OverflowException) { Console.WriteLine("infinity"); }
+try { Console.WriteLine(checked((ulong)large)); }
+catch (OverflowException) { Console.WriteLine("large"); }
+try { Console.WriteLine(checked((uint)low)); }
+catch (OverflowException) { Console.WriteLine("negative"); }
+ulong top = ulong.MaxValue;
+Console.WriteLine((double)top == large);
+uint n = uint.MaxValue;
+Console.WriteLine((double)n == 4294967295.0);

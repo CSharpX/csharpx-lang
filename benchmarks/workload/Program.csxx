@@ -1,0 +1,61 @@
+using System;
+using System.Collections.Generic;
+
+if (args.Length == 1 && args[0] == "--empty")
+{
+    return 0;
+}
+
+var routes = new Dictionary<string, Totals>();
+while (true)
+{
+    string line = Console.ReadLine();
+    if (line == null)
+    {
+        break;
+    }
+    string[] fields = line.Split("\t");
+    if (fields.Length != 4)
+    {
+        return 2;
+    }
+
+    string route = fields[0];
+    int status = int.Parse(fields[1]);
+    int bytes = int.Parse(fields[2]);
+    int micros = int.Parse(fields[3]);
+    if (!routes.TryGetValue(route, out var totals))
+    {
+        totals = new Totals();
+        routes.Add(route, totals);
+    }
+    totals.Requests++;
+    if (status >= 500)
+    {
+        totals.ServerErrors++;
+    }
+    else if (status >= 400)
+    {
+        totals.ClientErrors++;
+    }
+    totals.Bytes += bytes;
+    totals.Micros += micros;
+    if (micros > totals.PeakMicros)
+    {
+        totals.PeakMicros = micros;
+    }
+}
+
+foreach (var entry in routes)
+{
+    var row = entry.Value;
+    Console.WriteLine(entry.Key + "\t" + row.Requests + "\t" + row.ClientErrors + "\t" + row.ServerErrors + "\t" +
+                      row.Bytes + "\t" + row.Micros + "\t" + row.PeakMicros);
+}
+return 0;
+
+sealed class Totals
+{
+    public long Requests, ClientErrors, ServerErrors, Bytes, Micros;
+    public int PeakMicros;
+}

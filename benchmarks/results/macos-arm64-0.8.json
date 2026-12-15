@@ -1,0 +1,912 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "python": "3.14.6",
+  "build": {
+    "versions": {
+      "CSharpX": "csxx 0.8.0-alpha.1",
+      "clang": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+      "rustc": "rustc 1.97.1 (8bab26f4f 2026-07-14)\nbinary: rustc\ncommit-hash: 8bab26f4f68e0e26f0bb7960be334d5b520ea452\ncommit-date: 2026-07-14\nhost: aarch64-apple-darwin\nrelease: 1.97.1\nLLVM version: 22.1.6",
+      "dotnet": "10.0.405",
+      "ilcompiler": "10.0.16"
+    },
+    "rid": "osx-arm64",
+    "commands": [
+      [
+        "$REPO/target/release/csxx",
+        "build",
+        "src/Program.csxx",
+        "--release"
+      ],
+      [
+        "rustc",
+        "--edition=2024",
+        "-C",
+        "opt-level=2",
+        "src/main.rs",
+        "-o",
+        "rust-app"
+      ],
+      [
+        "dotnet",
+        "publish",
+        "src/Analytics.csproj",
+        "-c",
+        "Release",
+        "-r",
+        "osx-arm64",
+        "--self-contained",
+        "true",
+        "-p:PublishAot=true",
+        "-o",
+        "publish"
+      ],
+      [
+        "strip",
+        "-S",
+        "-x",
+        "CSharpX"
+      ],
+      [
+        "codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "CSharpX"
+      ],
+      [
+        "strip",
+        "-S",
+        "-x",
+        "Rust"
+      ],
+      [
+        "codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "Rust"
+      ],
+      [
+        "strip",
+        "-S",
+        "-x",
+        "NativeAOT"
+      ],
+      [
+        "codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "NativeAOT"
+      ]
+    ],
+    "source_sha256": {
+      "Program.csxx": "e9d4696a94ba8529d9cda3506896b74a4ad99b8e766842342647e7334f52fd53",
+      "main.rs": "d540027669cb84b0cb276bfe0073652902111f947b0da1cd434d24d73bcba822",
+      "Analytics.csproj": "26bb40561bc025755e7a0cf0983947e044f5569c9f7b02f1766ae765f22c7a6f"
+    },
+    "binary_bytes": {
+      "CSharpX": 87472,
+      "Rust": 408432,
+      "NativeAOT": 1196864
+    }
+  },
+  "input": {
+    "rows": 100000,
+    "groups": 128,
+    "bytes": 3342792,
+    "seed": 3305644070,
+    "sha256": "6055fcddd152b58cb0d4a12e589289aa72785dd80aede6314a38fff5f42d4767",
+    "sorted_output_sha256": "1c9c2570fbe7c4edbd363f1ad33335c54461012facfb458534f16b1a98c090a0"
+  },
+  "warmups": 3,
+  "rounds": 12,
+  "summary": {
+    "CSharpX": {
+      "empty_ms": {
+        "median": 1.1694170000000002,
+        "min": 1.063833,
+        "max": 1.503625
+      },
+      "workload_ms": {
+        "median": 58.6888955,
+        "min": 58.140958,
+        "max": 59.884709
+      },
+      "rows_per_second": {
+        "median": 1703899.9024303937,
+        "min": 1669875.3600021668,
+        "max": 1719957.8995585178
+      },
+      "mib_per_second": {
+        "median": 54.31921923298931,
+        "min": 53.234538978694566,
+        "max": 54.83113772374169
+      },
+      "peak_rss_bytes": {
+        "median": 2818048.0,
+        "min": 2801664,
+        "max": 2818048
+      }
+    },
+    "Rust": {
+      "empty_ms": {
+        "median": 1.312271,
+        "min": 1.192625,
+        "max": 1.716084
+      },
+      "workload_ms": {
+        "median": 11.487979,
+        "min": 11.054625,
+        "max": 11.880375
+      },
+      "rows_per_second": {
+        "median": 8705031.576648923,
+        "min": 8417242.721715434,
+        "max": 9045987.539152164
+      },
+      "mib_per_second": {
+        "median": 277.5107375542584,
+        "min": 268.33621628006534,
+        "max": 288.380191592956
+      },
+      "peak_rss_bytes": {
+        "median": 1851392.0,
+        "min": 1818624,
+        "max": 1867776
+      }
+    },
+    "NativeAOT": {
+      "empty_ms": {
+        "median": 2.8356250000000003,
+        "min": 2.463042,
+        "max": 3.229833
+      },
+      "workload_ms": {
+        "median": 14.6829375,
+        "min": 14.163291,
+        "max": 15.005958999999999
+      },
+      "rows_per_second": {
+        "median": 6810632.198127472,
+        "min": 6664019.273943105,
+        "max": 7060505.923376142
+      },
+      "mib_per_second": {
+        "median": 217.1185190853398,
+        "min": 212.4445945432932,
+        "max": 225.08433071722393
+      },
+      "peak_rss_bytes": {
+        "median": 15826944.0,
+        "min": 15810560,
+        "max": 15843328
+      }
+    }
+  },
+  "samples": [
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 232739333,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 262336125,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 494031708,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 79011459,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 12207667,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "warmup",
+      "round": 1,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 15191750,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 61568667,
+      "peak_rss_bytes": 2867200
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 15499292,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11774458,
+      "peak_rss_bytes": 1884160
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1542584,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2985250,
+      "peak_rss_bytes": 7012352
+    },
+    {
+      "phase": "warmup",
+      "round": 2,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1299709,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1191333,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1107959,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2771625,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11030042,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 57662083,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "warmup",
+      "round": 3,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14835875,
+      "peak_rss_bytes": 15843328
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1503625,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1367583,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2916500,
+      "peak_rss_bytes": 7012352
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58562084,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11328375,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 1,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14720583,
+      "peak_rss_bytes": 15826944
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58678208,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14696625,
+      "peak_rss_bytes": 15826944
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11254333,
+      "peak_rss_bytes": 1818624
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1367750,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2831875,
+      "peak_rss_bytes": 7012352
+    },
+    {
+      "phase": "measured",
+      "round": 2,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1263333,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1220500,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1063833,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2689375,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11054625,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58447000,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 3,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14669250,
+      "peak_rss_bytes": 15826944
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11880375,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14498208,
+      "peak_rss_bytes": 15843328
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58925125,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1560833,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2678500,
+      "peak_rss_bytes": 7012352
+    },
+    {
+      "phase": "measured",
+      "round": 4,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1137834,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2495000,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1259250,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1192917,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14163291,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 59740917,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 5,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11286708,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14537083,
+      "peak_rss_bytes": 15843328
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11422792,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58699583,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 3147125,
+      "peak_rss_bytes": 7045120
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1328875,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 6,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1102416,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1066334,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1205959,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 3211833,
+      "peak_rss_bytes": 7045120
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58961125,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11828959,
+      "peak_rss_bytes": 1867776
+    },
+    {
+      "phase": "measured",
+      "round": 7,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14754292,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 59418458,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14749208,
+      "peak_rss_bytes": 15843328
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11559292,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1318250,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2866333,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 8,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1482250,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1295667,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1103292,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2698125,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11325125,
+      "peak_rss_bytes": 1851392
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58140958,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 9,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14906917,
+      "peak_rss_bytes": 15826944
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11643500,
+      "peak_rss_bytes": 1867776
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 15005959,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58542792,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1716084,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2839375,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 10,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1248500,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 2463042,
+      "peak_rss_bytes": 7045120
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1118083,
+      "peak_rss_bytes": 1490944
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1192625,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14461333,
+      "peak_rss_bytes": 15826944
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 58367167,
+      "peak_rss_bytes": 2818048
+    },
+    {
+      "phase": "measured",
+      "round": 11,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11553166,
+      "peak_rss_bytes": 1818624
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "NativeAOT",
+      "mode": "workload",
+      "elapsed_ns": 14663792,
+      "peak_rss_bytes": 15810560
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "Rust",
+      "mode": "workload",
+      "elapsed_ns": 11707667,
+      "peak_rss_bytes": 1818624
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "CSharpX",
+      "mode": "workload",
+      "elapsed_ns": 59884709,
+      "peak_rss_bytes": 2801664
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "NativeAOT",
+      "mode": "empty",
+      "elapsed_ns": 3229833,
+      "peak_rss_bytes": 7028736
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "Rust",
+      "mode": "empty",
+      "elapsed_ns": 1515916,
+      "peak_rss_bytes": 1622016
+    },
+    {
+      "phase": "measured",
+      "round": 12,
+      "program": "CSharpX",
+      "mode": "empty",
+      "elapsed_ns": 1201000,
+      "peak_rss_bytes": 1490944
+    }
+  ]
+}

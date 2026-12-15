@@ -8,6 +8,7 @@ mod packages;
 mod parser;
 mod project;
 mod sema;
+mod split_views;
 mod stdlib;
 mod symbols;
 mod tools;
@@ -88,7 +89,11 @@ enum Action {
         check: bool,
     },
     /// Show tool versions and test native compilation.
-    Doctor,
+    Doctor {
+        /// Write a structured toolchain report to stdout.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
@@ -134,7 +139,11 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
     }
     namespaces::resolve(&mut files)?;
     functional::lower(&mut files)?;
-    generics::check(files, mode)
+    let mut program = generics::check(files, mode)?;
+    if std::env::var_os("CSXX_SPLIT_VIEWS").is_none_or(|v| v != "0") {
+        split_views::optimize(&mut program);
+    }
+    Ok(program)
 }
 
 fn compile(options: Build, tests: bool) -> Result<PathBuf> {
@@ -248,7 +257,7 @@ fn execute() -> Result<ExitCode> {
         Action::Fmt { input, check } => {
             tools::format(&Project::load_for_check(input.path.as_deref())?, check)?
         }
-        Action::Doctor => tools::doctor()?,
+        Action::Doctor { json } => return Ok(tools::doctor(json)),
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -17,18 +17,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#ifdef CSXX_STREAMS
+#include <time.h>
 #include <fcntl.h>
 #ifndef _WIN32
 #include <unistd.h>
-#endif
 #endif
 
 #if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
 #include <stdatomic.h>
 #ifndef _WIN32
 #include <pthread.h>
-#include <time.h>
 #endif
 #endif
 
@@ -67,6 +65,14 @@ _Noreturn void csxx_fail(const char *message) {
 }
 
 #define FAIL(reason) csxx_fail("CSharpX runtime error: " reason)
+
+#ifdef _WIN32
+#define CSXX_LOCK(stream) _lock_file(stream)
+#define CSXX_UNLOCK(stream) _unlock_file(stream)
+#else
+#define CSXX_LOCK(stream) flockfile(stream)
+#define CSXX_UNLOCK(stream) funlockfile(stream)
+#endif
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
@@ -126,6 +132,141 @@ static _Thread_local size_t threshold, bytes, peak, collections, reclaimed;
 static _Thread_local int stress, stats;
 _Thread_local int32_t csxx_gc_due;
 _Thread_local void *csxx_pending;
+
+// A heap has one writer. Its counters follow the task across suspensions.
+// Only event output, ID assignment and final aggregation share a lock.
+typedef struct {
+    size_t allocated_bytes, alloc_count, reused_bytes, retained_bytes;
+    size_t reclaimed_bytes, disposed_bytes, transferred_in, transferred_out;
+    size_t collections, roots_scanned;
+    uint64_t pause_ns, safepoint_wait_ns;
+} GcCounts;
+
+typedef struct {
+    GcCounts counts;
+    size_t id;
+    uint64_t requested_ns;
+} GcProfile;
+
+static _Thread_local GcProfile *profile;
+static GcProfile main_profile;
+static GcCounts profile_totals;
+static FILE *profile_log;
+static size_t profile_heaps;
+static int profile_has_event;
+
+static uint64_t profile_now(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, frequency;
+    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&ticks)) return 0;
+    uint64_t hz = (uint64_t)frequency.QuadPart;
+    uint64_t t = (uint64_t)ticks.QuadPart;
+    return t / hz * 1000000000u + (t % hz) * 1000000000u / hz;
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+#endif
+}
+
+static void profile_start(void) {
+    // A stale path must never overwrite a previous run or an application file.
+#ifdef _WIN32
+    // The CRT's narrow main() environment can lose Unicode path characters.
+    DWORD capacity = GetEnvironmentVariableW(L"CSXX_GC_PROFILE", NULL, 0);
+    if (capacity <= 1) return;
+    wchar_t *path = malloc((size_t)capacity * sizeof *path);
+    DWORD len = path ? GetEnvironmentVariableW(L"CSXX_GC_PROFILE", path, capacity) : 0;
+    if (len && len < capacity) {
+        int fd = _wopen(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                        _S_IREAD | _S_IWRITE);
+        if (fd >= 0 && !(profile_log = _fdopen(fd, "wb"))) _close(fd);
+    }
+    free(path);
+#else
+    const char *path = getenv("CSXX_GC_PROFILE");
+    if (!path || !*path) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd >= 0 && !(profile_log = fdopen(fd, "wb"))) close(fd);
+#endif
+    if (!profile_log) {
+        fputs("CSharpX GC: cannot create CSXX_GC_PROFILE (use a new file)\n", stderr);
+        return;
+    }
+    profile = &main_profile;
+    profile_heaps = 1;
+    fprintf(profile_log, "{\"schema\":1,\"object_header_bytes\":%zu,\"events\":[", sizeof(Object));
+}
+
+static void profile_event(const char *type, size_t id) {
+    fprintf(profile_log, "%s\n{\"type\":\"%s\",\"heap_id\":%zu,",
+            profile_has_event ? "," : "", type, id);
+    profile_has_event = 1;
+}
+
+static void profile_counts(const GcCounts *c) {
+    fprintf(profile_log,
+            "\"allocated_bytes\":%zu,\"alloc_count\":%zu,\"payload_bytes\":%zu,"
+            "\"fresh_bytes\":%zu,\"reused_bytes\":%zu,\"retained_bytes\":%zu,"
+            "\"reclaimed_bytes\":%zu,\"disposed_bytes\":%zu,"
+            "\"transferred_in\":%zu,\"transferred_out\":%zu,"
+            "\"collections\":%zu,\"roots_scanned\":%zu,"
+            "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64 "}",
+            c->allocated_bytes, c->alloc_count, c->allocated_bytes - c->alloc_count * sizeof(Object),
+            c->allocated_bytes - c->reused_bytes, c->reused_bytes, c->retained_bytes,
+            c->reclaimed_bytes, c->disposed_bytes, c->transferred_in, c->transferred_out,
+            c->collections, c->roots_scanned, c->pause_ns, c->safepoint_wait_ns);
+}
+
+static void profile_finish(GcProfile *p, size_t high, size_t live) {
+    GcCounts *c = &p->counts;
+    c->disposed_bytes = live - c->transferred_out;
+    CSXX_LOCK(profile_log);
+    profile_event("heap", p->id);
+    fprintf(profile_log, "\"peak_bytes\":%zu,", high);
+    profile_counts(c);
+    GcCounts *sum = &profile_totals;
+    sum->allocated_bytes += c->allocated_bytes;
+    sum->alloc_count += c->alloc_count;
+    sum->reused_bytes += c->reused_bytes;
+    sum->retained_bytes += c->retained_bytes;
+    sum->reclaimed_bytes += c->reclaimed_bytes;
+    sum->disposed_bytes += c->disposed_bytes;
+    sum->transferred_in += c->transferred_in;
+    sum->transferred_out += c->transferred_out;
+    sum->collections += c->collections;
+    sum->roots_scanned += c->roots_scanned;
+    sum->pause_ns += c->pause_ns;
+    sum->safepoint_wait_ns += c->safepoint_wait_ns;
+    CSXX_UNLOCK(profile_log);
+}
+
+static void profile_collection(uint64_t start, size_t slots) {
+    uint64_t end = profile_now();
+    uint64_t pause = end > start && start ? end - start : 0;
+    uint64_t request = profile->requested_ns;
+    uint64_t wait = start > request && request ? start - request : 0;
+    profile->requested_ns = 0;
+    GcCounts *c = &profile->counts;
+    size_t freed = reclaimed - c->reclaimed_bytes;
+    c->reclaimed_bytes = reclaimed;
+    c->collections++;
+    c->roots_scanned += slots;
+    c->pause_ns += pause;
+    c->safepoint_wait_ns += wait;
+    CSXX_LOCK(profile_log);
+    profile_event("collection", profile->id);
+    fprintf(profile_log,
+            "\"live_after_gc\":%zu,\"reclaimed_bytes\":%zu,\"roots_scanned\":%zu,"
+            "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64 "}",
+            bytes, freed, slots, pause, wait);
+    CSXX_UNLOCK(profile_log);
+}
+
+static void request_gc(void) {
+    if (profile && !csxx_gc_due) profile->requested_ns = profile_now();
+    csxx_gc_due = 1;
+}
 
 #ifdef CSXX_TASKS
 // Account for work held outside the allocating heap. A suspended job
@@ -220,7 +361,15 @@ static _Thread_local struct {
 } reuse;
 
 static Object *new_object(size_t size, uint16_t kind, int copying_text) {
-    if (size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size]) {
+    int cached = size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size];
+    // The stream lives from initial heap setup until all workers have joined.
+    // Avoid a thread-local profile lookup in the usual uninstrumented path.
+    if (profile_log) {
+        profile->counts.allocated_bytes += size;
+        ++profile->counts.alloc_count;
+        if (cached) profile->counts.reused_bytes += size;
+    }
+    if (cached) {
         Object *object = reuse.heads[size];
         reuse.heads[size] = object->next;
         reuse.retained -= size;
@@ -260,6 +409,10 @@ static void release_heap(void) {
         fprintf(stderr, "CSharpX GC: collections=%zu reclaimed_bytes=%zu peak_bytes=%zu heap_bytes=%zu\n",
                 collections, reclaimed, peak, bytes);
     }
+    if (profile) {
+        profile->counts.retained_bytes = reuse.retained;
+        profile_finish(profile, peak, bytes);
+    }
     dispose_objects(heap);
     heap = NULL;
     bytes = 0;
@@ -268,6 +421,15 @@ static void release_heap(void) {
 #ifdef CSXX_TASKS
     shutdown_tasks();
 #endif
+    if (profile_log) {
+        fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
+        profile_counts(&profile_totals);
+        fputs("}\n", profile_log);
+        int failed = ferror(profile_log);
+        if (fclose(profile_log) || failed) fputs("CSharpX GC: profile write failed\n", stderr);
+        profile_log = NULL;
+        profile = NULL;
+    }
 }
 
 static int enabled(const char *name) {
@@ -282,6 +444,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
         threshold = min_interval;
         stress = enabled("CSXX_GC_STRESS");
         stats = enabled("CSXX_GC_STATS");
+        profile_start();
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.
         reuse.enabled = !stress;
@@ -296,7 +459,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
     heap = object;
     bytes += size;
     if (bytes > peak) peak = bytes;
-    if (stress || bytes >= threshold) csxx_gc_due = 1;
+    if (stress || bytes >= threshold) request_gc();
     return object;
 }
 
@@ -334,12 +497,15 @@ static void mark_fields(const unsigned char *data, const int64_t *layout) {
 
 // Return the last survivor for O(1) attachment to a caller's heap.
 static Object *collect_heap(const Frame *frame) {
+    uint64_t start = profile ? profile_now() : 0;
+    size_t slots = 0;
     Object *last = NULL;
 #ifdef CSXX_TASKS
     seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
 #endif
     mark(csxx_pending);
     for (; frame; frame = frame->parent) {
+        slots += frame->count;
         for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);
     }
     // An intrusive worklist handles cycles, deep graphs and low-memory
@@ -394,6 +560,7 @@ static Object *collect_heap(const Frame *frame) {
 #ifdef CSXX_TASKS
     task_pressure = 0;
 #endif
+    if (profile) profile_collection(start, slots);
     return last;
 }
 
@@ -618,6 +785,36 @@ static Text *decode_utf8(const char *data, int64_t size, int required) {
 
 void *csxx_string(const char *data, int64_t size) {
     return decode_utf8(data, size, 1);
+}
+
+// Snapshot the selected range before validating it. A captured byte array
+// can be shared with another task, so a separate validate-then-copy could
+// admit malformed UTF-8 if a writer changed bytes in between.
+void *csxx_decode_utf8(void *value, int32_t index, int32_t count) {
+    Array *array = value;
+    if (!array) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null UTF-8 buffer");
+        return NULL;
+    }
+    if (array->rank != 1 || array->stride != 1) FAIL("invalid UTF-8 buffer");
+    if (index < 0 || index > array->length || count < 0 || count > array->length - index) {
+        runtime_fault(FAULT_RANGE, "invalid UTF-8 byte range");
+        return NULL;
+    }
+#ifdef CSXX_TASKS
+    array = array_storage(array);
+    Text *text = new_text(count);
+    for (int32_t i = 0; i < count; ++i) {
+        text->data[i] = (char)atomic_load_explicit(
+            (_Atomic uint8_t *)&array->data[index + i], memory_order_relaxed);
+    }
+    if (!check_utf8((const unsigned char *)text->data, (size_t)count, &text->units)) return text;
+#else
+    Text *text = decode_utf8((const char *)array->data + index, count, 0);
+    if (text) return text;
+#endif
+    runtime_fault(FAULT_FORMAT, "invalid UTF-8 byte sequence");
+    return NULL;
 }
 
 int32_t csxx_strlen(void *value) {
@@ -974,14 +1171,14 @@ static int number_space(unsigned char c) {
     return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
-static int parse_integer(Text *text, int32_t bits, int64_t *result) {
+static int parse_integer_bytes(const char *data, int32_t length, int32_t bits, int64_t *result) {
     *result = 0;
-    if (!text || (bits != 8 && bits != 32 && bits != 64)) return INTEGER_INVALID;
-    const unsigned char *p = (const unsigned char *)text->data;
-    const unsigned char *end = p + text->bytes;
+    if (!data || (bits != 8 && bits != 32 && bits != 64)) return INTEGER_INVALID;
+    const unsigned char *p = (const unsigned char *)data;
+    const unsigned char *end = p + length;
     // Up to nine unsigned decimal digits fit the signed target widths.
     // Only accept a complete field, preserving all sign and suffix checks.
-    if (text->bytes > 0 && text->bytes <= 9) {
+    if (length > 0 && length <= 9) {
         uint32_t value = 0;
         const unsigned char *cursor = p;
         while (cursor < end && (unsigned)(*cursor - '0') < 10)
@@ -1017,9 +1214,13 @@ static int parse_integer(Text *text, int32_t bits, int64_t *result) {
     return INTEGER_OK;
 }
 
-int64_t csxx_parse_i64(void *value, int32_t bits) {
+static int parse_integer(Text *text, int32_t bits, int64_t *result) {
+    return parse_integer_bytes(text ? text->data : NULL, text ? text->bytes : 0, bits, result);
+}
+
+static int64_t checked_integer(const char *data, int32_t length, int32_t bits) {
     int64_t number;
-    int status = parse_integer(value, bits, &number);
+    int status = parse_integer_bytes(data, length, bits, &number);
     if (status == INTEGER_INVALID) {
         runtime_fault(FAULT_FORMAT, "invalid integer");
         return 0;
@@ -1029,6 +1230,78 @@ int64_t csxx_parse_i64(void *value, int32_t bits) {
         return 0;
     }
     return number;
+}
+
+int64_t csxx_parse_i64(void *value, int32_t bits) {
+    Text *text = value;
+    return checked_integer(text ? text->data : NULL, text ? text->bytes : 0, bits);
+}
+
+// Compiler-private view for a nonescaping split on a one-byte separator.
+// Its only managed field is the immutable owner. Offsets live inside the
+// same traced object, including the final boundary at the end of the text.
+typedef struct {
+    Text *owner;
+    int32_t length;
+    int32_t ends[];
+} SplitView;
+
+void *csxx_split_view(void *value, void *separator) {
+    Text *text = value, *sep = separator;
+    if (!text) FAIL("null string reference");
+    if (!sep || sep->bytes != 1) FAIL("invalid split view separator");
+    Search s = search(text, sep);
+    int32_t hits[16];
+    int32_t count = match_count(&s, hits, 16);
+    if (count == INT32_MAX) FAIL("too many split fields");
+    static const int64_t layout[] = {1, 0};
+    int64_t size = sizeof(SplitView) + ((int64_t)count + 1) * sizeof(int32_t);
+    Instance *instance = csxx_object(size, layout, 0);
+    SplitView *view = (SplitView *)instance->data;
+    view->owner = text;
+    view->length = count + 1;
+    if (count <= 16) {
+        memcpy(view->ends, hits, (size_t)count * sizeof(int32_t));
+    } else {
+        match_count(&s, view->ends, count);
+    }
+    view->ends[count] = text->bytes;
+    return instance;
+}
+
+int32_t csxx_view_length(void *value) {
+    if (!value) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return 0;
+    }
+    return ((SplitView *)((Instance *)value)->data)->length;
+}
+
+static const char *view_field(void *value, int32_t index, int32_t *length) {
+    if (!value) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return NULL;
+    }
+    SplitView *view = (SplitView *)((Instance *)value)->data;
+    if ((uint32_t)index >= (uint32_t)view->length) {
+        runtime_fault(FAULT_INDEX, "array index out of bounds");
+        return NULL;
+    }
+    int32_t start = index ? view->ends[index - 1] + 1 : 0;
+    *length = view->ends[index] - start;
+    return view->owner->data + start;
+}
+
+void *csxx_view_text(void *value, int32_t index) {
+    int32_t length;
+    const char *data = view_field(value, index, &length);
+    return data ? csxx_string(data, length) : NULL;
+}
+
+int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
+    int32_t length;
+    const char *data = view_field(value, index, &length);
+    return data ? checked_integer(data, length, bits) : 0;
 }
 
 int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
@@ -1187,14 +1460,6 @@ static int write_text(FILE *out, const Text *text) {
 
 // Serialize entire calls, including the CR/LF state across consecutive reads.
 // Keep input independent so a blocked ReadLine does not prevent writes.
-#ifdef _WIN32
-#define CSXX_LOCK(stream) _lock_file(stream)
-#define CSXX_UNLOCK(stream) _unlock_file(stream)
-#else
-#define CSXX_LOCK(stream) flockfile(stream)
-#define CSXX_UNLOCK(stream) funlockfile(stream)
-#endif
-
 static void print_text(FILE *out, Text *text, int32_t newline) {
 #ifdef _WIN32
     init_streams();

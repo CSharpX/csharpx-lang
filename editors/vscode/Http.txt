@@ -6,6 +6,8 @@ namespace System.Text
         public Encoding();
         public string WebName { get; }
         public static Encoding UTF8 { get; }
+        public string GetString(byte[] bytes);
+        public string GetString(byte[] bytes, int index, int count);
     }
 }
 

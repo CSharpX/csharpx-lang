@@ -167,6 +167,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::Dimension
                 | Op::Abs
                 | Op::Parse
+                | Op::DecodeUtf8
                 | Op::ReadBytes
                 | Op::WriteBytes
                 | Op::StreamOpen
@@ -182,6 +183,10 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::WriteFile { .. }
                 | Op::Trim
                 | Op::Split
+                | Op::SplitView
+                | Op::ViewLength
+                | Op::ViewText
+                | Op::ViewInteger
                 | Op::Join
                 | Op::Contains
                 | Op::Replace
@@ -207,6 +212,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::FileAsync(_)
             | Op::Wait
             | Op::Await
+            | Op::DecodeUtf8
             | Op::JsonScan
             | Op::JsonText
             | Op::JsonQuote
@@ -226,6 +232,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::ReadFile
             | Op::Trim
             | Op::Split
+            | Op::SplitView
+            | Op::ViewText
             | Op::Replace
             | Op::Join
             | Op::Substring,

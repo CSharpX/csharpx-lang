@@ -18,6 +18,9 @@ For a short-lived scalar pointer, see [Memory](../examples/Memory/Program.csxx).
 
 ## Measuring collection
 
+For per-task counters and structured events, see [managed heap profiles](gc-profile.md).
+Set `CSXX_GC_PROFILE` to a fresh output path for a diagnostic run. Keep it unset for timings.
+
 Each active task has an isolated heap. Its roots follow its continuation, and the owner adopts completed results under the [task transfer rules](tasks.md). The collector does not scan another running worker's stack. Shared captures have separate storage and synchronization rules.
 
 Run `CSXX_GC_STATS=1 csxx run examples/Async --release` on Unix to print collection counts and peak managed bytes for the initial heap. Worker peaks, native allocations and process RSS are separate measurements. Use `CSXX_GC_STRESS=1` for correctness testing. It requests collection at the next safepoint after each allocation. See [performance](performance.md) for the task workload and [soak testing](soak.md) for long-running checks.

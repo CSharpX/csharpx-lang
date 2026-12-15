@@ -120,3 +120,111 @@ fn scaffolding_and_linking_a_local_library() -> std::io::Result<()> {
     assert_eq!(fs::read(&manifest)?, saved);
     Ok(())
 }
+
+#[test]
+fn doctor_reports_native_checks_and_optional_formatter() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = csxx(temp.path(), &["doctor", "--json"])
+        .env("CSXX_CLANG_FORMAT", temp.path().join("no formatter"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema"], 1);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["csxx"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(report["host"]["arch"], env::consts::ARCH);
+    assert_eq!(report["host"]["os"], env::consts::OS);
+    assert_eq!(report["clang"]["required"], true);
+    assert_eq!(report["clang"]["available"], true);
+    assert!(Path::new(report["clang"]["path"].as_str().unwrap()).is_absolute());
+    assert!(report["clang"]["version"].is_string());
+    assert!(report["clang"]["target"].is_string());
+    assert_eq!(report["headers"]["status"], "passed");
+    assert_eq!(report["link"]["status"], "passed");
+    assert_eq!(report["clang_format"]["required"], false);
+    assert_eq!(report["clang_format"]["available"], false);
+    assert!(
+        report["clang_format"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("CSXX_CLANG_FORMAT")
+    );
+}
+
+#[test]
+fn doctor_reports_missing_compiler_without_blocking_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let missing = dir.join("missing clang");
+    let output = csxx(dir, &["doctor", "--json"])
+        .env("CSXX_CLANG", &missing)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["clang"]["available"], false);
+    assert_eq!(report["clang"]["path"], missing.to_str().unwrap());
+    assert!(
+        report["clang"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("CSXX_CLANG")
+    );
+    assert_eq!(report["headers"]["status"], "skipped");
+    assert_eq!(report["link"]["status"], "skipped");
+
+    success(dir, &["new", "Hello"]);
+    assert!(
+        csxx(dir, &["check", "Hello"])
+            .env("CSXX_CLANG", missing)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_separates_header_and_link_failures_without_leaking_probe_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let wrapper = temp.path().join("clang");
+    fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+case "$1" in
+    --version) printf 'clang version 19\nTarget: test-target\n' ;;
+    -fsyntax-only) [ "$FAIL" = link ] && exit 0; echo "missing headers" >&2; exit 1 ;;
+    *) echo "missing linker"; exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    for (failure, error) in [("headers", "missing headers"), ("link", "missing linker")] {
+        let output = csxx(temp.path(), &["doctor", "--json"])
+            .env_remove("CSXX_CLANG")
+            .env("PATH", temp.path())
+            .env("FAIL", failure)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["clang"]["path"], wrapper.to_str().unwrap());
+        assert_eq!(report["clang"]["target"], "test-target");
+        assert_eq!(report[failure]["status"], "failed");
+        assert!(report[failure]["error"].as_str().unwrap().contains(error));
+        if failure == "headers" {
+            assert_eq!(report["link"]["status"], "skipped");
+        } else {
+            assert_eq!(report["headers"]["status"], "passed");
+        }
+    }
+}

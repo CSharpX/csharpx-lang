@@ -17,6 +17,11 @@ declare i32 @csxx_equal(ptr, ptr)
 declare i32 @csxx_hash(ptr, i32)
 declare i32 @csxx_strlen(ptr)
 declare ptr @csxx_read_line()
+declare ptr @csxx_split_view(ptr, ptr)
+declare i32 @csxx_view_length(ptr)
+declare ptr @csxx_view_text(ptr, i32)
+declare i64 @csxx_view_integer(ptr, i32, i32)
+declare ptr @csxx_decode_utf8(ptr, i32, i32)
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
 declare ptr @csxx_from_double(double, i32)
@@ -173,7 +178,7 @@ impl Emitter {
         // checked when it is acquired, before evaluating later arguments.
         if self.gc.recover {
             match op {
-                Rank | Dimension | Trim | Split | Substring | Contains | Replace => {
+                Rank | Dimension | Trim | Split | SplitView | Substring | Contains | Replace => {
                     self.check_length(&values[0], &args[0].ty)
                 }
                 Join => self.check_null(
@@ -664,6 +669,10 @@ impl Emitter {
                 ));
                 self.value(format_args!("icmp ne i32 {exists}, 0"))
             }
+            DecodeUtf8 => self.value(format_args!(
+                "call ptr @csxx_decode_utf8(ptr {}, i32 {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
             JsonScan => self.value(format_args!("call ptr @csxx_json_scan(ptr {})", values[0])),
             JsonQuote => self.value(format_args!("call ptr @csxx_json_quote(ptr {})", values[0])),
             JsonText => self.value(format_args!(
@@ -723,6 +732,18 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
             }
             Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
+            SplitView => self.value(format_args!(
+                "call ptr @csxx_split_view(ptr {}, ptr {})",
+                values[0], values[1]
+            )),
+            ViewLength => self.value(format_args!(
+                "call i32 @csxx_view_length(ptr {})",
+                values[0]
+            )),
+            ViewText => self.value(format_args!(
+                "call ptr @csxx_view_text(ptr {}, i32 {})",
+                values[0], values[1]
+            )),
             Split | Join => {
                 let function = if matches!(op, Split) { "split" } else { "join" };
                 self.value(format_args!(
@@ -766,17 +787,24 @@ impl Emitter {
                     n
                 }
             }
-            Parse => {
+            Parse | ViewInteger => {
                 let bits = match result {
                     Type::Byte => 8,
                     Type::Int => 32,
                     Type::Long => 64,
                     _ => unreachable!("integral parse type"),
                 };
-                let n = self.value(format_args!(
-                    "call i64 @csxx_parse_i64(ptr {}, i32 {bits})",
-                    values[0]
-                ));
+                let n = if matches!(op, ViewInteger) {
+                    self.value(format_args!(
+                        "call i64 @csxx_view_integer(ptr {}, i32 {}, i32 {bits})",
+                        values[0], values[1]
+                    ))
+                } else {
+                    self.value(format_args!(
+                        "call i64 @csxx_parse_i64(ptr {}, i32 {bits})",
+                        values[0]
+                    ))
+                };
                 if bits != 64 {
                     self.value(format_args!("trunc i64 {n} to {t}"))
                 } else {
@@ -840,6 +868,10 @@ impl Emitter {
                     | Parse
                     | ReadFile
                     | WriteFile { .. }
+                    | DecodeUtf8
+                    | ViewLength
+                    | ViewText
+                    | ViewInteger
                     | ReadBytes
                     | WriteBytes
                     | StreamOpen

@@ -61,7 +61,7 @@ def generate(path, rows):
 
 def environment():
     env = os.environ.copy()
-    for key in ("CSXX_GC_STATS", "CSXX_GC_STRESS"):
+    for key in ("CSXX_GC_STATS", "CSXX_GC_STRESS", "CSXX_GC_PROFILE"):
         env.pop(key, None)
     env.update(DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
                DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="1", DOTNET_CLI_UI_LANGUAGE="en-US")
@@ -151,11 +151,13 @@ def build(work, csxx, env):
     }
 
 
-def sample(program, mode, data, expected, env):
+def sample(program, mode, data, expected, env, args=()):
     argv = [str(program)]
     if mode == "empty":
         argv.append("--empty")
         expected = []
+    else:
+        argv.extend(args)
     with data.open("rb") as inp, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         actions = [
             (os.POSIX_SPAWN_DUP2, stream.fileno(), fd)

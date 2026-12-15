@@ -1,4 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 590 484" fill="none">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      text { fill: #e7ecff }
+      g[stroke="#182038"] { stroke: #e7ecff }
+      g[transform="translate(0 154)"] { stroke: #8996d7 }
+    }
+  </style>
   <defs>
     <path id="face" d="M45 108 163 85 245 126 327 52 445 29 312 147 445 212 327 235 245 194 163 268 45 291 178 173Z"/>
     <path id="sides" d="M45 108v24l108 53 25-12ZM445 29v24L330 156l-18-9ZM445 212v24l-118 23-82-41-82 74-118 23v-24l118-23 82-74 82 41Z"/>

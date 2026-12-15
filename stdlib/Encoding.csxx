@@ -8,4 +8,16 @@ public sealed class Encoding
     {
         WebName = "utf-8";
     }
+
+    public string GetString(byte[] bytes)
+    {
+        int count = 0;
+        if (bytes != null) count = bytes.Length;
+        return Intrinsic.DecodeUtf8(bytes, 0, count);
+    }
+
+    public string GetString(byte[] bytes, int index, int count)
+    {
+        return Intrinsic.DecodeUtf8(bytes, index, count);
+    }
 }

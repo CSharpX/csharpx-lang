@@ -1,0 +1,32 @@
+using System;
+using System.Threading.Tasks;
+
+string line = "a🚀b|  +42 |-9223372036854775808|255||00x|256|1|2|3|4|5|6|7|8|9|10|11|";
+string[] fields = line.Split("|");
+line = "gone";
+for (int i = 0; i < 16; ++i) line = line + i;
+await Task.Delay(1);
+string route = fields[0];
+Console.WriteLine(route);
+Console.WriteLine(fields.Length);
+Console.WriteLine(int.Parse(fields[1]));
+Console.WriteLine(long.Parse(fields[2]));
+Console.WriteLine(byte.Parse(fields[3]));
+Console.WriteLine(int.Parse(fields[17]));
+try { Console.WriteLine(int.Parse(fields[4])); }
+catch (FormatException) { Console.WriteLine("empty"); }
+try { Console.WriteLine(long.Parse(fields[5])); }
+catch (FormatException) { Console.WriteLine("syntax"); }
+try { Console.WriteLine(byte.Parse(fields[6])); }
+catch (OverflowException) { Console.WriteLine("overflow"); }
+try { Console.WriteLine(int.Parse(fields[19])); }
+catch (IndexOutOfRangeException) { Console.WriteLine("index"); }
+string final = fields[18];
+Console.WriteLine(final.Length);
+
+string[] mutable = "1|2".Split("|");
+var alias = mutable;
+alias[0] = "3";
+Console.WriteLine(int.Parse(mutable[0]));
+string[] wide = "7::8".Split("::");
+Console.WriteLine(int.Parse(wide[1]));

@@ -611,6 +611,29 @@ impl Resolver<'_> {
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 if let Some((owner, method)) = ast::call_parts(name) {
+                    if let Some((ty, "UTF8")) = owner.rsplit_once('.')
+                        && !generic
+                        && let Some(kind) = self.builtin_property(
+                            loc,
+                            &Expr {
+                                loc: loc.clone(),
+                                qualifier: None,
+                                kind: E::Name(ty.into()),
+                            },
+                            "UTF8",
+                        )?
+                    {
+                        for arg in args.iter_mut() {
+                            self.expr(arg)?;
+                        }
+                        let receiver = Expr {
+                            kind,
+                            loc: loc.clone(),
+                            qualifier: None,
+                        };
+                        e.kind = E::Invoke(Box::new(receiver), method.into(), std::mem::take(args));
+                        return Ok(());
+                    }
                     if let Some((ty, member)) = owner.rsplit_once('.')
                         && (!self.enums.is_empty()
                             || matches!(member, "MinValue" | "MaxValue")

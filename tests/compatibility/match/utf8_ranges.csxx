@@ -1,0 +1,15 @@
+using System;
+using System.Text;
+
+byte[] data = [65, 240, 159, 154, 128, 66, 0];
+var codec = Encoding.UTF8;
+string original = codec.GetString(data);
+string part = Encoding.UTF8.GetString(data, 1, 4);
+data[1] = 0;
+Console.WriteLine(original.Length);
+Console.WriteLine(part);
+Console.WriteLine(codec.GetString(data, data.Length, 0).Length);
+try { codec.GetString(data, 2, 2147483647); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("range"); }
+try { codec.GetString(null, 0, 0); }
+catch (ArgumentNullException) { Console.WriteLine("null"); }

@@ -1,0 +1,26 @@
+# Road to a public beta
+
+This is a dependency plan. Versions describe evaluation windows. Passing the acceptance checks determines what ships.
+
+| Window | Work and acceptance criteria |
+| --- | --- |
+| 0.19 alpha | Ship reproducible [log measurements](log-performance.md), [per-heap accounting](gc-profile.md), checked native SDKs, first-run tools, local persistent HTTP and a public site. Keep installation, diagnostics and differential testing in every later milestone. |
+| 0.20 | Define checked numeric overflow and conversions. Start with array-backed read-only byte views. Require overflow-safe bounds checks, owner liveness and rejected escapes. |
+| 0.21 | Add writable slices, overlap-safe copying, restricted stack allocation and C layout probes. Reject stale addresses in returns, captures, heap fields, tasks and native calls. |
+| 0.22 | Give asynchronous I/O explicit buffer ownership and leases until underlying completion. Exercise cancellation, partial operations, concurrent close, double disposal and resource limits. |
+| 0.23 | Measure listener capacity, latency and overload with scheduled arrivals. Compare platform readiness APIs only against a verified baseline, including slow clients and cancellation. |
+| 0.24 | Extend generics and LINQ with callback counts, exception ordering and deferred enumeration tests. Inspect LLVM IR and end-to-end effects before enabling transformations. |
+| 0.25 | Version editor snapshots and cache compilation and linking. Compare every incremental result with a clean build and explain cache invalidation. |
+| 0.26–0.29 | Run real projects and sustained workloads on each advertised host. Review numeric semantics, ABI boundaries, diagnostics, remaining Roslyn differences and rollback procedures. |
+| 0.30 candidate | Consider a beta only after independent first-use trials, reproducible measurements and the platform gates below. |
+
+## Evidence required for beta
+
+- Test at least five independent developers across the three operating systems. The proposed target is four independent successful first runs and a median under five minutes when prerequisites are installed. Measure setup separately. Automated CI cannot supply these usability results.
+- Have users locate and run the native binary outside the project, diagnose an editor error, rebuild, run tests and reproduce a benchmark. Verify that they can identify unsupported C# syntax and library differences.
+- Verify isolation, task transfer, cancellation, exception recovery and sustained memory use. Report native resources and RSS separately from managed heaps. Full heap sharing and a freestanding runtime remain open design work.
+- Keep the [compatibility corpus](../tests/compatibility) versioned. Distinguish comparisons, intentional rejections and known differences. Keep new constructs behind diagnostics until their acceptance and escape tests pass.
+- Verify fresh installation, upgrade, removal and rollback against actual published packages. Bind the tag, CI run, SDKs and website to one SHA. Retain old versions and checksums. Fix a published binary with a new version.
+- Validate accessible navigation, mobile and dark mode, static fallback, documentation search, version switching and the public links. Keep failed or unmeasured results separate from successful results.
+
+The current [compatibility guide](compatibility.md) and [implementation inventory](design.md#roadmap) record what is available. This roadmap makes no beta date or production support commitment.

@@ -275,6 +275,7 @@ struct Job {
     struct ChannelWait *channel_watch;
 #endif
     size_t threshold, peak, collections, reclaimed, task_pressure;
+    GcProfile *profile;
     uint64_t seen_large_result;
     int due;
     TaskCondition done;
@@ -316,7 +317,20 @@ static int task_ready(const Job *job) {
 
 enum { TASK_CHARGE = 64 * 1024 };
 
+static GcProfile *new_job_profile(void) {
+    GcProfile *p = calloc(1, sizeof *p);
+    if (!p) FAIL("out of memory");
+    CSXX_LOCK(profile_log);
+    p->id = profile_heaps++;
+    CSXX_UNLOCK(profile_log);
+    return p;
+}
+
 static void free_job(Job *job) {
+    if (job->profile) {
+        profile_finish(job->profile, job->peak, job->bytes);
+        free(job->profile);
+    }
     free(job);
 #ifdef CSXX_TEST_TASKS
     atomic_fetch_sub(&live_jobs, 1);
@@ -338,7 +352,11 @@ static Object *join_task(Task *task, Object *next, int keep) {
         if (job->bytes > SIZE_MAX - bytes) FAIL("task result too large");
         bytes += job->bytes;
         if (bytes > peak) peak = bytes;
-        if (stress || bytes >= threshold) csxx_gc_due = 1;
+        if (profile && job->profile) {
+            profile->counts.transferred_in += job->bytes;
+            job->profile->counts.transferred_out = job->bytes;
+        }
+        if (stress || bytes >= threshold) request_gc();
         task->result_ref = job->result_ref;
         task->result = job->result;
         task->error = job->error;
@@ -454,6 +472,7 @@ int32_t csxx_main_status(void) {
 
 static void restore_heap(Job *job) {
     running_job = job;
+    profile = job->profile;
     heap = job->objects;
     bytes = job->bytes;
     peak = job->peak;
@@ -483,6 +502,7 @@ static void detach_heap(Job *job) {
     job->seen_large_result = seen_large_result;
     job->error = csxx_pending;
     running_job = NULL;
+    profile = NULL;
     heap = NULL;
     bytes = peak = collections = reclaimed = threshold = task_pressure = 0;
     stress = stats = csxx_gc_due = 0;
@@ -866,6 +886,17 @@ static void *job_allocate(Job *job, size_t size, uint16_t kind) {
     copy->next = job->objects;
     job->objects = copy;
     job->bytes += size;
+    if (profile_log) {
+        // A channel promise may first acquire a heap at completion, on a
+        // thread belonging to a different task or to the scheduler.
+        if (!job->profile) job->profile = new_job_profile();
+        GcProfile *p = job->profile;
+        p->counts.allocated_bytes += size;
+        ++p->counts.alloc_count;
+        if (job->bytes > job->peak) job->peak = job->bytes;
+        if (!p->requested_ns && (job->stress || job->bytes >= min_interval))
+            p->requested_ns = profile_now();
+    }
     return copy;
 }
 
@@ -1056,6 +1087,7 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
 #endif
     task->job = job;
     job->entry = entry;
+    if (profile) job->profile = new_job_profile();
     job->stress = stress;
     job->result_ref = result_ref;
     atomic_init(&job->ready, 0);
@@ -1076,6 +1108,8 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->peak = job->bytes;
     job->threshold = min_interval;
     job->due = stress || job->bytes >= min_interval;
+    if (job->profile && job->due && !job->profile->requested_ns)
+        job->profile->requested_ns = profile_now();
     // Charge at least 64 KiB per launch, plus copied inputs, before the
     // job becomes visible to a worker. Batch small launches without delaying
     // a normal allocation poll, stress GC or a large unobserved result.
@@ -1083,7 +1117,7 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     if (job->bytes >= min_interval - TASK_CHARGE ||
         task_pressure >= min_interval - TASK_CHARGE - job->bytes ||
         job->seen_large_result != seen_large_result) {
-        csxx_gc_due = 1;
+        request_gc();
     } else task_pressure += TASK_CHARGE + job->bytes;
     // Deferred jobs stay private until the HTTP loop publishes completion.
     if (!io) {

@@ -5,7 +5,7 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
+[Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
@@ -62,6 +62,8 @@ Run `csxx doctor` to check native linking. Projects need Clang 15+ with host hea
 ## What's in the preview
 
 The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.
+
+Use `csxx doctor --json` for a machine-readable environment report. [Managed heap profiles](docs/gc-profile.md) show task allocations, transfers and collection pauses. The [log benchmark](docs/log-performance.md) compares the original application with and without compiler optimization and two buffered implementations.
 
 The 0.19 alpha adds [persistent HTTP connections](docs/http-server.md#persistent-connections), a [routing library](docs/routing.md), [native SQLite](docs/sqlite.md) and more [generic inference](docs/generic-inference.md). [StoreApi](examples/StoreApi/README.md) serves concurrent requests with revision checks and durable storage. [NotesClient](examples/NotesClient/README.md) demonstrates conflicting edits and verifies the winning revision.
 

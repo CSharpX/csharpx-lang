@@ -1,11 +1,12 @@
 //! The compiler emits textual LLVM IR. Only the final native build needs Clang.
 use crate::project::Project;
 use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
 use std::{
     env, fs,
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
 };
 use tempfile::{NamedTempFile, tempdir, tempdir_in};
 
@@ -58,6 +59,7 @@ fn link(
     release: bool,
     sources: &[PathBuf],
     features: Runtime,
+    invoke: impl FnOnce(&mut Command) -> Result<()>,
 ) -> Result<()> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = NamedTempFile::new_in(output.parent().unwrap())?;
@@ -177,9 +179,11 @@ fn link(
     if mingw {
         clang.arg("-lshell32");
     }
+    invoke(clang.arg("-o").arg(output))
+}
+
+fn compile(clang: &mut Command) -> Result<()> {
     let status = clang
-        .arg("-o")
-        .arg(output)
         .status()
         .context("could not start clang (set CSXX_CLANG to its path)")?;
     ensure!(status.success(), "clang failed ({status})");
@@ -206,6 +210,7 @@ pub fn build(project: &Project, ir: &str, release: bool, features: Runtime) -> R
         release,
         &project.native_sources,
         features,
+        compile,
     )?;
     if cfg!(target_os = "macos") && !release {
         // Clang runs dsymutil before discarding its temporary object files.
@@ -236,50 +241,196 @@ fn install_symbols(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn doctor() -> Result<()> {
-    println!(
-        "csxx {} ({}-{})",
-        env!("CARGO_PKG_VERSION"),
-        env::consts::OS,
-        env::consts::ARCH
+// Preserve the selected executable's name. Canonicalizing a symlink can
+// change which driver the LLVM tool dispatches to.
+fn selected_path(command: &Command) -> PathBuf {
+    let program = Path::new(command.get_program());
+    let executable = |mut path: PathBuf| {
+        if cfg!(windows) && path.extension().is_none() {
+            path.set_extension("exe");
+        }
+        let metadata = path.metadata().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+        }
+        metadata
+            .is_file()
+            .then(|| std::path::absolute(&path).unwrap_or(path))
+    };
+    let found = if program.components().count() > 1 {
+        executable(program.to_path_buf())
+    } else {
+        env::var_os("PATH").and_then(|paths| {
+            env::split_paths(&paths).find_map(|dir| executable(dir.join(program)))
+        })
+    };
+    found.unwrap_or_else(|| program.to_path_buf())
+}
+
+// Probe output belongs in the report, including diagnostics from wrappers.
+fn probe(command: &mut Command) -> Result<String> {
+    let output = command.output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    ensure!(
+        output.status.success(),
+        "{}: {}{}",
+        output.status,
+        stderr.trim(),
+        stdout.trim()
     );
-    for (variable, name) in [
-        ("CSXX_CLANG", "clang"),
-        ("CSXX_CLANG_FORMAT", "clang-format"),
-    ] {
+    Ok(stdout.trim().to_owned())
+}
+
+struct ToolInfo {
+    path: PathBuf,
+    version: Option<String>,
+    target: Option<String>,
+    error: Option<String>,
+}
+
+impl ToolInfo {
+    fn inspect(variable: &str, name: &str) -> Self {
         let mut command = tool(variable, name);
-        println!(
-            "{name} path: {}",
-            Path::new(command.get_program()).display()
-        );
-        match command.arg("--version").output() {
-            Ok(info) if info.status.success() => println!(
-                "{}",
-                String::from_utf8_lossy(&info.stdout)
-                    .lines()
-                    .next()
-                    .unwrap_or(name)
-            ),
-            _ => println!("{name} unavailable (configure {variable})"),
+        let path = selected_path(&command);
+        let result = probe(command.arg("--version")).and_then(|text| {
+            ensure!(!text.is_empty(), "empty version output");
+            Ok(text)
+        });
+        let text = result.as_deref().unwrap_or_default();
+        let target = text
+            .lines()
+            .find_map(|line| line.strip_prefix("Target: "))
+            .map(str::to_owned)
+            .or_else(|| {
+                if name == "clang" && result.is_ok() {
+                    probe(tool(variable, name).arg("-dumpmachine"))
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            });
+        Self {
+            path,
+            version: text.lines().next().map(str::to_owned),
+            target,
+            error: result.err().map(|e| format!("{e} (configure {variable})")),
         }
     }
+
+    fn report(&self, required: bool) -> Value {
+        json!({
+            "required": required,
+            "available": self.error.is_none(),
+            "path": self.path.to_string_lossy(),
+            "version": self.version,
+            "target": self.target,
+            "error": self.error,
+        })
+    }
+
+    fn print(&self, name: &str, required: bool) {
+        println!("{name} path: {}", self.path.display());
+        if let Some(version) = &self.version {
+            println!("{version}");
+        }
+        if let Some(target) = &self.target {
+            println!("Target: {target}");
+        }
+        if let Some(error) = &self.error {
+            let impact = if required {
+                "required for builds"
+            } else {
+                "optional, formatting only"
+            };
+            println!("{name} unavailable ({impact}): {error}");
+        }
+    }
+}
+
+fn check_headers() -> Result<()> {
+    let work = tempdir()?;
+    let c = work.path().join("headers.c");
+    fs::write(
+        &c,
+        "#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n",
+    )?;
+    probe(tool("CSXX_CLANG", "clang").arg("-fsyntax-only").arg(c))
+        .context("check the C development headers and platform SDK")?;
+    Ok(())
+}
+
+fn check_link() -> Result<()> {
     let work = tempdir()?;
     let ll = work.path().join("probe.ll");
     fs::write(
         &ll,
         "define i32 @main() {\n  %a = alloca i32\n  store i32 0, ptr %a\n  ret i32 0\n}\n",
     )?;
-    link(
-        &ll,
-        &work
-            .path()
-            .join(format!("probe{}", env::consts::EXE_SUFFIX)),
-        true,
-        &[],
-        Runtime::default(),
-    )?;
-    println!("LLVM IR compilation and native linking passed.");
+    let binary = work
+        .path()
+        .join(format!("probe{}", env::consts::EXE_SUFFIX));
+    link(&ll, &binary, true, &[], Runtime::default(), |command| {
+        probe(command).map(drop)
+    })
+    .context("check Clang 15+, the system linker and SDK libraries")?;
+    probe(&mut Command::new(&binary)).context("running the linked native probe")?;
     Ok(())
+}
+
+fn check_report(result: &Option<Result<()>>) -> Value {
+    let (status, error) = match result {
+        Some(Ok(())) => ("passed", None),
+        Some(Err(e)) => ("failed", Some(format!("{e:#}"))),
+        None => ("skipped", None),
+    };
+    json!({ "status": status, "error": error })
+}
+
+pub fn doctor(as_json: bool) -> ExitCode {
+    let clang = ToolInfo::inspect("CSXX_CLANG", "clang");
+    let formatter = ToolInfo::inspect("CSXX_CLANG_FORMAT", "clang-format");
+    let headers = clang.error.is_none().then(check_headers);
+    let link = matches!(headers, Some(Ok(()))).then(check_link);
+    let ok = matches!(link, Some(Ok(())));
+    let version = env!("CARGO_PKG_VERSION");
+    let (os, arch) = (env::consts::OS, env::consts::ARCH);
+    if as_json {
+        let report = json!({
+            "schema": 1, "ok": ok,
+            "csxx": { "version": version, "path": env::current_exe().ok().map(|p| p.display().to_string()) },
+            "host": { "os": os, "arch": arch },
+            "clang": clang.report(true),
+            "clang_format": formatter.report(false),
+            "headers": check_report(&headers),
+            "link": check_report(&link),
+        });
+        println!("{report}");
+    } else {
+        println!("csxx {version} ({os}-{arch})");
+        clang.print("clang", true);
+        formatter.print("clang-format", false);
+        for (name, result) in [
+            ("System C headers", headers),
+            ("LLVM IR compilation and native linking", link),
+        ] {
+            match result {
+                Some(Ok(())) => println!("{name} passed."),
+                Some(Err(error)) => println!("{name} failed: {error:#}"),
+                None => println!("{name} skipped."),
+            }
+        }
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn formatted(input: &[u8]) -> Result<Vec<u8>> {

@@ -208,6 +208,11 @@ impl Checker<'_> {
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
             }
+            (crate::stdlib::ENCODING, "Intrinsic.DecodeUtf8") => Some((
+                B::DecodeUtf8,
+                string,
+                vec![Type::Array(Box::new(Type::Byte)), Int, Int],
+            )),
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
             }

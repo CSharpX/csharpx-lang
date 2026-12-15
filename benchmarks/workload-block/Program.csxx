@@ -1,0 +1,223 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+if (args.Length == 1 && args[0] == "--empty") return 0;
+
+bool copyRoute = args.Length > 1 && args[args.Length - 1] == "--copy-route";
+int argc = copyRoute ? args.Length - 1 : args.Length;
+int size = 16384;
+if (argc < 1 || argc > 2 || (argc == 2 && !int.TryParse(args[1], out size)) ||
+    size < 1 || size > 1048576)
+{
+    Console.Error.WriteLine("Usage: Program INPUT_PATH [block-size] [--copy-route]");
+    return 1;
+}
+
+var log = new RequestLog(copyRoute);
+try
+{
+    using var input = File.OpenRead(args[0]);
+    log.Read(input, size);
+}
+catch (FormatException error)
+{
+    Console.Error.WriteLine($"Line {log.Line}: {error.Message}");
+    return 2;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+log.Print();
+return 0;
+
+sealed class RequestLog
+{
+    public long Line;
+    private bool copy;
+    private Encoding utf8;
+    private Dictionary<string, Totals> text;
+    private Dictionary<int, Totals> buckets;
+
+    public RequestLog(bool copyRoute)
+    {
+        Line = 1;
+        utf8 = Encoding.UTF8;
+        copy = copyRoute;
+        if (copy) text = new Dictionary<string, Totals>();
+        else buckets = new Dictionary<int, Totals>();
+    }
+
+    public void Read(Stream input, int size)
+    {
+        var block = new byte[size];
+        int pending = 0;
+        while (true)
+        {
+            // A full buffer without LF contains one incomplete record.
+            if (pending == block.Length)
+            {
+                if (pending == 1048576) throw new FormatException("record too long");
+                var larger = new byte[Math.Min(1048576, pending * 2)];
+                for (int i = 0; i < pending; i++) larger[i] = block[i];
+                block = larger;
+            }
+
+            int count = input.Read(block, pending, Math.Min(size, block.Length - pending));
+            if (count == 0)
+            {
+                if (pending != 0)
+                {
+                    if (block[pending - 1] == 13) throw new FormatException("incomplete CRLF");
+                    block[pending] = 10;
+                    Parse(block, pending + 1);
+                }
+                return;
+            }
+
+            int filled = pending + count;
+            int end = filled;
+            while (end > pending && block[end - 1] != 10) end--;
+            if (end == pending)
+            {
+                pending = filled;
+            }
+            else
+            {
+                Parse(block, end);
+                for (int i = end; i < filled; i++) block[i - end] = block[i];
+                pending = filled - end;
+            }
+        }
+    }
+
+    // Every complete region ends in LF. A field scan either consumes its
+    // delimiter or rejects the record before moving beyond that sentinel.
+    private void Parse(byte[] block, int end)
+    {
+        int at = 0;
+        bool hashRoute = !copy;
+        while (at < end)
+        {
+            int start = at;
+            int hash = 5381;
+            int b = block[at];
+            while (b >= 32)
+            {
+                if (hashRoute) hash = hash * 33 + b;
+                at++;
+                b = block[at];
+            }
+            if (b != 9) throw new FormatException("invalid route");
+            if (at == start) throw new FormatException("empty route");
+            int length = at - start;
+            at++;
+            int status = Number(block, ref at, 2);
+            int bytes = Number(block, ref at, 3);
+            int micros = Number(block, ref at, 4);
+            var totals = Resolve(block, start, length, hash);
+            totals.Requests++;
+            if (status >= 500) totals.ServerErrors++;
+            else if (status >= 400) totals.ClientErrors++;
+            totals.Bytes += bytes;
+            totals.Micros += micros;
+            if (micros > totals.PeakMicros) totals.PeakMicros = micros;
+            Line++;
+        }
+    }
+
+    private static int Number(byte[] block, ref int at, int field)
+    {
+        int i = at;
+        long value = 0;
+        int b = block[i];
+        while (b >= 48 && b <= 57)
+        {
+            value = value * 10 + (b - 48);
+            if (value > 2147483647) break;
+            i++;
+            b = block[i];
+        }
+        if (value > 2147483647) throw new FormatException($"field {field} overflow");
+        if (i == at) throw new FormatException($"expected digits in field {field}");
+        if (field == 4 && b == 13)
+        {
+            i++;
+            b = block[i];
+        }
+        if (b != (field == 4 ? 10 : 9)) throw new FormatException($"invalid field {field}");
+        at = i + 1;
+        return (int)value;
+    }
+
+    private Totals Resolve(byte[] block, int start, int count, int hash)
+    {
+        if (copy)
+        {
+            string route = utf8.GetString(block, start, count);
+            if (text.TryGetValue(route, out var existing)) return existing;
+            var created = new Totals();
+            text.Add(route, created);
+            return created;
+        }
+
+        // A hash match alone is insufficient. The comparison also proves
+        // that a repeated route has already passed strict UTF-8 decoding.
+        buckets.TryGetValue(hash, out var first);
+        var current = first;
+        while (current != null)
+        {
+            byte[] key = current.Key;
+            if (key.Length == count)
+            {
+                int i = 0;
+                while (i < count && key[i] == block[start + i]) i++;
+                if (i == count) return current;
+            }
+            current = current.Next;
+        }
+        var row = new Totals();
+        row.Route = utf8.GetString(block, start, count);
+        row.Key = new byte[count];
+        for (int i = 0; i < count; i++) row.Key[i] = block[start + i];
+        row.Next = first;
+        buckets[hash] = row;
+        return row;
+    }
+
+    public void Print()
+    {
+        if (copy)
+        {
+            foreach (var entry in text) entry.Value.Print(entry.Key);
+            return;
+        }
+        foreach (var entry in buckets)
+        {
+            var row = entry.Value;
+            while (row != null)
+            {
+                row.Print(row.Route);
+                row = row.Next;
+            }
+        }
+    }
+}
+
+sealed class Totals
+{
+    public long Requests, ClientErrors, ServerErrors, Bytes, Micros;
+    public int PeakMicros;
+    public string Route;
+    public byte[] Key;
+    public Totals Next;
+
+    public void Print(string route)
+    {
+        Console.WriteLine(route + "\t" + Requests + "\t" + ClientErrors + "\t" + ServerErrors +
+                          "\t" + Bytes + "\t" + Micros + "\t" + PeakMicros);
+    }
+}

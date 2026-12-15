@@ -2,6 +2,15 @@ name: Website
 
 on:
   workflow_dispatch:
+    inputs:
+      run:
+        description: Successful main CI run for the published release at HEAD
+        required: true
+        type: string
+      homebrew:
+        description: Confirmed installation and first run from the published tap
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,8 +20,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify release, CI and measurement provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.run }}
+          TAP_TESTED: ${{ inputs.homebrew }}
+        run: |
+          flags=()
+          if [[ "$TAP_TESTED" == true ]]; then flags+=(--homebrew); fi
+          python3 tools/site_release.py --run "$CI_RUN" "${flags[@]}" target/site-data
+      - name: Build the static site and check internal links
+        run: |
+          python3 site/build.py --manifest target/site-data/release.json \
+            --benchmarks target/site-data/benchmarks --output target/site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/site
+
+  publish:
+    needs: build
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -22,13 +58,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          ref: main
       - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
       - uses: actions/deploy-pages@v5
         id: deploy

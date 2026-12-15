@@ -62,7 +62,7 @@ def prepare(inputs, output):
                          script.read_text(encoding="utf-8")):
             raise ValueError(f"Stale release pin in {name}")
         files.append(script)
-    for doc in ("README.md", "site/index.html", "docs/install.md"):
+    for doc in ("README.md", "docs/install.md"):
         content = (ROOT / doc).read_text(encoding="utf-8")
         urls = re.findall(r"/releases/download/([^/\s]+)/([a-zA-Z0-9_.-]+)", content)
         if not urls or any(tag != f"v{version}" or name not in {f.name for f in files} | {"SHA256SUMS"}
@@ -74,6 +74,8 @@ def prepare(inputs, output):
     with TemporaryDirectory(dir=output.parent) as directory:
         staging = Path(directory) / "assets"
         staging.mkdir()
+        formula, _, local_manifest = packages.generate(inputs, Path(directory) / "packages")
+        files.extend([formula, local_manifest])
         checksums = []
         for file in sorted(files, key=lambda path: path.name):
             dest = staging / file.name

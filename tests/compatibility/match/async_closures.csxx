@@ -9,9 +9,13 @@ Console.WriteLine(read());
 await Task.Delay(1);
 Console.WriteLine(read());
 Console.WriteLine(await total);
+var rows = await Task.Run(Work.Load);
+Console.WriteLine(rows.Where(n => n > 1).Sum());
 
 static class Work
 {
+    public static int[] Load() => new int[] { 1, 2, 3 };
+
     public static async Task<Func<int>> Factory(int start)
     {
         Func<int> next = () => ++start;

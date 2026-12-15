@@ -87,7 +87,7 @@ class Builder<T> {
 fn suspending_preserves_deferred_queries_and_returned_closures() {
     run(
         include_str!("compatibility/match/async_closures.csxx"),
-        "36\n37\n42\n",
+        "36\n37\n42\n5\n",
     );
     run(
         include_str!("../examples/Analytics/Program.csxx"),

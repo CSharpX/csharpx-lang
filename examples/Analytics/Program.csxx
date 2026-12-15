@@ -1,17 +1,28 @@
 using System;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 // Both jobs can suspend while their deferred queries retain the input and
 // threshold. Even one worker can service both timers.
-var fast = Reports.TotalAsync(20);
-var slow = Reports.TotalAsync(40);
-int first = await fast;
-int second = await slow;
+string input = args.Length == 0 ? "[20,35,40,60]" : args[0];
+try
+{
+    var all = Reports.TotalAsync(input, 0);
+    var slow = Reports.TotalAsync(input, 40);
+    int first = await all;
+    int second = await slow;
 
-FormatTotal format = n => $"{n} ms";
-Console.WriteLine(Reports.Map(first, n => "All requests: " + format(n)));
-Console.WriteLine(Reports.Map(second, n => "Slow requests: " + format(n)));
+    FormatTotal format = n => $"{n} ms";
+    Console.WriteLine(Reports.Map(first, n => "All requests: " + format(n)));
+    Console.WriteLine(Reports.Map(second, n => "Slow requests: " + format(n)));
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
 
 enum Speed { Fast, Slow }
 delegate string FormatTotal(int milliseconds);
@@ -20,9 +31,11 @@ static class Reports
 {
     public static U Map<T, U>(T item, Func<T, U> transform) => transform(item);
 
-    public static async Task<int> TotalAsync(int threshold)
+    public static async Task<int> TotalAsync(string input, int threshold)
     {
-        int[] timings = [20, 35, 40, 60];
+        var timings = JsonSerializer.Deserialize<int[]>(input);
+        if (timings == null || timings.Any(n => n < 0))
+            throw new Exception("Expected a JSON array of nonnegative integer timings.");
         Func<int, Speed> classify = ms => ms >= threshold ? Speed.Slow : Speed.Fast;
         var filtered = from ms in timings
                        where classify(ms) == Speed.Slow

@@ -558,8 +558,26 @@ impl Context<'_> {
                 instance: true,
             }];
         }
-        let result = self.arguments(&mut args, methods, &explicit)?;
-        let result = result.or_else(|| builtin_result(&owner, &method));
+        // These compiler-recognized calls have no generic declaration in
+        // the source library. Keep their result shape for downstream lambdas.
+        // The normal binder still validates the JSON contract or worker ABI.
+        let result = match (
+            parts(&owner),
+            method.as_str(),
+            explicit.as_slice(),
+            args.as_mut_slice(),
+        ) {
+            (Some((stdlib::TASK, _)), "Run", [], [body]) if obj.is_none() => {
+                self.expr(body, None)?.map(|t| Type::Task(Box::new(t)))
+            }
+            (Some((stdlib::JSON_SERIALIZER, _)), "Deserialize", [ty], [input]) if obj.is_none() => {
+                self.expr(input, Some(&Type::String))?;
+                Some(ty.clone())
+            }
+            _ => self
+                .arguments(&mut args, methods, &explicit)?
+                .or_else(|| builtin_result(&owner, &method)),
+        };
         e.kind = match (obj, explicit.is_empty()) {
             (Some(receiver), true) => E::Invoke(receiver, id, args),
             (Some(receiver), false) => E::GenericInvoke(receiver, id, explicit, args),

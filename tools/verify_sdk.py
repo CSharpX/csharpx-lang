@@ -83,6 +83,8 @@ def verify(root):
     run("run", "examples/Continuations", "--release", expected="done 42\n")
     for flags in ([], ["--release"]):
         run("run", "examples/Analytics", *flags, expected="All requests: 155 ms\nSlow requests: 100 ms\n")
+    run("run", "examples/Analytics", "--release", "--", "[1,40,39,50]",
+        expected="All requests: 130 ms\nSlow requests: 90 ms\n")
     (root / "in.json").write_text("[1,2147483647]", encoding="utf-8")
     (root / "out.json").write_text("[-7,-8]", encoding="utf-8")
     run("run", "examples/Async", "--release", "--", "in.json", "out.json",

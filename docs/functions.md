@@ -2,7 +2,8 @@
 
 Run `csxx run examples/Analytics --release` from the repository or an extracted SDK.
 The [example](../examples/Analytics/Program.csxx) processes four request timings on two jobs.
-It prints `All requests: 155 ms` and `Slow requests: 100 ms`. These are the sums of
+Pass `-- '[1,40,39,50]'` to supply another JSON array. The slow group starts at 40 ms.
+With the default input it prints `All requests: 155 ms` and `Slow requests: 100 ms`. These are the sums of
 the sample timings. Each job builds its own query, awaits a timer and enumerates
 the query on resumption.
 

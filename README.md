@@ -94,7 +94,7 @@ csxx run examples/Primes --release
 
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
-- [Analytics](examples/Analytics/Program.csxx) groups request timings by threshold. Its two deferred queries print totals of 155 ms and 100 ms after their timers fire.
+- [Analytics](examples/Analytics/Program.csxx) processes a JSON array of request timings. Its two queries print totals of 155 ms and 100 ms with the default data. Try `-- '[1,40,39,50]'` for custom input.
 - [Continuations](examples/Continuations/Program.csxx) awaits two calculations and prints `done 42`. Set `CSXX_WORKERS=1` to try it on one worker.
 - [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
 - [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).

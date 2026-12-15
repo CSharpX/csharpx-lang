@@ -7,6 +7,7 @@ mod packages;
 mod parser;
 mod project;
 mod sema;
+mod stdlib;
 mod symbols;
 mod tools;
 
@@ -118,10 +119,9 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
         for file in parser::parse_units(path, &source)? {
             if !project.own_files.contains(path)
                 && (!file.top_level.is_empty()
-                    || file
-                        .classes
-                        .iter()
-                        .any(|c| c.methods.iter().any(|m| m.name == "Main" && !m.instance)))
+                    || file.classes.iter().any(|c| {
+                        c.type_params.is_empty() && c.methods.iter().any(ast::Method::entry_point)
+                    }))
             {
                 anyhow::bail!(
                     "{}: error CSXX2012: referenced libraries cannot define an entry point",

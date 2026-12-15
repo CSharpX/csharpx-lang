@@ -58,13 +58,51 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 .combine(expression(receiver, calls))
                 .combine(expressions(args, calls));
         }
+        CollectionInit(object, items) => {
+            return items
+                .iter()
+                .fold(expression(object, calls), |all, (id, args)| {
+                    all.combine(calls[*id]).combine(expressions(args, calls))
+                });
+        }
+        Item {
+            receiver,
+            index,
+            get,
+            ..
+        } => {
+            return calls[*get]
+                .combine(expression(receiver, calls))
+                .combine(expression(index, calls));
+        }
         Struct(fields) => {
             return fields.iter().fold(Effects::default(), |all, (_, value)| {
                 all.combine(expression(value, calls))
             });
         }
         Binary(_, a, b) | Index(a, b) => expression(a, calls).combine(expression(b, calls)),
-        Assign { target, value, .. } => expression(target, calls).combine(expression(value, calls)),
+        Assign {
+            target, op, value, ..
+        } => {
+            let store = if let Item {
+                receiver,
+                index,
+                get,
+                set,
+            } = &target.kind
+            {
+                let mut invoked = calls[*set];
+                if op.is_some() {
+                    invoked = invoked.combine(calls[*get]);
+                }
+                invoked
+                    .combine(expression(receiver, calls))
+                    .combine(expression(index, calls))
+            } else {
+                expression(target, calls)
+            };
+            store.combine(expression(value, calls))
+        }
         Call(id, args) => return calls[*id].combine(expressions(args, calls)),
         Builtin(_, args) => expressions(args, calls),
         String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),

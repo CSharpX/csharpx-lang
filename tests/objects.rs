@@ -165,7 +165,7 @@ fn construction_visibility_and_value_storage_are_checked_before_codegen() {
             "CSXX2017",
         ),
         (
-            "return; class C { public C() {} public C(int x) {} }",
+            "return; class C { public C(int x) {} private C(int y) {} }",
             "CSXX2002",
         ),
         ("return; class C { public int X; void X() {} }", "CSXX2002"),

@@ -1,15 +1,16 @@
 //! The runtime ABI uses i32 flags across C boundaries. Internally bool is i1.
-use super::{Emitter, Expr, Type, ty};
+use super::{Emitter, Expr, ExprKind, Type, ty};
 use crate::hir::Builtin;
 
 pub(super) const DECLARATIONS: &str = r#"
-%csxx.object = type { ptr, ptr, i64, i32, i32 }
+%csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
 %csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
 %csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
 @csxx_gc_due = external global i32
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_concat(ptr, ptr)
 declare i32 @csxx_equal(ptr, ptr)
+declare i32 @csxx_hash(ptr, i32)
 declare i32 @csxx_strlen(ptr)
 declare ptr @csxx_read_line()
 declare void @csxx_print(ptr, i32, i32)
@@ -73,6 +74,19 @@ impl Emitter {
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
         match op {
+            Hash => self.hash_code(&args[0].ty, &values[0], false),
+            Equal => self.equals(&args[0].ty, &values[0], &values[1]),
+            DefaultValue => "zeroinitializer".to_owned(),
+            Require => {
+                let ExprKind::String(message) = &args[1].kind else {
+                    unreachable!("Require expects a literal diagnostic")
+                };
+                let failed = self.value(format_args!("xor i1 {}, true", values[0]));
+                let prefix = "CSharpX runtime error: ";
+                let reason = message.strip_prefix(prefix).unwrap_or(message);
+                self.fail_if(&failed, &format!("{prefix}{reason}"));
+                String::new()
+            }
             Print { newline, stderr } => {
                 let text = if let Some(arg) = args.first() {
                     self.stringify(&arg.ty, values[0].clone())

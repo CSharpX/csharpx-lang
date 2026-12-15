@@ -383,6 +383,7 @@ impl<'a> Reader<'a> {
                 | ExprKind::GenericCall(..)
                 | ExprKind::Invoke(..)
                 | ExprKind::NewInstance(..)
+                | ExprKind::CollectionInit(..)
                 | ExprKind::Assign(..)
                 | ExprKind::Increment(..)
         ) {

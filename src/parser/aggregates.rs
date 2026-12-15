@@ -1,6 +1,6 @@
 //! Syntax shared by array declarations, array creation and struct members.
 use super::{Reader, named, parts};
-use crate::ast::{ExprKind, Struct, Type};
+use crate::ast::{Expr, ExprKind, Initializers, Struct, Type};
 use anyhow::{Result, bail};
 use tree_sitter::Node;
 
@@ -158,18 +158,59 @@ impl Reader<'_> {
             ),
         };
         let mut fields = vec![];
+        let mut elements = Initializers::default();
         if let Some(init) = initializer {
             for entry in initializer_elements(init) {
-                let children = parts(entry);
-                let [id, op, value] = children.as_slice() else {
-                    return Err(self.unsupported(entry));
+                let (by_index, values) = match entry.kind() {
+                    "assignment_expression" => {
+                        let [id, op, value] = parts(entry)[..] else {
+                            return Err(self.unsupported(entry));
+                        };
+                        if op.kind() != "=" {
+                            return Err(self.unsupported(entry));
+                        }
+                        if id.kind() == "identifier" && elements.entries.is_empty() {
+                            fields.push((self.ident(id)?, self.expr(value)?));
+                            continue;
+                        }
+                        if id.kind() != "element_binding_expression" {
+                            return Err(self.unsupported(entry));
+                        }
+                        let [_, arg, _] = parts(id)[..] else {
+                            return Err(self.unsupported(id));
+                        };
+                        let key = self.only_child(arg)?;
+                        (true, vec![self.expr(key)?, self.expr(value)?])
+                    }
+                    "initializer_expression" => {
+                        let values = initializer_elements(entry)
+                            .map(|value| self.expr(value))
+                            .collect::<Result<Vec<_>>>()?;
+                        (false, values)
+                    }
+                    _ => (false, vec![self.expr(entry)?]),
                 };
-                if entry.kind() != "assignment_expression" || op.kind() != "=" {
+                if !fields.is_empty()
+                    || values.is_empty()
+                    || (!elements.entries.is_empty() && elements.by_index != by_index)
+                {
                     return Err(self.unsupported(entry));
                 }
-                fields.push((self.ident(*id)?, self.expr(*value)?));
+                elements.by_index = by_index;
+                elements.entries.push(values);
             }
         }
-        Ok(ExprKind::NewInstance(ty, args, fields))
+        let creation = ExprKind::NewInstance(ty, args, fields);
+        if elements.entries.is_empty() {
+            return Ok(creation);
+        }
+        Ok(ExprKind::CollectionInit(
+            Box::new(Expr {
+                loc: self.loc(node),
+                qualifier: None,
+                kind: creation,
+            }),
+            elements,
+        ))
     }
 }

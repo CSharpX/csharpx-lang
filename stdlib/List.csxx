@@ -1,0 +1,155 @@
+namespace System.Collections.Generic;
+
+public class List<T>
+{
+    private T[] items;
+    private int version;
+    public int Count { get; private set; }
+
+    public List()
+    {
+        items = new T[0];
+    }
+
+    public List(int capacity)
+    {
+        Intrinsic.Require(capacity >= 0, "negative list capacity");
+        items = new T[capacity];
+    }
+
+    private void Grow()
+    {
+        int capacity = items.Length;
+        Intrinsic.Require(capacity <= 1073741823, "list capacity exceeded");
+        if (capacity == 0)
+        {
+            capacity = 4;
+        }
+        else
+        {
+            capacity *= 2;
+        }
+        var expanded = new T[capacity];
+        for (int i = 0; i < Count; i++)
+        {
+            expanded[i] = items[i];
+        }
+        items = expanded;
+    }
+
+    private void CheckIndex(int index)
+    {
+        Intrinsic.Require(index >= 0 && index < Count, "list index out of range");
+    }
+
+    private T GetItem(int index)
+    {
+        CheckIndex(index);
+        return items[index];
+    }
+
+    private void SetItem(int index, T value)
+    {
+        CheckIndex(index);
+        items[index] = value;
+        version++;
+    }
+
+    private int GetVersion() => version;
+
+    private T GetEntry(int index) => items[index];
+
+    private int NextIndex(int previous, int expected)
+    {
+        Intrinsic.Require(version == expected, "list modified during enumeration");
+        int next = previous + 1;
+        if (next < Count)
+        {
+            return next;
+        }
+        return -1;
+    }
+
+    public void Add(T item)
+    {
+        if (Count == items.Length)
+        {
+            Grow();
+        }
+        items[Count++] = item;
+        version++;
+    }
+
+    public void Insert(int index, T item)
+    {
+        Intrinsic.Require(index >= 0 && index <= Count, "list index out of range");
+        if (Count == items.Length)
+        {
+            Grow();
+        }
+        for (int i = Count; i > index; i--)
+        {
+            items[i] = items[i - 1];
+        }
+        items[index] = item;
+        Count++;
+        version++;
+    }
+
+    public int IndexOf(T item)
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            if (Intrinsic.Equal(items[i], item))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public bool Contains(T item) => IndexOf(item) >= 0;
+
+    public void RemoveAt(int index)
+    {
+        CheckIndex(index);
+        Count--;
+        for (int i = index; i < Count; i++)
+        {
+            items[i] = items[i + 1];
+        }
+        items[Count] = Intrinsic.DefaultValue(items[Count]);
+        version++;
+    }
+
+    public bool Remove(T item)
+    {
+        int index = IndexOf(item);
+        if (index < 0)
+        {
+            return false;
+        }
+        RemoveAt(index);
+        return true;
+    }
+
+    public void Clear()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            items[i] = Intrinsic.DefaultValue(items[i]);
+        }
+        Count = 0;
+        version++;
+    }
+
+    public T[] ToArray()
+    {
+        var result = new T[Count];
+        for (int i = 0; i < Count; i++)
+        {
+            result[i] = items[i];
+        }
+        return result;
+    }
+}

@@ -52,6 +52,12 @@ pub enum ExprKind {
     Binary(String, Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    Item {
+        receiver: Box<Expr>,
+        index: Box<Expr>,
+        get: usize,
+        set: usize,
+    },
     Array(Box<Expr>, Vec<Expr>),
     Struct(Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
@@ -60,6 +66,7 @@ pub enum ExprKind {
         args: Vec<Expr>,
         fields: Vec<(usize, Expr)>,
     },
+    CollectionInit(Box<Expr>, Vec<(usize, Vec<Expr>)>),
     ObjectField(Box<Expr>, usize),
     InstanceCall(usize, Box<Expr>, Vec<Expr>),
     AsInterface(Box<Expr>),
@@ -76,6 +83,10 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    Hash,
+    Equal,
+    DefaultValue,
+    Require,
     Print { newline: bool, stderr: bool },
     ReadLine,
     Parse,

@@ -116,6 +116,17 @@ It prints `Distance from origin: 5` and saves the same text in `distance.txt`
 in your working directory. Use a fresh filename each time, or leave out
 `-- distance.txt` to print the result without writing a file.
 
+## Count orders with the standard library
+
+```
+{command} run examples/Collections -- tea "iced coffee" tea milk
+{command} test examples/Collections
+```
+
+The first command prints a count for each distinct order and a total of 4.
+The second runs two native tests. The compiler embeds the collection library.
+The files in `stdlib` are reference copies of the sources used to build it.
+
 ## Explore objects and interfaces
 
 ```
@@ -170,6 +181,8 @@ def main():
         parser.error("Missing or outdated release compiler. Build with --build first.")
     files, notices = dependencies(metadata)
     files.update(examples())
+    for path in (ROOT / "stdlib").glob("*.csxx"):
+        files[f"stdlib/{path.name}"] = path
     files.update({
         "LICENSE": ROOT / "LICENSE",
         "docs/language.md": ROOT / "docs/language.md",

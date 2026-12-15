@@ -17,7 +17,7 @@ pub(super) struct TypeHeader<'t> {
     pub(super) type_params: Vec<String>,
     pub(super) body: Node<'t>,
     static_class: bool,
-    interfaces: Vec<(Loc, String)>,
+    interfaces: Vec<(Loc, Type)>,
 }
 
 impl Modifiers {
@@ -86,7 +86,7 @@ impl Reader<'_> {
             .collect()
     }
 
-    fn interfaces(&self, node: Node) -> Result<Vec<(Loc, String)>> {
+    fn interfaces(&self, node: Node) -> Result<Vec<(Loc, Type)>> {
         let children = parts(node);
         let (pairs, remainder) = children.as_chunks::<2>();
         if pairs.is_empty() || !remainder.is_empty() {
@@ -96,14 +96,14 @@ impl Reader<'_> {
         for &[punctuation, item] in pairs {
             let separator = if interfaces.is_empty() { ":" } else { "," };
             if punctuation.kind() != separator
-                || !matches!(item.kind(), "identifier" | "qualified_name")
+                || !matches!(
+                    item.kind(),
+                    "identifier" | "qualified_name" | "generic_name"
+                )
             {
                 return Err(self.unsupported(node));
             }
-            let Type::Struct(name) = self.named_type(item)? else {
-                return Err(self.unsupported(item));
-            };
-            interfaces.push((self.loc(item), name));
+            interfaces.push((self.loc(item), self.named_type(item)?));
         }
         Ok(interfaces)
     }
@@ -120,9 +120,7 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         }
         let (type_params, tail) = match tail {
-            [list, rest @ ..]
-                if kw.kind() != "interface" && list.kind() == "type_parameter_list" =>
-            {
+            [list, rest @ ..] if list.kind() == "type_parameter_list" => {
                 (self.type_params(*list)?, rest)
             }
             _ => (vec![], tail),
@@ -464,11 +462,27 @@ mod tests {
             counter
                 .interfaces
                 .iter()
-                .map(|(loc, name)| (loc.line, loc.column, name.as_str()))
+                .map(|(loc, name)| (loc.line, loc.column, name.to_string()))
                 .collect::<Vec<_>>(),
-            [(2, 20, "ICounter"), (2, 30, "Demo.IOther")]
+            [(2, 20, "ICounter".into()), (2, 30, "Demo.IOther".into())]
         );
-        assert_eq!(file.classes[2].interfaces[0].1, "ICounter");
+        assert_eq!(file.classes[2].interfaces[0].1.to_string(), "ICounter");
+    }
+
+    #[test]
+    fn generic_interfaces_retain_type_arguments_and_qualified_names() {
+        let file = read(
+            "interface IReader<T> { T Read(); }
+                         class Box<T> : IReader<T>, Demo.IMap<string, T> {}",
+        )
+        .unwrap();
+        assert_eq!(file.classes[0].type_params, ["T"]);
+        let names: Vec<_> = file.classes[1]
+            .interfaces
+            .iter()
+            .map(|(_, ty)| ty.to_string())
+            .collect();
+        assert_eq!(names, ["IReader<T>", "Demo.IMap<string, T>"]);
     }
 
     #[test]
@@ -477,7 +491,6 @@ mod tests {
             "private interface I {}",
             "static interface I {}",
             "interface I : IBase {}",
-            "interface I<T> {}",
             "interface I { int X; }",
             "interface I { int X { get; } }",
             "interface I { I(); }",
@@ -491,7 +504,6 @@ mod tests {
             "interface I { void F(int x = 1); }",
             "interface I { void F() {} }",
             "interface I { int F() => 42; }",
-            "class C : Demo.I<int> {}",
             "class C : A() {}",
             "static class C : I {}",
             "struct S : I {}",
@@ -624,7 +636,6 @@ mod tests {
     #[test]
     fn unsupported_class_features_are_diagnostics() {
         for source in [
-            "class C : B<int> {}",
             "class C(int x) {}",
             "class C<T> where T : struct {}",
             "class C { public Wrong() {} }",
@@ -645,7 +656,6 @@ mod tests {
             "class C { public int X { get { return 1; } } }",
             "class C { public int X => 1; }",
             "class C { public void F() => this; }",
-            "class C { void F() { new C { this }; } }",
             "new C(value: 1);",
             "new C(ref value);",
             "new C().Get<int>();",

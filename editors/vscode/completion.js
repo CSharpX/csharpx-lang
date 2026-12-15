@@ -1,11 +1,27 @@
 'use strict';
 
 const { scan } = require('./lexical');
+const { activeCall, argumentsAt, bestOverload } = require('./calls');
+const { readFileSync } = require('node:fs');
+const path = require('node:path');
+
+// Scan the same declarations that F12 opens. They are bundled with both
+// adapters and require no installed SDK or automatic compiler invocation.
+const reference = path.join(__dirname, 'Collections.txt');
+const declarations = readFileSync(reference, 'utf8');
+const collections = scan(declarations, 0).rows.map(({ offset, ...row }) => {
+    const prefix = declarations.slice(0, offset);
+    const line = prefix.split('\n').length;
+    const column = Buffer.byteLength(prefix.slice(prefix.lastIndexOf('\n') + 1)) + 1;
+    return { ...row, file: reference, line, column };
+});
 
 // Symbolic kinds are shared by VS Code and the standalone LSP adapter.
 const item = (label, kind, detail) => ({ label, kind, detail });
-const methods = (...signatures) =>
-    signatures.map(s => item(s.split('(')[0], 'Method', s));
+const methods = (...signatures) => signatures.map(s => {
+    const names = s.slice(s.indexOf('(') + 1, -1).split(', ').filter(Boolean);
+    return { ...item(s.split('(')[0], 'Method', s), params: names.map(name => ({ name, type: '' })) };
+});
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public private internal static extern class interface struct get set void return if else for foreach in while break continue new var int long float double bool string true false null';
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct']]);
@@ -16,7 +32,7 @@ const globals = [
     item('args', 'Variable', 'string[]')
 ];
 const members = new Map([
-    ['System', [item('IO', 'Module'), item('Console', 'Class'), item('Math', 'Class')]],
+    ['System', [item('IO', 'Module'), item('Collections', 'Module'), item('Console', 'Class'), item('Math', 'Class')]],
     ['IO', [item('File', 'Class')]],
     ['Console', [...methods('ReadLine()', 'Write(value)', 'WriteLine(value)'), property('Error', 'Standard error')]],
     ['Console.Error', methods('Write(value)', 'WriteLine(value)')],
@@ -53,9 +69,21 @@ function member(row, parametersOfOwner, args) {
     if (row.kind === 'field' || row.kind === 'property') {
         return { ...item(row.name, row.kind === 'field' ? 'Field' : 'Property', type), symbol: row, type };
     }
-    const params = row.params?.map(p => specialize(p.type, parametersOfOwner, args) + ' ' + p.name).join(', ') ?? '...';
-    const detail = type + ' ' + row.name + parameters(row) + '(' + params + ')';
-    return { ...item(row.name, 'Method', detail), symbol: row, type };
+    const params = row.params?.map(p => ({ name: p.name, type: specialize(p.type, parametersOfOwner, args) }));
+    const signature = params?.map(p => p.type + ' ' + p.name).join(', ') ?? '...';
+    const indexer = row.kind === 'indexer';
+    const detail = type + ' ' + row.name + parameters(row) +
+        (indexer ? '[' + signature + ']' : '(' + signature + ')');
+    return { ...item(row.name, indexer ? 'Indexer' : 'Method', detail), symbol: row, type, params };
+}
+
+function insert(entries, entry) {
+    const prior = entries.get(entry.label);
+    if (prior?.kind === 'Method' && entry.kind === 'Method') {
+        (prior.overloads ||= []).push(entry);
+    } else {
+        entries.set(entry.label, entry);
+    }
 }
 
 // Read a receiver backwards. Skip balanced argument lists without evaluating
@@ -80,7 +108,8 @@ function chain(text) {
         return '';
     }
     while (end > 0) {
-        const indexed = Boolean(group('[', ']'));
+        let indexed = 0;
+        while (group('[', ']')) indexed++;
         const called = Boolean(group('(', ')'));
         const generic = group('<', '>');
         skipSpace();
@@ -95,7 +124,7 @@ function chain(text) {
     return parts.reverse();
 }
 
-function candidates(buffer, project, receiver, constructing) {
+function candidates(buffer, project, receiver, constructing, indexer = false) {
     const types = new Map();
     const namespaces = new Map();
     const visible = new Map(globals.map(entry => [entry.label, entry]));
@@ -103,12 +132,12 @@ function candidates(buffer, project, receiver, constructing) {
         if (!namespaces.has(namespace)) namespaces.set(namespace, new Map());
         namespaces.get(namespace).set(entry.label, entry);
     }
-    const rows = [...project, ...buffer.rows];
+    const rows = [...collections, ...project, ...buffer.rows];
     for (const row of rows) {
         const kind = typeKinds.get(row.kind);
         if (!kind) continue;
         const full = qualify(row.namespace, row.name);
-        types.set(full, { row, members: [] });
+        types.set(full, { row, members: [], constructors: [] });
         const bases = row.interfaces?.length ? ' : ' + row.interfaces.join(', ') : '';
         add(row.namespace, { ...item(row.name, kind, full + parameters(row) + bases), symbol: row, type: full });
         let prefix = '';
@@ -127,7 +156,7 @@ function candidates(buffer, project, receiver, constructing) {
             if (row.kind === 'constructor') owner.privateConstructor = true;
             continue;
         }
-        if (row.kind === 'constructor') owner.ctor = row;
+        if (row.kind === 'constructor') owner.constructors.push(row);
         else owner.members.push(row);
     }
     for (const ns of buffer.imports) {
@@ -138,19 +167,34 @@ function candidates(buffer, project, receiver, constructing) {
         return types.get(qualify(namespace, name)) || types.get(visible.get(name)?.type) || types.get(name);
     }
 
-    function entriesFor(type, namespace, instance) {
+    function elementType(type, namespace, iteration = false) {
+        if (type.endsWith('[]')) return type.slice(0, -2);
+        const [name, args] = splitType(type);
+        const owner = resolve(name, namespace);
+        if (!owner) return undefined;
+        if (iteration && owner.row.file === reference && owner.row.name === 'Dictionary') {
+            const pair = name.includes('.') ? qualify(owner.row.namespace, 'KeyValuePair') : 'KeyValuePair';
+            return pair + '<' + args.join(', ') + '>';
+        }
+        const index = owner.members.find(row => row.kind === 'indexer');
+        return index && specialize(index.type, owner.row.typeParams, args);
+    }
+
+    function entriesFor(type, namespace, instance, index = false) {
         if (type === 'string' || type.endsWith('[]')) return [property('Length', 'int')];
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
         if (!owner) return [];
         return owner.members
+            .filter(row => (row.kind === 'indexer') === index)
             .filter(row => instance === undefined || (row.instance ?? row.kind !== 'method') === instance)
             .map(row => member(row, owner.row.typeParams, args));
     }
 
-    function follow(parts) {
+    function follow(parts, index = false) {
         let entries = visible;
-        for (const { name, indexed, called, generic } of parts) {
+        for (const part of parts) {
+            const { name, indexed, called, generic } = part;
             const current = entries.get(name);
             if (!current) return new Map();
             if (current.namespace) {
@@ -165,9 +209,14 @@ function candidates(buffer, project, receiver, constructing) {
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol.typeParams, splitType(generic)[1]);
             }
-            if (indexed && type.endsWith('[]')) type = type.slice(0, -2);
-            const items = entriesFor(type, current.symbol?.namespace, !isType || called);
-            entries = new Map(items.map(entry => [entry.label, entry]));
+            for (let i = 0; i < indexed; i++) {
+                type = elementType(type, current.symbol?.namespace);
+                if (!type) return new Map();
+            }
+            const items = entriesFor(type, current.symbol?.namespace, !isType || called,
+                index && parts.at(-1) === part);
+            entries = new Map();
+            for (const entry of items) insert(entries, entry);
         }
         return entries;
     }
@@ -175,7 +224,7 @@ function candidates(buffer, project, receiver, constructing) {
     if (buffer.owner) {
         const type = qualify(buffer.namespace, buffer.owner);
         const implicit = entriesFor(type, '', buffer.instance ? undefined : false);
-        for (const entry of implicit) visible.set(entry.label, entry);
+        for (const entry of implicit) insert(visible, entry);
         if (buffer.instance) {
             visible.set('this', { ...item('this', 'Keyword', type), type, symbol: types.get(type)?.row });
         }
@@ -184,38 +233,45 @@ function candidates(buffer, project, receiver, constructing) {
         let type = row.type;
         if (row.collection) {
             const collection = visible.get(row.collection)?.type;
-            if (collection?.endsWith('[]')) type = collection.slice(0, -2);
+            if (collection) type = elementType(collection, buffer.namespace, true) || type;
         } else if (row.call || row.reference) {
             const [name, args] = splitType(row.call || row.reference);
             const path = chain(name);
             const last = path.pop();
             const entry = last && follow(path).get(last.name);
             if (entry?.kind === 'Method') type = specialize(entry.type, entry.symbol.typeParams, args);
-            else if (entry?.type) type = entry.type;
+            else if (entry?.type) {
+                type = entry.type;
+                for (let i = 0; i < last.indexed; i++) {
+                    type = elementType(type, entry.symbol?.namespace) || 'var';
+                }
+            }
         }
         visible.set(row.name, { ...item(row.name, 'Variable', type), type, symbol: row });
     }
     const parts = receiver ? chain(receiver) : [];
     const builtin = members.get(parts.map(p => p.name).join('.').replace(/^System\.(?:IO\.)?/, ''));
     if (builtin) return builtin;
-    const entries = follow(parts);
+    const entries = follow(parts, indexer);
     const result = [...entries.values()];
     if (!constructing) return result;
     return result.flatMap(entry => {
-        if (entry.kind === 'Module' || entry.kind === 'Struct') return entry;
+        if (entry.kind === 'Module') return entry;
         if (entry.kind === 'Keyword' && /^(int|long|float|double|string|bool)$/.test(entry.label)) return entry;
-        if (entry.kind !== 'Class' || !entry.symbol || entry.symbol.static) return [];
-        const { ctor, privateConstructor } = types.get(entry.type);
-        if (!ctor) return privateConstructor ? [] : entry;
-        const params = ctor.params.map(p => p.type + ' ' + p.name).join(', ');
-        const signature = entry.label + parameters(entry.symbol) + '(' + params + ')';
-        return { ...item(entry.label, 'Constructor', signature), symbol: ctor };
+        if (!['Class', 'Struct'].includes(entry.kind) || !entry.symbol || entry.symbol.static) return [];
+        const { constructors, privateConstructor } = types.get(entry.type);
+        if (!constructors.length) return privateConstructor ? [] : entry;
+        const [first, ...overloads] = constructors.map(ctor => {
+            const params = ctor.params.map(p => p.type + ' ' + p.name).join(', ');
+            const signature = entry.label + parameters(entry.symbol) + '(' + params + ')';
+            return { ...item(entry.label, 'Constructor', signature), symbol: ctor,
+                params: ctor.params, typeParams: entry.symbol.typeParams };
+        });
+        return { ...first, overloads };
     });
 }
 
-function lookup(source, offset, project, exact) {
-    const buffer = scan(source, offset);
-    if (!buffer) return [];
+function lookup(buffer, offset, project, exact) {
     const prefix = buffer.code.slice(0, offset);
     const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
     const left = prefix.slice(0, offset - word.length).trimEnd();
@@ -230,11 +286,53 @@ function lookup(source, offset, project, exact) {
 }
 
 function complete(source, offset, project = []) {
-    return lookup(source, offset, project, false).map(({ label, kind, detail }) => item(label, kind, detail));
+    const buffer = scan(source, offset);
+    if (!buffer) return [];
+    return lookup(buffer, offset, project, false).map(({ label, kind, detail }) => item(label, kind, detail));
+}
+
+function indexer(buffer, offset, project) {
+    const receiver = buffer.code.slice(0, offset).trimEnd();
+    return candidates(buffer, project, receiver, false, true).find(entry => entry.kind === 'Indexer');
 }
 
 function definition(source, offset, project = []) {
-    return lookup(source, offset, project, true)[0]?.symbol;
+    const buffer = scan(source, offset);
+    if (!buffer) return;
+    if (buffer.code[offset] === '[') {
+        const target = indexer(buffer, offset, project);
+        if (target) return target.symbol;
+    }
+    const [entry] = lookup(buffer, offset, project, true);
+    if (!entry?.overloads?.length) return entry?.symbol;
+    const suffix = /^[@\p{L}\p{N}_]*\s*(?:<[^;()]+>\s*)?\(/u.exec(buffer.code.slice(offset));
+    if (!suffix) return entry.symbol;
+    const args = argumentsAt(source, buffer.code, offset + suffix[0].length - 1);
+    const options = [entry, ...entry.overloads];
+    return options[bestOverload(options, args, buffer.locals)].symbol;
 }
 
-module.exports = { complete, definition };
+function signatureHelp(source, offset, project = []) {
+    const buffer = scan(source, offset, true);
+    if (!buffer) return null;
+    const call = activeCall(buffer.code, offset);
+    if (!call) return null;
+    const entry = buffer.code[call.open] === '[' ? indexer(buffer, call.open, project)
+        : lookup(buffer, call.end, project, true)[0];
+    if (!entry?.params) return null;
+    const values = argumentsAt(source, buffer.code, call.open, offset);
+    const types = splitType(call.generic)[1];
+    const options = [entry, ...(entry.overloads || [])];
+    const signatures = options.map(option => {
+        const names = option.typeParams || option.symbol?.typeParams;
+        const label = specialize(option.detail, names, types);
+        const parameters = option.params.map(p => ({
+            label: (specialize(p.type, names, types) + ' ' + p.name).trim()
+        }));
+        return { label, parameters };
+    });
+    return { signatures, activeSignature: bestOverload(options, values, buffer.locals),
+        activeParameter: Math.max(0, values.length - 1) };
+}
+
+module.exports = { complete, definition, signatureHelp };

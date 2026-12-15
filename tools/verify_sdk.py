@@ -35,6 +35,14 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
+    run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",
+        expected="tea = 2\niced coffee = 1\nmilk = 1\nTotal = 4\n")
+    run("test", "examples/Collections", expected="PASS OrderTests.TestRemove\n"
+        "PASS OrderTests.TestRestock\n")
+    signatures = json.loads(run("symbols", "examples/Collections"))
+    if sorted(len(s["params"]) for s in signatures if s["owner"] == "Report" and s["name"] == "Print") != [1, 2]:
+        raise SystemExit("Missing Report.Print overloads")
     stock = "coffee = 5\n--- Stock ---\ncoffee = 8\nSame object: True\n"
     run("run", "examples/Objects", expected=stock)
     run("run", "examples/Objects", "--release", expected=stock)

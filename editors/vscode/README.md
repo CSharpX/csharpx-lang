@@ -1,6 +1,6 @@
 # CSharpX editor support
 
-The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, Go to Definition, and compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
+The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, Go to Definition, Signature Help and compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
 
 ## Install the VS Code extension
 
@@ -8,20 +8,31 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.4.0.vsix
+code --install-extension target/sdk/csharpx-0.5.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
 
 ## Try the extension from source
 
-For development without installing the VSIX, start an Extension Development Host with the Objects example from the repository root.
+For development without installing the VSIX, start an Extension Development Host with the Collections example from the repository root.
 
 ```sh
-code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Objects"
+code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Collections"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.4 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.5 compiler on your path. Try the following actions.
+
+- Trigger suggestions after `orders.` to see methods specialized for `List<string>`.
+- Trigger parameter hints inside `counts.TryAdd(order, 0)`. The first argument is a string key and the second is an integer value. Typing `(`, `,` or `[` requests Signature Help automatically.
+- Press **F12** on each call to `Report.Print` to navigate to its matching overload.
+- Press **F12** on `TryAdd` or the opening bracket of `counts[order]` to see the bundled API declarations in `Collections.txt`.
+
+The collection reference covers `List<T>`, `Dictionary<TKey, TValue>` and `KeyValuePair<TKey, TValue>` from `System.Collections.Generic`. It works offline, including in Restricted Mode. Dictionary indexing yields a value. Iterating over the dictionary yields entries with read-only `Key` and `Value` properties.
+
+### Explore other examples
+
+Open `examples/Objects/Program.csxx` to try navigation across a project reference.
 
 - Trigger suggestions after `box.` to see the `Value` property and the `Read()` method. Both have the type `Counter` because the variable holds a `Box<Counter>`.
 - Press **F12** on `Add` in `box.Read().Add(3)` to open the method in the referenced `Store/Counter.csxx` file.
@@ -53,13 +64,13 @@ Use Node.js 18 or newer. Configure your editor to launch the following command f
 node editors/vscode/server.js
 ```
 
-The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full document synchronization, UTF-16 positions, `textDocument/completion`, `textDocument/definition`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
+The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full document synchronization, UTF-16 positions, `textDocument/completion`, `textDocument/definition`, `textDocument/signatureHelp`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
 
 ## Scope and verification
 
 Both adapters use `csxx symbols` to find declarations in saved sibling files and local `ProjectReference` dependencies. They recognize namespace imports, qualified names, generic types, interfaces, constructors, fields, auto-properties and methods. A class name offers static members. An object offers instance members based on its declared type. Private members appear within the declaring class. Results are cached for up to five seconds and cleared on save. Diagnostics report the compiler's first error in the saved project.
 
-The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, explicit and implicit `this`, common variable declarations, constructors, simple calls, member chains and array iteration. Complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
+The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, explicit and implicit `this`, common variable declarations, constructors, generic interfaces, simple calls, member chains, collection indexers and iteration. Signature Help ranks overloads by argument count and simple argument types. Conversions, complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
 
 Run the dependency-free tests from the repository root.
 
@@ -67,6 +78,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Catalog and Objects project references.
+The tests cover collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Collections overloads and the Catalog and Objects project references.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

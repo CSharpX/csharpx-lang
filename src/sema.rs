@@ -10,11 +10,14 @@ use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
 mod aggregates;
+mod collections;
 mod interfaces;
 mod library;
 mod numbers;
 mod objects;
+mod overloads;
 mod test_runner;
+use overloads::Receiver;
 
 impl Type {
     fn numeric(&self) -> bool {
@@ -151,22 +154,6 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
                     "{}: error CSXX2002: method cannot have the enclosing type's name",
                     method.loc
                 );
-                if method.name == "Main"
-                    && !method.instance
-                    && !name.contains('<')
-                    && !method.external
-                    && (method.params.is_empty()
-                        || matches!(method.params.as_slice(),
-                        [(_,Type::Array(inner),_)] if **inner == Type::String))
-                    && matches!(method.ret, Int | Void)
-                {
-                    ensure!(
-                        entry.is_none(),
-                        "{}: error CSXX2001: multiple entry points",
-                        method.loc
-                    );
-                    entry = Some(definitions.len());
-                }
                 definitions.push(Definition {
                     class: name.clone(),
                     using_system: file.using_system,
@@ -181,11 +168,21 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
         "error CSXX2002: 'Program' conflicts with the top-level entry point"
     );
     let layouts = aggregates::validate_layouts(&structs)?;
-    let mut symbols = HashMap::new();
+    let mut symbols = Symbols::new();
+    let mut signatures = HashSet::new();
     let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
-        if def.method.external {
-            let m = &def.method;
+        let m = &def.method;
+        let key = (def.class.as_str(), m.name.as_str());
+        let params = m.params.iter().map(|p| &p.1).collect::<Vec<_>>();
+        ensure!(
+            signatures.insert((key, params)),
+            "{}: error CSXX2002: duplicate method signature '{}'",
+            m.loc,
+            overloads::signature(&def.class, m)
+        );
+        symbols.entry(key).or_default().push((index, m));
+        if m.external {
             ensure!(
                 m.name.is_ascii()
                     && !m.name.starts_with("csxx_")
@@ -202,14 +199,14 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
                 m.loc
             );
         }
-        let key = (def.class.as_str(), def.method.name.as_str());
-        ensure!(
-            symbols.insert(key, (index, &def.method)).is_none(),
-            "{}: error CSXX2002: duplicate method '{}.{}' (overloading is unsupported)",
-            def.method.loc,
-            def.class,
-            def.method.name
-        );
+        if m.entry_point() && !def.class.contains('<') {
+            ensure!(
+                entry.is_none(),
+                "{}: error CSXX2001: multiple entry points",
+                m.loc
+            );
+            entry = Some(index);
+        }
     }
     let mut functions: Vec<_> = definitions
         .iter()
@@ -249,7 +246,8 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
     }
 }
 
-type Symbols<'a> = HashMap<(&'a str, &'a str), (usize, &'a Method)>;
+type Candidate<'a> = (usize, &'a Method);
+type Symbols<'a> = HashMap<(&'a str, &'a str), Vec<Candidate<'a>>>;
 
 #[derive(Default)]
 struct Scope {
@@ -498,7 +496,12 @@ impl<'a> Checker<'a> {
         ensure!(
             matches!(
                 &expr.kind,
-                A::Assign(..) | A::Increment(..) | A::Call(..) | A::Invoke(..) | A::NewInstance(..)
+                A::Assign(..)
+                    | A::Increment(..)
+                    | A::Call(..)
+                    | A::Invoke(..)
+                    | A::NewInstance(..)
+                    | A::CollectionInit(..)
             ),
             "{}: error CSXX2006: expected an assignment, increment, decrement or call",
             expr.loc
@@ -531,16 +534,13 @@ impl<'a> Checker<'a> {
                 self.array(loc, element.as_ref(), length.as_deref(), values)
             }
             A::NewInstance(Type::Struct(name), args, fields) => {
-                ensure!(
-                    args.is_empty(),
-                    "{loc}: error CSXX2017: structure constructors do not take arguments"
-                );
-                self.construct(loc, name, fields)
+                self.construct(loc, name, args, fields)
             }
             A::NewInstance(Type::Class(name), args, fields) => {
                 self.new_object(loc, name, args, fields)
             }
             A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
+            A::CollectionInit(base, elements) => self.collection_init(loc, base, elements),
             A::This => self.this(loc),
             A::Name(name) => self.variable(loc, name),
             A::Invoke(base, name, args) => self.invoke(loc, self.expr(base)?, name, args),
@@ -676,21 +676,20 @@ impl<'a> Checker<'a> {
             return Ok(result);
         }
         let key = explicit.unwrap_or((class, name));
-        let &(index, method) = self
-            .symbols
-            .get(&key)
-            .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{name}'"))?;
-        if method.instance {
-            ensure!(
-                explicit.is_none(),
-                "{loc}: error CSXX2017: instance method '{name}' requires an object"
-            );
-            return self.invoke(loc, self.this(loc)?, name, args);
-        }
-        let args = self.arguments(loc, key.0, method, args)?;
+        let receiver = if explicit.is_none() && self.definition.method.instance {
+            Receiver::Either
+        } else {
+            Receiver::Static
+        };
+        let (index, method, args) = self.resolve_call(loc, key, receiver, args)?;
+        let kind = if method.instance {
+            E::InstanceCall(index, Box::new(self.this(loc)?), args)
+        } else {
+            E::Call(index, args)
+        };
         Ok(Expr {
             ty: method.ret.clone(),
-            kind: E::Call(index, args),
+            kind,
         })
     }
 }
@@ -741,6 +740,13 @@ fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Resu
     Ok(assign(*target, Some(op), *value, postfix))
 }
 
+fn widens(source: &Type, target: &Type) -> bool {
+    matches!(
+        (source, target),
+        (Int, Long | Float | Double) | (Long, Float | Double) | (Float, Double)
+    )
+}
+
 fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if value.ty == ty {
         return Ok(value);
@@ -750,10 +756,7 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
         return Ok(value);
     }
     ensure!(
-        matches!(
-            (&value.ty, &ty),
-            (Int, Long | Float | Double) | (Long, Float | Double) | (Float, Double)
-        ),
+        widens(&value.ty, &ty),
         "{loc}: error CSXX2003: cannot convert '{}' to '{ty}'",
         value.ty
     );

@@ -1,0 +1,39 @@
+// CSharpX built-in collection declarations for editor navigation.
+// These signatures describe the compiler's API. They contain no implementation.
+namespace System.Collections.Generic;
+
+public class List<T>
+{
+    public List();
+    public List(int capacity);
+    public int Count { get; }
+    public T this[int index] { get; set; }
+    public void Add(T item);
+    public void Insert(int index, T item);
+    public bool Remove(T item);
+    public void RemoveAt(int index);
+    public int IndexOf(T item);
+    public bool Contains(T item);
+    public void Clear();
+    public T[] ToArray();
+}
+
+public class Dictionary<TKey, TValue>
+{
+    public Dictionary();
+    public Dictionary(int capacity);
+    public int Count { get; }
+    public TValue this[TKey key] { get; set; }
+    public void Add(TKey key, TValue value);
+    public bool TryAdd(TKey key, TValue value);
+    public bool ContainsKey(TKey key);
+    public bool Remove(TKey key);
+    public void Clear();
+}
+
+public struct KeyValuePair<TKey, TValue>
+{
+    public KeyValuePair(TKey key, TValue value);
+    public TKey Key { get; }
+    public TValue Value { get; }
+}

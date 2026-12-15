@@ -66,7 +66,7 @@ pub struct Class {
     pub type_params: Vec<String>,
     pub static_class: bool,
     pub interface: bool,
-    pub interfaces: Vec<(Loc, String)>,
+    pub interfaces: Vec<(Loc, Type)>,
     pub fields: Vec<ClassField>,
     pub methods: Vec<Method>,
 }
@@ -116,6 +116,19 @@ pub struct Method {
     pub body: Stmt,
 }
 
+impl Method {
+    pub fn entry_point(&self) -> bool {
+        self.name == "Main"
+            && self.type_params.is_empty()
+            && !self.instance
+            && !self.external
+            && (self.params.is_empty()
+                || matches!(self.params.as_slice(),
+                [(_, Type::Array(inner), _)] if **inner == Type::String))
+            && matches!(self.ret, Type::Int | Type::Void)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Stmt {
     pub loc: Loc,
@@ -153,6 +166,12 @@ pub struct Expr {
     pub kind: ExprKind,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Initializers {
+    pub by_index: bool,
+    pub entries: Vec<Vec<Expr>>,
+}
+
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Integer(String),
@@ -169,6 +188,7 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
+    CollectionInit(Box<Expr>, Initializers),
     Invoke(Box<Expr>, String, Vec<Expr>),
     Assign(Box<Expr>, String, Box<Expr>),
     Increment(Box<Expr>, bool, bool),

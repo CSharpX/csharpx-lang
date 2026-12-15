@@ -3,7 +3,7 @@
 
 // Standalone LSP 3.x server. Keep stdout exclusively for UTF-8 JSON-RPC frames.
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { complete, definition } = require('./completion');
+const { complete, definition, signatureHelp } = require('./completion');
 const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, contains } = require('./checks');
 
@@ -32,9 +32,9 @@ function check(uri) {
     }
 }
 
-async function lookup(uri, position, goToDefinition) {
+async function lookup(uri, position, method) {
     const text = documents.get(uri);
-    const empty = goToDefinition ? null : [];
+    const empty = method === 'textDocument/completion' ? [] : null;
     if (!text || !uri.endsWith('.csxx') || !uri.startsWith('file:')) return empty;
     let start = 0;
     for (let i = 0; i < position.line; i++) {
@@ -45,7 +45,8 @@ async function lookup(uri, position, goToDefinition) {
     const file = fileURLToPath(uri);
     const root = roots.find(folder => contains(folder, file));
     const rows = options.checkOnSave === false ? [] : await symbols.read(file, root, options.compilerPath || 'csxx');
-    if (goToDefinition) {
+    if (method === 'textDocument/signatureHelp') return signatureHelp(text, offset, rows);
+    if (method === 'textDocument/definition') {
         const target = await location(definition(text, offset, rows), text, file);
         return target && { uri: pathToFileURL(target.file).href, range: target.range };
     }
@@ -78,6 +79,7 @@ function dispatch({ id, method, params = {} }) {
                 capabilities: {
                     textDocumentSync: { openClose: true, change: 1, save: { includeText: false } },
                     completionProvider: { triggerCharacters: ['.'] },
+                    signatureHelpProvider: { triggerCharacters: ['(', ',', '['] },
                     definitionProvider: true,
                     positionEncoding: 'utf-16'
                 },
@@ -98,8 +100,9 @@ function dispatch({ id, method, params = {} }) {
             if (uri.startsWith('file:')) checks.close(fileURLToPath(uri));
             return;
         case 'textDocument/completion':
+        case 'textDocument/signatureHelp':
         case 'textDocument/definition':
-            return lookup(uri, params.position, method === 'textDocument/definition')
+            return lookup(uri, params.position, method)
                 .then(result, error => reject(-32603, error.message));
         case 'shutdown':
             shutdown = true;

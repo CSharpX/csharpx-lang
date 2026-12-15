@@ -42,7 +42,8 @@ enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
-    int32_t kind, marked;
+    uint16_t kind, marked;
+    uint32_t identity;
 } Object;
 
 typedef struct {
@@ -83,6 +84,7 @@ static Object *heap, *pending;
 static const size_t min_interval = 1024 * 1024;
 static size_t threshold, bytes, peak, collections, reclaimed;
 static int stress, stats;
+static uint32_t next_identity;
 int32_t csxx_gc_due;
 
 static void release_heap(void) {
@@ -103,7 +105,7 @@ static int enabled(const char *name) {
 }
 
 // Allocation requests a collection. Only compiler-inserted safepoints run one.
-static void *allocate(size_t size, int32_t kind) {
+static void *allocate(size_t size, uint16_t kind) {
     if (!threshold) {
         if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
         threshold = min_interval;
@@ -116,6 +118,7 @@ static void *allocate(size_t size, int32_t kind) {
     object->next = heap;
     object->size = size;
     object->kind = kind;
+    if (kind == GC_INSTANCE || kind == GC_ARRAY) object->identity = ++next_identity;
     heap = object;
     bytes += size;
     if (bytes > peak) peak = bytes;
@@ -271,6 +274,24 @@ int32_t csxx_equal(void *left, void *right) {
     Text *a = left, *b = right;
     return a == b || (a && b && a->bytes == b->bytes &&
                       !memcmp(a->data, b->data, (size_t)a->bytes));
+}
+
+// Class instances and arrays compare by identity. IDs are stable across
+// collections, independent of address layout, and may collide after wraparound.
+// Strings use FNV-1a over their actual UTF-8 bytes, including embedded NULs.
+uint32_t csxx_hash(void *value, int32_t nested) {
+    Object *object = value;
+    if (!object) {
+        if (!nested) FAIL("null dictionary key");
+        return 0;
+    }
+    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY) return object->identity;
+    Text *text = value;
+    uint32_t hash = UINT32_C(2166136261);
+    for (int32_t i = 0; i < text->bytes; ++i) {
+        hash = (hash ^ (unsigned char)text->data[i]) * UINT32_C(16777619);
+    }
+    return hash;
 }
 
 // Only pass strings to NUL-terminated APIs if they contain no embedded NUL.

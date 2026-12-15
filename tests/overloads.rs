@@ -1,0 +1,299 @@
+//! Exercise binding through native execution, including interface dispatch.
+use std::{fs, process::Command};
+
+fn run_both(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("App.csxx"), source).unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "App.csxx"])
+            .args(profile)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            expected.as_bytes(),
+            "{profile:?}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn overloads_respect_exact_types_widening_arity_and_argument_order() {
+    run_both(
+        r#"using System;
+using Demo;
+Console.WriteLine(Demo.Numbers.Pick(1));
+Console.WriteLine(Numbers.Pick(1L));
+Console.WriteLine(Numbers.Pick(1f));
+Console.WriteLine(Numbers.Pick(1.0));
+Console.WriteLine(Numbers.Widen(1));
+Console.WriteLine(Numbers.Widen(1L));
+Console.WriteLine(Numbers.Widen(1f));
+Console.WriteLine(Numbers.Pick());
+int i = 1;
+Console.WriteLine(Numbers.Pair(i++, i++));
+Console.WriteLine(i);
+Console.WriteLine(Numbers.Pick(Numbers.Id<int>(Numbers.Pick(2))));
+namespace Demo {
+    static class Numbers {
+        public static int Pick(double x) => 4;
+        public static int Pick(float x) => 3;
+        public static int Pick(long x) => 2;
+        public static int Pick(int x) => 1;
+        public static int Pick() => 0;
+        public static int Widen(double x) => 40;
+        public static int Widen(float x) => 30;
+        public static int Widen(long x) => 20;
+        public static int Pair(long a, int b) => 0;
+        public static int Pair(int a, long b) => 0;
+        public static int Pair(int a, int b) => 10 * a + b;
+        public static T Id<T>(T value) => value;
+    }
+}
+"#,
+        "1\n2\n3\n4\n20\n20\n30\n0\n12\n3\n1\n",
+    );
+}
+
+#[test]
+fn constructors_and_methods_bind_by_receiver_and_visibility() {
+    run_both(
+        r#"using System;
+var c = new Counter(1);
+Console.WriteLine(c.Value);
+Console.WriteLine(Counter.Build(1).Value);
+Console.WriteLine(new Counter().Value);
+Console.WriteLine(c.Pick(1));
+Console.WriteLine(Counter.Pick(1));
+Console.WriteLine(c.Read());
+Console.WriteLine(Counter.ReadStatic());
+Console.WriteLine(c.Hidden(1));
+Console.WriteLine(c.Local());
+Console.WriteLine(new Box<int>(7).Read());
+Console.WriteLine(new Box<string>().Read("fallback"));
+class Counter {
+    public int Value { get; }
+    public Counter() => Value = 0;
+    public Counter(long x) => Value = 2;
+    private Counter(int x) => Value = 1;
+    public static Counter Build(int x) => new Counter(x);
+    public int Pick(int x) => 3;
+    public static int Pick(long x) => 4;
+    public int Read() => Pick(1);
+    public static int ReadStatic() => Pick(1);
+    private int Hidden(int x) => 5;
+    public int Hidden(long x) => 6;
+    public int Local() => this.Hidden(1);
+}
+class Box<T> {
+    T value;
+    public Box() {}
+    public Box(T x) => value = x;
+    public T Read() => value;
+    public T Read(T fallback) => Choose(fallback, value, 1);
+    static T Choose(T first, T second, double index) => second;
+    static T Choose(T first, T second, long index) => first;
+}
+"#,
+        "2\n1\n0\n3\n4\n3\n4\n6\n5\n7\nfallback\n",
+    );
+}
+
+#[test]
+fn a_main_overload_with_parameters_is_an_ordinary_method() {
+    run_both(
+        r#"class Program {
+    static int Main(int value) => value + 1;
+    static void Main(string[] args) => System.Console.WriteLine(Main(41));
+}
+"#,
+        "42\n",
+    );
+}
+
+#[test]
+fn interface_dispatch_selects_exact_signatures_and_most_specific_reference() {
+    run_both(
+        r#"using System;
+using Demo;
+var worker = new Worker();
+IWorker contract = worker;
+Console.WriteLine(contract.Run(1));
+Console.WriteLine(contract.Run(1L));
+Console.WriteLine(Route.Pick(worker));
+Console.WriteLine(Route.Pick(contract));
+Console.WriteLine(Route.Pick(null));
+Console.WriteLine(Route.Pick(new Other()));
+Console.WriteLine(Route.Read(new Other()));
+Console.WriteLine(new Route(null).Kind);
+namespace Demo {
+    interface IWorker { int Run(int i); int Run(long n); }
+    class Worker : IWorker {
+        public int Run(long x) => 2;
+        public int Run(int y) => 1;
+    }
+    class Other : IWorker {
+        public int Run(int i) => 5;
+        public int Run(long n) => 6;
+    }
+    class Route {
+        public int Kind;
+        public Route(IWorker x) => Kind = 7;
+        public Route(Worker x) => Kind = 8;
+        public static int Pick(IWorker w) => 4;
+        public static int Pick(Worker w) => 3;
+        public static int Read(IWorker w) => w.Run(1);
+        public static int Read(Worker w) => w.Run(1L);
+    }
+}
+"#,
+        "1\n2\n3\n4\n3\n4\n5\n8\n",
+    );
+}
+
+#[test]
+fn closed_collection_types_and_generic_interface_signatures_remain_distinct() {
+    run_both(
+        r#"using System;
+using System.Collections.Generic;
+var items = new List<int> { 1, 2, 3 };
+var measure = new Measure<int>();
+IMeasure<int> contract = measure;
+Console.WriteLine(Route.Size(items));
+Console.WriteLine(Route.Size(new List<long> { 1, 2 }));
+Console.WriteLine(contract.Size(items));
+Console.WriteLine(contract.Size(new[] { 1, 2 }));
+Console.WriteLine(Route.Use(measure));
+interface IMeasure<T> {
+    int Size(List<T> items);
+    int Size(T[] items);
+}
+class Measure<T> : IMeasure<T> {
+    public int Size(T[] items) => 10 + items.Length;
+    public int Size(List<T> items) => 20 + items.Count;
+}
+static class Route {
+    public static int Size(List<int> items) => 30 + items.Count;
+    public static int Size(List<long> items) => 40 + items.Count;
+    public static int Use(IMeasure<long> m) => 0;
+    public static int Use(IMeasure<int> m) => m.Size(new[] { 1 });
+}
+"#,
+        "33\n42\n23\n12\n11\n",
+    );
+}
+
+fn check_error(path: &std::path::Path, source: &str) -> String {
+    fs::write(path.join("Bad.csxx"), source).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(path)
+        .args(["check", "Bad.csxx"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn private_candidates_do_not_affect_external_overload_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in ["", "true", "null"] {
+        let error = |extra: &str| {
+            check_error(
+                dir.path(),
+                &format!(
+                    "C.F({args}); class Hidden {{}} class C {{
+                        public static void F(string x) {{}}
+                        public static void F(int[] x) {{}}
+                        {extra}
+                    }}"
+                ),
+            )
+        };
+        assert_eq!(
+            error(""),
+            error(
+                "private static void F(Hidden x) {} private static void F(bool b) {} private static void F() {}"
+            )
+        );
+    }
+}
+
+fn reject(cases: &[(&str, &str)]) {
+    let dir = tempfile::tempdir().unwrap();
+    for &(source, diagnostic) in cases {
+        let error = check_error(dir.path(), source);
+        assert!(error.contains(diagnostic), "{source}: {error}");
+    }
+}
+
+#[test]
+fn ambiguous_or_inapplicable_overloads_report_at_the_call() {
+    reject(&[
+        (
+            "C.F(1, 1); class C { public static void F(int x, long y) {} public static void F(long x, int y) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
+            "new C(null); class C { public C(int[] x) {} public C(string s) {} }",
+            "ambiguous call between 'C(int[])' and 'C(string)'",
+        ),
+        (
+            "new C().F(new C()); interface I {} interface J {} class C : I, J { public void F(I i) {} public void F(J j) {} }",
+            "CSXX2008: ambiguous call",
+        ),
+        (
+            "C.F(true); class C { public static void F(int x) {} public static void F(string s) {} }",
+            "CSXX2003: no overload",
+        ),
+        (
+            "C.F(); class C { public static void F(int x) {} public static void F(int x, int y) {} }",
+            "CSXX2008: no overload",
+        ),
+        (
+            "C.F(1L); class C { public static void F(int x) {} public void F(long y) {} }",
+            "CSXX2017",
+        ),
+        (
+            "new C().F(1L); class C { public void F(int x) {} public static void F(long y) {} }",
+            "CSXX2017",
+        ),
+    ]);
+}
+
+#[test]
+fn duplicate_signatures_and_mismatched_interface_contracts_are_rejected() {
+    reject(&[
+        (
+            "return; class C { private int F(int x) => 0; public static long F(int y) => 1; }",
+            "CSXX2002: duplicate method signature 'C.F(int)'",
+        ),
+        (
+            "class C { static int Main() => 0; static void Main() {} }",
+            "CSXX2002",
+        ),
+        (
+            "class C { static int Main() => 0; static void Main(string[] args) {} }",
+            "CSXX2001",
+        ),
+        (
+            "return; interface I { void F(int[] x); int F(int[] y); }",
+            "CSXX2002",
+        ),
+        (
+            "return; class C<T> { void F(T x) {} void F(T y) {} }",
+            "CSXX2002",
+        ),
+        (
+            "return; interface I { void F(int x); void F(long y); } class C : I { public void F(int x) {} public void F(double x) {} }",
+            "CSXX2018",
+        ),
+        (
+            "return; interface I { void F(int x); } class C : I { public void F(long x) {} private void F(int x) {} }",
+            "CSXX2018",
+        ),
+    ]);
+}

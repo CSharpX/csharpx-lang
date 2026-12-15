@@ -11,10 +11,10 @@ const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|static|extern|unsafe)\\s+)*)' +
     '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
-    ')?\\s*(?=[=(;,){:]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
+    ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const invocation = new RegExp('^=\\s*(' + typeName + ')\\s*\\(', 'u');
-const reference = new RegExp('^=\\s*(' + qualified + ')\\s*;', 'u');
+const reference = new RegExp('^=\\s*(' + qualified + '(?:\\[[^;\\]]*\\])*)\\s*;', 'u');
 const reserved = new Set('using namespace new return if else for foreach while in break continue'.split(' '));
 
 function inferredType(source) {
@@ -23,13 +23,15 @@ function inferredType(source) {
     return match ? (match[1] || '') + (match[2] ? '[]' : '') : 'var';
 }
 
-function scan(source, offset) {
+function scan(source, offset, allowLiteral = false) {
     let inside = false;
     const code = source.replace(ignored, (token, start) => {
         const end = start + token.length;
         const closed = token.startsWith('/') ? token.endsWith('*/')
             : token.length > (token.startsWith('@') ? 2 : 1) && token.endsWith('"');
-        if (offset > start && (offset < end || (offset === end && !closed))) inside = true;
+        if (offset > start && (offset < end || (offset === end && !closed))) {
+            inside = !allowLiteral || token.startsWith('/');
+        }
         return ' '.repeat(token.length);
     });
     if (inside) return null;
@@ -96,6 +98,9 @@ function scan(source, offset) {
                 method = { ...symbol, kind: constructor ? 'constructor' : 'method', params: [] };
                 if (start <= offset) activeMethod = method;
                 rows.push(method);
+            } else if (name === 'this' && code[next] === '[') {
+                const index = /^\[\s*(\w+)\s+(\w+)\s*\]/.exec(code.slice(next));
+                if (index) rows.push({ ...symbol, kind: 'indexer', params: [{ type: index[1], name: index[2] }] });
             } else {
                 symbol.kind = code[next] === '{' ? 'property' : 'field';
                 rows.push(symbol);

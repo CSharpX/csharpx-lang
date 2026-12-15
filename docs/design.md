@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.4 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.5 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -76,6 +76,16 @@ Debug builds on macOS and Linux attach DWARF line tables to the IR. A statement 
 
 Compiler diagnostics in the `CSXX1xxx` range cover unsupported syntax and parse errors. The `CSXX2xxx` range covers names, storage, types and control flow. The driver reports manifest and toolchain errors separately.
 
+## Collections and overloads
+
+The [standard library loader](../src/stdlib.rs) embeds the [list](../stdlib/List.csxx), [dictionary](../stdlib/Dictionary.csxx) and [key-value pair](../stdlib/KeyValuePair.csxx) sources at compiler build time. Namespace lookup records which templates are needed. Only those templates and their dependencies enter generic expansion. The compiler reserves `System` for these declarations and built-ins. Private compiler operations implement value defaults, equality, hashing and runtime checks inside the supplied collection types.
+
+Lists double their backing array on demand. Appending is amortized constant time. Inserting and removing can shift a suffix. Dictionaries use bucket chains, cached hashes and a free list. Growth rehashes occupied slots, and removal clears both the key and the value so the collector can reclaim unreachable objects. Hash lookup is constant time on average for well-distributed keys and linear in the worst case. Iteration scans the used slots and skips deleted entries. A version check detects structural changes during iteration.
+
+[LLVM lowering](../src/llvm/collections.rs) hashes strings by UTF-8 bytes and objects by stable allocation IDs. Struct keys use the declared fields in order, excluding padding. Equality checks disambiguate collisions. The emitter retains the collection, key and intermediate managed values across calls that can collect. An indexer compound assignment evaluates its receiver and key, gets the old value, evaluates the right operand and calls the setter.
+
+[Overload resolution](../src/sema/overloads.rs) filters candidates by accessibility, arity, conversions and receiver kind. Argument expressions are checked once. A unique best candidate must beat every competing signature. Calls bind to function IDs during semantic analysis. An interface call first selects the overload statically and then dispatches that exact signature using the concrete class tag.
+
 ## Measuring performance
 
 Run `python3 benchmarks/compare.py`. The [benchmark](../benchmarks/compare.py) builds the CSharpX and Rust programs, then counts primes up to one million using the same trial division algorithm. Each executable runs three warm-ups and 20 timed trials in alternating order. Every run must print `78498`. The script reports median and range from process startup through exit, including output and excluding compilation. It uses Clang `-O2` and rustc `-C opt-level=2`.
@@ -84,17 +94,17 @@ This workload exercises integer loops, branches and remainders. Future measureme
 
 ## Roadmap
 
-The 0.4 preview is an implementation milestone. The last column records work that remains open.
+The 0.5 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Strings, arrays, structs, floats and doubles | More numeric types, overloads and compatibility cases |
-| Objects | Classes, constructors, auto-properties, reference identity and method-only interfaces | Overloads, inheritance, generic interfaces and exceptions |
+| Core language | Strings, arrays, structs, floats and doubles | More numeric types and compatibility cases |
+| Objects | Classes, overloaded methods and constructors, auto-properties and generic interfaces | Inheritance, custom accessors and exceptions |
 | I/O | UTF-8 file APIs, arguments, standard streams | Streaming I/O and recoverable errors |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
-| Editor | VS Code extension, standalone LSP, project completion, Go to Definition and saved-project diagnostics | Incremental type checking and references |
-| Reuse and libraries | Namespaces, generic classes, structs and static methods, source libraries and math | Type inference, constraints and more library APIs |
+| Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
+| Reuse and libraries | Namespaces, generic types and static methods, source libraries, lists, dictionaries and math | Type inference, constraints and more library APIs |
 | Dependencies and testing | Local and HTTPS packages, exact pins, source references and native tests | Version resolution, registry and test filtering |
 | Debugging and performance | DWARF lines on Unix hosts, optimization, native regression tests and a comparison benchmark | Local variable inspection, Windows debug metadata and differential tests |
 | Distribution and stability | Host SDK ZIPs, VSIX, language guide and third-party notices | A reviewed specification, compatibility commitments and signed releases |

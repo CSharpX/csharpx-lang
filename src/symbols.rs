@@ -66,7 +66,7 @@ pub fn print(project: &Project) -> Result<()> {
                     class
                         .interfaces
                         .iter()
-                        .map(|(_, name)| name)
+                        .map(|(_, name)| name.to_string())
                         .collect::<Vec<_>>()
                 );
                 item["typeParams"] = json!(class.type_params);

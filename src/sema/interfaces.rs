@@ -20,7 +20,10 @@ impl Contracts {
         }
         for class in classes().filter(|c| !c.interfaces.is_empty()) {
             let seen = contracts.interfaces.entry(class.name.clone()).or_default();
-            for (loc, name) in &class.interfaces {
+            for (loc, ty) in &class.interfaces {
+                let Type::Class(name) = ty else {
+                    bail!("{loc}: error CSXX2018: expected an interface, found '{ty}'");
+                };
                 ensure!(
                     !class.static_class && !class.interface,
                     "{loc}: error CSXX2018: only instance classes can implement interfaces"
@@ -42,7 +45,7 @@ impl Contracts {
         self.implementors.contains_key(name)
     }
 
-    fn accepts(&self, target: &Type, source: &Type) -> bool {
+    pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
         let (Type::Class(target), Type::Class(source)) = (target, source) else {
             return false;
         };
@@ -79,25 +82,29 @@ impl Checker<'_> {
         let method = &self.definition.method;
         let mut body = vec![];
         for (loc, class) in &self.contracts.implementors[interface] {
-            let Some(&(id, implementation)) = self.symbols.get(&(class, &method.name)) else {
+            let Some(&(id, implementation)) =
+                self.symbols.get(&(class, &method.name)).and_then(|group| {
+                    group.iter().find(|(_, m)| {
+                        m.params
+                            .iter()
+                            .map(|p| &p.1)
+                            .eq(method.params.iter().map(|p| &p.1))
+                    })
+                })
+            else {
                 bail!(
-                    "{loc}: error CSXX2018: '{class}' does not implement '{interface}.{}'",
-                    method.name
+                    "{loc}: error CSXX2018: '{class}' does not implement '{}'",
+                    overloads::signature(interface, method)
                 );
             };
             ensure!(
                 implementation.instance
                     && implementation.access == ast::Access::Public
-                    && implementation.ret == method.ret
-                    && implementation
-                        .params
-                        .iter()
-                        .map(|p| &p.1)
-                        .eq(method.params.iter().map(|p| &p.1)),
-                "{}: error CSXX2018: '{class}.{}' must be a public instance method matching '{interface}.{}'",
+                    && implementation.ret == method.ret,
+                "{}: error CSXX2018: '{class}.{}' must be a public instance method matching '{}'",
                 implementation.loc,
                 method.name,
-                method.name
+                overloads::signature(interface, method)
             );
             let receiver = || Box::new(local(0, self.locals[0].clone()));
             let test = Expr {

@@ -1,5 +1,6 @@
 //! Value layouts, reference arrays and storage locations.
 use super::*;
+use crate::stdlib;
 use ast::Struct;
 
 pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
@@ -131,10 +132,37 @@ impl Checker<'_> {
         &self,
         loc: &Loc,
         name: &str,
+        args: &[ast::Expr],
         fields: &[(String, ast::Expr)],
     ) -> Result<Expr> {
         let ty = Type::Struct(name.into());
         self.validate_type(loc, &ty)?;
+        if stdlib::is_pair(name) {
+            ensure!(
+                fields.is_empty(),
+                "{loc}: error CSXX2017: KeyValuePair members are read-only"
+            );
+            ensure!(
+                matches!(args.len(), 0 | 2),
+                "{loc}: error CSXX2008: KeyValuePair expects zero or two arguments"
+            );
+            let values = args
+                .iter()
+                .zip(&self.layouts[name].fields)
+                .enumerate()
+                .map(|(i, (arg, (_, field, _)))| {
+                    Ok((i, self.convert(&arg.loc, self.expr(arg)?, field.clone())?))
+                })
+                .collect::<Result<_>>()?;
+            return Ok(Expr {
+                ty,
+                kind: E::Struct(values),
+            });
+        }
+        ensure!(
+            args.is_empty(),
+            "{loc}: error CSXX2017: structure constructors do not take arguments"
+        );
         let mut values = vec![];
         let mut seen = HashSet::new();
         for (field, e) in fields {
@@ -220,7 +248,7 @@ impl Checker<'_> {
     pub(super) fn index(&self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
         let Type::Array(elem) = &base.ty else {
-            bail!("{loc}: error CSXX2010: cannot index '{}'", base.ty)
+            return self.item(loc, base, self.expr(index)?);
         };
         let ix = self.convert(&index.loc, self.expr(index)?, Int)?;
         Ok(Expr {
@@ -231,8 +259,18 @@ impl Checker<'_> {
 
     pub(super) fn target(&self, expr: &ast::Expr) -> Result<Expr> {
         let target = self.expr(expr)?;
+        // A collection indexer returns its value by copy. A direct write
+        // uses SetItem, but a nested struct field is not an assignable slot.
+        if matches!(target.kind, E::Item { .. }) {
+            return Ok(target);
+        }
         let mut base = &target;
         while let E::Field(object, _) = &base.kind {
+            ensure!(
+                !matches!(&object.ty, Type::Struct(name) if stdlib::is_pair(name)),
+                "{}: error CSXX2017: KeyValuePair members are read-only",
+                expr.loc
+            );
             base = object;
         }
         if let E::ObjectField(owner, index) = &base.kind {
@@ -269,41 +307,60 @@ impl Checker<'_> {
         source: &ast::Expr,
         body: &ast::Stmt,
     ) -> Result<Stmt> {
-        let array = self.expr(source)?;
-        let Type::Array(elem) = &array.ty else {
-            bail!("{loc}: error CSXX2010: foreach requires an array")
-        };
-        // Capture the array once, even when the source variable is reassigned.
-        let array_slot = self.locals.len();
-        let ix = array_slot + 1;
-        self.locals.extend([array.ty.clone(), Int]);
-        let array_ref = || local(array_slot, array.ty.clone());
+        let collection = self.expr(source)?;
+        let ty_source = collection.ty.clone();
+        let source_slot = self.locals.len();
+        let ix = source_slot + 1;
+        self.locals.extend([ty_source.clone(), Int]);
+        let receiver = || local(source_slot, ty_source.clone());
         let index = || local(ix, Int);
-        let item = Expr {
-            ty: *elem.clone(),
-            kind: E::Index(Box::new(array_ref()), Box::new(index())),
+        let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
+        let (item, first, cond, step) = match &ty_source {
+            Type::Array(elem) => {
+                let item = Expr {
+                    ty: *elem.clone(),
+                    kind: E::Index(Box::new(receiver()), Box::new(index())),
+                };
+                let length = Expr {
+                    ty: Int,
+                    kind: E::Length(Box::new(receiver())),
+                };
+                let cond = binary(loc, "<", index(), length)?;
+                let step = update(loc, index(), "+", constant(Int, 1), false)?;
+                (item, 0, cond, Some(step))
+            }
+            Type::Class(name) if stdlib::collection(name) => {
+                let version_slot = self.locals.len();
+                self.locals.push(Int);
+                let version = self.collection_call(loc, receiver(), "GetVersion", vec![])?;
+                statements.push(Stmt::Expr(store(version_slot, version)));
+                let next = self.collection_call(
+                    loc,
+                    receiver(),
+                    "NextIndex",
+                    vec![index(), local(version_slot, Int)],
+                )?;
+                let cond = binary(loc, ">=", store(ix, next), constant(Int, 0))?;
+                let item = self.collection_call(loc, receiver(), "GetEntry", vec![index()])?;
+                (item, -1, cond, None)
+            }
+            _ => bail!(
+                "{loc}: error CSXX2010: foreach requires an array, List<T> or Dictionary<TKey, TValue>"
+            ),
         };
-        let length = Expr {
-            ty: Int,
-            kind: E::Length(Box::new(array_ref())),
-        };
-        let cond = binary(loc, "<", index(), length)?;
-        let step = update(loc, index(), "+", constant(Int, 1), false)?;
         self.scopes.push(Scope::default());
-        let ty = ty.unwrap_or(elem).clone();
+        let ty = ty.unwrap_or(&item.ty).clone();
         let slot = self.declare(loc, name, ty.clone())?;
         self.readonly.insert(slot);
         let init = Stmt::Expr(store(slot, self.convert(loc, item, ty)?));
         let block = Stmt::Block(vec![init, *self.loop_body(body)?]);
         self.scopes.pop();
-        Ok(Stmt::Block(vec![
-            Stmt::Expr(store(array_slot, array)),
-            Stmt::For(
-                Some(Box::new(Stmt::Expr(store(ix, constant(Int, 0))))),
-                Some(cond),
-                Some(step),
-                Box::new(block),
-            ),
-        ]))
+        statements.push(Stmt::For(
+            Some(Box::new(Stmt::Expr(store(ix, constant(Int, first))))),
+            Some(cond),
+            step,
+            Box::new(block),
+        ));
+        Ok(Stmt::Block(statements))
     }
 }

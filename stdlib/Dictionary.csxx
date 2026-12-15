@@ -1,0 +1,193 @@
+namespace System.Collections.Generic;
+
+public class Dictionary<TKey, TValue>
+{
+    // A link is a one-based slot number. Zero ends a chain, so a fresh
+    // bucket array is empty. Removed slots form a separate free list.
+    private int[] buckets, links, hashes;
+    private TKey[] keys;
+    private TValue[] values;
+    private int free, used, version;
+    public int Count { get; private set; }
+
+    public Dictionary()
+    {
+        Allocate(4);
+    }
+
+    public Dictionary(int capacity)
+    {
+        Intrinsic.Require(capacity >= 0, "negative dictionary capacity");
+        if (capacity < 4)
+        {
+            capacity = 4;
+        }
+        Allocate(capacity);
+    }
+
+    private void Allocate(int capacity)
+    {
+        buckets = new int[capacity];
+        links = new int[capacity];
+        hashes = new int[capacity];
+        keys = new TKey[capacity];
+        values = new TValue[capacity];
+    }
+
+    private void Grow()
+    {
+        // Called only when every slot is occupied.
+        Intrinsic.Require(Count <= 1073741823, "dictionary capacity exceeded");
+        var oldHashes = hashes;
+        var oldKeys = keys;
+        var oldValues = values;
+        Allocate(Count * 2);
+        for (int i = 0; i < Count; i++)
+        {
+            keys[i] = oldKeys[i];
+            values[i] = oldValues[i];
+            hashes[i] = oldHashes[i];
+            int bucket = hashes[i] % buckets.Length;
+            links[i] = buckets[bucket];
+            buckets[bucket] = i + 1;
+        }
+    }
+
+    private int GetVersion() => version;
+
+    private int NextIndex(int previous, int expected)
+    {
+        Intrinsic.Require(version == expected, "dictionary modified during enumeration");
+        for (int slot = previous + 1; slot < used; slot++)
+        {
+            if (hashes[slot] >= 0)
+            {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    private System.Collections.Generic.KeyValuePair<TKey, TValue> GetEntry(int slot)
+    {
+        return new System.Collections.Generic.KeyValuePair<TKey, TValue>(keys[slot], values[slot]);
+    }
+
+    private int Hash(TKey key) => Intrinsic.Hash(key) & 2147483647;
+
+    private int Find(TKey key, int hash)
+    {
+        int slot = buckets[hash % buckets.Length] - 1;
+        while (slot >= 0)
+        {
+            if (hashes[slot] == hash && Intrinsic.Equal(keys[slot], key))
+            {
+                return slot;
+            }
+            slot = links[slot] - 1;
+        }
+        return -1;
+    }
+
+    private TValue GetItem(TKey key)
+    {
+        int slot = Find(key, Hash(key));
+        Intrinsic.Require(slot >= 0, "dictionary key not found");
+        return values[slot];
+    }
+
+    private bool Store(TKey key, TValue value, bool replace)
+    {
+        int hash = Hash(key);
+        int slot = Find(key, hash);
+        if (slot >= 0)
+        {
+            if (replace)
+            {
+                values[slot] = value;
+            }
+            return false;
+        }
+        if (Count == buckets.Length)
+        {
+            Grow();
+        }
+        if (free != 0)
+        {
+            slot = free - 1;
+            free = links[slot];
+        }
+        else
+        {
+            slot = used++;
+        }
+        int bucket = hash % buckets.Length;
+        keys[slot] = key;
+        values[slot] = value;
+        hashes[slot] = hash;
+        links[slot] = buckets[bucket];
+        buckets[bucket] = slot + 1;
+        Count++;
+        version++;
+        return true;
+    }
+
+    private void SetItem(TKey key, TValue value)
+    {
+        Store(key, value, true);
+    }
+
+    public bool TryAdd(TKey key, TValue value) => Store(key, value, false);
+
+    public void Add(TKey key, TValue value)
+    {
+        Intrinsic.Require(TryAdd(key, value), "duplicate dictionary key");
+    }
+
+    public bool ContainsKey(TKey key) => Find(key, Hash(key)) >= 0;
+
+    public bool Remove(TKey key)
+    {
+        int hash = Hash(key);
+        int bucket = hash % buckets.Length;
+        int previous = -1;
+        int slot = buckets[bucket] - 1;
+        while (slot >= 0)
+        {
+            if (hashes[slot] == hash && Intrinsic.Equal(keys[slot], key))
+            {
+                if (previous < 0)
+                {
+                    buckets[bucket] = links[slot];
+                }
+                else
+                {
+                    links[previous] = links[slot];
+                }
+                keys[slot] = Intrinsic.DefaultValue(keys[slot]);
+                values[slot] = Intrinsic.DefaultValue(values[slot]);
+                hashes[slot] = -1;
+                links[slot] = free;
+                free = slot + 1;
+                Count--;
+                version++;
+                return true;
+            }
+            previous = slot;
+            slot = links[slot] - 1;
+        }
+        return false;
+    }
+
+    public void Clear()
+    {
+        if (Count > 0)
+        {
+            Allocate(buckets.Length);
+            free = 0;
+            used = 0;
+            version++;
+            Count = 0;
+        }
+    }
+}

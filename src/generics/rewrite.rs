@@ -43,9 +43,13 @@ impl<'a> Rewrite<'a> {
 
     pub(super) fn members(
         &mut self,
+        interfaces: &mut [(Loc, Type)],
         fields: &mut [crate::ast::ClassField],
         methods: &mut [Method],
     ) -> Result<()> {
+        for (loc, ty) in interfaces {
+            self.ty(loc, ty)?;
+        }
         for field in fields {
             self.ty(&field.loc, &mut field.ty)?;
         }
@@ -180,6 +184,12 @@ impl<'a> Rewrite<'a> {
                     self.expr(value)?;
                 }
             }
+            E::CollectionInit(base, elements) => {
+                self.expr(base)?;
+                for arg in elements.entries.iter_mut().flatten() {
+                    self.expr(arg)?;
+                }
+            }
             E::NewInstance(ty, args, fields) => {
                 for value in args {
                     self.expr(value)?;
@@ -195,6 +205,9 @@ impl<'a> Rewrite<'a> {
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 for arg in args.iter_mut() {
                     self.expr(arg)?;
+                }
+                if crate::stdlib::collection(self.class) && name.starts_with("Intrinsic.") {
+                    return Ok(());
                 }
                 let qualified = call_parts(name);
                 let (owner, method) = qualified.unwrap_or((self.class, name));

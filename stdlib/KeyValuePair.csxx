@@ -1,0 +1,9 @@
+namespace System.Collections.Generic;
+
+// The compiler supplies the two-argument constructor and enforces read-only
+// access to the fields of this inline value.
+public struct KeyValuePair<TKey, TValue>
+{
+    public TKey Key;
+    public TValue Value;
+}

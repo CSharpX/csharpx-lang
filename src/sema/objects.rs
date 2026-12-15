@@ -50,7 +50,7 @@ pub(super) fn register(
 
 impl Checker<'_> {
     // Access applies to a generic declaration across all of its closed types.
-    fn same_declaration(&self, class: &str) -> bool {
+    pub(super) fn same_declaration(&self, class: &str) -> bool {
         self.definition.class.split('<').next() == class.split('<').next()
     }
 
@@ -148,33 +148,6 @@ impl Checker<'_> {
         )
     }
 
-    pub(super) fn arguments(
-        &self,
-        loc: &Loc,
-        class: &str,
-        method: &Method,
-        args: &[ast::Expr],
-    ) -> Result<Vec<Expr>> {
-        let label = if method.name == "<ctor>" {
-            class.to_owned()
-        } else {
-            format!("{class}.{}", method.name)
-        };
-        ensure!(
-            method.access.visible() || self.same_declaration(class),
-            "{loc}: error CSXX2008: '{label}' is private"
-        );
-        ensure!(
-            args.len() == method.params.len(),
-            "{loc}: error CSXX2008: '{label}' expects {} arguments",
-            method.params.len()
-        );
-        args.iter()
-            .zip(&method.params)
-            .map(|(arg, (_, ty, _))| self.convert(&arg.loc, self.expr(arg)?, ty.clone()))
-            .collect()
-    }
-
     pub(super) fn invoke(
         &self,
         loc: &Loc,
@@ -188,15 +161,8 @@ impl Checker<'_> {
                 receiver.ty
             )
         };
-        let &(index, method) = self
-            .symbols
-            .get(&(class, name))
-            .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{class}.{name}'"))?;
-        ensure!(
-            method.instance,
-            "{loc}: error CSXX2017: static method '{class}.{name}' requires a type name"
-        );
-        let args = self.arguments(loc, class, method, args)?;
+        let (index, method, args) =
+            self.resolve_call(loc, (class, name), Receiver::Instance, args)?;
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::InstanceCall(index, Box::new(receiver), args),
@@ -214,9 +180,10 @@ impl Checker<'_> {
             self.objects.contains_key(class) && !self.contracts.is_interface(class),
             "{loc}: error CSXX2017: cannot instantiate '{class}'"
         );
-        let (constructor, args) = if let Some(&(id, method)) = self.symbols.get(&(class, "<ctor>"))
-        {
-            (Some(id), self.arguments(loc, class, method, args)?)
+        let key = (class, "<ctor>");
+        let (constructor, args) = if self.symbols.contains_key(&key) {
+            let (id, _, args) = self.resolve_call(loc, key, Receiver::Instance, args)?;
+            (Some(id), args)
         } else {
             ensure!(
                 args.is_empty(),

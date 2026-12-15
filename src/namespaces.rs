@@ -3,6 +3,7 @@
 use crate::ast::{
     self, Expr, ExprKind as E, File, Import, Loc, Qualifier, Stmt, StmtKind as S, Type,
 };
+use crate::stdlib;
 use anyhow::{Result, bail, ensure};
 use std::collections::HashSet;
 
@@ -20,9 +21,17 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-pub fn resolve(units: &mut [File]) -> Result<()> {
-    let mut types = HashSet::new();
-    let mut namespaces = HashSet::new();
+pub fn resolve(units: &mut Vec<File>) -> Result<()> {
+    let mut required = HashSet::new();
+    let mut types = HashSet::from([
+        stdlib::PAIR.to_owned(),
+        stdlib::LIST.to_owned(),
+        stdlib::DICTIONARY.to_owned(),
+    ]);
+    let mut namespaces = HashSet::from([
+        "System.Collections".to_owned(),
+        "System.Collections.Generic".to_owned(),
+    ]);
     for file in units.iter_mut() {
         ensure!(
             file.namespace != "System" && !file.namespace.starts_with("System."),
@@ -40,7 +49,7 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
             types.insert(name.clone());
         }
     }
-    for file in units {
+    for file in units.iter_mut() {
         for (name, loc) in file
             .classes
             .iter()
@@ -72,6 +81,7 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
             import.path = path;
         }
         let mut resolver = Resolver {
+            required: &mut required,
             types: &types,
             namespace: &file.namespace,
             imports: &file.imports,
@@ -88,12 +98,8 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
         }
         for class in &mut file.classes {
             resolver.parameters = &class.type_params;
-            for (loc, name) in &mut class.interfaces {
-                if let Some(resolved) = resolver.lookup(loc, name)? {
-                    *name = resolved;
-                } else {
-                    bail!("{loc}: error CSXX2018: unknown interface '{name}'");
-                }
+            for (loc, ty) in &mut class.interfaces {
+                resolver.ty(loc, ty)?;
             }
             for field in &mut class.fields {
                 resolver.ty(&field.loc, &mut field.ty)?;
@@ -125,10 +131,11 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
             resolver.values.pop();
         }
     }
-    Ok(())
+    stdlib::append(units, &required)
 }
 
 struct Resolver<'a> {
+    required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
     namespace: &'a str,
     imports: &'a [Import],
@@ -170,10 +177,13 @@ impl Resolver<'_> {
         Ok(None)
     }
 
-    fn ty(&self, loc: &Loc, ty: &mut Type) -> Result<()> {
+    fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if let Some(resolved) = self.lookup(loc, name)? {
+                    if stdlib::collection(&resolved) || stdlib::is_pair(&resolved) {
+                        self.required.insert(resolved.clone());
+                    }
                     *name = resolved;
                 }
                 if let Type::Generic(_, args) = ty {
@@ -247,7 +257,7 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn expr(&self, e: &mut Expr) -> Result<()> {
+    fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         match &mut e.kind {
             E::Group(inner)
@@ -272,6 +282,12 @@ impl Resolver<'_> {
             E::Invoke(receiver, _, args) => {
                 self.expr(receiver)?;
                 for arg in args {
+                    self.expr(arg)?;
+                }
+            }
+            E::CollectionInit(base, elements) => {
+                self.expr(base)?;
+                for arg in elements.entries.iter_mut().flatten() {
                     self.expr(arg)?;
                 }
             }

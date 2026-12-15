@@ -8,7 +8,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { complete, definition } = require('../completion');
+const { complete, definition, signatureHelp } = require('../completion');
 const { location, ProjectSymbols } = require('../symbols');
 const { targetFor } = require('../checks');
 const { activate } = require('../extension');
@@ -159,7 +159,135 @@ test('declared interface types constrain member completion and navigation', () =
         'Counter<T> : ICounter, Demo.IOther');
 });
 
+test('collection members, element types and built-in declaration locations', async () => {
+    const prefix = [
+        'using System.Collections.Generic;',
+        'class Book { public string Title { get; set; } }',
+        'var books = new List<Book>();',
+        'var catalog = new Dictionary<string, Book>();',
+        ''
+    ].join('\n');
+    const entries = suffix => complete(prefix + suffix, prefix.length + suffix.length);
+    assert.deepEqual(labels('System.Collections.Generic.'), ['List', 'Dictionary', 'KeyValuePair']);
+    assert.deepEqual(labels('Lis'), []);
+    assert.deepEqual(entries('books.').map(e => e.label),
+        ['Count', 'Add', 'Insert', 'Remove', 'RemoveAt', 'IndexOf', 'Contains', 'Clear', 'ToArray']);
+    assert.deepEqual(entries('catalog.').map(e => e.label),
+        ['Count', 'Add', 'TryAdd', 'ContainsKey', 'Remove', 'Clear']);
+    assert.equal(entries('books.To')[0].detail, 'Book[] ToArray()');
+    assert.equal(entries('catalog.Tr')[0].detail, 'bool TryAdd(string key, Book value)');
+    assert.deepEqual(entries('foreach (var entry in catalog) { entry.'), [
+        { label: 'Key', kind: 'Property', detail: 'string' },
+        { label: 'Value', kind: 'Property', detail: 'Book' }
+    ]);
+    assert.equal(entries('var pair = new KeyValuePair<string, int>("tea", 3); pair.Key.')[0].label, 'Length');
+    assert.equal(entries('foreach (var entry in catalog) { entry.Value.')[0].label, 'Title');
+    for (const text of ['books[0].', 'books.ToArray()[0].', 'catalog["x"].', 'var book = catalog["a"]; book.',
+        'foreach (var book in books) { book.', 'var nested = new Dictionary<string, List<Book>>(); nested["a"][0].']) {
+        assert.deepEqual(entries(text), [{ label: 'Title', kind: 'Property', detail: 'string' }], text);
+    }
+    for (const [use, name, declaration] of [
+        ['List<Book> items;', 'List', 'public class List<T>'],
+        ['new List<Book>()', 'List', 'public List();'],
+        ['new List<Book>(10)', 'List', 'public List(int capacity);'],
+        ['new KeyValuePair<string, int>("tea", 3)', 'KeyValuePair', 'public KeyValuePair(TKey key, TValue value);'],
+        ['foreach (var entry in catalog) { entry.Key', 'Key', 'public TKey Key { get; }'],
+        ['catalog.Add("x", value)', 'Add', 'public void Add(TKey key, TValue value);'],
+        ['books.Count', 'Count', 'public int Count { get; }'],
+        ['catalog["x"]', '[', 'public TValue this[TKey key] { get; set; }']
+    ]) {
+        const source = prefix + use;
+        const symbol = definition(source, prefix.length + use.indexOf(name));
+        const result = await location(symbol, source, 'Program.csxx');
+        assert.equal(path.basename(result.file), 'Collections.txt');
+        const line = (await fs.readFile(result.file, 'utf8')).split('\n')[result.range.start.line];
+        assert.equal(line.trim(), declaration);
+        assert.equal(line.slice(result.range.start.character, result.range.end.character), symbol.name);
+    }
+});
+
+test('signature help specializes generic parameters and tracks nested arguments', () => {
+    const prefix = 'using System.Collections.Generic; var costs = new Dictionary<string, int>(); ';
+    const hints = suffix => signatureHelp(prefix + suffix, prefix.length + suffix.length);
+    const constructor = hints('new Dictionary<string, int>(10');
+    assert.deepEqual(constructor.signatures.map(s => s.label),
+        ['Dictionary<string, int>()', 'Dictionary<string, int>(int capacity)']);
+    assert.equal(constructor.activeSignature, 1);
+    assert.equal(hints('new List<int>(').activeSignature, 0);
+    const pair = hints('new KeyValuePair<string, int>("tea", ');
+    assert.equal(pair.signatures[0].label, 'KeyValuePair<string, int>(string key, int value)');
+    assert.equal(pair.activeParameter, 1);
+    const add = hints('costs.Add("a,b)", Math.Max(1, 2)');
+    assert.equal(add.activeParameter, 1);
+    assert.equal(add.signatures[0].label, 'void Add(string key, int value)');
+    assert.deepEqual(add.signatures[0].parameters, [{ label: 'string key' }, { label: 'int value' }]);
+    assert.equal(hints('costs.TryAdd("a,b').activeParameter, 0);
+    assert.equal(hints('costs.TryAdd("x", Math.Max(2, ').signatures[0].label, 'Max(x, y)');
+    assert.equal(hints('costs[').signatures[0].label, 'int this[string key]');
+    assert.equal(hints('costs.Add("x", 1);'), null);
+    assert.equal(hints('// costs.TryAdd('), null);
+});
+
+test('generic interface members retain their result type and overloads select declarations', () => {
+    const api = [
+        'interface IReader<T> { T Read(); }',
+        'class Box<T> : IReader<T> { public T Read() => Value; public T Value; }',
+        'class Log {',
+        '    public static void Write(int n) {}',
+        '    public static void Write(string text) {}',
+        '    public static void Write(int n, string text) {}',
+        '}',
+        'IReader<string> reader = new Box<string>();',
+        ''
+    ].join('\n');
+    assert.deepEqual(labels(api + 'reader.'), ['Read']);
+    assert.deepEqual(labels(api + 'reader.Read().'), ['Length']);
+    assert.equal(definition(api + 'reader.Read()', api.length + 8).owner, 'IReader');
+    const method = api + 'reader.Read(';
+    assert.equal(signatureHelp(method, method.length).signatures[0].label, 'string Read()');
+    const signatures = api + 'Log.Write(1, ';
+    const result = signatureHelp(signatures, signatures.length);
+    assert.equal(result.signatures.length, 3);
+    assert.equal(result.activeSignature, 2);
+    for (const [call, signature] of [['Log.Write(5)', 'Write(int n)'], ['Log.Write("x")', 'Write(string text)'],
+        ['Log.Write(3, "x")', 'Write(int n, string text)']]) {
+        assert.equal(definition(api + call, api.length + 4).offset, api.indexOf(signature));
+    }
+});
+
 if (process.env.CSXX_TEST_COMPILER) {
+    test('Collections resolves both Report.Print overloads locally and from compiler symbols', async t => {
+        const root = path.resolve(__dirname, '../../../examples/Collections');
+        const file = path.join(root, 'Program.csxx');
+        const source = await fs.readFile(file, 'utf8');
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        // An unsaved sibling sees Report through the compiler. Program.csxx
+        // itself sees the same methods through its in-memory declarations.
+        const sibling = path.join(root, 'Preview.csxx');
+        const rows = await symbols.read(sibling, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+        assert.equal(rows.filter(row => row.owner === 'Report' && row.name === 'Print').length, 2);
+        const preview = source.slice(0, source.indexOf('static class Report'));
+        for (const [text, active, project] of [[source, file, []], [preview, sibling, rows]]) {
+            for (const [call, signature] of [
+                ['Report.Print(name, counts[name])', 'void Print(string name, int count)'],
+                ['Report.Print(orders.Count)', 'void Print(int total)']
+            ]) {
+                const start = text.indexOf(call);
+                assert.ok(start >= 0);
+                const hints = signatureHelp(text, start + call.length - 1, project);
+                assert.equal(hints.signatures.length, 2);
+                assert.equal(hints.signatures[hints.activeSignature].label, signature);
+                const method = definition(text, start + 'Report.'.length, project);
+                const target = await location(method, text, active);
+                assert.equal(path.basename(target.file), 'Program.csxx');
+                assert.ok(source.split('\n')[target.range.start.line].includes(signature));
+            }
+            const tryAdd = text.indexOf('counts.TryAdd') + 'counts.'.length;
+            assert.equal(definition(text, tryAdd, project).owner, 'Dictionary');
+        }
+    });
+
     test('compiler symbols resolve methods and generic fields in the Catalog project reference', async t => {
         const root = path.resolve(__dirname, '../../../examples/Catalog');
         const file = path.join(root, 'Program.csxx');
@@ -241,7 +369,7 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     const doc = { uri: { scheme: 'file' }, fileName };
     const tasks = [];
     const commands = new Map();
-    let completions, definitions;
+    let completions, definitions, signatures;
     const noop = () => {};
     const config = {
         compilerPath: '${workspaceFolder}/.tools/csxx',
@@ -262,10 +390,14 @@ test('extension restricts execution to trusted workspaces and forwards arguments
         languages: {
             createDiagnosticCollection: () => ({ clear: noop }),
             registerCompletionItemProvider: (_, provider) => { completions = provider; },
-            registerDefinitionProvider: (_, provider) => { definitions = provider; }
+            registerDefinitionProvider: (_, provider) => { definitions = provider; },
+            registerSignatureHelpProvider: (_, provider) => { signatures = provider; }
         },
         CompletionItemKind: { Variable: 6 },
         CompletionItem: class { constructor(label) { this.label = label; } },
+        SignatureHelp: class {},
+        SignatureInformation: class { constructor(label) { this.label = label; } },
+        ParameterInformation: class { constructor(label) { this.label = label; } },
         Uri: { file: value => value },
         Range: class { constructor(line, character) { Object.assign(this, { line, character }); } },
         Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
@@ -288,6 +420,10 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     await fs.writeFile(path.join(root, 'symbols'), 'require("node:fs").writeFileSync("called", "1")');
     assert.equal((await completions.provideCompletionItems(doc))[0].label, 'count');
     assert.equal((await definitions.provideDefinition(doc)).range.character, 4);
+    const constructor = 'using System.Collections.Generic; new List<int>(10';
+    const hints = await signatures.provideSignatureHelp({ ...doc, getText: () => constructor, offsetAt: () => constructor.length });
+    assert.equal(hints.activeSignature, 1);
+    assert.equal(hints.signatures[1].parameters[0].label, 'int capacity');
     workspaceApi.isTrusted = true;
     config.checkOnSave = false;
     assert.equal((await definitions.provideDefinition(doc)).uri, fileName);
@@ -388,6 +524,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.equal(ready.id, 1);
     assert.deepEqual(ready.result.capabilities.completionProvider.triggerCharacters, ['.']);
     assert.equal(ready.result.capabilities.definitionProvider, true);
+    assert.deepEqual(ready.result.capabilities.signatureHelpProvider.triggerCharacters, ['(', ',', '[']);
     server.stdin.write(Buffer.concat([
         frame(undefined, 'initialized', {}),
         frame(undefined, 'textDocument/didOpen', { textDocument: { uri, version: 1, languageId: 'csharpx', text } })
@@ -444,6 +581,18 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.deepEqual((await receive()).result, [{ label: 'ICounter', kind: 8, detail: 'Demo.Lib.ICounter' }]);
     server.stdin.write(frame(17, 'textDocument/definition', request));
     assert.deepEqual((await receive()).result.range.start, { line: 9, character: 8 });
+
+    const insertion = 'items.Insert(0, ';
+    const collection = 'using System.Collections.Generic;\nvar items = new List<string>();\n' + insertion;
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 6 }, contentChanges: [{ text: collection }] }),
+        frame(18, 'textDocument/signatureHelp', { textDocument: { uri }, position: { line: 2, character: insertion.length } })
+    ]));
+    const hints = (await receive()).result;
+    assert.equal(hints.activeParameter, 1);
+    assert.equal(hints.signatures[0].label, 'void Insert(int index, string item)');
+    server.stdin.write(frame(19, 'textDocument/definition', { textDocument: { uri }, position: { line: 2, character: 8 } }));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Collections.txt')).href);
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));

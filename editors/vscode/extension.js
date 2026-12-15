@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const { complete, definition } = require('./completion');
+const { complete, definition, signatureHelp } = require('./completion');
 const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, targetFor } = require('./checks');
 
@@ -95,9 +95,24 @@ function activate(context, vscode = require('vscode')) {
                 new vscode.Range(start.line, start.character, end.line, end.character));
         }
     });
+    const signatures = languages.registerSignatureHelpProvider(selector, {
+        async provideSignatureHelp(doc, position) {
+            const hints = signatureHelp(doc.getText(), doc.offsetAt(position), await project(doc));
+            if (!hints) return;
+            const result = new vscode.SignatureHelp();
+            result.signatures = hints.signatures.map(({ label, parameters }) => {
+                const signature = new vscode.SignatureInformation(label);
+                signature.parameters = parameters.map(p => new vscode.ParameterInformation(p.label));
+                return signature;
+            });
+            result.activeSignature = hints.activeSignature;
+            result.activeParameter = hints.activeParameter;
+            return result;
+        }
+    }, '(', ',', '[');
 
     context.subscriptions.push(
-        diagnostics, checks, symbols, completions, definitions,
+        diagnostics, checks, symbols, completions, definitions, signatures,
         vscode.commands.registerCommand('csharpx.check', () => execute('check')),
         vscode.commands.registerCommand('csharpx.run', () => execute('run')),
         workspace.onDidOpenTextDocument(check),

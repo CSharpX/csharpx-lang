@@ -1,4 +1,4 @@
-# CSharpX 0.4 preview language guide
+# CSharpX 0.5 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -24,9 +24,9 @@ class Program
 }
 ```
 
-Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Overloads and asynchronous methods are outside the subset.
+Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Asynchronous methods are outside the subset.
 
-Declare one initialized local at a time. Use `var` when the initializer determines a concrete type. Blocks, `if`, `else`, `for`, `foreach` over arrays, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
+Declare one initialized local at a time. Use `var` when the initializer determines a concrete type. Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
 
 ## Values
 
@@ -85,12 +85,31 @@ class Counter : IIncrement
 
 This prints `5` and `True`. Both variables refer to one object. Inside an instance member, `this` denotes the receiver. Local names and parameters take precedence over fields, so `this.count = count;` can copy a parameter into a field with the same name.
 
-- A class has one explicit instance constructor or an implicit parameterless constructor. Fields and auto-properties start at their zero values. The constructor runs before any object initializer assignments, which run in source order.
+- A class can declare multiple instance constructors. It gets an implicit parameterless constructor only if none are declared. Fields and auto-properties start at their zero values. The constructor runs before any object initializer assignments, which run in source order.
 - Instance fields and methods default to private. A `readonly` field or a getter-only auto-property can be assigned on `this` in its constructor. A `private set` accessor allows writes from the declaring class. A `get; set;` property allows writes wherever the property is accessible.
 - A struct-valued property returns a copy. To change one of its fields, copy the value to a local, update that local and assign it back through a writable property.
 - An interface declares public instance method signatures. A class lists the interfaces it implements and supplies a public instance method with matching parameter and return types for each signature. Calls through an interface select the implementation at runtime. The [Objects example](../examples/Objects) shows two implementations in one array.
 
-This preview supports method-only, non-generic interfaces. Class and interface inheritance, explicit interface implementations, custom accessors, static fields, declaration initializers and constructor chaining are outside the subset.
+Interfaces can have type parameters. For example, `class Box<T> : IReader<T>` can implement `interface IReader<T> { T Read(); }`. Each closed interface has its own identity. A class implementing `IReader<int>` cannot implicitly convert to `IReader<long>`. The compiler checks unused generic declarations too.
+
+Interfaces in this preview contain only method signatures. Class and interface inheritance, explicit interface implementations, custom accessors, static fields, declaration initializers and constructor chaining are outside the subset.
+
+## Overloads
+
+Methods and constructors can share a name when their parameter types or parameter counts differ. The return type, visibility, parameter names and `static` modifier do not distinguish signatures. The compiler checks the receiver and the conversions for every argument. It prefers an exact match, then a more specific applicable type. If no candidate wins, `CSXX2008` reports an ambiguous call.
+
+```csharp
+Printer.Print(42);
+Printer.Print("tea", 2);
+
+static class Printer
+{
+    public static void Print(int total) => System.Console.WriteLine(total);
+    public static void Print(string item, int count) => System.Console.WriteLine(item + " = " + count);
+}
+```
+
+Overloads work in ordinary classes, generic classes and interfaces. Two declarations that produce the same signature after specialization are rejected. Generic methods cannot share their name with another method. Named arguments, optional arguments and `params` are outside the subset.
 
 ## Namespaces and generic types
 
@@ -134,6 +153,39 @@ static class Items
 ```
 
 A generic body must type-check without assuming that `T` supports arithmetic or has particular fields. The compiler checks unused definitions too.
+
+## Collections
+
+Import `System.Collections.Generic` or write a fully qualified type name. The compiler supplies these types without a package reference.
+
+```csharp
+using System;
+using System.Collections.Generic;
+
+var orders = new List<string> { "tea", "coffee", "tea" };
+var counts = new Dictionary<string, int>();
+foreach (var order in orders)
+{
+    counts.TryAdd(order, 0);
+    counts[order]++;
+}
+Console.WriteLine(counts["tea"]);
+```
+
+This prints `2`. Run the [Collections example](../examples/Collections) to count command-line arguments and test the library.
+
+| Type | Supported operations |
+| --- | --- |
+| `List<T>` | Empty or capacity constructor, `Count`, indexer, `Add`, `Insert`, `Remove`, `RemoveAt`, `Contains`, `IndexOf`, `Clear` and `ToArray` |
+| `Dictionary<TKey, TValue>` | Empty or capacity constructor, `Count`, indexer, `Add`, `TryAdd`, `Remove`, `ContainsKey` and `Clear` |
+| `KeyValuePair<TKey, TValue>` | Default or two-argument constructor and read-only `Key` and `Value` members |
+
+- Lists preserve insertion order. `Remove` deletes the first equal item and returns whether it found one. `IndexOf` returns `-1` on a miss. `ToArray` makes a new array with a shallow copy of each item.
+- A dictionary indexer assignment inserts or replaces a value. `TryAdd` returns `false` on a duplicate and keeps the original value. `Add` rejects a duplicate. `Remove` returns `false` on a missing key. Both `new Dictionary<string, int> { { "tea", 2 } }` and `new Dictionary<string, int> { ["tea"] = 2 }` work. The first calls `Add` and the second uses the indexer.
+- An indexer evaluates its receiver and key once. A struct-valued item is a copy. To change its fields, update a local copy and write it back.
+- `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration causes a runtime error at the next iteration check. Replacing an existing dictionary value is supported.
+- Strings compare by contents. Classes and arrays compare by identity. Structs compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
+- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `ContainsKey` or `TryAdd` when a miss or duplicate is expected. Custom comparers, `TryGetValue` with `out` parameters and LINQ are outside this preview.
 
 ## Standard library
 

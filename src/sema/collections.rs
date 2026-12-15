@@ -1,0 +1,108 @@
+//! Bind the embedded collection library's indexers and private primitives.
+use super::*;
+use crate::{hir::Builtin, stdlib};
+
+fn collection_type<'a>(loc: &Loc, ty: &'a Type) -> Result<&'a str> {
+    if let Type::Class(name) = ty
+        && stdlib::collection(name)
+    {
+        return Ok(name);
+    }
+    bail!("{loc}: error CSXX2010: '{ty}' is not an indexable collection")
+}
+
+impl<'a> Checker<'a> {
+    // The only callers of these primitives are compiler-supplied templates
+    // in the reserved System namespace. They never enter user name lookup.
+    pub(super) fn intrinsic(&self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
+        let values = args
+            .iter()
+            .map(|arg| self.expr(arg))
+            .collect::<Result<Vec<_>>>()?;
+        let (op, ty) = match (name, values.as_slice()) {
+            ("Hash", [_]) => (Builtin::Hash, Int),
+            ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
+            ("DefaultValue", [value]) => (Builtin::DefaultValue, value.ty.clone()),
+            ("Require", [condition, message])
+                if condition.ty == Bool && matches!(message.kind, E::String(_)) =>
+            {
+                (Builtin::Require, Void)
+            }
+            _ => bail!("{loc}: invalid collection intrinsic '{name}'"),
+        };
+        Ok(Expr {
+            ty,
+            kind: E::Builtin(op, values),
+        })
+    }
+
+    // Each compiler-provided hook has a unique signature. Restrict lookup
+    // to the embedded library before bypassing private member visibility.
+    fn hook(&self, loc: &Loc, ty: &Type, name: &str) -> Result<Candidate<'a>> {
+        let class = collection_type(loc, ty)?;
+        let Some(&[method]) = self.symbols.get(&(class, name)).map(Vec::as_slice) else {
+            bail!("{loc}: missing collection method '{class}.{name}'");
+        };
+        Ok(method)
+    }
+
+    pub(super) fn item(&self, loc: &Loc, receiver: Expr, index: Expr) -> Result<Expr> {
+        let (get, method) = self.hook(loc, &receiver.ty, "GetItem")?;
+        let (set, _) = self.hook(loc, &receiver.ty, "SetItem")?;
+        let index = self.convert(loc, index, method.params[0].1.clone())?;
+        Ok(Expr {
+            ty: method.ret.clone(),
+            kind: E::Item {
+                receiver: Box::new(receiver),
+                index: Box::new(index),
+                get,
+                set,
+            },
+        })
+    }
+
+    pub(super) fn collection_init(
+        &self,
+        loc: &Loc,
+        base: &ast::Expr,
+        elements: &ast::Initializers,
+    ) -> Result<Expr> {
+        let object = self.expr(base)?;
+        let name = if elements.by_index { "SetItem" } else { "Add" };
+        let (id, method) = self.hook(loc, &object.ty, name)?;
+        let mut calls = Vec::with_capacity(elements.entries.len());
+        for entry in &elements.entries {
+            ensure!(
+                entry.len() == method.params.len(),
+                "{}: error CSXX2008: '{}' expects {} arguments per initializer",
+                entry[0].loc,
+                method.name,
+                method.params.len()
+            );
+            let args = entry
+                .iter()
+                .zip(&method.params)
+                .map(|(value, (_, ty, _))| self.convert(&value.loc, self.expr(value)?, ty.clone()))
+                .collect::<Result<_>>()?;
+            calls.push((id, args));
+        }
+        Ok(Expr {
+            ty: object.ty.clone(),
+            kind: E::CollectionInit(Box::new(object), calls),
+        })
+    }
+
+    pub(super) fn collection_call(
+        &self,
+        loc: &Loc,
+        receiver: Expr,
+        name: &str,
+        args: Vec<Expr>,
+    ) -> Result<Expr> {
+        let (id, method) = self.hook(loc, &receiver.ty, name)?;
+        Ok(Expr {
+            ty: method.ret.clone(),
+            kind: E::InstanceCall(id, Box::new(receiver), args),
+        })
+    }
+}

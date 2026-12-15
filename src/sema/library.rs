@@ -9,6 +9,11 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Option<Expr>> {
+        if crate::stdlib::collection(&self.definition.class)
+            && let Some(method) = name.strip_prefix("Intrinsic.")
+        {
+            return self.intrinsic(loc, method, args).map(Some);
+        }
         let qualified = if let Some(suffix) = name.strip_prefix("System.") {
             suffix.to_owned()
         } else if name.starts_with("File.")

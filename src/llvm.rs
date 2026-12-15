@@ -3,6 +3,7 @@ use crate::hir::{Expr, ExprKind, Function, Program, Stmt, Type};
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 
+mod collections;
 mod debug;
 mod gc;
 mod library;
@@ -15,6 +16,10 @@ pub fn emit(program: &Program, debug: bool) -> String {
         // Identity is independent of field layout. Even empty classes and
         // distinct concrete generic types need separate tags in this program.
         ir.class_tags.insert(s.name.clone(), ordinal + 1);
+        ir.field_types.insert(
+            s.name.clone(),
+            s.fields.iter().map(|(_, t, _)| t.clone()).collect(),
+        );
         let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
         if fields.is_empty() {
             fields.push("i8".to_owned());
@@ -121,6 +126,7 @@ impl Display for Label {
 struct Emitter {
     strings: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
+    field_types: HashMap<String, Vec<Type>>,
     externals: HashMap<usize, String>,
     globals: String,
     code: String,
@@ -386,6 +392,16 @@ impl Emitter {
                 args,
                 fields,
             } => self.new_object(&expr.ty, *constructor, args, fields),
+            ExprKind::CollectionInit(object, calls) => {
+                let receiver = self.expr(object);
+                let retained = self.gc.temporaries.len();
+                for (id, args) in calls {
+                    let operands = self.arguments(args);
+                    self.invoke(*id, &Type::Void, Some(&receiver), operands);
+                    self.gc.temporaries.truncate(retained);
+                }
+                receiver
+            }
             ExprKind::Length(base) => {
                 let v = self.expr(base);
                 let len = if base.ty == Type::String {
@@ -447,6 +463,9 @@ impl Emitter {
                 value,
                 postfix,
             } => {
+                if matches!(target.kind, ExprKind::Item { .. }) {
+                    return self.assign_item(target, op.as_deref(), value, *postfix);
+                }
                 // Direct stores check the receiver and bounds after evaluating
                 // the RHS. Compound assignments must load the old value first.
                 if op.is_none()
@@ -489,14 +508,27 @@ impl Emitter {
                 self.check_receiver(&receiver);
                 self.invoke(*id, &expr.ty, Some(&receiver), operands)
             }
+            ExprKind::Item {
+                receiver,
+                index,
+                get,
+                ..
+            } => {
+                let object = self.expr(receiver);
+                let key = self.argument(index);
+                self.check_receiver(&object);
+                self.invoke(*get, &expr.ty, Some(&object), vec![key])
+            }
             ExprKind::Builtin(op, args) => self.builtin(*op, &expr.ty, args),
         }
     }
 
     fn arguments(&mut self, args: &[Expr]) -> Vec<String> {
-        args.iter()
-            .map(|e| format!("{} {}", ty(&e.ty), self.expr(e)))
-            .collect()
+        args.iter().map(|e| self.argument(e)).collect()
+    }
+
+    fn argument(&mut self, expr: &Expr) -> String {
+        format!("{} {}", ty(&expr.ty), self.expr(expr))
     }
 
     fn invoke(

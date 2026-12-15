@@ -1,0 +1,52 @@
+using System;
+using System.Collections.Generic;
+
+var orders = new List<string> { "coffee", "tea", "coffee" };
+if (args.Length > 0)
+{
+    orders.Clear();
+    foreach (string order in args)
+    {
+        orders.Add(order);
+    }
+}
+
+var menu = new List<string>();
+var counts = new Dictionary<string, int>();
+foreach (string order in orders)
+{
+    if (counts.TryAdd(order, 0))
+    {
+        menu.Add(order);
+    }
+    counts[order]++;
+}
+
+foreach (string name in menu)
+{
+    Report.Print(name, counts[name]);
+}
+Report.Print(orders.Count);
+
+static class Report
+{
+    public static void Print(string name, int count) => Console.WriteLine(name + " = " + count);
+    public static void Print(int total) => Console.WriteLine("Total = " + total);
+}
+
+static class OrderTests
+{
+    public static bool TestRemove()
+    {
+        var items = new List<string> { "tea", "coffee", "tea" };
+        items.RemoveAt(0);
+        return items.Count == 2 && items[0] == "coffee" && items.Remove("tea");
+    }
+
+    public static bool TestRestock()
+    {
+        var stock = new Dictionary<string, int> { ["tea"] = 2 };
+        stock["tea"] += 3;
+        return stock["tea"] == 5 && stock.Remove("tea") && !stock.ContainsKey("tea");
+    }
+}

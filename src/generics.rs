@@ -59,8 +59,11 @@ pub fn expand(files: &mut [File]) -> Result<()> {
             global.stmt(stmt)?;
         }
         for class in &mut file.classes {
-            Rewrite::new(&mut expansion, &class.name, &[], &[])
-                .members(&mut class.fields, &mut class.methods)?;
+            Rewrite::new(&mut expansion, &class.name, &[], &[]).members(
+                &mut class.interfaces,
+                &mut class.fields,
+                &mut class.methods,
+            )?;
         }
     }
     if expansion.templates.is_empty() {
@@ -166,11 +169,16 @@ impl Expansion {
                 if class.methods.iter().all(|m| m.type_params.is_empty()) {
                     continue;
                 }
-                let mut names = HashSet::new();
+                // A generic method still owns its whole name. Ordinary
+                // methods sharing a name are checked by parameter signature.
+                let mut names = HashMap::new();
                 for method in mem::take(&mut class.methods) {
                     let name = &method.name;
                     ensure!(
-                        names.insert(name.clone()) && name != simple_name(&class.name),
+                        (names
+                            .insert(name.clone(), method.type_params.is_empty())
+                            .is_none_or(|ordinary| ordinary && method.type_params.is_empty()))
+                            && name != simple_name(&class.name),
                         "{}: error CSXX2002: conflicting method '{name}'",
                         method.loc
                     );
@@ -284,8 +292,11 @@ impl Expansion {
                     let mut class = c.clone();
                     class.name = name;
                     let params = mem::take(&mut class.type_params);
-                    Rewrite::new(self, &class.name, &params, &types)
-                        .members(&mut class.fields, &mut class.methods)?;
+                    Rewrite::new(self, &class.name, &params, &types).members(
+                        &mut class.interfaces,
+                        &mut class.fields,
+                        &mut class.methods,
+                    )?;
                     file.classes.push(class);
                 }
                 Declaration::Method { class, method } => {

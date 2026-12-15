@@ -4,6 +4,8 @@ use anyhow::{Result, anyhow, bail};
 use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
 use tree_sitter::{Node, Parser};
 
+mod aggregates;
+
 pub fn parse(path: &Path, source: &str) -> Result<File> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut parser = Parser::new();
@@ -154,12 +156,25 @@ impl<'a> Reader<'a> {
     }
 
     fn ty(&self, node: Node, allow_void: bool) -> Result<Type> {
+        if node.kind() == "array_type" {
+            let (element, size) = self.array_type(node)?;
+            if size.is_some() {
+                bail!(
+                    "{}: error CSXX1003: an array size belongs on the initializer",
+                    self.loc(node)
+                );
+            }
+            return Ok(Type::Array(Box::new(element)));
+        }
         match self.text(node) {
             "void" if allow_void => Ok(Type::Void),
             "bool" => Ok(Type::Bool),
             "int" => Ok(Type::Int),
             "long" => Ok(Type::Long),
+            "float" => Ok(Type::Float),
+            "double" => Ok(Type::Double),
             "string" => Ok(Type::String),
+            _ if node.kind() == "identifier" => Ok(Type::Struct(self.ident(node)?)),
             ty => bail!(
                 "{}: error CSXX1002: invalid or unsupported type '{ty}' here",
                 self.loc(node)
@@ -168,39 +183,50 @@ impl<'a> Reader<'a> {
     }
 
     fn file(&self, root: Node) -> Result<File> {
+        let mut using_interop = false;
         let mut file = File {
             loc: self.loc(root),
             using_system: false,
+            using_io: false,
             top_level: vec![],
             classes: vec![],
+            structs: vec![],
         };
         for node in named(root) {
+            let after_type = !file.classes.is_empty() || !file.structs.is_empty();
             match node.kind() {
                 "using_directive" => {
-                    if !file.classes.is_empty() || !file.top_level.is_empty() {
+                    if after_type || !file.top_level.is_empty() {
                         bail!(
                             "{}: error CSXX1003: using directives must come first",
                             self.loc(node)
                         );
                     }
-                    match parts(node).as_slice() {
-                        [_, id, _] if self.ident(*id)? == "System" => file.using_system = true,
+                    let path = match parts(node).as_slice() {
+                        [_, id, _] => self.callee(*id)?,
+                        _ => return Err(self.unsupported(node)),
+                    };
+                    match path.as_str() {
+                        "System" => file.using_system = true,
+                        "System.IO" => file.using_io = true,
+                        "System.Runtime.InteropServices" => using_interop = true,
                         _ => bail!(
-                            "{}: error CSXX1002: only 'using System;' is supported",
+                            "{}: error CSXX1002: unsupported namespace '{path}'",
                             self.loc(node)
                         ),
                     }
                 }
                 "global_statement" => {
-                    if !file.classes.is_empty() {
+                    if after_type {
                         bail!(
-                            "{}: error CSXX1003: top-level statements must precede classes",
+                            "{}: error CSXX1003: top-level statements must precede type declarations",
                             self.loc(node)
                         );
                     }
                     file.top_level.push(self.stmt(self.only_child(node)?)?);
                 }
-                "class_declaration" => file.classes.push(self.class(node)?),
+                "class_declaration" => file.classes.push(self.class(node, using_interop)?),
+                "struct_declaration" => file.structs.push(self.struct_decl(node)?),
                 _ => return Err(self.unsupported(node)),
             }
         }
@@ -218,16 +244,18 @@ impl<'a> Reader<'a> {
         &self,
         node: Node,
         mut decl: &'s [Node<'t>],
-    ) -> Result<(bool, &'s [Node<'t>])> {
+    ) -> Result<(bool, bool, &'s [Node<'t>])> {
         let method = node.kind() == "method_declaration";
         let mut access = None;
         let mut is_static = false;
+        let mut external = false;
         while let [modifier, rest @ ..] = decl
             && modifier.kind() == "modifier"
         {
             let word = self.text(*modifier);
             match word {
-                "static" if !is_static => is_static = true,
+                "static" if !is_static && node.kind() != "struct_declaration" => is_static = true,
+                "extern" if method && !external => external = true,
                 "public" | "internal" if access.is_none() => access = Some(true),
                 "private" if method && access.is_none() => access = Some(false),
                 _ => bail!(
@@ -243,16 +271,16 @@ impl<'a> Reader<'a> {
                 self.loc(node)
             );
         }
-        Ok((access.unwrap_or(false), decl))
+        Ok((access.unwrap_or(false), external, decl))
     }
 
-    fn class(&self, node: Node) -> Result<Class> {
+    fn type_decl<'t>(&self, node: Node<'t>) -> Result<(String, Node<'t>)> {
         let children = parts(node);
-        let (_, decl) = self.modifiers(node, &children)?;
+        let (_, _, decl) = self.modifiers(node, &children)?;
         let [kw, id, body] = decl else {
             return Err(self.unsupported(node));
         };
-        if kw.kind() != "class" || body.kind() != "declaration_list" {
+        if !matches!(kw.kind(), "class" | "struct") || body.kind() != "declaration_list" {
             return Err(self.unsupported(node));
         }
         let name = self.ident(*id)?;
@@ -261,16 +289,21 @@ impl<'a> Reader<'a> {
             "file" | "required" | "scoped" | "extension" | "closed"
         ) {
             bail!(
-                "{}: error CSXX1002: unsupported class name '{name}'",
+                "{}: error CSXX1002: unsupported type name '{name}'",
                 self.loc(*id)
             );
         }
+        Ok((name, *body))
+    }
+
+    fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
+        let (name, body) = self.type_decl(node)?;
         let mut methods = vec![];
-        for member in named(*body) {
+        for member in named(body) {
             if member.kind() != "method_declaration" {
                 return Err(self.unsupported(member));
             }
-            methods.push(self.method(member)?);
+            methods.push(self.method(member, using_interop)?);
         }
         Ok(Class {
             loc: self.loc(node),
@@ -279,10 +312,64 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn method(&self, node: Node) -> Result<Method> {
+    fn dll_import(&self, list: Node, using_interop: bool) -> Result<()> {
+        let attr = match parts(list).as_slice() {
+            [_, attr, _] if attr.kind() == "attribute" => *attr,
+            _ => return Err(self.unsupported(list)),
+        };
+        let items = parts(attr);
+        let [name, args] = items.as_slice() else {
+            return Err(self.unsupported(attr));
+        };
+        match self.callee(*name)?.as_str() {
+            "System.Runtime.InteropServices.DllImport" => {}
+            "DllImport" if using_interop => {}
+            "DllImport" => bail!(
+                "{}: error CSXX1003: DllImport requires 'using System.Runtime.InteropServices;'",
+                self.loc(*name)
+            ),
+            _ => return Err(self.unsupported(attr)),
+        }
+        if let [_, arg, _] = parts(*args).as_slice()
+            && self.text(self.only_child(*arg)?) == r#""__Internal""#
+        {
+            return Ok(());
+        }
+        bail!(
+            r#"{}: error CSXX1002: only [DllImport("__Internal")] is supported"#,
+            self.loc(*args)
+        )
+    }
+
+    fn method(&self, node: Node, using_interop: bool) -> Result<Method> {
         let children = parts(node);
-        let (public, decl) = self.modifiers(node, &children)?;
-        let [ty, id, list, rest @ ..] = decl else {
+        let (import, declaration) = match children.as_slice() {
+            [list, rest @ ..] if list.kind() == "attribute_list" => {
+                self.dll_import(*list, using_interop)?;
+                (true, rest)
+            }
+            rest => (false, rest),
+        };
+        let (public, external, decl) = self.modifiers(node, declaration)?;
+        if external != import {
+            bail!(
+                r#"{}: error CSXX1003: use [DllImport("__Internal")] together with static extern"#,
+                self.loc(node)
+            );
+        }
+        let [ty, id, tail @ ..] = decl else {
+            return Err(self.unsupported(node));
+        };
+        let (type_params, tail) = match tail {
+            [list, rest @ ..] if !external && list.kind() == "type_parameter_list" => {
+                let params = named(*list)
+                    .map(|param| self.ident(self.only_child(param)?))
+                    .collect::<Result<Vec<_>>>()?;
+                (params, rest)
+            }
+            _ => (vec![], tail),
+        };
+        let [list, rest @ ..] = tail else {
             return Err(self.unsupported(node));
         };
         if list.kind() != "parameter_list" {
@@ -299,9 +386,28 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(p)),
             }
         }
-        let body = match rest {
-            [block] if block.kind() == "block" => self.stmt(*block)?,
-            [arrow, semi] if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" => {
+        let body = match (external, rest) {
+            (true, [semi]) if semi.kind() == ";" => {
+                let scalar =
+                    |ty: &Type| matches!(ty, Type::Int | Type::Long | Type::Float | Type::Double);
+                if !name.is_ascii()
+                    || !(ret == Type::Void || scalar(&ret))
+                    || !params.iter().all(|(_, ty, _)| scalar(ty))
+                {
+                    bail!(
+                        "{}: error CSXX1002: extern methods require ASCII names and int, long, float or double values, with void allowed as a return type",
+                        self.loc(node)
+                    );
+                }
+                Stmt {
+                    loc: self.loc(node),
+                    kind: StmtKind::Empty,
+                }
+            }
+            (false, [block]) if block.kind() == "block" => self.stmt(*block)?,
+            (false, [arrow, semi])
+                if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" =>
+            {
                 let value = named(*arrow)
                     .next()
                     .ok_or_else(|| self.unsupported(*arrow))?;
@@ -320,7 +426,9 @@ impl<'a> Reader<'a> {
         Ok(Method {
             loc: self.loc(node),
             name,
+            external,
             public,
+            type_params,
             ret,
             params,
             body,
@@ -332,6 +440,39 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| self.unsupported(node))
     }
 
+    fn local_type(&self, ty: Node) -> Result<Option<Type>> {
+        if ty.kind() == "implicit_type" {
+            Ok(None)
+        } else {
+            self.ty(ty, false).map(Some)
+        }
+    }
+
+    fn local_name(&self, id: Node) -> Result<String> {
+        if self.text(id) == "await"
+            && std::iter::successors(id.parent(), |p| p.parent())
+                .any(|p| p.kind() == "global_statement")
+        {
+            bail!(
+                "{}: error CSXX1003: use '@await' as a variable name in top-level statements",
+                self.loc(id)
+            );
+        }
+        self.ident(id)
+    }
+
+    fn require_unsafe(&self, node: Node) -> Result<()> {
+        if !std::iter::successors(node.parent(), |p| p.parent())
+            .any(|p| p.kind() == "unsafe_statement")
+        {
+            bail!(
+                "{}: error CSXX1003: pointers require an unsafe block",
+                self.loc(node)
+            );
+        }
+        Ok(())
+    }
+
     fn local(&self, node: Node) -> Result<StmtKind> {
         let children = parts(node);
         let [ty, var] = children.as_slice() else {
@@ -340,23 +481,33 @@ impl<'a> Reader<'a> {
                 self.loc(node)
             );
         };
-        let ty = if ty.kind() == "implicit_type" {
-            None
+        let ty = if ty.kind() == "pointer_type" {
+            self.require_unsafe(*ty)?;
+            let element = self.ty(self.field(*ty, "type")?, false)?;
+            if !matches!(
+                element,
+                Type::Bool | Type::Int | Type::Long | Type::Float | Type::Double
+            ) {
+                return Err(self.unsupported(*ty));
+            }
+            Some(Type::Pointer(Box::new(element)))
         } else {
-            Some(self.ty(*ty, false)?)
+            self.local_type(*ty)?
         };
         match parts(*var).as_slice() {
             [id, eq, value] if eq.kind() == "=" => {
-                if self.text(*id) == "await"
-                    && std::iter::successors(node.parent(), |p| p.parent())
-                        .any(|p| p.kind() == "global_statement")
-                {
-                    bail!(
-                        "{}: error CSXX1003: use '@await' as a variable name in top-level statements",
-                        self.loc(*id)
-                    );
-                }
-                Ok(StmtKind::Local(ty, self.ident(*id)?, self.expr(*value)?))
+                let name = self.local_name(*id)?;
+                let init = match (&ty, value.kind()) {
+                    (
+                        Some(Type::Array(element)),
+                        "initializer_expression" | "collection_expression",
+                    ) => Expr {
+                        loc: self.loc(*value),
+                        kind: self.array_init(Some(element.as_ref().clone()), *value)?,
+                    },
+                    _ => self.expr(*value)?,
+                };
+                Ok(StmtKind::Local(ty, name, init))
             }
             [_] => bail!(
                 "{}: error CSXX1002: local declarations require an initializer",
@@ -381,6 +532,10 @@ impl<'a> Reader<'a> {
         let loc = self.loc(node);
         let kind = match node.kind() {
             "block" => S::Block(named(node).map(|n| self.stmt(n)).collect::<Result<_>>()?),
+            "unsafe_statement" => match parts(node).as_slice() {
+                [_, body] if body.kind() == "block" => S::Unsafe(Box::new(self.stmt(*body)?)),
+                _ => return Err(self.unsupported(node)),
+            },
             "local_declaration_statement" => match parts(node).as_slice() {
                 [decl, _] if decl.kind() == "variable_declaration" => self.local(*decl)?,
                 _ => return Err(self.unsupported(node)),
@@ -400,6 +555,15 @@ impl<'a> Reader<'a> {
                 self.expr(self.field(node, "condition")?)?,
                 self.embedded(self.field(node, "body")?)?,
             ),
+            "foreach_statement" => match parts(node).as_slice() {
+                [kw, _, ty, name, _, source, _, body] if kw.kind() == "foreach" => S::ForEach(
+                    self.local_type(*ty)?,
+                    self.local_name(*name)?,
+                    self.expr(*source)?,
+                    self.embedded(*body)?,
+                ),
+                _ => return Err(self.unsupported(node)),
+            },
             "for_statement" => {
                 if parts(node).iter().any(|n| n.kind() == ",") {
                     bail!(
@@ -443,7 +607,10 @@ impl<'a> Reader<'a> {
         let expr = self.expr(node)?;
         if !matches!(
             expr.kind,
-            ExprKind::Call(..) | ExprKind::Assign(..) | ExprKind::Increment(..)
+            ExprKind::Call(..)
+                | ExprKind::GenericCall(..)
+                | ExprKind::Assign(..)
+                | ExprKind::Increment(..)
         ) {
             bail!(
                 "{}: error CSXX1003: expected a call, assignment, increment or decrement",
@@ -453,13 +620,14 @@ impl<'a> Reader<'a> {
         Ok(expr)
     }
 
-    fn target(&self, node: Node) -> Result<String> {
+    fn target(&self, node: Node) -> Result<Box<Expr>> {
         let mut expr = self.expr(node)?;
         while let ExprKind::Group(inner) = expr.kind {
             expr = *inner;
         }
         match expr.kind {
-            ExprKind::Name(name) => Ok(name),
+            ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => Ok(Box::new(expr)),
+            ExprKind::Unary(ref op, _) if op == "*" => Ok(Box::new(expr)),
             _ => bail!(
                 "{}: error CSXX1002: expected a variable as assignment target",
                 self.loc(node)
@@ -469,6 +637,24 @@ impl<'a> Reader<'a> {
 
     fn callee(&self, node: Node) -> Result<String> {
         match node.kind() {
+            // The call representation uses unescaped names. Do not interpret
+            // an escaped user type such as @int as the built-in int type.
+            "identifier"
+                if matches!(
+                    self.text(node),
+                    "@int" | "@long" | "@float" | "@double" | "@string"
+                ) =>
+            {
+                Err(self.unsupported(node))
+            }
+            "predefined_type"
+                if matches!(
+                    self.text(node),
+                    "int" | "long" | "float" | "double" | "string"
+                ) =>
+            {
+                Ok(self.text(node).to_owned())
+            }
             "identifier" => self.ident(node),
             "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
                 [base, dot, id] if dot.kind() == "." => {
@@ -478,6 +664,41 @@ impl<'a> Reader<'a> {
             },
             _ => Err(self.unsupported(node)),
         }
+    }
+
+    fn invocation(&self, node: Node) -> Result<ExprKind> {
+        let function = self.field(node, "function")?;
+        let args = named(self.field(node, "arguments")?)
+            .map(|arg| self.expr(self.only_child(arg)?))
+            .collect::<Result<_>>()?;
+        let (owner, generic) = match parts(function).as_slice() {
+            [base, dot, id]
+                if function.kind() == "member_access_expression"
+                    && dot.kind() == "."
+                    && id.kind() == "generic_name" =>
+            {
+                (Some(self.ident(*base)?), *id)
+            }
+            _ if function.kind() == "generic_name" => (None, function),
+            _ => return Ok(ExprKind::Call(self.callee(function)?, args)),
+        };
+        let [id, types] = parts(generic)[..] else {
+            return Err(self.unsupported(generic));
+        };
+        let mut name = self.ident(id)?;
+        if let Some(owner) = owner {
+            name = format!("{owner}.{name}");
+        }
+        let types = named(types)
+            .map(|ty| self.ty(ty, false))
+            .collect::<Result<Vec<_>>>()?;
+        if types.is_empty() {
+            bail!(
+                "{}: error CSXX1003: expected explicit method type arguments",
+                self.loc(generic)
+            );
+        }
+        Ok(ExprKind::GenericCall(name, types, args))
     }
 
     // Tree-sitter may recover "1 + x = y" as "1 + (x = y)" without an ERROR.
@@ -500,6 +721,14 @@ impl<'a> Reader<'a> {
                 Some(name) => E::Name(name.clone()),
                 None => E::Integer(self.text(node).to_owned()),
             },
+            "real_literal" => {
+                let literal = self.text(node);
+                if literal.ends_with(['m', 'M']) {
+                    bail!("{loc}: error CSXX1002: decimal literals are unsupported");
+                }
+                E::Float(literal.to_owned())
+            }
+            "null_literal" => E::Null,
             "boolean_literal" => E::Bool(self.text(node) == "true"),
             "string_literal" => E::String(self.string(node)?),
             "verbatim_string_literal" => {
@@ -514,6 +743,17 @@ impl<'a> Reader<'a> {
                 [_, inner, _] => E::Group(Box::new(self.expr(*inner)?)),
                 _ => return Err(self.unsupported(node)),
             },
+            "member_access_expression" => match parts(node).as_slice() {
+                [base, dot, id] if dot.kind() == "." => {
+                    E::Member(Box::new(self.expr(*base)?), self.ident(*id)?)
+                }
+                _ => return Err(self.unsupported(node)),
+            },
+            "element_access_expression" => self.index(node)?,
+            "array_creation_expression" | "implicit_array_creation_expression" => {
+                self.new_array(node)?
+            }
+            "object_creation_expression" => self.new_struct(node)?,
             "prefix_unary_expression" | "postfix_unary_expression" => {
                 let prefix = node.kind() == "prefix_unary_expression";
                 let children = parts(node);
@@ -522,7 +762,16 @@ impl<'a> Reader<'a> {
                 };
                 let (op, value) = if prefix { (a, b) } else { (b, a) };
                 match op.kind() {
+                    // Tree-sitter groups *p++ as (*p)++. The former would
+                    // increment a pointer in C#, which is unsupported.
+                    "++" | "--" if !prefix && value.kind() == "prefix_unary_expression" => {
+                        return Err(self.unsupported(node));
+                    }
                     "++" | "--" => E::Increment(self.target(value)?, op.kind() == "++", prefix),
+                    "*" | "&" if prefix => {
+                        self.require_unsafe(node)?;
+                        E::Unary(op.kind().to_owned(), self.operand(value)?)
+                    }
                     "+" | "-" | "~" | "!" if prefix => {
                         E::Unary(op.kind().to_owned(), self.operand(value)?)
                     }
@@ -543,13 +792,7 @@ impl<'a> Reader<'a> {
                     E::Binary(op, self.operand(left)?, self.operand(right)?)
                 }
             }
-            "invocation_expression" => {
-                let name = self.callee(self.field(node, "function")?)?;
-                let args = named(self.field(node, "arguments")?)
-                    .map(|arg| self.expr(self.only_child(arg)?))
-                    .collect::<Result<_>>()?;
-                E::Call(name, args)
-            }
+            "invocation_expression" => self.invocation(node)?,
             _ => return Err(self.unsupported(node)),
         };
         Ok(Expr { loc, kind })
@@ -746,6 +989,226 @@ mod tests {
             missing.contains("error CSXX1001: expected ')'"),
             "{missing}"
         );
+    }
+
+    #[test]
+    fn imports_entry_parameters_and_numeric_calls() {
+        let file = read(
+            "using System /* comment */ . IO;
+            class Program {
+                static int Main(string[] args) {
+                    string text = File.ReadAllText(args[0]);
+                    if (text == null) return 0;
+                    return int.Parse(text);
+                }
+            }",
+        )
+        .unwrap();
+        assert!(file.using_io && !file.using_system);
+        let main = &file.classes[0].methods[0];
+        assert_eq!(main.params[0].1, Type::Array(Box::new(Type::String)));
+        let StmtKind::Block(body) = &main.body.kind else {
+            panic!()
+        };
+        let StmtKind::If(test, ..) = &body[1].kind else {
+            panic!()
+        };
+        assert!(
+            matches!(&test.kind, ExprKind::Binary(_, _, rhs) if matches!(rhs.kind, ExprKind::Null))
+        );
+        let StmtKind::Return(Some(expr)) = &body[2].kind else {
+            panic!()
+        };
+        assert!(matches!(&expr.kind, ExprKind::Call(name, _) if name == "int.Parse"));
+    }
+
+    #[test]
+    fn internal_native_imports_require_an_exact_scalar_signature() {
+        let file = read(
+            r#"using System.Runtime.InteropServices;
+            static class Native {
+                [DllImport("__Internal")] public static extern int Triple(int n);
+                [DllImport("__Internal")] static extern double Mix(float x, long y);
+                static int Wrap(int x) => Triple(x);
+            }"#,
+        )
+        .unwrap();
+        let methods = &file.classes[0].methods;
+        assert!(methods[0].external && methods[0].public);
+        assert!(matches!(methods[0].body.kind, StmtKind::Empty));
+        assert_eq!(methods[1].ret, Type::Double);
+        assert!(!methods[2].external);
+        read(r#"class N { [System.Runtime.InteropServices.DllImport("__Internal")] static extern void Reset(); }"#).unwrap();
+        read(r#"class N { [DllImport("__Internal")] static extern void Reset(); }"#).unwrap_err();
+
+        for decl in [
+            r#"static extern int Fn();"#,
+            r#"[DllImport("__Internal")] static void Fn() {}"#,
+            r#"[DllImport("__Internal")] static extern int Fn() => 1;"#,
+            r#"[DllImport("__Internal")] extern int Fn();"#,
+            r#"[DllImport("__Internal")] static extern bool Fn();"#,
+            r#"[DllImport("__Internal")] static extern int Fn(string name);"#,
+            r#"[DllImport("other")] static extern int Fn();"#,
+            r#"[DllImport("__Internal", EntryPoint = "fn")] static extern int Fn();"#,
+            r#"[DllImport("__Internal"), Obsolete] static extern int Fn();"#,
+            r#"[DllImport("__Internal")] [Obsolete] static extern int Fn();"#,
+            r#"[Obsolete] static void Fn() {}"#,
+        ] {
+            let source = format!("using System.Runtime.InteropServices; class N {{ {decl} }}");
+            read(&source).expect_err(decl);
+        }
+    }
+
+    #[test]
+    fn arrays_keep_initializers_bounds_and_loop_types() {
+        let file = read(
+            "int[] a = {1,2,};
+             double[] b = [1.5, .2e3, 5d];
+             var c = new float[] {1f};
+             var d = new[] {3, 5};
+             var e = new int[a.Length];
+             foreach (int x in a) e[x]++;",
+        )
+        .unwrap();
+        let stmts = &file.top_level;
+        for (stmt, (expected, len)) in stmts.iter().zip([
+            (Some(Type::Int), 2),
+            (Some(Type::Double), 3),
+            (Some(Type::Float), 1),
+            (None, 2),
+        ]) {
+            let StmtKind::Local(_, _, value) = &stmt.kind else {
+                panic!()
+            };
+            let ExprKind::NewArray(ty, None, items) = &value.kind else {
+                panic!()
+            };
+            assert_eq!(*ty, expected);
+            assert_eq!(items.len(), len);
+        }
+        let StmtKind::Local(_, _, value) = &stmts[4].kind else {
+            panic!()
+        };
+        let ExprKind::NewArray(_, Some(size), _) = &value.kind else {
+            panic!()
+        };
+        assert!(matches!(&size.kind, ExprKind::Member(_, id) if id == "Length"));
+        assert!(matches!(
+            stmts[5].kind,
+            StmtKind::ForEach(Some(Type::Int), ..)
+        ));
+    }
+
+    #[test]
+    fn struct_fields_and_nested_assignment_targets() {
+        let file = read(
+            "Point p = new Point { X = 1, Y = 2 };
+             var points = new Point[] { p, new Point() };
+             points[i++].X += p.Y;
+             public struct Point { public double X, Y; }",
+        )
+        .unwrap();
+        assert_eq!(file.structs[0].fields.len(), 2);
+        let StmtKind::Local(_, _, init) = &file.top_level[0].kind else {
+            panic!()
+        };
+        assert!(
+            matches!(&init.kind, ExprKind::NewStruct(name, fields) if name == "Point" && fields.len() == 2)
+        );
+        let StmtKind::Expr(stmt) = &file.top_level[2].kind else {
+            panic!()
+        };
+        let ExprKind::Assign(target, op, _) = &stmt.kind else {
+            panic!()
+        };
+        assert_eq!(op, "+=");
+        let ExprKind::Member(base, field) = &target.kind else {
+            panic!()
+        };
+        assert_eq!(field, "X");
+        assert!(
+            matches!(&base.kind, ExprKind::Index(_, index) if matches!(index.kind, ExprKind::Increment(_, true, false)))
+        );
+    }
+
+    #[test]
+    fn pointer_syntax_requires_unsafe_and_explicit_local_types() {
+        let file = read(
+            "unsafe {
+                int x = 3;
+                int* p = &x;
+                *p += 2;
+                (*p)++;
+                ++*p;
+                System.Console.WriteLine(*p);
+            }",
+        )
+        .unwrap();
+        let StmtKind::Unsafe(body) = &file.top_level[0].kind else {
+            panic!()
+        };
+        let StmtKind::Block(stmts) = &body.kind else {
+            panic!()
+        };
+        let StmtKind::Local(Some(Type::Pointer(ty)), _, init) = &stmts[1].kind else {
+            panic!()
+        };
+        assert_eq!(**ty, Type::Int);
+        assert!(matches!(&init.kind, ExprKind::Unary(op, _) if op == "&"));
+        let StmtKind::Expr(stmt) = &stmts[2].kind else {
+            panic!()
+        };
+        assert!(matches!(&stmt.kind, ExprKind::Assign(target, op, _)
+            if op == "+=" && matches!(&target.kind, ExprKind::Unary(deref, _) if deref == "*")));
+        for source in [
+            "int* p = &x;",
+            "var x = *p;",
+            "var p = &x;",
+            "unsafe { *p++; }",
+            "unsafe { string* p = &s; }",
+            "unsafe { int** pp = &p; }",
+            "unsafe { S* p = &x; }",
+            "unsafe { int*[] a = new int*[1]; }",
+            "unsafe { F<int*>(p); }",
+            "struct S { public int* X; }",
+            "class C { static int* F(int* p) => p; }",
+        ] {
+            read(source).expect_err(source);
+        }
+    }
+
+    #[test]
+    fn reject_unsupported_array_and_struct_forms() {
+        for source in [
+            "var a = new int[];",
+            "int[2] x = {1,2};",
+            "int[,] x = new int[1,2];",
+            "var x = new int[2][];",
+            "var x = new int[2][1];",
+            "var a = new int[2] {1,2};",
+            "var a = new[] {};",
+            "var a = {1,2};",
+            "int[] x = [..arr];",
+            "a[ref i]++;",
+            "a[1,] = 0;",
+            "a[i,j] = 0;",
+            "foreach (ref int v in a) v++;",
+            "await foreach (var v in a) F(v);",
+            "struct S { private int X; }",
+            "struct S { public int X = 1; }",
+            "static struct S {}",
+            "struct S {} using System.IO;",
+            "struct S {} return;",
+            "var p = new S;",
+            "var p = new S(42);",
+            "var p = new S { X = {1, 2} };",
+            "var p = new S { X += 1 };",
+            "var x = 1.5m;",
+            "var x = @int.Parse(text);",
+        ] {
+            let error = read(source).expect_err(source).to_string();
+            assert!(error.contains("error CSXX1"), "{source}: {error}");
+        }
     }
 
     #[test]

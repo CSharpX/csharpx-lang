@@ -1,4 +1,5 @@
 mod ast;
+mod generics;
 mod hir;
 mod llvm;
 mod parser;
@@ -24,16 +25,37 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Create a CSharpX console project.
-    New { directory: PathBuf },
+    /// Create a CSharpX console project or a source library.
+    New {
+        directory: PathBuf,
+        /// Generate a library with a sample test.
+        #[arg(long)]
+        lib: bool,
+    },
+    /// Add a local library reference to a project.
+    Add {
+        /// Path to the library's .csxxproj file.
+        reference: PathBuf,
+        /// Project directory or manifest to edit (default: current directory).
+        #[arg(long)]
+        project: Option<PathBuf>,
+    },
     /// Parse and type-check without invoking LLVM.
     Check(Input),
     /// Print unoptimized LLVM IR to stdout.
     EmitIr(Input),
     /// Build a native executable for the host.
     Build(Build),
+    /// Run public static bool TestName() methods in a separate executable.
+    Test(Build),
     /// Build, then run the native executable.
-    Run(Build),
+    Run {
+        #[command(flatten)]
+        build: Build,
+        /// Arguments to pass to the program after --.
+        #[arg(last = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Format CSharpX files using clang-format in C# mode.
     Fmt {
         #[command(flatten)]
@@ -67,22 +89,49 @@ impl Input {
     }
 }
 
-fn analyze(project: &Project) -> Result<hir::Program> {
-    let files = project
+fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
+    let mut files = project
         .files
         .iter()
         .map(|path| {
             let source =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            parser::parse(path, &source)
+            let file = parser::parse(path, &source)?;
+            if !project.own_files.contains(path)
+                && (!file.top_level.is_empty()
+                    || file
+                        .classes
+                        .iter()
+                        .any(|c| c.methods.iter().any(|m| m.name == "Main")))
+            {
+                anyhow::bail!(
+                    "{}: error CSXX2012: referenced libraries cannot define an entry point",
+                    file.loc
+                );
+            }
+            Ok(file)
         })
         .collect::<Result<Vec<_>>>()?;
-    sema::check(files)
+    generics::expand(&mut files)?;
+    sema::check(files, mode)
 }
 
-fn compile(options: Build) -> Result<PathBuf> {
-    let project = options.input.load()?;
-    let ir = llvm::emit(&analyze(&project)?);
+fn compile(options: Build, tests: bool) -> Result<PathBuf> {
+    let mut project = if tests {
+        Project::load_for_check(options.input.path.as_deref())?
+    } else {
+        options.input.load()?
+    };
+    let mode = if tests {
+        project.name.push_str(".tests");
+        sema::Mode::Tests(&project.own_files)
+    } else {
+        sema::Mode::Application
+    };
+    let ir = llvm::emit(
+        &analyze(&project, mode)?,
+        !options.release && !cfg!(windows),
+    );
     let path = tools::build(&project, &ir, options.release)?;
     eprintln!("Built {}", path.display());
     Ok(path)
@@ -90,13 +139,28 @@ fn compile(options: Build) -> Result<PathBuf> {
 
 fn execute() -> Result<ExitCode> {
     match Cli::parse().command {
-        Action::New { directory } => {
-            Project::create(&directory)?;
+        Action::New { directory, lib } => {
+            if lib {
+                Project::create_library(&directory)?;
+            } else {
+                Project::create(&directory)?;
+            }
             eprintln!("Created {}", directory.display());
         }
+        Action::Add { reference, project } => {
+            Project::add_reference(project.as_deref(), &reference)?;
+            eprintln!("Added reference to {}", reference.display());
+        }
         Action::Check(input) => {
-            let project = input.load()?;
-            analyze(&project)?;
+            let project = Project::load_for_check(input.path.as_deref())?;
+            analyze(
+                &project,
+                if project.is_library {
+                    sema::Mode::Library
+                } else {
+                    sema::Mode::Application
+                },
+            )?;
             eprintln!(
                 "Checked {} ({} source files)",
                 project.name,
@@ -105,18 +169,30 @@ fn execute() -> Result<ExitCode> {
         }
         Action::EmitIr(input) => {
             let project = input.load()?;
-            print!("{}", llvm::emit(&analyze(&project)?));
+            print!(
+                "{}",
+                llvm::emit(&analyze(&project, sema::Mode::Application)?, false)
+            );
         }
         Action::Build(options) => {
-            compile(options)?;
+            compile(options, false)?;
         }
-        Action::Run(options) => {
-            let status = Command::new(compile(options)?)
+        Action::Test(build) => {
+            let status = Command::new(compile(build, true)?)
+                .status()
+                .context("starting tests")?;
+            return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
+        }
+        Action::Run { build, args } => {
+            let status = Command::new(compile(build, false)?)
+                .args(args)
                 .status()
                 .context("starting executable")?;
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
-        Action::Fmt { input, check } => tools::format(&input.load()?, check)?,
+        Action::Fmt { input, check } => {
+            tools::format(&Project::load_for_check(input.path.as_deref())?, check)?
+        }
         Action::Doctor => tools::doctor()?,
     }
     Ok(ExitCode::SUCCESS)

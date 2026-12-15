@@ -1,46 +1,97 @@
-//! Lower checked HIR directly to opaque-pointer LLVM IR for 64-bit Unix targets.
+//! Lower the checked program directly to LLVM IR for 64-bit targets.
 use crate::hir::{Expr, ExprKind, Function, Program, Stmt, Type};
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 
-pub fn emit(program: &Program) -> String {
+mod debug;
+mod library;
+
+pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
-    for (id, function) in program.functions.iter().enumerate() {
-        ir.function(id, function);
+    for s in &program.structs {
+        let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
+        if fields.is_empty() {
+            fields.push("i8".to_owned());
+        }
+        writeln!(
+            ir.globals,
+            "{} = type {{ {} }}",
+            ty(&Type::Struct(s.name.clone())),
+            fields.join(", ")
+        )
+        .unwrap();
     }
-    let entry = program.entry;
-    let main = match program.functions[entry].ret {
-        Type::Void => format!("call void @csxx.{entry}()\n  ret i32 0"),
-        Type::Int => format!("%result = call i32 @csxx.{entry}()\n  ret i32 %result"),
+    for (id, f) in program.functions.iter().enumerate() {
+        if let Some(name) = &f.external {
+            let args = f.locals.iter().map(ty).collect::<Vec<_>>().join(", ");
+            writeln!(ir.globals, "declare {} @{name}({args})", ty(&f.ret)).unwrap();
+            ir.externals.insert(id, name.clone());
+        }
+    }
+    for (id, f) in program.functions.iter().enumerate() {
+        if f.external.is_none() {
+            ir.function(id, f, debug);
+        }
+    }
+    let entry = program.entry.expect("only executable programs are emitted");
+    let f = &program.functions[entry];
+    let arg = if f.param_count == 1 { "ptr %args" } else { "" };
+    let main = match f.ret {
+        Type::Void => format!("call void @csxx.{entry}({arg})\n  ret i32 0"),
+        Type::Int => format!("%result = call i32 @csxx.{entry}({arg})\n  ret i32 %result"),
         _ => unreachable!("invalid entry point"),
     };
     format!(
         r#"; CSharpX
 source_filename = "CSharpX"
 
-declare i32 @puts(ptr)
-declare i32 @printf(ptr, ...)
-declare i64 @write(i32, ptr, i64)
-declare void @exit(i32) noreturn
-
+{}
 {}{}
-define i32 @main() {{
+define i32 @main(i32 %argc, ptr %argv) {{
 entry:
+  %args = call ptr @csxx_args(i32 %argc, ptr %argv)
   {main}
 }}
-"#,
-        ir.globals, ir.code
+{}"#,
+        library::DECLARATIONS,
+        ir.globals,
+        ir.code,
+        ir.debug.finish()
     )
 }
 
-fn ty(t: Type) -> &'static str {
+fn ty(t: &Type) -> String {
     match t {
         Type::Void => "void",
         Type::Bool => "i1",
         Type::Int => "i32",
         Type::Long => "i64",
-        Type::String => "ptr",
+        Type::Float => "float",
+        Type::Double => "double",
+        Type::Struct(name) => return format!("%\"struct.{name}\""),
+        Type::Array(_) | Type::Pointer(_) | Type::Null | Type::String => "ptr",
     }
+    .into()
+}
+
+fn escape(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if (32..=126).contains(&byte) && !matches!(byte, b'"' | b'\\') {
+            text.push(byte as char);
+        } else {
+            write!(text, "\\{byte:02X}").unwrap();
+        }
+    }
+    text
+}
+
+// Query LLVM's target data layout, including struct padding and pointer width.
+fn stride(t: &Type) -> String {
+    format!(
+        "ptrtoint (ptr getelementptr ({}, ptr null, i32 1) to i64)",
+        ty(t)
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -55,8 +106,11 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     strings: HashMap<String, usize>,
+    externals: HashMap<usize, String>,
     globals: String,
     code: String,
+    debug: debug::DebugInfo,
+    location: Option<usize>,
     next: usize,
     open: Option<Label>,        // None immediately after a terminator
     loops: Vec<(Label, Label)>, // break, continue
@@ -70,43 +124,46 @@ impl Emitter {
         let id = self.strings.len();
         self.strings.insert(text.to_owned(), id);
         let symbol = format!("@.str.{id}");
+        // Mirror the immutable Text header from runtime/csxx.c. Repeated
+        // evaluation of a literal, including in loops, allocates nothing.
+        let data = format!("[{} x i8]", text.len() + 1);
         write!(
             self.globals,
-            "{symbol} = private unnamed_addr constant [{} x i8] c\"",
-            text.len() + 1
+            "{symbol} = private unnamed_addr constant {{ i32, i32, {data} }} {{ i32 {}, i32 {}, {data} c\"",
+            text.len(),
+            text.encode_utf16().count()
         )
         .unwrap();
-        for byte in text.bytes() {
-            if (32..=126).contains(&byte) && !matches!(byte, b'"' | b'\\') {
-                self.globals.push(byte as char);
-            } else {
-                write!(self.globals, "\\{byte:02X}").unwrap();
-            }
-        }
-        self.globals.push_str("\\00\"\n");
+        self.globals.push_str(&escape(text.as_bytes()));
+        self.globals.push_str("\\00\" }, align 4\n");
         symbol
     }
 
-    fn function(&mut self, id: usize, function: &Function) {
+    fn function(&mut self, id: usize, function: &Function, debug: bool) {
         self.next = 0;
         let param_types = &function.locals[..function.param_count];
         let mut params = Vec::new();
-        for (i, &t) in param_types.iter().enumerate() {
+        for (i, t) in param_types.iter().enumerate() {
             params.push(format!("{} %arg{i}", ty(t)));
         }
+        let metadata = if debug {
+            self.debug.function(id, function)
+        } else {
+            String::new()
+        };
         writeln!(
             self.code,
-            "\ndefine internal {} @csxx.{id}({}) {{",
-            ty(function.ret),
+            "\ndefine internal {} @csxx.{id}({}){metadata} {{",
+            ty(&function.ret),
             params.join(", ")
         )
         .unwrap();
         self.start(Label("entry", 0));
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
-        for (i, &t) in function.locals.iter().enumerate() {
+        for (i, t) in function.locals.iter().enumerate() {
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
         }
-        for (i, &t) in param_types.iter().enumerate() {
+        for (i, t) in param_types.iter().enumerate() {
             self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
         }
         self.stmt(&function.body);
@@ -135,7 +192,11 @@ impl Emitter {
 
     fn line(&mut self, op: impl Display) {
         debug_assert!(self.open.is_some());
-        writeln!(self.code, "  {op}").unwrap();
+        write!(self.code, "  {op}").unwrap();
+        if let Some(id) = self.location {
+            write!(self.code, ", !dbg !{id}").unwrap();
+        }
+        self.code.push('\n');
     }
 
     fn value(&mut self, op: impl Display) -> String {
@@ -162,6 +223,12 @@ impl Emitter {
 
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
+            Stmt::Located(line, inner) => {
+                let outer = self.location;
+                self.location = self.debug.location(*line);
+                self.stmt(inner);
+                self.location = outer;
+            }
             Stmt::Block(items) => {
                 for item in items {
                     if self.open.is_none() {
@@ -202,7 +269,7 @@ impl Emitter {
             }
             Stmt::Return(Some(e)) => {
                 let value = self.expr(e);
-                self.end(format_args!("ret {} {value}", ty(e.ty)));
+                self.end(format_args!("ret {} {value}", ty(&e.ty)));
             }
             Stmt::Return(None) => self.end("ret void"),
             Stmt::Break => self.jump(self.loops.last().unwrap().0),
@@ -239,42 +306,108 @@ impl Emitter {
     // The returned operand is empty for void expressions, which the checker
     // permits only when their result is unused.
     fn expr(&mut self, expr: &Expr) -> String {
-        let t = ty(expr.ty);
+        let t = ty(&expr.ty);
         match &expr.kind {
             ExprKind::Const(n) => n.to_string(),
+            ExprKind::Float(v) => format!("0x{:016X}", v.to_bits()),
+            ExprKind::Null => "null".into(),
             ExprKind::String(s) => self.literal(s),
-            ExprKind::Load(i) => self.value(format_args!("load {t}, ptr %slot{i}")),
+            ExprKind::Address(i) => format!("%slot{i}"),
+            ExprKind::Load(_) | ExprKind::Index(..) | ExprKind::Deref(_) => {
+                let address = self.address(expr);
+                self.value(format_args!("load {t}, ptr {address}"))
+            }
+            ExprKind::Field(base, field) => {
+                let obj = self.expr(base);
+                self.value(format_args!("extractvalue {} {obj}, {field}", ty(&base.ty)))
+            }
+            ExprKind::Struct(fields) => {
+                let mut object = "zeroinitializer".to_owned();
+                for (index, e) in fields {
+                    let v = self.expr(e);
+                    object = self.value(format_args!(
+                        "insertvalue {t} {object}, {} {v}, {index}",
+                        ty(&e.ty)
+                    ));
+                }
+                object
+            }
+            ExprKind::Length(base) => {
+                let v = self.expr(base);
+                let len = if base.ty == Type::String {
+                    "csxx_strlen"
+                } else {
+                    "csxx_length"
+                };
+                self.value(format_args!("call i32 @{len}(ptr {v})"))
+            }
+            ExprKind::Array(len, values) => {
+                let Type::Array(item) = &expr.ty else {
+                    unreachable!()
+                };
+                let n = self.expr(len);
+                let size = stride(item);
+                let array = self.value(format_args!("call ptr @csxx_array(i32 {n}, i64 {size})"));
+                for (index, e) in values.iter().enumerate() {
+                    let v = self.expr(e);
+                    let slot = self.value(format_args!(
+                        "call ptr @csxx_at(ptr {array}, i32 {index}, i64 {size})"
+                    ));
+                    self.line(format_args!("store {} {v}, ptr {slot}", ty(item)));
+                }
+                array
+            }
             ExprKind::Widen(e) => {
                 let arg = self.expr(e);
-                self.value(format_args!("sext i32 {arg} to i64"))
+                let op = if expr.ty == Type::Long {
+                    "sext"
+                } else if e.ty == Type::Float {
+                    "fpext"
+                } else {
+                    "sitofp"
+                };
+                self.value(format_args!("{op} {} {arg} to {t}", ty(&e.ty)))
             }
             ExprKind::Unary(op, e) => {
                 let arg = self.expr(e);
                 match op.as_str() {
+                    "-" if expr.ty.floating() => self.value(format_args!("fneg {t} {arg}")),
                     "-" => self.value(format_args!("sub {t} 0, {arg}")),
                     "~" | "!" => self.value(format_args!("xor {t} {arg}, -1")),
                     _ => unreachable!("unknown unary operator {op}"),
                 }
             }
-            ExprKind::Binary(op, a, b) => self.binary(op, a, b),
-            ExprKind::Store(i, e) => {
-                let arg = self.expr(e);
-                self.line(format_args!("store {} {arg}, ptr %slot{i}", ty(e.ty)));
-                arg
+            ExprKind::Binary(op, a, b) => {
+                let left = self.expr(a);
+                self.binary(op, &a.ty, left, b)
             }
-            ExprKind::PostStep(i, increment) => {
-                let old = self.value(format_args!("load {t}, ptr %slot{i}"));
-                let op = if *increment { "add" } else { "sub" };
-                let new = self.value(format_args!("{op} {t} {old}, 1"));
-                self.line(format_args!("store {t} {new}, ptr %slot{i}"));
-                old
+            ExprKind::Assign {
+                target,
+                op,
+                value,
+                postfix,
+            } => {
+                let address = self.address(target);
+                let (new, old) = if let Some(op) = op {
+                    let old = self.value(format_args!("load {t}, ptr {address}"));
+                    (self.binary(op, &target.ty, old.clone(), value), Some(old))
+                } else {
+                    (self.expr(value), None)
+                };
+                self.line(format_args!("store {t} {new}, ptr {address}"));
+                if *postfix { old.unwrap() } else { new }
             }
             ExprKind::Call(id, args) => {
                 let mut operands = Vec::new();
                 for e in args {
-                    operands.push(format!("{} {}", ty(e.ty), self.expr(e)));
+                    operands.push(format!("{} {}", ty(&e.ty), self.expr(e)));
                 }
-                let call = format!("call {t} @csxx.{id}({})", operands.join(", "));
+                let name = self
+                    .externals
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("csxx.{id}"));
+                let call = format!("call {t} @{name}({})", operands.join(", "));
                 if expr.ty == Type::Void {
                     self.line(call);
                     String::new()
@@ -282,16 +415,35 @@ impl Emitter {
                     self.value(call)
                 }
             }
-            ExprKind::WriteLine(arg) => {
-                self.write_line(arg.as_deref());
-                String::new()
-            }
+            ExprKind::Builtin(op, args) => self.builtin(*op, &expr.ty, args),
         }
     }
 
-    fn binary(&mut self, op: &str, a: &Expr, b: &Expr) -> String {
-        let t = ty(a.ty);
-        let left = self.expr(a);
+    fn address(&mut self, target: &Expr) -> String {
+        match &target.kind {
+            ExprKind::Load(i) => format!("%slot{i}"),
+            ExprKind::Deref(ptr) => self.expr(ptr),
+            ExprKind::Field(obj, field) => {
+                let base = self.address(obj);
+                self.value(format_args!(
+                    "getelementptr {}, ptr {base}, i32 0, i32 {field}",
+                    ty(&obj.ty)
+                ))
+            }
+            ExprKind::Index(array, index) => {
+                let base = self.expr(array);
+                let ix = self.expr(index);
+                self.value(format_args!(
+                    "call ptr @csxx_at(ptr {base}, i32 {ix}, i64 {})",
+                    stride(&target.ty)
+                ))
+            }
+            _ => unreachable!("assignment target checked during binding"),
+        }
+    }
+
+    fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
+        let t = ty(lhs);
         if op == "&&" || op == "||" {
             let lhs_end = self.open.unwrap();
             let rhs = self.label("logic.rhs");
@@ -313,11 +465,40 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if op == "+" && (*lhs == Type::String || b.ty == Type::String) {
+            let a = self.stringify(lhs, left);
+            let b = self.stringify(&b.ty, right);
+            return self.value(format_args!("call ptr @csxx_concat(ptr {a}, ptr {b})"));
+        }
+        if *lhs == Type::String {
+            let result = self.value(format_args!(
+                "call i32 @csxx_equal(ptr {left}, ptr {right})"
+            ));
+            let pred = if op == "==" { "ne" } else { "eq" };
+            return self.value(format_args!("icmp {pred} i32 {result}, 0"));
+        }
+        if lhs.floating() {
+            let op = match op {
+                "+" => "fadd",
+                "-" => "fsub",
+                "*" => "fmul",
+                "/" => "fdiv",
+                "%" => "frem",
+                "==" => "fcmp oeq",
+                "!=" => "fcmp une",
+                "<" => "fcmp olt",
+                "<=" => "fcmp ole",
+                ">" => "fcmp ogt",
+                ">=" => "fcmp oge",
+                _ => unreachable!(),
+            };
+            return self.value(format_args!("{op} {t} {left}, {right}"));
+        }
         if matches!(op, "/" | "%") {
             // Both sdiv and srem have undefined behavior for these inputs.
             let zero = self.value(format_args!("icmp eq {t} {right}, 0"));
             self.fail_if(&zero, "CSharpX runtime error: division by zero\n");
-            let min = if a.ty == Type::Int {
+            let min = if *lhs == Type::Int {
                 i32::MIN as i64
             } else {
                 i64::MIN
@@ -331,9 +512,9 @@ impl Emitter {
             );
         } else if matches!(op, "<<" | ">>" | ">>>") {
             // C# takes the low five or six bits of an int shift count.
-            let mask = if a.ty == Type::Int { 31 } else { 63 };
+            let mask = if *lhs == Type::Int { 31 } else { 63 };
             right = self.value(format_args!("and i32 {right}, {mask}"));
-            if a.ty == Type::Long {
+            if *lhs == Type::Long {
                 right = self.value(format_args!("zext i32 {right} to i64"));
             }
         }
@@ -366,38 +547,11 @@ impl Emitter {
         self.branch(cond, fail, ok);
         self.start(fail);
         let text = self.literal(message);
+        // csxx_fail takes the NUL-terminated data after the two i32 fields.
         self.line(format_args!(
-            "call i64 @write(i32 2, ptr {text}, i64 {})",
-            message.len()
+            "call void @csxx_fail(ptr getelementptr (i8, ptr {text}, i64 8))"
         ));
-        self.line("call void @exit(i32 1)");
         self.end("unreachable");
         self.start(ok);
-    }
-
-    fn write_line(&mut self, arg: Option<&Expr>) {
-        let text = if let Some(e) = arg {
-            let value = self.expr(e);
-            match e.ty {
-                Type::Int | Type::Long => {
-                    let format = self.literal(if e.ty == Type::Int { "%d\n" } else { "%lld\n" });
-                    self.line(format_args!(
-                        "call i32 (ptr, ...) @printf(ptr {format}, {} {value})",
-                        ty(e.ty)
-                    ));
-                    return;
-                }
-                Type::Bool => {
-                    let yes = self.literal("True");
-                    let no = self.literal("False");
-                    self.value(format_args!("select i1 {value}, ptr {yes}, ptr {no}"))
-                }
-                Type::String => value,
-                Type::Void => unreachable!("void argument to WriteLine"),
-            }
-        } else {
-            self.literal("")
-        };
-        self.line(format_args!("call i32 @puts(ptr {text})"));
     }
 }

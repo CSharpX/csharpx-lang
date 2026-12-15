@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 const SDK: &str = "CSharpX.Sdk";
 const PROGRAM: &str = "using System;\n\nConsole.WriteLine(\"Hello, CSharpX!\");\n";
@@ -12,19 +13,62 @@ const PROGRAM: &str = "using System;\n\nConsole.WriteLine(\"Hello, CSharpX!\");\
 pub struct Project {
     pub name: String,
     pub directory: PathBuf,
+    pub is_library: bool,
+    /// Sources of the requested project only, for edits such as formatting.
+    pub own_files: Vec<PathBuf>,
+    /// All CSharpX sources in the dependency graph, including own_files.
     pub files: Vec<PathBuf>,
+    /// Explicitly requested C sources from the same graph.
+    pub native_sources: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+struct Manifest {
+    name: String,
+    is_library: bool,
+    items: Vec<Item>,
+}
+
+#[derive(Debug)]
+struct Item {
+    at: String,
+    include: PathBuf,
+}
+
+struct Frame {
+    project: PathBuf,
+    items: std::vec::IntoIter<Item>,
+    references: HashSet<PathBuf>,
+}
+
+impl Frame {
+    fn new(project: PathBuf, items: Vec<Item>) -> Self {
+        Self {
+            project,
+            items: items.into_iter(),
+            references: HashSet::new(),
+        }
+    }
 }
 
 impl Project {
     pub fn load(path: Option<&Path>) -> Result<Self> {
+        Self::open(path, Some("Exe"))
+    }
+
+    pub fn load_for_check(path: Option<&Path>) -> Result<Self> {
+        Self::open(path, None)
+    }
+
+    fn input(path: Option<&Path>) -> Result<PathBuf> {
         let path = std::path::absolute(path.unwrap_or(Path::new(".")))?;
         let meta = fs::symlink_metadata(&path)
             .with_context(|| format!("cannot inspect {}", path.display()))?;
-        let input = if meta.is_dir() {
+        if meta.is_dir() {
             let projects = find_files(&path, "csxxproj", false)?;
             match projects.as_slice() {
                 [] => bail!("no .csxxproj found in {}", path.display()),
-                [project] => project.clone(),
+                [project] => Ok(project.clone()),
                 _ => bail!(
                     "multiple projects in {}, specify a .csxxproj file",
                     path.display()
@@ -32,36 +76,148 @@ impl Project {
             }
         } else {
             ensure!(meta.is_file(), "{} is not a regular file", path.display());
-            path
+            Ok(path)
+        }
+    }
+
+    fn open(path: Option<&Path>, expected: Option<&str>) -> Result<Self> {
+        let input = Self::input(path)?;
+        let manifest = match input.extension().and_then(|ext| ext.to_str()) {
+            Some("csxx") => Manifest {
+                name: default_name(&input)?,
+                is_library: false,
+                items: vec![],
+            },
+            Some("csxxproj") => read_manifest(&input, expected)?,
+            _ => bail!("{}: expected a .csxx or .csxxproj file", input.display()),
         };
+        Self::load_sources(&input, manifest)
+    }
+
+    fn load_sources(input: &Path, manifest: Manifest) -> Result<Self> {
         let directory = input
             .parent()
             .context("missing project directory")?
             .to_owned();
-        let (name, files) = match input.extension().and_then(|ext| ext.to_str()) {
-            Some("csxx") => (default_name(&input)?, vec![input]),
-            Some("csxxproj") => {
-                let xml = fs::read_to_string(&input)
-                    .with_context(|| format!("cannot read {}", input.display()))?;
-                let name = parse_project(&input, &xml)?;
-                let files = find_files(&directory, "csxx", true)?;
-                ensure!(
-                    !files.is_empty(),
-                    "{}: no .csxx sources found",
-                    input.display()
-                );
-                (name, files)
-            }
-            _ => bail!("{}: expected a .csxx or .csxxproj file", input.display()),
+        let own_files = if input.extension().is_some_and(|ext| ext == "csxx") {
+            vec![input.to_owned()]
+        } else {
+            source_files(input)?
         };
-        Ok(Self {
-            name,
+        let mut result = Self {
+            name: manifest.name,
+            is_library: manifest.is_library,
             directory,
-            files,
-        })
+            files: own_files.clone(),
+            own_files,
+            native_sources: vec![],
+        };
+        if !manifest.items.is_empty() {
+            result.resolve_items(input, manifest.items)?;
+        }
+        Ok(result)
+    }
+
+    // Traverse manifests in declaration order. A shared dependency in a diamond
+    // is loaded once, but a reference back into the active path is a cycle.
+    fn resolve_items(&mut self, root: &Path, items: Vec<Item>) -> Result<()> {
+        let root = root.canonicalize()?;
+        let mut loaded = HashSet::from([root.clone()]);
+        let mut source_roots = HashSet::from([self.directory.canonicalize()?]);
+        let mut native = HashSet::new();
+        let mut stack = vec![Frame::new(root, items)];
+        while let Some(frame) = stack.last_mut() {
+            let Some(Item { at, include }) = frame.items.next() else {
+                stack.pop();
+                continue;
+            };
+            let path = frame.project.parent().unwrap().join(&include);
+            let metadata = fs::symlink_metadata(&path)
+                .with_context(|| format!("{at}: cannot inspect '{}'", include.display()))?;
+            ensure!(
+                metadata.is_file(),
+                "{at}: expected a regular file for '{}'",
+                include.display()
+            );
+            let path = path
+                .canonicalize()
+                .with_context(|| format!("{at}: cannot resolve '{}'", include.display()))?;
+            if include.extension().is_some_and(|ext| ext == "c") {
+                ensure!(
+                    native.insert(path.clone()),
+                    "{at}: duplicate NativeCompile '{}'",
+                    include.display()
+                );
+                self.native_sources.push(path);
+                continue;
+            }
+            ensure!(
+                frame.references.insert(path.clone()),
+                "{at}: duplicate ProjectReference '{}'",
+                include.display()
+            );
+            if !loaded.insert(path.clone()) {
+                ensure!(
+                    !stack.iter().any(|frame| frame.project == path),
+                    "{at}: cyclic ProjectReference to '{}'",
+                    path.display()
+                );
+                continue;
+            }
+            let manifest = read_manifest(&path, Some("Library")).with_context(|| {
+                format!("{at}: invalid ProjectReference '{}'", include.display())
+            })?;
+            if source_roots.insert(path.parent().unwrap().to_owned()) {
+                self.files.extend(source_files(&path)?);
+            }
+            stack.push(Frame::new(path, manifest.items));
+        }
+        self.files.sort_unstable();
+        self.native_sources.sort_unstable();
+        Ok(())
+    }
+
+    pub fn add_reference(path: Option<&Path>, reference: &Path) -> Result<()> {
+        let input = Self::input(path)?;
+        for file in [input.as_path(), reference] {
+            ensure!(
+                file.extension().is_some_and(|ext| ext == "csxxproj")
+                    && fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()),
+                "expected an existing .csxxproj file, got '{}'",
+                file.display()
+            );
+        }
+        let directory = input.parent().context("missing project directory")?;
+        let include = relative_include(&directory.canonicalize()?, &reference.canonicalize()?)?;
+        let original = fs::read_to_string(&input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        let updated = insert_reference(&original, &include)
+            .with_context(|| format!("cannot update {}", input.display()))?;
+
+        // Resolve the proposed graph before touching the original manifest.
+        Self::load_sources(&input, parse_project(&input, &updated, None)?)?;
+        let mut temp = NamedTempFile::new_in(directory)?;
+        temp.write_all(updated.as_bytes())?;
+        temp.as_file()
+            .set_permissions(fs::metadata(&input)?.permissions())?;
+        ensure!(
+            fs::read_to_string(&input)? == original,
+            "{} changed while adding the reference",
+            input.display()
+        );
+        temp.persist(&input)?;
+        Ok(())
     }
 
     pub fn create(path: &Path) -> Result<()> {
+        Self::create_project(path, false)
+    }
+
+    pub fn create_library(path: &Path) -> Result<()> {
+        Self::create_project(path, true)
+    }
+
+    fn create_project(path: &Path, library: bool) -> Result<()> {
         let directory = std::path::absolute(path)?;
         let name = directory
             .file_name()
@@ -82,11 +238,19 @@ impl Project {
         );
 
         let project = directory.join(format!("{name}.csxxproj"));
-        let program = directory.join("Program.csxx");
+        let (output, program, source) = if library {
+            (
+                "Library",
+                directory.join("Library.csxx"),
+                library_source(name),
+            )
+        } else {
+            ("Exe", directory.join("Program.csxx"), PROGRAM.to_owned())
+        };
         let xml = format!(
             r#"<Project Sdk="{SDK}">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>{output}</OutputType>
     <LangVersion>14.0</LangVersion>
     <AssemblyName>{name}</AssemblyName>
   </PropertyGroup>
@@ -95,12 +259,101 @@ impl Project {
         );
         // Use exclusive creation even after discovery: a file may appear in between.
         write_new(&project, &xml)?;
-        if let Err(error) = write_new(&program, PROGRAM) {
+        if let Err(error) = write_new(&program, &source) {
             let _ = fs::remove_file(&project);
             return Err(error);
         }
         Ok(())
     }
+}
+
+fn library_source(name: &str) -> String {
+    let mut class = name.replace(|c: char| !c.is_alphanumeric(), "_");
+    if !class.starts_with(char::is_alphabetic) && !class.starts_with('_') {
+        class.insert(0, '_');
+    }
+    format!(
+        "public static class {class}Library
+{{
+    public static int Add(int left, int right) => left + right;
+
+    public static bool TestAdd() => Add(2, 3) == 5;
+}}
+"
+    )
+}
+
+fn relative_include(directory: &Path, target: &Path) -> Result<String> {
+    let mut relative = String::new();
+    for base in directory.ancestors() {
+        if let Ok(rest) = target.strip_prefix(base) {
+            for part in rest.iter() {
+                let name = part.to_str().context("reference path must be UTF-8")?;
+                ensure!(
+                    !name.contains(['\\', '\t', '\r', '\n']),
+                    "invalid character in reference path"
+                );
+                relative.push_str(name);
+                relative.push('/');
+            }
+            relative.pop();
+            return Ok(relative);
+        }
+        relative.push_str("../");
+    }
+    bail!("project and reference must be on the same volume")
+}
+
+// Insert at the actual root closing tag so comments, formatting, and trailing
+// XML are preserved. A new ItemGroup avoids editing any existing item lists.
+fn insert_reference(xml: &str, include: &str) -> Result<String> {
+    let range = Document::parse(xml)?.root_element().range();
+    let root = &xml[range.clone()];
+    let short = root.ends_with("/>");
+    let offset = if short {
+        range.end - 2
+    } else {
+        range.start + root.rfind("</").context("missing root closing tag")?
+    };
+    let newline = if xml.contains("\r\n") { "\r\n" } else { "\n" };
+    let include = include
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let mut result = xml[..offset].to_owned();
+    if short {
+        result.push('>');
+    }
+    if !result.ends_with('\n') {
+        result.push_str(newline);
+    }
+    result.push_str(&format!(
+        "  <ItemGroup>{newline}    <ProjectReference Include=\"{include}\" />{newline}  </ItemGroup>{newline}"
+    ));
+    if short {
+        result.push_str("</Project>");
+        result.push_str(&xml[range.end..]);
+    } else {
+        result.push_str(&xml[offset..]);
+    }
+    Ok(result)
+}
+
+fn read_manifest(input: &Path, expected: Option<&str>) -> Result<Manifest> {
+    let xml =
+        fs::read_to_string(input).with_context(|| format!("cannot read {}", input.display()))?;
+    parse_project(input, &xml, expected)
+}
+
+fn source_files(manifest: &Path) -> Result<Vec<PathBuf>> {
+    let files = find_files(manifest.parent().unwrap(), "csxx", true)?;
+    ensure!(
+        !files.is_empty(),
+        "{}: no .csxx sources found",
+        manifest.display()
+    );
+    Ok(files)
 }
 
 fn write_new(path: &Path, text: &str) -> Result<()> {
@@ -119,8 +372,23 @@ fn find_files(root: &Path, extension: &str, recursive: bool) -> Result<Vec<PathB
     let mut pending = vec![root.to_owned()];
     while let Some(dir) = pending.pop() {
         let context = || format!("cannot list {}", dir.display());
-        for entry in fs::read_dir(&dir).with_context(context)? {
-            let entry = entry.with_context(context)?;
+        let entries = fs::read_dir(&dir)
+            .with_context(context)?
+            .collect::<std::io::Result<Vec<_>>>()
+            .with_context(context)?;
+        // Nested projects own their sources, even when the parent references them.
+        if dir != root
+            && entries.iter().any(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "csxxproj")
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+            })
+        {
+            continue;
+        }
+        for entry in entries {
             let kind = entry
                 .file_type()
                 .with_context(|| format!("cannot inspect {}", entry.path().display()))?;
@@ -157,13 +425,15 @@ fn safe_name(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
 }
 
-fn parse_project(path: &Path, xml: &str) -> Result<String> {
+fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manifest> {
     let doc = Document::parse(xml)
         .map_err(|error| anyhow::anyhow!("{}:{}: {error}", path.display(), error.pos()))?;
     let location = |offset| format!("{}:{}", path.display(), doc.text_pos_at(offset));
     let root = doc.root_element();
     let mut seen = HashSet::new();
     let mut name = None;
+    let mut is_library = false;
+    let mut items = vec![];
     for node in doc.descendants().skip(1) {
         if node.is_comment() {
             continue;
@@ -186,19 +456,52 @@ fn parse_project(path: &Path, xml: &str) -> Result<String> {
         );
         for attr in node.attributes() {
             ensure!(
-                node == root && attr.name() == "Sdk" && attr.namespace().is_none(),
+                attr.namespace().is_none()
+                    && ((node == root && attr.name() == "Sdk")
+                        || (matches!(tag, "ProjectReference" | "NativeCompile")
+                            && attr.name() == "Include")),
                 "{}: unsupported attribute '{}' on <{tag}>",
                 location(attr.range().start),
                 attr.name()
             );
         }
-        ensure!(seen.insert(tag), "{at}: duplicate <{tag}>");
+        if !matches!(tag, "ItemGroup" | "ProjectReference" | "NativeCompile") {
+            ensure!(seen.insert(tag), "{at}: duplicate <{tag}>");
+        }
         match (parent, tag) {
             (None, "Project") => ensure!(
                 node.attribute("Sdk") == Some(SDK),
                 "{at}: expected Sdk=\"{SDK}\""
             ),
             (Some("Project"), "PropertyGroup") => {}
+            (Some("Project"), "ItemGroup") => {
+                ensure!(
+                    node.children().any(|child| child.is_element()),
+                    "{at}: empty ItemGroup"
+                );
+            }
+            (Some("ItemGroup"), "ProjectReference" | "NativeCompile") => {
+                let raw = node
+                    .attribute("Include")
+                    .with_context(|| format!("{at}: missing Include on <{tag}>"))?;
+                // Accept both path separators. This loader never evaluates MSBuild,
+                // wildcard expressions, environment variables or shell commands.
+                let include = PathBuf::from(raw.replace('\\', "/"));
+                let extension = if tag == "ProjectReference" {
+                    "csxxproj"
+                } else {
+                    "c"
+                };
+                ensure!(
+                    !include.has_root()
+                        && !raw.contains([':', '*', '?', ';'])
+                        && !["$(", "%(", "@("].iter().any(|token| raw.contains(token))
+                        && !raw.ends_with(['/', '\\'])
+                        && include.extension().is_some_and(|ext| ext == extension),
+                    "{at}: <{tag}> expects a literal relative .{extension} path, got '{raw}'"
+                );
+                items.push(Item { at, include });
+            }
             (Some("PropertyGroup"), "OutputType" | "LangVersion" | "AssemblyName") => {
                 let text = node
                     .children()
@@ -208,7 +511,17 @@ fn parse_project(path: &Path, xml: &str) -> Result<String> {
                 let value = text.trim();
                 match tag {
                     "OutputType" => {
-                        ensure!(value == "Exe", "{at}: only OutputType Exe is supported")
+                        ensure!(
+                            matches!(value, "Exe" | "Library"),
+                            "{at}: invalid OutputType '{value}'"
+                        );
+                        if let Some(expected) = expected {
+                            ensure!(
+                                value == expected,
+                                "{at}: expected OutputType {expected}, got '{value}'"
+                            );
+                        }
+                        is_library = value == "Library";
                     }
                     "LangVersion" => {
                         ensure!(value == "14.0", "{at}: only LangVersion 14.0 is supported")
@@ -222,7 +535,16 @@ fn parse_project(path: &Path, xml: &str) -> Result<String> {
             _ => bail!("{at}: unsupported element <{tag}>"),
         }
     }
-    name.map_or_else(|| default_name(path), Ok)
+    ensure!(
+        expected != Some("Library") || is_library,
+        "{}: referenced projects require OutputType Library",
+        path.display()
+    );
+    Ok(Manifest {
+        name: name.map_or_else(|| default_name(path), Ok)?,
+        is_library,
+        items,
+    })
 }
 
 #[cfg(test)]
@@ -245,6 +567,101 @@ mod tests {
         assert!(Project::create(&dir).is_err());
         assert!(!dir.join("Hello.csxxproj").exists());
         assert_eq!(fs::read_to_string(&project.files[0])?, "existing");
+        Ok(())
+    }
+
+    #[test]
+    fn library_template_has_a_test_and_preserves_existing_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("2D Math.Tools");
+        Project::create_library(&dir)?;
+        let library = Project::load_for_check(Some(&dir))?;
+        assert!(library.is_library);
+        assert_eq!(library.files, [dir.join("Library.csxx")]);
+        let source = fs::read_to_string(&library.files[0])?;
+        assert!(source.contains("public static class _2D_Math_ToolsLibrary"));
+        assert!(source.contains("public static bool TestAdd()"));
+        assert!(!source.contains("Main("));
+        fs::remove_file(dir.join("2D Math.Tools.csxxproj"))?;
+        assert!(Project::create_library(&dir).is_err());
+        assert_eq!(fs::read_to_string(&library.files[0])?, source);
+        assert!(!dir.join("2D Math.Tools.csxxproj").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn add_reference_preserves_xml_and_uses_manifest_relative_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = temp.path().join("app");
+        let path = app.join("app.csxxproj");
+        Project::create(&app)?;
+        let lib = temp.path().join("A & B/Math");
+        Project::create_library(&lib)?;
+        let first = lib.join("Math.csxxproj");
+        let prefix = "\u{feff}<?xml version=\"1.0\"?>\r\n<!-- before -->\r\n";
+        let suffix = "\r\n<!-- after </Project> -->\r\n";
+        fs::write(
+            &path,
+            format!("{prefix}<Project Sdk='CSharpX.Sdk'/>{suffix}"),
+        )?;
+        Project::add_reference(Some(&app), &first)?;
+        let edited = fs::read_to_string(&path)?;
+        assert!(edited.starts_with(&format!("{prefix}<Project Sdk='CSharpX.Sdk'>\r\n")));
+        assert!(edited.ends_with(&format!("</Project>{suffix}")));
+        assert!(edited.contains("Include=\"../A &amp; B/Math/Math.csxxproj\""));
+        assert!(!edited.replace("\r\n", "").contains('\n'));
+        let second = app.join("Nested");
+        Project::create_library(&second)?;
+        Project::add_reference(Some(&path), &second.join("Nested.csxxproj"))?;
+        let updated = fs::read_to_string(&path)?;
+        assert!(updated.starts_with(edited.split_once("</Project>").unwrap().0));
+        assert!(updated.contains("Include=\"Nested/Nested.csxxproj\""));
+        assert!(updated.ends_with(&format!("</Project>{suffix}")));
+        assert_eq!(Project::load(Some(&app))?.files.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_new_references_leave_the_manifest_untouched() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let app = temp.path().join("App");
+        let lib = temp.path().join("Lib");
+        let other = temp.path().join("Other");
+        Project::create(&app)?;
+        Project::create_library(&lib)?;
+        Project::create_library(&other)?;
+        let app = app.join("App.csxxproj");
+        let lib = lib.join("Lib.csxxproj");
+        let other = other.join("Other.csxxproj");
+        let reject = |path: &Path, target: &Path| -> Result<()> {
+            let before = fs::read(path)?;
+            assert!(Project::add_reference(Some(path), target).is_err());
+            assert_eq!(fs::read(path)?, before);
+            Ok(())
+        };
+        reject(&app, &temp.path().join("Missing.csxxproj"))?;
+        reject(&app, &lib.with_file_name("Library.csxx"))?;
+        reject(&app.with_file_name("Program.csxx"), &lib)?;
+        reject(&lib, &app)?;
+        reject(&lib, &lib)?;
+        Project::add_reference(Some(&lib), &other)?;
+        reject(&other, &lib)?;
+        Project::add_reference(Some(&app), &lib)?;
+        reject(&app, &lib)?;
+        fs::write(&app, "<Project Sdk='CSharpX.Sdk'><ItemGroup/></Project>")?;
+        reject(&app, &other)?;
+        fs::write(&app, "<Project")?;
+        reject(&app, &other)?;
+        Ok(())
+    }
+
+    #[test]
+    fn inserted_include_is_escaped_as_an_xml_attribute() -> Result<()> {
+        let xml = insert_reference(
+            r#"<Project Sdk="CSharpX.Sdk"></Project>"#,
+            r#"A "B" <C> & D/Lib.csxxproj"#,
+        )?;
+        assert!(xml.contains("A &quot;B&quot; &lt;C&gt; &amp; D/Lib.csxxproj"));
         Ok(())
     }
 
@@ -283,7 +700,7 @@ mod tests {
             <PropertyGroup><AssemblyName>CaféMenu.Tools</AssemblyName></PropertyGroup>
         </Project>"#;
         assert_eq!(
-            parse_project(Path::new("Test.csxxproj"), xml)?,
+            parse_project(Path::new("Test.csxxproj"), xml, Some("Exe"))?.name,
             "CaféMenu.Tools"
         );
         Ok(())
@@ -303,8 +720,168 @@ mod tests {
             let xml = format!(
                 "<Project Sdk=\"CSharpX.Sdk\">\n<PropertyGroup>\n{invalid}\n</PropertyGroup></Project>"
             );
-            let error = parse_project(path, &xml).unwrap_err().to_string();
+            let error = parse_project(path, &xml, Some("Exe"))
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with("Test.csxxproj:3:"), "{error}");
+        }
+    }
+
+    #[test]
+    fn standalone_libraries_allow_check_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        manifest(dir, "Lib", "Library", "")?;
+        assert!(Project::load(Some(dir)).is_err());
+        assert!(Project::load_for_check(Some(dir))?.is_library);
+        manifest(dir, "Lib", "Exe", "")?;
+        assert!(!Project::load_for_check(Some(dir))?.is_library);
+        manifest(dir, "Lib", "Unsupported", "")?;
+        assert!(Project::load_for_check(Some(dir)).is_err());
+        Ok(())
+    }
+
+    fn manifest(dir: &Path, name: &str, output: &str, items: &str) -> Result<()> {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join(format!("{name}.csxx")), "")?;
+        let xml = format!(
+            r#"<Project Sdk="CSharpX.Sdk">
+            <PropertyGroup><OutputType>{output}</OutputType></PropertyGroup>
+            {items}
+        </Project>"#
+        );
+        fs::write(dir.join(format!("{name}.csxxproj")), xml)?;
+        Ok(())
+    }
+
+    #[test]
+    fn diamond_dependencies_and_nested_projects_keep_distinct_source_sets() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let app = root.join("App");
+        manifest(
+            &app,
+            "App",
+            "Exe",
+            r#"
+            <ItemGroup>
+                <ProjectReference Include="Left/Left.csxxproj"/>
+                <ProjectReference Include="..\Right\Right.csxxproj"/>
+            </ItemGroup>
+            <ItemGroup><NativeCompile Include="main helper.c"/></ItemGroup>"#,
+        )?;
+        manifest(
+            &app.join("Left"),
+            "Left",
+            "Library",
+            r#"<ItemGroup><ProjectReference Include="../../Shared/Shared.csxxproj"/></ItemGroup>"#,
+        )?;
+        manifest(
+            &root.join("Right"),
+            "Right",
+            "Library",
+            r#"<ItemGroup><ProjectReference Include="../Shared/Shared.csxxproj"/></ItemGroup>"#,
+        )?;
+        manifest(
+            &root.join("Shared"),
+            "Shared",
+            "Library",
+            r#"<ItemGroup><NativeCompile Include="shared.c"/></ItemGroup>"#,
+        )?;
+        manifest(&app.join("Ignored"), "Ignored", "Exe", "")?;
+        fs::write(root.join("Shared/shared.c"), "")?;
+        fs::write(app.join("main helper.c"), "")?;
+        fs::write(app.join("unlisted.c"), "")?;
+        let project = Project::load(Some(&app))?;
+        assert_eq!(project.own_files, [app.join("App.csxx")]);
+        assert!(project.files.is_sorted());
+        assert_eq!(project.files.len(), 4);
+        for name in ["App", "Left", "Right", "Shared"] {
+            assert!(
+                project
+                    .files
+                    .iter()
+                    .any(|path| path.ends_with(format!("{name}.csxx")))
+            );
+        }
+        assert_eq!(
+            project.native_sources,
+            [
+                app.join("main helper.c").canonicalize()?,
+                root.join("Shared/shared.c").canonicalize()?,
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_duplicate_cyclic_and_non_library_references_report_their_source() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let reference = r#"<ItemGroup><ProjectReference Include="Lib/Lib.csxxproj"/></ItemGroup>"#;
+        let expect = |message: &str| {
+            let error = Project::load(Some(dir)).unwrap_err();
+            let details = format!("{error:#}");
+            assert!(
+                details.contains(message) && details.contains(".csxxproj:"),
+                "{details}"
+            );
+        };
+        manifest(dir, "App", "Exe", reference)?;
+        expect("cannot inspect");
+        let lib = dir.join("Lib");
+        manifest(&lib, "Lib", "Exe", "")?;
+        expect("expected OutputType Library");
+        fs::write(lib.join("Lib.csxxproj"), r#"<Project Sdk="CSharpX.Sdk"/>"#)?;
+        expect("require OutputType Library");
+        manifest(
+            &lib,
+            "Lib",
+            "Library",
+            r#"<ItemGroup><ProjectReference Include="../App.csxxproj"/></ItemGroup>"#,
+        )?;
+        expect("cyclic ProjectReference");
+        manifest(&lib, "Lib", "Library", "")?;
+        manifest(dir, "App", "Exe", &reference.repeat(2))?;
+        expect("duplicate ProjectReference");
+        manifest(
+            dir,
+            "App",
+            "Exe",
+            r#"<ItemGroup>
+            <NativeCompile Include="ops.c"/>
+            <NativeCompile Include="./ops.c"/>
+        </ItemGroup>"#,
+        )?;
+        expect("cannot inspect");
+        fs::write(dir.join("ops.c"), "")?;
+        expect("duplicate NativeCompile");
+        Ok(())
+    }
+
+    #[test]
+    fn item_paths_are_explicit_relative_files() {
+        for item in [
+            r#"<ProjectReference/>"#,
+            r#"<ProjectReference Include="/Lib.csxxproj"/>"#,
+            r#"<ProjectReference Include="C:\Lib.csxxproj"/>"#,
+            r#"<ProjectReference Include="Lib.csproj"/>"#,
+            r#"<ProjectReference Include="Lib.csxxproj" Condition="true"/>"#,
+            r#"<NativeCompile Include="src/*.c"/>"#,
+            r#"<NativeCompile Include="$(Src)/a.c"/>"#,
+            r#"<NativeCompile Include="a.c;b.c"/>"#,
+            r#"<NativeCompile Include="a.cpp"/>"#,
+            r#"<NativeCompile Include="a.c">text</NativeCompile>"#,
+        ] {
+            let xml = format!(
+                r#"<Project Sdk="CSharpX.Sdk"><ItemGroup>
+                {item}
+            </ItemGroup></Project>"#
+            );
+            let error = parse_project(Path::new("App.csxxproj"), &xml, Some("Exe"))
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("App.csxxproj:2:"), "{item}: {error}");
         }
     }
 }

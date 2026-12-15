@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="Geometry/Geometry.csxxproj" />
+  </ItemGroup>
+</Project>

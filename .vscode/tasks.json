@@ -4,8 +4,9 @@
     {
       "label": "CSharpX: check current project",
       "type": "process",
-      "command": "cargo",
-      "args": ["run", "--locked", "--", "check", "${fileDirname}"],
+      "command": "${workspaceFolder}/target/release/csxx",
+      "windows": { "command": "${workspaceFolder}/target/release/csxx.exe" },
+      "args": ["check", "${fileDirname}"],
       "group": "build",
       "problemMatcher": {
         "owner": "csxx",
@@ -24,8 +25,9 @@
     {
       "label": "CSharpX: run current project",
       "type": "process",
-      "command": "cargo",
-      "args": ["run", "--locked", "--", "run", "${fileDirname}"],
+      "command": "${workspaceFolder}/target/release/csxx",
+      "windows": { "command": "${workspaceFolder}/target/release/csxx.exe" },
+      "args": ["run", "${fileDirname}"],
       "problemMatcher": []
     }
   ]

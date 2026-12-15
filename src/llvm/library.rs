@@ -1,0 +1,165 @@
+//! The runtime ABI uses i32 flags across C boundaries. Internally bool is i1.
+use super::{Emitter, Expr, Type, ty};
+use crate::hir::Builtin;
+
+pub(super) const DECLARATIONS: &str = r#"
+declare ptr @csxx_concat(ptr, ptr)
+declare i32 @csxx_equal(ptr, ptr)
+declare i32 @csxx_strlen(ptr)
+declare ptr @csxx_read_line()
+declare void @csxx_print(ptr, i32, i32)
+declare ptr @csxx_from_i64(i64)
+declare ptr @csxx_from_double(double, i32)
+declare i64 @csxx_parse_i64(ptr, i32)
+declare double @csxx_parse_double(ptr)
+declare ptr @csxx_read_file(ptr)
+declare void @csxx_write_file(ptr, ptr, i32)
+declare i32 @csxx_file_exists(ptr)
+declare ptr @csxx_array(i32, i64)
+declare ptr @csxx_at(ptr, i32, i64)
+declare i32 @csxx_length(ptr)
+declare ptr @csxx_args(i32, ptr)
+declare void @csxx_fail(ptr) noreturn
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.fabs.f64(double)
+declare float @llvm.fabs.f32(float)
+declare double @llvm.minimum.f64(double, double)
+declare float @llvm.minimum.f32(float, float)
+declare double @llvm.maximum.f64(double, double)
+declare float @llvm.maximum.f32(float, float)
+"#;
+
+impl Emitter {
+    pub(super) fn stringify(&mut self, t: &Type, v: String) -> String {
+        match t {
+            Type::Null | Type::String => v,
+            Type::Bool => {
+                let yes = self.literal("True");
+                let no = self.literal("False");
+                self.value(format_args!("select i1 {v}, ptr {yes}, ptr {no}"))
+            }
+            Type::Int | Type::Long => {
+                let value = if t == &Type::Int {
+                    self.value(format_args!("sext i32 {v} to i64"))
+                } else {
+                    v
+                };
+                self.value(format_args!("call ptr @csxx_from_i64(i64 {value})"))
+            }
+            Type::Double | Type::Float => {
+                let single = t == &Type::Float;
+                let value = if single {
+                    self.value(format_args!("fpext float {v} to double"))
+                } else {
+                    v
+                };
+                self.value(format_args!(
+                    "call ptr @csxx_from_double(double {value}, i32 {})",
+                    i32::from(single)
+                ))
+            }
+            _ => unreachable!("non-printable type"),
+        }
+    }
+
+    pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
+        use Builtin::*;
+        let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
+        let t = ty(result);
+        match op {
+            Print { newline, stderr } => {
+                let text = if let Some(arg) = args.first() {
+                    self.stringify(&arg.ty, values[0].clone())
+                } else {
+                    "null".to_owned()
+                };
+                self.line(format_args!(
+                    "call void @csxx_print(ptr {text}, i32 {}, i32 {})",
+                    i32::from(newline),
+                    i32::from(stderr)
+                ));
+                String::new()
+            }
+            ReadLine => self.value("call ptr @csxx_read_line()"),
+            ReadFile => self.value(format_args!("call ptr @csxx_read_file(ptr {})", values[0])),
+            WriteFile { append } => {
+                self.line(format_args!(
+                    "call void @csxx_write_file(ptr {}, ptr {}, i32 {})",
+                    values[0],
+                    values[1],
+                    i32::from(append)
+                ));
+                String::new()
+            }
+            FileExists => {
+                let exists = self.value(format_args!(
+                    "call i32 @csxx_file_exists(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {exists}, 0"))
+            }
+            Parse if result.floating() => {
+                let n = self.value(format_args!(
+                    "call double @csxx_parse_double(ptr {})",
+                    values[0]
+                ));
+                if *result == Type::Float {
+                    self.value(format_args!("fptrunc double {n} to float"))
+                } else {
+                    n
+                }
+            }
+            Parse => {
+                let bits = if *result == Type::Int { 32 } else { 64 };
+                let n = self.value(format_args!(
+                    "call i64 @csxx_parse_i64(ptr {}, i32 {bits})",
+                    values[0]
+                ));
+                if bits == 32 {
+                    self.value(format_args!("trunc i64 {n} to i32"))
+                } else {
+                    n
+                }
+            }
+            Sqrt => self.value(format_args!(
+                "call double @llvm.sqrt.f64(double {})",
+                values[0]
+            )),
+            Abs | Min | Max if result.floating() => {
+                let name = match op {
+                    Min => "minimum",
+                    Max => "maximum",
+                    _ => "fabs",
+                };
+                let width = if *result == Type::Float { 32 } else { 64 };
+                let args = values
+                    .iter()
+                    .map(|v| format!("{t} {v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.value(format_args!("call {t} @llvm.{name}.f{width}({args})"))
+            }
+            Abs => {
+                let min = if *result == Type::Int {
+                    i32::MIN as i64
+                } else {
+                    i64::MIN
+                };
+                let v = &values[0];
+                let overflow = self.value(format_args!("icmp eq {t} {v}, {min}"));
+                self.fail_if(&overflow, "CSharpX runtime error: absolute value overflow");
+                let neg = self.value(format_args!("icmp slt {t} {v}, 0"));
+                let abs = self.value(format_args!("sub {t} 0, {v}"));
+                self.value(format_args!("select i1 {neg}, {t} {abs}, {t} {v}"))
+            }
+            Min | Max => {
+                let pred = if matches!(op, Min) { "slt" } else { "sgt" };
+                let cmp = self.value(format_args!("icmp {pred} {t} {}, {}", values[0], values[1]));
+                self.value(format_args!(
+                    "select i1 {cmp}, {t} {}, {t} {}",
+                    values[0], values[1]
+                ))
+            }
+        }
+    }
+}

@@ -25,7 +25,7 @@ fn new_check_emit_build_and_run() -> std::io::Result<()> {
     assert!(!app.join("bin").exists());
 
     success(temp.path(), &["build", "Hello World"]);
-    assert_eq!(fs::read(app.join("obj/Debug/Hello World.ll"))?, ir.stdout);
+    assert!(app.join("obj/Debug/Hello World.ll").is_file());
     let binary = app
         .join("bin/Debug/Hello World")
         .with_extension(env::consts::EXE_EXTENSION);
@@ -33,7 +33,7 @@ fn new_check_emit_build_and_run() -> std::io::Result<()> {
     assert_eq!(Command::new(binary).output()?.stdout, hello);
     let release = success(&app, &["run", "--release"]);
     assert_eq!(release.stdout, hello);
-    assert!(app.join("obj/Release/Hello World.ll").is_file());
+    assert_eq!(fs::read(app.join("obj/Release/Hello World.ll"))?, ir.stdout);
     Ok(())
 }
 
@@ -85,5 +85,36 @@ fn format_check_does_not_modify_the_source() -> std::io::Result<()> {
     success(dir, &["fmt", "Program.csxx"]);
     assert_ne!(fs::read_to_string(&source)?, unformatted);
     success(dir, &args);
+    Ok(())
+}
+
+#[test]
+fn scaffolding_and_linking_a_local_library() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    success(root, &["new", "--lib", "MathKit"]);
+    success(root, &["check", "MathKit"]);
+    let tests = success(root, &["test", "MathKit"]);
+    assert!(String::from_utf8_lossy(&tests.stdout).contains(".TestAdd"));
+    success(root, &["new", "App"]);
+    fs::write(
+        root.join("App/Program.csxx"),
+        "System.Console.WriteLine(MathKitLibrary.Add(19, 23));",
+    )?;
+    assert!(!csxx(root, &["check", "App"]).output()?.status.success());
+    success(
+        root,
+        &["add", "MathKit/MathKit.csxxproj", "--project", "App"],
+    );
+    assert_eq!(success(root, &["run", "App"]).stdout, b"42\n");
+    let manifest = root.join("App/App.csxxproj");
+    let saved = fs::read(&manifest)?;
+    assert!(
+        !csxx(&root.join("App"), &["add", "../MathKit/MathKit.csxxproj"])
+            .output()?
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&manifest)?, saved);
     Ok(())
 }

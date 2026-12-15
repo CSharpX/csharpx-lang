@@ -1,0 +1,4 @@
+{
+  "scopeName": "source.csharpx",
+  "patterns": [{ "include": "source.cs" }]
+}

@@ -1,0 +1,169 @@
+"""Package the host's CSharpX preview SDK. No downloads or publishing."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = "csxx.exe" if os.name == "nt" else "csxx"
+LICENSE_NAMES = ("license", "licence", "copying", "copyright", "notice", "unlicense")
+
+
+def capture(*args):
+    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8").strip()
+
+
+def build():
+    # Rust panic messages otherwise include paths to registry and toolchain sources.
+    env = os.environ.copy()
+    flags = env.get("CARGO_ENCODED_RUSTFLAGS")
+    flags = flags.split("\x1f") if flags else env.get("RUSTFLAGS", "").split()
+    for path, label in [
+        (Path.home(), "/build"),
+        (Path(env.get("CARGO_HOME", Path.home() / ".cargo")), "/cargo"),
+        (ROOT, "/csharpx"),
+    ]:
+        flags.append(f"--remap-path-prefix={path}={label}")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    subprocess.run(["cargo", "build", "--release", "--locked", "--offline"],
+                   cwd=ROOT, env=env, check=True)
+
+
+def dependencies(metadata):
+    """Read notices from the actual resolved crates, including build dependencies."""
+    files = {}
+    lines = ["# Third-party notices", "", "Host dependencies from Cargo.lock.", ""]
+    for package in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
+        if package["id"] == metadata["resolve"]["root"]:
+            continue
+        root = Path(package["manifest_path"]).parent.resolve()
+        key = f'{package["name"]}-{package["version"]}'
+        licenses = {p for p in root.iterdir() if p.is_file()
+                    and p.name.lower().startswith(LICENSE_NAMES)}
+        if package["license_file"]:
+            licenses.add(root / package["license_file"])
+        if not licenses:
+            raise SystemExit(f"Missing license files for {key}")
+        lines.append(f'- {key} ({package["license"] or "see license file"})')
+        for path in sorted(licenses):
+            relative = path.resolve().relative_to(root)
+            files[f"licenses/{key}/{relative.as_posix()}"] = path
+    rust = Path(capture("rustc", "--print", "sysroot")) / "share/doc/rust"
+    notices = rust / "COPYRIGHT-library.html"
+    if notices.is_file():
+        files["licenses/rust/COPYRIGHT-library.html"] = notices
+        for path in sorted((rust / "licenses").glob("*.txt")):
+            files[f"licenses/rust/licenses/{path.name}"] = path
+        lines += ["", "See licenses/rust/COPYRIGHT-library.html for the Rust standard library."]
+    return files, "\n".join(lines) + "\n"
+
+
+def examples():
+    for base, dirs, names in os.walk(ROOT / "examples"):
+        dirs[:] = sorted(d for d in dirs if d not in {"bin", "obj"} and not d.startswith("."))
+        for filename in sorted(names):
+            path = Path(base) / filename
+            if path.suffix in {".csxx", ".csxxproj", ".c", ".h"} and not path.is_symlink():
+                yield path.relative_to(ROOT).as_posix(), path
+
+
+def readme(version, host):
+    command = f".{os.sep}bin{os.sep}{BINARY}"
+    return f"""# CSharpX {version} preview SDK
+
+This package contains the native compiler for `{host}`. Extract the entire
+archive and open a terminal in the extracted directory.
+
+## Requirements
+
+Compiling programs requires Clang 15+ and a system linker with the host C
+headers and libraries. Install Xcode Command Line Tools on macOS or Clang
+and build-essential on Ubuntu. On Windows, install LLVM and the Visual
+Studio C++ Build Tools with the Windows SDK, then use a developer shell.
+Formatting also needs clang-format. Set CSXX_CLANG or CSXX_CLANG_FORMAT to
+select a specific executable. Rust, Cargo and .NET are unnecessary to use
+this SDK.
+
+## Try it
+
+```
+{command} doctor
+{command} run examples/Hello
+{command} run examples/Primes --release
+{command} new MyApp
+{command} run MyApp
+```
+
+The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
+from another directory, add the extracted `bin` directory to PATH. On Unix,
+if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
+
+## Test a library and run its application
+
+```
+{command} test examples/Measure/Geometry
+{command} run examples/Measure -- distance.txt
+```
+
+The first command runs the two tests in the Geometry library. The Measure
+application references this library. Enter `3` and `4` on separate lines.
+It prints `Distance from origin: 5` and saves the same text in `distance.txt`
+in your working directory. Use a fresh filename each time, or leave out
+`-- distance.txt` to print the result without writing a file.
+
+This is a preview with an evolving language subset and runtime. See the
+[project guide](https://github.com/CSharpX/csharpx-lang) for details.
+See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output_dir", nargs="?", type=Path, default=ROOT / "target/sdk")
+    parser.add_argument("--build", action="store_true",
+                        help="rebuild offline with local source paths remapped")
+    args = parser.parse_args()
+    if args.build:
+        build()
+    host = next(line[6:] for line in capture("rustc", "-vV").splitlines()
+                if line.startswith("host: "))
+    metadata = json.loads(capture("cargo", "metadata", "--offline", "--locked",
+                                  "--format-version", "1", "--filter-platform", host))
+    root = next(p for p in metadata["packages"] if p["id"] == metadata["resolve"]["root"])
+    version = root["version"]
+    binary = ROOT / "target/release" / BINARY
+    if not binary.is_file() or capture(binary, "--version") != f"csxx {version}":
+        parser.error("Missing or outdated release compiler. Build with --build first.")
+    files, notices = dependencies(metadata)
+    files.update(examples())
+    files.update({
+        "LICENSE": ROOT / "LICENSE",
+        "Cargo.lock": ROOT / "Cargo.lock",
+        "README.md": readme(version, host).encode(),
+        "THIRD-PARTY-NOTICES.md": notices.encode(),
+        f"bin/{BINARY}": binary,
+    })
+    stem = f"csharpx-sdk-{version}-{host}"
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output = args.output_dir / f"{stem}.zip"
+    with tempfile.TemporaryDirectory(dir=args.output_dir) as staging:
+        staged = Path(staging) / output.name
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for name, source in sorted(files.items()):
+                content = source.read_bytes() if isinstance(source, Path) else source
+                entry = zipfile.ZipInfo(f"{stem}/{name}")
+                entry.create_system = 3  # Store Unix file modes on every host.
+                mode = 0o755 if source == binary else 0o644
+                entry.external_attr = (stat.S_IFREG | mode) << 16
+                archive.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED)
+        staged.replace(output)
+    print(output)
+
+
+if __name__ == "__main__":
+    main()

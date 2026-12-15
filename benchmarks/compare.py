@@ -9,6 +9,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUNDS = 20
+EXE = ".exe" if os.name == "nt" else ""
 
 
 def run(*cmd):
@@ -29,11 +30,11 @@ def main():
     run("rustc", "-Vv")
     run(os.environ.get("CSXX_CLANG", "clang"), "--version")
     run("cargo", "build", "--release", "--locked")
-    run(ROOT / "target/release/csxx", "build", "--release", "examples/Primes")
+    run(ROOT / f"target/release/csxx{EXE}", "build", "--release", "examples/Primes")
     with tempfile.TemporaryDirectory() as temp:
-        rust = Path(temp) / "primes"
+        rust = Path(temp) / f"primes{EXE}"
         run("rustc", "--edition=2024", "-C", "opt-level=2", "benchmarks/primes.rs", "-o", rust)
-        binaries = [ROOT / "examples/Primes/bin/Release/Primes", rust]
+        binaries = [ROOT / f"examples/Primes/bin/Release/Primes{EXE}", rust]
         timings = {exe: [] for exe in binaries}
         for exe in binaries:
             for _ in range(3):

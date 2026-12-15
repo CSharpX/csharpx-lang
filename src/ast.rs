@@ -14,76 +14,102 @@ impl fmt::Display for Loc {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
     Bool,
     Int,
     Long,
+    Float,
+    Double,
     String,
+    Struct(String),
+    Array(Box<Type>),
+    Pointer(Box<Type>),
+    Null,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct File {
     pub loc: Loc,
     pub using_system: bool,
+    pub using_io: bool,
     pub top_level: Vec<Stmt>,
     pub classes: Vec<Class>,
+    pub structs: Vec<Struct>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+pub struct Struct {
+    pub loc: Loc,
+    pub name: String,
+    pub fields: Vec<(Loc, Type, String)>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Class {
     pub loc: Loc,
     pub name: String,
     pub methods: Vec<Method>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Method {
     pub loc: Loc,
     pub name: String,
+    pub type_params: Vec<String>,
+    pub external: bool,
     pub public: bool,
     pub ret: Type,
     pub params: Vec<(Loc, Type, String)>,
     pub body: Stmt,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stmt {
     pub loc: Loc,
     pub kind: StmtKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum StmtKind {
     Block(Vec<Stmt>),
+    Unsafe(Box<Stmt>),
     Local(Option<Type>, String, Expr),
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
+    ForEach(Option<Type>, String, Expr, Box<Stmt>),
     Return(Option<Expr>),
     Break,
     Continue,
     Empty,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Expr {
     pub loc: Loc,
     pub kind: ExprKind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ExprKind {
     Integer(String),
+    Float(String),
+    Null,
     Bool(bool),
     String(String),
     Name(String),
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
-    Assign(String, String, Box<Expr>), // variable, operator, value
-    Increment(String, bool, bool),     // variable, increment (vs decrement), prefix
-    Call(String, Vec<Expr>),           // possibly qualified
+    Member(Box<Expr>, String),
+    Index(Box<Expr>, Box<Expr>),
+    NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
+    NewStruct(String, Vec<(String, Expr)>),
+    Assign(Box<Expr>, String, Box<Expr>),
+    Increment(Box<Expr>, bool, bool),
+    Call(String, Vec<Expr>), // possibly qualified
+    GenericCall(String, Vec<Type>, Vec<Expr>),
 }

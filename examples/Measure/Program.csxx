@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: Measure [output-file]");
+    return 2;
+}
+
+Console.Write("X coordinate: ");
+string x = Console.ReadLine();
+Console.Write("Y coordinate: ");
+string y = Console.ReadLine();
+if (x == null || y == null)
+{
+    Console.Error.WriteLine("Expected two coordinates.");
+    return 1;
+}
+
+Point p = new Point { X = double.Parse(x), Y = double.Parse(y) };
+string report = "Distance from origin: " + Geometry.Distance(p);
+Console.WriteLine(report);
+
+if (args.Length == 1)
+{
+    if (File.Exists(args[0]))
+    {
+        Console.Error.WriteLine("The output file already exists.");
+        return 1;
+    }
+    File.WriteAllText(args[0], report + "\n");
+}
+return 0;

@@ -1,0 +1,10 @@
+using System;
+using System.Runtime.InteropServices;
+
+Console.WriteLine(Native.Scale(1.5, 4));
+
+static class Native
+{
+    [DllImport("__Internal")]
+    public static extern double Scale(double value, int factor);
+}

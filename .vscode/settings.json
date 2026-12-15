@@ -1,6 +1,6 @@
 {
+  "csharpx.compilerPath": "${workspaceFolder}/target/release/csxx",
   "files.associations": {
-    "*.csxx": "csharp",
     "*.csxxproj": "xml"
   }
 }

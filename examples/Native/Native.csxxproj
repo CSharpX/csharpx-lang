@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <NativeCompile Include="scale.c" />
+  </ItemGroup>
+</Project>

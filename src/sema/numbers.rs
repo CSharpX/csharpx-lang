@@ -84,3 +84,30 @@ pub(super) fn fold(loc: &Loc, ty: Type, op: &str, a: i64, b: i64) -> Result<Expr
     };
     checked(loc, ty, value)
 }
+
+pub(super) fn real(loc: &Loc, text: &str) -> Result<Expr> {
+    let raw = text.replace('_', "").to_ascii_lowercase();
+    let invalid = || anyhow!("{loc}: error CSXX2009: unsupported floating point literal '{text}'");
+    let (ty, value) = if let Some(digits) = raw.strip_suffix('f') {
+        (
+            Type::Float,
+            f64::from(digits.parse::<f32>().map_err(|_| invalid())?),
+        )
+    } else {
+        (
+            Type::Double,
+            raw.strip_suffix('d')
+                .unwrap_or(&raw)
+                .parse::<f64>()
+                .map_err(|_| invalid())?,
+        )
+    };
+    ensure!(
+        value.is_finite(),
+        "{loc}: error CSXX2009: floating point literal out of range"
+    );
+    Ok(Expr {
+        ty,
+        kind: super::E::Float(value),
+    })
+}

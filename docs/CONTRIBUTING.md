@@ -9,7 +9,7 @@ test data where needed to exercise parsing, encoding and source positions.
 
 ## Build and debug
 
-Use stable Rust with Cargo, rustfmt and Clippy on 64-bit macOS or Linux. Install
+Use stable Rust with Cargo, rustfmt and Clippy on 64-bit macOS, Linux or Windows. Install
 Clang with support for LLVM IR `ptr` types and a system linker. Set `CSXX_CLANG`
 to select a specific compiler. The optional `csxx fmt` command uses
 `clang-format` or the executable named by `CSXX_CLANG_FORMAT`.
@@ -30,6 +30,27 @@ LLVM IR before Clang runs. Both runs should print `Hello, CSharpX!`. Compare
 the executables in `examples/Hello/bin/{Debug,Release}` if the result changes
 with optimization. For compiler panics, rerun with `RUST_BACKTRACE=1`.
 
+## Debug a CSharpX program
+
+On macOS and Linux the default profile emits DWARF line tables. Keep the
+macOS `.dSYM` beside the executable. From the repository root, run the
+following commands with LLDB installed.
+
+```sh
+csxx build examples/Measure
+lldb examples/Measure/bin/Debug/Measure
+```
+
+```text
+breakpoint set --file Point.csxx --line 12
+run
+```
+
+Enter `3` and `4` on separate lines. At the breakpoint, use `bt` to see
+`Geometry.Distance` and `Program.Main`. Use `continue` to finish. The first
+version provides file and line information. Local variable inspection and
+Windows source debugging remain open.
+
 ## Add a language feature
 
 1. Start with a small, valid C# 14 example and an invalid case.
@@ -47,7 +68,29 @@ with optimization. For compiler panics, rerun with `RUST_BACKTRACE=1`.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+node --test editors/vscode/test/editor.test.js
 ```
+
+For the [comparison benchmark](../benchmarks/compare.py), run
+`python3 benchmarks/compare.py`. It validates both outputs before reporting
+whole-process timings for one integer workload.
+
+## Package a preview
+
+After the locked build has fetched dependencies, run the following commands.
+Use `python` on Windows if necessary.
+
+```sh
+python3 tools/package_sdk.py --build
+python3 tools/verify_sdk.py
+python3 editors/vscode/build_vsix.py
+```
+
+The first command builds the release compiler offline with remapped source
+paths and packages it with the examples and license notices. The verifier
+expects one host SDK ZIP under `target/sdk`. It extracts the archive in a
+temporary directory, runs the examples, then creates, tests and links a
+fresh library. The VSIX is a separate artifact in the same directory.
 
 Include the behavior change and test results in your pull request.
 

@@ -1,0 +1,253 @@
+//! Value layouts, reference arrays and storage locations.
+use super::*;
+use ast::Struct;
+
+pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
+
+fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
+    match ty {
+        Void | Null => bail!("{loc}: error CSXX2003: invalid value type '{ty}'"),
+        Type::Struct(name) if !layouts.contains_key(name.as_str()) => {
+            bail!("{loc}: error CSXX2003: unknown type '{name}'")
+        }
+        Type::Array(element) => {
+            ensure!(
+                !matches!(**element, Type::Pointer(_)),
+                "{loc}: error CSXX2015: pointers cannot escape into arrays"
+            );
+            validate(loc, element, layouts)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
+    let layouts: Layouts = structs.iter().map(|s| (s.name.as_str(), s)).collect();
+    // Directly embedded struct fields need finite sizes. Array references
+    // break the cycle because the array contents live outside the struct.
+    let mut done = HashSet::new();
+    for s in structs {
+        let mut names = HashSet::new();
+        for (loc, ty, name) in &s.fields {
+            ensure!(
+                name != &s.name && names.insert(name),
+                "{loc}: error CSXX2002: conflicting field '{name}'"
+            );
+            validate(loc, ty, &layouts)?;
+        }
+    }
+    loop {
+        let previous = done.len();
+        for s in structs {
+            if s.fields
+                .iter()
+                .all(|(_, ty, _)| !matches!(ty,Type::Struct(n) if !done.contains(n)))
+            {
+                done.insert(s.name.clone());
+            }
+        }
+        if previous == done.len() {
+            break;
+        }
+    }
+    if let Some(s) = structs.iter().find(|s| !done.contains(&s.name)) {
+        bail!(
+            "{}: error CSXX2010: recursive value layout for '{}'",
+            s.loc,
+            s.name
+        );
+    }
+    Ok(layouts)
+}
+
+impl Checker<'_> {
+    pub(super) fn validate_type(&self, loc: &Loc, ty: &Type) -> Result<()> {
+        validate(loc, ty, self.layouts)
+    }
+
+    fn field(&self, loc: &Loc, ty: &Type, name: &str) -> Result<(usize, Type)> {
+        if let Type::Struct(key) = ty
+            && let Some(s) = self.layouts.get(key.as_str())
+            && let Some((i, (_, field, _))) =
+                s.fields.iter().enumerate().find(|(_, (_, _, f))| f == name)
+        {
+            return Ok((i, field.clone()));
+        }
+        bail!("{loc}: error CSXX2010: '{ty}' has no field '{name}'")
+    }
+
+    pub(super) fn member(&self, loc: &Loc, base: &ast::Expr, name: &str) -> Result<Expr> {
+        let base = self.expr(base)?;
+        if name == "Length" && base.ty.reference() {
+            return Ok(Expr {
+                ty: Int,
+                kind: E::Length(Box::new(base)),
+            });
+        }
+        let (i, ty) = self.field(loc, &base.ty, name)?;
+        Ok(Expr {
+            ty,
+            kind: E::Field(Box::new(base), i),
+        })
+    }
+
+    pub(super) fn construct(
+        &self,
+        loc: &Loc,
+        name: &str,
+        fields: &[(String, ast::Expr)],
+    ) -> Result<Expr> {
+        let ty = Type::Struct(name.into());
+        self.validate_type(loc, &ty)?;
+        let mut values = vec![];
+        let mut seen = HashSet::new();
+        for (field, e) in fields {
+            let (i, t) = self.field(&e.loc, &ty, field)?;
+            ensure!(
+                seen.insert(i),
+                "{}: error CSXX2002: duplicate initialization of '{field}'",
+                e.loc
+            );
+            values.push((i, convert(&e.loc, self.expr(e)?, t)?));
+        }
+        Ok(Expr {
+            ty,
+            kind: E::Struct(values),
+        })
+    }
+
+    pub(super) fn array(
+        &self,
+        loc: &Loc,
+        element: Option<&Type>,
+        length: Option<&ast::Expr>,
+        values: &[ast::Expr],
+    ) -> Result<Expr> {
+        let length = match length {
+            Some(n) => {
+                let n = convert(&n.loc, self.expr(n)?, Int)?;
+                ensure!(
+                    !matches!(n.kind,E::Const(v) if v<0),
+                    "{loc}: error CSXX2010: negative array length"
+                );
+                n
+            }
+            None => constant(Int, values.len() as i64),
+        };
+        let values = values
+            .iter()
+            .map(|v| self.expr(v))
+            .collect::<Result<Vec<_>>>()?;
+        let element = match element {
+            Some(t) => t.clone(),
+            None => {
+                let first = values.first().ok_or_else(|| {
+                    anyhow!("{loc}: error CSXX2003: cannot infer an empty array type")
+                })?;
+                values.iter().skip(1).try_fold(first.ty.clone(), |t, v| {
+                    common_type(&t, &v.ty).ok_or_else(|| {
+                        anyhow!(
+                            "{loc}: error CSXX2003: incompatible array elements '{t}' and '{}'",
+                            v.ty
+                        )
+                    })
+                })?
+            }
+        };
+        ensure!(
+            !matches!(element, Type::Pointer(_)),
+            "{loc}: error CSXX2015: pointers cannot escape into arrays"
+        );
+        self.validate_type(loc, &element)?;
+        let values = values
+            .into_iter()
+            .map(|v| convert(loc, v, element.clone()))
+            .collect::<Result<_>>()?;
+        Ok(Expr {
+            ty: Type::Array(Box::new(element)),
+            kind: E::Array(Box::new(length), values),
+        })
+    }
+
+    pub(super) fn index(&self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
+        let base = self.expr(base)?;
+        let Type::Array(elem) = &base.ty else {
+            bail!("{loc}: error CSXX2010: cannot index '{}'", base.ty)
+        };
+        let ix = convert(&index.loc, self.expr(index)?, Int)?;
+        Ok(Expr {
+            ty: *elem.clone(),
+            kind: E::Index(Box::new(base), Box::new(ix)),
+        })
+    }
+
+    pub(super) fn target(&self, expr: &ast::Expr) -> Result<Expr> {
+        let target = self.expr(expr)?;
+        let mut base = &target;
+        while let E::Field(object, _) = &base.kind {
+            base = object;
+        }
+        match base.kind {
+            E::Load(slot) if self.readonly.contains(&slot) => bail!(
+                "{}: error CSXX2010: foreach iteration variable is read-only",
+                expr.loc
+            ),
+            E::Load(_) if matches!(target.ty, Type::Pointer(_)) => bail!(
+                "{}: error CSXX2015: pointer locals cannot be reassigned",
+                expr.loc
+            ),
+            E::Load(_) | E::Index(..) | E::Deref(_) => Ok(target),
+            _ => bail!(
+                "{}: error CSXX2010: expression cannot be assigned to",
+                expr.loc
+            ),
+        }
+    }
+
+    pub(super) fn for_each(
+        &mut self,
+        loc: &Loc,
+        ty: Option<&Type>,
+        name: &str,
+        source: &ast::Expr,
+        body: &ast::Stmt,
+    ) -> Result<Stmt> {
+        let array = self.expr(source)?;
+        let Type::Array(elem) = &array.ty else {
+            bail!("{loc}: error CSXX2010: foreach requires an array")
+        };
+        // Capture the array once, even when the source variable is reassigned.
+        let array_slot = self.locals.len();
+        let ix = array_slot + 1;
+        self.locals.extend([array.ty.clone(), Int]);
+        let array_ref = || local(array_slot, array.ty.clone());
+        let index = || local(ix, Int);
+        let item = Expr {
+            ty: *elem.clone(),
+            kind: E::Index(Box::new(array_ref()), Box::new(index())),
+        };
+        let length = Expr {
+            ty: Int,
+            kind: E::Length(Box::new(array_ref())),
+        };
+        let cond = binary(loc, "<", index(), length)?;
+        let step = update(loc, index(), "+", constant(Int, 1), false)?;
+        self.scopes.push(Scope::default());
+        let ty = ty.unwrap_or(elem).clone();
+        let slot = self.declare(loc, name, ty.clone())?;
+        self.readonly.insert(slot);
+        let init = Stmt::Expr(store(slot, convert(loc, item, ty)?));
+        let block = Stmt::Block(vec![init, *self.loop_body(body)?]);
+        self.scopes.pop();
+        Ok(Stmt::Block(vec![
+            Stmt::Expr(store(array_slot, array)),
+            Stmt::For(
+                Some(Box::new(Stmt::Expr(store(ix, constant(Int, 0))))),
+                Some(cond),
+                Some(step),
+                Box::new(block),
+            ),
+        ]))
+    }
+}

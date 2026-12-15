@@ -2,18 +2,33 @@
 use crate::{
     ast::{
         self, ExprKind as A, Loc, Method, StmtKind as S, Type,
-        Type::{Bool, Int, Long, Void},
+        Type::{Bool, Double, Float, Int, Long, Null, Void},
     },
     hir::{Expr, ExprKind as E, Function, Program, Stmt},
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
+mod aggregates;
+mod library;
 mod numbers;
+mod test_runner;
 
 impl Type {
-    fn numeric(self) -> bool {
+    fn numeric(&self) -> bool {
+        self.integral() || self.floating()
+    }
+    fn integral(&self) -> bool {
         matches!(self, Int | Long)
+    }
+    pub fn floating(&self) -> bool {
+        matches!(self, Float | Double)
+    }
+    fn reference(&self) -> bool {
+        matches!(self, Type::Array(_) | Type::String)
+    }
+    fn printable(&self) -> bool {
+        self.numeric() || matches!(self, Bool | Type::String | Null)
     }
 }
 
@@ -25,6 +40,12 @@ impl std::fmt::Display for Type {
             Int => "int",
             Long => "long",
             Type::String => "string",
+            Float => "float",
+            Double => "double",
+            Null => "null",
+            Type::Struct(name) => name,
+            Type::Array(element) => return write!(f, "{element}[]"),
+            Type::Pointer(element) => return write!(f, "{element}*"),
         })
     }
 }
@@ -32,15 +53,34 @@ impl std::fmt::Display for Type {
 struct Definition {
     class: String,
     using_system: bool,
+    using_io: bool,
     method: Method,
 }
 
-pub fn check(files: Vec<ast::File>) -> Result<Program> {
+pub enum Mode<'a> {
+    Application,
+    Validation,
+    Library,
+    Tests(&'a [std::path::PathBuf]),
+}
+
+pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
     let mut definitions = Vec::new();
     let mut classes = HashSet::new();
+    let mut structs = vec![];
     let mut entry = None;
     let mut top_level = false;
     for file in files {
+        for decl in file.structs {
+            ensure!(
+                classes.insert(decl.name.clone())
+                    && !matches!(decl.name.as_str(), "System" | "Console" | "var"),
+                "{}: error CSXX2002: conflicting type '{}'",
+                decl.loc,
+                decl.name
+            );
+            structs.push(decl);
+        }
         if !file.top_level.is_empty() {
             ensure!(
                 entry.is_none(),
@@ -57,12 +97,19 @@ pub fn check(files: Vec<ast::File>) -> Result<Program> {
             definitions.push(Definition {
                 class: Default::default(),
                 using_system: file.using_system,
+                using_io: file.using_io,
                 method: Method {
                     loc: file.loc.clone(),
                     name: "<entry>".into(),
+                    type_params: vec![],
+                    external: false,
                     public: false,
                     ret,
-                    params: vec![],
+                    params: vec![(
+                        file.loc.clone(),
+                        Type::Array(Box::new(Type::String)),
+                        "args".into(),
+                    )],
                     body: ast::Stmt {
                         loc: file.loc,
                         kind: S::Block(file.top_level),
@@ -88,13 +135,11 @@ pub fn check(files: Vec<ast::File>) -> Result<Program> {
                     "{}: error CSXX2002: method cannot have the enclosing type's name",
                     method.loc
                 );
-                ensure!(
-                    method.ret != Type::String,
-                    "{}: error CSXX2003: string return values are unsupported",
-                    method.loc
-                );
                 if method.name == "Main"
-                    && method.params.is_empty()
+                    && !method.external
+                    && (method.params.is_empty()
+                        || matches!(method.params.as_slice(),
+                        [(_,Type::Array(inner),_)] if **inner == Type::String))
                     && matches!(method.ret, Int | Void)
                 {
                     ensure!(
@@ -107,6 +152,7 @@ pub fn check(files: Vec<ast::File>) -> Result<Program> {
                 definitions.push(Definition {
                     class: name.clone(),
                     using_system: file.using_system,
+                    using_io: file.using_io,
                     method,
                 });
             }
@@ -116,11 +162,28 @@ pub fn check(files: Vec<ast::File>) -> Result<Program> {
         !top_level || !classes.contains("Program"),
         "error CSXX2002: 'Program' conflicts with the top-level entry point"
     );
-    let entry = entry.ok_or_else(|| {
-        anyhow!("error CSXX2001: expected top-level statements or a static void/int Main()")
-    })?;
+    let layouts = aggregates::validate_layouts(&structs)?;
     let mut symbols = HashMap::new();
+    let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
+        if def.method.external {
+            let m = &def.method;
+            ensure!(
+                m.name.is_ascii()
+                    && !m.name.starts_with("csxx_")
+                    && m.name != "main"
+                    && externals.insert(&m.name),
+                "{}: error CSXX2011: invalid, reserved or duplicate native symbol '{}'",
+                m.loc,
+                m.name
+            );
+            ensure!(
+                (m.ret == Void || m.ret.numeric())
+                    && m.params.iter().all(|(_, ty, _)| ty.numeric()),
+                "{}: error CSXX2011: native methods require numeric scalar types",
+                m.loc
+            );
+        }
         let key = (def.class.as_str(), def.method.name.as_str());
         ensure!(
             symbols.insert(key, (index, &def.method)).is_none(),
@@ -130,11 +193,30 @@ pub fn check(files: Vec<ast::File>) -> Result<Program> {
             def.method.name
         );
     }
-    let functions = definitions
+    let mut functions: Vec<_> = definitions
         .iter()
-        .map(|def| Checker::check_function(def, &symbols))
+        .map(|def| Checker::check_function(def, &symbols, &layouts))
         .collect::<Result<_>>()?;
-    Ok(Program { entry, functions })
+    match mode {
+        Mode::Validation => {}
+        Mode::Tests(files) => {
+            entry = Some(functions.len());
+            functions.push(test_runner::harness(&definitions, files)?);
+        }
+        Mode::Application => ensure!(
+            entry.is_some(),
+            "error CSXX2001: expected top-level statements or a static void/int Main with zero arguments or string[]"
+        ),
+        Mode::Library => ensure!(
+            entry.is_none(),
+            "error CSXX2012: libraries cannot define an entry point"
+        ),
+    }
+    Ok(Program {
+        entry,
+        functions,
+        structs,
+    })
 }
 
 fn returns_value(stmt: &ast::Stmt) -> bool {
@@ -142,7 +224,9 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
         S::Return(Some(_)) => true,
         S::Block(body) => body.iter().any(returns_value),
         S::If(_, yes, no) => returns_value(yes) || no.as_deref().is_some_and(returns_value),
-        S::While(_, body) | S::For(_, _, _, body) => returns_value(body),
+        S::Unsafe(body) | S::While(_, body) | S::For(_, _, _, body) | S::ForEach(_, _, _, body) => {
+            returns_value(body)
+        }
         _ => false,
     }
 }
@@ -159,33 +243,53 @@ struct Scope {
 struct Checker<'a> {
     definition: &'a Definition,
     symbols: &'a Symbols<'a>,
+    layouts: &'a aggregates::Layouts<'a>,
+    readonly: HashSet<usize>,
     locals: Vec<Type>,
     scopes: Vec<Scope>,
     loop_depth: usize,
+    unsafe_depth: usize,
 }
 
 impl<'a> Checker<'a> {
-    fn check_function(def: &'a Definition, symbols: &'a Symbols<'a>) -> Result<Function> {
+    fn check_function(
+        def: &'a Definition,
+        symbols: &'a Symbols<'a>,
+        layouts: &'a aggregates::Layouts<'a>,
+    ) -> Result<Function> {
         let mut checker = Self {
             definition: def,
             symbols,
+            layouts,
+            readonly: HashSet::new(),
             locals: vec![],
             scopes: vec![Scope::default()],
             loop_depth: 0,
+            unsafe_depth: 0,
         };
         let method = &def.method;
+        if method.ret != Void {
+            checker.validate_type(&method.loc, &method.ret)?;
+        }
         for (loc, ty, name) in &method.params {
-            checker.declare(loc, name, *ty)?;
+            checker.declare(loc, name, ty.clone())?;
         }
         let (body, terminated) = checker.stmt(&method.body)?;
         ensure!(
-            method.ret == Void || terminated,
+            method.external || method.ret == Void || terminated,
             "{}: error CSXX2004: not all paths in '{}' return a value",
             method.loc,
             method.name
         );
+        let name = if def.class.is_empty() {
+            "Program.Main".to_owned()
+        } else {
+            format!("{}.{}", def.class, method.name)
+        };
         Ok(Function {
-            ret: method.ret,
+            source: Some((name, method.loc.clone())),
+            external: method.external.then(|| method.name.clone()),
+            ret: method.ret.clone(),
             param_count: method.params.len(),
             locals: checker.locals,
             body,
@@ -193,10 +297,7 @@ impl<'a> Checker<'a> {
     }
 
     fn declare(&mut self, loc: &Loc, name: &str, ty: Type) -> Result<usize> {
-        ensure!(
-            ty.numeric() || ty == Bool,
-            "{loc}: error CSXX2003: unsupported local or parameter type '{ty}'"
-        );
+        self.validate_type(loc, &ty)?;
         ensure!(
             self.find(name).is_none()
                 && !self
@@ -204,8 +305,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .rev()
                     .skip(1)
-                    .any(|s| s.declared.contains(name))
-                && !(self.definition.class.is_empty() && name == "args"),
+                    .any(|s| s.declared.contains(name)),
             "{loc}: error CSXX2002: duplicate or shadowed local '{name}'"
         );
         let id = self.locals.len();
@@ -264,6 +364,12 @@ impl<'a> Checker<'a> {
         let loc = &node.loc;
         let mut terminated = false;
         let stmt = match &node.kind {
+            S::Unsafe(body) => {
+                self.unsafe_depth += 1;
+                let result = self.stmt(body);
+                self.unsafe_depth -= 1;
+                return result;
+            }
             S::Block(body) => {
                 self.enter_scope(body.iter());
                 let mut statements = Vec::new();
@@ -279,8 +385,18 @@ impl<'a> Checker<'a> {
             }
             S::Local(ty, name, value) => {
                 let value = self.expr(value)?;
-                let ty = ty.unwrap_or(value.ty);
-                let id = self.declare(loc, name, ty)?;
+                // A pointer always designates a scalar with at least the same
+                // lexical lifetime. Rebinding and storing it elsewhere are forbidden.
+                if matches!(value.ty, Type::Pointer(_)) || matches!(ty, Some(Type::Pointer(_))) {
+                    ensure!(
+                        self.unsafe_depth > 0
+                            && ty.as_ref() == Some(&value.ty)
+                            && matches!(value.kind, E::Address(_)),
+                        "{loc}: error CSXX2015: a pointer local requires an explicit type and the address of a matching scalar"
+                    );
+                }
+                let ty = ty.as_ref().unwrap_or(&value.ty).clone();
+                let id = self.declare(loc, name, ty.clone())?;
                 Stmt::Expr(store(id, convert(loc, value, ty)?))
             }
             S::Expr(expr) => Stmt::Expr(self.statement_expr(expr)?),
@@ -312,9 +428,12 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 Stmt::For(init, cond, update, body)
             }
+            S::ForEach(ty, name, source, body) => {
+                self.for_each(loc, ty.as_ref(), name, source, body)?
+            }
             S::Return(value) => {
                 terminated = true;
-                let ret = self.definition.method.ret;
+                let ret = self.definition.method.ret.clone();
                 ensure!(
                     value.is_some() == (ret != Void),
                     "{loc}: error CSXX2004: return does not match '{ret}'"
@@ -340,6 +459,11 @@ impl<'a> Checker<'a> {
             }
             S::Empty => Stmt::Block(vec![]),
         };
+        let stmt = if matches!(node.kind, S::Block(_) | S::Unsafe(_) | S::Empty) {
+            stmt
+        } else {
+            Stmt::Located(loc.line, Box::new(stmt))
+        };
         Ok((stmt, terminated))
     }
 
@@ -362,33 +486,67 @@ impl<'a> Checker<'a> {
             A::Integer(text) => numbers::literal(loc, text, false),
             A::Group(inner) => self.expr(inner),
             A::Bool(value) => Ok(constant(Bool, i64::from(*value))),
-            A::String(text) => {
-                ensure!(
-                    !text.contains('\0'),
-                    "{loc}: error CSXX2003: embedded NUL is unsupported"
-                );
-                Ok(Expr {
-                    ty: Type::String,
-                    kind: E::String(text.clone()),
-                })
+            A::Float(text) => numbers::real(loc, text),
+            A::Null => Ok(Expr {
+                ty: Null,
+                kind: E::Null,
+            }),
+            A::String(text) => Ok(Expr {
+                ty: Type::String,
+                kind: E::String(text.clone()),
+            }),
+            A::Member(base, name) => self.member(loc, base, name),
+            A::Index(base, index) => self.index(loc, base, index),
+            A::NewArray(element, length, values) => {
+                self.array(loc, element.as_ref(), length.as_deref(), values)
             }
+            A::NewStruct(name, fields) => self.construct(loc, name, fields),
             A::Name(name) => {
                 let index = self.slot(loc, name)?;
                 Ok(Expr {
-                    ty: self.locals[index],
+                    ty: self.locals[index].clone(),
                     kind: E::Load(index),
                 })
             }
             A::Unary(op, arg) => {
+                if matches!(op.as_str(), "&" | "*") {
+                    ensure!(
+                        self.unsafe_depth > 0,
+                        "{loc}: error CSXX2015: pointer operations require an unsafe block"
+                    );
+                    let value = self.expr(arg)?;
+                    if op == "&" {
+                        let E::Load(slot) = value.kind else {
+                            bail!("{loc}: error CSXX2015: expected a scalar local");
+                        };
+                        ensure!(
+                            (value.ty.numeric() || value.ty == Bool)
+                                && !self.readonly.contains(&slot),
+                            "{loc}: error CSXX2015: expected a mutable scalar local"
+                        );
+                        return Ok(Expr {
+                            ty: Type::Pointer(Box::new(value.ty)),
+                            kind: E::Address(slot),
+                        });
+                    }
+                    let Type::Pointer(inner) = &value.ty else {
+                        bail!("{loc}: error CSXX2015: expected a pointer");
+                    };
+                    return Ok(Expr {
+                        ty: *inner.clone(),
+                        kind: E::Deref(Box::new(value)),
+                    });
+                }
                 if op == "-"
                     && let A::Integer(text) = &arg.kind
                 {
                     return numbers::literal(loc, text, true);
                 }
                 let value = self.expr(arg)?;
-                let ty = value.ty;
+                let ty = value.ty.clone();
                 ensure!(
-                    matches!(op.as_str(), "-" | "+" | "~") && ty.numeric()
+                    matches!(op.as_str(), "-" | "+") && ty.numeric()
+                        || op == "~" && ty.integral()
                         || op == "!" && ty == Bool,
                     "{loc}: error CSXX2007: cannot apply '{op}' to '{ty}'"
                 );
@@ -404,48 +562,37 @@ impl<'a> Checker<'a> {
                 })
             }
             A::Binary(op, lhs, rhs) => binary(loc, op, self.expr(lhs)?, self.expr(rhs)?),
-            A::Assign(name, op, rhs) => {
-                let index = self.slot(loc, name)?;
-                let ty = self.locals[index];
-                let mut value = self.expr(rhs)?;
-                if op != "=" {
-                    let lhs = Expr {
-                        ty,
-                        kind: E::Load(index),
-                    };
-                    value = binary(loc, op.trim_end_matches('='), lhs, value)?;
+            A::Assign(target, op, rhs) => {
+                let target = self.target(target)?;
+                let value = self.expr(rhs)?;
+                if op == "=" {
+                    let value = convert(loc, value, target.ty.clone())?;
+                    Ok(assign(target, None, value, false))
+                } else {
+                    update(loc, target, op.trim_end_matches('='), value, false)
                 }
-                Ok(store(index, convert(loc, value, ty)?))
             }
-            A::Increment(name, inc, prefix) => {
-                let index = self.slot(loc, name)?;
-                let ty = self.locals[index];
+            A::Increment(target, inc, prefix) => {
+                let target = self.target(target)?;
                 ensure!(
-                    ty.numeric(),
+                    target.ty.numeric(),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
-                if *prefix {
-                    let lhs = Expr {
-                        ty,
-                        kind: E::Load(index),
-                    };
-                    Ok(store(
-                        index,
-                        binary(loc, if *inc { "+" } else { "-" }, lhs, constant(ty, 1))?,
-                    ))
-                } else {
-                    Ok(Expr {
-                        ty,
-                        kind: E::PostStep(index, *inc),
-                    })
-                }
+                update(
+                    loc,
+                    target,
+                    if *inc { "+" } else { "-" },
+                    constant(Int, 1),
+                    !*prefix,
+                )
             }
+            A::GenericCall(..) => bail!("{loc}: error CSXX2014: unresolved generic call"),
             A::Call(name, args) => self.call(loc, name, args),
         }
     }
 
     fn call(&self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
-        let first = name.split('.').next().unwrap();
+        let first = name.split(['.', '<']).next().unwrap();
         let class = self.definition.class.as_str();
         ensure!(
             self.find(first).is_none()
@@ -457,22 +604,8 @@ impl<'a> Checker<'a> {
             !name.contains('.') || !self.symbols.contains_key(&(class, first)),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
-        if name == "System.Console.WriteLine"
-            || (name == "Console.WriteLine" && self.definition.using_system)
-        {
-            ensure!(
-                args.len() <= 1,
-                "{loc}: error CSXX2008: WriteLine accepts zero or one argument"
-            );
-            let arg = args.first().map(|a| self.expr(a)).transpose()?;
-            ensure!(
-                !arg.as_ref().is_some_and(|v| v.ty == Void),
-                "{loc}: error CSXX2003: cannot print void"
-            );
-            return Ok(Expr {
-                ty: Void,
-                kind: E::WriteLine(arg.map(Box::new)),
-            });
+        if let Some(result) = self.builtin(loc, name, args)? {
+            return Ok(result);
         }
         let key = name.split_once('.').unwrap_or((class, name));
         let &(index, method) = self
@@ -491,10 +624,10 @@ impl<'a> Checker<'a> {
         let args = args
             .iter()
             .zip(&method.params)
-            .map(|(arg, (_, ty, _))| convert(&arg.loc, self.expr(arg)?, *ty))
+            .map(|(arg, (_, ty, _))| convert(&arg.loc, self.expr(arg)?, ty.clone()))
             .collect::<Result<_>>()?;
         Ok(Expr {
-            ty: method.ret,
+            ty: method.ret.clone(),
             kind: E::Call(index, args),
         })
     }
@@ -507,50 +640,104 @@ fn constant(ty: Type, n: i64) -> Expr {
     }
 }
 
-fn store(index: usize, value: Expr) -> Expr {
+fn local(index: usize, ty: Type) -> Expr {
     Expr {
-        ty: value.ty,
-        kind: E::Store(index, Box::new(value)),
+        ty,
+        kind: E::Load(index),
     }
 }
 
-fn convert(loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+fn store(index: usize, value: Expr) -> Expr {
+    assign(local(index, value.ty.clone()), None, value, false)
+}
+
+fn assign(target: Expr, op: Option<String>, value: Expr, postfix: bool) -> Expr {
+    Expr {
+        ty: target.ty.clone(),
+        kind: E::Assign {
+            target: Box::new(target),
+            op,
+            value: Box::new(value),
+            postfix,
+        },
+    }
+}
+
+// Use the ordinary binary promotion rules, but retain the target as an address.
+// In particular, a[i++] += f() must evaluate the index only once and before f().
+fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Result<Expr> {
+    let ty = target.ty.clone();
+    let result = binary(loc, op, target, value)?;
+    ensure!(
+        result.ty == ty,
+        "{loc}: error CSXX2003: cannot store '{}' in '{ty}'",
+        result.ty
+    );
+    let E::Binary(op, target, value) = result.kind else {
+        unreachable!("an assignment target is never constant")
+    };
+    Ok(assign(*target, Some(op), *value, postfix))
+}
+
+fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if value.ty == ty {
         return Ok(value);
     }
+    if value.ty == Null && ty.reference() {
+        value.ty = ty;
+        return Ok(value);
+    }
     ensure!(
-        value.ty == Int && ty == Long,
+        matches!(
+            (&value.ty, &ty),
+            (Int, Long | Float | Double) | (Long, Float | Double) | (Float, Double)
+        ),
         "{loc}: error CSXX2003: cannot convert '{}' to '{ty}'",
         value.ty
     );
-    match value.kind {
-        E::Const(n) => Ok(constant(Long, n)),
-        _ => Ok(Expr {
-            ty: Long,
-            kind: E::Widen(Box::new(value)),
-        }),
+    if ty == Long
+        && let E::Const(n) = value.kind
+    {
+        return Ok(constant(Long, n));
     }
+    Ok(Expr {
+        ty,
+        kind: E::Widen(Box::new(value)),
+    })
+}
+
+fn common_type(a: &Type, b: &Type) -> Option<Type> {
+    if a == b {
+        return Some(a.clone());
+    }
+    if a.numeric() && b.numeric() {
+        return [Double, Float, Long].into_iter().find(|t| t == a || t == b);
+    }
+    if a == &Null && b.reference() {
+        return Some(b.clone());
+    }
+    if b == &Null && a.reference() {
+        return Some(a.clone());
+    }
+    None
 }
 
 fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
     let ty = if lhs.ty.numeric() && rhs.ty.numeric() {
         if matches!(op, "<<" | ">>" | ">>>") {
             ensure!(
-                rhs.ty == Int,
-                "{loc}: error CSXX2007: shift count must be int"
+                lhs.ty.integral() && rhs.ty == Int,
+                "{loc}: error CSXX2007: shifts require an integer and an int count"
             );
-            lhs.ty
+            lhs.ty.clone()
         } else {
-            let common = if lhs.ty == Long || rhs.ty == Long {
-                Long
-            } else {
-                Int
-            };
-            lhs = convert(loc, lhs, common)?;
-            rhs = convert(loc, rhs, common)?;
+            let common = common_type(&lhs.ty, &rhs.ty).unwrap();
+            lhs = convert(loc, lhs, common.clone())?;
+            rhs = convert(loc, rhs, common.clone())?;
             match op {
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => Bool,
-                "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => common,
+                "+" | "-" | "*" | "/" | "%" => common,
+                "&" | "|" | "^" if common.integral() => common,
                 _ => bail!("{loc}: error CSXX2007: invalid numeric operator '{op}'"),
             }
         }
@@ -558,6 +745,19 @@ fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
         && rhs.ty == Bool
         && matches!(op, "&&" | "||" | "==" | "!=" | "&" | "|" | "^")
     {
+        Bool
+    } else if op == "+"
+        && (lhs.ty == Type::String || rhs.ty == Type::String)
+        && lhs.ty.printable()
+        && rhs.ty.printable()
+    {
+        Type::String
+    } else if matches!(op, "==" | "!=")
+        && let Some(common) = common_type(&lhs.ty, &rhs.ty)
+        && (common.reference() || common == Null)
+    {
+        lhs = convert(loc, lhs, common.clone())?;
+        rhs = convert(loc, rhs, common)?;
         Bool
     } else {
         bail!(

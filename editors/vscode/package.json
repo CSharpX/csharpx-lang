@@ -1,0 +1,80 @@
+{
+  "name": "csharpx",
+  "displayName": "CSharpX",
+  "description": "Language support and native build commands for CSharpX.",
+  "version": "0.2.0",
+  "publisher": "csharpx",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CSharpX/csharpx-lang.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "scripts": { "test": "node --test test/editor.test.js" },
+  "activationEvents": ["onLanguage:csharp", "onLanguage:xml"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Completions and highlighting work in Restricted Mode. Compiler checks and program execution require a trusted workspace.",
+      "restrictedConfigurations": ["csharpx.compilerPath", "csharpx.runArguments"]
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "csharpx",
+        "extensions": [".csxx"],
+        "aliases": ["CSharpX"],
+        "configuration": "./language-configuration.json"
+      },
+      { "id": "xml", "extensions": [".csxxproj"] }
+    ],
+    "grammars": [
+      {
+        "language": "csharpx",
+        "scopeName": "source.csharpx",
+        "path": "./syntaxes/csharpx.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "csharpx.check",
+        "title": "CSharpX: Check Project",
+        "enablement": "isWorkspaceTrusted && (resourceExtname == .csxx || resourceExtname == .csxxproj)"
+      },
+      {
+        "command": "csharpx.run",
+        "title": "CSharpX: Run Project",
+        "enablement": "isWorkspaceTrusted && (resourceExtname == .csxx || resourceExtname == .csxxproj)"
+      }
+    ],
+    "configuration": {
+      "title": "CSharpX",
+      "properties": {
+        "csharpx.compilerPath": {
+          "type": "string",
+          "default": "csxx",
+          "scope": "resource",
+          "description": "Compiler command on PATH or a path to the csxx executable. Use ${workspaceFolder} for a local SDK."
+        },
+        "csharpx.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Run csxx check on file open and save in trusted workspaces."
+        },
+        "csharpx.runArguments": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Arguments passed to the program by CSharpX: Run Project."
+        }
+      }
+    }
+  }
+}

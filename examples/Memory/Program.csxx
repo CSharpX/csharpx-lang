@@ -1,0 +1,21 @@
+using System;
+
+int[] numbers = [7, 35];
+Algorithms.Swap<int>(numbers, 0, 1);
+int total = numbers[0];
+unsafe
+{
+    int *slot = &total;
+    *slot += numbers[1];
+}
+Console.WriteLine(total);
+
+static class Algorithms
+{
+    public static void Swap<T>(T[] items, int left, int right)
+    {
+        T value = items[left];
+        items[left] = items[right];
+        items[right] = value;
+    }
+}

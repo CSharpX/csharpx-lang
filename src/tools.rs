@@ -13,8 +13,15 @@ fn tool(variable: &str, default: &str) -> Command {
     Command::new(env::var_os(variable).unwrap_or_else(|| default.into()))
 }
 
-fn link(ir: &Path, output: &Path, release: bool) -> Result<()> {
-    let status = tool("CSXX_CLANG", "clang")
+fn link(ir: &Path, output: &Path, release: bool, sources: &[PathBuf]) -> Result<()> {
+    // Embed the runtime so a copied csxx executable remains self-contained.
+    let mut runtime = NamedTempFile::new_in(output.parent().unwrap())?;
+    runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
+    let mut clang = tool("CSXX_CLANG", "clang");
+    if !release && !cfg!(windows) {
+        clang.arg("-gline-tables-only");
+    }
+    clang
         .args([
             "-x",
             "ir",
@@ -22,6 +29,16 @@ fn link(ir: &Path, output: &Path, release: bool) -> Result<()> {
             if release { "-O2" } else { "-O0" },
         ])
         .arg(ir)
+        .args(["-x", "c"])
+        .arg(runtime.path())
+        .args(sources);
+    if cfg!(target_os = "linux") {
+        clang.arg("-lm");
+    }
+    if cfg!(all(windows, target_env = "gnu")) {
+        clang.arg("-lshell32");
+    }
+    let status = clang
         .arg("-o")
         .arg(output)
         .status()
@@ -44,10 +61,34 @@ pub fn build(project: &Project, ir: &str, release: bool) -> Result<PathBuf> {
     let name = format!("{}{}", project.name, env::consts::EXE_SUFFIX);
     let executable = bin.join(&name);
     let staged = work.path().join(name);
-    link(ll.path(), &staged, release)?;
+    link(ll.path(), &staged, release, &project.native_sources)?;
+    if cfg!(target_os = "macos") && !release {
+        // Clang runs dsymutil before discarding its temporary object files.
+        // Keep the line tables next to the final binary. Only replace files
+        // emitted by dsymutil, even if the destination already exists.
+        let bundle = format!("{}.dSYM", project.name);
+        let symbols = work.path().join(&bundle);
+        if symbols.is_dir() {
+            install_symbols(&symbols, &bin.join(bundle))?;
+        }
+    }
     ll.persist(obj.join(format!("{}.ll", project.name)))?;
     fs::rename(staged, &executable)?;
     Ok(executable)
+}
+
+fn install_symbols(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir_all(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            install_symbols(&entry.path(), &target)?;
+        } else {
+            fs::rename(entry.path(), target)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn doctor() -> Result<()> {
@@ -78,7 +119,14 @@ pub fn doctor() -> Result<()> {
         &ll,
         "define i32 @main() {\n  %a = alloca i32\n  store i32 0, ptr %a\n  ret i32 0\n}\n",
     )?;
-    link(&ll, &work.path().join("probe"), true)?;
+    link(
+        &ll,
+        &work
+            .path()
+            .join(format!("probe{}", env::consts::EXE_SUFFIX)),
+        true,
+        &[],
+    )?;
     println!("LLVM IR compilation and native linking passed.");
     Ok(())
 }
@@ -114,7 +162,7 @@ fn formatted(input: &[u8]) -> Result<Vec<u8>> {
 
 pub fn format(project: &Project, check: bool) -> Result<()> {
     let mut changes = Vec::new();
-    for path in &project.files {
+    for path in &project.own_files {
         let input = fs::read(path)?;
         let result = formatted(&input)?;
         if input != result {

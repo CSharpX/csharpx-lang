@@ -4,30 +4,90 @@
 
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [Contributing](docs/CONTRIBUTING.md)
 
-CSharpX is an experimental native language built around C# syntax. Its compiler, `csxx`, is written in Rust. It parses `.csxx` files, type-checks them and emits LLVM IR directly. Clang optimizes and links a host executable. Neither the compiler nor the resulting program requires .NET, CIL or a JIT.
+[Language guide](docs/language.md) · [Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
 
-The prototype supports a small subset of C# 14 for console programs and integer computation. It provides `Console.WriteLine` as a built-in operation. Managed objects, NuGet packages and the full .NET API are outside the current scope.
+CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
+
+The 0.2 preview implements a subset of C# 14. You can build command-line tools, define value types, specialize static generic methods and call C functions. The preview uses process-lifetime storage for arrays and dynamic strings. Long-running applications and full .NET compatibility are outside its current scope.
 
 ```csharp
 using System;
 
-long total = 0;
-for (int n = 1; n <= 100; n++)
+double[] samples = [3, 4];
+double sum = 0;
+foreach (double x in samples)
 {
-    total += n;
+    sum += x * x;
 }
-Console.WriteLine(total);
+Console.WriteLine("Distance: " + Math.Sqrt(sum));
 ```
 
-Save this as `Sum.csxx`. Running `csxx run Sum.csxx --release` prints `5050`.
+Save this as `Distance.csxx` and run `csxx run Distance.csxx`. It prints `Distance: 5`.
+
+## Get the preview SDK
+
+Download a platform artifact from a successful [CI run](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml). Extract the artifact and the SDK ZIP inside it. Add the SDK's `bin` directory to your `PATH` or use `./bin/csxx` directly. Each archive contains a host compiler, examples and license notices. The Linux artifact also includes the platform-independent VS Code extension.
+
+**Cargo is only needed to build the compiler from source.** Compiling CSharpX projects requires Clang 15+ with the system headers and linker. Formatting also needs `clang-format`.
+
+| Host | Tools |
+| --- | --- |
+| macOS | Xcode Command Line Tools |
+| Linux | Clang and a C development environment, e.g. `clang build-essential` on Ubuntu |
+| Windows x64 | LLVM on `PATH` and the Visual Studio C++ Build Tools with the Windows SDK. Use a developer shell. |
+
+Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to choose a tool by path. Run `csxx doctor` to check the installation.
+
+## Try the examples
+
+Run these commands in the extracted SDK or the repository root with `csxx` on `PATH`.
+
+```sh
+csxx run examples/Hello
+csxx run examples/Measure -- report.txt
+csxx test examples/Measure/Geometry
+csxx run examples/Memory
+csxx run examples/Native
+csxx run examples/Primes --release
+```
+
+- [Measure](examples/Measure) reads two coordinates. Enter `3` and `4` on separate lines to see `Distance from origin: 5`. It writes the result to a new UTF-8 file if a path is supplied. The [Geometry library](examples/Measure/Geometry) includes two tests.
+- [Memory](examples/Memory) swaps two array elements with `Swap<int>` and updates a local through a pointer. It prints `42`.
+- [Native](examples/Native) calls a C function linked into the executable. It prints `6`.
+- [Primes](examples/Primes) counts primes up to one million. It prints `78498`.
+
+## Create a project
+
+```sh
+csxx new App
+csxx new --lib MathKit
+csxx add MathKit/MathKit.csxxproj --project App
+csxx test MathKit
+csxx check App
+csxx run App
+csxx build App --release
+```
+
+Open `App/Program.csxx` and replace its contents with `System.Console.WriteLine(MathKitLibrary.Add(19, 23));`. Run `csxx run App` again to print `42`. See the [project format and test conventions](docs/language.md#projects-and-tests) for details.
+
+| Command | Result |
+| --- | --- |
+| `csxx new [--lib] <directory>` | Create a console application or source library |
+| `csxx add <library.csxxproj> [--project path]` | Add a local project reference |
+| `csxx check [path]` | Check syntax and types without Clang |
+| `csxx emit-ir [path]` | Print LLVM IR without debug metadata |
+| `csxx build [path] [--release]` | Build a native executable, retaining the IR |
+| `csxx run [path] [--release] [-- args...]` | Compile, run and propagate the exit status |
+| `csxx test [path] [--release]` | Build and execute the project's native tests |
+| `csxx fmt [path] [--check]` | Format the project's own sources or check formatting |
+| `csxx doctor` | Check tool versions, native compilation and linking |
+
+A path can be a single `.csxx` file, a `.csxxproj` file or a directory with one project. Omitting the path selects the current directory. The default build writes `bin/Debug/App` and `obj/Debug/App.ll`. Optimized builds use `Release` and `-O2`. Windows executables end in `.exe`.
 
 ## Build from source
 
-Cargo builds the Rust compiler. Once you have `csxx`, you can build CSharpX projects with just `csxx`, Clang and the system linker.
-
-Use a current stable Rust toolchain, a C compiler for Tree-sitter, Clang 15+ and a system linker on 64-bit macOS or Linux. On macOS install Xcode Command Line Tools. On Ubuntu 24.04 install `build-essential clang`. Formatting also uses `clang-format`.
+Install current stable Rust with Cargo and the host tools listed above.
 
 ```sh
 git clone https://github.com/CSharpX/csharpx-lang.git
@@ -36,73 +96,11 @@ cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 csxx doctor
 csxx run examples/Hello
-csxx run examples/Primes --release
 ```
 
-The examples print `Hello, CSharpX!` and `78498`. For a persistent local installation, run `cargo install --path . --locked`. Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to select a tool by path.
+In PowerShell, use `$env:PATH = "$PWD\target\release;$env:PATH"` for the PATH step. For a persistent local installation, run `cargo install --path . --locked`.
 
-## Start a project
-
-```sh
-csxx new Hello
-cd Hello
-csxx check
-csxx fmt --check
-csxx emit-ir
-csxx build --release
-./bin/Release/Hello
-```
-
-| Command | Result |
-| --- | --- |
-| `csxx new <directory>` | Create a `.csxxproj` file and `Program.csxx` without overwriting existing files |
-| `csxx check [path]` | Check syntax and types without running Clang |
-| `csxx emit-ir [path]` | Print unoptimized LLVM IR |
-| `csxx build [path] [--release]` | Generate a native executable and keep the LLVM IR |
-| `csxx run [path] [--release]` | Build, run and propagate the program's exit status |
-| `csxx fmt [path] [--check]` | Format source files or check formatting without changes |
-| `csxx doctor` | Report tool versions and test native compilation and linking |
-
-A path may be a single source file, a project file or a directory containing exactly one project. Omitting it selects the current directory. The [Primes example](examples/Primes) shows how to call a static method from another file.
-
-```xml
-<Project Sdk="CSharpX.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <LangVersion>14.0</LangVersion>
-    <AssemblyName>Hello</AssemblyName>
-  </PropertyGroup>
-</Project>
-```
-
-`csxx` reads this XML itself. The property group and each property are optional. The language version identifies the syntax baseline. Source discovery recursively includes `*.csxx` and skips hidden directories, symlinks, `bin` and `obj`. Unsupported settings are errors. There is no MSBuild evaluation.
-
-| Profile | Native executable | Unoptimized IR | Clang |
-| --- | --- | --- | --- |
-| Default | `bin/Debug/Hello` | `obj/Debug/Hello.ll` | `-O0` |
-| `--release` | `bin/Release/Hello` | `obj/Release/Hello.ll` | `-O2` |
-
-## Language coverage
-
-- Top-level statements or a single parameterless `static void Main()` or `static int Main()`.
-- Classes as containers for static methods, positional parameters, recursion and expression-bodied methods.
-- Initialized `int`, `long` and `bool` locals, `var` inference and implicit widening from `int` to `long`.
-- Arithmetic, bitwise operators, shifts, comparisons, short-circuit logic, assignment and increments.
-- Blocks, `if`/`else`, `for`, `while`, `break`, `continue` and `return`.
-- `System.Console.WriteLine` accepts no argument, a scalar or a string literal. With `using System;`, the short form works.
-
-Arrays, object instances, general-purpose strings, user-defined value types, namespaces, overloading, generics, exceptions and async are still pending. Out-of-scope constructs can produce a diagnostic even when valid in C#. Runtime division errors terminate the process with a diagnostic. No managed exceptions are generated.
-
-The workspace includes VS Code language associations and check/run tasks for files beside a project manifest. A dedicated language server and source debugger remain on the [roadmap](docs/design.md#roadmap).
-
-## Verification
-
-```sh
-cargo test --locked
-python3 benchmarks/compare.py
-```
-
-The [benchmark](benchmarks/compare.py) checks the answer before comparing whole-process timings for the same prime-counting algorithm in [CSharpX](examples/Primes) and [Rust](benchmarks/primes.rs). This measures one workload, including startup and output. Performance on other workloads remains an open question.
+See [Contributing](docs/CONTRIBUTING.md) for tests, [source debugging](docs/CONTRIBUTING.md#debug-a-csharpx-program), benchmarks and packaging. The [editor guide](editors/vscode/README.md) covers VSIX installation, project diagnostics, completion and the standalone language server.
 
 ## License
 

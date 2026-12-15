@@ -1,0 +1,28 @@
+using System;
+
+public struct Point
+{
+    public double X, Y;
+}
+
+public static class Geometry
+{
+    public static double Distance(Point point)
+    {
+        double[] coordinates = [point.X, point.Y];
+        double sum = 0;
+        foreach (double value in coordinates)
+        {
+            sum += value * value;
+        }
+        return Math.Sqrt(sum);
+    }
+
+    public static bool TestDistance()
+    {
+        Point p = new Point { X = 3, Y = 4 };
+        return Distance(p) == 5;
+    }
+
+    public static bool TestOrigin() => Distance(new Point()) == 0;
+}

@@ -3,12 +3,15 @@ pub use crate::ast::Type;
 
 #[derive(Debug)]
 pub struct Program {
-    pub entry: usize,
+    pub entry: Option<usize>,
     pub functions: Vec<Function>,
+    pub structs: Vec<crate::ast::Struct>,
 }
 
 #[derive(Debug)]
 pub struct Function {
+    pub source: Option<(String, crate::ast::Loc)>,
+    pub external: Option<String>,
     pub ret: Type,
     pub param_count: usize, // params occupy the first N local slots
     pub locals: Vec<Type>,
@@ -17,6 +20,7 @@ pub struct Function {
 
 #[derive(Debug)]
 pub enum Stmt {
+    Located(usize, Box<Stmt>),
     Block(Vec<Stmt>),
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
@@ -35,14 +39,41 @@ pub struct Expr {
 
 #[derive(Debug)]
 pub enum ExprKind {
-    Const(i64),     // Bool 0/1, Int or Long
-    String(String), // literal argument for WriteLine only
+    Const(i64),
+    Float(f64),
+    String(String),
+    Null,
     Load(usize),
-    Widen(Box<Expr>),         // sign-extend int to long
-    Unary(String, Box<Expr>), // -, ~, !
+    Address(usize),
+    Deref(Box<Expr>),
+    Widen(Box<Expr>),
+    Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
-    Store(usize, Box<Expr>), // local init & assignment, evaluates to new value
-    PostStep(usize, bool),   // evaluates to old value, increment if true
+    Length(Box<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Array(Box<Expr>, Vec<Expr>),
+    Struct(Vec<(usize, Expr)>),
+    Field(Box<Expr>, usize),
+    Assign {
+        target: Box<Expr>,
+        op: Option<String>,
+        value: Box<Expr>,
+        postfix: bool,
+    },
     Call(usize, Vec<Expr>),
-    WriteLine(Option<Box<Expr>>),
+    Builtin(Builtin, Vec<Expr>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Builtin {
+    Print { newline: bool, stderr: bool },
+    ReadLine,
+    Parse,
+    ReadFile,
+    WriteFile { append: bool },
+    FileExists,
+    Sqrt,
+    Abs,
+    Min,
+    Max,
 }

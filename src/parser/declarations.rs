@@ -88,12 +88,14 @@ impl Reader<'_> {
 
     fn interfaces(&self, node: Node) -> Result<Vec<(Loc, String)>> {
         let children = parts(node);
-        let mut pairs = children.chunks_exact(2);
-        let mut interfaces = vec![];
-        for pair in &mut pairs {
+        let (pairs, remainder) = children.as_chunks::<2>();
+        if pairs.is_empty() || !remainder.is_empty() {
+            return Err(self.unsupported(node));
+        }
+        let mut interfaces = Vec::with_capacity(pairs.len());
+        for &[punctuation, item] in pairs {
             let separator = if interfaces.is_empty() { ":" } else { "," };
-            let item = pair[1];
-            if pair[0].kind() != separator
+            if punctuation.kind() != separator
                 || !matches!(item.kind(), "identifier" | "qualified_name")
             {
                 return Err(self.unsupported(node));
@@ -102,9 +104,6 @@ impl Reader<'_> {
                 return Err(self.unsupported(item));
             };
             interfaces.push((self.loc(item), name));
-        }
-        if interfaces.is_empty() || !pairs.remainder().is_empty() {
-            return Err(self.unsupported(node));
         }
         Ok(interfaces)
     }

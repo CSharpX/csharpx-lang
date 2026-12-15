@@ -1,0 +1,333 @@
+//! Asynchronous I/O must make progress even when all compute workers are
+//! occupied. The test programs run in separate processes with hard deadlines.
+use std::{
+    env::consts::EXE_SUFFIX,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+fn build(root: &Path, source: &str, release: bool) -> PathBuf {
+    fs::write(root.join("Files.csxx"), source).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(root)
+        .args(["build", "Files.csxx"])
+        .args(release.then_some("--release"))
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let profile = if release { "Release" } else { "Debug" };
+    root.join(format!("bin/{profile}/Files{EXE_SUFFIX}"))
+}
+
+fn run(exe: &Path, cwd: &Path, workers: &str, files: &str, jobs: &str) -> Output {
+    let mut child = Command::new(exe)
+        .current_dir(cwd)
+        .env("CSXX_WORKERS", workers)
+        .env("CSXX_FILE_WORKERS", files)
+        .env("CSXX_MAX_JOBS", jobs)
+        .env("CSXX_GC_STRESS", "1")
+        .env("CSXX_GC_STATS", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("file task stalled with {workers} compute and {files} file worker(s)");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+fn success(out: Output, expected: &str) {
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    assert_eq!(out.stdout, expected.as_bytes());
+}
+
+#[test]
+fn detached_jobs_complete_and_cross_thread_results_survive_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = include_str!("native/file_async.csxx");
+    for release in [false, true] {
+        let exe = build(dir.path(), source, release);
+        for workers in ["1", "4"] {
+            let cwd = dir.path().join(format!("work-{release}-{workers}"));
+            fs::create_dir(&cwd).unwrap();
+            success(run(&exe, &cwd, workers, workers, "65536"), "files OK\n");
+            for i in 0..24 {
+                assert_eq!(
+                    fs::read_to_string(cwd.join(format!("detached-{i}"))).unwrap(),
+                    format!("final {i}")
+                );
+            }
+        }
+    }
+}
+
+const BLOCKED: &str = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+int active = 0;
+var blocker = Task.Run(() => {
+    Interlocked.Increment(ref active);
+    while (!stop.IsCancellationRequested) Thread.Sleep(1);
+    return 23;
+});
+try {
+    while (active == 0) Thread.Sleep(1);
+    // The only compute thread remains busy until the finally below.
+    await File.WriteAllTextAsync("test.txt", "a");
+    await File.AppendAllTextAsync("test.txt", "b");
+    if (await File.ReadAllTextAsync("test.txt") != "ab") return 1;
+} finally {
+    stop.Cancel();
+}
+Console.WriteLine(await blocker);
+return 0;
+"#;
+
+#[test]
+fn a_blocked_compute_worker_does_not_block_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path(), BLOCKED, true);
+    success(run(&app, dir.path(), "1", "1", "2"), "23\n");
+}
+
+const ADMISSION: &str = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+var blocker = Task.Run(() => {
+    while (!stop.IsCancellationRequested) Thread.Sleep(1);
+});
+try {
+    try { File.WriteAllTextAsync("victim", "bad"); return 1; }
+    catch (InvalidOperationException error) {}
+    if (File.Exists("victim")) return 2;
+    var canceled = new CancellationTokenSource();
+    canceled.Cancel();
+    var read = File.ReadAllTextAsync("absent", canceled.Token);
+    if (!read.IsCompleted) return 3;
+    try { await read; return 4; }
+    catch (OperationCanceledException error) {}
+} finally {
+    stop.Cancel();
+}
+await blocker;
+await File.WriteAllTextAsync("ok", "recovered");
+Console.WriteLine(await File.ReadAllTextAsync("ok"));
+return 0;
+"#;
+
+#[test]
+fn file_jobs_use_the_shared_capacity_limit_and_release_it_on_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(dir.path(), ADMISSION, true);
+    success(run(&app, dir.path(), "1", "1", "1"), "recovered\n");
+    for invalid in ["0", "33", "-1", "x"] {
+        let out = run(&app, dir.path(), "1", invalid, "1");
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr)
+                .contains("CSXX_FILE_WORKERS must be between 1 and 32"),
+            "{out:?}"
+        );
+    }
+}
+
+const FORMATS: &str = r#"using System;
+using System.IO;
+using System.Threading;
+
+int failures = 0;
+string missing = null;
+try { File.ReadAllTextAsync(missing); }
+catch (ArgumentNullException e) { failures++; }
+try { File.WriteAllTextAsync("", "ignored"); }
+catch (ArgumentException e) { failures++; }
+CancellationToken token = null;
+try { File.AppendAllTextAsync("unchanged", "x", token); }
+catch (ArgumentNullException e) { failures++; }
+if (File.Exists("unchanged")) return 1;
+var invalidPath = File.ReadAllTextAsync("nul\0path");
+try { await invalidPath; }
+catch (ArgumentException e) { failures++; }
+var invalidInput = File.ReadAllTextAsync("invalid.bin");
+try { await invalidInput; }
+catch (IOException e) { failures++; }
+var invalidParent = File.WriteAllTextAsync("no-such-dir/file", "x");
+try { await invalidParent; }
+catch (IOException e) { failures++; }
+Console.WriteLine(failures);
+
+var data = await File.ReadAllTextAsync("in.txt");
+await File.WriteAllTextAsync("file ★.txt", data);
+await File.AppendAllTextAsync("file ★.txt", "\0tail");
+if (File.ReadAllText("file ★.txt") != data + "\0tail") return 2;
+await File.WriteAllTextAsync("null.txt", "overwritten");
+await File.WriteAllTextAsync("null.txt", null);
+await File.AppendAllTextAsync("null.txt", null);
+if (await File.ReadAllTextAsync("null.txt") != "") return 3;
+Console.WriteLine("OK");
+return 0;
+"#;
+
+#[test]
+fn file_errors_are_catchable_and_utf8_roundtrips_across_chunk_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first scalar straddles a 16 KiB read, later ones straddle writes.
+    let text = format!("{}🚀\0{}\r\n", "X".repeat(16380), "🦀".repeat(17000));
+    fs::write(dir.path().join("in.txt"), format!("\u{feff}{text}")).unwrap();
+    fs::write(dir.path().join("invalid.bin"), b"hello\xff").unwrap();
+    for release in [false, true] {
+        let app = build(dir.path(), FORMATS, release);
+        success(run(&app, dir.path(), "1", "1", "65536"), "6\nOK\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("file ★.txt")).unwrap(),
+            format!("{text}\0tail")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancellation_while_queued_does_not_open_or_truncate_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(
+        dir.path(),
+        r#"using System;
+using System.IO;
+using System.Threading;
+
+var source = new CancellationTokenSource();
+var first = File.ReadAllTextAsync("held.pipe");
+var queued = File.WriteAllTextAsync("victim", "bad", source.Token);
+source.Cancel();
+if (first.IsCompleted || queued.IsCompleted) return 1;
+File.WriteAllText("held.pipe", "release");
+if (await first != "release") return 2;
+try { await queued; return 3; }
+catch (OperationCanceledException e) { Console.WriteLine("canceled"); }
+return 0;
+"#,
+        true,
+    );
+    fs::write(dir.path().join("victim"), "safe").unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(dir.path())
+            .arg("held.pipe")
+            .status()
+            .unwrap()
+            .success()
+    );
+    success(run(&app, dir.path(), "1", "1", "2"), "canceled\n");
+    assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"safe");
+}
+
+#[test]
+fn qualified_file_calls_work_without_task_imports_and_bad_signatures_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(
+        dir.path(),
+        r#"await System.IO.File.WriteAllTextAsync("test", "42");
+System.Console.WriteLine(await System.IO.File.ReadAllTextAsync("test"));"#,
+        false,
+    );
+    success(run(&app, dir.path(), "1", "1", "1"), "42\n");
+    for (code, statement) in [
+        ("CSXX2008", r#"await File.ReadAllTextAsync();"#),
+        ("CSXX2008", r#"await File.WriteAllTextAsync("x");"#),
+        (
+            "CSXX2008",
+            r#"await File.ReadAllTextAsync("x", null, null);"#,
+        ),
+        ("CSXX2003", r#"await File.ReadAllTextAsync("x", 42);"#),
+        ("CSXX2003", r#"await File.AppendAllTextAsync("x", 42);"#),
+        ("CSXX2003", r#"Task<int> t = File.ReadAllTextAsync("x");"#),
+        (
+            "CSXX2003",
+            r#"var x = await File.WriteAllTextAsync("x", "y");"#,
+        ),
+        (
+            "CSXX2024",
+            r#"class P { static void Main() { await File.ReadAllTextAsync("x"); } }"#,
+        ),
+    ] {
+        fs::write(
+            dir.path().join("Bad.csxx"),
+            format!("using System.IO; using System.Threading.Tasks;\n{statement}"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(code),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
+fn line_endings_snapshot_bom_empty_files_and_cancelled_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+var stop = new CancellationTokenSource();
+var input = await File.ReadAllLinesAsync("input", stop.Token);
+if (input.Length != 5 || input[0].Length != 16381 || input[1] != "🚀" ||
+    input[2] != "" || input[3] != "last\0part" || input[4] != "z") return 1;
+string[] rows = { "old", null, "", "🦀\0" };
+var write = File.WriteAllLinesAsync("out", rows, stop.Token);
+rows[0] = "changed";
+await write;
+await File.AppendAllLinesAsync("out", new string[] { "tail" });
+await File.WriteAllLinesAsync("empty", new string[0]);
+if ((await File.ReadAllLinesAsync("empty")).Length != 0) return 2;
+stop.Cancel();
+try { await File.AppendAllLinesAsync("out", rows, stop.Token); return 3; }
+catch (OperationCanceledException e) {}
+try { File.WriteAllLinesAsync("out", null); return 4; }
+catch (ArgumentNullException e) {}
+var read = File.ReadAllLinesAsync("out");
+var result = await Task.WhenAll(read, read);
+if (result[0] != result[1] || result[1].Length != 5) return 5;
+Console.WriteLine("verified");
+return 0;"#;
+    let path = dir.path();
+    fs::write(
+        path.join("input"),
+        format!("\u{feff}{}\r\n🚀\r\rlast\0part\nz", "a".repeat(16381)),
+    )
+    .unwrap();
+    for release in [false, true] {
+        let app = build(path, source, release);
+        // A group needs no extra compute slot, even when it observes duplicates.
+        success(run(&app, path, "1", "1", "1"), "verified\n");
+        let expected = "old\n\n\n🦀\0\ntail\n";
+        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+        assert_eq!(
+            fs::read_to_string(path.join("out")).unwrap(),
+            expected.replace('\n', newline)
+        );
+    }
+}

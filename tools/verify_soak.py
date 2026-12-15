@@ -127,6 +127,7 @@ def run(binary, args, workers, stress):
     # Capacity rejection has its own regressions. Exercise normal admission
     # even if the caller just ran a test with intentionally tiny limits.
     env.pop("CSXX_MAX_JOBS", None)
+    env["CSXX_FILE_WORKERS"] = "1"
     env.pop("CSXX_QUEUE_TIMEOUT_MS", None)
     label = f"workers={workers} stress={stress}"
     print(f"Starting {label}", flush=True)

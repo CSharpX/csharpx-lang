@@ -13,7 +13,7 @@ pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
 pub const TASK: &str = "System.Threading.Tasks.Task";
 pub const TOKEN: &str = "System.Threading.CancellationToken";
 pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
-const CANCELED: &str = "System.OperationCanceledException";
+pub const CANCELED: &str = "System.OperationCanceledException";
 pub const INTERLOCKED: &str = "System.Threading.Interlocked";
 pub const THREAD: &str = "System.Threading.Thread";
 pub const JSON_ELEMENT: &str = "System.Text.Json.JsonElement";
@@ -233,4 +233,37 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         files.extend(units);
     }
     Ok(())
+}
+
+// The discriminants match the mode argument in runtime/files.c.
+#[derive(Debug, Clone, Copy)]
+pub enum FileOp {
+    ReadText = 0,
+    WriteText,
+    AppendText,
+    ReadLines,
+    WriteLines,
+    AppendLines,
+}
+
+impl FileOp {
+    pub fn parse(method: &str) -> Option<Self> {
+        Some(match method {
+            "ReadAllTextAsync" => Self::ReadText,
+            "WriteAllTextAsync" => Self::WriteText,
+            "AppendAllTextAsync" => Self::AppendText,
+            "ReadAllLinesAsync" => Self::ReadLines,
+            "WriteAllLinesAsync" => Self::WriteLines,
+            "AppendAllLinesAsync" => Self::AppendLines,
+            _ => return None,
+        })
+    }
+
+    pub fn read(self) -> bool {
+        matches!(self, Self::ReadText | Self::ReadLines)
+    }
+
+    pub fn lines(self) -> bool {
+        matches!(self, Self::ReadLines | Self::WriteLines | Self::AppendLines)
+    }
 }

@@ -32,6 +32,8 @@ declare ptr @csxx_task_start_shared(ptr, i32, ptr, i64, i64, i64, i32)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
 declare ptr @csxx_task_start_http(ptr, i32, ptr, i64, i32)
+declare ptr @csxx_when(ptr, i32, i64, ptr, i64)
+declare ptr @csxx_file_async(i32, ptr, ptr, ptr, i64)
 declare i64 @csxx_task_wait(ptr)
 declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
@@ -209,6 +211,62 @@ impl Emitter {
             Cancelled => {
                 let flag = self.value(format_args!("call i32 @csxx_cancelled(ptr {})", values[0]));
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
+            WhenAll | WhenAny => {
+                let any = i32::from(matches!(op, WhenAny));
+                let (size, layout) = match result {
+                    Type::Task(inner) if any == 0 && **inner != Type::Void => {
+                        let Type::Array(element) = inner.as_ref() else {
+                            unreachable!()
+                        };
+                        (super::stride(element), self.reference_layout(element))
+                    }
+                    _ => ("0".to_owned(), "null".to_owned()),
+                };
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_when(ptr {}, i32 {any}, i64 {size}, ptr {layout}, i64 {canceled})",
+                    values[0]));
+                self.checked_pointer(&task);
+                task
+            }
+            FileAsync(operation) => {
+                let path = &values[0];
+                self.check_null(path, "System.ArgumentNullException", "null file path");
+                let length = self.value(format_args!("call i32 @csxx_strlen(ptr {path})"));
+                let empty = self.value(format_args!("icmp eq i32 {length}, 0"));
+                self.fault_if(&empty, "System.ArgumentException", "empty file path");
+                let mode = operation as i32;
+                let (contents, last) = if operation.read() {
+                    ("null", 1)
+                } else {
+                    if operation.lines() {
+                        self.check_null(
+                            &values[1],
+                            "System.ArgumentNullException",
+                            "null line array",
+                        );
+                    }
+                    (values[1].as_str(), 2)
+                };
+                let token = if let Some(arg) = values.get(last) {
+                    self.check_null(
+                        arg,
+                        "System.ArgumentNullException",
+                        "null cancellation token",
+                    );
+                    arg.as_str()
+                } else {
+                    "null"
+                };
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!("call ptr @csxx_file_async(i32 {mode}, ptr {path}, ptr {contents}, ptr {token}, i64 {canceled})"));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
             }
             Spawn(id) => {
                 self.workers.insert(id);

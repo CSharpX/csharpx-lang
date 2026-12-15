@@ -109,6 +109,105 @@ fn wait_op(loc: &Loc, task: Expr, discard: bool, op: Builtin) -> Result<Expr> {
 }
 
 impl Checker<'_> {
+    pub(super) fn task_group(
+        &mut self,
+        loc: &Loc,
+        method: &str,
+        types: Option<&[Type]>,
+        args: &[ast::Expr],
+    ) -> Result<Expr> {
+        let explicit = match types {
+            None => None,
+            Some([ty]) => {
+                self.validate_type(loc, &Type::Task(Box::new(ty.clone())))?;
+                Some(ty)
+            }
+            _ => bail!("{loc}: error CSXX2024: Task.{method}<T> takes one type argument"),
+        };
+        // A collection expression supplies the expanded elements directly:
+        // [null] is one null task, whereas null by itself denotes a null vector.
+        let (args, collection) = match args {
+            [
+                ast::Expr {
+                    qualifier: Some(ast::Qualifier::Collection),
+                    kind: A::NewArray(None, None, items),
+                    ..
+                },
+            ] => (items.as_slice(), true),
+            _ => (args, false),
+        };
+        let mut values = args
+            .iter()
+            .map(|arg| match arg.kind {
+                // Both permissible parameter types are references. Delay
+                // choosing the task or vector overload until all are bound.
+                A::Default(None) => Ok(Expr {
+                    ty: Null,
+                    kind: E::Null,
+                }),
+                _ => self.expr(arg),
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // A single task vector (or null literal) binds in normal form.
+        // A single handle still goes through the expanded params overload.
+        let vector = !collection
+            && matches!(values.as_slice(), [v] if matches!(v.ty, Type::Array(_) | Null));
+        let mut inferred = None;
+        for (arg, value) in args.iter().zip(&values) {
+            let ty = match &value.ty {
+                Null => continue,
+                Type::Array(item) if vector => item.as_ref(),
+                ty => ty,
+            };
+            let Type::Task(result) = ty else {
+                bail!(
+                    "{}: error CSXX2024: Task.{method} expects task arguments or one task sequence, found '{}'",
+                    arg.loc,
+                    value.ty
+                )
+            };
+            if let Some(expected) = explicit {
+                ensure!(
+                    result.as_ref() == expected,
+                    "{}: error CSXX2024: Task.{method}<{expected}> requires Task<{expected}> elements, found '{ty}'",
+                    arg.loc
+                );
+            }
+            // Task<T> is invariant. Two different result types can only
+            // use the non-generic overload, even for numeric results.
+            inferred = Some(match inferred {
+                Some(previous) if previous != result.as_ref() => &Void,
+                _ => result.as_ref(),
+            });
+        }
+        let result = explicit.or(inferred).cloned().unwrap_or(Void);
+        let item = Type::Task(Box::new(result.clone()));
+        let array = Type::Array(Box::new(item.clone()));
+        let input = if vector {
+            self.convert(loc, values.pop().unwrap(), array)?
+        } else {
+            let length = constant(Int, values.len() as i64);
+            let values = values
+                .into_iter()
+                .map(|v| self.convert(loc, v, item.clone()))
+                .collect::<Result<_>>()?;
+            Expr {
+                ty: array,
+                kind: E::Array(Box::new(length), values),
+            }
+        };
+        let op = if method == "WhenAll" {
+            Builtin::WhenAll
+        } else {
+            Builtin::WhenAny
+        };
+        Ok(Expr {
+            ty: Type::task_group(method, result),
+            kind: E::Builtin(op, vec![input]),
+        })
+    }
+
     pub(super) fn task_run(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
         let [target] = args else {
             bail!("{loc}: error CSXX2024: Task.Run expects a method group or worker lambda");

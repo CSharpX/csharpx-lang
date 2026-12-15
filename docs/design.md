@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.14 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.15 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -104,6 +104,10 @@ A cancellation source owns a read-only token field. Capturing a source recreates
 
 Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-wide lock protects the compute queue, deadlines, waiters and capacity. Native threads are joined at normal shutdown. Object identities use atomics. Console calls use stream locks. The [HTTP completion loop](http-async.md) submits each finished request to the compute queue once. Normal shutdown waits for outstanding transfers before stopping the loop. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
+[Group signals](../runtime/groups.c) observe native jobs under the same scheduler lock. Each observer records a position and a native notification target. The owner's managed group keeps the corresponding input handles alive. A single completion can publish several groups or a chain of groups. An iterative queue processes these notifications before a waiter consumes its signal. Releasing the final completion flag is the last access to that job. Only the owner adopts input graphs and materializes ordered results. An abandoned group unlinks its subscriptions during GC.
+
+[File workers](../runtime/files.c) have their own bounded queue consumers. The launcher copies text, paths and cancellation state into a private job heap. For line writes, it flattens a snapshot with host line endings before queueing the job. A file worker performs blocking I/O, closes the stream and uses the same completion path as a compute job. No extra compute job waits on the file. [File semantics](file-async.md) describe error and cancellation boundaries.
+
 ## Text and HTTP
 
 The [native text operations](../runtime/csxx.c) search the UTF-8 byte representation of validated strings. The runtime uses a bounded short-pattern search or a Knuth-Morris-Pratt prefix table for longer patterns. Splitting counts the matches to size the result array and records a tracing map for its string elements. Substring indices count UTF-16 code units. The runtime rejects a boundary inside a non-BMP scalar to keep the result valid UTF-8. `Parse` and `TryParse` share an integer decoder. The latter writes to caller storage and reports failure as a boolean.
@@ -143,16 +147,16 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 ## Roadmap
 
-The 0.14 preview is an implementation milestone. The last column records work that remains open.
+The 0.15 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | UTF-8 files with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Streaming and asynchronous file I/O |
+| I/O | Asynchronous text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Streaming, binary buffers and additional encodings |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, cooperative cancellation, shared worker captures and atomic updates | Managed graph sharing, general synchronization and task combinators |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

@@ -751,6 +751,10 @@ impl<'a> Checker<'a> {
             }
             A::Index(base, index) => self.index(loc, base, index),
             A::NewArray(element, length, values) => {
+                ensure!(
+                    !matches!(node.qualifier, Some(ast::Qualifier::Collection)),
+                    "{loc}: error CSXX1002: a collection argument requires a supported target type"
+                );
                 self.array(loc, element.as_ref(), length.as_deref(), values)
             }
             A::NewInstance(Type::Struct(name), args, fields) => {
@@ -959,6 +963,11 @@ impl<'a> Checker<'a> {
         {
             return Ok(result);
         }
+        if matches!(qualifier, Some(ast::Qualifier::Type(_)))
+            && let Some((crate::stdlib::TASK, method @ ("WhenAll" | "WhenAny"))) = explicit
+        {
+            return self.task_group(loc, method, type_args, args);
+        }
         if type_args.is_none() && matches!(qualifier, Some(ast::Qualifier::Type(_))) {
             if let Some(op) = name.strip_prefix("System.Threading.Interlocked.") {
                 return self.interlocked(loc, op, args);
@@ -966,11 +975,6 @@ impl<'a> Checker<'a> {
             match name {
                 "System.Threading.Tasks.Task.Run" => return self.task_run(loc, args),
                 "System.Threading.Thread.Sleep" => return self.sleep(loc, args),
-                "System.Threading.Tasks.Task.WhenAll" | "System.Threading.Tasks.Task.WhenAny" => {
-                    bail!(
-                        "{loc}: error CSXX2024: '{name}' is unsupported. Start the tasks first and await each handle explicitly"
-                    );
-                }
                 _ => {}
             }
         }

@@ -47,6 +47,8 @@ namespace System.Threading
 
 namespace System.Threading.Tasks
 {
+    using System.Collections.Generic;
+
     // Task and Task<T> share Wait and IsCompleted. Only Task<T> has Result.
     public sealed class Task<T>
     {
@@ -58,6 +60,14 @@ namespace System.Threading.Tasks
         // A worker lambda can suspend and share selected captures.
         public static Task Run(Action action);
         public static Task<TResult> Run<TResult>(Func<TResult> function);
+        public static Task WhenAll(params Task[] tasks);
+        public static Task WhenAll(IEnumerable<Task> tasks);
+        public static Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks);
+        public static Task<TResult[]> WhenAll<TResult>(IEnumerable<Task<TResult>> tasks);
+        public static Task<Task> WhenAny(params Task[] tasks);
+        public static Task<Task> WhenAny(IEnumerable<Task> tasks);
+        public static Task<Task<TResult>> WhenAny<TResult>(params Task<TResult>[] tasks);
+        public static Task<Task<TResult>> WhenAny<TResult>(IEnumerable<Task<TResult>> tasks);
         public bool IsCompleted { get; }
         public T Result { get; }
         public void Wait();

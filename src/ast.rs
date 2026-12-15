@@ -243,6 +243,7 @@ pub enum StmtKind {
 #[derive(Clone, Debug)]
 pub enum Qualifier {
     TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
+    Collection, // A target-typed collection argument, not an inferred new[].
     Value,
     Predefined,
     Type(Box<str>), // Original spelling before namespace expansion.
@@ -318,6 +319,18 @@ pub fn call_parts(name: &str) -> Option<(&str, &str)> {
 }
 
 impl Type {
+    // The closure pass needs the same result shape as the final binder
+    // when a composition feeds a lambda, worker or LINQ expression.
+    pub fn task_group(method: &str, result: Type) -> Type {
+        let output = match method {
+            "WhenAny" => Self::Task(Box::new(result)),
+            "WhenAll" if result == Self::Void => Self::Void,
+            "WhenAll" => Self::Array(Box::new(result)),
+            _ => unreachable!("unknown task composition"),
+        };
+        Self::Task(Box::new(output))
+    }
+
     pub fn shared_cell(&self) -> bool {
         matches!(self, Type::Class(name) if name.starts_with("#Shared<"))
     }

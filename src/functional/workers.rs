@@ -19,6 +19,79 @@ fn handle(ty: &Type) -> bool {
 }
 
 impl Context<'_> {
+    // Preserve the result shape before overload resolution so downstream
+    // selectors and worker lambdas see the type yielded by await.
+    pub(super) fn task_group(
+        &mut self,
+        at: &Loc,
+        method: &str,
+        types: &[Type],
+        args: &mut [Expr],
+    ) -> Result<Option<Type>> {
+        let mut inferred = None;
+        let mut known = true;
+        let (args, single) = match args {
+            [
+                Expr {
+                    qualifier: Some(Qualifier::Collection),
+                    kind: E::NewArray(None, None, items),
+                    ..
+                },
+            ] => (items.as_mut_slice(), false),
+            args => {
+                let single = args.len() == 1;
+                (args, single)
+            }
+        };
+        for arg in args {
+            let Some(ty) = self.expr(arg, None)? else {
+                known = false;
+                continue;
+            };
+            let mut task = plain(&ty).clone();
+            if single && let Some(item) = element(&ty) {
+                // Materialize one sequence exactly once at the call site.
+                // Null must reach the task binder rather than ToArray.
+                if matches!(plain(&item), Type::Task(_))
+                    && let Some((
+                        kind @ (stdlib::LIST
+                        | stdlib::SEQUENCE
+                        | stdlib::ORDERED
+                        | stdlib::GROUPING),
+                        _,
+                    )) = parts(&ty)
+                {
+                    let id = format!("#tasks{}", self.next());
+                    let base = name(at, &id);
+                    let array = if kind == stdlib::LIST {
+                        expr(at, E::Invoke(Box::new(base), "ToArray".into(), vec![]))
+                    } else {
+                        self.query_call(at, base, &ty, &[], "ToArray", vec![])?.0
+                    };
+                    let value = std::mem::replace(arg, expr(at, E::Null));
+                    *arg = expr(at, E::Guard(id, Box::new(value), Box::new(array)));
+                }
+                task = plain(&item).clone();
+            }
+            match task {
+                Type::Null => {}
+                Type::Task(result) => {
+                    inferred = Some(match inferred {
+                        Some(previous) if previous != *result => Type::Void,
+                        _ => *result,
+                    });
+                }
+                _ => known = false,
+            }
+        }
+        let item = match types {
+            [explicit] => explicit.clone(),
+            [] if known => inferred.unwrap_or(Type::Void),
+            _ => return Ok(None),
+        };
+        Ok(Some(Type::task_group(method, item)))
+    }
+
     pub(super) fn should_box(&self, at: &Loc, id: &str, b: &mut Binding) -> Result<bool> {
         if !self.cells.contains(id) {
             return Ok(false);

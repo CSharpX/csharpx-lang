@@ -148,6 +148,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(op, _) => matches!(
             op,
             Op::Spawn(_)
+                | Op::WhenAll
+                | Op::WhenAny
+                | Op::FileAsync(_)
                 | Op::Ready
                 | Op::Delay
                 | Op::Sleep
@@ -178,6 +181,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             Op::EnumText
             | Op::NewToken
             | Op::Spawn(_)
+            | Op::WhenAll
+            | Op::WhenAny
+            | Op::FileAsync(_)
             | Op::Wait
             | Op::Await
             | Op::JsonScan

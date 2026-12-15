@@ -4,6 +4,7 @@
 #define CSXX_TEST_TASKS 1
 #include "../../runtime/csxx.c"
 #include "../../runtime/tasks.c"
+#include "../../runtime/groups.c"
 #include <assert.h>
 
 enum { WORKERS = 8 };
@@ -245,6 +246,41 @@ static void shared_round_trip(void) {
     csxx_gc_collect(NULL);
     assert_empty();
 }
+
+#ifdef CSXX_DARWIN_WAITERS
+// Force a timeout immediately before a concurrent signal would acquire
+// pool_lock. The next unrelated wait must not consume that signal.
+static void waiter_reuse(void) {
+    TaskCondition first, second;
+    init_condition(&first);
+    init_condition(&second);
+    lock_pool();
+    Waiter *a = link_waiter(&first);
+    Waiter *b = link_waiter(&first);
+    Waiter *c = link_waiter(&first);
+    Waiter *d = link_waiter(&first);
+    assert(dispatch_semaphore_wait(b->gate, DISPATCH_TIME_NOW));
+    recycle_waiter(&first, b, 1);
+    assert(a->next == c && c->previous == a);
+    assert(dispatch_semaphore_wait(a->gate, DISPATCH_TIME_NOW));
+    wake_one(&first);
+    assert(!a->linked && first.head == c && first.tail == d);
+    recycle_waiter(&first, a, 1);
+    Waiter *fresh = link_waiter(&second);
+    assert(fresh == a);
+    wake_all(&first);
+    assert(!first.head && !first.tail);
+    assert(dispatch_semaphore_wait(fresh->gate, DISPATCH_TIME_NOW));
+    recycle_waiter(&second, fresh, 1);
+    assert(!dispatch_semaphore_wait(c->gate, DISPATCH_TIME_NOW));
+    assert(!dispatch_semaphore_wait(d->gate, DISPATCH_TIME_NOW));
+    recycle_waiter(&first, c, 0);
+    recycle_waiter(&first, d, 0);
+    drop_condition(&first);
+    drop_condition(&second);
+    unlock_pool();
+}
+#endif
 
 static uint64_t serial_job(const uint64_t *args) {
     static _Thread_local uint64_t generation;
@@ -581,6 +617,9 @@ static void assert_stopped(void) {
     assert_empty();
     assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
     assert(!pool.sleeping && !pool.outstanding && !pool.timers);
+#ifdef CSXX_DARWIN_WAITERS
+    assert(!spare_waiters && !work.head && !work.tail && !space.head && !space.tail);
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -597,6 +636,9 @@ int main(int argc, char **argv) {
         else return 2;
         return 0;
     }
+#ifdef CSXX_DARWIN_WAITERS
+    waiter_reuse();
+#endif
     serial_reuse();
     failed_expansion();
     reject_at_capacity();

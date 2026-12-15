@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.14
+# C# source compatibility in CSharpX 0.15
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -23,6 +23,8 @@ execute MSBuild targets or resolve NuGet packages.
 | Collections | Native specializations of lists, dictionaries and key/value pairs | No general .NET collection interface family or custom comparers. Dictionary iteration order is unspecified. |
 | JSON | Read-only elements, scalar conversions, array and dictionary contracts | `ValueKind` is a string. Enumeration materializes arrays. No reflection binding, `Dispose` or streaming parser. See [JSON](json.md). |
 | HTTP | GET and POST with text bodies, synchronous and [asynchronous operations with cancellation](http-async.md) | `Body` exposes decoded text. `TimeoutMilliseconds` configures transport timeouts. No automatic redirects or streaming. [Client](language.md#http-client) and [sequential loopback listener](http-server.md) have separate transports. The listener has no TLS or public binding. |
+| [File operations](file-async.md) | Synchronous UTF-8 text methods and asynchronous reads, writes and appends for text or lines | Whole files only. File workers use blocking C streams in a separate bounded pool. No encoding overloads. Cancellation cannot interrupt a system call. |
+| [Task composition](task-composition.md) | `WhenAll`, `WhenAny`, input snapshots, repeated waits and `Task<T>` to `Task` conversion | No mutable task array covariance, spans or `AggregateException`. `WhenAll` selects one failure in input order with fault priority over cancellation. |
 | Tasks | Static `async Task` and `async Task<T>` methods, top-level `await`, named static `Task.Run` targets and [worker closures](tasks.md#worker-closures), cooperative cancellation and explicit waits | Jobs queue the entire body on isolated heaps. `await` releases the worker while pending. Top-level code resumes on the initial thread. Explicit waits are synchronous. `CancellationToken` is a sealed wrapper around a shared native flag. Live captures use native storage for scalar data. No arbitrary cross-heap references. See [tasks](tasks.md). |
 | Native interop | Scoped scalar pointers in unsafe blocks, statically linked C functions with numeric parameters | No CLR marshaling, dynamic assembly loading or implicit ABI verification. See [storage and native calls](language.md#storage-and-native-calls). |
 

@@ -28,6 +28,116 @@ static int wait_ms(TaskCondition *condition, int64_t ms) {
 }
 #else
 typedef pthread_t TaskThread;
+
+static int64_t task_now(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+#if defined(__APPLE__) && __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 101200
+#define CSXX_DARWIN_WAITERS 1
+#include <dispatch/dispatch.h>
+#include <os/lock.h>
+
+// Keep a private semaphore per blocked thread, rather than one per task.
+// All queue changes and signals hold pool_lock. Only the sleeping thread
+// recycles its node, after the signal or timeout has been accounted for.
+typedef struct Waiter Waiter;
+struct Waiter {
+    Waiter *previous, *next;
+    dispatch_semaphore_t gate;
+    int linked;
+};
+typedef struct {
+    Waiter *head, *tail;
+} TaskCondition;
+static Waiter *spare_waiters;
+static TaskCondition work, space;
+static os_unfair_lock pool_lock = OS_UNFAIR_LOCK_INIT;
+static void lock_pool(void) { os_unfair_lock_lock(&pool_lock); }
+static void unlock_pool(void) { os_unfair_lock_unlock(&pool_lock); }
+static void init_condition(TaskCondition *condition) { *condition = (TaskCondition){0}; }
+static void drop_condition(TaskCondition *condition) {
+    if (condition->head) FAIL("task condition still in use");
+}
+
+static void unlink_waiter(TaskCondition *condition, Waiter *node) {
+    if (node->previous) node->previous->next = node->next;
+    else condition->head = node->next;
+    if (node->next) node->next->previous = node->previous;
+    else condition->tail = node->previous;
+    node->linked = 0;
+}
+
+static void wake_one(TaskCondition *condition) {
+    Waiter *node = condition->head;
+    if (!node) return;
+    unlink_waiter(condition, node);
+    dispatch_semaphore_signal(node->gate);
+}
+
+static void wake_all(TaskCondition *condition) {
+    while (condition->head) wake_one(condition);
+}
+
+static Waiter *link_waiter(TaskCondition *condition) {
+    Waiter *node = spare_waiters;
+    if (node) spare_waiters = node->next;
+    else {
+        node = malloc(sizeof *node);
+        if (!node) FAIL("cannot allocate task waiter");
+        node->gate = dispatch_semaphore_create(0);
+        if (!node->gate) FAIL("cannot allocate task semaphore");
+    }
+    node->linked = 1;
+    node->next = NULL;
+    node->previous = condition->tail;
+    if (condition->tail) condition->tail->next = node;
+    else condition->head = node;
+    condition->tail = node;
+    return node;
+}
+
+static void recycle_waiter(TaskCondition *condition, Waiter *node, long timed_out) {
+    if (node->linked) {
+        unlink_waiter(condition, node);
+    } else if (timed_out) {
+        // A signal won the lock after our timeout. Drain its credit before
+        // reusing this semaphore for an unrelated wait on another thread.
+        if (dispatch_semaphore_wait(node->gate, DISPATCH_TIME_NOW))
+            FAIL("missing task wakeup");
+    }
+    node->next = spare_waiters;
+    spare_waiters = node;
+}
+
+static int wait_until(TaskCondition *condition, dispatch_time_t deadline) {
+    Waiter *node = link_waiter(condition);
+    unlock_pool();
+    long timed_out = dispatch_semaphore_wait(node->gate, deadline);
+    lock_pool();
+    recycle_waiter(condition, node, timed_out);
+    return !timed_out;
+}
+
+static void wait_for(TaskCondition *condition) {
+    wait_until(condition, DISPATCH_TIME_FOREVER);
+}
+
+static int wait_ms(TaskCondition *condition, int64_t ms) {
+    return wait_until(condition, dispatch_time(DISPATCH_TIME_NOW, ms * 1000000));
+}
+
+static void release_waiters(void) {
+    while (spare_waiters) {
+        Waiter *node = spare_waiters;
+        spare_waiters = node->next;
+        dispatch_release(node->gate);
+        free(node);
+    }
+}
+#else
 typedef pthread_cond_t TaskCondition;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static TaskCondition work = PTHREAD_COND_INITIALIZER, space = PTHREAD_COND_INITIALIZER;
@@ -44,12 +154,6 @@ static void wait_for(TaskCondition *condition) {
     if (pthread_cond_wait(condition, &pool_lock)) FAIL("cannot wait for task");
 }
 
-static int64_t task_now(void) {
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");
-    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
 static int wait_ms(TaskCondition *condition, int64_t ms) {
     struct timespec deadline;
     if (clock_gettime(CLOCK_REALTIME, &deadline)) FAIL("cannot read clock");
@@ -61,6 +165,7 @@ static int wait_ms(TaskCondition *condition, int64_t ms) {
     if (status) FAIL("cannot wait for task deadline");
     return 1;
 }
+#endif
 #endif
 
 enum { MAX_WORKERS = 128, MAX_BACKLOG = 128, MAX_TASK_ARGS = 64, MAX_JOBS = 65536 };
@@ -147,8 +252,9 @@ typedef struct {
 
 struct Job {
     Job *next, *waiter;
+    struct Observer *observers;
     Continuation continuation;
-    int abandoned;
+    int abandoned, owner_waiting;
     void *external_result;
     size_t threshold, peak, collections, reclaimed;
     int due;
@@ -168,7 +274,7 @@ struct Job {
 typedef struct {
     Object object;
     Job *job; // NULL once joined. Only the owner reads or writes the cache.
-    int result_ref;
+    int result_ref, group;
     uint64_t result;
     void *error;
 } Task;
@@ -178,13 +284,18 @@ static _Thread_local Continuation main_continuation;
 
 static Task *checked_task(void *value);
 static void wait_for_job(Job *job);
+// Implemented by groups.c in the same translation unit.
+static void mark_group(Task *task);
+static void discard_group(Task *task);
+static void orphan_observers(Job *job);
+static void publish_groups(Job *job);
+static void resolve_group(Task *task);
 
 static int task_ready(const Job *job) {
     return !job || atomic_load_explicit(&job->ready, memory_order_acquire);
 }
 
 static void free_job(Job *job) {
-    drop_condition(&job->done);
     free(job);
 #ifdef CSXX_TEST_TASKS
     atomic_fetch_sub(&live_jobs, 1);
@@ -218,12 +329,17 @@ static Object *join_task(Task *task, Object *next, int keep) {
 
 static Object *discard_task(Object *object, Object *next) {
     Task *task = (Task *)object;
+    if (task->group) {
+        discard_group(task);
+        return next;
+    }
     Job *job = task->job;
     if (job && !task_ready(job)) {
         // Never park the collector behind a child. The scheduler disposes
         // the private graph after the abandoned job and its cleanup finish.
         lock_pool();
         if (!task_ready(job)) {
+            orphan_observers(job);
             job->abandoned = 1;
             task->job = NULL;
         }
@@ -234,6 +350,10 @@ static Object *discard_task(Object *object, Object *next) {
 
 static void mark_task(Object *object) {
     Task *task = (Task *)object;
+    if (task->group) {
+        mark_group(task);
+        return;
+    }
     // A retained handle can outlive its worker indefinitely. Reap completed
     // workers before the sweep and trace their cache without raising errors
     // until an explicit wait. A running worker still owns its entire graph.
@@ -430,19 +550,22 @@ static void park_job(Job *job) {
     }
 }
 
+// Publish while holding pool_lock. The release store is our last access.
+// The owner can then adopt the graph and free the job without the lock.
+static void publish_ready(Job *job) {
+    if (job->waiter) enqueue(job->waiter);
+    if (job->owner_waiting) wake_one(&job->done);
+    atomic_store_explicit(&job->ready, 1, memory_order_release);
+}
+
 static void finish_job(Job *job) {
     if (job->abandoned) {
         unlock_pool();
         dispose_objects(job->objects);
         free_job(job);
         lock_pool();
-    } else {
-        if (job->waiter) enqueue(job->waiter);
-        wake_one(&job->done);
-        // Last access. Once published, the owner can adopt the graph and
-        // free the native job without taking the scheduler lock.
-        atomic_store_explicit(&job->ready, 1, memory_order_release);
-    }
+    } else if (job->observers) publish_groups(job);
+    else publish_ready(job);
     if (pool.helpers) wake_all(&work);
     if (!--pool.outstanding) wake_all(&space);
 }
@@ -497,8 +620,13 @@ static void wait_for_job(Job *job) {
         ++active_workers;
         restore_heap(caller);
         --wait_depth;
-    } else {
-        while (!task_ready(job)) wait_for(&job->done);
+    } else if (!task_ready(job)) {
+        // Only an owner that actually blocks needs a condition. Already
+        // finished tasks, suspended workers and abandoned jobs skip it.
+        init_condition(&job->done);
+        job->owner_waiting = 1;
+        do wait_for(&job->done); while (!task_ready(job));
+        drop_condition(&job->done);
     }
     unlock_pool();
 }
@@ -599,6 +727,10 @@ rejected:
     return 0;
 }
 
+#ifdef CSXX_FILES
+static void shutdown_files(void);
+#endif
+
 static void shutdown_tasks(void) {
     lock_pool();
     while (pool.outstanding) wait_for(&space);
@@ -606,6 +738,9 @@ static void shutdown_tasks(void) {
     wake_all(&work);
     unlock_pool();
     if (pool.stop_external) pool.stop_external();
+#ifdef CSXX_FILES
+    shutdown_files();
+#endif
     for (int i = 0; i < pool.count; ++i) {
         TaskThread thread = pool.threads[i];
 #ifdef _WIN32
@@ -616,6 +751,9 @@ static void shutdown_tasks(void) {
 #endif
     }
     pool.count = 0;
+#ifdef CSXX_DARWIN_WAITERS
+    release_waiters();
+#endif
     free(pool.timers);
     pool.timers = NULL;
     pool.capacity = 0;
@@ -813,7 +951,6 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->stress = stress;
     job->result_ref = result_ref;
     atomic_init(&job->ready, 0);
-    init_condition(&job->done);
     for (int32_t i = 0; i < argc; ++i) {
         uint64_t bit = UINT64_C(1) << i;
         if (text_mask & bit)
@@ -871,7 +1008,8 @@ int32_t csxx_task_ready(void *value) {
 
 uint64_t csxx_task_wait(void *value) {
     Task *task = checked_task(value);
-    heap = join_task(task, heap, 1);
+    if (task->group) resolve_group(task);
+    else heap = join_task(task, heap, 1);
     if (task->error) csxx_pending = task->error;
     return task->result;
 }

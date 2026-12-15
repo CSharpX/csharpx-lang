@@ -1,0 +1,23 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+string[] lines = { "alpha", null, "🚀" };
+await Task.WhenAll(File.WriteAllTextAsync("a.txt", "19", stop.Token),
+                   File.WriteAllTextAsync("b.txt", "23"),
+                   File.WriteAllLinesAsync("lines.txt", lines));
+await File.AppendAllLinesAsync("lines.txt", new string[] { "beta" }, stop.Token);
+var parts = await Task.WhenAll(File.ReadAllTextAsync("a.txt"), File.ReadAllTextAsync("b.txt"));
+Console.WriteLine(int.Parse(parts[0]) + int.Parse(parts[1]));
+var rows = await File.ReadAllLinesAsync("lines.txt", stop.Token);
+Console.WriteLine(string.Join("|", rows));
+await File.AppendAllTextAsync("a.txt", "\r\nx\ry\n\nz");
+Console.WriteLine(string.Join(",", await File.ReadAllLinesAsync("a.txt")));
+stop.Cancel();
+try { await File.WriteAllTextAsync("b.txt", "bad", stop.Token); }
+catch (OperationCanceledException error) { Console.WriteLine("canceled"); }
+Console.WriteLine(await File.ReadAllTextAsync("b.txt"));
+try { await File.ReadAllTextAsync("missing.txt"); }
+catch (FileNotFoundException error) { Console.WriteLine("missing"); }

@@ -430,6 +430,7 @@ fn single_worker_multiplexes_transfers_and_cancels_live_requests() {
     // A blocking pool with eight transport threads can never reach the
     // 24-request barrier, even if the compute worker stays available.
     let source = r#"using System;
+using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -443,10 +444,14 @@ for (int i = 0; i < jobs.Length; i++) {
     var content = new StringContent("body" + i);
     jobs[i] = client.PostAsync(root + "/batch", content, source.Token);
 }
+var batch = Task.WhenAll(jobs);
+var early = await Task.WhenAny(jobs);
+if (!early.IsCompleted) return 11;
 await Task.Delay(2);
+var responses = await batch;
 for (int i = 0; i < jobs.Length; i++) {
     var response = await jobs[i];
-    if (response.Body != "body" + i) return 1;
+    if (response != responses[i] || response.Body != "body" + i) return 1;
 }
 Console.WriteLine("batch");
 
@@ -454,12 +459,20 @@ var request = new HttpRequestMessage(HttpMethod.Get, root + "/cancel");
 var live = client.SendAsync(request, source.Token);
 var barrier = await client.GetAsync(root + "/barrier");
 if (barrier.Body != "seen" || live.IsCompleted) return 2;
+// Mix file and transport completions with the same two handles in two groups.
+var write = File.WriteAllTextAsync("batch.txt", responses[7].Body);
+var both = Task.WhenAll(live, write);
+if (await Task.WhenAny(live, write) != write || both.IsCompleted) return 12;
+await write;
+if (await File.ReadAllTextAsync("batch.txt") != "body7") return 13;
 source.Cancel();
 OperationCanceledException saved = null;
 try {
     await live;
     return 3;
 } catch (OperationCanceledException ex) { saved = ex; }
+try { await both; return 14; }
+catch (OperationCanceledException ex) { if (ex != saved) return 15; }
 for (int i = 0; i < 30; i++) { var garbage = new string[64]; }
 try {
     await live;

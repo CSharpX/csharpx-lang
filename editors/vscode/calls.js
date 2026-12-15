@@ -37,7 +37,7 @@ function argumentsAt(source, code, open, stop = code.length) {
             if (done) break;
             start = i + 1;
         } else if ('([{<'.includes(c)) depth++;
-        else if (depth && ')]}>'.includes(c)) depth--;
+        else if (depth && ')]}>'.includes(c) && !(c === '>' && code[i - 1] === '=')) depth--;
     }
     return values;
 }

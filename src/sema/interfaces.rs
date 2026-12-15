@@ -84,6 +84,12 @@ impl Contracts {
     }
 
     pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
+        // Task<T> carries the same handle as Task. Dropping its result
+        // preserves identity and faults. Arrays and type arguments remain
+        // invariant so a typed array can never receive a different task.
+        if let (Type::Task(to), Type::Task(from)) = (target, source) {
+            return **to == Void && **from != Void;
+        }
         let Type::Class(source) = source else {
             return false;
         };

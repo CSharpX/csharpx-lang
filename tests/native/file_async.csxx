@@ -1,0 +1,89 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var jobs = new Task<string>[32];
+for (int i = 0; i < jobs.Length; i++)
+    jobs[i] = Rows.Round(i);
+
+for (int i = jobs.Length - 1; i >= 0; i--)
+{
+    string expected = "row\0" + i + " 🚀";
+    if (await jobs[i] != expected) return 1;
+    Rows.Churn();
+    if (jobs[i].Result != expected) return 2;
+}
+
+// A canceled submission has no job. Its cached error must survive a sweep.
+var source = new CancellationTokenSource();
+source.Cancel();
+var canceled = File.WriteAllTextAsync("keep.txt", "bad", source.Token);
+if (!canceled.IsCompleted) return 3;
+Exception original = null;
+try { await canceled; return 4; }
+catch (OperationCanceledException error) { original = error; }
+Rows.Churn();
+try { canceled.Wait(); return 5; }
+catch (OperationCanceledException error)
+{
+    if (error != original || error.Message.Length == 0) return 6;
+}
+if (File.Exists("keep.txt")) return 7;
+
+// This exception originates on a file worker. Observe it twice after GC.
+var missing = File.ReadAllTextAsync("absent.txt");
+try { await missing; return 8; }
+catch (FileNotFoundException error) { original = error; }
+Rows.Churn();
+try { var unused = missing.Result; return 9; }
+catch (IOException error)
+{
+    if (error != original || error.Message.Length == 0) return 10;
+}
+
+for (int n = 0; n < 24; n++)
+{
+    // All three handles can die before completion. Shutdown must drain
+    // pending writes and dispose unobserved faults and string results.
+    File.WriteAllTextAsync("detached-" + n, "final " + n);
+    File.ReadAllTextAsync("absent.txt");
+    File.ReadAllTextAsync("row-" + n);
+}
+string[] rows = { "a", "🚀", null, "x\0y" };
+var snapshot = File.WriteAllLinesAsync("lines.txt", rows);
+rows[0] = "new";
+await snapshot;
+await File.AppendAllLinesAsync("lines.txt", new string[] { "end" });
+var reads = await Task.WhenAll(File.ReadAllLinesAsync("lines.txt"), File.ReadAllLinesAsync("lines.txt"));
+Rows.Churn();
+if (reads[0][0] != "a" || reads[1][1] != "🚀" || reads[0][2] != "" ||
+    reads[1][3] != "x\0y" || reads[0][4] != "end") return 11;
+Console.WriteLine("files OK");
+return 0;
+
+static class Rows
+{
+    public static async Task<string> Round(int i)
+    {
+        var token = new CancellationTokenSource().Token;
+        string path = "row-" + i;
+        var write = File.WriteAllTextAsync(path, "row\0" + i, token);
+        Churn();
+        await write;
+        await File.AppendAllTextAsync(path, " 🚀", token);
+        var read = File.ReadAllTextAsync(path, token);
+        Churn();
+        string result = await read;
+        Churn();
+        return result;
+    }
+
+    public static void Churn()
+    {
+        for (int j = 0; j < 5; j++)
+        {
+            var waste = new string[] { "discard " + j };
+        }
+    }
+}

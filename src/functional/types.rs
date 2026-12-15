@@ -478,6 +478,11 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
             if b == Null {
                 return Some(a);
             }
+            if let (Task(x), Task(y)) = (&a, &b)
+                && (**x == Void || **y == Void)
+            {
+                return Some(Task(Box::new(Void)));
+            }
             let order = [Int, Long, Float, Double];
             let rank = |ty: &Type| order.iter().position(|t| t == ty);
             Some(order[rank(&a)?.max(rank(&b)?)].clone())

@@ -1,4 +1,4 @@
-# Native text workload
+# Native performance measurements
 
 The 0.11 and 0.14 runtime changes target streaming text programs. The
 [request log benchmark](../benchmarks/workload/README.md) reads tab-separated
@@ -98,3 +98,46 @@ accumulated so far on each insertion. Hash-based lookup reduces the expected
 work to linear time while preserving first-seen order. This workload focuses
 on integer keys and does not predict other queries, collision-heavy input or
 network throughput.
+
+## Short tasks in 0.15
+
+On all hosts, a task initializes its completion condition only if its
+owner actually blocks waiting for it. Already completed tasks and
+continuations that suspend on a worker avoid this work. The same rule
+applies to [task groups](task-composition.md).
+
+For macOS deployment targets starting at 10.12, the scheduler uses the
+system's `os_unfair_lock` and a FIFO queue of waiters per condition.
+Each blocked thread borrows one dispatch semaphore. Under the scheduler
+lock, the runtime unlinks a timed-out waiter or drains a signal that
+arrived while it was reacquiring the lock. Only then can another thread
+reuse the semaphore. The number retained depends on peak simultaneous
+waits. Shutdown frees them after joining the workers. Windows continues
+to use native condition variables. Linux and older macOS targets use
+pthreads. The order in which workers run remains unspecified.
+
+The [task benchmark](../benchmarks/tasks.py) runs 4,096 integer jobs
+and verifies the checksum and native worker count on each invocation.
+On macOS 26.6.2 arm64 with Apple Clang 21.0.0, the 0.14 SDK at
+`9418f8e` and a 0.15 preview build produced these whole-process medians.
+Both compiled the same program in Release mode at `-O2`. Each comparison
+alternated the two binaries after one warm-up per binary and batch size.
+
+| Worker limit | Jobs per batch | Trials per binary | 0.14 | 0.15 |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 1 | 41 | 23.58 ms | 19.28 ms |
+| Default | 8 | 41 | 22.80 ms | 20.40 ms |
+| 1 | 1 | 21 | 22.91 ms | 18.83 ms |
+| 1 | 8 | 21 | 6.30 ms | 5.92 ms |
+
+```sh
+cargo build --locked --release
+python3 benchmarks/tasks.py --baseline /path/to/0.14/csxx --repeats 41
+CSXX_WORKERS=1 python3 benchmarks/tasks.py --baseline /path/to/0.14/csxx --repeats 21
+```
+
+The default runs used one worker for single jobs and eight workers for
+batches of eight. With a single worker, several queued calculations can
+complete in one wakeup. Very short jobs emphasize coordination overhead.
+The results are specific to this host, load and workload. Measure a
+representative application before changing the [worker limit](tasks.md#pool-capacity-and-shutdown).

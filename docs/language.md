@@ -1,4 +1,4 @@
-# CSharpX 0.14 preview language guide
+# CSharpX 0.15 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -350,6 +350,8 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `Console.ReadLine()` | Read a line, excluding its terminator. Return `null` at end of input. |
 | `Console.Write(value)`, `Console.WriteLine(value)` | Write text or a scalar to standard output. `WriteLine()` also works. |
 | `Console.Error.Write`, `Console.Error.WriteLine` | Send the same forms to standard error. |
+| [`File.ReadAllTextAsync`, `File.ReadAllLinesAsync`](file-async.md) | Read UTF-8 text or a string array with an optional cancellation token. |
+| `File.WriteAllTextAsync`, `File.AppendAllTextAsync`, `File.WriteAllLinesAsync`, `File.AppendAllLinesAsync` | Queue a UTF-8 write or append. Line operations take a `string[]` and use the host newline. |
 | `File.Exists`, `File.ReadAllText` | Query a file or read UTF-8 text. Reading strips an initial UTF-8 BOM. |
 | `File.WriteAllText`, `File.AppendAllText` | Overwrite or append UTF-8 text without adding a newline. |
 | `int.Parse`, `long.Parse`, `float.Parse`, `double.Parse` | Parse numeric text using the runtime's locale-independent default. Floating-point parsing accepts `NaN` and `Infinity` with an optional sign and ignores case. C spellings such as `inf`, `NaN(123)` and hexadecimal floats raise `FormatException`. |
@@ -397,6 +399,8 @@ Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigat
 Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method queues the entire body with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless static method. [Worker closures](tasks.md#worker-closures) support block and expression lambdas, including `async`, with scalar, string, scalar array and cancellation captures. Use `Interlocked.Increment(ref n)` for a counter written by multiple workers. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap.
 
 Use `await` at top level or inside an `async` method. On a pending task it suspends the method and releases its worker. Top-level code and `async Main` resume on the initial thread. Other continuations can move between workers. `Task.Delay` schedules a timer. `Thread.Sleep` blocks a thread, and `.Wait()` and `.Result` wait synchronously. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
+
+[`Task.WhenAll` and `Task.WhenAny`](task-composition.md) accept positional tasks, task arrays, collection expressions, lists and enumerable sequences. A homogeneous `Task<T>` group returns `Task<T[]>` for all results or `Task<Task<T>>` for the winning handle. Mixed results use the non-generic overloads. Await the winner separately to observe its result or exception. The [BatchReport example](../examples/BatchReport/README.md) combines these operations with [file I/O](file-async.md).
 
 ## HTTP client
 

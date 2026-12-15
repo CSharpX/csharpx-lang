@@ -1,6 +1,6 @@
 # Recovering from runtime faults
 
-In the 0.14 preview, generated LLVM checks and selected native helpers
+Since the 0.14 preview, generated LLVM checks and selected native helpers
 raise typed exceptions. A handler can recover from a malformed value,
 a failed file operation or a fault in a worker. Catch the narrowest
 exception that your program can handle. A broad `catch (Exception)`
@@ -60,12 +60,18 @@ the supported operations. CSharpX implements a subset of the .NET APIs.
 | Opening a file returns `EACCES` or `EPERM` | `UnauthorizedAccessException` |
 | Other file open, read, write or close errors, or invalid UTF-8 file contents | `System.IO.IOException` |
 | Negative `Thread.Sleep` duration, or negative duration in the body of `Task.Delay` | `ArgumentOutOfRangeException` |
-| [Scheduler rejection](tasks.md#pool-capacity-and-shutdown), including HTTP submission | `InvalidOperationException` |
+| [Scheduler rejection](tasks.md#pool-capacity-and-shutdown), including HTTP and file submission | `InvalidOperationException` |
 
 `File.Exists` returns `false` for an invalid or missing path. The file
 exception mapping depends on the host C library. A failed write can leave
 partial output. Catching an exception does not roll back earlier effects.
 `TryParse` and `TryGetValue` still return `false` on ordinary failures.
+
+[Task groups](task-composition.md#completion-and-errors) reject a null sequence,
+a null element or an empty `WhenAny` at the call site. A group can also
+propagate errors from its inputs. [Asynchronous file operations](file-async.md)
+report path and argument validation errors synchronously. Observe the returned
+task for operation errors and cancellation.
 
 ## Propagation and cleanup
 

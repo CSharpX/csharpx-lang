@@ -11,7 +11,7 @@ const typeName = qualified + '(?:' + generic + ')?';
 const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
-    'abstract|virtual|override|sealed|async|ref|out)\\s+)*)' +
+    'abstract|virtual|override|sealed|async|ref|out|params)\\s+)*)' +
     '(?:(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
     String.raw`\bdelegate\s+(?<result>${typeName}(?:\[\])?)\s+(?<delegate>${identifier})` +
@@ -96,7 +96,8 @@ function maskSource(source, offset = -1, allowLiteral = false) {
 function initializer(code, start, iteration) {
     let depth = 0;
     for (let i = start; i < code.length; i++) {
-        if (code[i] === ';' || code[i] === '{' || code[i] === '}') {
+        // Keep inline array initializers inside calls such as WhenAny(new Task[] {...}).
+        if (code[i] === ';' || (!depth && (code[i] === '{' || code[i] === '}'))) {
             return code.slice(start, i).trim();
         }
         if (code[i] === '(') depth++;
@@ -217,7 +218,7 @@ function scan(source, offset, allowLiteral = false) {
             }
         } else {
             const parameter = method && owner.depth === depth;
-            const mode = /\b(ref|out)\b/.exec(modifiers)?.[0];
+            const mode = /\b(ref|out|params)\b/.exec(modifiers)?.[0];
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
             if (start > offset) continue;
             const iteration = code.startsWith('in', next);

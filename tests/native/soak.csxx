@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
@@ -14,6 +15,14 @@ while (true)
     int checksum = 0;
     for (int round = 0; round < 4; round++)
         checksum += await Soak.Round(seed + round);
+    // Exercise independent file completion and reference results crossing
+    // the worker boundary. The driver gives the process a private directory.
+    await File.WriteAllLinesAsync("progress.txt", new string[] { input, "" + checksum });
+    var rows = File.ReadAllLinesAsync("progress.txt");
+    var checks = await Task.WhenAll(rows, rows);
+    if (checks[0] != checks[1] || checks[0].Length != 2 ||
+        checks[0][0] != input || int.Parse(checks[0][1]) != checksum)
+        throw new Exception("Lost file result");
     Console.WriteLine($"{seed} {checksum}");
 }
 return 0;
@@ -71,6 +80,17 @@ static class Soak
             });
         }
 
+        var all = Task.WhenAll(jobs);
+        var winner = await Task.WhenAny(jobs);
+        if (!winner.IsCompleted) throw new Exception("Unfinished winner");
+        Exception groupError = null;
+        try { await all; }
+        catch (Exception error) { groupError = error; }
+        if (groupError == null) throw new Exception("Failure was lost");
+        // WhenAll waits for every job. A cancellation in a different group
+        // must not affect the result or the cached exception of this one.
+        for (int i = 0; i < jobs.Length; i++)
+            if (!jobs[i].IsCompleted) throw new Exception("Incomplete group");
         int expected = 0;
         for (int j = jobs.Length - 1; j >= 0; j--)
         {

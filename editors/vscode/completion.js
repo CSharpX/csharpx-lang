@@ -83,6 +83,15 @@ function insert(entries, entry) {
 // Resolve explicit method type arguments before ranking the value arguments.
 function overloads(entry, generic, args = []) {
     const options = [entry, ...(entry.overloads || [])];
+    if (entry.taskGroup && args.length) {
+        const shape = entry.taskGroup(args.map(arg => maskSource(arg)));
+        if (shape) {
+            const selected = options.filter(option =>
+                Boolean(option.symbol.typeParams.length) === Boolean(generic || shape.result) &&
+                option.params[0].type.startsWith('IEnumerable<') === shape.sequence);
+            if (selected.length) return selected;
+        }
+    }
     if (entry.workerType && args.length === 1) {
         const result = entry.workerType(maskSource(args[0]));
         if (result) return options.filter(option => Boolean(option.symbol.typeParams.length) === (result !== 'void'));
@@ -216,7 +225,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     function entriesFor(type, namespace, instance, index = false, throughBase = false) {
         const vector = type.endsWith('[]');
         if (type.endsWith('[,]')) return arrayMembers;
-        const family = lineage(aliases.get(type) || type, namespace);
+        const family = vector ? [] : lineage(aliases.get(type) || type, namespace);
         const entries = vector ? [...arrayMembers] : [];
         const seen = new Set();
         let element = vector ? type.slice(0, -2) : undefined;
@@ -241,6 +250,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 const entry = member(row, owner.row.typeParams, args);
                 if (owner.row.kind === 'enum') entry.kind = 'EnumMember';
                 if (isTask(owner.row) && row.name === 'Run') entry.workerType = workerType;
+                if (isTask(owner.row) && ['WhenAll', 'WhenAny'].includes(row.name)) entry.taskGroup = taskGroup;
                 // The nearest override wins, while distinct overloads remain visible.
                 const key = JSON.stringify([entry.label, row.typeParams?.length || 0, entry.params?.map(p => p.type)]);
                 if (seen.has(key)) continue;
@@ -325,6 +335,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (body === 'null') return;
             const literal = literalType(body);
             if (literal) return literal;
+            // Task.Run unwraps a task returned by a worker lambda, including
+            // asynchronous file methods and groups of pending operations.
+            const called = chain(body);
+            if (called.at(-1)?.called && /(?:Async|^WhenAll|^WhenAny)$/.test(called.at(-1).name)) {
+                const result = follow(called).type;
+                const [owner, args] = splitType(result || '');
+                if (isTask(resolve(owner, buffer.namespace)?.row)) return args[0] || 'void';
+            }
             const call = /^([^()]+)\(([^()]*)\)$/.exec(body);
             if (!call) return;
             target = call[1];
@@ -342,6 +360,33 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const method = workerMethod(entry, values);
         if (method?.symbol.async) return splitType(resultType(method.type, method.symbol))[1][0] || 'void';
         if (method) return resultType(method.type, method.symbol);
+    }
+
+    // A homogeneous set of Task<T> handles selects the generic operation.
+    // Mixed handles use the plain Task overload, even for numeric results.
+    function taskGroup(values, scope = visible) {
+        if (values.length === 1 && /^\[[\s\S]*\]$/.test(values[0])) {
+            values = argumentsAt(values[0], values[0], 0);
+        }
+        const results = new Set();
+        let sequence = false;
+        for (const value of values) {
+            if (!value || value === 'null' || value === 'default') continue;
+            const array = /^new\s+([\w.]+(?:<[^;{}]*?>)?)\s*\[/.exec(value);
+            let type = array ? array[1] + '[]' : follow(chain(value), false, scope).type;
+            if (!type) return;
+            if (values.length === 1) {
+                const element = elementType(type, buffer.namespace, true);
+                if (element) {
+                    sequence = !type.endsWith('[]');
+                    type = element;
+                }
+            }
+            const [name, args] = splitType(type);
+            if (!isTask(resolve(name, buffer.namespace)?.row)) return;
+            results.add(args[0]);
+        }
+        return { result: results.size === 1 ? results.values().next().value : undefined, sequence };
     }
 
     function follow(parts, index = false, scope = visible) {
@@ -406,6 +451,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 const result = current.workerType(part.argument);
                 if (!result) return missing;
                 type = result === 'void' ? 'Task' : 'Task<' + result + '>';
+            }
+            if (!generic && current.taskGroup) {
+                const text = '(' + part.argument + ')';
+                const shape = taskGroup(argumentsAt(text, text, 0), scope);
+                if (shape?.result) {
+                    const typed = current.overloads.find(entry => entry.symbol.typeParams.length);
+                    type = specialize(typed.type, typed.symbol.typeParams, [shape.result]);
+                }
             }
             type = indexedType(resultType(type, current.symbol), indexed, current.symbol?.namespace);
             if (!type) return missing;
@@ -651,8 +704,11 @@ function signatureHelp(source, offset, project = []) {
         }));
         return { label, parameters };
     });
-    return { signatures, activeSignature: bestOverload(options, values, buffer.locals),
-        activeParameter: Math.max(0, values.length - 1) };
+    const activeSignature = bestOverload(options, values, buffer.locals);
+    const params = options[activeSignature].params;
+    const activeParameter = params.at(-1)?.type.startsWith('params ')
+        ? params.length - 1 : Math.max(0, values.length - 1);
+    return { signatures, activeSignature, activeParameter };
 }
 
 module.exports = { complete, definition, hover, signatureHelp };

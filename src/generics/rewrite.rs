@@ -367,6 +367,7 @@ impl<'a> Rewrite<'a> {
                     Some(Qualifier::TaskLambda) => {
                         bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
                     }
+                    Some(Qualifier::Collection) => unreachable!("collection cannot qualify a call"),
                     Some(Qualifier::Value) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
                             for ty in types {

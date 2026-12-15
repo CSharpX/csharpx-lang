@@ -205,7 +205,10 @@ fn worker_boundaries_and_token_authority_are_checked() {
             "var s = new CancellationTokenSource(); s.Token.IsCancellationRequested = true;",
             "CSXX2010",
         ),
-        ("Task.WhenAll(Task.Delay(1));", "CSXX2024"),
+        (
+            "Task.WhenAll(new CancellationTokenSource().Token);",
+            "CSXX2024",
+        ),
         ("int n = 0; Task.Run(static () => n++);", "CSXX2027"),
     ] {
         fs::write(

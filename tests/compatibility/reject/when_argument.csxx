@@ -1,0 +1,2 @@
+using System.Threading.Tasks;
+await Task.WhenAll(42);

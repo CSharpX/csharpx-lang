@@ -82,6 +82,9 @@ would run the calls sequentially.
 | `Task.Delay(ms)` | Queues a timer for a nonnegative duration in milliseconds. A pending timer occupies no worker. |
 | `Thread.Sleep(ms)` | Blocks this thread for the requested duration. Import `System.Threading`. |
 | `await task` | Suspends if needed and yields a value for `Task<T>`. Valid at top level or in an `async` method. |
+| [`Task.WhenAll(tasks)`](task-composition.md) | Complete after every input and retain the original order of typed results. |
+| [`Task.WhenAny(tasks)`](task-composition.md) | Complete with the first finished handle. Other jobs continue independently. |
+| [`File.ReadAllTextAsync(path)`](file-async.md) | Read a file on a separate pool. The same pool supports line reads, writes and appends. |
 | `task.Wait()` | Waits synchronously for completion and discards any return value. |
 | `task.Result` | Waits synchronously for the result of a `Task<T>`. |
 | `task.IsCompleted` | Reads a completion flag without waiting. A failed task is also complete. |
@@ -184,12 +187,13 @@ fatal configuration errors.
 
 | Environment variable | Range | Default | Effect |
 | --- | --- | --- | --- |
+| `CSXX_FILE_WORKERS` | 1–32 | 4 | Maximum [file workers](file-async.md). Read on first file submission. |
 | `CSXX_WORKERS` | 1–128 | 128 | Maximum compute threads. |
-| `CSXX_MAX_JOBS` | 1–65,536 | 65,536 | Maximum unfinished jobs, including suspended continuations, pending timers, detached jobs and HTTP transfers. |
+| `CSXX_MAX_JOBS` | 1–65,536 | 65,536 | Maximum unfinished jobs, including suspended continuations, pending timers, detached jobs, file operations and HTTP transfers. |
 | `CSXX_QUEUE_TIMEOUT_MS` | 0–60,000 | 5,000 | Maximum wait in milliseconds for a fresh compute submission from the initial thread when 256 compute jobs are running or queued. Zero rejects immediately. |
 
 At the job limit, new submissions fail immediately. Existing jobs can resume
-and finish. Nested submissions and HTTP transfers bypass the compute queue
+and finish. Nested submissions, file operations and HTTP transfers bypass the compute queue
 wait but still need a job slot. Leave room for each dependency. For example,
 an async worker that calls `Task.Delay` needs a second slot for the timer.
 
@@ -299,7 +303,8 @@ application throughput or the latency of network requests.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
   job finishes, the waiting thread takes ownership of the reachable graph.
   Later waits on the same handle see the same object. Inline struct results
-  and direct nested `Task<Task<T>>` results are unsupported.
+  and direct nested `Task<Task<T>>` results from worker methods are unsupported.
+  The [`WhenAny`](task-composition.md) promise returns an existing local handle.
 - Explicit exceptions and [recoverable faults](runtime-faults.md) travel with the task. Every wait rethrows the original
   exception on the waiting thread. Use `try`, `catch` and `finally` there.
   Failure to observe a discarded task leaves its exception unreported.

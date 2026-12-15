@@ -68,7 +68,9 @@ def examples():
         dirs[:] = sorted(d for d in dirs if d not in {"bin", "obj"} and not d.startswith("."))
         for filename in sorted(names):
             path = Path(base) / filename
-            if (path.name == "README.md" or path.suffix in {".csxx", ".csxxproj", ".csxxpkg", ".c", ".h"}) and not path.is_symlink():
+            if (path.name == "README.md" or
+                    (path.parent == ROOT / "examples/BatchReport" and path.suffix == ".txt") or
+                    path.suffix in {".csxx", ".csxxproj", ".csxxpkg", ".c", ".h"}) and not path.is_symlink():
                 yield path.relative_to(ROOT).as_posix(), path
 
 
@@ -114,6 +116,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/Analytics --release
 {command} run examples/Probe --release
 {command} run examples/ResilientBatch --release
+{command} run examples/BatchReport --release
 ```
 
 The first program summarizes a JSON task list. The second starts two tasks
@@ -125,6 +128,8 @@ and [delegates and LINQ](docs/functions.md) to total request timings.
 Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 [ResilientBatch](examples/ResilientBatch/README.md) handles
 [runtime faults](docs/runtime-faults.md) in worker tasks and totals the valid readings.
+[BatchReport](examples/BatchReport/README.md) uses [task groups](docs/task-composition.md)
+and [asynchronous file reads](docs/file-async.md) to process two inputs.
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
@@ -254,6 +259,8 @@ def main():
         "docs/runtime-faults.md": ROOT / "docs/runtime-faults.md",
         "docs/soak.md": (ROOT / "docs/soak.md").read_bytes().replace(
             b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
+        "docs/task-composition.md": ROOT / "docs/task-composition.md",
+        "docs/file-async.md": ROOT / "docs/file-async.md",
         "docs/json.md": ROOT / "docs/json.md",
         "docs/http-async.md": ROOT / "docs/http-async.md",
         "docs/http-server.md": ROOT / "docs/http-server.md",

@@ -35,7 +35,7 @@ fn link(
         runtime.write_all(b"#define CSXX_NATIVE_INPUT 1\n")?;
     }
     if features.tasks {
-        runtime.write_all(b"#define CSXX_TASKS 1\n")?;
+        runtime.write_all(b"#define CSXX_TASKS 1\n#define CSXX_FILES 1\n")?;
     }
     if features.listener {
         runtime.write_all(b"#define CSXX_LISTENER 1\n")?;
@@ -48,6 +48,10 @@ fn link(
     if features.tasks {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/tasks.c"))?;
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/groups.c"))?;
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/files.c"))?;
     }
     if features.json {
         runtime.write_all(b"\n")?;

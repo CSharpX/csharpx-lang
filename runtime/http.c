@@ -515,7 +515,9 @@ static void *http_reactor(void *unused) {
 // Shutdown runs after every submitted job has finished, including detached
 // handles. No transport callback or queue producer can outlive its wakeup.
 static void http_stop(void) {
+    lock_pool();
     http_wake();
+    unlock_pool();
 #ifdef _WIN32
     if (WaitForSingleObject(http_loop.thread, INFINITE) != WAIT_OBJECT_0 ||
         !CloseHandle(http_loop.thread)) FAIL("cannot join HTTP loop");

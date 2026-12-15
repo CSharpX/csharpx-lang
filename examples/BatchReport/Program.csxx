@@ -1,0 +1,89 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+// One signed integer per line. With no arguments, read the bundled sample
+// files from the checkout or SDK root and print the report to stdout.
+string[] paths = args;
+if (paths.Length == 0)
+{
+    paths = new string[] { "examples/BatchReport/east.txt", "examples/BatchReport/west.txt" };
+}
+
+long total = 0;
+long accepted = 0;
+long rejected = 0;
+var stop = new CancellationTokenSource();
+Task deadline = null;
+try
+{
+    // Race the file reads against one shared deadline. Bound the
+    // number of whole files retained at once, even for a long argument list.
+    deadline = Task.Delay(30000, stop.Token);
+    for (int start = 0; start < paths.Length; start += 8)
+    {
+        int count = Math.Min(8, paths.Length - start);
+        var reads = new Task<string[]>[count];
+        for (int i = 0; i < count; i++)
+            reads[i] = File.ReadAllLinesAsync(paths[start + i], stop.Token);
+
+        var batch = Task.WhenAll(reads);
+        if (deadline.IsCompleted || await Task.WhenAny(batch, deadline) == deadline)
+        {
+            stop.Cancel();
+            try { await batch; }
+            catch (OperationCanceledException canceled) {}
+            Console.Error.WriteLine("Import exceeded the 30 second deadline.");
+            return 2;
+        }
+
+        var files = await batch;
+        foreach (var lines in files)
+        {
+            foreach (string line in lines)
+            {
+                if (int.TryParse(line, out var value))
+                {
+                    total += value;
+                    accepted++;
+                }
+                else rejected++;
+            }
+        }
+    }
+
+    var report = new Dictionary<string, JsonElement>();
+    report["files"] = JsonSerializer.SerializeToElement(paths.Length);
+    report["accepted"] = JsonSerializer.SerializeToElement(accepted);
+    report["rejected"] = JsonSerializer.SerializeToElement(rejected);
+    report["total"] = JsonSerializer.SerializeToElement(total);
+    Console.WriteLine(JsonSerializer.Serialize(report));
+    return 0;
+}
+catch (IOException error)
+{
+    Console.Error.WriteLine("Import failed. " + error.Message);
+    return 1;
+}
+catch (UnauthorizedAccessException error)
+{
+    Console.Error.WriteLine("Access denied. " + error.Message);
+    return 1;
+}
+catch (InvalidOperationException error)
+{
+    Console.Error.WriteLine("Unable to queue import. " + error.Message);
+    return 1;
+}
+finally
+{
+    stop.Cancel();
+    if (deadline != null)
+    {
+        try { await deadline; }
+        catch (OperationCanceledException canceled) {}
+    }
+}

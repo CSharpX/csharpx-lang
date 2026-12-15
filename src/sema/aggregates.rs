@@ -14,7 +14,11 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
             bail!("{loc}: error CSXX2003: unknown type '{name}'")
         }
         Type::Task(result) if **result != Void => {
-            tasks::validate_result(loc, result)?;
+            // A WhenAny handle returns another handle on the same heap.
+            // Only async methods and launches cross the worker ABI.
+            if !matches!(**result, Type::Task(_)) {
+                tasks::validate_result(loc, result)?;
+            }
             validate(loc, result, layouts)?;
         }
         Type::ByRef(element, _) => validate(loc, element, layouts)?,
@@ -235,7 +239,10 @@ impl Checker<'_> {
         };
         let values = values
             .iter()
-            .map(|v| self.expr(v))
+            .map(|v| match (element, &v.kind) {
+                (Some(t), A::Default(None)) => self.value_as(v, t.clone()),
+                _ => self.expr(v),
+            })
             .collect::<Result<Vec<_>>>()?;
         let element = match element {
             Some(t) => t.clone(),
@@ -265,7 +272,8 @@ impl Checker<'_> {
         // The conversion pass checks all elements against the chosen type.
         let mut candidate = None;
         for value in values {
-            if matches!(value.ty, Type::Class(_))
+            if (matches!(value.ty, Type::Class(_))
+                || matches!(&value.ty, Type::Task(t) if **t == Void))
                 && candidate.is_none_or(|ty| self.contracts.accepts(&value.ty, ty))
             {
                 candidate = Some(&value.ty);

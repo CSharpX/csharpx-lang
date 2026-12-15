@@ -610,6 +610,15 @@ impl Resolver<'_> {
                         *name = format!("{resolved}.{method}");
                     }
                 }
+                // File helpers are intrinsics. They can be the sole source of
+                // Task types in a program with no explicit task declaration.
+                if e.qualifier.is_none()
+                    && let Some((owner, method)) = ast::call_parts(name)
+                    && matches!(owner, "File" | "System.IO.File")
+                    && stdlib::FileOp::parse(method).is_some()
+                {
+                    self.required.insert(stdlib::TASK.into());
+                }
                 // Preserve the distinction between a lambda body and a direct
                 // call argument until the receiver has been resolved. A user
                 // type or local named Task cannot opt into lambda lowering.

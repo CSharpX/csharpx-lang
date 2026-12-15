@@ -10,6 +10,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn value_as(&mut self, node: &ast::Expr, ty: Type) -> Result<Expr> {
+        // A known vector parameter supplies a collection expression's element
+        // type, even for [] or [null]. An inferred new[] keeps its own type.
+        if matches!(node.qualifier, Some(ast::Qualifier::Collection))
+            && let Type::Array(item) = &ty
+            && let A::NewArray(None, None, values) = &node.kind
+        {
+            return self.array(&node.loc, Some(item), None, values);
+        }
         if matches!(node.kind, A::Default(None))
             && !matches!(ty, Void | Type::Pointer(_) | Type::ByRef(..))
         {

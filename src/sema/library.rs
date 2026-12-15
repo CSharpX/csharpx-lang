@@ -223,6 +223,41 @@ impl Checker<'_> {
             "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
             "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string]),
             "float.Parse" | "Single.Parse" => (B::Parse, Float, vec![string]),
+            method if method.starts_with("IO.File.") && method.ends_with("Async") => {
+                let Some(operation) = crate::stdlib::FileOp::parse(&method["IO.File.".len()..])
+                else {
+                    return Ok(None);
+                };
+                let data = if operation.lines() {
+                    Type::Array(Box::new(string.clone()))
+                } else {
+                    string.clone()
+                };
+                let mut params = vec![string];
+                let output = if operation.read() {
+                    data
+                } else {
+                    params.push(data);
+                    Void
+                };
+                ensure!(
+                    args.len() == params.len() || args.len() == params.len() + 1,
+                    "{loc}: error CSXX2008: '{name}' expects {} and an optional CancellationToken",
+                    if operation.read() {
+                        "a path"
+                    } else {
+                        "a path, contents"
+                    }
+                );
+                if args.len() > params.len() {
+                    params.push(Type::Class(crate::stdlib::TOKEN.into()));
+                }
+                (
+                    B::FileAsync(operation),
+                    Type::Task(Box::new(output)),
+                    params,
+                )
+            }
             "IO.File.ReadAllText" => (B::ReadFile, string.clone(), vec![string]),
             "IO.File.WriteAllText" | "IO.File.AppendAllText" => (
                 B::WriteFile {

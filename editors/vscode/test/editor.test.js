@@ -22,7 +22,7 @@ const arrayMembers = ['Length', 'Rank', 'GetLength'];
 
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
-    assert.deepEqual(labels('System.IO.File.Re'), ['ReadAllText']);
+    assert.deepEqual(labels('System.IO.File.Re'), ['ReadAllText', 'ReadAllTextAsync', 'ReadAllLinesAsync']);
     assert.deepEqual(labels('Math.Sq'), ['Sqrt']);
     assert.deepEqual(labels('args.L'), ['Length']);
     assert.deepEqual(labels('double.P'), ['Parse']);
@@ -417,7 +417,7 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels('asyn'), ['async']);
     assert.deepEqual(labels('awa'), ['await']);
     assert.deepEqual(labels('Task.'), []);
-    assert.deepEqual(labels('System.Threading.Tasks.Task.'), ['Delay', 'Run']);
+    assert.deepEqual(labels('System.Threading.Tasks.Task.'), ['Delay', 'Run', 'WhenAll', 'WhenAny']);
     assert.deepEqual(labels(workers + 'Thread.'), ['Sleep']);
     const cancel = workers + 'var source = new CancellationTokenSource(); ';
     assert.deepEqual(labels(cancel + 'source.'), ['Token', 'IsCancellationRequested', 'Cancel']);
@@ -445,6 +445,88 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels('class Task<T> { public T Data; } Task<string> t = null; var v = await t; v.'), []);
     const local = 'using System.Threading.Tasks; class W { static string Get() => ""; static async Task Main() { ';
     assert.deepEqual(labels(local + 'var text = await Task.Run(Get); text.'), stringMembers);
+});
+
+test('task groups preserve result types across arrays, sequences, mixed arguments and repeated awaits', () => {
+    const source = [
+        'using System.IO; using System.Threading.Tasks; using System.Collections.Generic;',
+        'var a = File.ReadAllTextAsync("a"); var b = File.ReadAllTextAsync("b");',
+        'Task<string>[] reads = null; IEnumerable<Task<string>> seq = null;',
+        'var list = new List<Task<string>>(); '
+    ].join('\n');
+    assert.deepEqual(labels(source + 'Task.When'), ['WhenAll', 'WhenAny']);
+    assert.deepEqual(labels(source + 'reads.'), arrayMembers);
+    for (const args of ['a, b', 'reads', 'seq', 'list', '[a, b]', 'new Task<string>[] { a, b }',
+        'File.ReadAllTextAsync("x"), File.ReadAllTextAsync("y")', 'Task.Run(() => "x"), Task.Run(() => "y")']) {
+        assert.deepEqual(labels(source + 'Task.WhenAll(' + args + ').Result[0].'), stringMembers, args);
+        assert.deepEqual(labels(source + 'var done = await Task.WhenAny(' + args + '); var text = await done; text.'),
+            stringMembers, args);
+    }
+    assert.deepEqual(labels(source + '(await Task.WhenAll<string>(a, b))[0].'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.WhenAny<string>(a, b).Result.Result.'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.Run(() => File.ReadAllTextAsync("x")).Result.'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.Run(async () => await Task.WhenAll(a, b)).Result[0].'), stringMembers);
+    const query = 'using System.Linq; ' + source +
+        'var pending = args.Select(path => File.ReadAllTextAsync(path)); var data = await Task.WhenAll(pending); ';
+    assert.deepEqual(labels(query + 'data[0].'), stringMembers);
+    for (const expr of ['Task.WhenAll()', 'Task.WhenAll(a, Task.Delay(1))',
+        'Task.WhenAll(Task.Run(() => "x"), Task.Run(() => 42))', 'Task.WhenAny(a, Task.Delay(1)).Result']) {
+        assert.deepEqual(labels(source + expr + '.'), ['IsCompleted', 'Wait'], expr);
+    }
+});
+
+test('task group signature help and navigation distinguish params and sequence forms', async () => {
+    const source = 'using System.Threading.Tasks; using System.Collections.Generic;\n' +
+        'Task<string> a = null; Task<string>[] jobs = null; IEnumerable<Task> seq = null; ';
+    const open = source + 'Task.WhenAll(';
+    assert.equal(signatureHelp(open, open.length).signatures.length, 4);
+    for (const [call, label] of [
+        ['Task.WhenAll(a, a, a)', 'Task<TResult[]> WhenAll<TResult>(params Task<TResult>[] tasks)'],
+        ['Task.WhenAny(jobs)', 'Task<Task<TResult>> WhenAny<TResult>(params Task<TResult>[] tasks)'],
+        ['Task.WhenAll(seq)', 'Task WhenAll(IEnumerable<Task> tasks)'],
+        ['Task.WhenAny(a, Task.Delay(1))', 'Task<Task> WhenAny(params Task[] tasks)']
+    ]) {
+        const code = source + call;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.activeParameter, 0);
+        assert.equal(hints.signatures[hints.activeSignature].label, label);
+        const offset = code.lastIndexOf('When');
+        assert.equal(hover(code, offset), label);
+        const target = await location(definition(code, offset), code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Tasks.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.equal(line.trim(), 'public static ' + label + ';');
+    }
+    const explicit = source + 'Task.WhenAll<string>(a, ';
+    assert.equal(signatureHelp(explicit, explicit.length).signatures[0].label,
+        'Task<string[]> WhenAll<string>(params Task<string>[] tasks)');
+});
+
+test('async file operations resolve the result type and cancellation overload without a task import', () => {
+    const source = 'using System.IO; using System.Threading; var stop = new CancellationTokenSource(); ';
+    assert.deepEqual(labels(source + 'var text = await File.ReadAllTextAsync("x"); text.'), stringMembers);
+    assert.deepEqual(labels(source + '(await File.ReadAllLinesAsync("x", stop.Token))[0].'), stringMembers);
+    for (const op of ['Read', 'Write', 'Append']) {
+        for (const data of ['Text', 'Lines']) {
+            const method = op + 'All' + data + 'Async';
+            const read = op === 'Read';
+            const args = read ? '"x"' : '"x", contents';
+            const type = data === 'Text' ? 'string' : 'string[]';
+            const start = source + 'File.' + method + '(' + args;
+            const plain = start + ')';
+            const token = start + ', stop.Token)';
+            const hints = signatureHelp(token, token.length - 1);
+            assert.equal(signatureHelp(plain, plain.length - 1).activeSignature, 0);
+            assert.equal(hints.activeSignature, 1);
+            assert.equal(hints.activeParameter, read ? 1 : 2);
+            const expected = (read ? 'Task<' + type + '>' : 'Task') + ' ' + method + '(string path, ' +
+                (read ? '' : type + ' contents, ') + 'CancellationToken cancellationToken)';
+            assert.equal(hints.signatures[1].label, expected);
+            assert.equal(hover(token, token.indexOf(method)), expected);
+            assert.equal(path.basename(definition(token, token.indexOf(method)).file), 'IO.txt');
+            assert.deepEqual(labels(token + '.'), read ? ['IsCompleted', 'Result', 'Wait'] : ['IsCompleted', 'Wait']);
+        }
+    }
 });
 
 test('worker captures, async returns and Interlocked are available in the editor', () => {

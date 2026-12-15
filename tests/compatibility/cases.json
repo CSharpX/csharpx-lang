@@ -1,5 +1,7 @@
 {
   "match": {
+    "task_groups": { "stdout": "42\n23\nTrue\nTrue\n0\nTrue\nTrue\nFalse\nTrue\nTrue\nnull array\nempty\nelement\n" },
+    "async_files": { "stdout": "42\nalpha||🚀|beta\n19,x,y,,z\ncanceled\n23\nmissing\n" },
     "parse_faults": { "stdout": "invalid\ninvalid\ninvalid\ninvalid\ninvalid\ninvalid\n125\nNaN\nInfinity\n" },
     "linq_report": { "stdout": "2:2\n1:2\n3:1\n39\n2=abcd,1=ab,3=xyz\n2:ab,2:cd,1:a,1:b,4:?\n2:ab,1:a,2:cd,0:xyz,1:b\nab+a\ncd+xyz\nb\n" },
     "worker_delegates": { "stdout": "40\n42\n42\nTrue\n8\nhello\n20\n42\n42\n" },
@@ -46,6 +48,8 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "when_argument": { "roslyn": "CS1503", "csxx": "CSXX2024" },
+    "file_arguments": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "listener_catch_order": { "roslyn": "CS0160", "csxx": "CSXX2022" },
     "fault_order": { "roslyn": "CS0160", "csxx": "CSXX2022" },
     "generic_constraint": { "roslyn": "CS0452", "csxx": "CSXX2014" },

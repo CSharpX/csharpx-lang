@@ -35,7 +35,7 @@ python3 tools/verify_soak.py --compiler target/debug/csxx --seconds 1800
 ```
 
 `--seconds` applies **to each mode**. The first process runs with ordinary
-GC and one compute worker. The second uses four workers and
+GC and one compute worker. Both use a single file worker. The second uses four compute workers and
 `CSXX_GC_STRESS=1`. Override the worker counts with `--normal-workers`
 and `--stress-workers` in the range 1 through 128. These settings replace
 any inherited worker and GC settings. Queue limits are reset to the
@@ -53,12 +53,18 @@ host that stays awake.
    suspension. They compute a sum, update separate slots of a shared array,
    add to one atomic total and read and write a shared string.
 3. After publishing updates, one worker accesses an invalid array index,
-   one divides by zero and two explicitly throw. The round awaits every
+   one divides by zero and two explicitly throw. The round registers overlapping `WhenAll` and `WhenAny` groups, checks that
+   the winner has completed, observes the failed group and checks that
+   every input has finished. The round also awaits every
    job twice in reverse order and checks the results, typed runtime faults
    and explicit exception messages both times. It cancels the outstanding timers,
    observes the cancellation twice and checks the `finally` counters,
    including cleanup by the worker whose handle was dropped.
-4. The driver checks the returned seed and checksum against an independent
+4. Once per window, the child writes its seed and checksum with
+   `WriteAllLinesAsync`, then observes one `ReadAllLinesAsync` handle twice
+   in a group. It checks the identity and contents of the result arrays.
+   All I/O happens in the temporary directory.
+5. The driver checks the returned seed and checksum against an independent
    Python calculation. It cycles through 31 seeds and reports progress every
    30 seconds. Throughput varies with timer resolution and host load.
 

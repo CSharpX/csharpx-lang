@@ -539,6 +539,13 @@ impl<'a> Reader<'a> {
             return Err(self.unsupported(arg));
         }
         let (out, value) = match parts(arg).as_slice() {
+            [value] if value.kind() == "collection_expression" => {
+                return Ok(Expr {
+                    qualifier: Some(Qualifier::Collection),
+                    loc: self.loc(*value),
+                    kind: self.array_init(None, *value)?,
+                });
+            }
             [value] => return self.expr(*value),
             [modifier, value] if matches!(modifier.kind(), "ref" | "out") => {
                 (modifier.kind() == "out", *value)

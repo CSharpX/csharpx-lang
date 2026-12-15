@@ -620,7 +620,7 @@ impl Context<'_> {
         }
         // These compiler-recognized calls have no generic declaration in
         // the source library. Keep their result shape for downstream lambdas.
-        // The normal binder still validates the JSON contract or worker ABI.
+        // The normal binder still validates the JSON contract and task ABI.
         let result = match (
             parts(&owner),
             method.as_str(),
@@ -642,6 +642,11 @@ impl Context<'_> {
                         Type::Task(Box::new(t))
                     }
                 })
+            }
+            (Some((stdlib::TASK, _)), "WhenAll" | "WhenAny", types, values)
+                if obj.is_none() && matches!(e.qualifier, Some(Qualifier::Type(_))) =>
+            {
+                self.task_group(&at, &method, types, values)?
             }
             (Some((stdlib::JSON_SERIALIZER, _)), "Deserialize", [ty], [input]) if obj.is_none() => {
                 self.expr(input, Some(&Type::String))?;
@@ -671,6 +676,19 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
             "ToUpper" | "ToLower" | "Trim" | "Substring" | "Replace" | "TrimStart" | "TrimEnd",
         ) => Some(String),
         (String, "Split") => Some(Array(Box::new(String))),
+        (Struct(n), "ReadAllTextAsync") if matches!(n.as_str(), "File" | "System.IO.File") => {
+            Some(Task(Box::new(String)))
+        }
+        (Struct(n), "ReadAllLinesAsync") if matches!(n.as_str(), "File" | "System.IO.File") => {
+            Some(Task(Box::new(Array(Box::new(String)))))
+        }
+        (
+            Struct(n),
+            "WriteAllTextAsync"
+            | "AppendAllTextAsync"
+            | "WriteAllLinesAsync"
+            | "AppendAllLinesAsync",
+        ) if matches!(n.as_str(), "File" | "System.IO.File") => Some(Task(Box::new(Void))),
         (Struct(n), "Sleep") if n == stdlib::THREAD => Some(Void),
         (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
         (Struct(n), "Parse") => match n.as_str() {

@@ -84,6 +84,12 @@ def verify(root):
         expected="Row 2: invalid integer\nRow 3: out of range\nAccepted 2, rejected 2, total 42\n")
     run("run", "examples/ResilientBatch", "--", "1", "2", "3", "4", "5", "6", "bad", "8", "9", "10", "11",
         expected="Row 7: invalid integer\nAccepted 10, rejected 1, total 59\n")
+    run("run", "examples/BatchReport", "--release",
+        expected='{"files":2,"accepted":4,"rejected":2,"total":42}\n')
+    readings = root / "sample ★.txt"
+    readings.write_bytes(b"2147483647\r\n-1\nbad\r7")
+    run("run", "examples/BatchReport", "--", *([readings.name] * 9),
+        expected='{"files":9,"accepted":27,"rejected":9,"total":19327352877}\n')
     run("run", "examples/Continuations", "--release", expected="done 42\n")
     for flags in ([], ["--release"]):
         run("run", "examples/Analytics", *flags, expected="All requests: 155 ms\nSlow requests: 100 ms\n")

@@ -144,7 +144,7 @@ impl Reader<'_> {
             };
             elements.push(self.expr(value)?);
         }
-        if ty.is_none() && elements.is_empty() {
+        if ty.is_none() && elements.is_empty() && init.kind() != "collection_expression" {
             bail!(
                 "{}: error CSXX1003: an empty array needs an explicit element type",
                 self.loc(init)

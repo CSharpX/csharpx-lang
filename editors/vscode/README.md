@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.14.0.vsix
+code --install-extension target/sdk/csharpx-0.15.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.14 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.15 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -100,6 +100,44 @@ The preview runs work on native threads. A pending `await` suspends the method a
 
 In `examples/Json/Program.csxx`, trigger Signature Help inside `JsonSerializer.Serialize(report)` to see the dictionary overload. In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
 
+### Compose file tasks
+
+In a new project, try the following program in a scratch directory. It
+creates or replaces two small files. Either read may finish first. The
+second output line is always `hello world`.
+
+```csharp
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var source = new CancellationTokenSource();
+await Task.WhenAll(
+    File.WriteAllTextAsync("left.txt", "hello", source.Token),
+    File.WriteAllTextAsync("right.txt", "world", source.Token));
+
+var left = File.ReadAllTextAsync("left.txt", source.Token);
+var right = File.ReadAllTextAsync("right.txt", source.Token);
+var first = await Task.WhenAny(left, right);
+Console.WriteLine(await first);
+var words = await Task.WhenAll(left, right);
+Console.WriteLine(string.Join(" ", words));
+```
+
+- Trigger Signature Help after `Task.WhenAll(` or `Task.WhenAny(` to see the
+  generic and plain task forms. Pass individual handles, a vector or a
+  sequence. While entering separate handles, the editor keeps the active
+  parameter on `params`.
+- The first `await` on `WhenAny` yields the winning task. Type `first.` to
+  see `IsCompleted`, `Result` and `Wait`. Hover over `words` to see the
+  inferred `string[]`. Trigger suggestions after `words[0].` to see string
+  members.
+- Press **F12** on `WhenAll` to open `Tasks.txt` or on `ReadAllTextAsync`
+  to open `IO.txt`. Each asynchronous read, write and append operation
+  has overloads with and without a cancellation token. Use the `AllText`
+  methods for a string and the `AllLines` methods for a string array.
+
 ### Explore the HTTP API
 
 The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
@@ -173,6 +211,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover strings, integer parsing, JSON, HTTP, tasks, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, integer parsing, JSON, HTTP, task groups, asynchronous files, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

@@ -1,0 +1,39 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+var a = Task.Run(() => 19);
+var b = Task.Run(() => 23);
+Task<int>[] input = { b, a, b };
+var batch = Task.WhenAll(input);
+input[0] = null;
+int[] results = await batch;
+Console.WriteLine(results[0] + results[1]);
+Console.WriteLine(results[2]);
+Console.WriteLine(results == await batch);
+Console.WriteLine(await Task.WhenAny(b, a) == b);
+Console.WriteLine((await Task.WhenAll<int>()).Length);
+Console.WriteLine(Task.WhenAll().IsCompleted);
+
+var stop = new CancellationTokenSource();
+var timer = Task.Delay(60000, stop.Token);
+var bad = Task.Run(() => int.Parse("broken"));
+var failed = Task.WhenAll(timer, bad);
+Task winner = await Task.WhenAny(timer, bad);
+Console.WriteLine(winner == bad);
+Console.WriteLine(failed.IsCompleted);
+stop.Cancel();
+Exception original = null;
+try { await winner; }
+catch (FormatException error) { original = error; }
+try { await failed; }
+catch (FormatException error) { Console.WriteLine(original == error); }
+Console.WriteLine(timer.IsCompleted);
+
+Task[] absent = null;
+try { Task.WhenAll(absent); }
+catch (ArgumentNullException error) { Console.WriteLine("null array"); }
+try { Task.WhenAny(new Task[0]); }
+catch (ArgumentException error) { Console.WriteLine("empty"); }
+try { Task.WhenAll(new Task[1]); }
+catch (ArgumentException error) { Console.WriteLine("element"); }

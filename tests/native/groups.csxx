@@ -1,0 +1,77 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+for (int i = 0; i < 24; i++)
+{
+    if (!await Batch.Check(i)) return 1;
+}
+
+// A long chain must not recurse during notification, observation or GC.
+var source = new CancellationTokenSource();
+Task chain = Task.Delay(60000, source.Token);
+for (int n = 0; n < 1024; n++) chain = Task.WhenAll(chain);
+source.Cancel();
+try { await chain; return 2; }
+catch (OperationCanceledException error) {}
+Console.WriteLine("groups OK");
+return 0;
+
+static class Batch
+{
+    static async Task<string> Row(int index)
+    {
+        await Task.Delay(1);
+        return "row-" + index;
+    }
+
+    public static async Task<bool> Check(int seed)
+    {
+        var rows = new Task<string>[8];
+        for (int i = 0; i < rows.Length; i++) rows[i] = Row(seed + i);
+        var saved = rows[0];
+        var all = Task.WhenAll(rows);
+        var copy = Task.WhenAll(rows);
+        var sibling = Task.WhenAll(saved, saved);
+        var any = Task.WhenAny(rows);
+        var outer = Task.WhenAny(all, copy, sibling);
+        for (int j = 0; j < rows.Length; j++)
+        {
+            // Drop a group while another group observes the same jobs.
+            Task.WhenAny(rows);
+            Task.WhenAll(rows);
+        }
+        rows[0] = null;
+        var winner = await any;
+        string value = await winner;
+        if (winner != await any || !value.Contains("row-")) return false;
+        var early = await outer;
+        if (!early.IsCompleted) return false;
+        var values = await all;
+        if (all.Result != values || values[0] != await saved) return false;
+        for (int k = 0; k < values.Length; k++)
+            if (values[k] != "row-" + (seed + k) || values[k] != copy.Result[k]) return false;
+        var pair = await sibling;
+        if (pair[0] != pair[1] || pair[1] != values[0]) return false;
+
+        // The fast task cannot complete until this method surrenders its
+        // compute worker. The loser is deliberately pending until canceled.
+        var source = new CancellationTokenSource();
+        var timer = Task.Delay(60000, source.Token);
+        var failure = Task.Run(() => int.Parse("bad"));
+        var first = Task.WhenAny(timer, failure);
+        var combined = Task.WhenAll(timer, failure, failure);
+        var second = Task.WhenAny(timer, failure);
+        if (await first != failure || await second != failure) return false;
+        if (timer.IsCompleted || combined.IsCompleted) return false;
+        source.Cancel();
+        Exception original = null;
+        try { await failure; return false; }
+        catch (FormatException error) { original = error; }
+        for (int k = 0; k < 2; k++) {
+            try { await combined; return false; }
+            catch (FormatException error) { if (original != error) return false; }
+        }
+        return timer.IsCompleted;
+    }
+}

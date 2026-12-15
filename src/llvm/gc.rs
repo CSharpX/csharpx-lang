@@ -114,7 +114,17 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Array(..) | NewObject { .. } => true,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
-        Builtin(Op::ReadLine | Op::ReadFile, _) => true,
+        Builtin(
+            Op::HttpSend
+            | Op::ReadLine
+            | Op::ReadFile
+            | Op::Trim
+            | Op::Split
+            | Op::Replace
+            | Op::Join
+            | Op::Substring,
+            _,
+        ) => true,
         Builtin(Op::Print { .. }, args) => args
             .first()
             .is_some_and(|a| matches!(a.ty, Type::Int | Type::Long | Type::Float | Type::Double)),

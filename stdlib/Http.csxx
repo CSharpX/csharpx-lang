@@ -1,0 +1,144 @@
+namespace System.Net.Http;
+
+public class HttpRequestException : System.Exception
+{
+    public HttpRequestException(string message) : base(message) {}
+}
+
+public sealed class HttpMethod
+{
+    public string Method { get; }
+
+    public HttpMethod(string method)
+    {
+        if (method != "GET" && method != "POST")
+        {
+            throw new HttpRequestException("Expected GET or POST.");
+        }
+        Method = method;
+    }
+}
+
+public sealed class StringContent
+{
+    public string Body { get; }
+    public string MediaType { get; }
+
+    public StringContent(string content)
+    {
+        Body = content;
+        MediaType = "text/plain";
+    }
+
+    public StringContent(string content, System.Text.Encoding encoding)
+    {
+        Body = content;
+        MediaType = "text/plain";
+    }
+
+    public StringContent(string content, System.Text.Encoding encoding, string mediaType)
+    {
+        if (mediaType == null || mediaType.Trim() == "")
+        {
+            throw new HttpRequestException("A media type is required.");
+        }
+        Body = content;
+        MediaType = mediaType;
+    }
+}
+
+public sealed class HttpRequestMessage
+{
+    public HttpMethod Method { get; }
+    public string RequestUri { get; }
+    public StringContent Content { get; set; }
+
+    public HttpRequestMessage(HttpMethod method, string requestUri)
+    {
+        Method = method;
+        RequestUri = requestUri;
+    }
+}
+
+public sealed class HttpResponseMessage
+{
+    public int StatusCode { get; }
+    public string Body { get; }
+    public bool IsSuccessStatusCode { get; }
+
+    internal HttpResponseMessage(int code, string body)
+    {
+        StatusCode = code;
+        Body = body;
+        IsSuccessStatusCode = code >= 200 && code <= 299;
+    }
+
+    public HttpResponseMessage EnsureSuccessStatusCode()
+    {
+        if (!IsSuccessStatusCode)
+        {
+            throw new HttpRequestException("HTTP request failed with status " + StatusCode + ".");
+        }
+        return this;
+    }
+}
+
+public sealed class HttpClient
+{
+    public int TimeoutMilliseconds { get; set; }
+
+    public HttpClient()
+    {
+        TimeoutMilliseconds = 30000;
+    }
+
+    public HttpResponseMessage Get(string url)
+    {
+        return Send(new HttpRequestMessage(HttpMethod.Get, url));
+    }
+
+    public HttpResponseMessage Post(string url, StringContent content)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Content = content;
+        return Send(request);
+    }
+
+    public HttpResponseMessage Send(HttpRequestMessage request)
+    {
+        if (request == null || request.Method == null || request.RequestUri == null)
+        {
+            throw new HttpRequestException("A method and an absolute URL are required.");
+        }
+        if (TimeoutMilliseconds <= 0)
+        {
+            throw new HttpRequestException("TimeoutMilliseconds must be positive.");
+        }
+
+        string method = request.Method.Method;
+        string payload = null;
+        string media = null;
+        if (method == "POST")
+        {
+            if (request.Content == null || request.Content.Body == null)
+            {
+                throw new HttpRequestException("POST requires string content.");
+            }
+            payload = request.Content.Body;
+            media = request.Content.MediaType + "; charset=utf-8";
+        }
+        else if (request.Content != null)
+        {
+            throw new HttpRequestException("GET does not accept a request body.");
+        }
+
+        // The native transport returns either a status/body pair or an error.
+        // HTTP error responses remain readable until the caller opts to throw.
+        string[] result = Intrinsic.Send(method, request.RequestUri, payload, media, TimeoutMilliseconds);
+        if (result[2] != null)
+        {
+            throw new HttpRequestException(result[2]);
+        }
+        return new HttpResponseMessage(int.Parse(result[0]), result[1]);
+    }
+}

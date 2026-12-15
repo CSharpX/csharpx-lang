@@ -1,0 +1,49 @@
+public static class BookTests
+{
+    public static bool TestArchivePreservesIdentity()
+    {
+        var book = new Book();
+        var first = book.Apply("add", 1, "Release CLI");
+        book.Apply("done", 1, "");
+        book.Apply("archive", 1, "");
+        var second = book.Apply("add", book.NextId(), "Check SDK");
+        var restored = book.Apply("restore", 1, "");
+        return first == restored && restored.Done && !restored.Archived && second.Id == 2;
+    }
+
+    public static bool TestReplay()
+    {
+        var book = new Book();
+        Journal.Replay(book, "Taskbook/1\r\nadd\t1\tDraft\r\nrename\t1\tShip\r\ndone\t1\t\r\n");
+        return book.Entries[0].Display() == "#1 [x] Ship" &&
+               book.CountByStatus().Json() == "{\"open\":0,\"done\":1,\"archived\":0}";
+    }
+
+    public static bool TestTruncatedRecord()
+    {
+        try
+        {
+            Journal.Replay(new Book(), "Taskbook/1\nadd\t1\tPart");
+        }
+        catch (JournalError)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public static bool TestRejectedChange()
+    {
+        var book = new Book();
+        var item = book.Apply("add", 1, "Draft");
+        try
+        {
+            book.Apply("rename", 1, "Two\nlines");
+        }
+        catch (CommandError)
+        {
+            return item.Title == "Draft" && book.NextId() == 2;
+        }
+        return false;
+    }
+}

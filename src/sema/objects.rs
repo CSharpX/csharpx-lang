@@ -222,6 +222,9 @@ impl Checker<'_> {
         args: &[ast::Expr],
         base: bool,
     ) -> Result<Expr> {
+        if receiver.ty == Type::String {
+            return self.string_method(loc, receiver, name, args);
+        }
         let Type::Class(class) = &receiver.ty else {
             bail!(
                 "{loc}: error CSXX2017: '{}' has no instance method '{name}'",

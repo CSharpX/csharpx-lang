@@ -8,7 +8,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'System.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'System.txt', 'Http.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -21,15 +21,18 @@ const library = ['Collections.txt', 'System.txt'].flatMap(filename => {
 
 // Symbolic kinds are shared by VS Code and the standalone LSP adapter.
 const item = (label, kind, detail) => ({ label, kind, detail });
-const methods = (...signatures) => signatures.map(s => {
+function method(s, type) {
     const names = s.slice(s.indexOf('(') + 1, -1).split(', ').filter(Boolean);
-    return { ...item(s.split('(')[0], 'Method', s), params: names.map(name => ({ name, type: '' })) };
-});
+    return { ...item(s.split('(')[0], 'Method', s), type, params: names.map(name => ({ name, type: '' })) };
+}
+const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public protected private internal static extern abstract virtual override sealed ' +
     'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var int long float double bool string true false null';
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct']]);
+const aliases = new Map([['string', 'System.String'], ['int', 'System.Int32'], ['long', 'System.Int64']]);
+const primitiveTypes = new Set(aliases.values());
 const globals = [
     ...keywords.split(' ').map(word => item(word, 'Keyword', 'CSharpX keyword')),
     item('System', 'Module', 'Namespace'),
@@ -39,11 +42,11 @@ const globals = [
 const members = new Map([
     ['System', [item('IO', 'Module'), item('Console', 'Class'), item('Math', 'Class')]],
     ['IO', [item('File', 'Class')]],
-    ['Console', [...methods('ReadLine()', 'Write(value)', 'WriteLine(value)'), property('Error', 'Standard error')]],
+    ['Console', [method('ReadLine()', 'string'), ...methods('Write(value)', 'WriteLine(value)'), property('Error', 'Standard error')]],
     ['Console.Error', methods('Write(value)', 'WriteLine(value)')],
-    ['File', methods('ReadAllText(path)', 'WriteAllText(path, contents)', 'AppendAllText(path, contents)', 'Exists(path)')],
+    ['File', [method('ReadAllText(path)', 'string'), ...methods('WriteAllText(path, contents)', 'AppendAllText(path, contents)', 'Exists(path)')]],
     ['Math', methods('Sqrt(value)', 'Abs(value)', 'Min(x, y)', 'Max(x, y)')],
-    ...['int', 'long', 'double', 'float', 'Int32', 'Int64', 'Double', 'Single'].map(type => [type, methods('Parse(text)')])
+    ...['double', 'float', 'Double', 'Single'].map(type => [type, methods('Parse(text)')])
 ]);
 
 function member(row, parametersOfOwner, args) {
@@ -96,10 +99,11 @@ function chain(text) {
         const called = Boolean(group('(', ')'));
         const generic = group('<', '>');
         skipSpace();
-        const name = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]+$/u.exec(text.slice(0, end))?.[0];
+        const name = text[end - 1] === '"' ? '"' :
+            /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]+$/u.exec(text.slice(0, end))?.[0];
         if (!name) break;
-        parts.push({ name, indexed, called, generic });
         end -= name.length;
+        parts.push({ name, indexed, called, generic, start: end });
         skipSpace();
         if (text[end - 1] !== '.') break;
         end--;
@@ -142,7 +146,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         for (const [name, entry] of namespaces.get(ns) || []) visible.set(name, entry);
     }
 
-    const { resolve, lineage, accessible, base } = hierarchy(types, visible, buffer);
+    const { resolve, resultType, lineage, accessible, base } = hierarchy(types, visible, buffer);
 
     function elementType(type, namespace, iteration = false) {
         if (type.endsWith('[]')) return type.slice(0, -2);
@@ -158,8 +162,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
 
     function entriesFor(type, namespace, instance, index = false, throughBase = false) {
-        if (type === 'string' || type.endsWith('[]')) return [property('Length', 'int')];
-        const family = lineage(type, namespace);
+        if (type.endsWith('[]')) return [property('Length', 'int')];
+        const family = lineage(aliases.get(type) || type, namespace);
         const entries = [];
         const seen = new Set();
         for (const { owner, args } of family) {
@@ -194,32 +198,45 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     function follow(parts, index = false) {
         let entries = visible;
+        let type, path = '';
+        const missing = { entries: new Map() };
         for (const part of parts) {
             const { name, indexed, called, generic } = part;
-            const current = entries.get(name);
-            if (!current) return new Map();
+            path = qualify(path, name);
+            const builtin = members.get(path.replace(/^System\.(?:IO\.)?/, ''));
+            const current = name === '"' ? { type: 'string' } : entries.get(name);
+            if (builtin && !current?.symbol) {
+                entries = new Map(builtin.map(entry => [entry.label, entry]));
+                if (path === 'System') {
+                    for (const [key, value] of namespaces.get('System')) entries.set(key, value);
+                }
+                continue;
+            }
+            if (!current) return missing;
             if (current.namespace) {
                 entries = namespaces.get(current.namespace);
                 continue;
             }
-            const isType = current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct';
-            if (current.kind === 'Method' && !called) return new Map();
-            if (!current.type && current.kind !== 'Variable') return new Map();
-            let type = current.type || current.detail;
+            const alias = current.kind === 'Keyword' && aliases.get(name);
+            const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct';
+            if (current.kind === 'Method' && !called) return missing;
+            if (!alias && !current.type && current.kind !== 'Variable') return missing;
+            type = alias || current.type || current.detail;
             if (generic && isType) type += generic;
             if (generic && current.kind === 'Method') {
-                type = specialize(type, current.symbol.typeParams, splitType(generic)[1]);
+                type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
             }
+            type = resultType(type, current.symbol);
             for (let i = 0; i < indexed; i++) {
                 type = elementType(type, current.symbol?.namespace);
-                if (!type) return new Map();
+                if (!type) return missing;
             }
             const items = entriesFor(type, current.symbol?.namespace, !isType || called,
                 index && parts.at(-1) === part, current.throughBase);
             entries = new Map();
             for (const entry of items) insert(entries, entry);
         }
-        return entries;
+        return { entries, type };
     }
 
     if (buffer.owner) {
@@ -246,7 +263,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (call) {
                 const parts = chain(buffer.code.slice(0, call.end));
                 const name = parts.pop()?.name;
-                const method = follow(parts).get(name);
+                const method = follow(parts).entries.get(name);
                 if (method?.params) {
                     const values = argumentsAt(buffer.source, buffer.code, call.open);
                     const options = [method, ...(method.overloads || [])];
@@ -258,35 +275,24 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                     }
                 }
             }
-        } else if (row.collection) {
-            const collection = visible.get(row.collection)?.type;
-            if (collection) type = elementType(collection, buffer.namespace, true) || type;
-        } else if (row.call || row.reference) {
-            const [name, args] = splitType(row.call || row.reference);
-            const path = chain(name);
-            const last = path.pop();
-            const entry = last && follow(path).get(last.name);
-            if (entry?.kind === 'Method') type = specialize(entry.type, entry.symbol.typeParams, args);
-            else if (entry?.type) {
-                type = entry.type;
-                for (let i = 0; i < last.indexed; i++) {
-                    type = elementType(type, entry.symbol?.namespace) || 'var';
-                }
+        } else if (row.initializer) {
+            const parts = chain(row.initializer);
+            const prefix = row.initializer.slice(0, parts[0]?.start).trim();
+            if (parts.length && (!prefix || (prefix === 'new' && parts.some(part => part.called)))) {
+                const result = follow(parts).type;
+                if (result) type = row.iteration ? elementType(result, buffer.namespace, true) || type : result;
             }
         }
         visible.set(row.name, { ...item(row.name, 'Variable', type), type, symbol: row });
     }
     const parts = receiver ? chain(receiver) : [];
-    const name = parts.map(p => p.name).join('.');
-    const builtin = members.get(name.replace(/^System\.(?:IO\.)?/, ''));
-    if (builtin && name !== 'System') return builtin;
-    const entries = follow(parts, indexer);
-    const result = [...(builtin || []), ...entries.values()];
+    const result = [...follow(parts, indexer).entries.values()];
     if (!constructing) return result;
     return result.flatMap(entry => {
         if (entry.kind === 'Module') return entry;
         if (entry.kind === 'Keyword' && /^(int|long|float|double|string|bool)$/.test(entry.label)) return entry;
         if (!['Class', 'Struct'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
+        if (primitiveTypes.has(entry.type)) return [];
         const owner = types.get(entry.type);
         return owner.constructors.length ? constructor(owner, []) || [] : entry;
     });

@@ -31,6 +31,13 @@ jobs:
           rustup default stable
           rustc -Vv
           clang --version
+      - name: Ensure libcurl development files are available
+        if: runner.os == 'Linux'
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
       - name: Check Rust formatting and lints
         run: |
           cargo fmt --all -- --check

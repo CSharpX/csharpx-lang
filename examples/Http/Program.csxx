@@ -1,0 +1,38 @@
+using System;
+using System.Net.Http;
+using System.Text;
+
+if (args.Length < 1 || args.Length > 2)
+{
+    Console.Error.WriteLine("Usage: Http URL [JSON]");
+    return 2;
+}
+
+try
+{
+    var client = new HttpClient();
+    client.TimeoutMilliseconds = 10000;
+    HttpResponseMessage response;
+    if (args.Length == 2)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, args[0]);
+        request.Content = new StringContent(args[1], Encoding.UTF8, "application/json");
+        response = client.Send(request);
+    }
+    else
+    {
+        response = client.Get(args[0]);
+    }
+    Console.WriteLine("HTTP " + response.StatusCode);
+    Console.WriteLine(response.Body);
+    if (!response.IsSuccessStatusCode)
+    {
+        return 1;
+    }
+    return 0;
+}
+catch (HttpRequestException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

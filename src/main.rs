@@ -148,11 +148,13 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
     } else {
         sema::Mode::Application
     };
-    let ir = llvm::emit(
-        &analyze(&project, mode)?,
-        !options.release && !cfg!(windows),
-    );
-    let path = tools::build(&project, &ir, options.release)?;
+    let program = analyze(&project, mode)?;
+    let http = program
+        .structs
+        .iter()
+        .any(|s| s.name == stdlib::HTTP_CLIENT);
+    let ir = llvm::emit(&program, !options.release && !cfg!(windows));
+    let path = tools::build(&project, &ir, options.release, http)?;
     eprintln!("Built {}", path.display());
     Ok(path)
 }

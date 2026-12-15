@@ -255,7 +255,10 @@ impl<'a> Rewrite<'a> {
                 for arg in args.iter_mut() {
                     self.expr(arg)?;
                 }
-                if crate::stdlib::collection(self.class) && name.starts_with("Intrinsic.") {
+                if (crate::stdlib::collection(self.class)
+                    || self.class == crate::stdlib::HTTP_CLIENT)
+                    && name.starts_with("Intrinsic.")
+                {
                     return Ok(());
                 }
                 let qualified = call_parts(name);

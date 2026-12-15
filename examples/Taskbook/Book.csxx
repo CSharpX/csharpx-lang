@@ -1,0 +1,148 @@
+using System;
+using System.Collections.Generic;
+
+public class CommandError : Exception
+{
+    public CommandError(string message) : base(message)
+    {
+    }
+}
+
+public sealed class Entry
+{
+    public int Id { get; }
+    public string Title { get; private set; }
+    public bool Done { get; private set; }
+    public bool Archived { get; private set; }
+
+    public Entry(int id, string title)
+    {
+        Id = id;
+        Rename(title);
+    }
+
+    private void Rename(string title)
+    {
+        if (title.Length == 0 || title.Trim() != title || title.Contains("\t") || title.Contains("\n") ||
+            title.Contains("\r") || title.Contains("\0") || title.Contains("\u001b") || title.Contains("\u009b") ||
+            title.Contains("\u0085") || title.Contains("\u2028") || title.Contains("\u2029") || title.Contains("\a") ||
+            title.Contains("\b") || title.Contains("\v") || title.Contains("\f"))
+        {
+            throw new CommandError("Use a non-empty, single-line title without tabs or escape characters.");
+        }
+        Title = title;
+    }
+
+    public void Change(string action, string title)
+    {
+        if (Archived && action != "restore")
+        {
+            throw new CommandError("Task #" + Id + " is archived. Restore it first.");
+        }
+        if (action == "rename")
+        {
+            Rename(title);
+            return;
+        }
+        if (title != "")
+        {
+            throw new CommandError("Expected just a task ID.");
+        }
+        if (action == "done" || action == "reopen")
+        {
+            bool next = action == "done";
+            if (Done == next)
+            {
+                throw new CommandError("Task #" + Id + " is already in that state.");
+            }
+            Done = next;
+        }
+        else if (action == "archive")
+        {
+            Archived = true;
+        }
+        else if (action == "restore" && Archived)
+        {
+            Archived = false;
+        }
+        else
+        {
+            throw new CommandError("Invalid action for task #" + Id + ".");
+        }
+    }
+
+    public string Display()
+    {
+        string marker = "[ ]";
+        if (Done)
+        {
+            marker = "[x]";
+        }
+        if (Archived)
+        {
+            marker = marker + " (archived)";
+        }
+        return "#" + Id + " " + marker + " " + Title;
+    }
+}
+
+public sealed class Book
+{
+    public List<Entry> Entries { get; }
+
+    public Book()
+    {
+        Entries = new List<Entry>();
+    }
+
+    // Archived tasks keep their slot. An ID always names the same task.
+    public int NextId() => Entries.Count + 1;
+
+    public Entry Apply(string action, int id, string title)
+    {
+        if (action == "add" && id == NextId())
+        {
+            var created = new Entry(id, title);
+            Entries.Add(created);
+            return created;
+        }
+        if (id <= 0 || id > Entries.Count)
+        {
+            throw new CommandError("No task #" + id + ".");
+        }
+        var item = Entries[id - 1];
+        item.Change(action, title);
+        return item;
+    }
+
+    public Summary CountByStatus()
+    {
+        var totals = new Summary();
+        foreach (var item in Entries)
+        {
+            if (item.Archived)
+            {
+                totals.Archived++;
+            }
+            else if (item.Done)
+            {
+                totals.Done++;
+            }
+            else
+            {
+                totals.Open++;
+            }
+        }
+        return totals;
+    }
+}
+
+public sealed class Summary
+{
+    public int Open, Done, Archived;
+
+    public string Display() => Open + " open, " + Done + " done, " + Archived + " archived";
+
+    // Only counts leave the machine, even if a title contains sensitive text.
+    public string Json() => "{\"open\":" + Open + ",\"done\":" + Done + ",\"archived\":" + Archived + "}";
+}

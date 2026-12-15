@@ -1,0 +1,76 @@
+using System;
+using System.IO;
+
+public sealed class JournalError : Exception
+{
+    public JournalError(string message) : base(message)
+    {
+    }
+}
+
+public sealed class Journal
+{
+    private readonly string path;
+    private bool needsHeader;
+    public Book Tasks { get; }
+
+    public Journal(string path)
+    {
+        this.path = path;
+        Tasks = new Book();
+        needsHeader = true;
+        if (File.Exists(path))
+        {
+            string data = File.ReadAllText(path);
+            if (data.Length > 0)
+            {
+                Replay(Tasks, data);
+                needsHeader = false;
+            }
+        }
+    }
+
+    // Every record ends in a newline. Refuse a truncated last record so the
+    // next edit cannot silently make it part of a different command.
+    public static void Replay(Book tasks, string data)
+    {
+        string[] lines = data.Replace("\r\n", "\n").Split("\n");
+        if (lines[0] != "Taskbook/1")
+        {
+            throw new JournalError("Unrecognized file. Choose a new Taskbook file with --file.");
+        }
+        if (lines[lines.Length - 1] != "")
+        {
+            throw new JournalError("Incomplete last record. Check the file before editing.");
+        }
+        for (int i = 1; i < lines.Length - 1; i++)
+        {
+            string[] fields = lines[i].Split("\t");
+            if (fields.Length != 3 || !int.TryParse(fields[1], out int id) || fields[1] != "" + id)
+            {
+                throw new JournalError("Invalid record at line " + (i + 1) + ".");
+            }
+            try
+            {
+                tasks.Apply(fields[0], id, fields[2]);
+            }
+            catch (CommandError error)
+            {
+                throw new JournalError("Invalid record at line " + (i + 1) + ". " + error.Message);
+            }
+        }
+    }
+
+    public Entry Save(string action, int id, string title)
+    {
+        var item = Tasks.Apply(action, id, title);
+        string record = action + "\t" + id + "\t" + title + "\n";
+        if (needsHeader)
+        {
+            record = "Taskbook/1\n" + record;
+        }
+        File.AppendAllText(path, record);
+        needsHeader = false;
+        return item;
+    }
+}

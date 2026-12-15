@@ -23,13 +23,12 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut required = HashSet::new();
-    let mut types = HashSet::from([
-        stdlib::EXCEPTION.to_owned(),
-        stdlib::PAIR.to_owned(),
-        stdlib::LIST.to_owned(),
-        stdlib::DICTIONARY.to_owned(),
-    ]);
+    let builtin_types = stdlib::types();
+    let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
+        "System.Net".to_owned(),
+        "System.Net.Http".to_owned(),
+        "System.Text".to_owned(),
         "System.Collections".to_owned(),
         "System.Collections.Generic".to_owned(),
     ]);
@@ -81,63 +80,79 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             };
             import.path = path;
         }
-        let mut resolver = Resolver {
-            required: &mut required,
-            types: &types,
-            namespace: &file.namespace,
-            imports: &file.imports,
-            parameters: &[],
-            values: vec![HashSet::from(["args".to_owned()])],
-        };
-        resolver.block(&mut file.top_level)?;
-        resolver.values.clear();
-        for s in &mut file.structs {
-            resolver.parameters = &s.type_params;
-            for (loc, ty, _) in &mut s.fields {
-                resolver.ty(loc, ty)?;
-            }
+        resolve_file(file, &mut required, &types)?;
+    }
+    let first_builtin = units.len();
+    stdlib::append(units, &required)?;
+    // Resolve the library in isolation. User declarations must never
+    // intercept references between types in the System namespace.
+    for file in &mut units[first_builtin..] {
+        resolve_file(file, &mut required, &builtin_types)?;
+    }
+    Ok(())
+}
+
+fn resolve_file(
+    file: &mut File,
+    required: &mut HashSet<String>,
+    types: &HashSet<String>,
+) -> Result<()> {
+    let mut resolver = Resolver {
+        required,
+        types,
+        namespace: &file.namespace,
+        imports: &file.imports,
+        parameters: &[],
+        values: vec![HashSet::from(["args".to_owned()])],
+    };
+    resolver.block(&mut file.top_level)?;
+    resolver.values.clear();
+    for s in &mut file.structs {
+        resolver.parameters = &s.type_params;
+        for (loc, ty, _) in &mut s.fields {
+            resolver.ty(loc, ty)?;
         }
-        for class in &mut file.classes {
-            resolver.parameters = &class.type_params;
-            for (loc, ty) in &mut class.interfaces {
+    }
+    for class in &mut file.classes {
+        resolver.parameters = &class.type_params;
+        for (loc, ty) in &mut class.interfaces {
+            resolver.ty(loc, ty)?;
+        }
+        for field in &mut class.fields {
+            resolver.ty(&field.loc, &mut field.ty)?;
+        }
+        resolver
+            .values
+            .push(class.fields.iter().map(|f| f.name.clone()).collect());
+        for method in &mut class.methods {
+            ensure!(
+                class.type_params.is_empty() || method.type_params.is_empty(),
+                "{}: error CSXX2014: generic methods inside generic classes are unsupported",
+                method.loc
+            );
+            resolver.parameters = if class.type_params.is_empty() {
+                &method.type_params
+            } else {
+                &class.type_params
+            };
+            resolver.ty(&method.loc, &mut method.ret)?;
+            for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
-            }
-            for field in &mut class.fields {
-                resolver.ty(&field.loc, &mut field.ty)?;
             }
             resolver
                 .values
-                .push(class.fields.iter().map(|f| f.name.clone()).collect());
-            for method in &mut class.methods {
-                ensure!(
-                    class.type_params.is_empty() || method.type_params.is_empty(),
-                    "{}: error CSXX2014: generic methods inside generic classes are unsupported",
-                    method.loc
-                );
-                resolver.parameters = if class.type_params.is_empty() {
-                    &method.type_params
-                } else {
-                    &class.type_params
-                };
-                resolver.ty(&method.loc, &mut method.ret)?;
-                for (loc, ty, _) in &mut method.params {
-                    resolver.ty(loc, ty)?;
+                .push(method.params.iter().map(|p| p.2.clone()).collect());
+            if let Some(args) = &mut method.base_args {
+                for arg in args {
+                    resolver.expr(arg)?;
                 }
-                resolver
-                    .values
-                    .push(method.params.iter().map(|p| p.2.clone()).collect());
-                if let Some(args) = &mut method.base_args {
-                    for arg in args {
-                        resolver.expr(arg)?;
-                    }
-                }
-                resolver.stmt(&mut method.body)?;
-                resolver.values.pop();
             }
+            resolver.stmt(&mut method.body)?;
             resolver.values.pop();
         }
+        resolver.values.pop();
     }
-    stdlib::append(units, &required)
+    Ok(())
 }
 
 struct Resolver<'a> {
@@ -187,10 +202,7 @@ impl Resolver<'_> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if let Some(resolved) = self.lookup(loc, name)? {
-                    if stdlib::collection(&resolved)
-                        || stdlib::is_pair(&resolved)
-                        || resolved == stdlib::EXCEPTION
-                    {
+                    if resolved.starts_with("System.") {
                         self.required.insert(resolved.clone());
                     }
                     *name = resolved;
@@ -292,6 +304,45 @@ impl Resolver<'_> {
         Ok(())
     }
 
+    // Built-in read-only properties are immutable typed values. Respect
+    // local variables and user types that shadow the imported short names.
+    fn builtin_property(&mut self, loc: &Loc, owner: &Expr, name: &str) -> Result<Option<E>> {
+        fn path(expr: &Expr) -> Option<String> {
+            match &expr.kind {
+                E::Name(n) => Some(n.clone()),
+                E::Member(base, member) => Some(format!("{}.{}", path(base)?, member)),
+                _ => None,
+            }
+        }
+        if !matches!(name, "Get" | "Post" | "UTF8") {
+            return Ok(None);
+        }
+        let Some(path) = path(owner) else {
+            return Ok(None);
+        };
+        if self
+            .values
+            .iter()
+            .any(|scope| scope.contains(path.split('.').next().unwrap()))
+        {
+            return Ok(None);
+        }
+        let Some(ty) = self.lookup(loc, &path)? else {
+            return Ok(None);
+        };
+        let args = match (ty.as_str(), name) {
+            (stdlib::HTTP_METHOD, "Get" | "Post") => vec![Expr {
+                loc: loc.clone(),
+                qualifier: None,
+                kind: E::String(name.to_ascii_uppercase()),
+            }],
+            (stdlib::ENCODING, "UTF8") => vec![],
+            _ => return Ok(None),
+        };
+        self.required.insert(ty.clone());
+        Ok(Some(E::NewInstance(Type::Struct(ty), args, vec![])))
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         match &mut e.kind {
@@ -303,11 +354,16 @@ impl Resolver<'_> {
                     scope.insert(name.clone());
                 }
             }
-            E::ByRef(inner, _)
-            | E::Group(inner)
-            | E::Unary(_, inner)
-            | E::Member(inner, _)
-            | E::Increment(inner, ..) => self.expr(inner)?,
+            E::ByRef(inner, _) | E::Group(inner) | E::Unary(_, inner) | E::Increment(inner, ..) => {
+                self.expr(inner)?
+            }
+            E::Member(owner, member) => {
+                if let Some(value) = self.builtin_property(loc, owner, member)? {
+                    e.kind = value;
+                } else {
+                    self.expr(owner)?;
+                }
+            }
             E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {
                 self.expr(a)?;
                 self.expr(b)?;

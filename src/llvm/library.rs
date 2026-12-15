@@ -18,7 +18,15 @@ declare ptr @csxx_read_line()
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
 declare ptr @csxx_from_double(double, i32)
+declare ptr @csxx_http(ptr, ptr, ptr, ptr, i32)
 declare i64 @csxx_parse_i64(ptr, i32)
+declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
+declare ptr @csxx_trim(ptr)
+declare ptr @csxx_split(ptr, ptr)
+declare i32 @csxx_contains(ptr, ptr)
+declare ptr @csxx_replace(ptr, ptr, ptr)
+declare ptr @csxx_join(ptr, ptr)
+declare ptr @csxx_substring(ptr, i32, i32, i32)
 declare double @csxx_parse_double(ptr)
 declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
@@ -119,6 +127,45 @@ impl Emitter {
                     values[0]
                 ));
                 self.value(format_args!("icmp ne i32 {exists}, 0"))
+            }
+            HttpSend => self.value(format_args!(
+                "call ptr @csxx_http(ptr {}, ptr {}, ptr {}, ptr {}, i32 {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            TryParse { bits } => {
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {bits})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
+            Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
+            Split | Join => {
+                let function = if matches!(op, Split) { "split" } else { "join" };
+                self.value(format_args!(
+                    "call ptr @csxx_{function}(ptr {}, ptr {})",
+                    values[0], values[1]
+                ))
+            }
+            Contains => {
+                let found = self.value(format_args!(
+                    "call i32 @csxx_contains(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("icmp ne i32 {found}, 0"))
+            }
+            Replace => self.value(format_args!(
+                "call ptr @csxx_replace(ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2]
+            )),
+            Substring => {
+                let count = values.get(2).map_or("0", String::as_str);
+                self.value(format_args!(
+                    "call ptr @csxx_substring(ptr {}, i32 {}, i32 {count}, i32 {})",
+                    values[0],
+                    values[1],
+                    i32::from(values.len() == 3)
+                ))
             }
             Parse if result.floating() => {
                 let n = self.value(format_args!(

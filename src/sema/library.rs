@@ -3,12 +3,71 @@ use super::*;
 use crate::hir::Builtin as B;
 
 impl Checker<'_> {
+    pub(super) fn string_method(
+        &mut self,
+        loc: &Loc,
+        receiver: Expr,
+        name: &str,
+        args: &[ast::Expr],
+    ) -> Result<Expr> {
+        let string = Type::String;
+        let (op, ty, params) = match name {
+            "Trim" => (B::Trim, string, vec![]),
+            "Contains" => (B::Contains, Bool, vec![string]),
+            "Replace" => (B::Replace, string.clone(), vec![string.clone(), string]),
+            "Split" => (
+                B::Split,
+                Type::Array(Box::new(string.clone())),
+                vec![string],
+            ),
+            "Substring" => {
+                ensure!(
+                    (1..=2).contains(&args.len()),
+                    "{loc}: error CSXX2008: 'string.Substring' expects 1 or 2 arguments"
+                );
+                (B::Substring, string, vec![Int; args.len()])
+            }
+            _ => bail!("{loc}: error CSXX2008: unknown method 'string.{name}'"),
+        };
+        ensure!(
+            args.len() == params.len(),
+            "{loc}: error CSXX2008: 'string.{name}' expects {} arguments",
+            params.len()
+        );
+        // The receiver has already been bound. Evaluate it before the arguments,
+        // including when a later argument mutates the original variable.
+        let mut values = vec![receiver];
+        for (arg, expected) in args.iter().zip(params) {
+            values.push(self.value_as(arg, expected)?);
+        }
+        Ok(Expr {
+            ty,
+            kind: E::Builtin(op, values),
+        })
+    }
+
     pub(super) fn builtin(
         &mut self,
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Option<Expr>> {
+        if self.definition.class == crate::stdlib::HTTP_CLIENT && name == "Intrinsic.Send" {
+            let params = [Type::String, Type::String, Type::String, Type::String, Int];
+            ensure!(
+                args.len() == params.len(),
+                "{loc}: invalid HTTP transport arguments"
+            );
+            let values = args
+                .iter()
+                .zip(params)
+                .map(|(arg, ty)| self.value_as(arg, ty))
+                .collect::<Result<_>>()?;
+            return Ok(Some(Expr {
+                ty: Type::Array(Box::new(Type::String)),
+                kind: E::Builtin(B::HttpSend, values),
+            }));
+        }
         if crate::stdlib::collection(&self.definition.class)
             && let Some(method) = name.strip_prefix("Intrinsic.")
         {
@@ -29,7 +88,13 @@ impl Checker<'_> {
                 .any(|(owner, _)| *owner == name.split('.').next().unwrap()))
             || matches!(
                 name,
-                "int.Parse" | "long.Parse" | "float.Parse" | "double.Parse"
+                "int.Parse"
+                    | "long.Parse"
+                    | "float.Parse"
+                    | "double.Parse"
+                    | "int.TryParse"
+                    | "long.TryParse"
+                    | "string.Join"
             )
         {
             name.to_owned()
@@ -65,6 +130,21 @@ impl Checker<'_> {
                 }));
             }
             "Console.ReadLine" => (B::ReadLine, string, vec![]),
+            "string.Join" | "String.Join" => (
+                B::Join,
+                string.clone(),
+                vec![string.clone(), Type::Array(Box::new(string))],
+            ),
+            "int.TryParse" | "Int32.TryParse" => (
+                B::TryParse { bits: 32 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Int), true)],
+            ),
+            "long.TryParse" | "Int64.TryParse" => (
+                B::TryParse { bits: 64 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Long), true)],
+            ),
             "int.Parse" | "Int32.Parse" => (B::Parse, Int, vec![string]),
             "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
             "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string]),
@@ -117,7 +197,14 @@ impl Checker<'_> {
         let args = args
             .iter()
             .zip(params)
-            .map(|(v, ty)| convert(&v.loc, self.expr(v)?, ty))
+            .map(|(v, ty)| {
+                if matches!(ty, Type::ByRef(..)) {
+                    let value = self.argument(v)?;
+                    self.finish_argument(v, value, &ty)
+                } else {
+                    self.value_as(v, ty)
+                }
+            })
             .collect::<Result<_>>()?;
         Ok(Some(Expr {
             ty,

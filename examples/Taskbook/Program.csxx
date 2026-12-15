@@ -1,0 +1,91 @@
+using System;
+using System.Net.Http;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        string path = "tasks.taskbook";
+        int start = 0;
+        if (args.Length > 0 && args[0] == "--file")
+        {
+            if (args.Length < 2 || args[1].Trim() == "")
+            {
+                Console.Error.WriteLine("Usage: taskbook --file PATH [command]");
+                return 2;
+            }
+            path = args[1];
+            start = 2;
+        }
+
+        try
+        {
+            if (start == args.Length)
+            {
+                return Shell(path);
+            }
+            string[] words = new string[args.Length - start - 1];
+            for (int i = 0; i < words.Length; i++)
+            {
+                words[i] = args[start + i + 1];
+            }
+            Commands.Run(path, args[start], string.Join(" ", words).Trim());
+            return 0;
+        }
+        catch (CommandError error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 2;
+        }
+        catch (HttpRequestException error)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+        catch (JournalError error)
+        {
+            Console.Error.WriteLine(path + ": " + error.Message);
+            return 1;
+        }
+    }
+
+    private static int Shell(string path)
+    {
+        Console.WriteLine("Taskbook  |  " + path);
+        Console.WriteLine("Type help for commands or quit to exit.");
+        Commands.Run(path, "list", "open");
+        while (true)
+        {
+            Console.Write("taskbook> ");
+            string input = Console.ReadLine();
+            if (input == null)
+            {
+                Console.WriteLine();
+                break;
+            }
+            string line = input.Trim();
+            if (line == "quit" || line == "exit")
+            {
+                break;
+            }
+            if (line == "")
+            {
+                continue;
+            }
+            string action = line.Split(" ")[0];
+            try
+            {
+                Commands.Run(path, action, line.Substring(action.Length).Trim());
+            }
+            catch (HttpRequestException error)
+            {
+                Console.Error.WriteLine(error.Message);
+            }
+            catch (CommandError error)
+            {
+                Console.Error.WriteLine(error.Message);
+            }
+        }
+        return 0;
+    }
+}

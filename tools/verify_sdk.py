@@ -7,6 +7,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from verify_apps import verify_apps
+
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
@@ -66,6 +68,7 @@ def verify(root):
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
     verify_payments(root, run)
+    verify_apps(root, run)
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
     run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",
         expected="tea = 2\niced coffee = 1\nmilk = 1\nTotal = 4\n")

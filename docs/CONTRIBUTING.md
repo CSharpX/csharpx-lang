@@ -14,6 +14,11 @@ Clang with support for LLVM IR `ptr` types and a system linker. Set `CSXX_CLANG`
 to select a specific compiler. The optional `csxx fmt` command uses
 `clang-format` or the executable named by `CSXX_CLANG_FORMAT`.
 
+The HTTP and Taskbook tests need libcurl development files on macOS or Linux
+(`libcurl4-openssl-dev` on Ubuntu) or WinHTTP in the Windows SDK. HTTP tests
+and SDK verification bind temporary ports on `127.0.0.1`. They do not depend
+on a public test service.
+
 Run these commands from the repository root.
 
 ```sh

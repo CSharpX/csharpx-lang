@@ -14,14 +14,23 @@ const declarations = new RegExp(
     '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
-const invocation = new RegExp('^=\\s*(' + typeName + ')\\s*\\(', 'u');
-const reference = new RegExp('^=\\s*(' + qualified + '(?:\\[[^;\\]]*\\])*)\\s*;', 'u');
 const reserved = new Set('using namespace new return if else for foreach while in break continue ref out try catch finally throw'.split(' '));
 
-function inferredType(source) {
-    if (/^=\s*(?:@?"|(?:System\.)?Console\.ReadLine\(|(?:System\.IO\.)?File\.ReadAllText\()/.test(source)) return 'string';
-    const match = creation.exec(source);
-    return match ? (match[1] || '') + (match[2] ? '[]' : '') : 'var';
+// Preserve nested calls and subscripts when inferring a local's type.
+// Strings and comments have already been masked at this point.
+function initializer(code, start, iteration) {
+    let depth = 0;
+    for (let i = start; i < code.length; i++) {
+        if (code[i] === ';' || code[i] === '{' || code[i] === '}') {
+            return code.slice(start, i).trim();
+        }
+        if (code[i] === '(') depth++;
+        if (code[i] === ')') {
+            if (iteration && !depth) return code.slice(start, i).trim();
+            depth--;
+        }
+    }
+    return code.slice(start).trim();
 }
 
 function scan(source, offset, allowLiteral = false) {
@@ -33,7 +42,8 @@ function scan(source, offset, allowLiteral = false) {
         if (offset > start && (offset < end || (offset === end && !closed))) {
             inside = !allowLiteral || token.startsWith('/');
         }
-        return ' '.repeat(token.length);
+        // Keep one quote as a literal receiver token for "text".Trim().
+        return token.startsWith('/') ? ' '.repeat(token.length) : '"' + ' '.repeat(token.length - 1);
     });
     if (inside) return null;
     const scopes = [{ namespace: '', imports: new Set(['']), depth: 0 }];
@@ -121,17 +131,17 @@ function scan(source, offset, allowLiteral = false) {
             const mode = /\b(ref|out)\b/.exec(modifiers)?.[0];
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
             if (start > offset) continue;
-            if (type === 'var') {
-                symbol.type = inferredType(source.slice(next));
-                if (symbol.type === 'var') {
-                    const initializer = code.slice(next);
-                    symbol.call = invocation.exec(initializer)?.[1];
-                    symbol.reference = reference.exec(initializer)?.[1];
-                }
-                symbol.collection = /^in\s+(@?[\p{L}_][\p{L}\p{N}_]*)/u.exec(code.slice(next))?.[1];
-                if (mode === 'out') symbol.out = match.index;
-            }
             const iteration = code.startsWith('in', next);
+            if (type === 'var') {
+                if (mode === 'out') symbol.out = match.index;
+                else if (code[next] === '=' || iteration) {
+                    symbol.iteration = iteration;
+                    symbol.initializer = initializer(code, next + (iteration ? 2 : 1), iteration);
+                    const created = creation.exec(code.slice(next));
+                    if (created) symbol.type = (created[1] || '') + (created[2] ? '[]' : '');
+                    else if (symbol.initializer.startsWith('"')) symbol.type = 'string';
+                }
+            }
             const caught = code[next] === ')' && /\bcatch\s*\(\s*$/u.test(code.slice(0, match.index));
             locals.push({ ...symbol, depth: parameter || iteration || caught ? depth + 1 : depth });
         }

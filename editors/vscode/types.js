@@ -24,7 +24,7 @@ function specialize(type, parameters = [], args) {
 }
 
 function hierarchy(types, visible, buffer) {
-    // A saved base name may rely on a using directive from a different file.
+    // A saved declaration may rely on a using directive from a different file.
     // Keep an unqualified fallback only when there is a single candidate.
     const unique = new Map();
     for (const type of types.values()) {
@@ -33,6 +33,17 @@ function hierarchy(types, visible, buffer) {
     }
     function resolve(name, namespace) {
         return types.get(qualify(namespace, name)) || types.get(visible.get(name)?.type) || types.get(name);
+    }
+
+    // For example, Book.Entries can return List<Entry> even if only the
+    // source file declaring Book imports System.Collections.Generic.
+    function resultType(type, symbol) {
+        if (!symbol?.file) return type;
+        return type.replace(/@?[\p{L}_][\p{L}\p{N}_.]*/gu, name => {
+            if (resolve(name, buffer.namespace)) return name;
+            const owner = types.get(qualify(symbol.namespace, name)) || unique.get(name);
+            return owner ? qualify(owner.row.namespace, name) : name;
+        });
     }
 
     // Follow only the first declared base, and only if it is a class.
@@ -68,7 +79,7 @@ function hierarchy(types, visible, buffer) {
         return throughBase || member.instance === false || receiver.some(t => t.owner === current);
     }
 
-    return { resolve, lineage, accessible, base };
+    return { resolve, resultType, lineage, accessible, base };
 }
 
 module.exports = { qualify, parameters, splitType, specialize, hierarchy };

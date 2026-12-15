@@ -17,6 +17,8 @@ function labels(text) {
     return complete(text, text.length).map(item => item.label);
 }
 
+const stringMembers = ['Length', 'Trim', 'Split', 'Contains', 'Replace', 'Substring'];
+
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
     assert.deepEqual(labels('System.IO.File.Re'), ['ReadAllText']);
@@ -25,7 +27,7 @@ test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('double.P'), ['Parse']);
     assert.deepEqual(labels('int[] data = new int[2]; data.'), ['Length']);
     assert.deepEqual(labels('var data = new int[] {1,2}; data.'), ['Length']);
-    assert.deepEqual(labels('var name = Console.ReadLine(); name.'), ['Length']);
+    assert.deepEqual(labels('var name = Console.ReadLine(); name.'), stringMembers);
     assert.deepEqual(labels('int count = 0; Console.WriteLine(cou'), ['count']);
     assert.deepEqual(labels('class C { public static int Add(int x) => x; } C.'), ['Add']);
     assert.deepEqual(labels('class C { static int Local(int x) => x; } C.'), []);
@@ -34,6 +36,142 @@ test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('/* int ghost = 2; */ gho'), []);
     assert.deepEqual(labels('Console.WriteLine("Console.'), []);
     assert.ok(labels('for').includes('foreach'));
+});
+
+test('string receivers preserve types through calls, arrays and iteration', () => {
+    for (const text of [
+        '"a,b".', '@"foo""bar".Trim().', '"🚀\\".)".Replace("x", "y").', 'args[0].',
+        'System.Console.ReadLine().', 'File.ReadAllText(path).Trim().',
+        'System.IO.File.ReadAllText(path).Split("|")[0].', 'string.Join(" ", args).',
+        'using System; String.Join(" ", args).Substring(1, 2).',
+        'var fields = args[0].Trim().Split(":"); fields[1].',
+        'var name = "a,b".Split(",")[0].Trim(); name.',
+        'foreach (var word in Console.ReadLine().Trim().Split(" ")) { word.',
+        'class A { public void Run(string text) { text.Substring(0).'
+    ]) assert.deepEqual(labels(text), stringMembers, text);
+    assert.deepEqual(labels('var words = "a, b".Trim().Split(","); words.'), ['Length']);
+    assert.deepEqual(labels('string.'), ['Join']);
+    assert.deepEqual(labels('System.String.'), ['Join']);
+    assert.deepEqual(labels('int value = 0; value.'), []);
+    assert.deepEqual(labels('string text = ""; text.Contains("x").'), []);
+    assert.deepEqual(labels('var sample = "foo.Trim().'), []);
+    assert.deepEqual(labels('/* "hidden".'), []);
+    const contains = 'var match = "text".Trim().Contains("t"); matc';
+    assert.equal(complete(contains, contains.length)[0].detail, 'bool');
+});
+
+test('text signatures and overload definitions point to the bundled System API', async () => {
+    for (const [call, signature] of [
+        ['args[0].Length', 'int Length { get; }'],
+        ['"x".Trim()', 'string Trim()'],
+        ['"x".Split(",")', 'string[] Split(string separator)'],
+        ['"x".Contains(",")', 'bool Contains(string value)'],
+        ['"x".Replace("a,b", "c")', 'string Replace(string oldValue, string newValue)'],
+        ['args[0].Substring(0)', 'string Substring(int startIndex)'],
+        ['args[0].Substring(0, 1)', 'string Substring(int startIndex, int length)'],
+        ['string.Join(" ", args)', 'string Join(string separator, string[] value)'],
+        ['int.TryParse(args[0], out var parsed)', 'bool TryParse(string s, out int result)'],
+        ['System.Int64.TryParse("5", out long parsed)', 'bool TryParse(string s, out long result)']
+    ]) {
+        const offset = call.lastIndexOf('.') + 1;
+        const symbol = definition(call, offset);
+        const target = await location(symbol, call, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'System.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(signature), line);
+        assert.equal(line.slice(target.range.start.character, target.range.end.character), symbol.name);
+        if (call.endsWith(')')) {
+            const info = signatureHelp(call, call.length - 1);
+            assert.equal(info.signatures[info.activeSignature].label, signature);
+        }
+    }
+    const text = 'var title = "Title"; title.Trim().Substring(1, ';
+    const hints = signatureHelp(text, text.length);
+    assert.equal(hints.activeSignature, 1);
+    assert.equal(hints.activeParameter, 1);
+    assert.equal(hints.signatures[1].parameters[1].label, 'int length');
+});
+
+test('integer TryParse resolves type aliases and infers out variables in conditionals', () => {
+    for (const [type, value] of [
+        ['int', 'int'], ['long', 'long'], ['Int32', 'int'], ['Int64', 'long'],
+        ['System.Int32', 'int'], ['System.Int64', 'long']
+    ]) {
+        const call = 'using System; if (' + type + '.TryParse(args[0].Trim(), ';
+        const code = call + 'out var parsed)) { Console.WriteLine(pars';
+        assert.deepEqual(labels('using System; ' + type + '.'), ['Parse', 'TryParse']);
+        assert.equal(complete(code, code.length)[0].detail, value);
+        const hints = signatureHelp(call, call.length);
+        assert.equal(hints.activeParameter, 1);
+        assert.equal(hints.signatures[0].parameters[1].label, 'out ' + value + ' result');
+    }
+    assert.deepEqual(labels('class Int32 { public static string Text() => ""; } Int32.'), ['Text']);
+});
+
+test('HTTP suggestions distinguish static properties, clients, requests and responses', () => {
+    const source = [
+        'using System.Net.Http;',
+        'using System.Text;',
+        'var client = new HttpClient();',
+        'var request = new HttpRequestMessage(HttpMethod.Post, url);',
+        'request.Content = new StringContent(text, Encoding.UTF8, "application/json");',
+        'var result = client.Send(request);',
+        ''
+    ].join('\n');
+    const response = ['StatusCode', 'Body', 'IsSuccessStatusCode', 'EnsureSuccessStatusCode'];
+    assert.deepEqual(labels('HttpClie'), []);
+    assert.deepEqual(labels('System.Net.'), ['Http']);
+    assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
+    assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post']);
+    assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
+    assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send']);
+    assert.deepEqual(labels(source + 'HttpClient.'), []);
+    assert.deepEqual(labels(source + 'request.'), ['Method', 'RequestUri', 'Content']);
+    assert.deepEqual(labels(source + 'request.Content.'), ['Body', 'MediaType']);
+    assert.deepEqual(labels(source + 'request.Method.'), ['Method']);
+    assert.deepEqual(labels(source + 'HttpMethod.Get.'), ['Method']);
+    assert.deepEqual(labels(source + 'new Encoding().'), ['WebName']);
+    assert.deepEqual(labels(source + 'Encoding.UTF8.'), ['WebName']);
+    assert.deepEqual(labels(source + 'result.EnsureSuccessStatusCode().Body.'), stringMembers);
+    assert.deepEqual(labels(source + 'try {} catch (HttpRequestException ex) { ex.'), ['Message']);
+    for (const expression of ['result', 'client.Get(url)', 'client.Post(url, new StringContent(text))',
+        'client.Send(request).EnsureSuccessStatusCode()']) {
+        assert.deepEqual(labels(source + expression + '.'), response, expression);
+    }
+});
+
+test('HTTP signatures and definitions cover StringContent overloads and chained calls', async () => {
+    const source = 'using System.Net.Http; using System.Text; var client = new HttpClient(); ';
+    for (const [call, name, signature] of [
+        ['new HttpClient()', 'HttpClient', 'HttpClient()'],
+        ['new HttpResponseMessage(200, body)', 'HttpResponseMessage', 'HttpResponseMessage(int code, string body)'],
+        ['new HttpRequestMessage(HttpMethod.Post, url)', 'HttpRequestMessage', 'HttpRequestMessage(HttpMethod method, string requestUri)'],
+        ['new StringContent(body)', 'StringContent', 'StringContent(string content)'],
+        ['new StringContent(body, Encoding.UTF8)', 'StringContent', 'StringContent(string content, Encoding encoding)'],
+        ['new StringContent(body, Encoding.UTF8, "application/json")', 'StringContent', 'StringContent(string content, Encoding encoding, string mediaType)'],
+        ['client.Send(request)', 'Send', 'HttpResponseMessage Send(HttpRequestMessage request)'],
+        ['client.Post(url, new StringContent(text))', 'Post', 'HttpResponseMessage Post(string url, StringContent content)'],
+        ['client.Get(url).EnsureSuccessStatusCode()', 'EnsureSuccessStatusCode', 'HttpResponseMessage EnsureSuccessStatusCode()']
+    ]) {
+        const code = source + call;
+        const cursor = source.length + call.indexOf(name);
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info.signatures[info.activeSignature].label, signature);
+        const symbol = definition(code, cursor);
+        const target = await location(symbol, code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Http.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(signature), line);
+        assert.equal(line.slice(target.range.start.character, target.range.end.character), name);
+    }
+    for (const [call, owner] of [
+        ['Encoding.UTF8', 'Encoding'], ['HttpMethod.Post', 'HttpMethod'],
+        ['client.TimeoutMilliseconds', 'HttpClient'], ['client.Get(url).Body', 'HttpResponseMessage']
+    ]) {
+        const symbol = definition(source + call, source.length + call.lastIndexOf('.') + 1);
+        assert.equal(symbol.kind, 'property');
+        assert.equal(symbol.owner, owner);
+    }
 });
 
 test('namespaces, generic fields and declarations in the unsaved buffer', async () => {
@@ -116,7 +254,7 @@ test('specialized properties and instance methods across files', () => {
     ]);
     assert.deepEqual(suggestions('Box<Widget>.'), []);
     assert.deepEqual(suggestions('new Box'), [{ label: 'Box', kind: 'Constructor', detail: 'Box<T>(T value)' }]);
-    assert.deepEqual(suggestions('new Box<string>("x").Read().'), [{ label: 'Length', kind: 'Property', detail: 'int' }]);
+    assert.deepEqual(suggestions('new Box<string>("x").Read().L'), [{ label: 'Length', kind: 'Property', detail: 'int' }]);
     for (const suffix of ['box.Value.', 'box.Read().', 'var w = box.Read(); w.', 'var w = box.Value; w.']) {
         assert.deepEqual(suggestions(suffix), [{ label: 'Name', kind: 'Field', detail: 'string' }]);
     }
@@ -241,7 +379,7 @@ test('generic interface members retain their result type and overloads select de
         ''
     ].join('\n');
     assert.deepEqual(labels(api + 'reader.'), ['Read']);
-    assert.deepEqual(labels(api + 'reader.Read().'), ['Length']);
+    assert.deepEqual(labels(api + 'reader.Read().'), stringMembers);
     assert.equal(definition(api + 'reader.Read()', api.length + 8).owner, 'IReader');
     const method = api + 'reader.Read(';
     assert.equal(signatureHelp(method, method.length).signatures[0].label, 'string Read()');
@@ -292,7 +430,7 @@ test('inherited and overridden members respect visibility and receiver types', (
     assert.deepEqual(signatureHelp(overridden, overridden.length).signatures.map(s => s.label),
         ['sealed override int Fee(int value)']);
     const inferred = 'class A<T> { public T Item; } class B<U> : A<U> {} class C : B<string> {} new C().Item.';
-    assert.deepEqual(labels(inferred), ['Length']);
+    assert.deepEqual(labels(inferred), stringMembers);
     assert.deepEqual(labels('class A : B {} class B : A { public int X; } new A().'), ['X']);
 });
 
@@ -338,6 +476,34 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('Taskbook resolves text operations and follows entries across source files', async t => {
+        const root = path.resolve(__dirname, '../../../examples/Taskbook');
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        for (const [filename, calls] of [
+            ['Program.csxx', [['string.Join', 'System.txt'], ['Commands.Run', 'Commands.csxx']]],
+            ['Journal.csxx', [['lines[i].Split', 'System.txt'], ['int.TryParse', 'System.txt'], ['tasks.Apply', 'Book.csxx']]],
+            ['Commands.csxx', [
+                ['item.Title.Contains', 'System.txt'], ['item.Display', 'Book.csxx'],
+                ['client.Post', 'Http.txt'], ['response.EnsureSuccessStatusCode', 'Http.txt']
+            ]]
+        ]) {
+            const file = path.join(root, filename);
+            const source = await fs.readFile(file, 'utf8');
+            const rows = await symbols.read(file, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+            for (const [call, destination] of calls) {
+                const offset = source.indexOf(call);
+                assert.ok(offset >= 0, call);
+                const start = offset + call.lastIndexOf('.') + 1;
+                const method = definition(source, start, rows);
+                assert.equal(method?.name, call.split('.').at(-1), call);
+                assert.equal(path.basename(method.file), destination, call);
+                const hints = signatureHelp(source, offset + call.length + 1, rows);
+                assert.equal(hints.signatures[0].parameters.length, method.params.length, call);
+            }
+        }
+    });
+
     test('Payments follows out variables, inherited calls and exceptions across files', async t => {
         const root = path.resolve(__dirname, '../../../examples/Payments');
         const symbols = new ProjectSymbols();
@@ -718,6 +884,31 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.equal(hints.signatures[0].label, 'void Insert(int index, string item)');
     server.stdin.write(frame(19, 'textDocument/definition', { textDocument: { uri }, position: { line: 2, character: 8 } }));
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Collections.txt')).href);
+
+    const substring = 'var fields = "🚀,123".Split(","); fields[1].Trim().Substring(0, ';
+    const at = character => ({ textDocument: { uri }, position: { line: 0, character } });
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 7 }, contentChanges: [{ text: substring }] }),
+        frame(20, 'textDocument/completion', at(substring.indexOf('Substring') + 2))
+    ]));
+    assert.deepEqual((await receive()).result, [{ label: 'Substring', kind: 2, detail: 'string Substring(int startIndex)' }]);
+    server.stdin.write(frame(21, 'textDocument/signatureHelp', at(substring.length)));
+    const overload = (await receive()).result;
+    assert.equal(overload.activeSignature, 1);
+    assert.equal(overload.activeParameter, 1);
+    server.stdin.write(frame(22, 'textDocument/definition', at(substring.indexOf('Trim'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../System.txt')).href);
+
+    const http = 'using System.Net.Http; var client = new HttpClient(); client.Post(url, ';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 8 }, contentChanges: [{ text: http }] }),
+        frame(23, 'textDocument/signatureHelp', at(http.length))
+    ]));
+    const post = (await receive()).result;
+    assert.equal(post.activeParameter, 1);
+    assert.equal(post.signatures[0].parameters[1].label, 'StringContent content');
+    server.stdin.write(frame(24, 'textDocument/definition', at(http.indexOf('Post'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Http.txt')).href);
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));

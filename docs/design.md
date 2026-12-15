@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.6 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.7 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -81,6 +81,14 @@ Debug builds on macOS and Linux attach DWARF line tables to the IR. A statement 
 
 Compiler diagnostics in the `CSXX1xxx` range cover unsupported syntax and parse errors. The `CSXX2xxx` range covers names, storage, types and control flow. The driver reports manifest and toolchain errors separately.
 
+## Text and HTTP
+
+The [native text operations](../runtime/csxx.c) search the UTF-8 byte representation of validated strings. The runtime uses a bounded short-pattern search or a Knuth-Morris-Pratt prefix table for longer patterns. Splitting counts the matches to size the result array and records a tracing map for its string elements. Substring indices count UTF-16 code units. The runtime rejects a boundary inside a non-BMP scalar to keep the result valid UTF-8. `Parse` and `TryParse` share an integer decoder. The latter writes to caller storage and reports failure as a boolean.
+
+The [HTTP library](../stdlib/Http.csxx) validates requests and translates native failures into catchable exceptions. A private compiler operation passes the method, URL, payload, media type and timeout to the [transport](../runtime/http.c). It returns a managed three-element array containing a status and body or an error message. Once headers and body have been read, the transport closes its request handles. A client holds configuration between calls. The current implementation opens a new native session per request.
+
+The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
+
 ## Collections and overloads
 
 The [standard library loader](../src/stdlib.rs) embeds the [exception](../stdlib/Exception.csxx), [list](../stdlib/List.csxx), [dictionary](../stdlib/Dictionary.csxx) and [key-value pair](../stdlib/KeyValuePair.csxx) sources at compiler build time. Namespace lookup records which templates are needed. Only those templates and their dependencies enter generic expansion. The compiler reserves `System` for these declarations and built-ins. Private compiler operations implement value defaults, equality, hashing and runtime checks inside the supplied collection types.
@@ -99,14 +107,14 @@ This workload exercises integer loops, branches and remainders. Future measureme
 
 ## Roadmap
 
-The 0.6 preview is an implementation milestone. The last column records work that remains open.
+The 0.7 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Strings, arrays, structs, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Explicit exceptions, typed handlers, rethrow, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
-| I/O | UTF-8 file APIs, arguments, standard streams | Streaming I/O and recoverable errors |
+| I/O | UTF-8 files, arguments, standard streams, synchronous GET and POST | Streaming, asynchronous requests and recoverable file errors |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

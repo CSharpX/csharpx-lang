@@ -1,0 +1,139 @@
+using System;
+using System.Net.Http;
+using System.Text;
+
+public static class Commands
+{
+    private static void Help()
+    {
+        Console.WriteLine("Usage: taskbook [--file PATH] [command]");
+        Console.WriteLine("Run without a command for an interactive session.");
+        Console.WriteLine();
+        Console.WriteLine("  add TITLE                         Create a task");
+        Console.WriteLine("  list [all|open|done|archived]     Show tasks (default: all unarchived)");
+        Console.WriteLine("  find TEXT                         Search unarchived titles, case-sensitive");
+        Console.WriteLine("  done ID / reopen ID               Change completion status");
+        Console.WriteLine("  rename ID TITLE                   Update a title");
+        Console.WriteLine("  archive ID / restore ID           Hide or restore a task");
+        Console.WriteLine("  stats                             Count tasks by status");
+        Console.WriteLine("  post URL                          Send only task counts as JSON");
+        Console.WriteLine("  export                            Print a Markdown checklist");
+        Console.WriteLine("  help / quit                       Show help or leave the session");
+    }
+
+    public static void Run(string path, string action, string text)
+    {
+        if (action == "help" || action == "--help" || action == "-h")
+        {
+            Help();
+            return;
+        }
+
+        // Read the journal again for each command, so sequential edits from
+        // another terminal are visible during a long-running session.
+        var journal = new Journal(path);
+        if (action == "list" || action == "find")
+        {
+            Show(journal.Tasks, action, text);
+            return;
+        }
+        if (action == "stats" && text == "")
+        {
+            Console.WriteLine(journal.Tasks.CountByStatus().Display());
+            return;
+        }
+        if (action == "post")
+        {
+            if (text == "")
+            {
+                throw new CommandError("Usage: post URL");
+            }
+            var client = new HttpClient();
+            var payload = new StringContent(journal.Tasks.CountByStatus().Json(), Encoding.UTF8, "application/json");
+            var response = client.Post(text, payload);
+            response.EnsureSuccessStatusCode();
+            Console.WriteLine("Sent counts (HTTP " + response.StatusCode + ").");
+            return;
+        }
+        if (action == "export" && text == "")
+        {
+            Export(journal.Tasks);
+            return;
+        }
+        if (action == "add")
+        {
+            var created = journal.Save("add", journal.Tasks.NextId(), text);
+            Console.WriteLine(created.Display());
+            return;
+        }
+        if (action != "done" && action != "reopen" && action != "archive" && action != "restore" && action != "rename")
+        {
+            throw new CommandError("Invalid command. Type help for usage.");
+        }
+        string token = text.Split(" ")[0];
+        if (!int.TryParse(token, out int id) || id < 1)
+        {
+            throw new CommandError("Expected a positive task ID.");
+        }
+        string title = text.Substring(token.Length).Trim();
+        var updated = journal.Save(action, id, title);
+        Console.WriteLine(updated.Display());
+    }
+
+    private static void Show(Book book, string action, string text)
+    {
+        bool search = action == "find";
+        if (search && text == "")
+        {
+            throw new CommandError("Usage: find TEXT");
+        }
+        if (!search && text != "" && text != "all" && text != "open" && text != "done" && text != "archived")
+        {
+            throw new CommandError("Usage: list [all|open|done|archived]");
+        }
+        int shown = 0;
+        foreach (var item in book.Entries)
+        {
+            if (search)
+            {
+                if (item.Archived || !item.Title.Contains(text))
+                {
+                    continue;
+                }
+            }
+            else if (item.Archived != (text == "archived") || (text == "open" && item.Done) ||
+                     (text == "done" && !item.Done))
+            {
+                continue;
+            }
+            Console.WriteLine(item.Display());
+            shown++;
+        }
+        if (shown == 0)
+        {
+            Console.WriteLine("No matching tasks.");
+        }
+    }
+
+    private static void Export(Book book)
+    {
+        Console.WriteLine("# Tasks");
+        Console.WriteLine();
+        foreach (var item in book.Entries)
+        {
+            if (item.Archived)
+            {
+                continue;
+            }
+            string mark = "- [ ] ";
+            if (item.Done)
+            {
+                mark = "- [x] ";
+            }
+            string title = item.Title.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+            title = title.Replace("\\", "\\\\").Replace("[", "\\[").Replace("]", "\\]");
+            title = title.Replace("*", "\\*").Replace("_", "\\_").Replace("`", "\\`").Replace("~", "\\~");
+            Console.WriteLine(mark + title);
+        }
+    }
+}

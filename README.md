@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.6 preview adds [class inheritance and virtual methods](docs/language.md#inheritance), [exceptions](docs/language.md#exceptions) and [`ref` and `out` parameters](docs/language.md#passing-arguments-by-reference). The compiler embeds the [CSharpX standard library](stdlib) and specializes it for the types used by your program. The supported C# 14 syntax, runtime ABI and SDK are still evolving.
+The 0.7 preview adds [string operations and integer parsing](docs/language.md#text-processing) and a [synchronous HTTP client](docs/language.md#http-client). Try [Taskbook](examples/Taskbook), a local task manager that persists edits, exports Markdown and can send JSON counts to a webhook. The compiler embeds the [CSharpX standard library](stdlib) and specializes it for the types used by your program. The supported C# 14 syntax, runtime ABI and SDK are still evolving.
 
 ```csharp
 using System;
@@ -37,7 +37,23 @@ Download a platform artifact from a successful [CI run](https://github.com/CShar
 | Linux | Clang and a C development environment, e.g. `clang build-essential` on Ubuntu |
 | Windows x64 | LLVM on `PATH` and the Visual Studio C++ Build Tools with the Windows SDK. Use a developer shell. |
 
+Programs that use `System.Net.Http` link libcurl on macOS and Linux or WinHTTP on Windows. On Ubuntu, install `libcurl4-openssl-dev` to build HTTP applications, including Taskbook.
+
 Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to choose a tool by path. Run `csxx doctor` to check the installation.
+
+## Run a real CLI
+
+From the repository or extracted SDK root, run `csxx run examples/Taskbook`. The app creates `tasks.taskbook` in the working directory on the first successful edit. Try these commands at the prompt.
+
+```text
+add Write release notes
+add Review the build
+done 1
+stats
+quit
+```
+
+Run `csxx run examples/Taskbook -- list` to read the tasks in a new process. Build once with `csxx build examples/Taskbook --release` to run `examples/Taskbook/bin/Release/taskbook` directly. See the [command guide](examples/Taskbook/README.md) for search, archive, restore and webhook delivery.
 
 ## Try the examples
 
@@ -45,6 +61,8 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 
 ```sh
 csxx run examples/Hello
+csxx test examples/Taskbook
+csxx build examples/Http --release
 csxx run examples/Payments --release
 csxx test examples/Payments
 csxx run examples/Collections -- tea "iced coffee" tea milk
@@ -59,6 +77,7 @@ csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
+- [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
 - [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).
 - [Collections](examples/Collections) counts orders with `List<string>` and `Dictionary<string, int>`. The command above prints `tea = 2`, `iced coffee = 1`, `milk = 1` and `Total = 4`. In VS Code, try Signature Help on either `Report.Print` call.
 - [Objects](examples/Objects) updates one counter through two references. The count goes from `3` to `5` to `8`. An `IDescription[]` holds a heading and the counter. Use Go to Definition on `line.Describe()` for the interface and on `box.Value.Describe()` for the implementation.

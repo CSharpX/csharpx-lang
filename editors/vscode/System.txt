@@ -1,6 +1,30 @@
 // CSharpX built-in declarations for editor navigation.
 namespace System;
 
+public sealed class String
+{
+    public int Length { get; }
+    public string Trim();
+    public string[] Split(string separator);
+    public bool Contains(string value);
+    public string Replace(string oldValue, string newValue);
+    public string Substring(int startIndex);
+    public string Substring(int startIndex, int length);
+    public static string Join(string separator, string[] value);
+}
+
+public struct Int32
+{
+    public static int Parse(string s);
+    public static bool TryParse(string s, out int result);
+}
+
+public struct Int64
+{
+    public static long Parse(string s);
+    public static bool TryParse(string s, out long result);
+}
+
 public class Exception
 {
     public Exception();

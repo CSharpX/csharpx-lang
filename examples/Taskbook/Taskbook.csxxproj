@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <PropertyGroup>
+    <AssemblyName>taskbook</AssemblyName>
+  </PropertyGroup>
+</Project>

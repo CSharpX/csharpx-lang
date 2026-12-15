@@ -737,7 +737,7 @@ impl<'a> Checker<'a> {
                 receiver = self.member(loc, receiver, part)?;
             }
             ensure!(
-                matches!(receiver.ty, Type::Class(_)),
+                matches!(receiver.ty, Type::Class(_) | Type::String),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );

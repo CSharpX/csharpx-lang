@@ -1,0 +1,11 @@
+namespace System.Text;
+
+public sealed class Encoding
+{
+    public string WebName { get; }
+
+    public Encoding()
+    {
+        WebName = "utf-8";
+    }
+}

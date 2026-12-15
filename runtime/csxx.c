@@ -219,25 +219,28 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
 }
 
 // Accept scalar values only. The C# Length property counts UTF-16 code units.
-static int32_t utf16_length(const unsigned char *data, size_t size) {
+// Report malformed text to the caller so HTTP errors can be caught.
+static const char *check_utf8(const unsigned char *data, size_t size, int32_t *length) {
     int32_t units = 0;
     for (size_t i = 0; i < size;) {
         unsigned first = data[i++];
         ++units;
         if (first < 0x80) continue;
-        if (first < 0xc2 || first > 0xf4) FAIL("invalid UTF-8");
+        if (first < 0xc2 || first > 0xf4) return "CSharpX runtime error: invalid UTF-8";
         size_t extra = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
-        if (extra > size - i) FAIL("incomplete UTF-8 sequence");
+        if (extra > size - i) return "CSharpX runtime error: incomplete UTF-8 sequence";
         unsigned next = data[i];
         if ((first == 0xe0 && next < 0xa0) || (first == 0xed && next >= 0xa0) ||
             (first == 0xf0 && next < 0x90) || (first == 0xf4 && next >= 0x90))
-            FAIL("invalid UTF-8 scalar");
+            return "CSharpX runtime error: invalid UTF-8 scalar";
         if (extra == 3) ++units;
         while (extra--) {
-            if ((data[i++] & 0xc0) != 0x80) FAIL("invalid UTF-8 continuation");
+            if ((data[i++] & 0xc0) != 0x80)
+                return "CSharpX runtime error: invalid UTF-8 continuation";
         }
     }
-    return units;
+    *length = units;
+    return NULL;
 }
 
 static Text *new_text(int64_t bytes) {
@@ -247,14 +250,23 @@ static Text *new_text(int64_t bytes) {
     return text;
 }
 
-void *csxx_string(const char *data, int64_t size) {
-    Text *text = new_text(size);
-    if (size) {
-        if (!data) FAIL("null string data");
-        text->units = utf16_length((const unsigned char *)data, (size_t)size);
-        memcpy(text->data, data, (size_t)size);
+static Text *decode_utf8(const char *data, int64_t size, int required) {
+    if (size < 0 || size > INT32_MAX) FAIL("invalid string size");
+    if (size && !data) FAIL("null string data");
+    int32_t units;
+    const char *error = check_utf8((const unsigned char *)data, (size_t)size, &units);
+    if (error) {
+        if (required) csxx_fail(error);
+        return NULL;
     }
+    Text *text = new_text(size);
+    text->units = units;
+    if (size) memcpy(text->data, data, (size_t)size);
     return text;
+}
+
+void *csxx_string(const char *data, int64_t size) {
+    return decode_utf8(data, size, 1);
 }
 
 int32_t csxx_strlen(void *value) {
@@ -278,6 +290,227 @@ int32_t csxx_equal(void *left, void *right) {
     Text *a = left, *b = right;
     return a == b || (a && b && a->bytes == b->bytes &&
                       !memcmp(a->data, b->data, (size_t)a->bytes));
+}
+
+// All Text instances have already passed UTF-8 validation. Only offsets on
+// scalar boundaries can be represented by another UTF-8 string.
+static int scalar_width(unsigned char lead) {
+    return lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+}
+
+static int32_t advance_units(const Text *text, int32_t offset, int32_t units) {
+    if (text->bytes == text->units) return offset + units;
+    while (units > 0) {
+        int width = scalar_width((unsigned char)text->data[offset]);
+        units -= width == 4 ? 2 : 1;
+        if (units < 0) FAIL("substring splits a UTF-16 surrogate pair");
+        offset += width;
+    }
+    return offset;
+}
+
+static Text *slice(Text *text, int32_t start, int32_t end, int32_t units) {
+    if (start == 0 && end == text->bytes) return text;
+    Text *result = new_text(end - start);
+    result->units = units;
+    memcpy(result->data, text->data + start, (size_t)result->bytes);
+    return result;
+}
+
+void *csxx_substring(void *value, int32_t start, int32_t count, int32_t has_count) {
+    Text *text = value;
+    int32_t length = csxx_strlen(text);
+    if (start < 0 || start > length) FAIL("substring start out of range");
+    if (!has_count) count = length - start;
+    if (count < 0 || count > length - start) FAIL("substring length out of range");
+    int32_t first = advance_units(text, 0, start);
+    int32_t last = count == length - start ? text->bytes : advance_units(text, first, count);
+    return slice(text, first, last, count);
+}
+
+// Unicode White_Space consists entirely of single UTF-16 units.
+static int whitespace(const char *data) {
+    const unsigned char *p = (const unsigned char *)data;
+    if (*p < 0x80) return *p == ' ' || (*p >= 9 && *p <= 13);
+    if (*p == 0xc2) return p[1] == 0x85 || p[1] == 0xa0;
+    if (scalar_width(*p) != 3) return 0;
+    unsigned c = ((*p & 15) << 12) | ((p[1] & 63) << 6) | (p[2] & 63);
+    return c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 ||
+           c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000;
+}
+
+void *csxx_trim(void *value) {
+    Text *text = value;
+    int32_t units = csxx_strlen(text);
+    int32_t start = 0, end = text->bytes;
+    while (start < end && whitespace(text->data + start)) {
+        start += scalar_width((unsigned char)text->data[start]);
+        --units;
+    }
+    while (end > start) {
+        int32_t i = end - 1;
+        while ((text->data[i] & 0xc0) == 0x80) --i;
+        if (!whitespace(text->data + i)) break;
+        end = i;
+        --units;
+    }
+    return slice(text, start, end, units);
+}
+
+// UTF-8 has unique encodings and a leading byte cannot match a continuation
+// byte. Byte search is therefore ordinal, including across embedded NULs.
+typedef struct {
+    const Text *text, *needle;
+    int32_t *prefix;
+} Search;
+
+static Search search(const Text *text, const Text *needle) {
+    if (!text || !needle) FAIL("null string reference");
+    Search s = {text, needle, NULL};
+    // Use memchr for small delimiters. For longer patterns, reuse a KMP
+    // prefix table across both passes to bound the work on repetitive data.
+    int32_t n = needle->bytes;
+    if (n > 16 && n <= text->bytes) {
+        s.prefix = malloc((size_t)n * sizeof *s.prefix);
+        if (!s.prefix) FAIL("out of memory");
+        s.prefix[0] = 0;
+        for (int32_t i = 1, j = 0; i < n; ++i) {
+            while (j && needle->data[j] != needle->data[i]) j = s.prefix[j - 1];
+            if (needle->data[j] == needle->data[i]) ++j;
+            s.prefix[i] = j;
+        }
+    }
+    return s;
+}
+
+// The end offset denotes a miss. Callers handle empty patterns separately.
+static int32_t find_match(const Search *s, int32_t start) {
+    const char *text = s->text->data, *pattern = s->needle->data;
+    int32_t end = s->text->bytes, n = s->needle->bytes;
+    if (s->prefix) {
+        for (int32_t i = start, j = 0; i < end; ++i) {
+            while (j && pattern[j] != text[i]) j = s->prefix[j - 1];
+            if (pattern[j] == text[i] && ++j == n) return i + 1 - n;
+        }
+    } else {
+        while (start <= end - n) {
+            const char *p = memchr(text + start, pattern[0], (size_t)(end - n - start + 1));
+            if (!p) break;
+            start = (int32_t)(p - text);
+            if (n == 1 || !memcmp(p, pattern, (size_t)n)) return start;
+            ++start;
+        }
+    }
+    return end;
+}
+
+static int32_t match_count(const Search *s) {
+    int32_t count = 0;
+    for (int32_t i = 0; i < s->text->bytes;) {
+        int32_t hit = find_match(s, i);
+        if (hit == s->text->bytes) break;
+        ++count;
+        i = hit + s->needle->bytes;
+    }
+    return count;
+}
+
+int32_t csxx_contains(void *value, void *needle) {
+    Search s = search(value, needle);
+    int32_t found = !s.needle->bytes || find_match(&s, 0) != s.text->bytes;
+    free(s.prefix);
+    return found;
+}
+
+static Array *text_array(int32_t length) {
+    static const int64_t layout[] = {1, 0};
+    return csxx_array(length, sizeof(Text *), layout);
+}
+
+void *csxx_split(void *value, void *separator) {
+    Text *text = value, *sep = separator;
+    if (!text) FAIL("null string reference");
+    Search s = {0};
+    int32_t count = 0;
+    if (sep && sep->bytes) {
+        s = search(text, sep);
+        count = match_count(&s);
+    }
+    if (count == INT32_MAX) FAIL("too many split fields");
+    Array *array = text_array(count + 1);
+    Text **parts = (Text **)array->data;
+    int32_t start = 0;
+    // Many adjacent delimiters can share a single empty immutable string.
+    Text *empty = NULL;
+    for (int32_t i = 0; i <= count; ++i) {
+        int32_t hit = i == count ? text->bytes : find_match(&s, start);
+        if (!count) {
+            parts[i] = text;
+        } else if (hit == start) {
+            if (!empty) empty = new_text(0);
+            parts[i] = empty;
+        } else {
+            parts[i] = csxx_string(text->data + start, hit - start);
+        }
+        if (i < count) start = hit + sep->bytes;
+    }
+    free(s.prefix);
+    return array;
+}
+
+void *csxx_replace(void *value, void *old_value, void *new_value) {
+    Text *text = value, *old = old_value, *replacement = new_value;
+    Search s = search(text, old);
+    if (!old->bytes) FAIL("cannot replace an empty string");
+    int32_t count = match_count(&s);
+    if (!count) {
+        free(s.prefix);
+        return text;
+    }
+    int32_t width = replacement ? replacement->bytes : 0;
+    int32_t units = replacement ? replacement->units : 0;
+    Text *out = new_text(text->bytes + (int64_t)count * (width - old->bytes));
+    out->units = (int32_t)(text->units + (int64_t)count * (units - old->units));
+    char *dest = out->data;
+    int32_t start = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        int32_t hit = find_match(&s, start);
+        memcpy(dest, text->data + start, (size_t)(hit - start));
+        dest += hit - start;
+        if (width) memcpy(dest, replacement->data, (size_t)width);
+        dest += width;
+        start = hit + old->bytes;
+    }
+    memcpy(dest, text->data + start, (size_t)(text->bytes - start));
+    free(s.prefix);
+    return out;
+}
+
+void *csxx_join(void *separator, void *values) {
+    Text *sep = separator;
+    Array *array = values;
+    int32_t count = csxx_length(array);
+    if (array->stride != sizeof(Text *)) FAIL("array element size mismatch");
+    Text **parts = (Text **)array->data;
+    int64_t size = count && sep ? (int64_t)(count - 1) * sep->bytes : 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (parts[i]) size += parts[i]->bytes;
+    }
+    Text *out = new_text(size);
+    char *dest = out->data;
+    for (int32_t i = 0; i < count; ++i) {
+        if (i && sep) {
+            memcpy(dest, sep->data, (size_t)sep->bytes);
+            dest += sep->bytes;
+            out->units += sep->units;
+        }
+        if (parts[i]) {
+            memcpy(dest, parts[i]->data, (size_t)parts[i]->bytes);
+            dest += parts[i]->bytes;
+            out->units += parts[i]->units;
+        }
+    }
+    return out;
 }
 
 // Class instances and arrays compare by identity. IDs are stable across
@@ -335,16 +568,40 @@ static int end_of_number(const char *s) {
     return !*s;
 }
 
-int64_t csxx_parse_i64(void *value, int32_t bits) {
-    Text *text = value;
-    if (!c_string(text) || (bits != 32 && bits != 64)) FAIL("invalid integer");
+enum { INTEGER_OK, INTEGER_INVALID, INTEGER_OVERFLOW };
+
+static int parse_integer(Text *text, int32_t bits, int64_t *result) {
+    *result = 0;
+    if (!c_string(text) || (bits != 32 && bits != 64)) return INTEGER_INVALID;
     char *end;
     errno = 0;
     int64_t number = strtoll(text->data, &end, 10);
-    if (end == text->data || !end_of_number(end)) FAIL("invalid integer");
+    if (end == text->data || !end_of_number(end)) return INTEGER_INVALID;
     if (errno == ERANGE || (bits == 32 && (number < INT32_MIN || number > INT32_MAX)))
-        FAIL("integer out of range");
+        return INTEGER_OVERFLOW;
+    *result = number;
+    return INTEGER_OK;
+}
+
+int64_t csxx_parse_i64(void *value, int32_t bits) {
+    int64_t number;
+    int status = parse_integer(value, bits, &number);
+    if (status == INTEGER_INVALID) FAIL("invalid integer");
+    if (status == INTEGER_OVERFLOW) FAIL("integer out of range");
     return number;
+}
+
+int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
+    int64_t number;
+    int status = parse_integer(value, bits, &number);
+    if (bits == 32) {
+        int32_t narrow = (int32_t)number;
+        memcpy(out_storage, &narrow, sizeof narrow);
+    } else {
+        if (bits != 64) FAIL("invalid integer size");
+        memcpy(out_storage, &number, sizeof number);
+    }
+    return status == INTEGER_OK;
 }
 
 double csxx_parse_double(void *value) {
@@ -434,8 +691,7 @@ void *csxx_args(int32_t argc, char **argv) {
     if (!wide) FAIL("cannot read command-line arguments");
     argc = count;
 #endif
-    static const int64_t layout[] = {1, 0};
-    Array *args = csxx_array(argc > 0 ? argc - 1 : 0, sizeof(Text *), layout);
+    Array *args = text_array(argc > 0 ? argc - 1 : 0);
     for (int i = 1; i < argc; ++i) {
         Text **slot = csxx_at(args, i - 1, sizeof(Text *));
 #ifdef _WIN32

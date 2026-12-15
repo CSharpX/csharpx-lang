@@ -68,7 +68,7 @@ def examples():
         dirs[:] = sorted(d for d in dirs if d not in {"bin", "obj"} and not d.startswith("."))
         for filename in sorted(names):
             path = Path(base) / filename
-            if path.suffix in {".csxx", ".csxxproj", ".csxxpkg", ".c", ".h"} and not path.is_symlink():
+            if (path.name == "README.md" or path.suffix in {".csxx", ".csxxproj", ".csxxpkg", ".c", ".h"}) and not path.is_symlink():
                 yield path.relative_to(ROOT).as_posix(), path
 
 
@@ -87,7 +87,9 @@ and build-essential on Ubuntu. On Windows, install LLVM and the Visual
 Studio C++ Build Tools with the Windows SDK, then use a developer shell.
 Formatting also needs clang-format. Set CSXX_CLANG or CSXX_CLANG_FORMAT to
 select a specific executable. Rust, Cargo and .NET are unnecessary to use
-this SDK.
+this SDK. For applications using `System.Net.Http`, install the libcurl
+development files on Linux (`libcurl4-openssl-dev` on Ubuntu). macOS uses
+system libcurl and Windows uses WinHTTP from the Windows SDK.
 
 ## Try it
 
@@ -102,6 +104,20 @@ this SDK.
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
+
+## Use Taskbook and the HTTP client
+
+```
+{command} run examples/Taskbook
+{command} test examples/Taskbook
+{command} build examples/Http --release
+```
+
+In Taskbook, enter `add Review release`, `list` and `quit`. Restart in the
+same directory to continue. See the [Taskbook guide](examples/Taskbook/README.md)
+for commands and the file format. Sending task counts requires an explicit
+`post URL` command. The [Http program](examples/Http/Program.csxx) takes a
+URL for GET or a URL and a JSON string for POST.
 
 ## Test a library and run its application
 

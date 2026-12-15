@@ -1,0 +1,63 @@
+// CSharpX HTTP declarations for editor navigation.
+namespace System.Text
+{
+    public sealed class Encoding
+    {
+        public Encoding();
+        public string WebName { get; }
+        public static Encoding UTF8 { get; }
+    }
+}
+
+namespace System.Net.Http
+{
+    using System.Text;
+
+    public sealed class HttpClient
+    {
+        public HttpClient();
+        public int TimeoutMilliseconds { get; set; }
+        public HttpResponseMessage Get(string url);
+        public HttpResponseMessage Post(string url, StringContent content);
+        public HttpResponseMessage Send(HttpRequestMessage request);
+    }
+
+    public sealed class HttpRequestMessage
+    {
+        public HttpRequestMessage(HttpMethod method, string requestUri);
+        public HttpMethod Method { get; }
+        public string RequestUri { get; }
+        public StringContent Content { get; set; }
+    }
+
+    public sealed class HttpMethod
+    {
+        public HttpMethod(string method);
+        public static HttpMethod Get { get; }
+        public static HttpMethod Post { get; }
+        public string Method { get; }
+    }
+
+    public sealed class StringContent
+    {
+        public StringContent(string content);
+        public StringContent(string content, Encoding encoding);
+        public StringContent(string content, Encoding encoding, string mediaType);
+        public string Body { get; }
+        public string MediaType { get; }
+    }
+
+    public sealed class HttpResponseMessage
+    {
+        internal HttpResponseMessage(int code, string body);
+        public int StatusCode { get; }
+        public string Body { get; }
+        public bool IsSuccessStatusCode { get; }
+        public HttpResponseMessage EnsureSuccessStatusCode();
+    }
+
+    public class HttpRequestException : System.Exception
+    {
+        public HttpRequestException(string message);
+    }
+}

@@ -15,6 +15,7 @@ FILES = (
     "calls.js",
     "Collections.txt",
     "System.txt",
+    "Http.txt",
     "types.js",
     "lexical.js",
     "symbols.js",

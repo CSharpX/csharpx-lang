@@ -1,4 +1,4 @@
-# CSharpX 0.6 preview language guide
+# CSharpX 0.7 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -281,6 +281,67 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `Math.Sqrt`, `Math.Abs`, `Math.Min`, `Math.Max` | Compute a square root, magnitude or numeric extremum. |
 
 The runtime reports failures such as invalid numeric input, invalid UTF-8, missing files, null dereferences and out-of-bounds access to standard error, then exits with code 1. These faults cannot be caught by an [exception handler](#exceptions). Formatting and parsing do not implement .NET culture settings.
+
+## Text processing
+
+```csharp
+string record = " 12 :: Publish release ";
+string[] fields = record.Split("::");
+if (fields.Length == 2 && int.TryParse(fields[0].Trim(), out var id))
+{
+    System.Console.WriteLine("#" + id + " " + fields[1].Trim());
+}
+```
+
+This prints `#12 Publish release`. The operations below preserve embedded NUL bytes in string data.
+
+| API | Behavior |
+| --- | --- |
+| `s.Trim()` | Remove leading and trailing Unicode whitespace. |
+| `s.Contains(value)` | Case-sensitive ordinal search. An empty string matches every string. |
+| `s.Replace(oldValue, newValue)` | Replace non-overlapping occurrences from left to right. A null replacement removes matches. The old value must be nonempty. |
+| `s.Substring(startIndex)`, `s.Substring(startIndex, length)` | Select a slice by UTF-16 code units. Out-of-range indices and boundaries inside a surrogate pair are fatal runtime errors. |
+| `s.Split(separator)` | Split on one string, preserving empty fields. A null or empty separator yields a single element. |
+| `string.Join(separator, values)` | Combine the elements of a `string[]`. Null elements and a null separator contribute empty strings. |
+
+`int.TryParse(text, out value)` and `long.TryParse(text, out value)` accept signed decimal integers with optional surrounding ASCII whitespace. They return `false` and assign zero on null, malformed input, embedded NUL or overflow. They support the same `out` declarations and storage checks as user methods.
+
+## HTTP client
+
+Import `System.Net.Http` to make synchronous requests. The [Http example](../examples/Http/Program.csxx) accepts a URL and an optional JSON string. This example expects the destination in `args[0]`.
+
+```csharp
+using System;
+using System.Net.Http;
+using System.Text;
+
+if (args.Length != 1) return 2;
+try
+{
+    var client = new HttpClient();
+    client.TimeoutMilliseconds = 5000;
+    var request = new HttpRequestMessage(HttpMethod.Post, args[0]);
+    request.Content = new StringContent("{\"ready\":true}", Encoding.UTF8, "application/json");
+    var response = client.Send(request);
+    Console.WriteLine(response.StatusCode);
+    Console.WriteLine(response.Body);
+    if (!response.IsSuccessStatusCode) return 1;
+    return 0;
+}
+catch (HttpRequestException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+```
+
+- `Send(request)` follows the synchronous [HttpClient.Send](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.send?view=net-10.0) calling style. CSharpX adds `client.Get(url)` and `client.Post(url, content)` as shortcuts. The supported methods are `HttpMethod.Get` and `HttpMethod.Post`.
+- `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET has no body and POST requires a non-null string.
+- `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
+- Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
+- `TimeoutMilliseconds` must be positive and defaults to 30000. libcurl uses a whole-request timeout. WinHTTP applies timeouts by phase and limits response reads by a deadline. The preview has no asynchronous requests, streaming, custom headers or automatic retries by CSharpX.
+
+macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 
 ## Storage and native calls
 

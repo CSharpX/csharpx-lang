@@ -4,6 +4,26 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
+pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
+pub const ENCODING: &str = "System.Text.Encoding";
+const HTTP_TYPES: &[&str] = &[
+    HTTP_CLIENT,
+    HTTP_METHOD,
+    "System.Net.Http.StringContent",
+    "System.Net.Http.HttpRequestMessage",
+    "System.Net.Http.HttpResponseMessage",
+    "System.Net.Http.HttpRequestException",
+];
+
+pub fn types() -> HashSet<String> {
+    [EXCEPTION, PAIR, LIST, DICTIONARY, ENCODING]
+        .into_iter()
+        .chain(HTTP_TYPES.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
 pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
 pub const LIST: &str = "System.Collections.Generic.List";
@@ -18,7 +38,18 @@ pub fn collection(name: &str) -> bool {
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
+    let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     for (name, path, source) in [
+        (
+            ENCODING,
+            "stdlib/Encoding.csxx",
+            include_str!("../stdlib/Encoding.csxx"),
+        ),
+        (
+            HTTP_CLIENT,
+            "stdlib/Http.csxx",
+            include_str!("../stdlib/Http.csxx"),
+        ),
         (
             EXCEPTION,
             "stdlib/Exception.csxx",
@@ -40,11 +71,13 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Dictionary.csxx"),
         ),
     ] {
-        if !(required.contains(name) || name == PAIR && required.contains(DICTIONARY)) {
+        if !(required.contains(name)
+            || name == PAIR && required.contains(DICTIONARY)
+            || http && matches!(name, HTTP_CLIENT | EXCEPTION | ENCODING))
+        {
             continue;
         }
         // The reserved System namespace cannot be provided by user code.
-        // Each embedded template uses only its own parameters and primitives.
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
             for ty in file

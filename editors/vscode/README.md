@@ -8,27 +8,41 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.6.0.vsix
+code --install-extension target/sdk/csharpx-0.7.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
 
 ## Try the extension from source
 
-For development without installing the VSIX, start an Extension Development Host with the Payments example from the repository root.
+For development without installing the VSIX, start an Extension Development Host with the Taskbook project from the repository root.
 
 ```sh
-code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Payments"
+code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.6 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.7 compiler on your path. Try the following actions.
+
+- Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
+- In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
+- Use Signature Help inside `int.TryParse`. The second argument accepts `out int`. If you change the declaration to `out var id`, the editor still infers `int`.
+- In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
+
+### Explore the HTTP API
+
+The preview supports synchronous GET and POST only. Async methods and `await` are outside this version. The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
+
+- In `examples/Http/Program.csxx`, press **F12** on `HttpMethod.Post`, `Encoding.UTF8` or `client.Send` to open its declaration. Use Signature Help inside `StringContent` to compare the three constructors.
+- In `examples/Taskbook/Commands.csxx`, find `client.Post(text, payload)`. The `post` command sends task counts as JSON when you run it with a URL. Trigger suggestions after `response.` to see the status, body and success check.
+
+### Explore other examples
+
+Open `examples/Payments/Program.csxx` to explore inheritance and exceptions.
 
 - Trigger Signature Help inside `methods.TryGetValue("wallet", out var method)`. The dictionary value type determines that `method` has type `PaymentMethod`.
 - Press **F12** on `Charge` to open the declaration in `Methods.csxx`. Its signature shows which arguments use `ref` and `out`.
 - Inside `Wallet.Describe`, press **F12** on `base.Describe()` to find the virtual method in `PaymentMethod`. Suggestions for `override` include inherited virtual and abstract methods that can still be overridden.
 - Follow `ex.Message` in the catch block to the bundled declaration of `System.Exception.Message` in `System.txt`.
-
-### Explore other examples
 
 Open `examples/Collections/Program.csxx` to explore the standard collections.
 
@@ -85,6 +99,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, integer parsing, HTTP and collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

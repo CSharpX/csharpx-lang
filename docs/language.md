@@ -1,4 +1,4 @@
-# CSharpX 0.2 preview language guide
+# CSharpX 0.3 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -24,7 +24,7 @@ class Program
 }
 ```
 
-Classes contain static methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Overloads, class instances, namespaces and asynchronous methods are outside the subset.
+Classes contain static methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Overloads, class instances and asynchronous methods are outside the subset.
 
 Declare one initialized local at a time. Use `var` when the initializer determines a concrete type. Blocks, `if`, `else`, `for`, `foreach` over arrays, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
 
@@ -57,6 +57,22 @@ struct Point
 ```
 
 This prints `3`. Other array initializers include `int[] values = { 1, 2 };`, `var values = new[] { 1, 2 };` and `int[] values = [1, 2];`. A `foreach` loop captures its source once and makes the iteration variable read-only.
+
+## Namespaces and generic types
+
+Use a file-scoped namespace or block declarations. Each block inherits imports from its parent. A directive in one block does not affect its siblings. A file-scoped namespace cannot share a file with top-level statements or block namespaces. Fully qualified names distinguish declarations with the same short name. Ambiguous imports produce `CSXX2016`. The `System` namespace is reserved for built-in APIs. Aliases and static imports are outside this subset.
+
+```csharp
+namespace Demo.Collections;
+
+public struct Entry<TKey, TValue>
+{
+    public TKey Key;
+    public TValue Value;
+}
+```
+
+In another file, import the namespace with `using Demo.Collections;` or use a qualified type such as `Demo.Collections.Entry<string, int>`. Generic structs can nest, occur in arrays and appear in generic method signatures. The compiler generates a distinct native layout for each concrete combination. Fields follow the same value-copy rules as ordinary structs. A recursive reference through an array is valid. Direct recursive embedding and unbounded specialization are errors. Inline value layouts are limited to 64 levels and 4,096 leaf slots.
 
 ## Generic methods
 
@@ -92,7 +108,7 @@ The runtime reports failures such as invalid numeric input, invalid UTF-8, missi
 
 ## Storage and native calls
 
-Locals have function storage. Dynamic strings and arrays use a single-threaded, nonmoving arena released at process exit. A string literal resides in read-only storage. Repeated dynamic allocation can grow memory use throughout the process. This profile targets short-lived applications. There is no incremental reclamation or tracing collector.
+Locals have function storage. A single-threaded, nonmoving mark-and-sweep collector manages dynamic strings and arrays, including cyclic graphs. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
 
 ```csharp
 int count = 41;
@@ -124,9 +140,9 @@ The [Native example](../examples/Native) binds `[DllImport("__Internal")] public
 </Project>
 ```
 
-The property and item groups are optional. A project defaults to an executable named after the manifest. The compiler discovers `.csxx` files recursively, excluding hidden directories, symlinks, `bin`, `obj` and nested project directories. Item paths are literal paths relative to the declaring manifest. There are no MSBuild scripts, remote downloads or package registry lookups.
+The property and item groups are optional. A project defaults to an executable named after the manifest. The compiler discovers `.csxx` files recursively, excluding hidden directories, symlinks, `bin`, `obj` and nested project directories. Local item paths are relative to the declaring manifest. The loader does not run MSBuild. [Source packages](packages.md) use an exact version and SHA-256. Only explicit `add` and `restore` operations can fetch remote content.
 
-`csxx new --lib MathKit` creates a source library. Use `csxx add MathKit/MathKit.csxxproj --project App` to insert a reference. The CLI resolves both arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together in a single type namespace. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
+`csxx new --lib MathKit` creates a source library. Use `csxx add MathKit/MathKit.csxxproj --project App` to insert a reference. The CLI resolves both arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 
 `csxx test` finds non-generic `public` or `internal` static parameterless `bool` methods named `Test...` in the selected project. For example, `public static bool TestAdd() => Add(19, 23) == 42;`. A separate `.tests` executable runs them without invoking the application's entry point or discovering tests in dependencies. Each test prints `PASS` or `FAIL`. A false result fails the suite after the remaining tests run. An empty suite or invalid test signature is a diagnostic. A runtime fault terminates the test process.
 

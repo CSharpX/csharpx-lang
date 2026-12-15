@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 
 mod debug;
+mod gc;
 mod library;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
+    ir.gc.analyze(program);
     for s in &program.structs {
         let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
         if fields.is_empty() {
@@ -35,7 +37,14 @@ pub fn emit(program: &Program, debug: bool) -> String {
     }
     let entry = program.entry.expect("only executable programs are emitted");
     let f = &program.functions[entry];
-    let arg = if f.param_count == 1 { "ptr %args" } else { "" };
+    let mut args = Vec::new();
+    if f.param_count == 1 {
+        args.push("ptr %args");
+    }
+    if ir.gc.polls(entry) {
+        args.push("ptr null");
+    }
+    let arg = args.join(", ");
     let main = match f.ret {
         Type::Void => format!("call void @csxx.{entry}({arg})\n  ret i32 0"),
         Type::Int => format!("%result = call i32 @csxx.{entry}({arg})\n  ret i32 %result"),
@@ -68,6 +77,7 @@ fn ty(t: &Type) -> String {
         Type::Long => "i64",
         Type::Float => "float",
         Type::Double => "double",
+        Type::Generic(..) => unreachable!("generic types must be specialized before lowering"),
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Array(_) | Type::Pointer(_) | Type::Null | Type::String => "ptr",
     }
@@ -110,6 +120,7 @@ struct Emitter {
     globals: String,
     code: String,
     debug: debug::DebugInfo,
+    gc: gc::Collector,
     location: Option<usize>,
     next: usize,
     open: Option<Label>,        // None immediately after a terminator
@@ -129,22 +140,26 @@ impl Emitter {
         let data = format!("[{} x i8]", text.len() + 1);
         write!(
             self.globals,
-            "{symbol} = private unnamed_addr constant {{ i32, i32, {data} }} {{ i32 {}, i32 {}, {data} c\"",
+            "{symbol} = private unnamed_addr constant {{ %csxx.object, i32, i32, {data} }} {{ %csxx.object zeroinitializer, i32 {}, i32 {}, {data} c\"",
             text.len(),
             text.encode_utf16().count()
         )
         .unwrap();
         self.globals.push_str(&escape(text.as_bytes()));
-        self.globals.push_str("\\00\" }, align 4\n");
+        self.globals.push_str("\\00\" }, align 8\n");
         symbol
     }
 
     fn function(&mut self, id: usize, function: &Function, debug: bool) {
         self.next = 0;
+        self.gc.begin(id, function);
         let param_types = &function.locals[..function.param_count];
         let mut params = Vec::new();
         for (i, t) in param_types.iter().enumerate() {
             params.push(format!("{} %arg{i}", ty(t)));
+        }
+        if self.gc.polls(id) {
+            params.push("ptr %gc.parent".to_owned());
         }
         let metadata = if debug {
             self.debug.function(id, function)
@@ -159,6 +174,7 @@ impl Emitter {
         )
         .unwrap();
         self.start(Label("entry", 0));
+        let entry = self.code.len();
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
         for (i, t) in function.locals.iter().enumerate() {
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
@@ -166,6 +182,7 @@ impl Emitter {
         for (i, t) in param_types.iter().enumerate() {
             self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
         }
+        self.init_roots(function.param_count);
         self.stmt(&function.body);
         if self.open.is_some() {
             // Non-void fallthrough was rejected by the type checker. A loop
@@ -176,6 +193,7 @@ impl Emitter {
                 "unreachable"
             });
         }
+        self.finish_frame(entry);
         self.code.push_str("}\n");
     }
 
@@ -238,10 +256,10 @@ impl Emitter {
                 }
             }
             Stmt::Expr(e) => {
-                self.expr(e);
+                self.full_expr(e);
             }
             Stmt::If(cond, yes, no) => {
-                let test = self.expr(cond);
+                let test = self.full_expr(cond);
                 let then_block = self.label("if.then");
                 let join = self.label("if.end");
                 let otherwise = no.as_ref().map(|_| self.label("if.else")).unwrap_or(join);
@@ -268,7 +286,7 @@ impl Emitter {
                 self.loop_body(test.as_ref(), step.as_ref(), body);
             }
             Stmt::Return(Some(e)) => {
-                let value = self.expr(e);
+                let value = self.full_expr(e);
                 self.end(format_args!("ret {} {value}", ty(&e.ty)));
             }
             Stmt::Return(None) => self.end("ret void"),
@@ -284,8 +302,9 @@ impl Emitter {
         let exit = self.label("loop.end");
         self.jump(head);
         self.start(head);
+        self.poll(test, step, body);
         if let Some(test) = test {
-            let value = self.expr(test);
+            let value = self.full_expr(test);
             self.branch(&value, body_label, exit);
         } else {
             self.jump(body_label);
@@ -297,15 +316,31 @@ impl Emitter {
         self.jump(next);
         if let Some(step) = step {
             self.start(next);
-            self.expr(step);
+            self.full_expr(step);
             self.jump(head);
         }
         self.start(exit);
     }
 
+    fn full_expr(&mut self, expr: &Expr) -> String {
+        let result = self.expr(expr);
+        self.gc.temporaries.clear();
+        result
+    }
+
+    // An operand stays live until its enclosing expression has consumed it.
+    // This includes array owners while computing indices or assignment RHSs.
+    fn expr(&mut self, expr: &Expr) -> String {
+        let base = self.gc.temporaries.len();
+        let result = self.operand(expr);
+        self.gc.temporaries.truncate(base);
+        self.gc.hold(&expr.ty, &result);
+        result
+    }
+
     // The returned operand is empty for void expressions, which the checker
     // permits only when their result is unused.
-    fn expr(&mut self, expr: &Expr) -> String {
+    fn operand(&mut self, expr: &Expr) -> String {
         let t = ty(&expr.ty);
         match &expr.kind {
             ExprKind::Const(n) => n.to_string(),
@@ -347,13 +382,19 @@ impl Emitter {
                 };
                 let n = self.expr(len);
                 let size = stride(item);
-                let array = self.value(format_args!("call ptr @csxx_array(i32 {n}, i64 {size})"));
+                let layout = self.array_layout(item);
+                let array = self.value(format_args!(
+                    "call ptr @csxx_array(i32 {n}, i64 {size}, ptr {layout})"
+                ));
+                self.gc.hold(&expr.ty, &array);
+                let base = self.gc.temporaries.len();
                 for (index, e) in values.iter().enumerate() {
                     let v = self.expr(e);
                     let slot = self.value(format_args!(
                         "call ptr @csxx_at(ptr {array}, i32 {index}, i64 {size})"
                     ));
                     self.line(format_args!("store {} {v}, ptr {slot}", ty(item)));
+                    self.gc.temporaries.truncate(base);
                 }
                 array
             }
@@ -390,6 +431,7 @@ impl Emitter {
                 let address = self.address(target);
                 let (new, old) = if let Some(op) = op {
                     let old = self.value(format_args!("load {t}, ptr {address}"));
+                    self.gc.hold(&target.ty, &old);
                     (self.binary(op, &target.ty, old.clone(), value), Some(old))
                 } else {
                     (self.expr(value), None)
@@ -401,6 +443,9 @@ impl Emitter {
                 let mut operands = Vec::new();
                 for e in args {
                     operands.push(format!("{} {}", ty(&e.ty), self.expr(e)));
+                }
+                if self.gc.polls(*id) {
+                    operands.push(format!("ptr {}", self.frame()));
                 }
                 let name = self
                     .externals
@@ -547,9 +592,9 @@ impl Emitter {
         self.branch(cond, fail, ok);
         self.start(fail);
         let text = self.literal(message);
-        // csxx_fail takes the NUL-terminated data after the two i32 fields.
+        // csxx_fail takes the NUL-terminated data after the object and lengths.
         self.line(format_args!(
-            "call void @csxx_fail(ptr getelementptr (i8, ptr {text}, i64 8))"
+            "call void @csxx_fail(ptr getelementptr (%csxx.text, ptr {text}, i32 0, i32 3))"
         ));
         self.end("unreachable");
         self.start(ok);

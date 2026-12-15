@@ -1,5 +1,5 @@
 // CSharpX native runtime. Generated LLVM uses opaque pointers and i32 flags.
-// The initial CLI profile is single-threaded. Objects live until process exit.
+// The CLI runtime is single-threaded. Managed objects do not move.
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -36,55 +36,137 @@ _Noreturn void csxx_fail(const char *message) {
 
 #define FAIL(reason) csxx_fail("CSharpX runtime error: " reason)
 
-// A zero-filled arena gives arrays their default values and keeps all returned
-// pointers stable. Large requests get their own block. No object can move.
-typedef struct Block {
-    struct Block *previous;
-    size_t used, capacity;
-    _Alignas(max_align_t) unsigned char data[];
-} Block;
-
-static Block *arena;
-
-static void release_arena(void) {
-    while (arena) {
-        Block *block = arena;
-        arena = block->previous;
-        free(block);
-    }
-}
-
-static void *allocate(size_t size) {
-    const size_t alignment = _Alignof(max_align_t);
-    if (size > SIZE_MAX - sizeof(Block) - alignment) FAIL("allocation too large");
-    size = (size + alignment - 1) / alignment * alignment;
-    if (!arena || size > arena->capacity - arena->used) {
-        if (!arena && atexit(release_arena) != 0) FAIL("cannot register runtime cleanup");
-        size_t capacity = size < 16384 ? 16384 : size;
-        Block *block = calloc(1, sizeof(Block) + capacity);
-        if (!block) FAIL("out of memory");
-        block->previous = arena;
-        block->capacity = capacity;
-        arena = block;
-    }
-    void *result = arena->data + arena->used;
-    arena->used += size;
-    return result;
-}
+// The header is part of each object, including read-only string constants.
+// The collector never reads before an object or writes to a literal.
+enum { GC_LITERAL, GC_STRING, GC_ARRAY };
+typedef struct Object {
+    struct Object *next, *pending;
+    size_t size;
+    int32_t kind, marked;
+} Object;
 
 typedef struct {
+    Object object;
     int32_t length;
     int64_t stride;
+    const int64_t *layout; // Count followed by byte offsets of managed fields.
     _Alignas(max_align_t) unsigned char data[];
 } Array;
 
-void *csxx_array(int32_t length, int64_t element_size) {
+typedef struct {
+    Object object;
+    int32_t bytes, units;
+    char data[]; // UTF-8, including possible embedded NULs and a trailing sentinel
+} Text;
+
+typedef struct Frame {
+    const struct Frame *parent;
+    size_t count;
+    void *roots[];
+} Frame;
+
+_Static_assert(offsetof(Text, data) == 40, "LLVM text literal ABI mismatch");
+_Static_assert(offsetof(Frame, roots) == 16, "LLVM root frame ABI mismatch");
+
+static Object *heap, *pending;
+static const size_t min_interval = 1024 * 1024;
+static size_t threshold, bytes, peak, collections, reclaimed;
+static int stress, stats;
+int32_t csxx_gc_due;
+
+static void release_heap(void) {
+    if (stats) {
+        fprintf(stderr, "CSharpX GC: collections=%zu reclaimed_bytes=%zu peak_bytes=%zu heap_bytes=%zu\n",
+                collections, reclaimed, peak, bytes);
+    }
+    while (heap) {
+        Object *object = heap;
+        heap = object->next;
+        free(object);
+    }
+}
+
+static int enabled(const char *name) {
+    const char *value = getenv(name);
+    return value && strcmp(value, "1") == 0;
+}
+
+// Allocation requests a collection. Only compiler-inserted safepoints run one.
+static void *allocate(size_t size, int32_t kind) {
+    if (!threshold) {
+        if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
+        threshold = min_interval;
+        stress = enabled("CSXX_GC_STRESS");
+        stats = enabled("CSXX_GC_STATS");
+    }
+    if (size > SIZE_MAX - bytes) FAIL("allocation too large");
+    Object *object = calloc(1, size);
+    if (!object) FAIL("out of memory");
+    object->next = heap;
+    object->size = size;
+    object->kind = kind;
+    heap = object;
+    bytes += size;
+    if (bytes > peak) peak = bytes;
+    if (stress || bytes >= threshold) csxx_gc_due = 1;
+    return object;
+}
+
+static void mark(Object *object) {
+    if (!object || object->kind == GC_LITERAL || object->marked) return;
+    object->marked = 1;
+    if (object->kind == GC_ARRAY && ((Array *)object)->layout) {
+        object->pending = pending;
+        pending = object;
+    }
+}
+
+void csxx_gc_collect(const Frame *frame) {
+    for (; frame; frame = frame->parent) {
+        for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);
+    }
+    // An intrusive worklist handles cycles, deep graphs and low-memory
+    // collections without allocating or recursing on the native stack.
+    while (pending) {
+        Array *array = (Array *)pending;
+        pending = pending->pending;
+        const int64_t *layout = array->layout;
+        const unsigned char *row = array->data;
+        for (int32_t i = 0; i < array->length; ++i, row += array->stride) {
+            for (int64_t field = 1; field <= layout[0]; ++field) {
+                Object *child;
+                memcpy(&child, row + layout[field], sizeof child);
+                mark(child);
+            }
+        }
+    }
+    Object **link = &heap;
+    while (*link) {
+        Object *object = *link;
+        if (object->marked) {
+            object->marked = 0;
+            link = &object->next;
+        } else {
+            *link = object->next;
+            bytes -= object->size;
+            reclaimed += object->size;
+            free(object);
+        }
+    }
+    ++collections;
+    size_t interval = bytes > min_interval ? bytes : min_interval;
+    threshold = interval > SIZE_MAX - bytes ? SIZE_MAX : bytes + interval;
+    csxx_gc_due = 0;
+}
+
+void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
     if (length < 0) FAIL("negative array length");
     if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array)) / (size_t)element_size)
         FAIL("invalid array size");
-    Array *array = allocate(sizeof(Array) + (size_t)length * (size_t)element_size);
+    Array *array = allocate(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY);
     array->length = length;
     array->stride = element_size;
+    array->layout = layout;
     return array;
 }
 
@@ -99,13 +181,6 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
     if (element_size != array->stride) FAIL("array element size mismatch");
     return array->data + (size_t)index * (size_t)element_size;
 }
-
-typedef struct {
-    int32_t bytes, units;
-    char data[]; // UTF-8, including possible embedded NULs and a trailing sentinel
-} Text;
-
-_Static_assert(offsetof(Text, data) == 8, "LLVM text literal ABI mismatch");
 
 // Accept scalar values only. The C# Length property counts UTF-16 code units.
 static int32_t utf16_length(const unsigned char *data, size_t size) {
@@ -131,7 +206,7 @@ static int32_t utf16_length(const unsigned char *data, size_t size) {
 
 static Text *new_text(int64_t bytes) {
     if (bytes < 0 || bytes > INT32_MAX) FAIL("invalid string size");
-    Text *text = allocate(sizeof(Text) + (size_t)bytes + 1);
+    Text *text = allocate(sizeof(Text) + (size_t)bytes + 1, GC_STRING);
     text->bytes = (int32_t)bytes;
     return text;
 }
@@ -305,7 +380,8 @@ void *csxx_args(int32_t argc, char **argv) {
     if (!wide) FAIL("cannot read command-line arguments");
     argc = count;
 #endif
-    Array *args = csxx_array(argc > 0 ? argc - 1 : 0, sizeof(Text *));
+    static const int64_t layout[] = {1, 0};
+    Array *args = csxx_array(argc > 0 ? argc - 1 : 0, sizeof(Text *), layout);
     for (int i = 1; i < argc; ++i) {
         Text **slot = csxx_at(args, i - 1, sizeof(Text *));
 #ifdef _WIN32

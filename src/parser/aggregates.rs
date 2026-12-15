@@ -107,7 +107,7 @@ impl Reader<'_> {
     }
 
     pub(super) fn struct_decl(&self, node: Node) -> Result<Struct> {
-        let (name, body) = self.type_decl(node)?;
+        let (name, type_params, body) = self.type_decl(node)?;
         let mut fields = vec![];
         for member in named(body) {
             let children = parts(member);
@@ -127,14 +127,19 @@ impl Reader<'_> {
             }
         }
         Ok(Struct {
-            loc: self.loc(node),
+            loc: self.loc(self.field(node, "name")?),
             name,
+            type_params,
             fields,
         })
     }
 
     pub(super) fn new_struct(&self, node: Node) -> Result<ExprKind> {
-        let name = self.ident(self.field(node, "type")?)?;
+        let node_type = self.field(node, "type")?;
+        let ty = self.ty(node_type, false)?;
+        if !matches!(ty, Type::Struct(_) | Type::Generic(..)) {
+            return Err(self.unsupported(node_type));
+        }
         let arguments = node.child_by_field_name("arguments");
         let initializer = node.child_by_field_name("initializer");
         if let Some(args) = arguments {
@@ -163,6 +168,6 @@ impl Reader<'_> {
                 fields.push((self.ident(*id)?, self.expr(*value)?));
             }
         }
-        Ok(ExprKind::NewStruct(name, fields))
+        Ok(ExprKind::NewStruct(ty, fields))
     }
 }

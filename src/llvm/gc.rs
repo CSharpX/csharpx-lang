@@ -1,0 +1,287 @@
+//! Collection is synchronous. A loop can poll only between statements, but its
+//! caller might be halfway through an expression. Pass that caller's references
+//! in an explicit, stack-allocated frame to any method that can reach a poll.
+use super::{Emitter, Expr, ExprKind, Function, Program, Stmt, Type, ty};
+use std::{collections::HashMap, fmt::Write};
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Effects {
+    allocates: bool,
+    polls: bool,
+}
+
+impl Effects {
+    fn combine(self, other: Self) -> Self {
+        Self {
+            allocates: self.allocates || other.allocates,
+            polls: self.polls || other.polls,
+        }
+    }
+}
+
+fn expressions(items: &[Expr], calls: &[Effects]) -> Effects {
+    items.iter().fold(Effects::default(), |all, e| {
+        all.combine(expression(e, calls))
+    })
+}
+
+fn expression(e: &Expr, calls: &[Effects]) -> Effects {
+    use crate::hir::Builtin as Op;
+    use ExprKind::*;
+    let mut effects = match &e.kind {
+        Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
+        Unary(_, obj) | Field(obj, _) | Length(obj) | Deref(obj) | Widen(obj) => {
+            return expression(obj, calls);
+        }
+        Struct(fields) => {
+            return fields.iter().fold(Effects::default(), |all, (_, value)| {
+                all.combine(expression(value, calls))
+            });
+        }
+        Binary(_, a, b) | Index(a, b) => expression(a, calls).combine(expression(b, calls)),
+        Assign { target, value, .. } => expression(target, calls).combine(expression(value, calls)),
+        Call(id, args) => return calls[*id].combine(expressions(args, calls)),
+        Builtin(_, args) => expressions(args, calls),
+        String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
+    };
+    effects.allocates |= match &e.kind {
+        Array(..) => true,
+        Binary(op, ..) => op == "+" && e.ty == Type::String,
+        Assign { op: Some(_), .. } => e.ty == Type::String,
+        Builtin(Op::ReadLine | Op::ReadFile, _) => true,
+        Builtin(Op::Print { .. }, args) => args
+            .first()
+            .is_some_and(|a| matches!(a.ty, Type::Int | Type::Long | Type::Float | Type::Double)),
+        _ => false,
+    };
+    effects
+}
+
+fn iteration(test: Option<&Expr>, step: Option<&Expr>, body: &Stmt, calls: &[Effects]) -> Effects {
+    let mut effects = statement(body, calls);
+    for e in test.into_iter().chain(step) {
+        effects = effects.combine(expression(e, calls));
+    }
+    effects.polls |= effects.allocates;
+    effects
+}
+
+fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
+    match s {
+        Stmt::Located(_, inner) => statement(inner, calls),
+        Stmt::Block(items) => items.iter().fold(Effects::default(), |all, item| {
+            all.combine(statement(item, calls))
+        }),
+        Stmt::Expr(e) | Stmt::Return(Some(e)) => expression(e, calls),
+        Stmt::If(test, yes, no) => {
+            let effects = expression(test, calls).combine(statement(yes, calls));
+            no.as_ref()
+                .map_or(effects, |s| effects.combine(statement(s, calls)))
+        }
+        Stmt::While(test, body) => iteration(Some(test), None, body, calls),
+        Stmt::For(init, test, step, body) => {
+            let effects = iteration(test.as_ref(), step.as_ref(), body, calls);
+            init.as_ref()
+                .map_or(effects, |s| effects.combine(statement(s, calls)))
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => Effects::default(),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Collector {
+    effects: Vec<Effects>,
+    // A field path descends only into inline structs. Arrays are references,
+    // even when their element type is a struct containing another array.
+    fields: HashMap<String, Vec<Vec<usize>>>,
+    layouts: HashMap<Type, String>,
+    active: bool,
+    locals: Vec<(usize, Type)>,
+    pub(super) temporaries: Vec<(Type, String)>,
+    capacity: usize,
+}
+
+impl Collector {
+    pub(super) fn analyze(&mut self, program: &Program) {
+        // Resolve both effects through recursive calls. A function can allocate
+        // without polling, so calling it need not spill any roots.
+        self.effects
+            .resize(program.functions.len(), Effects::default());
+        loop {
+            let mut changed = false;
+            for (i, function) in program.functions.iter().enumerate() {
+                let effects = statement(&function.body, &self.effects);
+                changed |= self.effects[i] != effects;
+                self.effects[i] = effects;
+            }
+            if !changed {
+                break;
+            }
+        }
+        for s in &program.structs {
+            self.struct_paths(program, &s.name);
+        }
+    }
+
+    fn struct_paths(&mut self, program: &Program, name: &str) {
+        if self.fields.contains_key(name) {
+            return;
+        }
+        let s = program.structs.iter().find(|s| s.name == name).unwrap();
+        let mut paths = Vec::new();
+        for (i, (_, field, _)) in s.fields.iter().enumerate() {
+            if let Type::Struct(inner) = field {
+                self.struct_paths(program, inner);
+            }
+            for path in self.paths(field) {
+                let mut nested = vec![i];
+                nested.extend_from_slice(path);
+                paths.push(nested);
+            }
+        }
+        self.fields.insert(name.to_owned(), paths);
+    }
+
+    fn paths(&self, t: &Type) -> &[Vec<usize>] {
+        const DIRECT: &[Vec<usize>] = &[Vec::new()];
+        match t {
+            Type::Array(_) | Type::String => DIRECT,
+            Type::Struct(name) => &self.fields[name],
+            _ => &[],
+        }
+    }
+
+    pub(super) fn polls(&self, id: usize) -> bool {
+        self.effects[id].polls
+    }
+
+    pub(super) fn begin(&mut self, id: usize, f: &Function) {
+        self.capacity = 0;
+        self.active = self.polls(id);
+        self.locals.clear();
+        if self.active {
+            for (i, t) in f.locals.iter().enumerate() {
+                if !self.paths(t).is_empty() {
+                    self.locals.push((i, t.clone()));
+                }
+            }
+        }
+    }
+
+    pub(super) fn hold(&mut self, t: &Type, operand: &str) {
+        if self.active && !self.paths(t).is_empty() {
+            self.temporaries.push((t.clone(), operand.to_owned()));
+        }
+    }
+}
+
+impl Emitter {
+    pub(super) fn array_layout(&mut self, t: &Type) -> String {
+        if let Some(symbol) = self.gc.layouts.get(t) {
+            return symbol.clone();
+        }
+        let paths = self.gc.paths(t);
+        if paths.is_empty() {
+            return "null".to_owned();
+        }
+        let symbol = format!("@.layout.{}", self.gc.layouts.len());
+        let mut offsets = vec![format!("i64 {}", paths.len())];
+        for path in paths {
+            let mut index = String::new();
+            for field in path {
+                write!(index, ", i32 {field}").unwrap();
+            }
+            offsets.push(format!(
+                "i64 ptrtoint (ptr getelementptr ({}, ptr null, i32 0{index}) to i64)",
+                ty(t)
+            ));
+        }
+        writeln!(
+            self.globals,
+            "{symbol} = private constant [{} x i64] [{}]",
+            offsets.len(),
+            offsets.join(", ")
+        )
+        .unwrap();
+        self.gc.layouts.insert(t.clone(), symbol.clone());
+        symbol
+    }
+
+    // Reserve a single reusable frame sized for the largest spill in this
+    // function. The 64-bit C ABI starts it with a parent pointer and a count.
+    pub(super) fn finish_frame(&mut self, entry: usize) {
+        if self.gc.capacity != 0 {
+            let words = self.gc.capacity + 2;
+            self.code.insert_str(
+                entry,
+                &format!(
+                    "  %gc.frame = alloca [{words} x ptr]\n  store ptr %gc.parent, ptr %gc.frame\n"
+                ),
+            );
+        }
+    }
+
+    pub(super) fn init_roots(&mut self, param_count: usize) {
+        for (slot, t) in self.gc.locals.clone() {
+            if slot >= param_count {
+                self.line(format_args!(
+                    "store {} zeroinitializer, ptr %slot{slot}",
+                    ty(&t)
+                ));
+            }
+        }
+    }
+
+    pub(super) fn frame(&mut self) -> &'static str {
+        debug_assert!(self.gc.active);
+        if self.gc.locals.is_empty() && self.gc.temporaries.is_empty() {
+            return "%gc.parent";
+        }
+        let mut roots = self.gc.temporaries.clone();
+        for (slot, t) in self.gc.locals.clone() {
+            let operand = self.value(format_args!("load {}, ptr %slot{slot}", ty(&t)));
+            roots.push((t, operand));
+        }
+        let mut count = 0;
+        for (t, operand) in roots {
+            for path in self.gc.paths(&t).to_owned() {
+                let value = if path.is_empty() {
+                    operand.clone()
+                } else {
+                    let mut indices = String::new();
+                    for index in path {
+                        write!(indices, ", {index}").unwrap();
+                    }
+                    self.value(format_args!("extractvalue {} {operand}{indices}", ty(&t)))
+                };
+                let addr = self.value(format_args!(
+                    "getelementptr ptr, ptr %gc.frame, i64 {}",
+                    count + 2
+                ));
+                self.line(format_args!("store ptr {value}, ptr {addr}"));
+                count += 1;
+            }
+        }
+        let length = self.value("getelementptr ptr, ptr %gc.frame, i64 1");
+        self.line(format_args!("store i64 {count}, ptr {length}"));
+        self.gc.capacity = self.gc.capacity.max(count);
+        "%gc.frame"
+    }
+
+    pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
+        if !iteration(test, step, body, &self.gc.effects).polls {
+            return;
+        }
+        debug_assert!(self.gc.temporaries.is_empty());
+        let flag = self.value("load i32, ptr @csxx_gc_due");
+        let due = self.value(format_args!("icmp ne i32 {flag}, 0"));
+        let collect = self.label("gc.collect");
+        let resume = self.label("gc.resume");
+        self.branch(&due, collect, resume);
+        self.start(collect);
+        let frame = self.frame();
+        self.line(format_args!("call void @csxx_gc_collect(ptr {frame})"));
+        self.jump(resume);
+        self.start(resume);
+    }
+}

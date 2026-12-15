@@ -149,3 +149,21 @@ fn type_and_storage_errors_are_rejected_before_codegen() {
         );
     }
 }
+
+#[test]
+fn large_inline_layouts_fail_before_generating_gc_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Layout.csxx");
+    let mut source = String::from("return 0; struct S0 { public string Name; }\n");
+    for i in 1..=30 {
+        source.push_str(&format!("struct S{i} {{ public S{} A, B; }}\n", i - 1));
+    }
+    fs::write(&path, source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .arg("emit-ir")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("inline value layout limit"));
+}

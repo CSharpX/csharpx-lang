@@ -2,9 +2,12 @@ mod ast;
 mod generics;
 mod hir;
 mod llvm;
+mod namespaces;
+mod packages;
 mod parser;
 mod project;
 mod sema;
+mod symbols;
 mod tools;
 
 use anyhow::{Context, Result};
@@ -32,16 +35,34 @@ enum Action {
         #[arg(long)]
         lib: bool,
     },
-    /// Add a local library reference to a project.
+    /// Pack an independent library as a portable source archive.
+    Pack {
+        #[command(flatten)]
+        input: Input,
+        /// Exact package version (e.g. 1.0.0).
+        #[arg(long)]
+        version: String,
+        /// Output directory (default: bin/packages in the library).
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Fetch missing packages and verify the pinned dependency graph.
+    Restore(Input),
+    /// Add a local library or an immutable source package.
     Add {
-        /// Path to the library's .csxxproj file.
-        reference: PathBuf,
+        /// A .csxxproj file, .csxxpkg file or HTTPS package URL.
+        reference: String,
+        /// Expected SHA-256, required for HTTPS.
+        #[arg(long)]
+        sha256: Option<String>,
         /// Project directory or manifest to edit (default: current directory).
         #[arg(long)]
         project: Option<PathBuf>,
     },
     /// Parse and type-check without invoking LLVM.
     Check(Input),
+    /// Print source declarations and locations as JSON for editor tools.
+    Symbols(Input),
     /// Print unoptimized LLVM IR to stdout.
     EmitIr(Input),
     /// Build a native executable for the host.
@@ -90,13 +111,11 @@ impl Input {
 }
 
 fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
-    let mut files = project
-        .files
-        .iter()
-        .map(|path| {
-            let source =
-                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-            let file = parser::parse(path, &source)?;
+    let mut files = Vec::new();
+    for path in &project.files {
+        let source =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        for file in parser::parse_units(path, &source)? {
             if !project.own_files.contains(path)
                 && (!file.top_level.is_empty()
                     || file
@@ -109,9 +128,10 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
                     file.loc
                 );
             }
-            Ok(file)
-        })
-        .collect::<Result<Vec<_>>>()?;
+            files.push(file);
+        }
+    }
+    namespaces::resolve(&mut files)?;
     generics::expand(&mut files)?;
     sema::check(files, mode)
 }
@@ -147,9 +167,35 @@ fn execute() -> Result<ExitCode> {
             }
             eprintln!("Created {}", directory.display());
         }
-        Action::Add { reference, project } => {
-            Project::add_reference(project.as_deref(), &reference)?;
-            eprintln!("Added reference to {}", reference.display());
+        Action::Pack {
+            input,
+            version,
+            output,
+        } => {
+            let project = Project::load_for_check(input.path.as_deref())?;
+            analyze(&project, sema::Mode::Library)?;
+            packages::pack(&project, &version, output.as_deref())?;
+        }
+        Action::Restore(input) => {
+            let project = Project::restore(input.path.as_deref())?;
+            eprintln!("Verified dependencies of {}", project.name);
+        }
+        Action::Add {
+            reference,
+            project,
+            sha256,
+        } => {
+            if reference.ends_with(".csxxproj") && !reference.contains("://") {
+                anyhow::ensure!(sha256.is_none(), "--sha256 applies to packages only");
+                Project::add_reference(project.as_deref(), std::path::Path::new(&reference))?;
+            } else {
+                Project::add_package(project.as_deref(), &reference, sha256.as_deref())?;
+            }
+            eprintln!("Added project dependency");
+        }
+        Action::Symbols(input) => {
+            let project = Project::load_for_check(input.path.as_deref())?;
+            symbols::print(&project)?;
         }
         Action::Check(input) => {
             let project = Project::load_for_check(input.path.as_deref())?;

@@ -1,0 +1,79 @@
+//! Emit source-level declarations, even while a sibling file is being edited.
+use crate::{ast::Loc, parser, project::Project};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::{fs, io, path::Path};
+
+fn display_path(file: &Path) -> String {
+    let path = file.to_string_lossy();
+    if cfg!(windows) {
+        if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{share}");
+        }
+        if let Some(drive) = path.strip_prefix(r"\\?\") {
+            return drive.into();
+        }
+    }
+    path.into_owned()
+}
+
+pub fn print(project: &Project) -> Result<()> {
+    let mut entries = vec![];
+    for path in &project.files {
+        let source =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        // An unfinished statement in the open document should not hide library declarations.
+        let Ok(units) = parser::parse_units(path, &source) else {
+            continue;
+        };
+        let lines: Vec<_> = source.split('\n').collect();
+        let file = display_path(path);
+        for unit in units {
+            let symbol = |name: &str, kind: &str, owner: &str, loc: &Loc| {
+                // Compiler diagnostics count Unicode scalar values. The wire
+                // format uses UTF-8 byte columns, including a possible BOM.
+                let text = lines[loc.line - 1];
+                let bom = usize::from(loc.line == 1 && text.starts_with('\u{feff}'));
+                let column = text
+                    .char_indices()
+                    .nth(loc.column - 1 + bom)
+                    .map_or(text.len(), |(byte, _)| byte)
+                    + 1;
+                json!({
+                    "name": name, "kind": kind, "owner": owner, "namespace": unit.namespace,
+                    "file": file, "line": loc.line, "column":column,
+                    "type": "", "params": [], "typeParams": [], "public": true
+                })
+            };
+            for s in unit.structs {
+                let mut item = symbol(&s.name, "struct", "", &s.loc);
+                item["typeParams"] = json!(s.type_params);
+                entries.push(item);
+                for (loc, ty, name) in s.fields {
+                    let mut field = symbol(&name, "field", &s.name, &loc);
+                    field["type"] = Value::String(ty.to_string());
+                    entries.push(field);
+                }
+            }
+            for class in unit.classes {
+                entries.push(symbol(&class.name, "class", "", &class.loc));
+                for method in class.methods {
+                    let mut item = symbol(&method.name, "method", &class.name, &method.loc);
+                    item["type"] = Value::String(method.ret.to_string());
+                    item["public"] = Value::Bool(method.public);
+                    item["typeParams"] = json!(method.type_params);
+                    item["params"] = Value::Array(
+                        method
+                            .params
+                            .into_iter()
+                            .map(|(_, ty, name)| json!({"name":name, "type":ty.to_string()}))
+                            .collect(),
+                    );
+                    entries.push(item);
+                }
+            }
+        }
+    }
+    serde_json::to_writer(io::stdout().lock(), &entries)?;
+    Ok(())
+}

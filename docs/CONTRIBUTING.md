@@ -68,7 +68,7 @@ Windows source debugging remain open.
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
-node --test editors/vscode/test/editor.test.js
+CSXX_TEST_COMPILER=target/debug/csxx node --test editors/vscode/test/editor.test.js
 ```
 
 For the [comparison benchmark](../benchmarks/compare.py), run
@@ -88,9 +88,9 @@ python3 editors/vscode/build_vsix.py
 
 The first command builds the release compiler offline with remapped source
 paths and packages it with the examples and license notices. The verifier
-expects one host SDK ZIP under `target/sdk`. It extracts the archive in a
+selects the matching host and compiler version under `target/sdk`. It extracts the archive in a
 temporary directory, runs the examples, then creates, tests and links a
-fresh library. The VSIX is a separate artifact in the same directory.
+fresh library. It also checks deterministic package output, cache restoration and symbols across package boundaries. The VSIX is a separate artifact in the same directory.
 
 Include the behavior change and test results in your pull request.
 

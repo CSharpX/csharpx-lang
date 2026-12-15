@@ -1,0 +1,23 @@
+namespace Demo.Collections;
+
+public struct Entry<TKey, TValue>
+{
+    public TKey Key;
+    public TValue Value;
+}
+
+public static class Entries
+{
+    public static Entry<TKey, TValue> Create<TKey, TValue>(TKey key, TValue value)
+    {
+        return new Entry<TKey, TValue> { Key = key, Value = value };
+    }
+
+    public static bool TestCopy()
+    {
+        var first = Create<string, int>("tea", 3);
+        var copy = first;
+        copy.Value += 2;
+        return first.Value == 3 && copy.Value == 5;
+    }
+}

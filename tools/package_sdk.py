@@ -68,7 +68,7 @@ def examples():
         dirs[:] = sorted(d for d in dirs if d not in {"bin", "obj"} and not d.startswith("."))
         for filename in sorted(names):
             path = Path(base) / filename
-            if path.suffix in {".csxx", ".csxxproj", ".c", ".h"} and not path.is_symlink():
+            if path.suffix in {".csxx", ".csxxproj", ".csxxpkg", ".c", ".h"} and not path.is_symlink():
                 yield path.relative_to(ROOT).as_posix(), path
 
 
@@ -116,6 +116,22 @@ It prints `Distance from origin: 5` and saves the same text in `distance.txt`
 in your working directory. Use a fresh filename each time, or leave out
 `-- distance.txt` to print the result without writing a file.
 
+## Try source packages
+
+```
+{command} run examples/Catalog
+{command} test examples/Catalog/Collections
+{command} pack examples/Catalog/Collections --version 1.0.0
+{command} add examples/Packages/Demo.Collections.1.0.0.csxxpkg --project MyApp
+{command} restore MyApp
+{command} symbols MyApp
+```
+
+Catalog prints two inventory entries and a total of 8. The package is a
+portable copy of its generic library. The SDK can install local packages
+offline. HTTPS package downloads require curl and an explicit SHA-256 pin.
+See the [language guide](docs/language.md) and [package guide](docs/packages.md).
+
 This is a preview with an evolving language subset and runtime. See the
 [project guide](https://github.com/CSharpX/csharpx-lang) for details.
 See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
@@ -143,6 +159,10 @@ def main():
     files.update(examples())
     files.update({
         "LICENSE": ROOT / "LICENSE",
+        "docs/language.md": ROOT / "docs/language.md",
+        "docs/packages.md": ROOT / "docs/packages.md",
+        "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(
+            b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
         "Cargo.lock": ROOT / "Cargo.lock",
         "README.md": readme(version, host).encode(),
         "THIRD-PARTY-NOTICES.md": notices.encode(),

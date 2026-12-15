@@ -2,7 +2,7 @@
   "name": "csharpx",
   "displayName": "CSharpX",
   "description": "Language support and native build commands for CSharpX.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "csharpx",
   "license": "MIT",
   "repository": {
@@ -18,7 +18,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "Completions and highlighting work in Restricted Mode. Compiler checks and program execution require a trusted workspace.",
+      "description": "Highlighting and local suggestions work in Restricted Mode. Project symbols, checks and execution require a trusted workspace.",
       "restrictedConfigurations": ["csharpx.compilerPath", "csharpx.runArguments"]
     },
     "virtualWorkspaces": false
@@ -65,7 +65,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Run csxx check on file open and save in trusted workspaces."
+          "description": "Run csxx check on open and save, and use csxx symbols for project completion and Go to Definition. Disable to stop all automatic compiler calls."
         },
         "csharpx.runArguments": {
           "type": "array",

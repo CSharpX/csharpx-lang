@@ -1,0 +1,207 @@
+//! Lower type references and generic calls throughout a declaration or body.
+use super::*;
+use crate::ast::{Expr, ExprKind as E, Stmt, StmtKind as S, call_parts};
+
+pub(super) struct Rewrite<'a> {
+    expansion: &'a mut Expansion,
+    class: &'a str,
+    params: &'a [String],
+    types: &'a [Type],
+}
+
+impl<'a> Rewrite<'a> {
+    pub(super) fn new(
+        expansion: &'a mut Expansion,
+        class: &'a str,
+        params: &'a [String],
+        types: &'a [Type],
+    ) -> Self {
+        Self {
+            expansion,
+            class,
+            params,
+            types,
+        }
+    }
+
+    fn binding(&self, loc: &Loc, name: &str) -> Result<()> {
+        ensure!(
+            !self.params.iter().any(|p| p == name),
+            "{loc}: error CSXX2014: '{name}' is a type parameter"
+        );
+        Ok(())
+    }
+
+    pub(super) fn method(&mut self, method: &mut Method) -> Result<()> {
+        self.ty(&method.loc, &mut method.ret)?;
+        for (loc, ty, param) in &mut method.params {
+            self.binding(loc, param)?;
+            self.ty(loc, ty)?;
+        }
+        self.stmt(&mut method.body)
+    }
+
+    pub(super) fn fields(&mut self, s: &mut Struct) -> Result<()> {
+        for (loc, ty, _) in &mut s.fields {
+            self.ty(loc, ty)?;
+        }
+        Ok(())
+    }
+
+    // Resolve nested arguments from the inside out. Each argument then has
+    // its final identity before the containing signature is interned.
+    fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        match ty {
+            Type::Array(element) | Type::Pointer(element) => self.ty(loc, element)?,
+            Type::Struct(name) => {
+                if let Some(i) = self.params.iter().position(|p| p == name) {
+                    *ty = self.types[i].clone();
+                } else {
+                    ensure!(
+                        !self.expansion.struct_templates.contains_key(name),
+                        "{loc}: error CSXX2014: '{name}' requires explicit type arguments"
+                    );
+                }
+            }
+            Type::Generic(name, args) => {
+                self.binding(loc, name)?;
+                let id = self
+                    .expansion
+                    .struct_templates
+                    .get(name)
+                    .copied()
+                    .ok_or_else(|| {
+                        anyhow!("{loc}: error CSXX2014: unknown generic struct '{name}'")
+                    })?;
+                for arg in args.iter_mut() {
+                    self.ty(loc, arg)?;
+                }
+                *ty = Type::Struct(self.expansion.request(id, mem::take(args), loc)?);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
+        match &mut stmt.kind {
+            S::Block(items) => {
+                for item in items {
+                    self.stmt(item)?;
+                }
+            }
+            S::Local(ty, name, init) | S::ForEach(ty, name, init, _) => {
+                self.binding(&stmt.loc, name)?;
+                if let Some(t) = ty {
+                    self.ty(&stmt.loc, t)?;
+                }
+                self.expr(init)?;
+                if let S::ForEach(_, _, _, body) = &mut stmt.kind {
+                    self.stmt(body)?;
+                }
+            }
+            S::Unsafe(block) => self.stmt(block)?,
+            S::Expr(e) | S::Return(Some(e)) => self.expr(e)?,
+            S::While(cond, body) => {
+                self.expr(cond)?;
+                self.stmt(body)?;
+            }
+            S::If(cond, yes, no) => {
+                self.expr(cond)?;
+                self.stmt(yes)?;
+                if let Some(no) = no {
+                    self.stmt(no)?;
+                }
+            }
+            S::For(init, cond, step, body) => {
+                if let Some(init) = init {
+                    self.stmt(init)?;
+                }
+                if let Some(cond) = cond {
+                    self.expr(cond)?;
+                }
+                if let Some(step) = step {
+                    self.expr(step)?;
+                }
+                self.stmt(body)?;
+            }
+            S::Return(None) | S::Break | S::Continue | S::Empty => {}
+        }
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &mut Expr) -> Result<()> {
+        let loc = &expr.loc;
+        match &mut expr.kind {
+            E::Group(e) | E::Unary(_, e) | E::Member(e, _) | E::Increment(e, ..) => self.expr(e)?,
+            E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
+                self.expr(a)?;
+                self.expr(b)?;
+            }
+            E::NewArray(ty, size, values) => {
+                if let Some(t) = ty {
+                    self.ty(loc, t)?;
+                }
+                if let Some(n) = size {
+                    self.expr(n)?;
+                }
+                for v in values {
+                    self.expr(v)?;
+                }
+            }
+            E::NewStruct(ty, fields) => {
+                if let Type::Struct(name) = ty {
+                    self.binding(loc, name)?; // new T() would require a constructor constraint.
+                }
+                self.ty(loc, ty)?;
+                for (_, value) in fields {
+                    self.expr(value)?;
+                }
+            }
+            E::Call(name, args) | E::GenericCall(name, _, args) => {
+                for arg in args.iter_mut() {
+                    self.expr(arg)?;
+                }
+                let qualified = call_parts(name);
+                let (owner, method) = qualified.unwrap_or((self.class, name));
+                let spelling = expr.qualifier.as_deref().unwrap_or(name);
+                let first = spelling.split('.').next().unwrap_or(spelling);
+                self.binding(loc, first)?;
+                if qualified.is_some() {
+                    ensure!(
+                        !self
+                            .expansion
+                            .methods
+                            .contains_key(&format!("{}.{first}", self.class)),
+                        "{loc}: error CSXX2008: '{first}' refers to a method"
+                    );
+                }
+                let id = self
+                    .expansion
+                    .methods
+                    .get(&format!("{owner}.{method}"))
+                    .copied();
+                if let E::GenericCall(name, types, args) = &mut expr.kind {
+                    let id = id.ok_or_else(|| {
+                        anyhow!("{loc}: error CSXX2014: unknown generic method '{name}'")
+                    })?;
+                    for ty in types.iter_mut() {
+                        self.ty(loc, ty)?;
+                    }
+                    let mut target = self.expansion.request(id, mem::take(types), loc)?;
+                    if let Some((class, _)) = call_parts(name) {
+                        target = format!("{class}.{target}");
+                    }
+                    expr.kind = E::Call(target, mem::take(args));
+                } else {
+                    ensure!(
+                        id.is_none(),
+                        "{loc}: error CSXX2014: explicit type arguments required"
+                    );
+                }
+            }
+            E::Integer(_) | E::Float(_) | E::Null | E::Bool(_) | E::String(_) | E::Name(_) => {}
+        }
+        Ok(())
+    }
+}

@@ -44,6 +44,16 @@ impl std::fmt::Display for Type {
             Double => "double",
             Null => "null",
             Type::Struct(name) => name,
+            Type::Generic(name, args) => {
+                return write!(
+                    f,
+                    "{name}<{}>",
+                    args.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
             Type::Array(element) => return write!(f, "{element}[]"),
             Type::Pointer(element) => return write!(f, "{element}*"),
         })
@@ -131,7 +141,7 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
             );
             for method in class.methods {
                 ensure!(
-                    method.name != name,
+                    method.name != name.rsplit('.').next().unwrap(),
                     "{}: error CSXX2002: method cannot have the enclosing type's name",
                     method.loc
                 );
@@ -500,7 +510,8 @@ impl<'a> Checker<'a> {
             A::NewArray(element, length, values) => {
                 self.array(loc, element.as_ref(), length.as_deref(), values)
             }
-            A::NewStruct(name, fields) => self.construct(loc, name, fields),
+            A::NewStruct(Type::Struct(name), fields) => self.construct(loc, name, fields),
+            A::NewStruct(ty, _) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
             A::Name(name) => {
                 let index = self.slot(loc, name)?;
                 Ok(Expr {
@@ -587,12 +598,18 @@ impl<'a> Checker<'a> {
                 )
             }
             A::GenericCall(..) => bail!("{loc}: error CSXX2014: unresolved generic call"),
-            A::Call(name, args) => self.call(loc, name, args),
+            A::Call(name, args) => self.call(loc, name, args, node.qualifier.as_deref()),
         }
     }
 
-    fn call(&self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
-        let first = name.split(['.', '<']).next().unwrap();
+    fn call(
+        &self,
+        loc: &Loc,
+        name: &str,
+        args: &[ast::Expr],
+        qualifier: Option<&str>,
+    ) -> Result<Expr> {
+        let first = qualifier.unwrap_or(name).split(['.', '<']).next().unwrap();
         let class = self.definition.class.as_str();
         ensure!(
             self.find(first).is_none()
@@ -601,13 +618,13 @@ impl<'a> Checker<'a> {
             "{loc}: error CSXX2008: '{first}' refers to a local variable"
         );
         ensure!(
-            !name.contains('.') || !self.symbols.contains_key(&(class, first)),
+            ast::call_parts(name).is_none() || !self.symbols.contains_key(&(class, first)),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
         if let Some(result) = self.builtin(loc, name, args)? {
             return Ok(result);
         }
-        let key = name.split_once('.').unwrap_or((class, name));
+        let key = ast::call_parts(name).unwrap_or((class, name));
         let &(index, method) = self
             .symbols
             .get(&key)

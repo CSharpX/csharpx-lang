@@ -5,11 +5,11 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Language guide](docs/language.md) · [Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
+[Language guide](docs/language.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.2 preview implements a subset of C# 14. You can build command-line tools, define value types, specialize static generic methods and call C functions. The preview uses process-lifetime storage for arrays and dynamic strings. Long-running applications and full .NET compatibility are outside its current scope.
+The 0.3 preview implements a subset of C# 14. It supports namespaces, generic structs and static methods, C functions, source packages and a tracing collector for arrays and strings. The VS Code extension and language server use compiler declarations for project-wide completion and Go to Definition. The language, runtime ABI and SDK are still evolving.
 
 ```csharp
 using System;
@@ -47,15 +47,28 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 csxx run examples/Hello
 csxx run examples/Measure -- report.txt
 csxx test examples/Measure/Geometry
+csxx run examples/Catalog
 csxx run examples/Memory
 csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
 - [Measure](examples/Measure) reads two coordinates. Enter `3` and `4` on separate lines to see `Distance from origin: 5`. It writes the result to a new UTF-8 file if a path is supplied. The [Geometry library](examples/Measure/Geometry) includes two tests.
+- [Catalog](examples/Catalog) imports `Demo.Collections`, stores inventory in an array of `Entry<string, int>` and prints a total of `8`. Try Go to Definition on `item.Value` to jump into the library.
 - [Memory](examples/Memory) swaps two array elements with `Swap<int>` and updates a local through a pointer. It prints `42`.
 - [Native](examples/Native) calls a C function linked into the executable. It prints `6`.
 - [Primes](examples/Primes) counts primes up to one million. It prints `78498`.
+
+## Share a library
+
+```sh
+csxx pack examples/Catalog/Collections --version 1.0.0 --output packages
+csxx new Inventory
+csxx add packages/Demo.Collections.1.0.0.csxxpkg --project Inventory
+csxx symbols Inventory
+```
+
+The CLI records the exact version, source and SHA-256 in the project file. Build offline from the verified cache. Run `csxx restore Inventory` to fetch missing packages. The [package guide](docs/packages.md) also covers HTTPS downloads with an explicit digest.
 
 ## Create a project
 
@@ -74,7 +87,10 @@ Open `App/Program.csxx` and replace its contents with `System.Console.WriteLine(
 | Command | Result |
 | --- | --- |
 | `csxx new [--lib] <directory>` | Create a console application or source library |
-| `csxx add <library.csxxproj> [--project path]` | Add a local project reference |
+| `csxx add <reference> [--project path] [--sha256 hash]` | Reference a local project or pin a source package |
+| `csxx pack [path] --version x.y.z [--output dir]` | Package an independent source library |
+| `csxx restore [path]` | Fetch missing packages and verify all pins |
+| `csxx symbols [path]` | List declarations and source positions as JSON |
 | `csxx check [path]` | Check syntax and types without Clang |
 | `csxx emit-ir [path]` | Print LLVM IR without debug metadata |
 | `csxx build [path] [--release]` | Build a native executable, retaining the IR |

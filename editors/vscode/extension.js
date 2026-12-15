@@ -1,7 +1,8 @@
 'use strict';
 
 const path = require('node:path');
-const { complete } = require('./completion');
+const { complete, definition } = require('./completion');
+const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, targetFor } = require('./checks');
 
 function isProjectFile(doc) {
@@ -10,6 +11,7 @@ function isProjectFile(doc) {
 
 function activate(context, vscode = require('vscode')) {
     const { workspace, window, languages } = vscode;
+    const symbols = new ProjectSymbols();
     const diagnostics = languages.createDiagnosticCollection('csxx');
     const checks = new ProjectChecks((file, issues) => {
         const values = issues.map(({ range, message, code, source }) => {
@@ -39,6 +41,7 @@ function activate(context, vscode = require('vscode')) {
     }
 
     function refresh() {
+        symbols.dispose();
         checks.dispose();
         diagnostics.clear();
         for (const doc of workspace.textDocuments) check(doc);
@@ -64,22 +67,44 @@ function activate(context, vscode = require('vscode')) {
         }
     }
 
-    const completions = languages.registerCompletionItemProvider({ scheme: 'file', pattern: '**/*.csxx' }, {
-        provideCompletionItems(doc, position) {
-            return complete(doc.getText(), doc.offsetAt(position)).map(entry => {
+    function project(doc) {
+        if (!workspace.isTrusted) return [];
+        const { compiler, root, config } = options(doc);
+        return config.get('checkOnSave', true) ? symbols.read(doc.fileName, root, compiler) : [];
+    }
+
+    const selector = { scheme: 'file', pattern: '**/*.csxx' };
+    const completions = languages.registerCompletionItemProvider(selector, {
+        async provideCompletionItems(doc, position) {
+            const entries = complete(doc.getText(), doc.offsetAt(position), await project(doc));
+            return entries.map(entry => {
                 const suggestion = new vscode.CompletionItem(entry.label, vscode.CompletionItemKind[entry.kind]);
                 suggestion.detail = entry.detail;
                 return suggestion;
             });
         }
     }, '.');
+    const definitions = languages.registerDefinitionProvider(selector, {
+        async provideDefinition(doc, position) {
+            const text = doc.getText();
+            const symbol = definition(text, doc.offsetAt(position), await project(doc));
+            const target = await location(symbol, text, doc.fileName);
+            if (!target) return;
+            const { start, end } = target.range;
+            return new vscode.Location(vscode.Uri.file(target.file),
+                new vscode.Range(start.line, start.character, end.line, end.character));
+        }
+    });
 
     context.subscriptions.push(
-        diagnostics, checks, completions,
+        diagnostics, checks, symbols, completions, definitions,
         vscode.commands.registerCommand('csharpx.check', () => execute('check')),
         vscode.commands.registerCommand('csharpx.run', () => execute('run')),
         workspace.onDidOpenTextDocument(check),
-        workspace.onDidSaveTextDocument(check),
+        workspace.onDidSaveTextDocument(doc => {
+            if (isProjectFile(doc)) symbols.dispose();
+            return check(doc);
+        }),
         workspace.onDidCloseTextDocument(doc => { if (isProjectFile(doc)) checks.close(doc.fileName); }),
         workspace.onDidGrantWorkspaceTrust(refresh),
         workspace.onDidChangeConfiguration(event => { if (event.affectsConfiguration('csharpx')) refresh(); })

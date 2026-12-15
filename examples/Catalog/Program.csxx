@@ -1,0 +1,14 @@
+using System;
+using Demo.Collections;
+
+Entry<string, int>[] stock = new Entry<string, int>[2];
+stock[0] = Entries.Create<string, int>("tea", 3);
+stock[1] = Entries.Create<string, int>("coffee", 5);
+
+int total = 0;
+foreach (var item in stock)
+{
+    Console.WriteLine(item.Key + " = " + item.Value);
+    total += item.Value;
+}
+Console.WriteLine("Total = " + total);

@@ -3,6 +3,10 @@ use super::{Emitter, Expr, Type, ty};
 use crate::hir::Builtin;
 
 pub(super) const DECLARATIONS: &str = r#"
+%csxx.object = type { ptr, ptr, i64, i32, i32 }
+%csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
+@csxx_gc_due = external global i32
+declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_concat(ptr, ptr)
 declare i32 @csxx_equal(ptr, ptr)
 declare i32 @csxx_strlen(ptr)
@@ -15,7 +19,7 @@ declare double @csxx_parse_double(ptr)
 declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
 declare i32 @csxx_file_exists(ptr)
-declare ptr @csxx_array(i32, i64)
+declare ptr @csxx_array(i32, i64, ptr)
 declare ptr @csxx_at(ptr, i32, i64)
 declare i32 @csxx_length(ptr)
 declare ptr @csxx_args(i32, ptr)

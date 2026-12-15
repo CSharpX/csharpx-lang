@@ -12,6 +12,8 @@ FILES = (
     "README.md",
     "extension.js",
     "completion.js",
+    "lexical.js",
+    "symbols.js",
     "checks.js",
     "server.js",
     "language-configuration.json",

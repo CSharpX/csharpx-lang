@@ -1,11 +1,13 @@
 'use strict';
 
+const { scan } = require('./lexical');
+
 // Symbolic kinds are shared by VS Code and the standalone LSP adapter.
 const item = (label, kind, detail) => ({ label, kind, detail });
 const methods = (...signatures) =>
     signatures.map(s => item(s.split('(')[0], 'Method', s));
 const property = (label, detail) => item(label, 'Property', detail);
-const keywords = 'using public private internal static extern class struct void return if else for foreach in while break continue new var int long float double bool string true false null';
+const keywords = 'using namespace unsafe public private internal static extern class struct void return if else for foreach in while break continue new var int long float double bool string true false null';
 const globals = [
     ...keywords.split(' ').map(word => item(word, 'Keyword', 'CSharpX keyword')),
     item('System', 'Module', 'Namespace'),
@@ -22,70 +24,140 @@ const members = new Map([
     ...['int', 'long', 'double', 'float', 'Int32', 'Int64', 'Double', 'Single'].map(type => [type, methods('Parse(text)')])
 ]);
 
-// Completion is lexical. Keep offsets in UTF-16 and mask comments and string
-// bodies before scanning. Only the compiler decides what is actually in scope.
-const ignored = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))/gu;
-const declarations = /\b(class|struct|[\p{L}_][\p{L}\p{N}_]*(?:\s*\[\s*\])?)\s+(@?[\p{L}_][\p{L}\p{N}_]*)\s*(?=[=(;,){]|\bin\b)/gu;
+const qualify = (namespace, name) => namespace ? namespace + '.' + name : name;
+const parameters = row => row.typeParams?.length ? '<' + row.typeParams.join(', ') + '>' : '';
 
-function inferredType(source) {
-    if (/^=\s*(?:@?"|(?:System\.)?Console\.ReadLine\(|(?:System\.IO\.)?File\.ReadAllText\()/.test(source)) return 'string';
-    const creation = /^=\s*new\s*([\p{L}\p{N}_]*)\s*(\[)?/u.exec(source);
-    if (!creation) return 'var';
-    return creation[1] + (creation[2] ? '[]' : '');
+function splitType(type) {
+    const start = type.indexOf('<');
+    if (start < 0) return [type, []];
+    const args = [];
+    let depth = 0, from = start + 1;
+    for (let i = from; i < type.length; i++) {
+        if (depth === 0 && (type[i] === ',' || type[i] === '>')) {
+            args.push(type.slice(from, i).trim());
+            from = i + 1;
+        }
+        if (type[i] === '<') depth++;
+        if (type[i] === '>') depth--;
+    }
+    return [type.slice(0, start), args];
 }
 
-function complete(source, offset) {
-    let inside = false;
-    const code = source.replace(ignored, (token, start) => {
-        const end = start + token.length;
-        const closed = token.startsWith('/') ? token.endsWith('*/')
-            : token.length > (token.startsWith('@') ? 2 : 1) && token.endsWith('"');
-        if (offset > start && (offset < end || (offset === end && !closed))) {
-            inside = true;
-        }
-        return ' '.repeat(token.length);
-    });
-    if (inside) return [];
+function specialize(type, parameters, args) {
+    return type.replace(/@?[\p{L}_][\p{L}\p{N}_]*/gu, name => args[parameters.indexOf(name)] || name);
+}
 
-    const prefix = code.slice(0, offset);
-    const word = /[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
-    const receiver = /([\p{L}\p{N}_@.]+)\.\s*$/u.exec(prefix.slice(0, offset - word.length))?.[1];
-    const symbols = new Map(globals.map(entry => [entry.label, entry]));
+function member(row, parametersOfOwner, args) {
+    const type = specialize(row.type, parametersOfOwner, args);
+    if (row.kind === 'field') return { ...item(row.name, 'Field', type), symbol: row, type };
+    const params = row.params?.map(p => specialize(p.type, parametersOfOwner, args) + ' ' + p.name).join(', ') ?? '...';
+    const detail = type + ' ' + row.name + parameters(row) + '(' + params + ')';
+    return { ...item(row.name, 'Method', detail), symbol: row };
+}
+
+function candidates(buffer, project, receiver) {
     const types = new Map();
-    for (const [, kind, name] of code.matchAll(/\b(class|struct)\s+(@?[\p{L}_][\p{L}\p{N}_]*)/gu)) {
-        types.set(name, []);
-        symbols.set(name, item(name, kind === 'class' ? 'Class' : 'Struct', kind));
+    const namespaces = new Map();
+    const visible = new Map(globals.map(entry => [entry.label, entry]));
+    function add(namespace, entry) {
+        if (!namespaces.has(namespace)) namespaces.set(namespace, new Map());
+        namespaces.get(namespace).set(entry.label, entry);
     }
-    let owner;
-    for (const match of code.matchAll(declarations)) {
-        const [, raw, name] = match;
-        const type = raw.replace(/\s/g, '');
-        const next = match.index + match[0].length;
-        if (type === 'class' || type === 'struct') {
-            owner = types.get(name);
-        } else if (code[next] === '(' && !['return', 'new'].includes(type)) {
-            const method = item(name, 'Method', type + ' ' + name + '(...)');
-            owner?.push(method);
-            symbols.set(name, method);
-        } else if (/^(int|long|bool|string|float|double|var)(\[\])?$/.test(type) || types.has(type)) {
-            if (owner && code[next] === ';') owner.push(item(name, 'Field', type));
-            if (match.index < offset) {
-                const detail = type === 'var' ? inferredType(source.slice(next)) : type;
-                symbols.set(name, item(name, 'Variable', detail));
-            }
+    const rows = [...project, ...buffer.rows];
+    for (const row of rows) {
+        if (row.kind !== 'class' && row.kind !== 'struct') continue;
+        const full = qualify(row.namespace, row.name);
+        types.set(full, { row, members: [] });
+        const kind = row.kind === 'class' ? 'Class' : 'Struct';
+        add(row.namespace, { ...item(row.name, kind, full + parameters(row)), symbol: row, type: full });
+        let prefix = '';
+        for (const name of row.namespace.split('.').filter(Boolean)) {
+            const namespace = qualify(prefix, name);
+            add(prefix, { ...item(name, 'Module', namespace), namespace });
+            prefix = namespace;
         }
+    }
+    for (const row of rows) {
+        if (!row.owner || (row.kind === 'method' && row.public === false)) continue;
+        types.get(qualify(row.namespace, row.owner))?.members.push(row);
+    }
+    for (const ns of buffer.imports) {
+        for (const [name, entry] of namespaces.get(ns) || []) visible.set(name, entry);
     }
 
-    let candidates = [...symbols.values()];
-    if (receiver) {
-        const type = symbols.get(receiver)?.detail;
-        const base = receiver.replace(/^System\.(?:IO\.)?/, '');
-        candidates = members.get(base) || types.get(receiver) || types.get(type) || [];
-        if (type === 'string' || type?.endsWith('[]')) {
-            candidates = [property('Length', 'int')];
+    function resolve(name, namespace) {
+        return types.get(qualify(namespace, name)) || types.get(visible.get(name)?.type) || types.get(name);
+    }
+
+    function fields(type, namespace) {
+        if (type === 'string' || type.endsWith('[]')) return [property('Length', 'int')];
+        const [name, args] = splitType(type);
+        const owner = resolve(name, namespace);
+        if (!owner) return [];
+        return owner.members.map(row => member(row, owner.row.typeParams, args));
+    }
+
+    if (buffer.owner) {
+        for (const entry of fields(buffer.owner, buffer.namespace)) visible.set(entry.label, entry);
+    }
+    for (const row of buffer.locals) {
+        let type = row.type;
+        if (row.collection) {
+            const collection = visible.get(row.collection)?.type;
+            if (collection?.endsWith('[]')) type = collection.slice(0, -2);
+        } else if (row.call) {
+            const [name, args] = splitType(row.call);
+            const dot = name.lastIndexOf('.');
+            const owner = resolve(dot < 0 ? buffer.owner : name.slice(0, dot), buffer.namespace);
+            const method = owner?.members.find(m => m.kind === 'method' && m.name === name.slice(dot + 1));
+            if (method) type = specialize(method.type, method.typeParams, args);
+        }
+        visible.set(row.name, { ...item(row.name, 'Variable', type), type, symbol: row });
+    }
+    if (!receiver) return [...visible.values()];
+    const builtin = members.get(receiver.replace(/^System\.(?:IO\.)?/, ''));
+    if (builtin) return builtin;
+    let entries = visible;
+    for (const part of receiver.split('.')) {
+        const name = part.split('[', 1)[0];
+        const current = entries.get(name);
+        if (!current) return [];
+        if (current.namespace) {
+            entries = namespaces.get(current.namespace);
+        } else {
+            let type = current.type || current.detail;
+            if (!type) return [];
+            if (part !== name && type.endsWith('[]')) type = type.slice(0, -2);
+            const items = fields(type, current.symbol?.namespace);
+            entries = new Map(items.map(entry => [entry.label, entry]));
         }
     }
-    return candidates.filter(({ label }) => label.toLowerCase().startsWith(word.toLowerCase()));
+    return [...entries.values()];
 }
 
-module.exports = { complete };
+function lookup(source, offset, project, exact) {
+    const buffer = scan(source, offset);
+    if (!buffer) return [];
+    const prefix = buffer.code.slice(0, offset);
+    const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
+    const left = prefix.slice(0, offset - word.length).trimEnd();
+    const receiver = left.endsWith('.')
+        ? /(?<![\p{L}\p{N}_@.])([\p{L}\p{N}_@.]+(?:\[[\p{L}\p{N}_@]+\])?)\.$/u.exec(left)?.[1]
+        : undefined;
+    const entries = candidates(buffer, project, receiver);
+    if (exact) {
+        const name = word + /^[@\p{L}\p{N}_]*/u.exec(buffer.code.slice(offset))[0];
+        return entries.filter(entry => entry.label === name);
+    }
+    return entries.filter(entry => entry.label.toLowerCase().startsWith(word.toLowerCase()));
+}
+
+function complete(source, offset, project = []) {
+    return lookup(source, offset, project, false).map(({ label, kind, detail }) => item(label, kind, detail));
+}
+
+function definition(source, offset, project = []) {
+    return lookup(source, offset, project, true)[0]?.symbol;
+}
+
+module.exports = { complete, definition };

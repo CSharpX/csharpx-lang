@@ -3,7 +3,8 @@
 
 // Standalone LSP 3.x server. Keep stdout exclusively for UTF-8 JSON-RPC frames.
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { complete } = require('./completion');
+const { complete, definition } = require('./completion');
+const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, contains } = require('./checks');
 
 function send(message) {
@@ -13,6 +14,7 @@ function send(message) {
 
 const kinds = { Method: 2, Field: 5, Variable: 6, Class: 7, Module: 9, Property: 10, Keyword: 14, Struct: 22 };
 const documents = new Map();
+const symbols = new ProjectSymbols();
 const checks = new ProjectChecks((file, diagnostics) =>
     send({ method: 'textDocument/publishDiagnostics', params: { uri: pathToFileURL(file).href, diagnostics } }));
 
@@ -29,15 +31,24 @@ function check(uri) {
     }
 }
 
-function suggestions(uri, position) {
+async function lookup(uri, position, goToDefinition) {
     const text = documents.get(uri);
-    if (!text || !uri.endsWith('.csxx')) return [];
+    const empty = goToDefinition ? null : [];
+    if (!text || !uri.endsWith('.csxx') || !uri.startsWith('file:')) return empty;
     let start = 0;
     for (let i = 0; i < position.line; i++) {
         start = text.indexOf('\n', start) + 1;
-        if (start === 0) return [];
+        if (start === 0) return empty;
     }
-    return complete(text, start + position.character).map(entry => ({ ...entry, kind: kinds[entry.kind] }));
+    const offset = start + position.character;
+    const file = fileURLToPath(uri);
+    const root = roots.find(folder => contains(folder, file));
+    const rows = options.checkOnSave === false ? [] : await symbols.read(file, root, options.compilerPath || 'csxx');
+    if (goToDefinition) {
+        const target = await location(definition(text, offset, rows), text, file);
+        return target && { uri: pathToFileURL(target.file).href, range: target.range };
+    }
+    return complete(text, offset, rows).map(entry => ({ ...entry, kind: kinds[entry.kind] }));
 }
 
 function dispatch({ id, method, params = {} }) {
@@ -47,6 +58,7 @@ function dispatch({ id, method, params = {} }) {
     };
 
     if (method === 'exit') {
+        symbols.dispose();
         checks.dispose();
         process.exit(shutdown ? 0 : 1);
     }
@@ -65,6 +77,7 @@ function dispatch({ id, method, params = {} }) {
                 capabilities: {
                     textDocumentSync: { openClose: true, change: 1, save: { includeText: false } },
                     completionProvider: { triggerCharacters: ['.'] },
+                    definitionProvider: true,
                     positionEncoding: 'utf-16'
                 },
                 serverInfo: { name: 'CSharpX' }
@@ -77,15 +90,19 @@ function dispatch({ id, method, params = {} }) {
             for (const change of params.contentChanges) documents.set(uri, change.text);
             return;
         case 'textDocument/didSave':
+            symbols.dispose();
             return check(uri);
         case 'textDocument/didClose':
             documents.delete(uri);
             if (uri.startsWith('file:')) checks.close(fileURLToPath(uri));
             return;
         case 'textDocument/completion':
-            return result(suggestions(uri, params.position));
+        case 'textDocument/definition':
+            return lookup(uri, params.position, method === 'textDocument/definition')
+                .then(result, error => reject(-32603, error.message));
         case 'shutdown':
             shutdown = true;
+            symbols.dispose();
             checks.dispose();
             return result(null);
         default:
@@ -118,4 +135,7 @@ process.stdin.on('data', chunk => {
         }
     }
 });
-process.stdin.on('end', () => checks.dispose());
+process.stdin.on('end', () => {
+    symbols.dispose();
+    checks.dispose();
+});

@@ -1,6 +1,7 @@
+use crate::packages::Dependency;
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,7 @@ pub struct Project {
     pub name: String,
     pub directory: PathBuf,
     pub is_library: bool,
+    pub has_references: bool,
     /// Sources of the requested project only, for edits such as formatting.
     pub own_files: Vec<PathBuf>,
     /// All CSharpX sources in the dependency graph, including own_files.
@@ -30,9 +32,9 @@ struct Manifest {
 }
 
 #[derive(Debug)]
-struct Item {
-    at: String,
-    include: PathBuf,
+enum Item {
+    Local { at: String, include: PathBuf },
+    Package { at: String, dependency: Dependency },
 }
 
 struct Frame {
@@ -53,11 +55,11 @@ impl Frame {
 
 impl Project {
     pub fn load(path: Option<&Path>) -> Result<Self> {
-        Self::open(path, Some("Exe"))
+        Self::open(path, Some("Exe"), false)
     }
 
     pub fn load_for_check(path: Option<&Path>) -> Result<Self> {
-        Self::open(path, None)
+        Self::open(path, None, false)
     }
 
     fn input(path: Option<&Path>) -> Result<PathBuf> {
@@ -80,7 +82,11 @@ impl Project {
         }
     }
 
-    fn open(path: Option<&Path>, expected: Option<&str>) -> Result<Self> {
+    pub fn restore(path: Option<&Path>) -> Result<Self> {
+        Self::open(path, None, true)
+    }
+
+    fn open(path: Option<&Path>, expected: Option<&str>, restore: bool) -> Result<Self> {
         let input = Self::input(path)?;
         let manifest = match input.extension().and_then(|ext| ext.to_str()) {
             Some("csxx") => Manifest {
@@ -91,10 +97,10 @@ impl Project {
             Some("csxxproj") => read_manifest(&input, expected)?,
             _ => bail!("{}: expected a .csxx or .csxxproj file", input.display()),
         };
-        Self::load_sources(&input, manifest)
+        Self::load_sources(&input, manifest, restore)
     }
 
-    fn load_sources(input: &Path, manifest: Manifest) -> Result<Self> {
+    fn load_sources(input: &Path, manifest: Manifest, restore: bool) -> Result<Self> {
         let directory = input
             .parent()
             .context("missing project directory")?
@@ -107,29 +113,60 @@ impl Project {
         let mut result = Self {
             name: manifest.name,
             is_library: manifest.is_library,
+            has_references: !manifest.items.is_empty(),
             directory,
             files: own_files.clone(),
             own_files,
             native_sources: vec![],
         };
         if !manifest.items.is_empty() {
-            result.resolve_items(input, manifest.items)?;
+            result.resolve_items(input, manifest.items, restore)?;
         }
         Ok(result)
     }
 
     // Traverse manifests in declaration order. A shared dependency in a diamond
     // is loaded once, but a reference back into the active path is a cycle.
-    fn resolve_items(&mut self, root: &Path, items: Vec<Item>) -> Result<()> {
+    fn resolve_items(&mut self, root: &Path, items: Vec<Item>, restore: bool) -> Result<()> {
         let root = root.canonicalize()?;
         let mut loaded = HashSet::from([root.clone()]);
         let mut source_roots = HashSet::from([self.directory.canonicalize()?]);
         let mut native = HashSet::new();
+        let mut packages = HashMap::new();
         let mut stack = vec![Frame::new(root, items)];
         while let Some(frame) = stack.last_mut() {
-            let Some(Item { at, include }) = frame.items.next() else {
-                stack.pop();
-                continue;
+            let (at, include) = match frame.items.next() {
+                Some(Item::Local { at, include }) => (at, include),
+                Some(Item::Package { at, dependency }) => {
+                    // Local references are absolute. Package keys are single components.
+                    let key = dependency.name.to_ascii_lowercase();
+                    ensure!(
+                        frame.references.insert(PathBuf::from(&key)),
+                        "{at}: duplicate package '{}'",
+                        dependency.name
+                    );
+                    if let Some(previous) = packages.get(&key) {
+                        ensure!(
+                            previous == &dependency.sha256,
+                            "{at}: conflicting package pins for '{}'",
+                            dependency.name
+                        );
+                    } else {
+                        self.files.extend(
+                            dependency
+                                .sources(frame.project.parent().unwrap(), restore)
+                                .with_context(|| {
+                                    format!("{at}: cannot resolve package '{}'", dependency.name)
+                                })?,
+                        );
+                        packages.insert(key, dependency.sha256);
+                    }
+                    continue;
+                }
+                None => {
+                    stack.pop();
+                    continue;
+                }
             };
             let path = frame.project.parent().unwrap().join(&include);
             let metadata = fs::symlink_metadata(&path)
@@ -189,23 +226,39 @@ impl Project {
         }
         let directory = input.parent().context("missing project directory")?;
         let include = relative_include(&directory.canonicalize()?, &reference.canonicalize()?)?;
-        let original = fs::read_to_string(&input)
-            .with_context(|| format!("cannot read {}", input.display()))?;
-        let updated = insert_reference(&original, &include)
-            .with_context(|| format!("cannot update {}", input.display()))?;
+        Self::edit(&input, |xml| insert_reference(xml, &include))
+    }
 
-        // Resolve the proposed graph before touching the original manifest.
-        Self::load_sources(&input, parse_project(&input, &updated, None)?)?;
+    pub fn add_package(path: Option<&Path>, source: &str, sha256: Option<&str>) -> Result<()> {
+        let input = Self::input(path)?;
+        ensure!(
+            input.extension().is_some_and(|ext| ext == "csxxproj")
+                && fs::symlink_metadata(&input)?.is_file(),
+            "expected a regular .csxxproj file"
+        );
+        read_manifest(&input, None)?;
+        let dependency = Dependency::install(input.parent().unwrap(), source, sha256)?;
+        Self::edit(&input, |xml| insert_item(xml, &dependency.item()))
+    }
+
+    fn edit(input: &Path, change: impl FnOnce(&str) -> Result<String>) -> Result<()> {
+        let directory = input.parent().context("missing project directory")?;
+        let original = fs::read_to_string(input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        let updated =
+            change(&original).with_context(|| format!("cannot update {}", input.display()))?;
+        // Validate the proposed graph without fetching any unrelated dependencies.
+        Self::load_sources(input, parse_project(input, &updated, None)?, false)?;
         let mut temp = NamedTempFile::new_in(directory)?;
         temp.write_all(updated.as_bytes())?;
         temp.as_file()
-            .set_permissions(fs::metadata(&input)?.permissions())?;
+            .set_permissions(fs::metadata(input)?.permissions())?;
         ensure!(
-            fs::read_to_string(&input)? == original,
+            fs::read_to_string(input)? == original,
             "{} changed while adding the reference",
             input.display()
         );
-        temp.persist(&input)?;
+        temp.persist(input)?;
         Ok(())
     }
 
@@ -283,7 +336,7 @@ fn library_source(name: &str) -> String {
     )
 }
 
-fn relative_include(directory: &Path, target: &Path) -> Result<String> {
+pub(crate) fn relative_include(directory: &Path, target: &Path) -> Result<String> {
     let mut relative = String::new();
     for base in directory.ancestors() {
         if let Ok(rest) = target.strip_prefix(base) {
@@ -306,7 +359,25 @@ fn relative_include(directory: &Path, target: &Path) -> Result<String> {
 
 // Insert at the actual root closing tag so comments, formatting, and trailing
 // XML are preserved. A new ItemGroup avoids editing any existing item lists.
+pub(crate) fn escape_attribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn insert_reference(xml: &str, include: &str) -> Result<String> {
+    insert_item(
+        xml,
+        &format!(
+            r#"<ProjectReference Include="{}" />"#,
+            escape_attribute(include)
+        ),
+    )
+}
+
+fn insert_item(xml: &str, item: &str) -> Result<String> {
     let range = Document::parse(xml)?.root_element().range();
     let root = &xml[range.clone()];
     let short = root.ends_with("/>");
@@ -316,11 +387,6 @@ fn insert_reference(xml: &str, include: &str) -> Result<String> {
         range.start + root.rfind("</").context("missing root closing tag")?
     };
     let newline = if xml.contains("\r\n") { "\r\n" } else { "\n" };
-    let include = include
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
     let mut result = xml[..offset].to_owned();
     if short {
         result.push('>');
@@ -329,7 +395,7 @@ fn insert_reference(xml: &str, include: &str) -> Result<String> {
         result.push_str(newline);
     }
     result.push_str(&format!(
-        "  <ItemGroup>{newline}    <ProjectReference Include=\"{include}\" />{newline}  </ItemGroup>{newline}"
+        "  <ItemGroup>{newline}    {item}{newline}  </ItemGroup>{newline}"
     ));
     if short {
         result.push_str("</Project>");
@@ -459,13 +525,18 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 attr.namespace().is_none()
                     && ((node == root && attr.name() == "Sdk")
                         || (matches!(tag, "ProjectReference" | "NativeCompile")
-                            && attr.name() == "Include")),
+                            && attr.name() == "Include")
+                        || (tag == "PackageReference"
+                            && matches!(attr.name(), "Include" | "Source" | "Version" | "Sha256"))),
                 "{}: unsupported attribute '{}' on <{tag}>",
                 location(attr.range().start),
                 attr.name()
             );
         }
-        if !matches!(tag, "ItemGroup" | "ProjectReference" | "NativeCompile") {
+        if !matches!(
+            tag,
+            "ItemGroup" | "ProjectReference" | "NativeCompile" | "PackageReference"
+        ) {
             ensure!(seen.insert(tag), "{at}: duplicate <{tag}>");
         }
         match (parent, tag) {
@@ -479,6 +550,11 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                     node.children().any(|child| child.is_element()),
                     "{at}: empty ItemGroup"
                 );
+            }
+            (Some("ItemGroup"), "PackageReference") => {
+                let dependency = Dependency::parse(node)
+                    .with_context(|| format!("{at}: invalid PackageReference"))?;
+                items.push(Item::Package { at, dependency });
             }
             (Some("ItemGroup"), "ProjectReference" | "NativeCompile") => {
                 let raw = node
@@ -500,7 +576,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                         && include.extension().is_some_and(|ext| ext == extension),
                     "{at}: <{tag}> expects a literal relative .{extension} path, got '{raw}'"
                 );
-                items.push(Item { at, include });
+                items.push(Item::Local { at, include });
             }
             (Some("PropertyGroup"), "OutputType" | "LangVersion" | "AssemblyName") => {
                 let text = node

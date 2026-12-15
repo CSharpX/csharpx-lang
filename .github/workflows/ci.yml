@@ -38,7 +38,10 @@ jobs:
       - name: Run unit and native integration tests
         run: cargo test --locked
       - name: Test editor integration and language server
-        run: node --test editors/vscode/test/editor.test.js
+        run: |
+          export CSXX_TEST_COMPILER=target/debug/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then export CSXX_TEST_COMPILER=target/debug/csxx.exe; fi
+          node --test editors/vscode/test/editor.test.js
       - name: Build and verify the preview SDK
         run: |
           python=python3

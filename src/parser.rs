@@ -5,8 +5,14 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
 use tree_sitter::{Node, Parser};
 
 mod aggregates;
+mod units;
 
+#[cfg(test)]
 pub fn parse(path: &Path, source: &str) -> Result<File> {
+    Ok(parse_units(path, source)?.remove(0))
+}
+
+pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
@@ -28,7 +34,7 @@ pub fn parse(path: &Path, source: &str) -> Result<File> {
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Reject any remaining casts.
         if reader.grouped.len() == known || reparses == 2 {
-            return reader.file(root);
+            return reader.units(root);
         }
         for range in reader.grouped.keys() {
             input.to_mut()[range.clone()].fill(b'0');
@@ -174,63 +180,18 @@ impl<'a> Reader<'a> {
             "float" => Ok(Type::Float),
             "double" => Ok(Type::Double),
             "string" => Ok(Type::String),
-            _ if node.kind() == "identifier" => Ok(Type::Struct(self.ident(node)?)),
+            _ if matches!(
+                node.kind(),
+                "identifier" | "qualified_name" | "generic_name"
+            ) =>
+            {
+                self.named_type(node)
+            }
             ty => bail!(
                 "{}: error CSXX1002: invalid or unsupported type '{ty}' here",
                 self.loc(node)
             ),
         }
-    }
-
-    fn file(&self, root: Node) -> Result<File> {
-        let mut using_interop = false;
-        let mut file = File {
-            loc: self.loc(root),
-            using_system: false,
-            using_io: false,
-            top_level: vec![],
-            classes: vec![],
-            structs: vec![],
-        };
-        for node in named(root) {
-            let after_type = !file.classes.is_empty() || !file.structs.is_empty();
-            match node.kind() {
-                "using_directive" => {
-                    if after_type || !file.top_level.is_empty() {
-                        bail!(
-                            "{}: error CSXX1003: using directives must come first",
-                            self.loc(node)
-                        );
-                    }
-                    let path = match parts(node).as_slice() {
-                        [_, id, _] => self.callee(*id)?,
-                        _ => return Err(self.unsupported(node)),
-                    };
-                    match path.as_str() {
-                        "System" => file.using_system = true,
-                        "System.IO" => file.using_io = true,
-                        "System.Runtime.InteropServices" => using_interop = true,
-                        _ => bail!(
-                            "{}: error CSXX1002: unsupported namespace '{path}'",
-                            self.loc(node)
-                        ),
-                    }
-                }
-                "global_statement" => {
-                    if after_type {
-                        bail!(
-                            "{}: error CSXX1003: top-level statements must precede type declarations",
-                            self.loc(node)
-                        );
-                    }
-                    file.top_level.push(self.stmt(self.only_child(node)?)?);
-                }
-                "class_declaration" => file.classes.push(self.class(node, using_interop)?),
-                "struct_declaration" => file.structs.push(self.struct_decl(node)?),
-                _ => return Err(self.unsupported(node)),
-            }
-        }
-        Ok(file)
     }
 
     fn only_child<'t>(&self, node: Node<'t>) -> Result<Node<'t>> {
@@ -274,11 +235,20 @@ impl<'a> Reader<'a> {
         Ok((access.unwrap_or(false), external, decl))
     }
 
-    fn type_decl<'t>(&self, node: Node<'t>) -> Result<(String, Node<'t>)> {
+    fn type_decl<'t>(&self, node: Node<'t>) -> Result<(String, Vec<String>, Node<'t>)> {
         let children = parts(node);
         let (_, _, decl) = self.modifiers(node, &children)?;
-        let [kw, id, body] = decl else {
-            return Err(self.unsupported(node));
+        let (kw, id, params, body) = match decl {
+            [kw, id, body] => (kw, id, vec![], body),
+            [kw, id, list, body]
+                if kw.kind() == "struct" && list.kind() == "type_parameter_list" =>
+            {
+                let params = named(*list)
+                    .map(|p| self.ident(self.only_child(p)?))
+                    .collect::<Result<_>>()?;
+                (kw, id, params, body)
+            }
+            _ => return Err(self.unsupported(node)),
         };
         if !matches!(kw.kind(), "class" | "struct") || body.kind() != "declaration_list" {
             return Err(self.unsupported(node));
@@ -293,11 +263,11 @@ impl<'a> Reader<'a> {
                 self.loc(*id)
             );
         }
-        Ok((name, *body))
+        Ok((name, params, *body))
     }
 
     fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
-        let (name, body) = self.type_decl(node)?;
+        let (name, _, body) = self.type_decl(node)?;
         let mut methods = vec![];
         for member in named(body) {
             if member.kind() != "method_declaration" {
@@ -306,7 +276,7 @@ impl<'a> Reader<'a> {
             methods.push(self.method(member, using_interop)?);
         }
         Ok(Class {
-            loc: self.loc(node),
+            loc: self.loc(self.field(node, "name")?),
             name,
             methods,
         })
@@ -424,7 +394,7 @@ impl<'a> Reader<'a> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(Method {
-            loc: self.loc(node),
+            loc: self.loc(*id),
             name,
             external,
             public,
@@ -502,6 +472,7 @@ impl<'a> Reader<'a> {
                         Some(Type::Array(element)),
                         "initializer_expression" | "collection_expression",
                     ) => Expr {
+                        qualifier: None,
                         loc: self.loc(*value),
                         kind: self.array_init(Some(element.as_ref().clone()), *value)?,
                     },
@@ -677,7 +648,7 @@ impl<'a> Reader<'a> {
                     && dot.kind() == "."
                     && id.kind() == "generic_name" =>
             {
-                (Some(self.ident(*base)?), *id)
+                (Some(self.callee(*base)?), *id)
             }
             _ if function.kind() == "generic_name" => (None, function),
             _ => return Ok(ExprKind::Call(self.callee(function)?, args)),
@@ -795,7 +766,11 @@ impl<'a> Reader<'a> {
             "invocation_expression" => self.invocation(node)?,
             _ => return Err(self.unsupported(node)),
         };
-        Ok(Expr { loc, kind })
+        Ok(Expr {
+            loc,
+            kind,
+            qualifier: None,
+        })
     }
 
     fn string(&self, node: Node) -> Result<String> {
@@ -1113,7 +1088,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(&init.kind, ExprKind::NewStruct(name, fields) if name == "Point" && fields.len() == 2)
+            matches!(&init.kind, ExprKind::NewStruct(Type::Struct(name), fields) if name == "Point" && fields.len() == 2)
         );
         let StmtKind::Expr(stmt) = &file.top_level[2].kind else {
             panic!()

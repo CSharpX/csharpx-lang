@@ -24,14 +24,25 @@ pub enum Type {
     Double,
     String,
     Struct(String),
+    Generic(String, Vec<Type>),
     Array(Box<Type>),
     Pointer(Box<Type>),
     Null,
 }
 
 #[derive(Clone, Debug)]
+pub struct Import {
+    pub loc: Loc,
+    pub scope: String,
+    pub path: String,
+}
+
+/// A source unit represents one lexical namespace scope within a file.
+#[derive(Clone, Debug)]
 pub struct File {
     pub loc: Loc,
+    pub namespace: String,
+    pub imports: Vec<Import>,
     pub using_system: bool,
     pub using_io: bool,
     pub top_level: Vec<Stmt>,
@@ -43,6 +54,7 @@ pub struct File {
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<(Loc, Type, String)>,
 }
 
@@ -90,6 +102,8 @@ pub enum StmtKind {
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub loc: Loc,
+    // Keep the spelling used for local shadow checks after name resolution.
+    pub qualifier: Option<Box<str>>,
     pub kind: ExprKind,
 }
 
@@ -107,9 +121,16 @@ pub enum ExprKind {
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
-    NewStruct(String, Vec<(String, Expr)>),
+    NewStruct(Type, Vec<(String, Expr)>),
     Assign(Box<Expr>, String, Box<Expr>),
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified
     GenericCall(String, Vec<Type>, Vec<Expr>),
+}
+
+// Only dots outside the specialized method's type arguments qualify the call.
+pub fn call_parts(name: &str) -> Option<(&str, &str)> {
+    let base = name.split('<').next()?;
+    let dot = base.rfind('.')?;
+    Some((&name[..dot], &name[dot + 1..]))
 }

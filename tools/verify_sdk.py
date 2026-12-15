@@ -1,5 +1,6 @@
 """Smoke-test the host SDK directly from the ZIP created by package_sdk.py."""
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -34,6 +35,25 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    inventory = "tea = 3\ncoffee = 5\nTotal = 8\n"
+    run("run", "examples/Catalog", expected=inventory)
+    run("test", "examples/Catalog/Collections",
+        expected="PASS Demo.Collections.Entries.TestCopy\n")
+    run("pack", "examples/Catalog/Collections", "--version", "1.0.0")
+    name = "Demo.Collections.1.0.0.csxxpkg"
+    if (root / "examples/Catalog/Collections/bin/packages" / name).read_bytes() != (
+            root / "examples/Packages" / name).read_bytes():
+        raise SystemExit("Packaged sources do not match Catalog")
+    run("new", "Consumer")
+    run("add", "examples/Packages/" + name, "--project", "Consumer")
+    (root / "Consumer/Program.csxx").write_bytes((root / "examples/Catalog/Program.csxx").read_bytes())
+    (root / "Consumer/obj").rename(root / "before-restore")
+    run("restore", "Consumer")
+    run("run", "Consumer", "--release", expected=inventory)
+    symbols = json.loads(run("symbols", "Consumer"))
+    if not any(s["name"] == "Value" and s["owner"] == "Entry" and
+               s["namespace"] == "Demo.Collections" for s in symbols):
+        raise SystemExit("Missing package field in compiler symbol table")
     run("new", "--lib", "MathKit")
     run("test", "MathKit", expected="PASS MathKitLibrary.TestAdd\n")
     run("new", "Sample App")
@@ -45,10 +65,13 @@ def verify(root):
 
 
 def main():
-    archives = list(SDK_DIR.glob("*.zip"))
-    if len(archives) != 1:
-        raise SystemExit(f"Expected one SDK ZIP in {SDK_DIR}, found {len(archives)}")
-    archive = archives[0]
+    version = subprocess.check_output(
+        [SDK_DIR.parent / "release" / ("csxx.exe" if os.name == "nt" else "csxx"), "--version"],
+        encoding="utf-8",
+    ).strip().split()[1]
+    host = next(line[6:] for line in subprocess.check_output(
+        ["rustc", "-vV"], encoding="utf-8").splitlines() if line.startswith("host: "))
+    archive = SDK_DIR / f"csharpx-sdk-{version}-{host}.zip"
     with TemporaryDirectory(prefix="csxx-sdk-") as directory:
         with ZipFile(archive) as sdk:
             for entry in sdk.infolist():

@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.2 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.3 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -15,7 +15,8 @@ flowchart TD
   P[".csxxproj"] --> F["Discover .csxx files"]
   F --> T["Parse with Tree-sitter C#"]
   T --> A["AST with source locations"]
-  A --> G["Validate and specialize generic static methods"]
+  A --> N["Resolve namespaces and imports"]
+  N --> G["Specialize generic structs and static methods"]
   G --> H["Resolve names and type-check"]
   H --> I["Typed HIR"]
   I --> L["LLVM IR"]
@@ -52,12 +53,16 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `bool` | `i1` | C runtime flags use `i32` at the call boundary |
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
-| `string` | `ptr` | Nullable immutable text, two 32-bit lengths followed by UTF-8 bytes |
+| `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
 | Arrays | `ptr` | Reference identity, checked indexing, zero-filled elements with target-dependent stride |
 | Structs | Named aggregates | Value copies, fields in declaration order, target padding |
 | Local pointers | `ptr` | Non-escaping address of mutable scalar storage in an unsafe block |
 
-The emitter asks LLVM for the target stride of array elements. The runtime checks this stride and the index before returning a slot. Compound assignments evaluate a slot address once, then load, compute and store. Strings use byte counts for I/O and UTF-16 code unit counts for `Length`. Repeated use of a literal shares one read-only object. Dynamic text and arrays occupy a nonmoving arena until process exit. This trades bounded lifetime management for simple aliasing in short-lived CLI programs. Allocation-heavy services need a reclamation strategy before this model is appropriate for them.
+The emitter asks LLVM for the target stride of array elements. The runtime checks this stride and the index before returning a slot. Compound assignments evaluate a slot address once, then load, compute and store. Strings use byte counts for I/O and UTF-16 code unit counts for `Length`. Repeated use of a literal shares one read-only object. Dynamic strings and arrays share a nonmoving, single-threaded mark-and-sweep heap.
+
+[Collection analysis](../src/llvm/gc.rs) propagates allocation and collection effects through the call graph, including recursive calls. The emitter adds a safepoint at the head of each potentially allocating loop. Pure numeric loops avoid the poll. Across a call that can collect, an explicit stack frame holds live managed operands and reference-bearing local slots, including references inside structs. For an array of structs the emitter records field offsets computed from LLVM's target layout. The runtime walks the resulting graph iteratively, which handles deep cycles without recursive native calls.
+
+The first collection is requested at 1 MiB of managed allocations. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
 
 The entry wrapper converts host arguments to a CSharpX string array. Windows uses wide-character argument and file APIs and distinguishes console handles from redirected byte streams. Static C calls use the host ABI and a restricted set of numeric types. The internal layout and function numbering can change between builds. CSharpX source projects rebuild together.
 
@@ -73,16 +78,16 @@ This workload exercises integer loops, branches and remainders. Future measureme
 
 ## Roadmap
 
-The 0.2 preview is an implementation milestone. The last column records work that remains open.
+The 0.3 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Strings, arrays, structs, floats and doubles | More numeric types, overloads and compatibility cases |
 | I/O | UTF-8 file APIs, arguments, standard streams | Streaming I/O and recoverable errors |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
-| Memory and C interoperability | Process arena, scoped scalar pointers and statically linked C calls | Reclamation, native buffers and ABI validation |
-| Editor | VS Code extension, standalone LSP, lexical completion and saved-project diagnostics | Incremental semantic completion and navigation |
-| Reuse and libraries | Generic static methods, source libraries, math and parsing | Namespaces, generic types, inference and more library APIs |
-| Dependencies and testing | Local references, cycle detection and a native test runner | Version resolution, lockfiles, registry and test filtering |
+| Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
+| Editor | VS Code extension, standalone LSP, project completion, Go to Definition and saved-project diagnostics | Incremental type checking and references |
+| Reuse and libraries | Namespaces, generic structs and static methods, source libraries and math | Generic classes, inference and more library APIs |
+| Dependencies and testing | Local and HTTPS packages, exact pins, source references and native tests | Version resolution, registry and test filtering |
 | Debugging and performance | DWARF lines on Unix hosts, optimization, native regression tests and a comparison benchmark | Local variable inspection, Windows debug metadata and differential tests |
 | Distribution and stability | Host SDK ZIPs, VSIX, language guide and third-party notices | A reviewed specification, compatibility commitments and signed releases |

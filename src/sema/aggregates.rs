@@ -6,7 +6,9 @@ pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     match ty {
-        Void | Null => bail!("{loc}: error CSXX2003: invalid value type '{ty}'"),
+        Void | Null | Type::Generic(..) => {
+            bail!("{loc}: error CSXX2003: invalid value type '{ty}'")
+        }
         Type::Struct(name) if !layouts.contains_key(name.as_str()) => {
             bail!("{loc}: error CSXX2003: unknown type '{name}'")
         }
@@ -26,12 +28,23 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
     let layouts: Layouts = structs.iter().map(|s| (s.name.as_str(), s)).collect();
     // Directly embedded struct fields need finite sizes. Array references
     // break the cycle because the array contents live outside the struct.
-    let mut done = HashSet::new();
+    // Bound inline expansion before constructing LLVM layouts and GC maps.
+    // A short chain of types containing two copies of the previous type can
+    // otherwise grow exponentially even though no source type is recursive.
+    let mut done: HashMap<&str, (usize, usize)> = HashMap::new();
     for s in structs {
         let mut names = HashSet::new();
+        let base = s
+            .name
+            .split('<')
+            .next()
+            .unwrap()
+            .rsplit('.')
+            .next()
+            .unwrap();
         for (loc, ty, name) in &s.fields {
             ensure!(
-                name != &s.name && names.insert(name),
+                name != base && names.insert(name),
                 "{loc}: error CSXX2002: conflicting field '{name}'"
             );
             validate(loc, ty, &layouts)?;
@@ -39,19 +52,35 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
     }
     loop {
         let previous = done.len();
-        for s in structs {
-            if s.fields
-                .iter()
-                .all(|(_, ty, _)| !matches!(ty,Type::Struct(n) if !done.contains(n)))
-            {
-                done.insert(s.name.clone());
+        'layout: for s in structs {
+            if done.contains_key(s.name.as_str()) {
+                continue;
             }
+            let mut depth = 1;
+            let mut width = 0;
+            for (loc, ty, _) in &s.fields {
+                if let Type::Struct(n) = ty {
+                    let Some(&(child_depth, child_width)) = done.get(n.as_str()) else {
+                        continue 'layout;
+                    };
+                    width += child_width;
+                    depth = depth.max(child_depth + 1);
+                } else {
+                    width += 1;
+                }
+                ensure!(
+                    depth <= 64 && width <= 4096,
+                    "{loc}: error CSXX2010: '{}' exceeds the inline value layout limit",
+                    s.name
+                );
+            }
+            done.insert(&s.name, (depth, width.max(1)));
         }
         if previous == done.len() {
             break;
         }
     }
-    if let Some(s) = structs.iter().find(|s| !done.contains(&s.name)) {
+    if let Some(s) = structs.iter().find(|s| !done.contains_key(s.name.as_str())) {
         bail!(
             "{}: error CSXX2010: recursive value layout for '{}'",
             s.loc,

@@ -1,0 +1,6 @@
+<Project Sdk="CSharpX.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>Demo.Collections</AssemblyName>
+  </PropertyGroup>
+</Project>

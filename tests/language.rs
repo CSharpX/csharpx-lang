@@ -80,10 +80,10 @@ fn control_flow_order_short_circuit_and_strings() {
             }
         }
         Console.WriteLine(sum);
-        Console.WriteLine("中文 100% \"LLVM\"");
+        Console.WriteLine("✓ 100% \"LLVM\"");
         Console.WriteLine();
         return 0;"#],
-        "4\nTrue\nFalse\nTrue\n4\n16\n中文 100% \"LLVM\"\n\n",
+        "4\nTrue\nFalse\nTrue\n4\n16\n✓ 100% \"LLVM\"\n\n",
         0,
     );
 }
@@ -102,9 +102,9 @@ fn integer_widths_wrapping_and_grouping() {
         Console.WriteLine(-0x8000_0000);
         Console.WriteLine(1 << 32);
         Console.WriteLine(-9223372036854775808 % -1);
-        int 变量 = 2;
-        Console.WriteLine((变量) + 3 * 4);
-        Console.WriteLine((变量) * 3 + 4);
+        int Δx = 2;
+        Console.WriteLine((Δx) + 3 * 4);
+        Console.WriteLine((Δx) * 3 + 4);
         Console.WriteLine(0b11 | 4);"#],
         "-2147483648\n1\n-2147483648\n-2147483648\n1\n0\n14\n10\n7\n",
         0,

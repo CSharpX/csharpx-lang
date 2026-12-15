@@ -1,86 +1,105 @@
-# CSharpX 语言与编译器设计
+# CSharpX language and compiler design
 
-本页记录 0.1 原型已经实现的路径，以及后续扩展的边界。实际使用见[快速开始](README.zh-CN.md)。
+This document describes the 0.1 prototype and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
-## 目标与约束
+## Goals and scope
 
-用户使用 C# 的拼写、运算符、语句和类声明。`.csxx` 只用 C# 已有写法，项目选项放在 `.csxxproj`。首版以 [C# 14](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-versioning) 的常规源文件为基线，逐项实现可验证的子集。语法兼容、执行语义和 .NET 类库兼容分别验收。读懂 C# 文本并不意味着能够执行任意 C# 工程。
+CSharpX uses the spelling, operators, statements and class declarations of [C# 14](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-versioning). Source files use the `.csxx` extension. Project settings live in `.csxxproj`. The compiler accepts a subset of regular C# source files. We evaluate syntax, program behavior and library compatibility separately.
 
-编译器用 Rust 编写，原生目标不需要 .NET SDK、CLR、CIL、JIT 或常驻服务。当前运行时只借用系统 C 库输出文本、报告错误并退出。目标是让用户一次构建得到本机可执行程序，并且可以检查底层代码。性能通过具体工作负载测量。
+The Rust compiler produces native executables without the .NET SDK, CLR, CIL, a JIT or a background service. Generated programs use the system C library for output, error reporting and process termination. A single build produces a host executable and leaves the LLVM IR available for inspection.
 
-## 编译路径
+## Compilation pipeline
 
 ```mermaid
-flowchart LR
-  P[".csxxproj"] --> F["发现 .csxx 文件"]
-  F --> T["Tree-sitter C#"]
-  T --> A["带源码位置的 AST"]
-  A --> H["名称绑定、类型检查与 HIR"]
-  H --> L["LLVM IR"]
-  L --> O["Clang / LLVM 优化与目标代码"]
-  O --> B["系统链接器与原生程序"]
+flowchart TD
+  P[".csxxproj"] --> F["Discover .csxx files"]
+  F --> T["Parse with Tree-sitter C#"]
+  T --> A["AST with source locations"]
+  A --> H["Resolve names and type-check"]
+  H --> I["Typed HIR"]
+  I --> L["LLVM IR"]
+  L --> O["Optimize and generate machine code with Clang and LLVM"]
+  O --> B["Link the native executable"]
 ```
 
-1. [工程加载](../src/project.rs) 解析受限的 XML，按路径排序后读取源文件。显式传入单个源文件时跳过工程发现。工程配置不执行脚本。
-2. [解析器](../src/parser.rs) 使用 [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp) 的 Rust 接口。检查缺失节点、错误恢复节点、保留字和未实现结构，再生成 [AST](../src/ast.rs)。文件路径与行列保留给诊断。树深超过 128 层会拒绝。对 `(x) + y * z` 等有歧义的结构，在内存中按原字节跨度有限次重解析，避免按错误的类型转换优先级计算。
-3. [语义分析](../src/sema.rs) 首先登记所有类和静态方法签名，再按块绑定参数、局部变量和跨文件调用。验证入口、可见性、类型、作用域和返回路径。[类型化 HIR](../src/hir.rs) 使用稳定的函数编号和局部槽位，显式表示扩宽、赋值、副作用与控制流。`csxx check` 到此结束。
-4. [代码生成](../src/llvm.rs) 直接输出 [LLVM IR](https://llvm.org/docs/LangRef.html)。可变局部放在函数入口，便于优化器把栈槽提升为 SSA 值。短路求值使用分支和 `phi`，循环分别保留退出、更新和条件块。`csxx emit-ir` 输出这一阶段的文本。
-5. [构建驱动](../src/tools.rs) 通过 [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) 的 `-x ir` 输入，选择主机目标和系统链接器。默认 `-O0`，发布构建 `-O2`。先在临时路径生成产物，链接成功再替换旧文件。`.ll` 是 LLVM 编译输入，既不生成 .NET 程序集，也不需要随可执行文件分发。
+1. The [project loader](../src/project.rs) reads a limited XML schema and sorts source paths for deterministic processing. Passing a single source file bypasses project discovery. Project files cannot execute scripts.
+2. The [parser](../src/parser.rs) uses the Rust bindings for [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp). It rejects missing tokens, error recovery nodes, invalid uses of reserved words and unsupported constructs. It builds an [abstract syntax tree](../src/ast.rs) with file, line and column information. Nesting deeper than 128 levels produces a diagnostic. For ambiguous expressions such as `(x) + y * z`, the parser can reparse the input in memory up to twice while preserving byte offsets. This keeps operator precedence intact when the grammar initially interprets a parenthesized identifier as a cast.
+3. [Semantic analysis](../src/sema.rs) collects class and static method signatures across all files before binding parameters, locals and calls. It checks entry points, visibility, types, scope and return paths. The [typed high-level intermediate representation (HIR)](../src/hir.rs) assigns function indices and local slots within each build. It represents widening conversions, assignments, side effects and control flow explicitly. `csxx check` stops here.
+4. The [code generator](../src/llvm.rs) emits [LLVM IR](https://llvm.org/docs/LangRef.html) directly. It allocates mutable locals in the entry block so LLVM can promote them to static single assignment (SSA) values. Branches and `phi` nodes implement short-circuit evaluation. Loop conditions, updates and exits use separate control-flow targets. `csxx emit-ir` prints the resulting text.
+5. The [build driver](../src/tools.rs) invokes [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) with `-x ir` for the host target. It uses `-O0` by default and `-O2` for `--release`. The driver stages the executable in a temporary directory and replaces the previous binary only after linking succeeds. The generated `.ll` file is a build artifact. The executable runs independently of it.
 
-## 为什么这样选
+## Implementation choices
 
-| 候选 | 适用场景 | CSharpX 的决定 |
+| Approach | Strength | Decision |
 | --- | --- | --- |
-| Rust + Tree-sitter + LLVM | 在编译器中控制类型、布局、调用约定和诊断 | 采用。复用现有语法库和优化器，自行维护绑定、语义与运行时 |
-| C++ + LLVM C++ API | 需要直接操作 LLVM 的完整 API、定制优化 pass | 暂缓。原型先保留可检查的 IR 文本，降低与特定 LLVM 构建版本的耦合 |
-| [Inkwell](https://github.com/TheDan64/inkwell) / llvm-sys | Rust 进程内构造和验证 LLVM 模块 | 先测量进程启动与序列化成本。有明确瓶颈时，保留相同 HIR，替换发射层 |
-| [Roslyn](https://learn.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/compiler-api-model) | 成熟的 C# 绑定、重载决议、诊断和编辑器服务 | 可用于外部对照测试。生产工具链保持无 .NET 依赖 |
-| [.NET Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) 与 [bflat](https://github.com/bflattened/bflat) | 复用 .NET 生态，以 AOT 发布原生应用 | 需要经过 IL，与本项目的直接编译约束冲突 |
-| [Unity Burst](https://docs.unity3d.com/Packages/com.unity.burst@1.8/manual/index.html) | 把适合优化的 C# 子集交给 LLVM | 借鉴限制子集和度量热点的思路，不引入其 IL 路径或 Unity 依赖 |
-| 转译到 Rust 或 C | 验证部分语义或利用现成工具链 | C# 的引用别名、求值顺序、算术溢出需要显式实现。直接发射 LLVM 更容易保留诊断和行为 |
-| [Cranelift](https://cranelift.dev/) | 注重代码生成速度的开发构建 | 先维护一个后端，待增量编译数据证明需要再考虑 |
+| Rust, Tree-sitter and LLVM | Reuse an existing grammar and optimizer while controlling types, data layout, calling conventions and diagnostics | Adopted. CSharpX implements name binding, language semantics and runtime behavior. |
+| C++ and the LLVM C++ API | Full access to LLVM internals and custom optimization passes | Textual IR keeps the prototype inspectable and limits coupling to a particular LLVM build. |
+| [Inkwell](https://github.com/TheDan64/inkwell) or `llvm-sys` | Construct and verify LLVM modules inside the Rust process | Measure process startup and serialization costs first. If they become a bottleneck, the emitter can change while retaining the HIR. |
+| [Roslyn](https://learn.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/compiler-api-model) | Mature C# binding, overload resolution, diagnostics and editor services | Useful as a reference for compatibility tests. The production toolchain stays independent of .NET. |
+| [.NET Native AOT](https://learn.microsoft.com/en-us/dotnet/core/deploying/native-aot/) and [bflat](https://github.com/bflattened/bflat) | Native deployment with access to the .NET ecosystem | Both compile through IL. The CSharpX pipeline goes directly from typed HIR to LLVM IR. |
+| [Unity Burst](https://docs.unity3d.com/Packages/com.unity.burst@1.8/manual/index.html) | LLVM optimization for a constrained C# subset | Its approach to limiting and measuring hot code is useful. The compiler has no Unity dependency or IL stage. |
+| Transpilation to Rust or C | Prototype features with existing compilers | Aliasing, evaluation order and overflow still require explicit handling. Direct IR emission gives CSharpX control over behavior and diagnostics. |
+| [Cranelift](https://cranelift.dev/) | Fast code generation for development builds | Revisit a second backend if incremental build measurements justify the maintenance cost. |
 
-## 当前语言约定
+## Language rules in 0.1
 
-| 规则 | 0.1 行为 |
-| --- | --- |
-| 入口 | 只有一个文件可包含顶级语句，或使用唯一的无参 `static void Main()` / `static int Main()`。两种入口同时存在时报错 |
-| 方法 | 类作为静态方法容器。同名重载暂缓。默认或 `private` 只在声明类内可用，`public`、`internal` 可供工程内调用 |
-| 类型 | `bool`、`int`、`long` 分别映射为 `i1`、`i32`、`i64`，`void` 用于无返回值方法。`var` 根据初始化表达式推断，`int` 到 `long` 使用有符号扩展 |
-| 数据与控制流 | 局部变量逐个显式初始化。按从左到右求值，`&&` 与 `||` 短路。`for` 的 `continue` 先到更新表达式，`while` 的 `continue` 回到条件 |
-| 整数 | 依据 [C# 整数字面量](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/lexical-structure) 和[表达式规则](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions) 处理边界。常量运算检查溢出，运行时加减乘按位宽回绕。移位数取低 5 或 6 位 |
-| 除法和余数 | 编译期拒绝常量除零。运行时先检查零除数和最小值配 `-1`，防止触发 [LLVM 未定义行为](https://llvm.org/docs/LangRef.html#sdiv-instruction)。失败写入标准错误并退出，暂不提供异常捕获 |
-| 文本 | `Console.WriteLine` 是已识别的内置调用。字符串字面量编码为只读 UTF-8 常量，拒绝内嵌 NUL。只对固定格式的数字使用 `printf`，用户文本直接作为数据传给 `puts` |
-| 诊断 | `CSXX1xxx` 表示语法或未支持的构造，`CSXX2xxx` 表示类型、名称或流分析错误。工程文件和工具链错误单独报告 |
+### Programs and methods
 
-### 兼容性边界
+A program has one entry point. It can use top-level statements in one file or a single parameterless `static void Main()` or `static int Main()`. Combining the two forms is an error.
 
-解析器不会自动获得完整的 C# 语义。当前保守拒绝部分合法写法，例如多个变量共用一个声明、无初始化的局部变量、同名重载、隐式无尽循环作为唯一返回路径，以及依赖复杂语境解析的标识符。有歧义的 `await` 可显式写作 `@await`。用户代码暂不能自由使用 `System`、`Console`、`var` 作为类型名。尚未覆盖的语法可能存在误接收或误拒绝，应通过最小例子加入回归集。
+Classes group static methods. A method without an access modifier is private to its class. A `public` or `internal` method is accessible from other files in the project. Method overloading is unsupported.
 
-`.csxxproj` 的 `Sdk="CSharpX.Sdk"` 标识工程格式，`LangVersion` 当前只接受 `14.0`。不加载 MSBuild、NuGet 或 .NET 程序集。工程名、命令行、扩展名与程序集生态相互独立。
+### Values and control flow
 
-## 内存和 ABI
-
-原型只处理定宽标量和只读文本常量。当前不需要堆分配器或 GC。Rust 编译器本身的所有权检查不会自动作用于 CSharpX 用户程序。LLVM 提供[垃圾收集器接入机制](https://llvm.org/docs/GarbageCollection.html)，对象回收策略仍需语言设计决定。
-
-首个扩展目标是值类型、定长布局、数组和受作用域约束的视图。在开放引用类型之前，必须明确共享可变引用、对象身份、循环引用、根追踪、异常展开和线程同步的语义。优先保留 C# 可观察的别名行为。对必须共享身份的对象评估追踪式回收，允许编译器对可证明不逃逸的数据使用栈或消除分配。不会仅凭写法把引用解释为独占所有权。
-
-当前外部边界为 64 位 Unix 的 C ABI。导出 `main`，所需系统符号包括 `puts`、`printf`、`write` 和 `exit`。内部函数编号不构成稳定 ABI。后续 FFI 从定宽整数、布局明确的结构体和指针加长度开始，逐项验证各平台的对齐与调用约定。Windows 需要适配输出、运行库和链接器，尚无支持承诺。
-
-## 性能验收
-
-运行 `python3 benchmarks/compare.py`。脚本先构建两个程序，再用相同的试除算法统计一百万以内的素数。每个程序预热 3 次，交替执行 20 次，逐次要求结果为 `78498`。记录进程启动到退出的中位数与范围，包含打印和启动成本，剔除构建时间。编译选项分别为 Clang `-O2` 与 rustc `-C opt-level=2`。
-
-这项测量只覆盖整数循环、分支和余数。后续基准应分别覆盖运行时输入、跨函数调用、连续内存、文本处理、分配压力和 I/O。记录 CPU、编译器版本、目标指令集、安全检查、峰值内存、产物体积、全量与增量构建时间。每组先验证结果相等，再比较性能。
-
-## 演进顺序
-
-| 阶段 | 交付项 | 验收方式 |
+| CSharpX type | LLVM type | Use |
 | --- | --- | --- |
-| 0.1 原型 | Rust 驱动、工程模板、两种入口、标量、控制流、直接 LLVM 生成、格式化和 CI | 正反例、Debug / Release 输出及退出码、原生依赖检查、可复现的 Rust 对照 |
-| 语言核心 | 命名空间、重载、更多数值类型、结构体、数组与索引边界检查 | 为每个特性建立 C# 兼容用例，补充错误定位测试和越界测试 |
-| 运行时与互操作 | 字符串、受控内存、原生库调用、标准库基础、跨平台 ABI | 跨语言往返测试、别名和生命周期检查、内存压力测量 |
-| 开发体验 | 提取共享前端、增量分析、LSP、源码调试信息、`csxx test`、工程引用与缓存 | 编辑器与 CLI 给出一致诊断，支持跨文件跳转和源码断点，干净环境可重复构建 |
-| 分发 | 依赖清单、锁文件、版本化 SDK、安装包与签名、第三方许可清单 | 全新机器安装、运行、升级和卸载测试，打包后检查依赖与许可证 |
+| `bool` | `i1` | Conditions and Boolean operations |
+| `int` | `i32` | Signed 32-bit integers |
+| `long` | `i64` | Signed 64-bit integers |
+| `void` | `void` | Methods without a return value |
 
-未决定的部分包括对象回收方式、泛型特化策略、包索引和跨平台稳定 ABI。涉及用户可观察行为或二进制兼容性的决定，应先补设计示例和验收用例。
+Declare and initialize one local at a time. `var` infers the type from the initializer. Widening an `int` to a `long` sign-extends the value.
+
+Operands evaluate from left to right. The operators `&&` and `||` short-circuit. In a `for` loop, `continue` runs the update expression before testing the condition again. In a `while` loop, it jumps directly to the condition.
+
+[Integer literals](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/lexical-structure) and [expressions](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions) follow C# rules within the supported subset. Constant arithmetic checks for overflow. At runtime, addition, subtraction and multiplication wrap at the operand width. Shift counts use the low five bits for `int` and the low six for `long`.
+
+Constant division by zero is a compile-time error. Runtime division and remainder guard against a zero divisor and the minimum signed value divided by `-1`. These checks avoid [undefined behavior in LLVM](https://llvm.org/docs/LangRef.html#sdiv-instruction). A failed check writes a diagnostic to standard error and terminates the process. The prototype has no exception handlers.
+
+### Output and diagnostics
+
+The compiler recognizes `Console.WriteLine` as a built-in operation. It encodes string literals as read-only UTF-8 constants and rejects embedded NUL characters. Numeric output uses fixed `printf` format strings. User text goes to `puts` as data.
+
+Diagnostics in the `CSXX1xxx` range cover invalid or unsupported syntax. The `CSXX2xxx` range covers name resolution, types and control flow. The driver reports project and toolchain errors separately.
+
+### Compatibility limits
+
+The prototype rejects some valid C# programs. Examples include declarations with multiple variables, uninitialized locals, overloaded methods and methods whose only return path depends on recognizing an infinite loop. Contextual identifiers may require escaping, as in `@await`. Type names such as `System`, `Console` and `var` are reserved in this subset. When the compiler accepts invalid input or rejects a supported program, add the smallest reproducer to the regression suite.
+
+In `.csxxproj`, `Sdk="CSharpX.Sdk"` identifies the project format. The only supported `LangVersion` is `14.0`. The project loader runs independently of MSBuild and does not load NuGet packages or .NET assemblies.
+
+## Memory and ABI
+
+Fixed-width scalar values and read-only text constants require no language-level heap allocator or garbage collector. Rust's ownership checks apply to the compiler implementation. CSharpX programs need their own memory semantics. LLVM supplies [interfaces for garbage collection](https://llvm.org/docs/GarbageCollection.html) and leaves the collection policy to the language implementation.
+
+The next memory features under consideration are value types with defined layouts, arrays and views scoped to their owners. Reference types require decisions about shared mutation, object identity, cycles, root tracking, exception unwinding and synchronization. The goal is to preserve observable C# aliasing behavior. We will evaluate tracing collection for objects with shared identity and stack allocation or allocation elimination for values that provably do not escape.
+
+The current external interface uses the 64-bit Unix C ABI. The executable exports `main` and can call `puts`, `printf`, `write` and `exit`. Internal function indices have no ABI stability guarantee. Initial foreign function support should cover fixed-width integers, structures with explicit layouts and pointer-length pairs. Each platform needs tests for alignment and calling conventions. Windows support also requires runtime, output and linker integration.
+
+## Measuring performance
+
+Run `python3 benchmarks/compare.py`. The [benchmark](../benchmarks/compare.py) builds the CSharpX and Rust programs, then counts primes up to one million using the same trial division algorithm. Each executable runs three warm-ups and 20 timed trials in alternating order. Every run must print `78498`. The script reports median and range from process startup through exit, including output and excluding compilation. It uses Clang `-O2` and rustc `-C opt-level=2`.
+
+This workload exercises integer loops, branches and remainders. Future measurements should cover runtime input, function calls, contiguous memory, text processing, allocation pressure and I/O. Validate equal results before comparing timings. Record the CPU, compiler versions, target instruction set, safety checks, peak memory, binary size and full and incremental build times.
+
+## Roadmap
+
+| Stage | Deliverables | Verification |
+| --- | --- | --- |
+| 0.1 prototype | Rust driver, templates, both entry point forms, scalars, control flow, direct LLVM emission, formatting and CI | Positive and negative cases, debug and release outputs and exit codes, native dependency inspection and reproducible Rust comparisons |
+| Language core | Namespaces, overloading, more numeric types, structures, arrays and bounds checks | C# compatibility cases, precise error locations and out-of-bounds tests |
+| Runtime and interoperability | Strings, managed storage, native calls, standard library foundations and platform ABIs | Cross-language round trips, aliasing and lifetime tests and memory stress measurements |
+| Developer tools | Shared frontend, incremental analysis, language server, source debugging, `csxx test`, project references and caching | Consistent editor and CLI diagnostics, cross-file navigation, source breakpoints and reproducible clean builds |
+| Distribution | Dependency manifests, lockfiles, versioned SDKs, signed installers and third-party notices | Fresh installs, upgrades, removal and checks of packaged dependencies and licenses |
+
+Open decisions include garbage collection, generic specialization, package indexing and a stable cross-platform ABI. Changes to observable behavior or binary compatibility need examples and acceptance tests before implementation.

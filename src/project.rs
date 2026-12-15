@@ -280,11 +280,11 @@ mod tests {
     #[test]
     fn project_name_can_override_the_filename() -> Result<()> {
         let xml = r#"<Project Sdk="CSharpX.Sdk">
-            <PropertyGroup><AssemblyName>示例.Tools</AssemblyName></PropertyGroup>
+            <PropertyGroup><AssemblyName>CaféMenu.Tools</AssemblyName></PropertyGroup>
         </Project>"#;
         assert_eq!(
             parse_project(Path::new("Test.csxxproj"), xml)?,
-            "示例.Tools"
+            "CaféMenu.Tools"
         );
         Ok(())
     }

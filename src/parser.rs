@@ -626,7 +626,7 @@ mod tests {
         let file = read(
             r#"using /*c*/ System;
             var @for = 0xCA_FEL;
-            System /*x*/ . Console.WriteLine(/*note*/"A\n\x42\uD83D\uDE80\u4e2d\U0001F600\\\"");"#,
+            System /*x*/ . Console.WriteLine(/*note*/"A\n\x42\uD83D\uDE80\u2713\U0001F600\\\"");"#,
         )
         .unwrap();
         assert!(file.using_system);
@@ -642,7 +642,7 @@ mod tests {
             panic!()
         };
         assert_eq!(target, "System.Console.WriteLine");
-        assert!(matches!(&args[0].kind, ExprKind::String(s) if s == "A\nB🚀中😀\\\""));
+        assert!(matches!(&args[0].kind, ExprKind::String(s) if s == "A\nB🚀✓😀\\\""));
     }
 
     #[test]
@@ -658,7 +658,7 @@ mod tests {
             }
         }
         for (source, expected) in [
-            ("(变量 /*x*/) + y * 2", "([变量] + (y * 2))"),
+            ("(Δx /*x*/) + y * 2", "([Δx] + (y * 2))"),
             ("(x) * (y) - 3", "(([x] * [y]) - 3)"),
             ("2 * (x) + (@class) & 7", "(((2 * [x]) + [class]) & 7)"),
             ("(x) - (y) - z", "(([x] - [y]) - z)"),
@@ -734,7 +734,7 @@ mod tests {
 
     #[test]
     fn diagnostics_keep_original_file_line_and_column() {
-        let error = read("// ok\r\n/*中*/ int class = 1;")
+        let error = read("// ok\r\n/*✓*/ int class = 1;")
             .unwrap_err()
             .to_string();
         assert!(

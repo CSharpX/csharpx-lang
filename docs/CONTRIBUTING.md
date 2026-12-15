@@ -1,5 +1,12 @@
 # Contributing to CSharpX
 
+## Repository language
+
+Use English for all repository content, including documentation, code comments,
+diagnostics, examples, templates, commit messages and pull requests. Keep the
+[root README](../README.md) as the single getting-started guide. Use Unicode
+test data where needed to exercise parsing, encoding and source positions.
+
 ## Build and debug
 
 Use stable Rust with Cargo, rustfmt and Clippy on 64-bit macOS or Linux. Install

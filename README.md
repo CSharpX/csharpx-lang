@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[简体中文](docs/README.zh-CN.md) · [Design / 设计](docs/design.md) · [Contributing](docs/CONTRIBUTING.md)
+[Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental native language built around C# syntax. Its compiler, `csxx`, is written in Rust. It parses `.csxx` files, type-checks them and emits LLVM IR directly. Clang optimizes and links a host executable. Neither the compiler nor the resulting program requires .NET, CIL or a JIT.
 
-**Current scope** — a small subset of C# 14 for console programs and integer computation. The standard library currently provides `Console.WriteLine`. No managed heap, NuGet packages or full .NET API compatibility.
+The prototype supports a small subset of C# 14 for console programs and integer computation. It provides `Console.WriteLine` as a built-in operation. Managed objects, NuGet packages and the full .NET API are outside the current scope.
 
 ```csharp
 using System;
@@ -22,6 +22,8 @@ Console.WriteLine(total);
 Save this as `Sum.csxx`. Running `csxx run Sum.csxx --release` prints `5050`.
 
 ## Build from source
+
+Cargo builds the Rust compiler. Once you have `csxx`, you can build CSharpX projects with just `csxx`, Clang and the system linker.
 
 Use a current stable Rust toolchain, a C compiler for Tree-sitter, Clang 15+ and a system linker on 64-bit macOS or Linux. On macOS install Xcode Command Line Tools. On Ubuntu 24.04 install `build-essential clang`. Formatting also uses `clang-format`.
 
@@ -89,7 +91,7 @@ A path may be a single source file, a project file or a directory containing exa
 
 Arrays, object instances, general-purpose strings, user-defined value types, namespaces, overloading, generics, exceptions and async are still pending. Out-of-scope constructs can produce a diagnostic even when valid in C#. Runtime division errors terminate the process with a diagnostic. No managed exceptions are generated.
 
-The workspace includes VS Code language associations and check/run tasks for files beside a project manifest. A dedicated language server and source debugger remain on the [roadmap](docs/design.md).
+The workspace includes VS Code language associations and check/run tasks for files beside a project manifest. A dedicated language server and source debugger remain on the [roadmap](docs/design.md#roadmap).
 
 ## Verification
 

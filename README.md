@@ -1,5 +1,7 @@
 # CSharpX
 
+**CSharpX — The familiarity of C#, the control of a systems language.**
+
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [Contributing](docs/CONTRIBUTING.md)

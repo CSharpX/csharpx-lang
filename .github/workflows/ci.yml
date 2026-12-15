@@ -47,4 +47,4 @@ jobs:
         run: |
           clang -target arm64-apple-macos15.0 -O2 -Wno-override-module -x ir \
             examples/Primes/obj/Release/Primes.ll -o "$RUNNER_TEMP/Primes-arm64"
-          lipo -verify_arch arm64 "$RUNNER_TEMP/Primes-arm64"
+          lipo "$RUNNER_TEMP/Primes-arm64" -verify_arch arm64

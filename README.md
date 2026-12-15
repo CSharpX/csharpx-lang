@@ -5,7 +5,7 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
+[Website](https://csharpx.github.io/csharpx-lang/) · [Downloads](https://csharpx.github.io/csharpx-lang/download/) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
@@ -28,7 +28,7 @@ Hello, CSharpX!
 brew install csharpx/tap/csharpx
 ```
 
-The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silicon and Intel. Homebrew uses the Xcode Command Line Tools. To use the short command `brew install csharpx`, run `brew tap csharpx/tap` first.
+The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silicon and Intel. Homebrew uses the Xcode Command Line Tools. Use the full name above for installation and reinstallation. If you prefer `brew install csharpx`, [set up the tap and check formula trust](https://github.com/CSharpX/homebrew-tap#readme) first.
 
 ### Windows x64 · PowerShell
 

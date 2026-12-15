@@ -145,7 +145,7 @@ static void shutdown_tasks(void);
 static uint32_t next_identity;
 #endif
 #ifdef CSXX_LISTENER
-void csxx_listener_stop(void *handle);
+static void listener_release(void *handle);
 #endif
 #ifdef CSXX_STREAMS
 static void release_stream(Object *object);
@@ -174,7 +174,7 @@ static void dispose_objects(Object *list) {
         }
 #endif
 #ifdef CSXX_LISTENER
-        if (object->kind == GC_LISTENER) csxx_listener_stop(object);
+        if (object->kind == GC_LISTENER) listener_release(object);
 #endif
 #ifdef CSXX_STREAMS
         if (object->kind == GC_STREAM) {
@@ -281,9 +281,18 @@ static void *allocate(size_t size, uint16_t kind) {
     return allocate_storage(size, kind, 0);
 }
 
+#ifdef CSXX_CHANNELS
+static void mark_channel_completion(Object *object);
+#endif
+
 static void mark(Object *object) {
     if (!object || object->kind == GC_LITERAL || object->marked) return;
     object->marked = 1;
+#ifdef CSXX_CHANNELS
+    // The reader can cache a local Completion task. A Task enters the
+    // iterative worklist below, so this edge cannot recurse further.
+    if (object->kind == GC_QUEUE) mark_channel_completion(object);
+#endif
     if (object->kind == GC_TASK ||
         (object->kind == GC_ARRAY && ((Array *)object)->layout) ||
         (object->kind == GC_INSTANCE && ((Instance *)object)->layout)) {

@@ -35,15 +35,24 @@ pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
     }
 }
 
+impl Class {
+    pub(crate) fn constructible(&self) -> bool {
+        let mut ctors = self
+            .methods
+            .iter()
+            .filter(|m| m.name == "<ctor>")
+            .peekable();
+        !self.abstract_class
+            && !self.interface
+            && !self.static_class
+            && (ctors.peek().is_none()
+                || ctors.any(|m| m.params.is_empty() && m.access == Access::Public))
+    }
+}
+
 impl Expansion {
     pub(super) fn index_bounds(&mut self, files: &[File]) -> Result<()> {
         for c in files.iter().flat_map(|f| &f.classes) {
-            let mut ctors = c.methods.iter().filter(|m| m.name == "<ctor>").peekable();
-            let constructor = !c.abstract_class
-                && !c.interface
-                && !c.static_class
-                && (ctors.peek().is_none()
-                    || ctors.any(|m| m.params.is_empty() && m.access == Access::Public));
             self.facts.insert(
                 c.name.clone(),
                 Facts {
@@ -51,7 +60,7 @@ impl Expansion {
                     bases: c.interfaces.iter().map(|(_, t)| t.clone()).collect(),
                     interface: c.interface,
                     sealed: c.sealed || c.static_class || c.delegate,
-                    constructor,
+                    constructor: c.constructible(),
                     variance: c.declared_variance(),
                     value: false,
                 },

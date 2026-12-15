@@ -21,6 +21,7 @@ pub struct Runtime {
     pub json: bool,
     pub tasks: bool,
     pub queue: bool,
+    pub channels: bool,
 }
 
 fn link(
@@ -41,6 +42,9 @@ fn link(
     }
     if features.listener {
         runtime.write_all(b"#define CSXX_LISTENER 1\n")?;
+    }
+    if features.channels {
+        runtime.write_all(b"#define CSXX_CHANNELS 1\n")?;
     }
     if features.queue {
         runtime.write_all(b"#define CSXX_QUEUE 1\n")?;
@@ -64,6 +68,10 @@ fn link(
         runtime.write_all(include_bytes!("../runtime/groups.c"))?;
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/files.c"))?;
+        if features.listener {
+            runtime.write_all(b"\n")?;
+            runtime.write_all(include_bytes!("../runtime/listener_async.c"))?;
+        }
         if features.streams {
             runtime.write_all(b"\n")?;
             runtime.write_all(include_bytes!("../runtime/stream_async.c"))?;
@@ -72,6 +80,10 @@ fn link(
     if features.queue {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/queue.c"))?;
+    }
+    if features.channels {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/channels.c"))?;
     }
     if features.json {
         runtime.write_all(b"\n")?;

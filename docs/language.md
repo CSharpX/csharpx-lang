@@ -1,4 +1,4 @@
-# CSharpX 0.17 preview language guide
+# CSharpX 0.18 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -365,6 +365,7 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | [`File.Open`, `File.OpenRead`, `File.Create`, `File.OpenWrite`, `MemoryStream`](streams.md) | Seekable streams. `File.Open(path, FileMode.CreateNew)` exclusively creates a new file. |
 | [`ReadAsync`, `WriteAsync`, `CopyToAsync`, `FlushAsync`](streams.md#asynchronous-transfers) | Await transfers before reusing a buffer. File operations use the file worker pool. |
 | [`File.ReadAllBytes`, `File.WriteAllBytes`](streams.md) | Read or write a complete `byte[]`. The `Async` variants accept an optional cancellation token. |
+| [`Channel<T>`](channels.md) | Use `System.Threading.Channels` to exchange supported values with asynchronous reads, writes, cancellation and completion. |
 | [`BlockingCollection<T>`](bounded-queue.md) | Limit queued items with immediate `TryAdd` and `TryTake` operations. |
 | [`ConcurrentQueue<T>`](concurrent-queue.md) | Share a FIFO queue of scalars, enums or strings with workers using `System.Collections.Concurrent`. |
 | [`File.ReadAllTextAsync`, `File.ReadAllLinesAsync`](file-async.md) | Read UTF-8 text or a string array with an optional cancellation token. |
@@ -460,10 +461,12 @@ macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-
 ## Local HTTP server
 
 `System.Net.HttpListener` handles HTTP/1.1 GET and POST on `127.0.0.1`.
-Up to 16 responses can remain open and finish in any order. Accepting a
-request and sending a response both block the calling thread. Use `Start(0)` to select a free port, `GetContext()` to read
-a request, `context.Response.Close(body)` to reply and `Stop()` to release
-the listener. The [API guide](http-server.md) describes framing, timeouts,
+Use `Start(0)` to select a free port and `Stop()` to release it. Up to
+16 slots can be accepting, waiting for a reply or writing at once.
+`await server.GetContextAsync()` returns a complete request.
+`await context.Response.CloseAsync(body)` sends a response. Both also
+accept a final cancellation token. Use multiple pending accepts to handle
+slow clients independently. `GetContext()` and `Close(body)` are synchronous. The [API guide](http-server.md) describes framing, timeouts,
 error handling and differences from the .NET surface.
 
 ## Storage and native calls

@@ -1,0 +1,108 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Threading.Tasks;
+
+int port = 0;
+int limit = 0;
+int slots = 8;
+if (args.Length > 3 ||
+    (args.Length > 0 && (!int.TryParse(args[0], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 1 && (!int.TryParse(args[1], out limit) || limit < 1)) ||
+    (args.Length > 2 && (!int.TryParse(args[2], out slots) || slots is < 1 or > 16)))
+{
+    Console.Error.WriteLine("Usage: ConcurrentApi [port [positive-request-count [slots-from-1-to-16]]]");
+    return 2;
+}
+
+// A slot owns one outstanding accept, handler or write. Keep every socket
+// and the report history on the owner heap. Only the worker inputs cross.
+using var server = new HttpListener();
+server.TimeoutMilliseconds = 15000;
+var book = new ReportBook();
+var clients = new List<Exchange>(slots);
+var pending = new List<Task>(slots);
+int remaining = limit;
+try
+{
+    server.Start(port);
+    Console.WriteLine($"Listening on http://127.0.0.1:{server.Port}");
+    while (true)
+    {
+        while (pending.Count < slots && (limit == 0 || remaining > 0))
+        {
+            var client = new Exchange();
+            client.Accept = server.GetContextAsync();
+            clients.Add(client);
+            pending.Add(client.Accept);
+            if (limit != 0) remaining--;
+        }
+        if (pending.Count == 0) return 0;
+
+        // Consume a ready operation without allocating another task group.
+        // Push the next stage to the back so one busy slot cannot monopolize the loop.
+        int index = 0;
+        while (index < pending.Count && !pending[index].IsCompleted) index++;
+        if (index == pending.Count)
+        {
+            Task ready = await Task.WhenAny(pending);
+            index = pending.IndexOf(ready);
+        }
+        var current = clients[index];
+        Task operation = pending[index];
+        clients.RemoveAt(index);
+        pending.RemoveAt(index);
+
+        Task next = null;
+        try
+        {
+            if (current.Accept != null)
+            {
+                var context = await current.Accept;
+                current.Accept = null;
+                next = current.Route(context, book, slots);
+            }
+            else if (current.Analysis != null)
+            {
+                var report = await current.Analysis;
+                current.Analysis = null;
+                if (report == null)
+                    next = current.Send(400, "{\"error\":\"expected 1 to 4096 integers\"}");
+                else
+                    next = current.Send(201, book.Publish(report));
+            }
+            else if (current.Event != null)
+            {
+                string item = await current.Event;
+                current.Event = null;
+                book.Waiting--;
+                if (item == null) next = current.Send(204, "");
+                else next = current.Send(200, item);
+            }
+            else
+            {
+                await operation;
+            }
+        }
+        catch (HttpListenerException error)
+        {
+            // A malformed or incomplete request does not count against the
+            // limit. A failed write does, since the report may be committed.
+            if (current.Accept != null && limit != 0) remaining++;
+        }
+        if (next != null)
+        {
+            clients.Add(current);
+            pending.Add(next);
+        }
+    }
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+finally
+{
+    book.Events.Writer.TryComplete();
+}

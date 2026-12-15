@@ -131,6 +131,7 @@ pub(super) struct Signature {
     pub params: Vec<Type>,
     pub result: Type,
     pub generics: Vec<String>,
+    pub rules: Vec<ParameterRule>,
     pub instance: bool,
 }
 
@@ -138,6 +139,7 @@ pub(super) struct Signature {
 struct Shape {
     variance: Vec<Variance>,
     reference: bool,
+    constructor: bool,
     params: Vec<String>,
     bases: Vec<Type>,
     interface: bool,
@@ -198,6 +200,7 @@ impl Catalog {
                 let mut shape = Shape {
                     variance: c.declared_variance(),
                     reference: true,
+                    constructor: c.constructible(),
                     params: c.type_params.clone(),
                     delegate: c.delegate,
                     bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -218,6 +221,7 @@ impl Catalog {
                             params: m.params.iter().map(|p| p.1.clone()).collect(),
                             result: m.ret.clone(),
                             generics: m.type_params.clone(),
+                            rules: m.rules.clone(),
                             instance: m.instance,
                         });
                 }
@@ -294,9 +298,12 @@ impl Catalog {
 
     // The source catalog precedes specialization. Compare nominal types
     // through their declared bases while keeping value arguments invariant.
-    fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
+    pub fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
         if from == to {
             return true;
+        }
+        if *from == Type::Null {
+            return self.reference(to);
         }
         if depth >= 128 {
             return false;
@@ -325,6 +332,31 @@ impl Catalog {
             })
     }
 
+    // Rule out known failures before choosing a lambda's input type.
+    // The ordinary binder verifies every rule again after specialization,
+    // including rules on opaque parameters in a surrounding generic method.
+    pub fn satisfies(&self, sig: &Signature, map: &SourceBounds) -> bool {
+        sig.rules.iter().all(|rule| {
+            let Some(actual) = map.get(&rule.name) else {
+                return true;
+            };
+            let shape = parts(actual).and_then(|(name, _)| self.classes.get(name));
+            if parts(actual).is_some() && shape.is_none() {
+                return true;
+            }
+            let reference = self.reference(actual);
+            rule.reference.is_none_or(|required| required == reference)
+                && (!rule.constructor || !reference || shape.is_some_and(|s| s.constructor))
+                && rule.bounds.iter().all(|bound| {
+                    if unresolved(bound, &sig.generics, map) {
+                        return true;
+                    }
+                    let target = substitute(bound, map);
+                    target == *actual || reference && self.implicit(actual, &target, 0)
+                })
+        })
+    }
+
     pub fn bind(
         &self,
         formal: &Type,
@@ -336,9 +368,15 @@ impl Catalog {
         match (plain(formal), plain(actual)) {
             (Type::Struct(n), value) if params.contains(n) && *value != Type::Null => {
                 let bounds = map.bounds.entry(n.clone()).or_default();
-                bounds.push((value.clone(), direction));
+                let evidence = (value.clone(), direction);
+                if bounds.contains(&evidence) {
+                    return;
+                }
+                bounds.push(evidence);
                 if let Some(fixed) = crate::generics::fix(bounds, |a, b| self.implicit(a, b, 0)) {
                     map.fixed.insert(n.clone(), fixed);
+                } else {
+                    map.fixed.remove(n);
                 }
             }
             (Type::Array(a), Type::Array(b))
@@ -467,6 +505,11 @@ impl Catalog {
                     *param = substitute(param, &map);
                 }
                 sig.result = substitute(&sig.result, &map);
+                for rule in &mut sig.rules {
+                    for bound in &mut rule.bounds {
+                        *bound = substitute(bound, &map);
+                    }
+                }
             }
         }
         result

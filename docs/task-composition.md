@@ -98,7 +98,10 @@ exists. Jobs already submitted continue running.
 
 ## Runtime limits
 
-Groups subscribe to completion notifications. Waiting with `await` in an
+`WhenAny` checks every argument and can return a completed task immediately
+when an input is ready. `WhenAll` can build results directly when all inputs
+have already been observed and cached on the caller's heap. These paths skip
+observer allocation and the scheduler lock. Pending groups subscribe to completion notifications. Waiting with `await` in an
 async worker suspends that worker's method. Group registration needs memory
 proportional to the input count but does not consume a compute worker or
 an extra `CSXX_MAX_JOBS` slot. The input jobs still count toward the limit.

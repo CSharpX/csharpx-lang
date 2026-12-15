@@ -121,6 +121,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/FileHash --release
 {command} run examples/AsyncCopy --release
 {command} run examples/BoundedQueue --release
+{command} run examples/Channels --release
 {command} run examples/WorkQueue --release
 {command} run examples/PairedRequests --release
 ```
@@ -148,7 +149,21 @@ HTTP responses on loopback. These examples use [streams](docs/streams.md),
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
-## Host a local JSON API
+## Host a concurrent local JSON API
+
+Run `{command} run examples/ConcurrentApi --release -- 8090`. Use a second
+terminal to submit a report, then read it by ID.
+
+```sh
+{command} run examples/Http -- http://127.0.0.1:8090/reports "[40,2]"
+{command} run examples/Http -- http://127.0.0.1:8090/reports/1
+```
+
+The [concurrent API](examples/ConcurrentApi/README.md) accepts multiple
+requests and distributes notifications through a bounded [channel](docs/channels.md).
+It stores data in memory. Stop it with Ctrl+C.
+
+## Host a sequential local JSON API
 
 Run `{command} run examples/Api --release -- 8090 2`. Follow the
 [listener guide](docs/http-server.md) to send two requests from another
@@ -281,7 +296,7 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "bounded-queue", "byte", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "async-disposal", "bounded-queue", "byte", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
         "functions", "generic-inference", "http-async", "http-server", "json", "language",
         "packages", "performance", "runtime-faults", "soak", "streams", "task-composition", "tasks",
     ):

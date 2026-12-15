@@ -151,10 +151,12 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::WhenAll
                 | Op::WhenAny
                 | Op::FileAsync(_)
+                | Op::ListenReplyAsync
                 | Op::Ready
                 | Op::Delay
                 | Op::Sleep
                 | Op::Cancelled
+                | Op::ChannelAsync(_)
                 | Op::QueueQuery(_)
                 | Op::QueuePush
                 | Op::QueueRead { .. }
@@ -196,7 +198,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(
             Op::ScalarText
             | Op::NewToken
+            | Op::ChannelAsync(_)
             | Op::QueueSnapshot
+            | Op::QueueQuery(crate::hir::QueueProperty::Completion)
             | Op::Spawn(_)
             | Op::WhenAll
             | Op::WhenAny
@@ -209,6 +213,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::Listen
             | Op::ListenAccept
             | Op::ListenReply
+            | Op::ListenReplyAsync
+            | Op::ListenTakeRequest
             | Op::HttpReceive
             | Op::ReadLine
             | Op::ReadBytes

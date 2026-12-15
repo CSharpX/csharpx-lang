@@ -1,0 +1,91 @@
+using System;
+using System.Net;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+sealed class Exchange
+{
+    public Task<HttpListenerContext> Accept;
+    public Task<Report> Analysis;
+    public Task<string> Event;
+    private HttpListenerResponse response;
+
+    public Task Send(int status, string body)
+    {
+        response.StatusCode = status;
+        response.ContentType = "application/json";
+        return response.CloseAsync(body);
+    }
+
+    private Task Allow(string method)
+    {
+        response.AddHeader("Allow", method);
+        return Send(405, $"{{\"error\":\"use {method}\"}}");
+    }
+
+    public Task Route(HttpListenerContext context, ReportBook book, int slots)
+    {
+        response = context.Response;
+        var request = context.Request;
+        if (request.RawUrl == "/health")
+        {
+            if (request.HttpMethod != "GET") return Allow("GET");
+            return Send(200, book.Health());
+        }
+        if (request.RawUrl == "/reports")
+        {
+            if (request.HttpMethod != "POST") return Allow("POST");
+            if (request.Body.Length > 65536)
+                return Send(413, "{\"error\":\"report too large\"}");
+            Analysis = Report.AnalyzeAsync(request.Body);
+            return Analysis;
+        }
+        if (request.RawUrl == "/events/next")
+        {
+            if (request.HttpMethod != "POST") return Allow("POST");
+            if (book.Events.Reader.TryRead(out var item)) return Send(200, item);
+            // Leave room for a producer even if many consumers arrive first.
+            if (book.Waiting >= slots - 1)
+                return Send(503, "{\"error\":\"no free event wait slot\"}");
+            Event = NextAsync(book.Events.Reader);
+            book.Waiting++;
+            return Event;
+        }
+        var parts = request.RawUrl.Split("/");
+        if (parts.Length == 3 && parts[1] == "reports" &&
+            long.TryParse(parts[2], out var id) && request.RawUrl == $"/reports/{id}")
+        {
+            string stored = book.Find(id);
+            if (stored != null)
+            {
+                if (request.HttpMethod != "GET") return Allow("GET");
+                return Send(200, stored);
+            }
+        }
+        return Send(404, "{\"error\":\"route not found\"}");
+    }
+
+    private static async Task<string> NextAsync(ChannelReader<string> events)
+    {
+        var stop = new CancellationTokenSource();
+        var deadline = Task.Delay(2000, stop.Token);
+        Task<string> read;
+        try
+        {
+            read = events.ReadAsync(stop.Token);
+            await Task.WhenAny(read, deadline);
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await deadline; }
+            catch (OperationCanceledException canceled) {}
+        }
+
+        // If the read took an item as the deadline fired, return it. Only
+        // cancellation of the read itself means that no item was consumed.
+        try { return await read; }
+        catch (OperationCanceledException canceled) { return null; }
+    }
+}

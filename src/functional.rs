@@ -7,6 +7,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
+mod arguments;
 mod closures;
 mod expressions;
 mod linq;
@@ -155,6 +156,7 @@ struct Context<'a> {
     type_params: &'a [String],
     linq: bool,
     in_lambda: bool,
+    probing: bool,
     result: Option<Type>,
     observed: Option<Type>,
     vars: HashMap<String, Binding>,
@@ -184,6 +186,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 type_params: &[],
                 linq,
                 in_lambda: false,
+                probing: false,
                 observed: None,
                 result: None,
                 vars: HashMap::new(),
@@ -228,6 +231,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     type_params: &params,
                     linq,
                     in_lambda: false,
+                    probing: false,
                     observed: None,
                     result: Some(method.result().clone()),
                     vars: HashMap::new(),

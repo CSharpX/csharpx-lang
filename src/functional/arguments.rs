@@ -1,0 +1,375 @@
+//! Contextual source typing for calls containing anonymous functions.
+//! Resolve only enough to type a lambda or a subsequent call. The ordinary
+//! binder validates the closed signatures, conversions and generated bodies.
+use super::*;
+
+use crate::generics::Evidence;
+
+type Candidate = (Signature, SourceBounds);
+
+fn ready(ty: &Type, (sig, bounds): &Candidate) -> Option<Type> {
+    (!unresolved(ty, &sig.generics, bounds)).then(|| substitute(ty, bounds))
+}
+
+fn mentions(ty: &Type, param: &String) -> bool {
+    unresolved(ty, std::slice::from_ref(param), &HashMap::new())
+}
+
+pub(super) fn collection_item(target: &Type) -> Option<&Type> {
+    match plain(target) {
+        Type::Array(item) => Some(item),
+        Type::Generic(name, args) if matches!(name.as_str(), stdlib::LIST | stdlib::SEQUENCE) => {
+            args.first()
+        }
+        _ => None,
+    }
+}
+
+// A single selected sequence or list target has to be materialized before
+// specialization. For arrays the binder can retain every candidate.
+pub(super) fn finish_collection(arg: &mut Expr, i: usize, candidates: &[Candidate]) -> Result<()> {
+    let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
+    let Some(Some(target)) = targets.next() else {
+        return Ok(());
+    };
+    if targets.any(|other| other.as_ref() != Some(&target)) {
+        return Ok(());
+    }
+    let Some((name, [item])) = parts(&target) else {
+        return Ok(());
+    };
+    let at = arg.loc.clone();
+    if name == stdlib::SEQUENCE {
+        let source = std::mem::replace(arg, expr(&at, E::Null));
+        let vector = Type::Array(Box::new(item.clone()));
+        *arg = super::linq::source(&at, source, &vector, item)?;
+    } else if name == stdlib::LIST
+        && let E::NewArray(_, _, items) = &mut arg.kind
+    {
+        let count = expr(&at, E::Integer(items.len().to_string()));
+        let new = expr(&at, E::NewInstance(target, vec![count], vec![]));
+        let entries = std::mem::take(items)
+            .into_iter()
+            .map(|value| vec![value])
+            .collect();
+        *arg = expr(
+            &at,
+            E::CollectionInit(
+                Box::new(new),
+                Initializers {
+                    by_index: false,
+                    entries,
+                },
+            ),
+        );
+    }
+    Ok(())
+}
+
+impl Context<'_> {
+    // Ask the existing expression typer for a natural delegate output using
+    // only its input types. Generated classes and rewritten captures remain
+    // private. Probes cannot start more probes in a nested call.
+    fn probe_output(&self, arg: &Expr, inputs: Vec<Type>) -> Option<Type> {
+        let target = delegate(inputs, Type::Null);
+        let mut serial = *self.serial;
+        let mut probe = Context {
+            catalog: self.catalog,
+            generated: &mut vec![],
+            serial: &mut serial,
+            owner: self.owner,
+            type_params: self.type_params,
+            linq: self.linq,
+            in_lambda: self.in_lambda,
+            probing: true,
+            result: None,
+            observed: None,
+            vars: self.vars.clone(),
+            captures: Captures::default(),
+        };
+        let ty = probe.expr(&mut arg.clone(), Some(&target)).ok()??;
+        self.catalog.signature(&ty).map(|(_, result)| result)
+    }
+
+    // A return expression supplies a lower bound, including for value types.
+    // Binding a preconstructed Func<..., int> here instead would incorrectly
+    // impose an invariant bound and prevent a later long result from widening it.
+    fn outputs(
+        &self,
+        args: &[Expr],
+        deferred: &[usize],
+        infer: bool,
+        (sig, map): &mut Candidate,
+    ) -> Vec<Option<Type>> {
+        let mut observed = vec![None; args.len()];
+        let mut pending: Vec<_> = deferred
+            .iter()
+            .filter_map(|&i| {
+                let (inputs, result) = self.catalog.signature(&sig.params[i])?;
+                Some((i, inputs, result))
+            })
+            .collect();
+        // Visit a producer before a selector that depends on its output,
+        // even if the selector appears first or already has a lower bound.
+        while !pending.is_empty() {
+            let known = |inputs: &[Type]| inputs.iter().all(|p| !unresolved(p, &sig.generics, map));
+            let contributed: Vec<_> = sig
+                .generics
+                .iter()
+                .filter(|param| pending.iter().any(|(_, _, output)| mentions(output, param)))
+                .collect();
+            let first_ready = pending.iter().position(|(_, inputs, _)| known(inputs));
+            let index = pending
+                .iter()
+                .position(|(_, inputs, _)| {
+                    known(inputs)
+                        && !inputs
+                            .iter()
+                            .any(|t| contributed.iter().any(|p| mentions(t, p)))
+                })
+                .or(first_ready);
+            let Some(index) = index else { break };
+            let (i, inputs, output) = pending.remove(index);
+            let fixed_inputs = inputs.iter().map(|p| substitute(p, map)).collect();
+            let Some(actual) = self.probe_output(&args[i], fixed_inputs) else {
+                continue;
+            };
+            if infer && actual != Type::Void {
+                // Type parameters already used to establish this lambda's
+                // inputs are fixed for this output inference.
+                let params: Vec<_> = sig
+                    .generics
+                    .iter()
+                    .filter(|p| !inputs.iter().any(|t| mentions(t, p)))
+                    .cloned()
+                    .collect();
+                self.catalog
+                    .bind(&output, &actual, &params, map, Variance::Out);
+            }
+            observed[i] = Some(actual);
+        }
+        observed
+    }
+
+    pub(super) fn select_context(
+        &self,
+        args: &[Expr],
+        values: &[Evidence],
+        deferred: &[usize],
+        infer: bool,
+        candidates: &mut Vec<Candidate>,
+    ) -> Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        // A simple unbound result is supplied by normal lambda lowering.
+        // Probe only when inputs compete or several sources can affect
+        // the chosen delegate type.
+        if candidates.len() == 1
+            && (deferred.is_empty()
+                || self.probing
+                || !infer
+                || candidates[0].0.generics.is_empty()
+                || (deferred.len() == 1 && {
+                    let (s, map) = &candidates[0];
+                    let formal = &s.params[deferred[0]];
+                    unresolved(formal, &s.generics, map)
+                        && self.catalog.contextual(formal, &s.generics, map).is_some()
+                }))
+        {
+            return Ok(());
+        }
+        let mut outputs = Vec::with_capacity(candidates.len());
+        for candidate in &mut *candidates {
+            outputs.push(if deferred.is_empty() || self.probing {
+                vec![]
+            } else {
+                self.outputs(args, deferred, infer, candidate)
+            });
+        }
+        if candidates.len() == 1 {
+            return Ok(());
+        }
+
+        let mut viable: Vec<_> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, candidate)| {
+                self.catalog
+                    .possible(candidate, args, values, &outputs[i])
+                    .then_some(i)
+            })
+            .collect();
+        if viable.is_empty() {
+            return Ok(());
+        }
+
+        let complete = |&i: &usize| {
+            let (sig, map) = &candidates[i];
+            sig.generics.iter().all(|p| map.contains_key(p))
+        };
+        if viable.iter().any(complete) {
+            viable.retain(complete);
+        }
+        let best = viable.iter().copied().find(|&a| {
+            viable.iter().all(|&b| {
+                a == b
+                    || self.catalog.better_context(
+                        &candidates[a],
+                        &candidates[b],
+                        values,
+                        &outputs[a],
+                        &outputs[b],
+                    )
+            })
+        });
+        if let Some(index) = best {
+            let winner = candidates.swap_remove(index);
+            candidates.clear();
+            candidates.push(winner);
+        } else {
+            let mut indices = 0..;
+            candidates.retain(|_| viable.contains(&indices.next().unwrap()));
+            if !self.probing {
+                for &i in deferred {
+                    let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
+                    if let Some(Some(first)) = targets.next()
+                        && targets.any(|t| t.is_some_and(|other| other != first))
+                    {
+                        bail!(
+                            "{}: error CSXX2008: ambiguous call with different delegate targets. Specify the lambda parameter or delegate type",
+                            args[i].loc
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Catalog {
+    fn possible(
+        &self,
+        candidate: &Candidate,
+        args: &[Expr],
+        values: &[Evidence],
+        outputs: &[Option<Type>],
+    ) -> bool {
+        if !self.satisfies(&candidate.0, &candidate.1) {
+            return false;
+        }
+        let accepts = |a: &Type, b: &Type| {
+            self.implicit(plain(a), plain(b), 0)
+                || (*a == Type::Int && matches!(b, Type::Byte | Type::Enum(_)))
+        };
+        for (i, formal) in candidate.0.params.iter().enumerate() {
+            let is_reference = matches!(args[i].kind, E::OutVar(..) | E::ByRef(..));
+            if is_reference != matches!(formal, Type::ByRef(..)) {
+                return false;
+            }
+            let Some(target) = ready(formal, candidate) else {
+                continue;
+            };
+            match (&values[i], plain(&target)) {
+                (Evidence::Elements(items), target)
+                    if collection_item(target)
+                        .is_some_and(|item| items.iter().all(|v| accepts(v, item))) => {}
+                (Evidence::Elements(_), _) => return false,
+                (Evidence::Value(ty), Type::ByRef(inner, _)) if ty != inner.as_ref() => {
+                    return false;
+                }
+                (Evidence::Value(_), Type::ByRef(..)) => {}
+                (Evidence::Value(ty), param) if !accepts(ty, param) => return false,
+                (Evidence::None, param) => {
+                    if let Some(Some(output)) = outputs.get(i)
+                        && let Some((_, ret)) = self.signature(param)
+                        && ret != Type::Void
+                        && !accepts(output, &ret)
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    fn better_context(
+        &self,
+        a: &Candidate,
+        b: &Candidate,
+        values: &[Evidence],
+        left: &[Option<Type>],
+        right: &[Option<Type>],
+    ) -> bool {
+        let mut better = false;
+        let mut identical = true;
+        let prefers = |value: &Type, x: &Type, y: &Type| {
+            value == x || (value != y && self.implicit(x, y, 0) && !self.implicit(y, x, 0))
+        };
+        for (i, (x, y)) in a.0.params.iter().zip(&b.0.params).enumerate() {
+            let (Some(x), Some(y)) = (ready(x, a), ready(y, b)) else {
+                identical = false;
+                continue;
+            };
+            if x == y {
+                continue;
+            }
+            identical = false;
+            match (&values[i], plain(&x), plain(&y)) {
+                (Evidence::Elements(items), x, y) => {
+                    let (Some(x), Some(y)) = (collection_item(x), collection_item(y)) else {
+                        continue;
+                    };
+                    if x == y {
+                        continue;
+                    }
+                    for item in items {
+                        if prefers(item, y, x) {
+                            return false;
+                        }
+                        better |= prefers(item, x, y);
+                    }
+                }
+                (Evidence::Value(value), x, y) => {
+                    if prefers(value, y, x) {
+                        return false;
+                    }
+                    better |= prefers(value, x, y);
+                }
+                _ => {
+                    if let (Some(Some(r)), Some(Some(s))) = (left.get(i), right.get(i))
+                        && let (Some((_, x)), Some((_, y))) =
+                            (self.signature(&x), self.signature(&y))
+                    {
+                        // The body can have a different type for each input
+                        // signature. Prefer an exact result, breaking ties
+                        // with the implicit conversion between result types.
+                        if (r == &x) != (s == &y) {
+                            if s == &y {
+                                return false;
+                            }
+                            better = true;
+                        } else if x != y {
+                            if self.implicit(&y, &x, 0) {
+                                return false;
+                            }
+                            better |= self.implicit(&x, &y, 0);
+                        }
+                    }
+                }
+            }
+        }
+        better
+            || (identical
+                && !b.0.generics.is_empty()
+                && (a.0.generics.is_empty()
+                    || crate::generics::more_specific(
+                        &a.0.generics,
+                        &b.0.generics,
+                        a.0.params.iter().zip(&b.0.params),
+                    )))
+    }
+}

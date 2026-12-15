@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from verify_apps import verify_apps
+from verify_concurrent_api import verify_concurrent_api
 
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
@@ -135,6 +136,10 @@ def verify(root):
         expected='{"first":2147483648,"second":-15,"total":2147483633}\n')
     verify_payments(root, run)
     verify_apps(root, run)
+    run("run", "examples/Channels", "--release", expected="Processed 1000 items, sum 500500\n")
+    run("build", "examples/ConcurrentApi", "--release")
+    suffix = ".exe" if os.name == "nt" else ""
+    verify_concurrent_api(root / "examples/ConcurrentApi/bin/Release" / ("ConcurrentApi" + suffix))
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
     run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",
         expected="tea = 2\niced coffee = 1\nmilk = 1\nTotal = 4\n")

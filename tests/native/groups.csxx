@@ -7,6 +7,29 @@ for (int i = 0; i < 24; i++)
     if (!await Batch.Check(i)) return 1;
 }
 
+// Already-adopted inputs require no observer graph. Preserve the winner's
+// identity, input validation, an independent snapshot and error precedence.
+var value = Task.Run(() => "cached");
+if (await value != "cached") return 3;
+var saved = new Task<string>[] { value, value };
+var all = Task.WhenAll(saved);
+var any = Task.WhenAny(saved);
+saved[1] = null;
+if (!any.IsCompleted || !all.IsCompleted || await any != value) return 4;
+if ((await all)[1] != "cached" || all.Result != await all) return 5;
+try { Task.WhenAny(saved); return 6; } catch (ArgumentException error) {}
+var failed = Task.Run(() => int.Parse("invalid"));
+Exception original = null;
+try { await failed; return 7; } catch (FormatException error) { original = error; }
+var canceled = new CancellationTokenSource();
+canceled.Cancel();
+var abort = Task.Delay(100, canceled.Token);
+try { await abort; return 8; } catch (OperationCanceledException error) {}
+var combined = Task.WhenAll(abort, failed);
+try { await combined; return 9; } catch (FormatException error) {
+    if (error != original) return 10;
+}
+
 // A long chain must not recurse during notification, observation or GC.
 var source = new CancellationTokenSource();
 Task chain = Task.Delay(60000, source.Token);

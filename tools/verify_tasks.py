@@ -24,26 +24,43 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     module = directory / f"{name}.ll"
     module.write_text(ir, encoding="utf-8")
     runtime = directory / "runtime.c"
-    runtime.write_text("""#define CSXX_TASKS 1
+    # Keep optional transports out of unrelated sanitizer fixtures.
+    listener = name == "listener_async"
+    channels = name == "channels"
+    extras = ("#define CSXX_LISTENER 1\n" if listener else "") + (
+        "#define CSXX_CHANNELS 1\n" if channels else "")
+    runtime.write_text(extras + """#define CSXX_TASKS 1
 #define CSXX_FILES 1
 #define CSXX_QUEUE 1
 #define CSXX_STREAMS 1
 #include "csxx.c"
 #include "streams.c"
+#ifdef CSXX_LISTENER
+#include "listener.c"
+#endif
 #include "tasks.c"
 #include "groups.c"
 #include "files.c"
 #include "stream_async.c"
 #include "queue.c"
+#ifdef CSXX_CHANNELS
+#include "channels.c"
+#endif
+#ifdef CSXX_LISTENER
+#include "listener_async.c"
+#include "http.c"
+#endif
 """, encoding="utf-8")
+    libraries = ["-lcurl"] if listener else []
     binary = directory / name
     subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
-                    "-I", sources.parents[1] / "runtime", module, runtime, "-lm", "-o", binary],
+                    "-I", sources.parents[1] / "runtime", module, runtime, *libraries, "-lm", "-o", binary],
                    check=True, timeout=90)
     for workers in ("1", "4"):
         cwd = directory / f"{name}-{workers}"
         cwd.mkdir()
-        target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS="1")
+        target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS="1",
+                      NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
         out = subprocess.check_output([binary], cwd=cwd, env=target, timeout=30)
         if out != expected:
             raise SystemExit(f"Unexpected {name} output: {out!r}")
@@ -64,7 +81,7 @@ def main():
     env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128",
                CSXX_MAX_JOBS="65536", CSXX_QUEUE_TIMEOUT_MS="5000")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
-        for name in ("small_heap", "listener", "tasks"):
+        for name in ("small_heap", "listener", "tasks", "channel_lifetime"):
             binary = Path(directory) / name
             source = sources / f"{name}.c"
             subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, source, "-lm", "-o", binary],
@@ -104,6 +121,8 @@ def main():
                 ("stream_async", b"transfers OK\n"),
                 ("async_disposal", b"saved exits\n"),
                 ("queue", b"queues OK\n"),
+                ("listener_async", b"recovered\n"),
+                ("channels", b"channels OK\n"),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
             ]:

@@ -302,6 +302,12 @@ impl Checker<'_> {
             class != crate::stdlib::FILE_STREAM || self.definition.class == "System.IO.File",
             "{loc}: error CSXX2017: use File.OpenRead, File.OpenWrite or File.Create to construct a FileStream"
         );
+        ensure!(
+            !crate::stdlib::is_channel(class)
+                || self.definition.class == crate::stdlib::CHANNEL_FACTORY
+                || self.definition.class.split('<').next() == Some(crate::stdlib::CHANNEL),
+            "{loc}: error CSXX2017: use Channel.CreateBounded<T>(capacity) or Channel.CreateUnbounded<T>()"
+        );
         let key = (class, "<ctor>");
         let (constructor, args) = if self.symbols.contains_key(&key) {
             let (id, _, args) = self.resolve_call(loc, key, Receiver::Instance, args)?;

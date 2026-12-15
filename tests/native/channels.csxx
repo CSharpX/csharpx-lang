@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+// Eight concurrent writers and four readers exchange unique IDs through
+// three buffered slots. The single-worker run needs real suspension.
+var channel = Channel.CreateBounded<int>(3);
+int[] seen = new int[2048];
+var producers = new Task[8];
+var consumers = new Task[4];
+for (int i = 0; i < producers.Length; i++)
+    producers[i] = Work.Send(channel.Writer, i * 256);
+for (int i = 0; i < consumers.Length; i++)
+{
+    consumers[i] = Task.Run(async () => {
+        try
+        {
+            while (true)
+            {
+                int n = await channel.Reader.ReadAsync();
+                Interlocked.Increment(ref seen[n]);
+            }
+        }
+        catch (ChannelClosedException done) {}
+    });
+}
+Task completed = channel.Reader.Completion;
+await Task.WhenAll(producers);
+channel.Writer.Complete();
+await completed;
+await Task.WhenAll(consumers);
+foreach (int n in seen) if (n != 1) return 1;
+if (channel.Reader.Completion != completed || channel.Reader.Count != 0) return 2;
+
+// A suspended read can participate in several groups. Results and faults
+// belong to the waiting heap, even when another worker completes the job.
+var words = Channel.CreateBounded<string>(1);
+var map = new Dictionary<Channel<string>, int>();
+map.Add(words, 42);
+var returned = await Work.RoundTrip(words);
+if (returned != words || map[returned] != 42 || returned.Reader != words.Reader ||
+    returned.Writer != words.Writer) return 3;
+var first = words.Reader.ReadAsync();
+var second = words.Reader.ReadAsync();
+var any = Task.WhenAny(second, first);
+var all = Task.WhenAll(first, second, first);
+var worker = Task.Run(async () => {
+    await returned.Writer.WriteAsync("item\0🚀");
+    await returned.Writer.WriteAsync(null);
+});
+if (await any != first) return 4;
+var values = await all;
+if (values[0] != "item\0🚀" || values[1] != null || values[2] != values[0]) return 5;
+await worker;
+
+// Cancellation unlinks middle waiters without letting TryWrite skip ahead.
+// A canceled value must never become visible to the following read.
+var stop = new CancellationTokenSource();
+await words.Writer.WriteAsync("full");
+var a = words.Writer.WriteAsync("next");
+var b = words.Writer.WriteAsync("lost", stop.Token);
+var c = words.Writer.WriteAsync("last");
+var free = words.Writer.WaitToWriteAsync(stop.Token);
+var space = words.Writer.WaitToWriteAsync();
+stop.Cancel();
+try { await b; return 6; } catch (OperationCanceledException canceled) {}
+try { await free; return 7; } catch (OperationCanceledException canceled) {}
+if (await words.Reader.ReadAsync() != "full" || !a.IsCompleted || c.IsCompleted) return 8;
+if (words.Writer.TryWrite("skip") || space.IsCompleted) return 9;
+if (await words.Reader.ReadAsync() != "next" || !c.IsCompleted || space.IsCompleted) return 10;
+if (await words.Reader.ReadAsync() != "last" || !await space) return 11;
+
+var fanout = new CancellationTokenSource();
+var reads = new Task<string>[64];
+for (int i = 0; i < reads.Length; i++) reads[i] = words.Reader.ReadAsync(fanout.Token);
+var ready = words.Reader.WaitToReadAsync(fanout.Token);
+var watchers = Task.WhenAll(reads);
+await Task.Run(() => fanout.Cancel());
+try { await watchers; return 12; } catch (OperationCanceledException canceled) {}
+try { await ready; return 13; } catch (OperationCanceledException canceled) {}
+foreach (var read in reads) if (!read.IsCompleted) return 14;
+
+// Race cancellation against direct delivery. A canceled read leaves its
+// item for the next consumer, a successful read transfers it exactly once.
+for (int i = 0; i < 32; i++)
+{
+    var signal = new CancellationTokenSource();
+    var read = words.Reader.ReadAsync(signal.Token);
+    var send = Task.Run(() => words.Writer.TryWrite("race"));
+    var cancel = Task.Run(() => signal.Cancel());
+    try
+    {
+        if (await read != "race") return 15;
+    }
+    catch (OperationCanceledException canceled)
+    {
+        if (await words.Reader.ReadAsync() != "race") return 16;
+    }
+    await cancel;
+    if (!await send || words.Reader.Count != 0) return 17;
+}
+
+// Releasing a Task does not revoke an already initiated transfer. Unused
+// readiness observers have no such side effect and may be collected.
+for (int i = 0; i < 64; i++)
+{
+    words.Reader.WaitToReadAsync();
+    words.Reader.ReadAsync();
+    await words.Writer.WriteAsync("discard");
+    if (words.Reader.Count != 0) return 18;
+    await words.Writer.WriteAsync("first");
+    words.Writer.WriteAsync("second");
+    if (await words.Reader.ReadAsync() != "first" || await words.Reader.ReadAsync() != "second")
+        return 19;
+}
+var last = words.Reader.ReadAsync();
+var watch = words.Reader.WaitToReadAsync();
+await Task.Run(() => words.Writer.Complete());
+if (await watch) return 20;
+try { await last; return 21; } catch (ChannelClosedException error) {}
+await words.Reader.Completion;
+
+// A rendezvous never stores an item. Peeking cannot transfer ownership
+// of a suspended writer's text, even if that writer is later canceled.
+var pair = Channel.CreateBounded<string>(0);
+for (int i = 0; i < 16; i++)
+{
+    var source = new CancellationTokenSource();
+    var canRead = pair.Reader.WaitToReadAsync(source.Token);
+    var waiting = pair.Writer.WriteAsync("handoff\0🚀", source.Token);
+    if (!await canRead || !pair.Reader.TryPeek(out var peek) || peek != "handoff\0🚀") return 22;
+    if (i % 2 == 0)
+    {
+        source.Cancel();
+        try { await waiting; return 23; } catch (OperationCanceledException canceled) {}
+    }
+    else
+    {
+        if (await pair.Reader.ReadAsync() != peek) return 24;
+        await waiting;
+    }
+    if (pair.Reader.TryPeek(out peek)) return 25;
+}
+pair.Writer.Complete();
+
+// Each captured channel and token can disappear before the worker exits.
+for (int i = 0; i < 24; i++) Work.Detach();
+Console.WriteLine("channels OK");
+return 0;
+
+static class Work
+{
+    public static async Task Send(ChannelWriter<int> writer, int first)
+    {
+        for (int i = 0; i < 256; i++) await writer.WriteAsync(first + i);
+    }
+
+    public static async Task<Channel<string>> RoundTrip(Channel<string> value)
+    {
+        await Task.Delay(1);
+        return value;
+    }
+
+    public static void Detach()
+    {
+        var local = Channel.CreateBounded<string>(1);
+        var cancel = new CancellationTokenSource();
+        local.Reader.WaitToReadAsync(cancel.Token);
+        local.Reader.ReadAsync(cancel.Token);
+        Task.Run(async () => { await local.Reader.ReadAsync(cancel.Token); });
+    }
+}

@@ -47,7 +47,7 @@ pub(super) fn validate_result(loc: &Loc, ty: &Type) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_method(method: &Method) -> Result<()> {
+pub(super) fn validate_method(method: &Method, class: &str) -> Result<()> {
     if method.is_async {
         let loc = &method.loc;
         ensure!(
@@ -60,11 +60,12 @@ pub(super) fn validate_method(method: &Method) -> Result<()> {
         ensure!(
             method.params.len() <= 64
                 && (method.entry_point()
+                    || (class == crate::stdlib::LISTENER && method.name == "AcceptCoreAsync")
                     || method
                         .params
                         .iter()
                         .all(|(_, ty, _)| allowed(ty, method.name == "#run"))),
-            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken, ConcurrentQueue<T> or BlockingCollection<T> parameters"
+            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken, ConcurrentQueue<T>, BlockingCollection<T> or channel parameters"
         );
     }
     Ok(())
@@ -75,12 +76,14 @@ pub(super) fn spawn(
     index: usize,
     result: Type,
     args: Vec<Expr>,
-    worker: bool,
+    launch: (&str, &str),
 ) -> Result<Expr> {
     validate_result(loc, &result)?;
     ensure!(
-        args.len() <= 64 && args.iter().all(|arg| allowed(&arg.ty, worker)),
-        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken, ConcurrentQueue<T> or BlockingCollection<T> arguments"
+        args.len() <= 64
+            && (launch == (crate::stdlib::LISTENER, "AcceptCoreAsync")
+                || args.iter().all(|arg| allowed(&arg.ty, launch.1 == "#run"))),
+        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken, ConcurrentQueue<T>, BlockingCollection<T> or channel arguments"
     );
     Ok(Expr {
         ty: Type::Task(Box::new(result)),
@@ -231,7 +234,7 @@ impl Checker<'_> {
                 .any(|(i, m)| *i == id && m.external),
             "{loc}: error CSXX2024: Task.Run requires a CSharpX method"
         );
-        spawn(loc, id, call.ty, params, false)
+        spawn(loc, id, call.ty, params, ("", ""))
     }
 
     pub(super) fn interlocked(

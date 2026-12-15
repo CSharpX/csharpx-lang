@@ -18,7 +18,13 @@ fn handle(ty: &Type) -> bool {
         || matches!(
             parts(ty),
             Some((
-                stdlib::TOKEN | stdlib::TOKEN_SOURCE | stdlib::QUEUE | stdlib::BLOCKING,
+                stdlib::TOKEN
+                    | stdlib::TOKEN_SOURCE
+                    | stdlib::QUEUE
+                    | stdlib::BLOCKING
+                    | stdlib::CHANNEL
+                    | stdlib::CHANNEL_READER
+                    | stdlib::CHANNEL_WRITER,
                 _
             ))
         )
@@ -122,7 +128,7 @@ impl Context<'_> {
         }
         ensure!(
             t.shareable_element() || *t == Type::String || parameter(t),
-            "{at}: error CSXX2027: cannot capture '{id}' of type '{t}' across tasks. Capture a scalar, string, scalar array, cancellation handle or concurrent queue"
+            "{at}: error CSXX2027: cannot capture '{id}' of type '{t}' across tasks. Capture a scalar, string, scalar array, cancellation handle, concurrent queue or channel"
         );
         Ok(true)
     }
@@ -234,6 +240,7 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: true,
+            probing: self.probing,
             result: target.clone(),
             observed: None,
             vars,

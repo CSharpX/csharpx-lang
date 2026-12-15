@@ -13,7 +13,7 @@ mod constraints;
 mod dispatch;
 mod infer;
 mod variance;
-pub(crate) use infer::{Required, fix};
+pub(crate) use infer::{Evidence, Required, fix, more_specific};
 mod rewrite;
 #[cfg(test)]
 mod tests;

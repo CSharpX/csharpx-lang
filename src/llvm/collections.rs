@@ -90,6 +90,16 @@ impl Emitter {
                     .any(|n| crate::stdlib::is_blocking_collection(n))
     }
 
+    pub(super) fn queue_equal(&mut self, t: &Type, left: &str, right: &str) -> String {
+        let op = if matches!(t, Type::Class(n) if n.split('<').next() == Some(crate::stdlib::CHANNEL))
+        {
+            "csxx_channel_equal"
+        } else {
+            "csxx_queue_equal"
+        };
+        self.value(format_args!("call i32 @{op}(ptr {left}, ptr {right})"))
+    }
+
     // Compare declared fields, never padding bytes. Class and array fields
     // stop recursion and use reference equality, including for cyclic graphs.
     pub(super) fn equals(&mut self, t: &Type, a: &str, b: &str) -> String {
@@ -106,7 +116,7 @@ impl Emitter {
                 result
             }
             Type::Class(name) if self.queue_identity(name) => {
-                let same = self.value(format_args!("call i32 @csxx_queue_equal(ptr {a}, ptr {b})"));
+                let same = self.queue_equal(t, a, b);
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
             Type::Array(_) | Type::Matrix(_) if self.shared_arrays => {

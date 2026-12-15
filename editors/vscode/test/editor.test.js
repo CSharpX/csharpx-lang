@@ -313,10 +313,10 @@ test('listener completion and navigation follow request and response types witho
         assert.equal(signatureHelp(call, call.length), null);
     }
     assert.deepEqual(labels(prefix + 'listener.'),
-        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'Stop', 'Close', 'Dispose']);
+        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
     assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
     assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType']);
-    assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'Close']);
+    assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'AddHeader', 'Close', 'CloseAsync']);
     assert.deepEqual(labels('new System.Net.HttpListener().GetContext().Request.RawUrl.'), stringMembers);
     assert.deepEqual(labels(prefix + 'try {} catch (HttpListenerException error) { error.'), ['Message']);
     for (const [expr, expected] of [
@@ -324,6 +324,11 @@ test('listener completion and navigation follow request and response types witho
         ['listener.Start(0)', 'void Start(int port)'],
         ['listener.GetContext()', 'HttpListenerContext GetContext()'],
         ['context.Response.Close("ok")', 'void Close(string body)'],
+        ['listener.GetContextAsync()', 'Task<HttpListenerContext> GetContextAsync()'],
+        ['listener.GetContextAsync(token)', 'Task<HttpListenerContext> GetContextAsync(CancellationToken cancellationToken)'],
+        ['context.Response.CloseAsync("ok")', 'Task CloseAsync(string body)'],
+        ['context.Response.CloseAsync("ok", token)', 'Task CloseAsync(string body, CancellationToken cancellationToken)'],
+        ['context.Response.AddHeader("Allow", "POST")', 'void AddHeader(string name, string value)'],
         ['listener.Stop()', 'void Stop()'],
         ['listener.Close()', 'void Close()'],
         ['listener.Dispose()', 'void Dispose()']
@@ -1751,4 +1756,30 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     const exit = once(server, 'exit');
     server.stdin.end(frame(undefined, 'exit'));
     assert.deepEqual(await exit, [0, null]);
+});
+test('async listener and channel completion follow awaited and constructed types', async () => {
+    const listener = 'using System.Net; var server = new HttpListener(); ';
+    assert.deepEqual(labels(listener + '(await server.GetContextAsync()).Response.'),
+        ['StatusCode', 'ContentType', 'AddHeader', 'Close', 'CloseAsync']);
+    const prefix = 'using System.Threading.Channels; var messages = Channel.CreateBounded<string>(4); ';
+    assert.deepEqual(labels(prefix + 'Channel.'), ['CreateBounded', 'CreateUnbounded']);
+    assert.deepEqual(labels(prefix + 'messages.'), ['Reader', 'Writer']);
+    assert.deepEqual(labels(prefix + 'messages.Reader.'),
+        ['Count', 'CanCount', 'CanPeek', 'Completion', 'TryRead', 'TryPeek', 'ReadAsync', 'WaitToReadAsync']);
+    assert.deepEqual(labels(prefix + 'messages.Writer.'),
+        ['TryWrite', 'WriteAsync', 'WaitToWriteAsync', 'Complete', 'TryComplete']);
+    assert.deepEqual(labels(prefix + '(await messages.Reader.ReadAsync()).'), stringMembers);
+    assert.deepEqual(labels(prefix + 'Channel.CreateUnbounded<string>().Reader.ReadAsync().Result.'), stringMembers);
+    for (const [expr, signature] of [
+        ['messages.Writer.WriteAsync("ok", token)', 'Task WriteAsync(string item, CancellationToken cancellationToken)'],
+        ['messages.Reader.TryRead(out var item)', 'bool TryRead(out string item)'],
+        ['messages.Reader.ReadAsync()', 'Task<string> ReadAsync()']
+    ]) {
+        const code = prefix + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, signature);
+        const symbol = definition(code, prefix.length + expr.lastIndexOf('.') + 1);
+        const target = await location(symbol, code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Tasks.txt');
+    }
 });

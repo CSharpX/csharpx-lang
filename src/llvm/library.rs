@@ -28,6 +28,12 @@ declare ptr @csxx_shared_slot(ptr)
 declare ptr @csxx_shared_read_text(ptr)
 declare void @csxx_shared_write_text(ptr, ptr)
 declare i32 @csxx_array_equal(ptr, ptr)
+declare void @csxx_channel_init(ptr, i32)
+declare void @csxx_channel_bind(ptr, ptr)
+declare i32 @csxx_channel_complete(ptr)
+declare ptr @csxx_channel_completion(ptr)
+declare i32 @csxx_channel_equal(ptr, ptr)
+declare ptr @csxx_channel_async(ptr, i32, i64, i32, ptr, i64, i64)
 declare ptr @csxx_queue_new(i64)
 declare i32 @csxx_queue_equal(ptr, ptr)
 declare i32 @csxx_queue_query(ptr, i32)
@@ -53,7 +59,10 @@ declare ptr @csxx_listen(i32, i64)
 declare i32 @csxx_listener_port(ptr)
 declare void @csxx_listener_stop(ptr)
 declare ptr @csxx_listener_accept(ptr, i32, ptr)
-declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr)
+declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr, i32)
+declare ptr @csxx_task_start_accept(ptr, i32, ptr, i64, i32)
+declare ptr @csxx_listener_take(ptr, ptr)
+declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
@@ -351,6 +360,75 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
             }
             Interlocked(op) => self.interlocked(op, &t, &values),
+            ChannelInit => {
+                self.line(format_args!(
+                    "call void @csxx_channel_init(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            ChannelBind => {
+                self.line(format_args!(
+                    "call void @csxx_channel_bind(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            ChannelComplete => {
+                let status = self.value(format_args!(
+                    "call i32 @csxx_channel_complete(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {status}, 0"))
+            }
+            ChannelAsync(op) => {
+                let (bits, text, token_index) = if op == crate::hir::ChannelOp::Write {
+                    (
+                        self.pack(&args[1].ty, values[1].clone()),
+                        args[1].ty == Type::String,
+                        2,
+                    )
+                } else {
+                    (
+                        "0".to_owned(),
+                        matches!(result, Type::Task(t) if **t == Type::String),
+                        1,
+                    )
+                };
+                let token = if let Some(token) = values.get(token_index) {
+                    self.check_null(
+                        token,
+                        "System.ArgumentNullException",
+                        "null cancellation token",
+                    );
+                    token.as_str()
+                } else {
+                    "null"
+                };
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let closed = self.class_tags[crate::stdlib::CHANNEL_CLOSED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_channel_async(ptr {}, i32 {}, i64 {bits}, i32 {}, ptr {token}, i64 {canceled}, i64 {closed})",
+                    values[0], op as i32, i32::from(text)
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Channel waiter capacity exhausted.",
+                );
+                task
+            }
+            QueueQuery(crate::hir::QueueProperty::Supported) => {
+                self.check_receiver(&values[0]);
+                "true".to_owned()
+            }
+            QueueQuery(crate::hir::QueueProperty::Completion) => {
+                self.check_receiver(&values[0]);
+                self.value(format_args!(
+                    "call ptr @csxx_channel_completion(ptr {})",
+                    values[0]
+                ))
+            }
             QueueQuery(property) => {
                 self.check_receiver(&values[0]);
                 let status = self.value(format_args!(
@@ -588,9 +666,27 @@ impl Emitter {
                 "call ptr @csxx_listener_accept(ptr {}, i32 {}, ptr {})",
                 values[0], values[1], values[2]
             )),
+            ListenTakeRequest => self.value(format_args!(
+                "call ptr @csxx_listener_take(ptr {}, ptr {})",
+                values[0], values[1]
+            )),
+            ListenReplyAsync => {
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_reply_async(ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, i32 {}, ptr {}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
             ListenReply => self.value(format_args!(
-                "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
-                values[0], values[1], values[2], values[3], values[4]
+                "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, i32 {})",
+                values[0], values[1], values[2], values[3], values[4], values[5]
             )),
             HttpReceive => self.value("call ptr @csxx_http_receive()"),
             TryParse { bits } => {

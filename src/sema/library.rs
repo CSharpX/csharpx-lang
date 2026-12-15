@@ -161,10 +161,28 @@ impl Checker<'_> {
                 handle(),
                 vec![handle(), Int, Type::Array(Box::new(string))],
             )),
+            (LISTENER, "Intrinsic.TakeRequest") => Some((
+                B::ListenTakeRequest,
+                handle(),
+                vec![handle(), Type::Array(Box::new(string))],
+            )),
+            (LISTENER_RESPONSE, "Intrinsic.ReplyAsync") => Some((
+                B::ListenReplyAsync,
+                Type::Task(Box::new(Void)),
+                vec![
+                    handle(),
+                    handle(),
+                    Int,
+                    string.clone(),
+                    string,
+                    Int,
+                    Type::Class(TOKEN.into()),
+                ],
+            )),
             (LISTENER_RESPONSE, "Intrinsic.Reply") => Some((
                 B::ListenReply,
                 string.clone(),
-                vec![handle(), handle(), Int, string.clone(), string],
+                vec![handle(), handle(), Int, string.clone(), string, Int],
             )),
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))

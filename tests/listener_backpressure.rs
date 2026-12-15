@@ -1,0 +1,140 @@
+//! A client reads only the headers of a maximum-size response. An unrelated
+//! request must finish before the slow client drains a single byte of its body.
+use std::{
+    env::consts::EXE_SUFFIX,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const SERVER: &str = r#"using System;
+using System.Net;
+using System.Threading;
+
+string payload = "x";
+for (int i = 0; i < 23; i++) payload += payload;
+using var server = new HttpListener();
+server.Start(0);
+server.TimeoutMilliseconds = 20000;
+Console.WriteLine(server.Port);
+var stop = new CancellationTokenSource();
+var first = await server.GetContextAsync();
+var sending = first.Response.CloseAsync(payload, stop.Token);
+
+var second = await server.GetContextAsync();
+second.Response.StatusCode = 405;
+second.Response.AddHeader("Allow", "POST");
+await second.Response.CloseAsync("use POST");
+
+stop.Cancel();
+bool canceled = false;
+try { await sending; }
+catch (OperationCanceledException error) { canceled = true; }
+
+// Reuse the listener after observing the terminal write and exercise the
+// synchronous header path too. Hosts can differ in TCP buffering capacity.
+var third = await server.GetContextAsync();
+third.Response.StatusCode = 405;
+third.Response.AddHeader("Allow", "GET");
+third.Response.Close(canceled ? "canceled" : "buffered");
+return 0;
+"#;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn send(addr: SocketAddr, method: &str) -> TcpStream {
+    let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        socket,
+        "{method} / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n"
+    )
+    .unwrap();
+    socket
+}
+
+fn check_method(addr: SocketAddr, method: &str, allow: &str) -> String {
+    let mut response = String::new();
+    send(addr, method).read_to_string(&mut response).unwrap();
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 405 "));
+    assert!(
+        headers
+            .lines()
+            .any(|line| line == format!("Allow: {allow}"))
+    );
+    body.to_owned()
+}
+
+#[test]
+fn stalled_response_does_not_block_other_clients_or_prevent_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Pressure.csxx"), SERVER).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(dir.path())
+        .args(["build", "Pressure.csxx", "--release"])
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let executable = dir.path().join(format!("bin/Release/Pressure{EXE_SUFFIX}"));
+    let mut child = Server(
+        Command::new(executable)
+            .current_dir(dir.path())
+            .env("CSXX_WORKERS", "1")
+            .env("CSXX_GC_STRESS", "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = child.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let port = BufReader::new(output).lines().next().unwrap().unwrap();
+        let _ = tx.send(port);
+    });
+    let port = rx.recv_timeout(TIMEOUT).unwrap().parse().unwrap();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut held = send(addr, "GET");
+    let mut headers = Vec::new();
+    while !headers.ends_with(b"\r\n\r\n") {
+        assert!(headers.len() < 4096);
+        let mut byte = [0];
+        held.read_exact(&mut byte).unwrap();
+        headers.push(byte[0]);
+    }
+    let headers = String::from_utf8(headers).unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    assert!(headers.contains("Content-Length: 8388608\r\n"));
+
+    assert_eq!(check_method(addr, "GET", "POST"), "use POST");
+    let outcome = check_method(addr, "POST", "GET");
+    if outcome == "buffered" {
+        // The OS accepted every byte before cancellation arrived.
+        let mut body = Vec::new();
+        held.read_to_end(&mut body).unwrap();
+        assert_eq!(body.len(), 1 << 23);
+        assert!(body.iter().all(|&b| b == b'x'));
+    } else {
+        assert_eq!(outcome, "canceled");
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    while child.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "listener did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(child.0.wait().unwrap().success());
+}

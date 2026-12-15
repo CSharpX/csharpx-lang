@@ -260,6 +260,7 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: true,
+            probing: self.probing,
             result: ret.clone(),
             observed: None,
             vars,

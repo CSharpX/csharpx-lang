@@ -1,0 +1,40 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+Console.WriteLine(Calls.First([1, 42]));
+Console.WriteLine(Calls.HeadOr([1], 5000000000L));
+Console.WriteLine(Calls.HeadOr([], 5000000000L));
+Console.WriteLine(Calls.Count<string>([null, default]));
+Console.WriteLine(Calls.Count<int>([]));
+Console.WriteLine(Calls.Kind([1]));
+Console.WriteLine(Calls.Kind([(byte)1]));
+Console.WriteLine(Calls.Apply([1, 2L], x => x + 3));
+Console.WriteLine(Calls.Apply(["ready", "ok"], x => x.Length));
+Console.WriteLine(Calls.Apply([new Box<int> { Value = 7 }], box => box.Value));
+Console.WriteLine(Calls.Sum([new Child(), new Parent()], x => x.Number()));
+Console.WriteLine(Calls.FromList([1, 2, 3], n => n + 32));
+Console.WriteLine(Calls.FromSequence(["abc", "xy"], s => s.Length));
+Console.WriteLine(Calls.FromSequence<int>([], n => n));
+Console.WriteLine(Calls.FromList([null, "last"], s => s.Length));
+int visits = 0;
+Console.WriteLine(Calls.Apply([Calls.Next(ref visits), Calls.Next(ref visits)], x => x * 10));
+Console.WriteLine(visits);
+
+class Box<T> { public T Value; }
+class Parent { public virtual int Number() => 1; }
+class Child : Parent { public override int Number() => 2; }
+
+static class Calls
+{
+    public static T First<T>(T[] items) => items[0];
+    public static T HeadOr<T>(T[] items, T other) => items.Length == 0 ? other : items[0];
+    public static int Count<T>(T[] items) => items.Length;
+    public static string Kind<T>(T[] items) => "generic";
+    public static string Kind(byte[] items) => "byte";
+    public static U Apply<T, U>(T[] items, Func<T, U> map) => map(items[0]);
+    public static int Sum<T>(T[] items, Func<T, int> read) => read(items[0]) + read(items[1]);
+    public static U FromList<T, U>(List<T> items, Func<T, U> map) => map(items[items.Count - 1]);
+    public static int FromSequence<T>(IEnumerable<T> items, Func<T, int> map) => items.Sum(map);
+    public static int Next(ref int visits) => ++visits;
+}

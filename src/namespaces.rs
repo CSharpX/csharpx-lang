@@ -37,6 +37,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Linq".to_owned(),
         "System.Threading".to_owned(),
         "System.Threading.Tasks".to_owned(),
+        "System.Threading.Channels".to_owned(),
         "System.Net".to_owned(),
         "System.Net.Http".to_owned(),
         "System.Text".to_owned(),
@@ -642,7 +643,13 @@ impl Resolver<'_> {
                             self.required.insert(resolved.clone());
                         }
                         e.qualifier = Some(Qualifier::Type(owner.into()));
-                        *name = format!("{resolved}.{method}");
+                        // The static factory and Channel<T> have distinct arities.
+                        let owner = if resolved == stdlib::CHANNEL {
+                            stdlib::CHANNEL_FACTORY
+                        } else {
+                            resolved.as_str()
+                        };
+                        *name = format!("{owner}.{method}");
                     }
                 }
                 // Load the stream factories only for resolved System.IO calls.

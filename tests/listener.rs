@@ -212,6 +212,9 @@ fn listener_ownership_is_private() {
         "var server = new HttpListener(); var handle = server.GetContext().Response.connection;",
         "var server = new HttpListener(); var handle = server.GetContext().Response.owner;",
         "var server = new HttpListener(); var job = System.Threading.Tasks.Task.Run(() => server.GetContext());",
+        "var listener = new HttpListener(); listener.GetContextAsync(42);",
+        "var response = new HttpListener().GetContext().Response; response.CloseAsync(42);",
+        "var server = new HttpListener(); var job = System.Threading.Tasks.Task.Run(() => server.GetContextAsync());",
         "var handle = Intrinsic.Listen(8080);",
     ] {
         fs::write(
@@ -230,4 +233,60 @@ fn listener_ownership_is_private() {
             "{body}: {result:?}"
         );
     }
+}
+#[test]
+fn asynchronous_accept_cancel_timeout_stop_and_restart() {
+    loopback(include_str!("native/listener_async.csxx"), "recovered\n");
+}
+
+#[test]
+fn pending_accepts_reserve_slots_and_responses_can_finish_in_reverse() {
+    loopback(
+        r#"using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+using var server = new HttpListener();
+server.TimeoutMilliseconds = 15000;
+server.Start(0);
+var operations = new Task<HttpListenerContext>[16];
+for (int i = 0; i < 16; i++) operations[i] = server.GetContextAsync();
+try { await server.GetContextAsync(); return 1; }
+catch (HttpListenerException error) { if (!error.Message.Contains("pending HTTP response")) return 2; }
+try { server.GetContext(); return 3; } catch (HttpListenerException error) {}
+var client = new HttpClient();
+var requests = new Task<HttpResponseMessage>[16];
+for (int i = 0; i < 16; i++)
+    requests[i] = client.GetAsync($"http://127.0.0.1:{server.Port}/item/{i}");
+var all = await Task.WhenAll(operations);
+var writes = new Task[16];
+for (int i = 15; i >= 0; i--) {
+    var context = all[i];
+    context.Response.StatusCode = 201;
+    writes[i] = context.Response.CloseAsync(context.Request.RawUrl);
+}
+await Task.WhenAll(writes);
+var results = await Task.WhenAll(requests);
+for (int i = 0; i < 16; i++)
+    if (results[i].Body != "/item/" + i || results[i].StatusCode != 201) return 4;
+Console.WriteLine("replied");
+return 0;"#,
+        "replied\n",
+    );
+}
+
+#[test]
+fn abandoned_accept_does_not_delay_normal_exit() {
+    loopback(
+        r#"using System;
+using System.Net;
+
+var server = new HttpListener();
+server.TimeoutMilliseconds = 30000;
+server.Start(0);
+server.GetContextAsync();
+Console.WriteLine("detached");"#,
+        "detached\n",
+    );
 }

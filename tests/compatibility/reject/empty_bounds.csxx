@@ -1,0 +1,8 @@
+using System;
+
+Console.WriteLine(C.Count([]));
+
+static class C
+{
+    public static int Count<T>(T[] items) => items.Length;
+}

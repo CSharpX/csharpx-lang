@@ -1,0 +1,9 @@
+using System;
+
+Console.WriteLine(C.Count([]));
+
+static class C
+{
+    public static int Count(int[] items) => items.Length;
+    public static int Count(byte[] items) => items.Length;
+}

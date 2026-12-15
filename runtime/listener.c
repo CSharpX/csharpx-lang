@@ -22,12 +22,30 @@ enum { LISTENER_CAPACITY = 16, LISTENER_SERVER = -1 };
 enum { HEADER_LIMIT = 16 * 1024, MEDIA_LIMIT = 1024, PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 static const uint32_t listener_address = UINT32_C(0x7f000001); // 127.0.0.1
 
-// All handles belong to one private heap. The native table contains no
-// managed pointers. Stop closes every socket. The last handle releases the
-// table, so a collection can dispose the handles in any order.
+// The table never contains managed pointers. An accept job owns a private
+// server alias. The scheduler lock protects references, reservations, and
+// the handoff of a socket between the reactor and a response handle.
+#ifdef CSXX_TASKS
+static void lock_pool(void);
+static void unlock_pool(void);
+static void listener_wake(void);
+static void listener_shutdown(void);
+static int listener_exiting;
+#define listener_lock lock_pool
+#define listener_unlock unlock_pool
+#else
+static void listener_lock(void) {}
+static void listener_unlock(void) {}
+#endif
 typedef struct {
     ListenerSocket server, clients[LISTENER_CAPACITY];
-    int references;
+    int references, stopped, readers;
+    unsigned char reserved[LISTENER_CAPACITY];
+#ifdef CSXX_TASKS
+    // Only the listener thread reads or writes these two fields.
+    uint64_t poll_turn;
+    int poll_index;
+#endif
 } ListenerSockets;
 
 typedef struct {
@@ -54,7 +72,7 @@ static Listener *listener_new(ListenerSocket server, int32_t port, uint64_t tag)
     owner->class_tag = tag;
     owner->port = port;
     owner->slot = LISTENER_SERVER;
-    owner->sockets = malloc(sizeof(ListenerSockets));
+    owner->sockets = calloc(1, sizeof(ListenerSockets));
     if (!owner->sockets) FAIL("out of memory");
     owner->sockets->server = server;
     owner->sockets->references = 1;
@@ -68,8 +86,10 @@ static Listener *listener_attach(Listener *owner, int slot, ListenerSocket fd, i
     client->sockets = owner->sockets;
     client->slot = slot;
     client->timeout = timeout;
+    listener_lock();
     ++client->sockets->references;
     client->sockets->clients[slot] = fd;
+    listener_unlock();
     return client;
 }
 
@@ -126,22 +146,57 @@ static void listener_close_client(ListenerSockets *sockets, int slot) {
     sockets->clients[slot] = NO_SOCKET;
 }
 
-void csxx_listener_stop(void *handle) {
+// Called under the scheduler lock. An in-progress accept still polls the
+// listening descriptor. The last such operation closes it after Stop.
+static void listener_stop_sockets(ListenerSockets *sockets) {
+    sockets->stopped = 1;
+    if (!sockets->readers && sockets->server != NO_SOCKET) {
+        CLOSE_SOCKET(sockets->server);
+        sockets->server = NO_SOCKET;
+    }
+    for (int i = 0; i < LISTENER_CAPACITY; ++i) listener_close_client(sockets, i);
+}
+
+static void listener_unref(ListenerSockets *sockets) {
+    if (!--sockets->references) {
+        listener_stop_sockets(sockets);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        free(sockets);
+    }
+}
+
+static void listener_drop(void *handle, int stop) {
     Listener *listener = handle;
     if (!listener || listener->object.kind != GC_LISTENER || !listener->sockets) return;
     ListenerSockets *sockets = listener->sockets;
     listener->sockets = NULL;
-    if (listener->slot == LISTENER_SERVER) {
-        for (int i = 0; i < LISTENER_CAPACITY; ++i) listener_close_client(sockets, i);
-        CLOSE_SOCKET(sockets->server);
-        sockets->server = NO_SOCKET;
-#ifdef _WIN32
-        WSACleanup();
-#endif
-    } else {
+    listener_lock();
+    if (listener->slot != LISTENER_SERVER) {
         listener_close_client(sockets, listener->slot);
+    } else if (stop) {
+        listener_stop_sockets(sockets);
+#ifdef CSXX_TASKS
+        listener_wake();
+#endif
     }
-    if (!--sockets->references) free(sockets);
+    listener_unref(sockets);
+    listener_unlock();
+}
+
+static void listener_release(void *handle) {
+    listener_drop(handle, 0);
+}
+
+void csxx_listener_stop(void *handle) {
+    listener_drop(handle, 1);
+}
+
+static int listener_slot(const ListenerSockets *sockets) {
+    for (int i = 0; i < LISTENER_CAPACITY; ++i)
+        if (!sockets->reserved[i] && sockets->clients[i] == NO_SOCKET) return i;
+    return -1;
 }
 
 // Use one monotonic deadline for the whole operation, including retries,
@@ -353,9 +408,12 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
     if (!listener) return "HTTP listener is stopped.";
     if (timeout <= 0) return "Expected a positive HTTP listener timeout.";
     ListenerSockets *sockets = listener->sockets;
-    int slot = 0;
-    while (slot < LISTENER_CAPACITY && sockets->clients[slot] != NO_SOCKET) ++slot;
-    if (slot == LISTENER_CAPACITY) return "Close a pending HTTP response before accepting another.";
+    listener_lock();
+    int slot = listener_slot(sockets);
+    int pending_reads = sockets->readers;
+    listener_unlock();
+    if (pending_reads) return "An asynchronous HTTP accept is pending.";
+    if (slot < 0) return "Close a pending HTTP response before accepting another.";
     int64_t deadline = listener_now() + timeout;
     for (;;) {
         const char *error = listener_wait(sockets->server, 0, deadline);
@@ -410,7 +468,9 @@ static const char *listener_reason(int status) {
     }
 }
 
-static const char *listener_reply(Listener *client, int32_t status, Text *media, Text *body) {
+static const char *response_headers(int32_t status, Text *media, Text *body, int allow,
+                                    char *headers,
+                                    size_t size, int *length_out) {
     if (status < 200 || status > 599) return "Invalid HTTP response status.";
     if (!media || !media->bytes || media->bytes > MEDIA_LIMIT || !c_string(media) ||
         !listener_visible(media->data, 1) || media->data[0] == ' ')
@@ -422,26 +482,40 @@ static const char *listener_reply(Listener *client, int32_t status, Text *media,
     char length[48] = {0};
     if (status != 204 && status != 304)
         snprintf(length, sizeof length, "Content-Length: %d\r\n", bytes);
+    const char *methods = allow == 1 ? "Allow: GET\r\n" : allow == 2 ? "Allow: POST\r\n" :
+                          allow == 3 ? "Allow: GET, POST\r\n" : "";
+    int n = snprintf(headers, size,
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%sConnection: close\r\n\r\n",
+                     status, listener_reason(status), media->data, length, methods);
+    if (n < 0 || (size_t)n >= size) return "Cannot format HTTP response.";
+    *length_out = n;
+    return NULL;
+}
+
+static const char *listener_reply(Listener *client, int32_t status, Text *media, Text *body, int allow) {
     char headers[MEDIA_LIMIT + 256];
-    int n = snprintf(headers, sizeof headers,
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%sConnection: close\r\n\r\n",
-                     status, listener_reason(status), media->data, length);
-    if (n < 0 || (size_t)n >= sizeof headers) return "Cannot format HTTP response.";
+    int n = 0, bytes = body ? body->bytes : 0;
+    const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &n);
+    if (error) return error;
+    listener_lock();
     ListenerSocket fd = client->sockets->clients[client->slot];
+    listener_unlock();
+    if (fd == NO_SOCKET) return "HTTP request is no longer active.";
     int64_t deadline = listener_now() + client->timeout;
-    const char *error = listener_write(fd, headers, n, deadline);
+    error = listener_write(fd, headers, n, deadline);
     if (!error && bytes) error = listener_write(fd, body->data, bytes, deadline);
     return error;
 }
 
-void *csxx_listener_reply(void *handle, void *connection, int32_t status, void *media, void *body) {
+void *csxx_listener_reply(void *handle, void *connection, int32_t status, void *media, void *body,
+                          int32_t allow) {
     Listener *listener = live_listener(handle);
     Listener *client = connection;
     // Closed handles lose their table pointer before a slot can be reused.
     if (!listener || !client || client->object.kind != GC_LISTENER ||
         client->sockets != listener->sockets || client->slot == LISTENER_SERVER)
         return listener_text("HTTP request is no longer active.");
-    const char *error = listener_reply(client, status, media, body);
+    const char *error = listener_reply(client, status, media, body, allow);
     csxx_listener_stop(client);
     return error ? listener_text(error) : NULL;
 }

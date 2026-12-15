@@ -1,0 +1,4 @@
+using System.Threading.Channels;
+
+var channel = Channel.CreateBounded<int>(2);
+channel.Reader.TryRead(out long item);

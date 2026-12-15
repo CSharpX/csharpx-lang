@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 
 // The driver sends one seed at a time. Block between windows so each RSS
@@ -77,6 +78,7 @@ static class Soak
 
         int[] bins = new int[16];
         var ids = new ConcurrentQueue<int>();
+        var delivery = Channel.CreateBounded<int>(epoch % 3);
         using var reports = new BlockingCollection<int>(bins.Length);
         var jobs = new Task<int>[bins.Length];
         for (int i = 0; i < jobs.Length; i++)
@@ -93,6 +95,7 @@ static class Soak
                     bins[slot] = sum;
                     Interlocked.Add(ref total, sum);
                     ids.Enqueue(slot);
+                    await delivery.Writer.WriteAsync(slot, token);
                     if (!reports.TryAdd(slot)) throw new Exception("Early capacity limit");
                     stamp = "worker " + slot;
                     if (!stamp.Contains("worker ")) return -1;
@@ -108,7 +111,16 @@ static class Soak
         }
 
         var all = Task.WhenAll(jobs);
-        var winner = await Task.WhenAny(jobs);
+        var any = Task.WhenAny(jobs);
+        // Drain concurrently, including direct handoffs at zero capacity.
+        var delivered = new bool[jobs.Length];
+        for (int n = 0; n < jobs.Length; n++)
+        {
+            int id = await delivery.Reader.ReadAsync();
+            if (delivered[id]) throw new Exception("Duplicate channel delivery");
+            delivered[id] = true;
+        }
+        var winner = await any;
         if (!winner.IsCompleted) throw new Exception("Unfinished winner");
         Exception groupError = null;
         try { await all; }
@@ -176,7 +188,12 @@ static class Soak
 
         while (Interlocked.Read(ref started) == 0) await Task.Delay(1);
         if (canceled.IsCompleted) throw new Exception("Timer ended too early");
+        var read = delivery.Reader.ReadAsync(token);
         source.Cancel();
+        try { await read; throw new Exception("Uncanceled channel read"); }
+        catch (OperationCanceledException error) {}
+        delivery.Writer.Complete();
+        if (await delivery.Reader.WaitToReadAsync()) throw new Exception("Unexpected channel item");
         for (int retry = 0; retry < 2; retry++)
         {
             try { await canceled; }

@@ -80,6 +80,8 @@ namespace System.Net
         public int TimeoutMilliseconds { get; set; }
         public void Start(int port);
         public HttpListenerContext GetContext();
+        public Task<HttpListenerContext> GetContextAsync();
+        public Task<HttpListenerContext> GetContextAsync(CancellationToken cancellationToken);
         public void Stop();
         public void Close();
         public void Dispose();
@@ -106,7 +108,10 @@ namespace System.Net
         internal HttpListenerResponse(ListenerHandle server, ListenerHandle client);
         public int StatusCode { get; set; }
         public string ContentType { get; set; }
+        public void AddHeader(string name, string value);
         public void Close(string body);
+        public Task CloseAsync(string body);
+        public Task CloseAsync(string body, CancellationToken cancellationToken);
     }
 
     public class HttpListenerException : System.SystemException

@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.17 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.18 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -127,7 +127,9 @@ The [HTTP library](../stdlib/Http.csxx) validates requests and translates native
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
-The [loopback listener](http-server.md) has a separate [socket transport](../runtime/listener.c) linked on demand. A managed handle owns the server and up to 16 pending responses. Each response has an independent identifier and can finish in any order. Stopping or disposing the listener closes remaining sockets. Collection provides fallback cleanup. Accept, read and response writes remain synchronous. The [native API example](../examples/Api/Program.csxx) exercises JSON requests and routes in the clean SDK verification.
+The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 16 slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop, which closes it before publishing completion. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
+
+The [channel implementation](../runtime/channels.c) shares native data between private endpoint wrappers. Waiting readers and writers use scheduler promises. The same lock serializes delivery, cancellation and completion. Pending operations do not occupy compute workers. A zero-capacity channel pairs a reader and a writer directly. See the [channel guide](channels.md) for restrictions.
 
 ## Collections and overloads
 
@@ -158,16 +160,16 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 ## Roadmap
 
-The 0.17 preview is an implementation milestone. The last column records work that remains open.
+The 0.18 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, unsigned bytes, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Non-seekable streams, additional encodings and kernel completion APIs |
+| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a concurrent loopback JSON server | Non-seekable streams, additional encodings and kernel completion APIs |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

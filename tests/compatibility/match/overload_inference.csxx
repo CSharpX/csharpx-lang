@@ -1,0 +1,54 @@
+using System;
+
+Console.WriteLine(C.Read(x => x.Length));
+Console.WriteLine(C.Read(x => x * 2));
+Console.WriteLine(C.Read((int x) => 4));
+Console.WriteLine(C.Scale(x => x));
+Console.WriteLine(C.Best(x => x));
+Console.WriteLine(C.Map(C.Number(1), x => x.Length));
+Console.WriteLine(C.Map(C.Choose("used"), x => x.Length));
+Console.WriteLine(C.Map(C.Map(20, C.Format), s => s.Length));
+Console.WriteLine(C.Widen(3, () => 5000000000L));
+Console.WriteLine(C.Combine(() => 5000000000L, () => 3));
+Console.WriteLine(C.Combine(() => 1, () => 5000000000L));
+Console.WriteLine(C.Sequence(1, x => C.Number(x), () => 5000000000L));
+C.Put("bound", out var value);
+Console.WriteLine(C.Map(value, x => x.Length));
+Console.WriteLine(C.Or(x => x.Length));
+Console.WriteLine(C.Filter(7, n => C.Number(n).Length));
+Console.WriteLine(C.Map(C.Label(new int[1]), text => text.Length));
+Console.WriteLine(C.Apply(C.Format));
+Console.WriteLine(C.Project(6, x => new Box<int> { Value = x * 7 }));
+
+delegate Box<TResult> Transform<TInput, TResult>(TInput value);
+class Box<T> { public T Value; }
+
+static class C
+{
+    public static int Read(Func<string, int> reader) => reader("three");
+    public static int Read(Func<int, int> reader) => reader(11);
+    public static int Scale(Func<int, int> f) => f(17);
+    public static long Scale(Func<long, long> f) => f(18L);
+    public static int Best(Func<int, long> f) => 19;
+    public static int Best(Func<long, long> f) => 20;
+    public static string Number(long ignored) => "long";
+    public static int Number(double ignored) => 88;
+    public static int Choose<T>(T input) => 7;
+    public static string Choose(string input) => input;
+    public static TResult Map<T, TResult>(T input, Func<T, TResult> selector) => selector(input);
+    public static int Or<T>(Func<T, int> f) => 0;
+    public static int Or(Func<string, int> f) => f("fallback");
+    public static int Filter<T>(T input, Func<T, int> f) where T : class => 0;
+    public static int Filter(long input, Func<long, int> f) => f(input);
+    public static int Label<U>(U input) => 0;
+    public static string Label<T>(T[] input) => "array";
+    public static string Apply(Func<int, string> f) => f(2);
+    public static string Apply(Func<long, string> f) => "other";
+    public static string Format(int input) => "two";
+    public static int Format(long input) => 123;
+    public static T Widen<T>(T seed, Func<T> next) => next();
+    public static T Combine<T>(Func<T> a, Func<T> b) => b();
+    public static U Sequence<T, U>(T first, Func<T, U> map, Func<T> next) => map(next());
+    public static void Put<T>(T source, out T target) { target = source; }
+    public static U Project<T, U>(T input, Transform<T, U> map) => map(input).Value;
+}

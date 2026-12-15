@@ -135,9 +135,10 @@ underlying file partially written.
   to `Length` or `Position` raises `InvalidOperationException`. Independent
   streams can be active together. Dropping a task does not cancel the job.
   Always await it before leaving a disposal scope.
-- A byte-array argument can use `[0, 255]` or `[]` when the applicable
-  non-generic overloads agree on a `byte[]` target. Use an explicit array
-  type for ambiguous calls.
+- A byte-array argument can use `[0, 255]` or `[]`. The
+  [generic inference rules](generic-inference.md) use individual element
+  conversions when choosing between array overloads. Use an explicit
+  `new byte[] { 0, 255 }` to select a byte array in an ambiguous call.
 
 ### Preview differences
 

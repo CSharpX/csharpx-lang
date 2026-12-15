@@ -54,6 +54,9 @@ host that stays awake.
    add to one atomic total, enqueue their IDs in a shared
    [`ConcurrentQueue<int>`](concurrent-queue.md) and a 16-slot
    [`BlockingCollection<int>`](bounded-queue.md), and read and write a shared string.
+   Each worker also asynchronously sends its ID over a [channel](channels.md)
+   with zero, one or two slots. The receiver checks for missing or duplicate
+   IDs. A final empty read must observe cancellation before channel completion.
 3. After publishing updates, one worker accesses an invalid array index,
    one divides by zero and two explicitly throw. The round registers overlapping `WhenAll` and `WhenAny` groups, checks that
    the winner has completed, observes the failed group and checks that

@@ -26,6 +26,9 @@ typedef struct {
     QueueBlock *head, *tail;
     int32_t count, text;
     int32_t capacity, closed, disposed;
+#ifdef CSXX_CHANNELS
+    struct ChannelState *channel;
+#endif
 } QueueState;
 
 typedef struct {
@@ -33,10 +36,20 @@ typedef struct {
     const int64_t *layout;
     uint64_t class_tag;
     QueueState *state;
+#ifdef CSXX_CHANNELS
+    Task *completion;
+#endif
 } QueueHandle;
 
 _Static_assert(offsetof(QueueHandle, class_tag) == offsetof(Instance, class_tag),
                "queue wrapper ABI mismatch");
+
+#ifdef CSXX_CHANNELS
+static int32_t channel_count(QueueState *q);
+static int32_t channel_push(QueueState *q, uint64_t bits, int32_t text);
+static int32_t channel_read(QueueState *q, int32_t remove, uint64_t *result);
+static void release_channel(QueueState *q);
+#endif
 
 static QueueState *queue_state(void *value) {
     QueueHandle *handle = value;
@@ -112,6 +125,9 @@ static void free_blocks(QueueBlock *block, int text) {
 static void release_queue(Object *object) {
     QueueState *q = queue_state(object);
     if (atomic_fetch_sub_explicit(&q->owners, 1, memory_order_acq_rel) != 1) return;
+#ifdef CSXX_CHANNELS
+    if (q->channel) release_channel(q);
+#endif
     free_blocks(q->head, q->text);
 #ifndef _WIN32
     if (pthread_mutex_destroy(&q->lock)) FAIL("cannot destroy queue");
@@ -126,6 +142,9 @@ void csxx_queue_limit(void *value, int32_t capacity) {
 
 int32_t csxx_queue_query(void *value, int32_t property) {
     QueueState *q = queue_state(value);
+#ifdef CSXX_CHANNELS
+    if (q->channel) return channel_count(q);
+#endif
     lock_queue(q);
     int32_t result = QUEUE_DISPOSED;
     if (!q->disposed) {
@@ -162,18 +181,9 @@ void csxx_queue_clear(void *value, int32_t dispose) {
     free_blocks(head, text);
 }
 
-int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
-    QueueState *q = queue_state(value);
-    // Admission and publication use the same lock as completion. A failed
-    // TryAdd never allocates a block or copies a rejected string.
-    lock_queue(q);
-    if (q->disposed || q->closed || q->count == q->capacity) {
-        int32_t status = q->disposed ? QUEUE_DISPOSED : q->closed ? QUEUE_CLOSED : 0;
-        unlock_queue(q);
-        return status;
-    }
-    if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
-    if (q->count && q->text != text) FAIL("inconsistent queue payload type");
+// Callers hold the collection lock or, for channels, pool_lock.
+// QueueText ownership can move directly from a parked writer to a slot.
+static uint64_t queue_encode(uint64_t bits, int32_t text) {
     if (text && bits) {
         const Text *source = (const Text *)(uintptr_t)bits;
         QueueText *copy = malloc(sizeof *copy + (size_t)source->bytes);
@@ -183,6 +193,12 @@ int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
         if (copy->bytes) memcpy(copy->data, source->data, (size_t)copy->bytes);
         bits = (uintptr_t)copy;
     }
+    return bits;
+}
+
+static void queue_append(QueueState *q, uint64_t bits, int32_t text) {
+    if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
+    if (q->count && q->text != text) FAIL("inconsistent queue payload type");
     q->text = text;
     if (!q->tail || q->tail->end == QUEUE_SLOTS) {
         QueueBlock *block = calloc(1, sizeof *block);
@@ -193,22 +209,11 @@ int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
     }
     q->tail->items[q->tail->end++] = bits;
     ++q->count;
-    unlock_queue(q);
-    return 1;
 }
 
-int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
-    QueueState *q = queue_state(value);
-    lock_queue(q);
-    if (!q->count) {
-        int32_t status = q->disposed ? QUEUE_DISPOSED : 0;
-        unlock_queue(q);
-        *result = 0;
-        return status;
-    }
+static uint64_t queue_take(QueueState *q, int32_t remove) {
     QueueBlock *head = q->head;
     uint64_t bits = head->items[head->first];
-    QueueText *text = q->text ? (QueueText *)(uintptr_t)bits : NULL;
     if (remove) {
         --q->count;
         if (++head->first == head->end) {
@@ -220,14 +225,55 @@ int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
                 head->first = head->end = 0;
             }
         }
-        unlock_queue(q);
     }
+    return bits;
+}
+
+static uint64_t queue_decode(uint64_t bits, int32_t is_text, int32_t remove) {
+    QueueText *text = is_text ? (QueueText *)(uintptr_t)bits : NULL;
     // A dequeue owns the removed bytes. A peek must keep the lock until
     // the local copy is complete. copy_text never invokes a GC safepoint.
     if (text) {
         bits = (uintptr_t)copy_text(text->data, text->bytes, text->units);
         if (remove) free(text);
     }
+    return bits;
+}
+
+int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
+    QueueState *q = queue_state(value);
+#ifdef CSXX_CHANNELS
+    if (q->channel) return channel_push(q, bits, text);
+#endif
+    // Admission and publication use the same lock as completion. A failed
+    // TryAdd never allocates a block or copies a rejected string.
+    lock_queue(q);
+    if (q->disposed || q->closed || q->count == q->capacity) {
+        int32_t status = q->disposed ? QUEUE_DISPOSED : q->closed ? QUEUE_CLOSED : 0;
+        unlock_queue(q);
+        return status;
+    }
+    queue_append(q, queue_encode(bits, text), text);
+    unlock_queue(q);
+    return 1;
+}
+
+int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
+    QueueState *q = queue_state(value);
+#ifdef CSXX_CHANNELS
+    if (q->channel) return channel_read(q, remove, result);
+#endif
+    lock_queue(q);
+    if (!q->count) {
+        int32_t status = q->disposed ? QUEUE_DISPOSED : 0;
+        unlock_queue(q);
+        *result = 0;
+        return status;
+    }
+    uint64_t bits = queue_take(q, remove);
+    int32_t text = q->text;
+    if (remove) unlock_queue(q);
+    bits = queue_decode(bits, text, remove);
     if (!remove) unlock_queue(q);
     *result = bits;
     return 1;

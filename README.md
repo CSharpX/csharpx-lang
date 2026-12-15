@@ -9,7 +9,9 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.17 alpha adds [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
+The 0.18 alpha adds [asynchronous HTTP serving](docs/http-server.md#asynchronous-requests), [channels](docs/channels.md) and [generic inference](docs/generic-inference.md) for more collection expressions, lambdas and method groups. [ConcurrentApi](examples/ConcurrentApi/README.md) uses asynchronous accepts and a bounded event channel to serve JSON requests while other clients wait for events.
+
+The 0.17 alpha introduced [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
 
 The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with up to 16 outstanding responses. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
 
@@ -47,7 +49,25 @@ Programs that use `System.Net.Http` link libcurl on macOS and Linux or WinHTTP o
 
 Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to choose a tool by path. Run `csxx doctor` to check the installation.
 
-## Try a local JSON service
+## Run the concurrent JSON service
+
+Start the server from a checkout or SDK directory.
+
+```sh
+csxx run examples/ConcurrentApi --release -- 8090
+```
+
+Create and retrieve a report from another terminal, then read the queued event.
+
+```sh
+curl -sS -H 'Content-Type: application/json' -d '[7,-2,12]' http://127.0.0.1:8090/reports
+curl -sS http://127.0.0.1:8090/reports/1
+curl -sS -X POST http://127.0.0.1:8090/events/next -d ''
+```
+
+The first request creates a summary with ID 1 and sum 17. An empty event queue waits for up to two seconds while other requests can proceed. The [example](examples/ConcurrentApi/README.md) uses eight slots by default, keeps 128 reports in memory and listens on IPv4 loopback only. Stop it with Ctrl+C. It has no authentication, TLS or persistent storage.
+
+## Try a sequential JSON service
 
 Run `csxx run examples/Api --release -- 8090 2`. In a second terminal, send two requests.
 
@@ -84,6 +104,7 @@ csxx run examples/ResilientBatch --release
 csxx run examples/BatchReport --release
 csxx run examples/FileHash --release
 csxx run examples/AsyncCopy --release
+csxx run examples/Channels --release
 csxx run examples/BoundedQueue --release
 csxx run examples/WorkQueue --release
 csxx run examples/PairedRequests --release
@@ -108,6 +129,7 @@ csxx run examples/Primes --release
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
 - [AsyncCopy](examples/AsyncCopy/README.md) verifies an in-memory binary sample or copies a source file to a new path. Pass `-- source.bin destination.bin` to use files.
+- [Channels](examples/Channels/README.md) transfers 1,000 values with asynchronous backpressure through an eight-slot channel.
 - [BoundedQueue](examples/BoundedQueue/README.md) coordinates producers and consumers with a capacity limit and checks their sum.
 - [FileHash](examples/FileHash/README.md) computes Adler-32 checksums. Pass one or more file paths after `--`.
 - [WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers and totals accepted orders.

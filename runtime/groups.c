@@ -109,6 +109,27 @@ static void mark_group(Task *task) {
     for (int32_t i = 0; i < group->signal->count; ++i) mark(&group->inputs[i]->object);
 }
 
+static void store_all(Task *task, Task **inputs, int32_t count, int64_t stride,
+                      const int64_t *layout, uint64_t cancelled_tag) {
+    Instance *error = NULL;
+    for (int32_t i = 0; i < count; ++i) {
+        Instance *failure = inputs[i]->error;
+        if (!failure) continue;
+        if (!error || error->class_tag == cancelled_tag) {
+            if (error && failure->class_tag == cancelled_tag) continue;
+            error = failure;
+        }
+    }
+    task->error = error;
+    if (!error && stride) {
+        Array *results = csxx_array(count, stride, layout);
+        for (int32_t i = 0; i < count; ++i)
+            copy_result(results->data + i * stride, stride, inputs[i]->result);
+        task->result = (uintptr_t)results;
+        task->result_ref = 1;
+    }
+}
+
 void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
                 uint64_t cancelled_tag) {
     if (!array) {
@@ -123,12 +144,30 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
         return NULL;
     }
     Task **inputs = (Task **)tasks->data;
+    Task *winner = NULL;
+    int cached = 1;
     for (int32_t i = 0; i < count; ++i) {
         if (!inputs[i]) {
             runtime_fault(FAULT_ARGUMENT, "task array contains a null element");
             return NULL;
         }
-        checked_task(inputs[i]);
+        Job *job = checked_task(inputs[i])->job;
+        if (job) cached = 0;
+        if (any && !winner && task_ready(job)) winner = inputs[i];
+    }
+
+    // Validate the entire vector before returning a winner. Ready inputs
+    // need neither a notification graph nor a trip through the pool lock.
+    // WhenAll may skip adoption only if all results are already local.
+    if (winner || cached) {
+        Task *task = allocate(sizeof(Task), GC_TASK);
+        if (winner) {
+            task->result = (uintptr_t)winner;
+            task->result_ref = 1;
+        } else {
+            store_all(task, inputs, count, stride, layout, cancelled_tag);
+        }
+        return task;
     }
 
     Group *group = allocate(sizeof(Group) + (size_t)count * sizeof(Task *), GC_TASK);
@@ -173,28 +212,6 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
     return group;
 }
 
-static void cache_all(Group *group) {
-    int32_t count = group->signal->count;
-    Instance *error = NULL;
-    for (int32_t i = 0; i < count; ++i) {
-        Instance *failure = group->inputs[i]->error;
-        if (!failure) continue;
-        if (!error || error->class_tag == group->cancelled_tag) {
-            if (error && failure->class_tag == group->cancelled_tag) continue;
-            error = failure;
-        }
-    }
-    group->task.error = error;
-    if (!error && group->stride) {
-        Array *results = csxx_array(count, group->stride, group->layout);
-        for (int32_t i = 0; i < count; ++i)
-            copy_result(results->data + i * group->stride, group->stride, group->inputs[i]->result);
-        group->task.result = (uintptr_t)results;
-        group->task.result_ref = 1;
-    }
-    drop_signal(group);
-}
-
 // Only the owner may transfer a result graph. No safepoint runs during
 // materialization. Walk arbitrarily deep promise chains without recursion.
 static void resolve_group(Task *task) {
@@ -214,7 +231,9 @@ static void resolve_group(Task *task) {
             }
             continue;
         } else {
-            cache_all(group);
+            store_all(&group->task, group->inputs, group->signal->count, group->stride,
+                      group->layout, group->cancelled_tag);
+            drop_signal(group);
         }
         Group *parent = group->parent;
         group->parent = NULL;

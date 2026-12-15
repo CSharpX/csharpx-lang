@@ -1,5 +1,6 @@
 //! Bind calls before lowering so overloaded functions keep unique numeric IDs.
 use super::*;
+use crate::generics::Evidence;
 
 pub(super) enum Receiver {
     Static,
@@ -23,6 +24,9 @@ fn method_label(class: &str, name: &str) -> String {
     match name {
         "<ctor>" => class.to_owned(),
         _ if class.is_empty() => name.to_owned(),
+        _ if class == crate::stdlib::CHANNEL_FACTORY => {
+            format!("{}.{name}", crate::stdlib::CHANNEL)
+        }
         _ => format!("{class}.{name}"),
     }
 }
@@ -50,35 +54,40 @@ struct Applicable<'a> {
     template: Option<&'a Method>,
 }
 
-// If all closed parameter types tie, a non-generic method wins. Otherwise
-// compare the original parameter shapes, e.g. T[] is more specific than T.
-fn more_specific(left: &Method, right: &Method) -> bool {
-    fn compare(a: &Type, b: &Type, left: &[String], right: &[String], seen: &mut [bool; 2]) {
-        match (a, b) {
-            (Type::Annotated(inner), other) => compare(inner, other, left, right, seen),
-            (other, Type::Annotated(inner)) => compare(other, inner, left, right, seen),
-            (Type::Array(a), Type::Array(b))
-            | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::ByRef(a, _), Type::ByRef(b, _))
-            | (Type::Task(a), Type::Task(b)) => compare(a, b, left, right, seen),
-            (Type::Generic(_, a), Type::Generic(_, b)) => {
-                for (a, b) in a.iter().zip(b) {
-                    compare(a, b, left, right, seen);
+// Bind argument expressions once, in source order. Keep the values of
+// collection elements until the selected overload supplies the target
+// type. A missing value is a target-typed default or an out declaration.
+enum Argument {
+    Scalar(Option<Expr>),
+    Items(Vec<Option<Expr>>),
+}
+
+impl Argument {
+    fn scalar(&self) -> Option<&Expr> {
+        match self {
+            Self::Scalar(v) => v.as_ref(),
+            Self::Items(_) => None,
+        }
+    }
+
+    fn evidence(&self, arg: &ast::Expr) -> Evidence {
+        match self {
+            Self::Scalar(Some(v)) => Evidence::Value(v.ty.clone()),
+            Self::Scalar(None) => match &arg.kind {
+                A::OutVar(Some(ty), _) => Evidence::Value(Type::ByRef(Box::new(ty.clone()), true)),
+                _ => Evidence::None,
+            },
+            Self::Items(items) => {
+                let mut types = vec![];
+                for value in items.iter().flatten() {
+                    if !types.contains(&value.ty) {
+                        types.push(value.ty.clone());
+                    }
                 }
-            }
-            _ => {
-                let ap = matches!(a,Type::Struct(name) if left.contains(name));
-                let bp = matches!(b,Type::Struct(name) if right.contains(name));
-                seen[0] |= !ap && bp;
-                seen[1] |= ap && !bp;
+                Evidence::Elements(types)
             }
         }
     }
-    let mut seen = [false, false];
-    for ((_, a, _), (_, b, _)) in left.params.iter().zip(&right.params) {
-        compare(a, b, &left.type_params, &right.type_params, &mut seen);
-    }
-    seen == [true, false]
 }
 
 impl<'a> Checker<'a> {
@@ -89,9 +98,83 @@ impl<'a> Checker<'a> {
             || self.contracts.accepts(target, source)
     }
 
-    // Compare already applicable targets. An exact type converts to every
-    // other applicable target, and narrower numeric types convert to wider ones.
-    fn better(&self, left: Applicable, right: Applicable, args: &[Option<Expr>]) -> bool {
+    fn call_argument(&mut self, arg: &ast::Expr) -> Result<Argument> {
+        if matches!(arg.qualifier, Some(ast::Qualifier::Collection))
+            && let A::NewArray(None, None, items) = &arg.kind
+        {
+            return items
+                .iter()
+                .map(|v| self.argument(v))
+                .collect::<Result<_>>()
+                .map(Argument::Items);
+        }
+        self.argument(arg).map(Argument::Scalar)
+    }
+
+    fn accepts_argument(&self, value: &Argument, arg: &ast::Expr, target: &Type) -> bool {
+        let accepts = |v: &Expr, ty: &Type| {
+            self.implicit(&v.ty, ty) || enums::zero(v, ty) || (*ty == Byte && byte_constant(v))
+        };
+        match (value, &arg.kind, target) {
+            (Argument::Items(items), _, Type::Array(ty)) => {
+                items.iter().flatten().all(|v| accepts(v, ty))
+            }
+            (Argument::Scalar(Some(v)), _, ty) => accepts(v, ty),
+            (Argument::Scalar(None), A::OutVar(t, _), Type::ByRef(element, true)) => {
+                t.as_ref().is_none_or(|ty| ty == element.as_ref())
+            }
+            (Argument::Scalar(None), A::Default(None), ty) => !matches!(ty, Type::ByRef(..)),
+            _ => false,
+        }
+    }
+
+    fn convert_argument(
+        &mut self,
+        arg: &ast::Expr,
+        value: Argument,
+        target: &Type,
+    ) -> Result<Expr> {
+        let items = match value {
+            Argument::Scalar(v) => return self.finish_argument(arg, v, target),
+            Argument::Items(items) => items,
+        };
+        self.validate_type(&arg.loc, target)?;
+        let Type::Array(item) = target else {
+            bail!(
+                "{}: error CSXX2003: a collection expression requires an array parameter, found '{target}'",
+                arg.loc
+            )
+        };
+        let A::NewArray(_, _, nodes) = &arg.kind else {
+            unreachable!()
+        };
+        let length = constant(Int, items.len() as i64);
+        let values = nodes
+            .iter()
+            .zip(items)
+            .map(|(node, v)| self.finish_argument(node, v, item))
+            .collect::<Result<_>>()?;
+        Ok(Expr {
+            ty: target.clone(),
+            kind: E::Array(Box::new(length), values),
+        })
+    }
+
+    // A conversion is better when it is exact, or when its target can
+    // implicitly convert to the other target but not vice versa.
+    fn prefers(&self, value: Option<&Expr>, a: &Type, b: &Type) -> bool {
+        if let Some(v) = value {
+            if &v.ty == a {
+                return true;
+            }
+            if &v.ty == b {
+                return false;
+            }
+        }
+        self.implicit(a, b) && !self.implicit(b, a)
+    }
+
+    fn better(&self, left: Applicable, right: Applicable, args: &[Argument]) -> bool {
         let mut equal = true;
         let mut better = false;
         for (((_, a, _), (_, b, _)), arg) in left
@@ -105,26 +188,31 @@ impl<'a> Checker<'a> {
                 continue;
             }
             equal = false;
-            if let Some(value) = arg {
-                if &value.ty == b {
+            if let (Argument::Items(items), Type::Array(a), Type::Array(b)) = (arg, a, b) {
+                // [] cannot favor either element type.
+                for value in items {
+                    if self.prefers(value.as_ref(), b, a) {
+                        return false;
+                    }
+                    better |= self.prefers(value.as_ref(), a, b);
+                }
+            } else {
+                if self.prefers(arg.scalar(), b, a) {
                     return false;
                 }
-                if &value.ty == a {
-                    better = true;
-                    continue;
-                }
+                better |= self.prefers(arg.scalar(), a, b);
             }
-            if self.implicit(b, a) {
-                return false;
-            }
-            better |= self.implicit(a, b);
         }
         if !equal {
             return better;
         }
         match (left.template, right.template) {
             (None, Some(_)) => true,
-            (Some(a), Some(b)) => more_specific(a, b),
+            (Some(a), Some(b)) => crate::generics::more_specific(
+                &a.type_params,
+                &b.type_params,
+                a.params.iter().zip(&b.params).map(|(a, b)| (&a.1, &b.1)),
+            ),
             _ => false,
         }
     }
@@ -248,37 +336,13 @@ impl<'a> Checker<'a> {
         // nested calls, indexers, ref/out and every other supported expression.
         let values = args
             .iter()
-            .enumerate()
-            .map(|(i, arg)| {
-                // A scalar overload (e.g. MemoryStream(int)) cannot receive
-                // a collection. All remaining targets must agree on byte[]
-                // without using the literal contents to choose an overload.
-                let mut targets = candidates
-                    .iter()
-                    .filter(|c| receiver.accepts(c.method))
-                    .map(|c| &c.method.params[i].1)
-                    .filter(|ty| !ty.numeric() && !matches!(ty, Bool | Type::Enum(_)));
-                if matches!(arg.qualifier, Some(ast::Qualifier::Collection))
-                    && templates.is_empty()
-                    && let Some(ty @ Type::Array(item)) = targets.next()
-                    && **item == Byte
-                    && targets.all(|other| other == ty)
-                {
-                    self.value_as(arg, ty.clone()).map(Some)
-                } else {
-                    self.argument(arg)
-                }
-            })
+            .map(|arg| self.call_argument(arg))
             .collect::<Result<Vec<_>>>()?;
         if !templates.is_empty() {
             let actual: Vec<_> = values
                 .iter()
                 .zip(args)
-                .map(|(v, arg)| match (&arg.kind, v) {
-                    (_, Some(v)) => Some(v.ty.clone()),
-                    (A::OutVar(Some(ty), _), None) => Some(Type::ByRef(Box::new(ty.clone()), true)),
-                    _ => None,
-                })
+                .map(|(v, arg)| v.evidence(arg))
                 .collect();
             let mut instances = vec![];
             let mut violation = None;
@@ -292,7 +356,7 @@ impl<'a> Checker<'a> {
                         && values
                             .iter()
                             .zip(&c.method.params)
-                            .all(|(v, (_, ty, _))| v.as_ref().is_some_and(|value| &value.ty == ty))
+                            .all(|(v, (_, ty, _))| v.scalar().is_some_and(|value| &value.ty == ty))
                 }) {
                     continue;
                 }
@@ -351,24 +415,20 @@ impl<'a> Checker<'a> {
                     .iter()
                     .zip(args)
                     .zip(&c.method.params)
-                    .all(|((value, arg), p)| match (value, &arg.kind, &p.1) {
-                        (Some(v), _, ty) => {
-                            self.implicit(&v.ty, ty)
-                                || enums::zero(v, ty)
-                                || (*ty == Byte && byte_constant(v))
-                        }
-                        (None, A::OutVar(t, _), Type::ByRef(element, true)) => {
-                            t.as_ref().is_none_or(|ty| ty == element.as_ref())
-                        }
-                        (None, A::Default(None), ty) => !matches!(ty, Type::ByRef(..)),
-                        _ => false,
-                    })
+                    .all(|((value, arg), p)| self.accepts_argument(value, arg, &p.1))
             });
             ensure!(
                 !candidates.is_empty(),
                 "{loc}: error CSXX2003: no overload of '{}' accepts ({})",
                 label(),
-                types(values.iter().map(|v| v.as_ref().map_or(&Null, |v| &v.ty)))
+                values
+                    .iter()
+                    .map(|v| match v {
+                        Argument::Items(_) => "collection expression".to_owned(),
+                        Argument::Scalar(v) => v.as_ref().map_or(&Null, |v| &v.ty).to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
         }
         candidates.retain(|c| receiver.accepts(c.method));
@@ -421,7 +481,7 @@ impl<'a> Checker<'a> {
             .into_iter()
             .zip(args)
             .zip(&method.params)
-            .map(|((value, arg), (_, ty, _))| self.finish_argument(arg, value, ty))
+            .map(|((value, arg), (_, ty, _))| self.convert_argument(arg, value, ty))
             .collect::<Result<_>>()?;
         Ok((index, method, converted))
     }

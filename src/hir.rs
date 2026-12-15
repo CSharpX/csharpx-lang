@@ -119,10 +119,26 @@ pub enum QueueProperty {
     Capacity = 1,
     AddingCompleted = 2,
     Completed = 3,
+    Supported = 4,
+    Completion = 5,
+}
+
+// Operations in runtime/channels.c. Read and Write reserve an item or slot.
+// The other two operations only observe readiness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChannelOp {
+    Read = 0,
+    Write = 1,
+    Readable = 2,
+    Writable = 3,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    ChannelInit,
+    ChannelBind,
+    ChannelComplete,
+    ChannelAsync(ChannelOp),
     Interlocked(AtomicOp),
     QueuePush,
     QueueRead { remove: bool },
@@ -175,6 +191,8 @@ pub enum Builtin {
     ListenPort,
     ListenAccept,
     ListenReply,
+    ListenReplyAsync,
+    ListenTakeRequest,
     ListenStop,
     HttpReceive,
     Trim,

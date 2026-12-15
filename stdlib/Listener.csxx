@@ -1,3 +1,6 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace System.Net;
 
 public class HttpListenerException : System.SystemException
@@ -61,6 +64,33 @@ public sealed class HttpListener : System.IDisposable
         return new HttpListenerContext(handle, connection, data);
     }
 
+    public Task<HttpListenerContext> GetContextAsync()
+    {
+        return GetContextAsync(null);
+    }
+
+    public Task<HttpListenerContext> GetContextAsync(CancellationToken cancellationToken)
+    {
+        if (!IsListening || TimeoutMilliseconds < 1)
+            throw new HttpListenerException("Start the listener and use a positive timeout.");
+        return AcceptCoreAsync(handle, TimeoutMilliseconds, cancellationToken);
+    }
+
+    // Only the native launcher can create the private server alias. No
+    // managed object from the caller's heap enters this continuation.
+    private static async Task<HttpListenerContext> AcceptCoreAsync(
+        ListenerHandle server, int timeout, CancellationToken token)
+    {
+        string[] data = new string[5];
+        ListenerHandle connection = Intrinsic.TakeRequest(server, data);
+        if (connection == null)
+        {
+            if (data[4] == null) throw new System.OperationCanceledException();
+            throw new HttpListenerException(data[4]);
+        }
+        return new HttpListenerContext(server, connection, data);
+    }
+
     public void Stop()
     {
         if (IsListening)
@@ -116,6 +146,7 @@ public sealed class HttpListenerResponse
     // Keep the listener alive if the caller retains only the response.
     private ListenerHandle owner;
     private ListenerHandle connection;
+    private int allow;
     public int StatusCode { get; set; }
     public string ContentType { get; set; }
 
@@ -127,13 +158,38 @@ public sealed class HttpListenerResponse
         ContentType = "text/plain; charset=utf-8";
     }
 
+    // The preview supports the standard Allow field for a 405 reply.
+    public void AddHeader(string name, string value)
+    {
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        if (name != "Allow") throw new System.NotSupportedException("Only Allow is supported.");
+        if (value == "GET") allow = 1;
+        else if (value == "POST") allow = 2;
+        else if (value == "GET, POST") allow = 3;
+        else throw new HttpListenerException("Expected GET, POST or GET, POST together.");
+    }
+
+    public Task CloseAsync(string body)
+    {
+        return CloseAsync(body, null);
+    }
+
+    public Task CloseAsync(string body, CancellationToken cancellationToken)
+    {
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        Task task = Intrinsic.ReplyAsync(owner, connection, StatusCode, ContentType, body, allow, cancellationToken);
+        connection = null;
+        owner = null;
+        return task;
+    }
+
     public void Close(string body)
     {
         if (connection == null)
         {
             throw new HttpListenerException("Response already closed.");
         }
-        string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body);
+        string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body, allow);
         connection = null;
         owner = null;
         if (error != null)

@@ -181,7 +181,17 @@ typedef struct {
     atomic_size_t references;
     atomic_int cancelled;
     Job *timers;
+#ifdef CSXX_CHANNELS
+    struct ChannelWait *channels;
+#endif
 } CancelState;
+
+#ifdef CSXX_CHANNELS
+static void cancel_channels(CancelState *state);
+static void discard_channel_watch(Job *job);
+static void shutdown_channels(void);
+static uint64_t copy_channel(Job *job, Instance *source);
+#endif
 
 typedef struct {
     Object object;
@@ -209,6 +219,9 @@ void *csxx_cancel_new(uint64_t class_tag) {
     atomic_init(&token->state->references, 1);
     atomic_init(&token->state->cancelled, 0);
     token->state->timers = NULL;
+#ifdef CSXX_CHANNELS
+    token->state->channels = NULL;
+#endif
 #ifdef CSXX_TEST_TASKS
     atomic_fetch_add(&live_cancel_states, 1);
 #endif
@@ -226,14 +239,17 @@ int32_t csxx_cancelled(void *value) {
     return atomic_load_explicit(&state->cancelled, memory_order_acquire);
 }
 
-static void release_token(Object *object) {
-    CancelState *state = ((CancelToken *)object)->state;
+static void release_cancel_state(CancelState *state) {
     if (atomic_fetch_sub_explicit(&state->references, 1, memory_order_acq_rel) == 1) {
 #ifdef CSXX_TEST_TASKS
         atomic_fetch_sub(&live_cancel_states, 1);
 #endif
         free(state);
     }
+}
+
+static void release_token(Object *object) {
+    release_cancel_state(((CancelToken *)object)->state);
 }
 
 typedef void (*TaskResume)(void *);
@@ -255,6 +271,9 @@ struct Job {
     Continuation continuation;
     int abandoned, owner_waiting;
     void *external_result;
+#ifdef CSXX_CHANNELS
+    struct ChannelWait *channel_watch;
+#endif
     size_t threshold, peak, collections, reclaimed;
     int due;
     TaskCondition done;
@@ -341,6 +360,9 @@ static Object *discard_task(Object *object, Object *next) {
             orphan_observers(job);
             job->abandoned = 1;
             task->job = NULL;
+#ifdef CSXX_CHANNELS
+            if (job->channel_watch) discard_channel_watch(job);
+#endif
         }
         unlock_pool();
     }
@@ -580,6 +602,12 @@ void csxx_cancel(void *value) {
     lock_pool();
     atomic_store_explicit(&state->cancelled, 1, memory_order_release);
     while (state->timers) wake_timer(state->timers);
+#ifdef CSXX_CHANNELS
+    cancel_channels(state);
+#endif
+#ifdef CSXX_LISTENER
+    listener_wake();
+#endif
     unlock_pool();
 }
 
@@ -781,11 +809,21 @@ static void shutdown_files(void);
 
 static void shutdown_tasks(void) {
     lock_pool();
+#ifdef CSXX_CHANNELS
+    shutdown_channels();
+#endif
+#ifdef CSXX_LISTENER
+    listener_exiting = 1;
+    listener_wake();
+#endif
     while (pool.outstanding) wait_for(&space);
     pool.stopping = 1;
     wake_all(&work);
     unlock_pool();
     if (pool.stop_external) pool.stop_external();
+#ifdef CSXX_LISTENER
+    listener_shutdown();
+#endif
 #ifdef CSXX_FILES
     shutdown_files();
 #endif
@@ -943,9 +981,12 @@ static uint64_t copy_shared(Job *job, void *value) {
     if (object->kind == GC_QUEUE) return copy_queue(job, value);
 #endif
     if (object->kind == GC_INSTANCE) {
-        // The only managed class accepted here is the sealed source with
-        // one read-only Token field. Rebuild its entire graph locally.
+        // Copy only the two closed, compiler-validated reference layouts.
         Instance *source = value;
+#ifdef CSXX_CHANNELS
+        if (source->layout && source->layout[0] == 2) return copy_channel(job, source);
+#endif
+        // A sealed cancellation source has one read-only Token field.
         if (object->size != sizeof(Instance) + sizeof(void *) || !source->layout ||
                 source->layout[0] != 1 || source->layout[1] != 0)
             FAIL("expected a cancellation source");

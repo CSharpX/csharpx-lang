@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.17.0.vsix
+code --install-extension target/sdk/csharpx-0.18.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.17 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.18 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -187,6 +187,8 @@ The extension bundles declarations for `System.Net.Http` and `System.Text.Encodi
 
 - After `var reply = await client.PostAsync(url, payload);`, type `reply.` to see response members. The editor also follows `GetAsync` and `SendAsync` through `await` or `Result`.
 - With `using System.Net;`, type `var listener = new HttpListener();` and trigger suggestions after `listener.GetContext().Request.` to explore request fields. Signature Help distinguishes `listener.Close()` from `context.Response.Close(string body)`.
+- In `examples/ConcurrentApi/Program.csxx`, use Signature Help on `server.GetContextAsync()`. Complete `(await server.GetContextAsync()).Response.` to see `CloseAsync` and `AddHeader`.
+- With `using System.Threading.Channels;`, type `var messages = Channel.CreateBounded<string>(4);` and complete `messages.Reader.` or `messages.Writer.`. Press **F12** on `WriteAsync` to inspect the overloads in `Tasks.txt`.
 - In `examples/Http/Program.csxx`, press **F12** on `HttpMethod.Post`, `Encoding.UTF8` or `client.SendAsync` to open its declaration. Use Signature Help inside `StringContent` to compare the three constructors.
 - In `examples/Taskbook/Commands.csxx`, find `client.Post(text, payload)`. The `post` command sends task counts as JSON when you run it with a URL. Trigger suggestions after `response.` to see the status, body and success check.
 

@@ -73,3 +73,47 @@ namespace System.Threading.Tasks
         public void Wait();
     }
 }
+namespace System.Threading.Channels
+{
+    // Channel and Channel<T> share the factory and endpoint declarations here.
+    public sealed class Channel<T>
+    {
+        private Channel();
+        public static Channel<TItem> CreateBounded<TItem>(int capacity);
+        public static Channel<TItem> CreateUnbounded<TItem>();
+        public ChannelReader<T> Reader { get; }
+        public ChannelWriter<T> Writer { get; }
+    }
+
+    public sealed class ChannelReader<T>
+    {
+        private ChannelReader();
+        public int Count { get; }
+        public bool CanCount { get; }
+        public bool CanPeek { get; }
+        public Task Completion { get; }
+        public bool TryRead(out T item);
+        public bool TryPeek(out T item);
+        public Task<T> ReadAsync();
+        public Task<T> ReadAsync(CancellationToken cancellationToken);
+        public Task<bool> WaitToReadAsync();
+        public Task<bool> WaitToReadAsync(CancellationToken cancellationToken);
+    }
+
+    public sealed class ChannelWriter<T>
+    {
+        private ChannelWriter();
+        public bool TryWrite(T item);
+        public Task WriteAsync(T item);
+        public Task WriteAsync(T item, CancellationToken cancellationToken);
+        public Task<bool> WaitToWriteAsync();
+        public Task<bool> WaitToWriteAsync(CancellationToken cancellationToken);
+        public void Complete();
+        public bool TryComplete();
+    }
+
+    public sealed class ChannelClosedException : System.InvalidOperationException
+    {
+        public ChannelClosedException();
+    }
+}

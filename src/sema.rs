@@ -203,7 +203,7 @@ pub fn check(
     let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
         let m = &def.method;
-        tasks::validate_method(m)?;
+        tasks::validate_method(m, &def.class)?;
         let key = (def.class.as_str(), m.name.as_str());
         let params = m
             .params
@@ -1031,7 +1031,7 @@ impl<'a> Checker<'a> {
                 index,
                 method.result().clone(),
                 args,
-                method.name == "#run",
+                (key.0, &method.name),
             );
         }
         let kind = if method.instance {

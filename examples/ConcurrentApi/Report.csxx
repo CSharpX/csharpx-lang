@@ -1,0 +1,69 @@
+using System;
+using System.Text.Json;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+sealed class Report
+{
+    public int Count;
+    public long Sum;
+    public int Minimum;
+    public int Maximum;
+
+    public static async Task<Report> AnalyzeAsync(string body)
+    {
+        int[] values;
+        try { values = JsonSerializer.Deserialize<int[]>(body); }
+        catch (JsonException error) { return null; }
+        if (values == null || values.Length == 0 || values.Length > 4096) return null;
+
+        var report = new Report();
+        report.Count = values.Length;
+        report.Minimum = values[0];
+        report.Maximum = values[0];
+        foreach (int sample in values)
+        {
+            report.Sum += sample;
+            report.Minimum = Math.Min(report.Minimum, sample);
+            report.Maximum = Math.Max(report.Maximum, sample);
+        }
+        return report;
+    }
+}
+
+// Only the main event loop touches the history. A channel reader can
+// receive an immutable JSON copy on a worker's private heap.
+sealed class ReportBook
+{
+    private string[] history;
+    private long published;
+    private long dropped;
+    public int Waiting;
+    public Channel<string> Events;
+
+    public ReportBook()
+    {
+        history = new string[128];
+        Events = Channel.CreateBounded<string>(32);
+    }
+
+    public string Publish(Report report)
+    {
+        long id = ++published;
+        string json = $"{{\"id\":{id},\"count\":{report.Count},\"sum\":{report.Sum},\"min\":{report.Minimum},\"max\":{report.Maximum}}}";
+        history[(int)(id % history.Length)] = json;
+        if (!Events.Writer.TryWrite(json)) dropped++;
+        return json;
+    }
+
+    public string Find(long id)
+    {
+        if (id <= 0 || id > published || id <= published - history.Length) return null;
+        return history[(int)(id % history.Length)];
+    }
+
+    public string Health()
+    {
+        return $"{{\"ok\":true,\"published\":{published},\"waiting\":{Waiting},\"dropped\":{dropped}}}";
+    }
+}

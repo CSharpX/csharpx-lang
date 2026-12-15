@@ -91,6 +91,11 @@ impl Emitter {
             let (start, extra) = if io {
                 debug_assert!(!self.gc.suspends(id) && tokens == 32 && mask == 15 && count == 6);
                 ("csxx_task_start_http", String::new())
+            } else if f.source.as_ref().is_some_and(|(name, _)| {
+                name.strip_prefix(crate::stdlib::LISTENER) == Some(".AcceptCoreAsync")
+            }) {
+                debug_assert!(!self.gc.suspends(id) && tokens == 4 && mask == 0 && count == 3);
+                ("csxx_task_start_accept", String::new())
             } else if shared != 0 {
                 (
                     "csxx_task_start_shared",

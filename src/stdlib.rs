@@ -122,6 +122,10 @@ pub fn types() -> HashSet<String> {
         DICTIONARY,
         QUEUE,
         BLOCKING,
+        CHANNEL,
+        CHANNEL_READER,
+        CHANNEL_WRITER,
+        CHANNEL_CLOSED,
         ENCODING,
         TASK,
         THREAD,
@@ -151,8 +155,21 @@ pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
 pub const QUEUE: &str = "System.Collections.Concurrent.ConcurrentQueue";
 pub const BLOCKING: &str = "System.Collections.Concurrent.BlockingCollection";
 
+pub const CHANNEL: &str = "System.Threading.Channels.Channel";
+pub const CHANNEL_READER: &str = "System.Threading.Channels.ChannelReader";
+pub const CHANNEL_WRITER: &str = "System.Threading.Channels.ChannelWriter";
+pub const CHANNEL_CLOSED: &str = "System.Threading.Channels.ChannelClosedException";
+pub const CHANNEL_FACTORY: &str = "System.Threading.Channels.Channel#factory";
+
+pub fn is_channel(name: &str) -> bool {
+    matches!(
+        name.split('<').next(),
+        Some(CHANNEL | CHANNEL_READER | CHANNEL_WRITER)
+    )
+}
+
 pub fn is_queue(name: &str) -> bool {
-    matches!(name.split('<').next(), Some(QUEUE | BLOCKING))
+    is_channel(name) || matches!(name.split('<').next(), Some(QUEUE | BLOCKING))
 }
 
 pub fn is_blocking_collection(name: &str) -> bool {
@@ -166,7 +183,9 @@ pub fn queue_property(
 ) -> Option<(crate::hir::QueueProperty, crate::ast::Type)> {
     use crate::{ast::Type, hir::QueueProperty::*};
     match (name.split('<').next()?, field) {
-        (QUEUE | BLOCKING, "Count") => Some((Count, Type::Int)),
+        (QUEUE | BLOCKING | CHANNEL_READER, "Count") => Some((Count, Type::Int)),
+        (CHANNEL_READER, "CanCount" | "CanPeek") => Some((Supported, Type::Bool)),
+        (CHANNEL_READER, "Completion") => Some((Completion, Type::Task(Box::new(Type::Void)))),
         (QUEUE, "IsEmpty") => Some((Count, Type::Bool)),
         (BLOCKING, "BoundedCapacity") => Some((Capacity, Type::Int)),
         (BLOCKING, "IsAddingCompleted") => Some((AddingCompleted, Type::Bool)),
@@ -215,7 +234,12 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         .any(|name| required.contains(*name));
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
+    let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
+        .iter()
+        .any(|name| required.contains(*name));
     let tasks = http
+        || listener
+        || channels
         || streams
         || required.contains(ASYNC_DISPOSABLE)
         || [TASK, THREAD, TOKEN, TOKEN_SOURCE, CANCELED]
@@ -298,6 +322,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/ConcurrentQueue.csxx"),
         ),
         (
+            CHANNEL,
+            "stdlib/Channel.csxx",
+            include_str!("../stdlib/Channel.csxx"),
+        ),
+        (
             BLOCKING,
             "stdlib/BlockingCollection.csxx",
             include_str!("../stdlib/BlockingCollection.csxx"),
@@ -308,6 +337,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
+            || channels && name == CHANNEL
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
             || required.contains(BLOCKING) && matches!(name, DISPOSABLE | EXCEPTION)
@@ -319,6 +349,15 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         // The reserved System namespace cannot be provided by user code.
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
+            // Keep the C# spelling of both Channel declarations in the
+            // library. Give only the static factory a private compiler name.
+            if name == CHANNEL {
+                for class in &mut file.classes {
+                    if class.static_class && class.name == "Channel" {
+                        class.name.push_str("#factory");
+                    }
+                }
+            }
             for ty in file
                 .classes
                 .iter_mut()

@@ -22,6 +22,45 @@ fn profiles(source: &str, expected: &str) {
 }
 
 #[test]
+fn collection_elements_supply_bounds_before_overload_selection() {
+    profiles(
+        include_str!("compatibility/match/collection_inference.csxx"),
+        "1\n1\n5000000000\n2\n0\ngeneric\nbyte\n4\n5\n7\n3\n35\n5\n0\n4\n10\n2\n",
+    );
+}
+
+#[test]
+fn contextual_overloads_infer_from_independent_return_expressions() {
+    profiles(
+        include_str!("compatibility/match/overload_inference.csxx"),
+        "5\n22\n4\n17\n20\n4\n4\n3\n5000000000\n3\n5000000000\nlong\n5\n8\n4\n5\ntwo\n42\n",
+    );
+}
+
+#[test]
+fn channel_reads_project_item_types_into_contextual_calls() {
+    profiles(
+        r#"using System;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+var queue = Channel.CreateBounded<string>(1);
+await queue.Writer.WriteAsync("verified");
+if (!queue.Reader.TryRead(out var actual)) return 1;
+Console.WriteLine(C.Map(actual, x => x.Length));
+await queue.Writer.WriteAsync("correct");
+Console.WriteLine(C.Map(await queue.Reader.ReadAsync(), x => x.Length));
+queue.Writer.Complete();
+return 0;
+
+static class C
+{
+    public static U Map<T, U>(T data, Func<T, U> reader) => reader(data);
+}"#,
+        "8\n7\n",
+    );
+}
+
+#[test]
 fn inferred_calls_and_explicit_overloads() {
     profiles(
         include_str!("compatibility/match/inference.csxx"),
@@ -210,6 +249,34 @@ fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declaratio
     let dir = tempfile::tempdir().unwrap();
     for (code, source) in [
         (
+            "CSXX2008",
+            include_str!("compatibility/reject/ambiguous_lambda.csxx"),
+        ),
+        (
+            "CSXX2014",
+            include_str!("compatibility/reject/empty_bounds.csxx"),
+        ),
+        (
+            "CSXX2014",
+            "C.Take([1, true]); class C { public static void Take<T>(T[] data) {} }",
+        ),
+        (
+            "CSXX2014",
+            "C.Take([null, default]); class C { public static void Take<T>(T[] data) {} }",
+        ),
+        (
+            "CSXX2014",
+            "C.Take([1, 2]); class C { public static void Take<T>(T data) {} }",
+        ),
+        (
+            "CSXX2014",
+            "C.Take(new int[1], 2L); class C { public static void Take<T>(T[] data, T other) {} }",
+        ),
+        (
+            "CSXX2003",
+            "using System; C.Bump(1, n => 5L); class C { public static T Bump<T>(T n, Func<T,T> f) => f(n); }",
+        ),
+        (
             "CSXX2014",
             "G<Loop> g = null; interface I {} class G<T> where T : I {} class Loop : Loop, Loop {}",
         ),
@@ -376,7 +443,8 @@ fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declaratio
             "using System.Threading.Tasks; C.Echo(new int[1]); class C { public static async Task<T> Echo<T>(T x) => x; }",
         ),
     ] {
-        fs::write(dir.path().join("Invalid.csxx"), source).unwrap();
+        let source = source.replace('\n', " ");
+        fs::write(dir.path().join("Invalid.csxx"), &source).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
             .current_dir(dir.path())
             .args(["check", "Invalid.csxx"])

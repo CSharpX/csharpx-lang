@@ -397,14 +397,31 @@ impl<'a> Rewrite<'a> {
                         "{loc}: error CSXX2008: '{first}' refers to a method"
                     );
                 }
+                let factory = call_parts(name).is_some_and(|(owner, method)| {
+                    owner == crate::stdlib::CHANNEL_FACTORY
+                        && matches!(method, "CreateBounded" | "CreateUnbounded")
+                });
                 if let E::GenericCall(name, types, args) = &mut expr.kind {
                     for ty in types.iter_mut() {
                         self.ty(loc, ty)?;
+                    }
+                    if factory {
+                        // Validate the element at the call site, before the
+                        // factory's embedded return type is specialized.
+                        let Some(&id) = self.expansion.type_templates.get(crate::stdlib::CHANNEL)
+                        else {
+                            bail!("{loc}: error CSXX2008: unresolved channel factory");
+                        };
+                        self.expansion.request(id, types.clone(), loc)?;
                     }
                     if name == "System.Text.Json.JsonSerializer.Deserialize" {
                         let suffix = json_target(loc, types, self.expansion)?;
                         expr.kind = E::Call(format!("{name}{suffix}"), mem::take(args));
                     }
+                } else if factory {
+                    bail!(
+                        "{loc}: error CSXX2014: specify the Channel factory's element type explicitly"
+                    );
                 }
             }
             E::This

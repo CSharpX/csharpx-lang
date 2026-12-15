@@ -1,0 +1,9 @@
+using System;
+
+Console.WriteLine(C.Apply(x => x));
+
+static class C
+{
+    public static int Apply(Func<int, int> f) => f(1);
+    public static string Apply(Func<string, string> f) => f("x");
+}

@@ -88,9 +88,9 @@ static void ownership(void) {
     Listener *owner = listener_new(server[0], 1, 42);
     Listener *first = listener_attach(owner, 0, client[0], 5000);
     Text *type = listener_text("text/plain");
-    assert(csxx_listener_reply(owner, owner, 200, type, NULL));
+    assert(csxx_listener_reply(owner, owner, 200, type, NULL, 0));
     assert(owner->sockets->clients[0] == client[0]);
-    assert(csxx_listener_reply(owner, first, 200, listener_text("text/plain\r\nx: y"), NULL));
+    assert(csxx_listener_reply(owner, first, 200, listener_text("text/plain\r\nx: y"), NULL, 0));
     assert(owner->sockets->clients[0] == NO_SOCKET);
     close(client[1]);
 
@@ -98,10 +98,10 @@ static void ownership(void) {
     // produces a recoverable write failure and releases only its own slot.
     pair(client);
     Listener *second = listener_attach(owner, 0, client[0], 5000);
-    assert(csxx_listener_reply(owner, first, 200, type, NULL));
+    assert(csxx_listener_reply(owner, first, 200, type, NULL, 0));
     assert(owner->sockets->clients[0] == client[0]);
     close(client[1]);
-    assert(csxx_listener_reply(owner, second, 200, type, NULL));
+    assert(csxx_listener_reply(owner, second, 200, type, NULL, 0));
     assert(owner->sockets->clients[0] == NO_SOCKET);
 
     pair(client);
@@ -141,11 +141,11 @@ static void pending_responses(void) {
     while (send(blocked[0], block, sizeof block, MSG_NOSIGNAL) > 0) {}
     assert(listener_retry());
     Text *type = listener_text("text/plain");
-    Text *error = csxx_listener_reply(owner, slow, 200, type, NULL);
+    Text *error = csxx_listener_reply(owner, slow, 200, type, NULL, 0);
     assert(error && strstr(error->data, "timed out"));
     assert(owner->sockets->clients[1] == NO_SOCKET);
     close(blocked[1]);
-    assert(!csxx_listener_reply(owner, ready, 204, type, NULL));
+    assert(!csxx_listener_reply(owner, ready, 204, type, NULL, 0));
     close(healthy[1]);
 
     // Stop may precede the collector and makes all retained contexts stale.
@@ -155,7 +155,7 @@ static void pending_responses(void) {
     csxx_listener_stop(owner);
     assert(fcntl(server[0], F_GETFD) < 0 && errno == EBADF);
     assert(fcntl(healthy[0], F_GETFD) < 0 && errno == EBADF);
-    assert(csxx_listener_reply(owner, ready, 200, type, NULL));
+    assert(csxx_listener_reply(owner, ready, 200, type, NULL, 0));
     csxx_gc_collect(NULL);
     close(healthy[1]);
     close(server[1]);

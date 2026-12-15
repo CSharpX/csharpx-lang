@@ -1,6 +1,8 @@
 //! Propagate source types only where an anonymous function or an extension
 //! method needs a target before generic specialization.
+use super::arguments::{collection_item, finish_collection};
 use super::*;
+use crate::generics::Evidence;
 
 impl Context<'_> {
     fn variable(&self, id: &str, at: &Loc) -> Option<(Expr, Option<Type>)> {
@@ -274,7 +276,7 @@ impl Context<'_> {
             && self.vars.get(id).is_some_and(|b| b.shared && !b.cell)
         {
             bail!(
-                "{}: error CSXX2027: cannot reassign a captured array, cancellation token or concurrent queue",
+                "{}: error CSXX2027: cannot reassign a captured array, cancellation token, concurrent queue or channel",
                 e.loc
             )
         }
@@ -370,7 +372,7 @@ impl Context<'_> {
         // Bind ordinary values first, including values after a lambda in
         // source order. This pass never changes the order of evaluation.
         let mut deferred = Vec::new();
-        let mut values = vec![None; args.len()];
+        let mut values = vec![Evidence::None; args.len()];
         for (i, arg) in args.iter_mut().enumerate() {
             let kind = ungroup(arg);
             let group = match kind {
@@ -395,6 +397,34 @@ impl Context<'_> {
                 }
                 _ => None,
             };
+            if matches!(arg.qualifier, Some(Qualifier::Collection))
+                && let E::NewArray(None, None, items) = &mut arg.kind
+            {
+                let expected = target.as_ref().and_then(collection_item);
+                let mut elements = vec![];
+                for item in items {
+                    if matches!(item.kind, E::Default(None)) {
+                        continue;
+                    }
+                    if let Some(actual) = self.expr(item, expected)?
+                        && !elements.contains(&actual)
+                    {
+                        elements.push(actual);
+                    }
+                }
+                if explicit.is_empty() {
+                    for (s, map) in &mut candidates {
+                        if let Some(t) = collection_item(&s.params[i]) {
+                            for actual in &elements {
+                                self.catalog
+                                    .bind(t, actual, &s.generics, map, Variance::Out);
+                            }
+                        }
+                    }
+                }
+                values[i] = Evidence::Elements(elements);
+                continue;
+            }
             let mut actual = self.expr(arg, target.as_ref())?;
             // Even before T is fixed, a vector or list supplies the element
             // type of IEnumerable<T>. Keep the original shape if another
@@ -414,31 +444,23 @@ impl Context<'_> {
                 *arg = super::linq::source(&at, value, t, &item)?;
                 actual = Some(named(stdlib::SEQUENCE, vec![item]));
             }
-            values[i] = actual;
             if explicit.is_empty()
-                && let Some(actual) = &values[i]
+                && let Some(actual) = &actual
             {
                 for (s, map) in &mut candidates {
                     self.catalog
                         .bind(&s.params[i], actual, &s.generics, map, Variance::Out);
                 }
             }
+            values[i] = actual.map_or(Evidence::None, Evidence::Value);
         }
-        if candidates.len() > 1 {
-            let exact = |(s, map): &(Signature, SourceBounds)| {
-                s.params
-                    .iter()
-                    .zip(&values)
-                    .filter(|(formal, actual)| {
-                        actual
-                            .as_ref()
-                            .is_some_and(|ty| *ty == substitute(formal, map))
-                    })
-                    .count()
-            };
-            let best = candidates.iter().map(exact).max().unwrap();
-            candidates.retain(|c| exact(c) == best);
-        }
+        self.select_context(
+            args,
+            &values,
+            &deferred,
+            explicit.is_empty(),
+            &mut candidates,
+        )?;
         while !deferred.is_empty() {
             // A ready lambda's output may supply the input type of another
             // lambda, even when that second lambda appears first in source.
@@ -479,6 +501,24 @@ impl Context<'_> {
                     if candidates.iter().any(exact) {
                         candidates.retain(exact);
                     }
+                }
+            }
+        }
+        // Feed an inferred out variable into later lambdas. The binder
+        // still owns its declaration and definite-assignment checks.
+        for (i, arg) in args.iter_mut().enumerate() {
+            if matches!(values[i], Evidence::Elements(_)) {
+                finish_collection(arg, i, &candidates)?;
+            }
+            if let E::OutVar(None, id) = &arg.kind {
+                let mut targets = candidates
+                    .iter()
+                    .map(|(s, map)| self.catalog.contextual(&s.params[i], &s.generics, map));
+                if let Some(Some(Type::ByRef(ty, true))) = targets.next()
+                    && targets.all(|other| matches!(other, Some(Type::ByRef(t, true)) if t == ty))
+                    && let Some(var) = self.vars.get_mut(id)
+                {
+                    var.ty = Some(*ty);
                 }
             }
         }
@@ -617,6 +657,7 @@ impl Context<'_> {
                 params: inputs,
                 result: ret,
                 generics: vec![],
+                rules: vec![],
                 instance: true,
             }];
         }

@@ -1,0 +1,62 @@
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+using var server = new HttpListener();
+try { server.GetContextAsync(); return 1; } catch (HttpListenerException error) {}
+server.Start(0);
+server.TimeoutMilliseconds = 10;
+try { await server.GetContextAsync(); return 2; }
+catch (HttpListenerException error) { if (!error.Message.Contains("timed out")) return 3; }
+server.TimeoutMilliseconds = 10000;
+var client = new HttpClient();
+var stop = new CancellationTokenSource();
+var first = server.GetContextAsync(stop.Token);
+var second = server.GetContextAsync();
+await Task.Delay(1);
+stop.Cancel();
+try { await first; return 4; } catch (OperationCanceledException cancel) {}
+try { await server.GetContextAsync(stop.Token); return 5; } catch (OperationCanceledException cancel) {}
+if (second.IsCompleted) return 6;
+var call = client.GetAsync($"http://127.0.0.1:{server.Port}/ready");
+var context = await second;
+await context.Response.CloseAsync("live");
+if ((await call).Body != "live") return 7;
+try { await context.Response.CloseAsync("again"); return 8; } catch (HttpListenerException error) {}
+var stale = server.GetContextAsync();
+server.Stop();
+server.Start(0);
+try { await stale; return 9; } catch (HttpListenerException error) {}
+var url = $"http://127.0.0.1:{server.Port}/fresh";
+for (int i = 0; i < 24; i++) {
+    var incoming = server.GetContextAsync();
+    var request = client.PostAsync(url, new StringContent("payload " + i));
+    var received = await incoming;
+    if (received.Request.Body != "payload " + i) return 10;
+    if (i % 3 == 0) {
+        try { await received.Response.CloseAsync("canceled", stop.Token); return 11; }
+        catch (OperationCanceledException cancel) {}
+    } else if (i % 3 == 1) {
+        received.Response.ContentType = "text/plain\r\ninvalid";
+        try { await received.Response.CloseAsync(""); return 12; }
+        catch (HttpListenerException error) {}
+    } else {
+        await received.Response.CloseAsync(received.Request.Body);
+        if ((await request).Body != "payload " + i) return 13;
+        continue;
+    }
+    try { await request; return 14; } catch (HttpRequestException error) {}
+}
+string tooLarge = "x";
+for (int i = 0; i < 23; i++) tooLarge += tooLarge;
+var excess = client.PostAsync(url, new StringContent("large"));
+var response = (await server.GetContextAsync()).Response;
+try { response.AddHeader("Allow", "GET\r\nX: value"); return 15; } catch (HttpListenerException error) {}
+try { response.AddHeader("Other", "value"); return 16; } catch (NotSupportedException error) {}
+try { await response.CloseAsync(tooLarge + "!"); return 17; }
+catch (HttpListenerException error) { if (!error.Message.Contains("8 MiB")) return 18; }
+try { await excess; return 19; } catch (HttpRequestException error) {}
+Console.WriteLine("recovered");
+return 0;

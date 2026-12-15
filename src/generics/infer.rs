@@ -17,6 +17,15 @@ impl fmt::Display for Required {
 
 impl std::error::Error for Required {}
 
+/// A collection expression has no intrinsic array type. Unlike a typed
+/// array it supplies lower bounds, separately for each of its elements.
+#[derive(Clone)]
+pub(crate) enum Evidence {
+    Value(Type),
+    Elements(Vec<Type>),
+    None,
+}
+
 impl Expansion {
     pub(super) fn bind(
         &mut self,
@@ -123,7 +132,7 @@ impl Expansion {
     pub(crate) fn infer(
         &self,
         method: &Method,
-        args: &[Option<Type>],
+        args: &[Evidence],
         bases: &HashMap<String, HashSet<String>>,
         implicit: impl Fn(&Type, &Type) -> bool,
     ) -> Option<Vec<Type>> {
@@ -134,8 +143,20 @@ impl Expansion {
             bounds: vec![vec![]; method.type_params.len()],
         };
         for ((_, formal, _), actual) in method.params.iter().zip(args) {
-            if let Some(actual) = actual {
-                inference.collect(formal, actual, Out);
+            match actual {
+                Evidence::Value(value) => inference.collect(formal, value, Out),
+                Evidence::Elements(values) => {
+                    let formal = match formal {
+                        Type::Annotated(inner) => inner.as_ref(),
+                        other => other,
+                    };
+                    if let Type::Array(item) = formal {
+                        for value in values {
+                            inference.collect(item, value, Out);
+                        }
+                    }
+                }
+                Evidence::None => {}
             }
         }
         inference
@@ -189,7 +210,10 @@ impl Inference<'_> {
             (Type::Annotated(inner), _) => self.collect(inner, actual, direction),
             (Type::Struct(name), _) if !matches!(actual, Type::ByRef(..)) => {
                 if let Some(i) = self.parameters.iter().position(|p| p == name) {
-                    self.bounds[i].push((actual.clone(), direction));
+                    let evidence = (actual.clone(), direction);
+                    if !self.bounds[i].contains(&evidence) {
+                        self.bounds[i].push(evidence);
+                    }
                 }
             }
             (Type::Array(a), Type::Array(b))
@@ -228,6 +252,41 @@ impl Inference<'_> {
             _ => {}
         }
     }
+}
+
+// If all closed parameter types tie, a non-generic method wins. Otherwise
+// compare the original parameter shapes, e.g. T[] is more specific than T.
+pub(crate) fn more_specific<'a>(
+    left: &[String],
+    right: &[String],
+    pairs: impl Iterator<Item = (&'a Type, &'a Type)>,
+) -> bool {
+    fn compare(a: &Type, b: &Type, left: &[String], right: &[String], seen: &mut [bool; 2]) {
+        match (a, b) {
+            (Type::Annotated(inner), other) => compare(inner, other, left, right, seen),
+            (other, Type::Annotated(inner)) => compare(other, inner, left, right, seen),
+            (Type::Array(a), Type::Array(b))
+            | (Type::Matrix(a), Type::Matrix(b))
+            | (Type::ByRef(a, _), Type::ByRef(b, _))
+            | (Type::Task(a), Type::Task(b)) => compare(a, b, left, right, seen),
+            (Type::Generic(_, a), Type::Generic(_, b)) => {
+                for (a, b) in a.iter().zip(b) {
+                    compare(a, b, left, right, seen);
+                }
+            }
+            _ => {
+                let ap = matches!(a,Type::Struct(name) if left.contains(name));
+                let bp = matches!(b,Type::Struct(name) if right.contains(name));
+                seen[0] |= !ap && bp;
+                seen[1] |= ap && !bp;
+            }
+        }
+    }
+    let mut seen = [false, false];
+    for (a, b) in pairs {
+        compare(a, b, left, right, &mut seen);
+    }
+    seen == [true, false]
 }
 
 // A generic signature is independent of its type parameter spellings and

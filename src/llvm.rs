@@ -825,9 +825,7 @@ impl Emitter {
 
         let mut right = self.expr(b);
         if matches!(lhs, Type::Class(n) if self.queue_identity(n)) && matches!(op, "==" | "!=") {
-            let eq = self.value(format_args!(
-                "call i32 @csxx_queue_equal(ptr {left}, ptr {right})"
-            ));
+            let eq = self.queue_equal(lhs, &left, &right);
             let pred = if op == "==" { "ne" } else { "eq" };
             return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
         }

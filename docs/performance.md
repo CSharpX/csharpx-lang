@@ -5,6 +5,33 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## Concurrent services and task groups in 0.18
+
+Build a Release compiler or pass a path to an extracted SDK. Use a quiet
+host, keep the worker count fixed and retain the JSON reports for comparison.
+
+```sh
+python3 benchmarks/concurrent_api.py --compiler target/release/csxx --requests 512 --output target/api.json
+python3 benchmarks/channels.py --compiler target/release/csxx --workers 1 --output target/channels.json
+python3 benchmarks/task_groups.py --compiler target/release/csxx --baseline /path/to/0.17/bin/csxx --output target/groups.json
+```
+
+- [ConcurrentApi](../benchmarks/concurrent_api.py) alternates one and
+  eight request slots in the same native executable. It checks every JSON
+  summary and report ID. These numbers include the cost of the Python
+  clients, loopback connections and parsing. They compare concurrency
+  settings within 0.18.
+- [Channels](../benchmarks/channels.py) compares direct asynchronous
+  operations, readiness notifications and a `BlockingCollection` retry
+  loop with `Task.Delay(1)`. The polling interval is part of this comparison.
+  A large speedup here cannot be extrapolated to all scheduler workloads.
+- [Task groups](../benchmarks/task_groups.py) compiles the same program
+  with two SDKs. Each process observes eight tasks and repeatedly groups
+  them with `WhenAny` and `WhenAll`. It checks the winning handle and
+  checksum. Two warm-ups precede 12 alternating runs per version. The
+  timer includes launch and exit. This isolates the already-completed
+  case. Tasks still in flight need the notification graph.
+
 ## File copy strategies in 0.17
 
 [The transfer benchmark](../benchmarks/transfers.py) compiles three Release

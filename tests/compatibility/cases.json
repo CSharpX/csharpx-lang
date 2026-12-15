@@ -1,5 +1,8 @@
 {
   "match": {
+    "collection_inference": { "stdout": "1\n1\n5000000000\n2\n0\ngeneric\nbyte\n4\n5\n7\n3\n35\n5\n0\n4\n10\n2\n" },
+    "overload_inference": { "stdout": "5\n22\n4\n17\n20\n4\n4\n3\n5000000000\n3\n5000000000\nlong\n5\n8\n4\n5\ntwo\n42\n" },
+    "channels": { "stdout": "range\nTrue\nTrue\nTrue\nFalse\nfirst\n1\nFalse\nfirst\nTrue\nFalse\nFalse\nFalse\nnext\nTrue\nFalse\nclosed\n0\n11\n11\n22\ncancel\n5000000000\n" },
     "async_streams": { "stdout": "4\nexists\n4\n4\n255\n3\n7\n7\ncancel\n0\nFalse\n7\n8\n" },
     "bounded_queue": { "stdout": "range\n-1\n2\nTrue\nFalse\n2\none\nTrue\nTrue\nFalse\nclosed\ntwo\nthree\nTrue\nFalse\ndisposed\none\n" },
     "async_disposal": { "stdout": "True\nFalse\nFalse\n42\nFalse\nTrue\nbody\nFalse\n" },
@@ -55,6 +58,10 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "ambiguous_collection": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "ambiguous_lambda": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "empty_bounds": { "roslyn": "CS0411", "csxx": "CSXX2014" },
+    "channel_output": { "roslyn": "CS1503", "csxx": "CSXX2021" },
     "bounded_output": { "roslyn": "CS1503", "csxx": "CSXX2021" },
     "using_assignment": { "roslyn": "CS1656", "csxx": "CSXX2010" },
     "using_type": { "roslyn": "CS1674", "csxx": "CSXX2003" },

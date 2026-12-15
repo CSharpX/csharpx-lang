@@ -158,6 +158,7 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
+        channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
     };
     let ir = llvm::emit(&program, !options.release && !cfg!(windows));
     let path = tools::build(&project, &ir, options.release, features)?;

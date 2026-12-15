@@ -36,7 +36,10 @@ impl Emitter {
             }
             return object;
         }
-        let object = if crate::stdlib::is_queue(name) {
+        // Channel<T> itself stores two traced endpoint references.
+        let object = if crate::stdlib::is_queue(name)
+            && name.split('<').next() != Some(crate::stdlib::CHANNEL)
+        {
             debug_assert!(fields.is_empty());
             self.value(format_args!("call ptr @csxx_queue_new(i64 {tag})"))
         } else {

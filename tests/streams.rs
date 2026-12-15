@@ -159,12 +159,8 @@ fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
             "CSXX2003",
         ),
         (
-            "P.Run([]); class P { public static void Run(byte[] x) {} public static void Run(int[] x) {} }",
-            "CSXX1002",
-        ),
-        (
-            "P.Run([1]); class P { public static void Run<T>(T[] x) {} public static void Run(byte[] x) {} }",
-            "CSXX1002",
+            include_str!("compatibility/reject/ambiguous_collection.csxx"),
+            "CSXX2008",
         ),
         (
             "P.Run([1], null); class P { public static void Run(byte[] x, P y) {} public static void Run(byte[] x, string y) {} }",

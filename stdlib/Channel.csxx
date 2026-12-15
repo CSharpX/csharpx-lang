@@ -1,0 +1,67 @@
+using System.Threading.Tasks;
+
+namespace System.Threading.Channels;
+
+public static class Channel
+{
+    public static Channel<T> CreateBounded<T>(int capacity)
+    {
+        if (capacity < 0) throw new System.ArgumentOutOfRangeException("capacity");
+        return new Channel<T>(capacity);
+    }
+
+    public static Channel<T> CreateUnbounded<T>() => new Channel<T>(-1);
+}
+
+public sealed class ChannelClosedException : System.InvalidOperationException
+{
+    public ChannelClosedException() : base("The channel has been closed.") {}
+}
+
+public sealed class Channel<T>
+{
+    public ChannelReader<T> Reader { get; }
+    public ChannelWriter<T> Writer { get; }
+
+    internal Channel(int capacity)
+    {
+        Reader = new ChannelReader<T>(capacity);
+        Writer = new ChannelWriter<T>(Reader);
+    }
+}
+
+public sealed class ChannelReader<T>
+{
+    internal ChannelReader(int capacity) => Intrinsic.ChannelInit(capacity);
+
+    public bool TryRead(out T item) => Intrinsic.QueuePop(out item);
+    public bool TryPeek(out T item) => Intrinsic.QueuePeek(out item);
+
+    public Task<T> ReadAsync() => Intrinsic.ChannelRead();
+    public Task<bool> WaitToReadAsync() => Intrinsic.ChannelReadable();
+
+    public Task<T> ReadAsync(CancellationToken cancellationToken)
+        => Intrinsic.ChannelRead(cancellationToken);
+    public Task<bool> WaitToReadAsync(CancellationToken cancellationToken)
+        => Intrinsic.ChannelReadable(cancellationToken);
+}
+
+public sealed class ChannelWriter<T>
+{
+    internal ChannelWriter(ChannelReader<T> reader) => Intrinsic.ChannelBind(reader);
+
+    public bool TryWrite(T item) => Intrinsic.QueuePush(item);
+    public bool TryComplete() => Intrinsic.ChannelComplete();
+    public void Complete()
+    {
+        if (!TryComplete()) throw new System.InvalidOperationException("The channel has been closed.");
+    }
+
+    public Task WriteAsync(T item) => Intrinsic.ChannelWrite(item);
+    public Task<bool> WaitToWriteAsync() => Intrinsic.ChannelWritable();
+
+    public Task WriteAsync(T item, CancellationToken cancellationToken)
+        => Intrinsic.ChannelWrite(item, cancellationToken);
+    public Task<bool> WaitToWriteAsync(CancellationToken cancellationToken)
+        => Intrinsic.ChannelWritable(cancellationToken);
+}

@@ -23,6 +23,31 @@ impl<'a> Checker<'a> {
         // definite assignment sees the write even when the queue is empty.
         let mut values = vec![self.this(loc)?];
         let (op, ty) = match (name, args) {
+            ("ChannelInit", [capacity]) => {
+                values.push(self.value_as(capacity, Int)?);
+                (Builtin::ChannelInit, Void)
+            }
+            ("ChannelBind", [reader]) => {
+                values.push(self.expr(reader)?);
+                (Builtin::ChannelBind, Void)
+            }
+            ("ChannelComplete", []) => (Builtin::ChannelComplete, Bool),
+            ("ChannelRead" | "ChannelWrite" | "ChannelReadable" | "ChannelWritable", _) => {
+                use crate::hir::ChannelOp;
+                let op = match name {
+                    "ChannelRead" => ChannelOp::Read,
+                    "ChannelWrite" => ChannelOp::Write,
+                    "ChannelReadable" => ChannelOp::Readable,
+                    _ => ChannelOp::Writable,
+                };
+                for arg in args {
+                    values.push(self.expr(arg)?);
+                }
+                (
+                    Builtin::ChannelAsync(op),
+                    self.definition.method.ret.clone(),
+                )
+            }
             ("QueuePush", [value]) => {
                 values.push(self.expr(value)?);
                 (Builtin::QueuePush, self.definition.method.ret.clone())

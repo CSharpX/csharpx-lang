@@ -1,0 +1,54 @@
+using System;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+try { Channel.CreateBounded<byte>(-1); }
+catch (ArgumentOutOfRangeException error) { Console.WriteLine("range"); }
+Channel<string> channel = Channel.CreateBounded<string>(1);
+ChannelReader<string> reader = channel.Reader;
+ChannelWriter<string> writer = channel.Writer;
+Task completion = reader.Completion;
+Console.WriteLine(reader.CanCount && reader.CanPeek);
+var readable = reader.WaitToReadAsync();
+Console.WriteLine(writer.TryWrite("first"));
+Console.WriteLine(await readable);
+Console.WriteLine(writer.TryWrite("full"));
+if (reader.TryPeek(out string peek)) Console.WriteLine(peek);
+Console.WriteLine(reader.Count);
+var write = writer.WriteAsync("next");
+Console.WriteLine(write.IsCompleted);
+Console.WriteLine(await reader.ReadAsync());
+await write;
+Console.WriteLine(writer.TryComplete());
+Console.WriteLine(writer.TryComplete());
+Console.WriteLine(await writer.WaitToWriteAsync());
+Console.WriteLine(completion.IsCompleted);
+if (reader.TryRead(out var next)) Console.WriteLine(next);
+await reader.Completion;
+Console.WriteLine(completion == reader.Completion);
+Console.WriteLine(await reader.WaitToReadAsync());
+try { await reader.ReadAsync(); }
+catch (ChannelClosedException error) { Console.WriteLine("closed"); }
+
+var direct = Channel.CreateBounded<int>(0);
+var waiting = direct.Writer.WaitToWriteAsync();
+var send = direct.Writer.WriteAsync(11);
+Console.WriteLine(direct.Reader.Count);
+if (direct.Reader.TryPeek(out var head)) Console.WriteLine(head);
+Console.WriteLine(await direct.Reader.ReadAsync());
+await send;
+var receive = direct.Reader.ReadAsync();
+if (await waiting) direct.Writer.TryWrite(22);
+Console.WriteLine(await receive);
+direct.Writer.Complete();
+
+var queue = System.Threading.Channels.Channel.CreateUnbounded<long>();
+var stop = new CancellationTokenSource();
+var pending = queue.Reader.ReadAsync(stop.Token);
+stop.Cancel();
+try { await pending; }
+catch (OperationCanceledException error) { Console.WriteLine("cancel"); }
+await queue.Writer.WriteAsync(5000000000L);
+queue.Writer.Complete();
+Console.WriteLine(await queue.Reader.ReadAsync());

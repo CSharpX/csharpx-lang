@@ -1,0 +1,439 @@
+// One process-wide poll loop serves the loopback listeners. Connection
+// progress never needs a parked compute thread or a file worker.
+#ifdef _WIN32
+typedef WSAPOLLFD ListenerPoll;
+#define LISTENER_IN POLLRDNORM
+#define LISTENER_OUT POLLWRNORM
+#else
+typedef struct pollfd ListenerPoll;
+#define LISTENER_IN POLLIN
+#define LISTENER_OUT POLLOUT
+#endif
+
+typedef enum { ACCEPTING, HEADERS, CONTINUE_WRITE, BODY, REPLY } ListenerPhase;
+typedef struct ListenerOp ListenerOp;
+struct ListenerOp {
+    ListenerOp *next;
+    Job *job;
+    CancelToken *token;
+    ListenerSockets *sockets;
+    ListenerSocket fd;
+    ListenerPhase phase;
+    int64_t deadline;
+    const char *error;
+    int slot, index, canceled, done;
+    int used, end, received, sent;
+    ListenerRequest request;
+    char *headers, *body;
+    char reply_headers[];
+};
+
+static struct {
+    TaskThread thread;
+    ListenerOp *head, *tail;
+    ListenerSocket signal[2];
+    int started, notified;
+} listener_loop;
+
+// Notifications coalesce under pool_lock. A cancellation cannot get lost
+// between checking a token and entering poll. Windows polls sockets only.
+static int listener_signals(ListenerSocket *ends) {
+#ifdef _WIN32
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data)) return 0;
+    struct sockaddr_in addresses[2] = {0};
+    for (int i = 0; i < 2; ++i) {
+        ends[i] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        struct sockaddr_in *a = &addresses[i];
+        a->sin_family = AF_INET;
+        a->sin_addr.s_addr = htonl(listener_address);
+        ListenerLength length = sizeof *a;
+        if (ends[i] == NO_SOCKET || bind(ends[i], (struct sockaddr *)a, length) ||
+            getsockname(ends[i], (struct sockaddr *)a, &length)) return 0;
+    }
+    for (int i = 0; i < 2; ++i)
+        if (connect(ends[i], (struct sockaddr *)&addresses[1-i], sizeof addresses[0])) return 0;
+#else
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, ends)) return 0;
+#endif
+    return listener_configure(ends[0]) && listener_configure(ends[1]);
+}
+
+static void listener_wake(void) {
+    if (!listener_loop.started || listener_loop.notified) return;
+    while (send(listener_loop.signal[1], "x", 1, 0) != 1)
+        if (!listener_retry()) FAIL("cannot wake HTTP listener");
+    listener_loop.notified = 1;
+}
+
+static int listener_send_some(ListenerOp *op, const char *data, int size) {
+    if (op->sent >= size) return 1;
+    int remaining = size - op->sent;
+    if (remaining > 65536) remaining = 65536;
+#ifdef _WIN32
+    int n = send(op->fd, data + op->sent, remaining, 0);
+#else
+    int n = (int)send(op->fd, data + op->sent, (size_t)remaining, MSG_NOSIGNAL);
+#endif
+    if (n > 0) op->sent += n;
+    else if (!n || !listener_retry()) op->error = "Could not write HTTP response.";
+    return op->sent == size;
+}
+
+static int listener_receive_some(ListenerOp *op, char *data, int size, int *count) {
+    int remaining = size - *count;
+    if (remaining > 65536) remaining = 65536;
+    int n = (int)recv(op->fd, data + *count, remaining, 0);
+    if (n > 0) *count += n;
+    else if (!n || !listener_retry()) op->error = "Incomplete HTTP request.";
+    return n > 0;
+}
+
+// Limit work per ready socket. A peer transferring a large body must
+// yield to other accepts, reads, writes and deadline notifications.
+static void listener_progress(ListenerOp *op) {
+    if (op->phase == REPLY) {
+        if (op->used) {
+            if (!listener_send_some(op, op->headers, op->used)) return;
+            op->used = op->sent = 0;
+        }
+        op->done = listener_send_some(op, op->body, op->request.length);
+        return;
+    }
+    if (op->phase == ACCEPTING) {
+        struct sockaddr_in address = {0};
+        ListenerLength length = sizeof address;
+        op->fd = accept(op->sockets->server, (struct sockaddr *)&address, &length);
+        if (op->fd == NO_SOCKET) {
+            if (!listener_retry()) op->error = "Could not accept HTTP connection.";
+            return;
+        }
+        if (address.sin_family != AF_INET || address.sin_addr.s_addr != htonl(listener_address) ||
+            !listener_configure(op->fd)) {
+            op->error = "Expected a loopback HTTP connection.";
+            return;
+        }
+        op->headers = malloc(HEADER_LIMIT);
+        if (!op->headers) {
+            op->error = "Cannot allocate HTTP headers.";
+            return;
+        }
+        op->end = 3;
+        op->phase = HEADERS;
+    }
+    if (op->phase == HEADERS) {
+        if (!listener_receive_some(op, op->headers, HEADER_LIMIT, &op->used)) return;
+        while (op->end < op->used && memcmp(op->headers + op->end - 3, "\r\n\r\n", 4))
+            ++op->end;
+        if (op->end >= op->used) {
+            if (op->used == HEADER_LIMIT) op->error = "HTTP headers exceed 16 KiB.";
+            return;
+        }
+        ++op->end;
+        op->error = listener_headers(op->headers, op->end, &op->request);
+        if (op->error) return;
+        op->received = op->used - op->end;
+        if (op->received > op->request.length) {
+            op->error = "Unexpected bytes after HTTP request.";
+            return;
+        }
+        if (op->received == op->request.length) {
+            op->done = 1;
+            return;
+        }
+        op->body = malloc((size_t)op->request.length);
+        if (!op->body) {
+            op->error = "Cannot allocate HTTP request body.";
+            return;
+        }
+        memcpy(op->body, op->headers + op->end, (size_t)op->received);
+        op->phase = !op->received && op->request.expect_continue ? CONTINUE_WRITE : BODY;
+    }
+    if (op->phase == CONTINUE_WRITE) {
+        static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        if (!listener_send_some(op, interim, sizeof interim - 1)) return;
+        op->phase = BODY;
+    }
+    if (op->phase == BODY && listener_receive_some(op, op->body, op->request.length, &op->received))
+        op->done = op->received == op->request.length;
+}
+
+// Publish the reserved job once. The completion worker owns all subsequent
+// managed allocation, exception construction and UTF-8 decoding.
+static void listener_publish(ListenerOp *op) {
+    ListenerSockets *sockets = op->sockets;
+    if (op->slot >= 0) {
+        sockets->reserved[op->slot] = 0;
+        if (op->phase != REPLY) {
+            if (!--sockets->readers && sockets->stopped) listener_stop_sockets(sockets);
+            if (op->done && !op->error && !op->canceled) {
+                sockets->clients[op->slot] = op->fd;
+                op->fd = NO_SOCKET;
+            }
+        }
+    }
+    if (op->fd != NO_SOCKET) CLOSE_SOCKET(op->fd);
+    if (op->phase == REPLY && sockets) listener_unref(sockets);
+    op->job->external_result = op;
+    ready_job(op->job);
+}
+
+static void listener_poll_reserve(ListenerPoll **set, int *capacity, int need) {
+    if (*capacity >= need) return;
+    *capacity = need * 2;
+    ListenerPoll *larger = realloc(*set, (size_t)*capacity * sizeof **set);
+    if (!larger) FAIL("cannot allocate HTTP poll descriptors");
+    *set = larger;
+}
+
+#ifdef _WIN32
+static unsigned __stdcall listener_reactor(void *context) {
+#else
+static void *listener_reactor(void *context) {
+#endif
+    (void)context;
+    ListenerOp *active = NULL, **tail = &active;
+    ListenerPoll *set = NULL;
+    int capacity = 0, failed = 0;
+    uint64_t turn = 0;
+    for (;;) {
+        lock_pool();
+        if (listener_loop.notified) {
+            char signal;
+            if (recv(listener_loop.signal[0], &signal, 1, 0) == 1)
+                listener_loop.notified = 0;
+        }
+        if (listener_loop.head) {
+            *tail = listener_loop.head;
+            listener_loop.head = listener_loop.tail = NULL;
+        }
+        if (pool.stopping) {
+            unlock_pool();
+            break;
+        }
+        tail = &active;
+        while (*tail) {
+            ListenerOp *op = *tail;
+            if (!op->error) {
+                if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
+                else if (op->sockets->stopped || (listener_exiting && op->phase != REPLY))
+                    op->error = "HTTP listener is stopped.";
+                else if (task_now() >= op->deadline) op->error = "HTTP listener timed out.";
+                else if (failed) op->error = "HTTP listener socket error.";
+                else if (op->index < 0 || set[op->index].revents) {
+                    unlock_pool();
+                    listener_progress(op);
+                    lock_pool();
+                    if (op->sockets->stopped) op->error = "HTTP listener is stopped.";
+                }
+            }
+            if (op->done || op->error || op->canceled) {
+                *tail = op->next;
+                listener_publish(op);
+            } else tail = &op->next;
+        }
+        unlock_pool();
+        int count = 1, timeout = -1;
+        listener_poll_reserve(&set, &capacity, 1);
+        set[0] = (ListenerPoll){listener_loop.signal[0], LISTENER_IN, 0};
+        ++turn;
+        int64_t now = task_now();
+        for (ListenerOp *op = active; op; op = op->next) {
+            int64_t left = op->deadline - now;
+            if (timeout < 0 || left < timeout) timeout = left > 0 ? (int)left : 0;
+            ListenerSocket fd = op->fd;
+            if (op->phase == ACCEPTING) {
+                ListenerSockets *s = op->sockets;
+                if (s->poll_turn == turn) {
+                    op->index = s->poll_index;
+                    continue;
+                }
+                s->poll_turn = turn;
+                s->poll_index = count;
+                fd = s->server;
+            }
+            short events = op->phase == REPLY || op->phase == CONTINUE_WRITE
+                ? LISTENER_OUT : LISTENER_IN;
+            listener_poll_reserve(&set, &capacity, count + 1);
+            op->index = count;
+            set[count++] = (ListenerPoll){fd, events, 0};
+        }
+#ifdef _WIN32
+        int n = WSAPoll(set, (ULONG)count, timeout);
+#else
+        int n = poll(set, (nfds_t)count, timeout);
+#endif
+        failed = n < 0 && !listener_retry();
+    }
+    free(set);
+    return 0;
+}
+
+static void listener_submit(ListenerOp *op) {
+    if (!listener_loop.started) {
+        if (!listener_signals(listener_loop.signal)) FAIL("cannot initialize HTTP listener events");
+#ifdef _WIN32
+        listener_loop.thread = (HANDLE)_beginthreadex(NULL, 0, listener_reactor, NULL, 0, NULL);
+        if (!listener_loop.thread) FAIL("cannot start HTTP listener loop");
+#else
+        if (pthread_create(&listener_loop.thread, NULL, listener_reactor, NULL))
+            FAIL("cannot start HTTP listener loop");
+#endif
+        listener_loop.started = 1;
+    }
+    op->index = -1;
+    if (listener_loop.tail) listener_loop.tail->next = op;
+    else listener_loop.head = op;
+    listener_loop.tail = op;
+    listener_wake();
+}
+
+static void listener_shutdown(void) {
+    if (!listener_loop.started) return;
+    lock_pool();
+    listener_wake();
+    unlock_pool();
+#ifdef _WIN32
+    if (WaitForSingleObject(listener_loop.thread, INFINITE) != WAIT_OBJECT_0 ||
+        !CloseHandle(listener_loop.thread)) FAIL("cannot join HTTP listener loop");
+#else
+    if (pthread_join(listener_loop.thread, NULL)) FAIL("cannot join HTTP listener loop");
+#endif
+    CLOSE_SOCKET(listener_loop.signal[0]);
+    CLOSE_SOCKET(listener_loop.signal[1]);
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+// The launch ABI matches HttpListener.AcceptCoreAsync. Replace the incoming
+// handle before publication. The retained native table contains no GC roots.
+void *csxx_task_start_accept(TaskEntry entry, int32_t argc, const uint64_t *args,
+                             uint64_t text_mask, int32_t result_ref) {
+    if (argc != 3 || text_mask || !result_ref || !args || (int32_t)args[1] <= 0)
+        FAIL("invalid HTTP accept packet");
+    Listener *owner = live_listener((void *)(uintptr_t)args[0]);
+    if (!owner) FAIL("invalid HTTP accept handle");
+    Task *task = start_job(entry, 3, args, 0, 4, 0, 1, 1);
+    if (!task) return NULL;
+    Job *job = task->job;
+    Listener *alias = job_allocate(job, sizeof(Listener), GC_LISTENER);
+    alias->slot = LISTENER_SERVER;
+    alias->class_tag = owner->class_tag;
+    alias->port = owner->port;
+    alias->sockets = owner->sockets;
+    job->args[0] = (uintptr_t)alias;
+    job->peak = job->bytes;
+    ListenerOp *op = calloc(1, sizeof *op);
+    if (!op) FAIL("cannot allocate HTTP accept");
+    op->job = job;
+    op->sockets = alias->sockets;
+    op->token = (CancelToken *)(uintptr_t)job->args[2];
+    op->fd = NO_SOCKET;
+    op->deadline = task_now() + (int32_t)args[1];
+    lock_pool();
+    ++op->sockets->references;
+    op->slot = listener_slot(op->sockets);
+    if (op->slot < 0) {
+        op->error = "Close a pending HTTP response before accepting another.";
+    } else {
+        op->sockets->reserved[op->slot] = 1;
+        ++op->sockets->readers;
+    }
+    listener_submit(op);
+    unlock_pool();
+    return task;
+}
+
+void *csxx_listener_take(void *handle, void *data) {
+    ListenerOp *op = running_job ? running_job->external_result : NULL;
+    Listener *server = live_listener(handle);
+    Array *result = data;
+    if (!op || !server || op->sockets != server->sockets || !result ||
+        result->length != 5 || result->stride != sizeof(Text *)) FAIL("invalid HTTP completion");
+    running_job->external_result = NULL;
+    Text **parts = (Text **)result->data;
+    Listener *client = NULL;
+    if (op->error) parts[4] = listener_text(op->error);
+    else if (!op->canceled) {
+        parts[2] = decode_utf8(op->body ? op->body : op->headers + op->end, op->request.length, 0);
+        if (!parts[2]) {
+            listener_lock();
+            listener_close_client(op->sockets, op->slot);
+            listener_unlock();
+            parts[4] = listener_text("Invalid UTF-8 HTTP request body.");
+        } else {
+            parts[0] = listener_text(op->request.method);
+            parts[1] = listener_text(op->request.target);
+            parts[3] = listener_text(op->request.media);
+            client = allocate(sizeof(Listener), GC_LISTENER);
+            client->class_tag = server->class_tag;
+            client->slot = op->slot;
+            client->timeout = (int32_t)running_job->args[1];
+            client->sockets = server->sockets;
+            listener_lock();
+            ++client->sockets->references;
+            listener_unlock();
+        }
+    }
+    free(op->headers);
+    free(op->body);
+    free(op);
+    return client;
+}
+
+static uint64_t listener_finish_write(const uint64_t *args) {
+    ListenerOp *op = running_job->external_result;
+    running_job->external_result = NULL;
+    if (op->canceled) csxx_raise(args[3], listener_text("The operation was canceled."));
+    else if (op->error) csxx_raise(args[2], listener_text(op->error));
+    free(op);
+    return 0;
+}
+
+void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
+                                void *media, void *body, int32_t allow, void *token,
+                                uint64_t fault, uint64_t canceled) {
+    Listener *client = connection;
+    Listener *owner = live_listener(handle);
+    // Once admitted, every terminal path consumes the response. If denied,
+    // leave the connection intact so the caller can retry or close it.
+    // Reject oversized or malformed replies before copying their body to
+    // the job heap. The caller's strings are still private at this point.
+    char headers[MEDIA_LIMIT + 256];
+    int size = 0;
+    const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &size);
+    if (error || (token && csxx_cancelled(token))) body = NULL;
+    uint64_t args[] = {(uintptr_t)body, (uintptr_t)token, fault, canceled};
+    Task *task = start_job(listener_finish_write, 4, args, 1, 2, 0, 0, 1);
+    if (!task) return NULL;
+    ListenerOp *op = calloc(1, sizeof *op + (size_t)size);
+    if (!op) FAIL("cannot allocate HTTP reply");
+    op->job = task->job;
+    op->phase = REPLY;
+    op->slot = -1;
+    op->fd = NO_SOCKET;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[1];
+    Text *payload = (Text *)(uintptr_t)op->job->args[0];
+    op->body = payload ? payload->data : NULL;
+    op->request.length = payload ? payload->bytes : 0;
+    op->headers = op->reply_headers;
+    op->used = size;
+    op->error = error;
+    if (size) memcpy(op->headers, headers, (size_t)size);
+    lock_pool();
+    if (!owner || !client || client->object.kind != GC_LISTENER ||
+        client->sockets != owner->sockets || client->slot == LISTENER_SERVER) {
+        op->error = "HTTP request is no longer active.";
+    } else {
+        op->deadline = task_now() + client->timeout;
+        op->sockets = client->sockets;
+        op->slot = client->slot;
+        op->fd = op->sockets->clients[op->slot];
+        op->sockets->clients[op->slot] = NO_SOCKET;
+        op->sockets->reserved[op->slot] = 1;
+        client->sockets = NULL; // Transfer the client's reference to the loop.
+    }
+    listener_submit(op);
+    unlock_pool();
+    return task;
+}

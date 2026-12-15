@@ -1,0 +1,9 @@
+using System.Threading.Tasks;
+
+class Program
+{
+    static void Main()
+    {
+        await Task.Delay(1);
+    }
+}

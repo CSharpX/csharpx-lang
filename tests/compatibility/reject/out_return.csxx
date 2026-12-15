@@ -1,0 +1,9 @@
+return;
+
+class Values
+{
+    static void Set(bool condition, out int value)
+    {
+        if (condition) value = 1;
+    }
+}

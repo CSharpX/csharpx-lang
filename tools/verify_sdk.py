@@ -1,8 +1,10 @@
 """Smoke-test the host SDK directly from the ZIP created by package_sdk.py."""
 
+import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -43,7 +45,12 @@ def verify_payments(root, run):
 
 
 def verify(root):
-    compiler = root / "bin" / ("csxx.exe" if os.name == "nt" else "csxx")
+    executable = "csxx.exe" if os.name == "nt" else "csxx"
+    compiler = shutil.which(executable)
+    if not compiler or not (root / "bin" / executable).samefile(compiler):
+        raise SystemExit("PATH did not select the extracted compiler")
+    if any(p.name in {"bin", "obj"} for p in (root / "examples").rglob("*")):
+        raise SystemExit("SDK must contain source-only examples")
 
     def run(*args, expected=None, stdin=""):
         result = subprocess.run(
@@ -55,6 +62,10 @@ def verify(root):
         return result.stdout
 
     print(run("doctor"), end="")
+    # Build outside the installation so project discovery cannot see the checkout.
+    consumer = root.parent / "Clean consumer"
+    subprocess.run([compiler, "new", consumer.name], cwd=root.parent, check=True, timeout=30)
+    run("run", str(consumer), expected="Hello, CSharpX!\n")
     greeting = "Hello, CSharpX!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
@@ -127,13 +138,16 @@ def verify(root):
 
 
 def main():
-    version = subprocess.check_output(
-        [SDK_DIR.parent / "release" / ("csxx.exe" if os.name == "nt" else "csxx"), "--version"],
-        encoding="utf-8",
-    ).strip().split()[1]
-    host = next(line[6:] for line in subprocess.check_output(
-        ["rustc", "-vV"], encoding="utf-8").splitlines() if line.startswith("host: "))
-    archive = SDK_DIR / f"csharpx-sdk-{version}-{host}.zip"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", nargs="?", type=Path, help="Path to a host SDK ZIP")
+    args = parser.parse_args()
+    if args.archive:
+        archive = args.archive.resolve()
+    else:
+        archives = sorted(SDK_DIR.glob("csharpx-sdk-*.zip"), key=lambda p: p.stat().st_mtime_ns)
+        if not archives:
+            raise SystemExit("Build the SDK or specify an archive")
+        archive = archives[-1]
     with TemporaryDirectory(prefix="csxx-sdk-") as directory:
         with ZipFile(archive) as sdk:
             for entry in sdk.infolist():
@@ -141,7 +155,17 @@ def main():
                 # Python's ZIP extractor omits the executable bit on Unix.
                 if os.name != "nt" and not entry.is_dir():
                     path.chmod((entry.external_attr >> 16) & 0o777)
-        verify(Path(directory) / archive.stem)
+        root = Path(directory) / archive.stem
+        home = Path(directory) / "Fresh user"
+        home.mkdir()
+        # Keep the system compiler, linker and Windows SDK environment. Do not
+        # use a developer's CSharpX settings, native tool overrides or caches.
+        for key in list(os.environ):
+            if key.upper().startswith(("CSXX_", "CARGO_", "RUSTUP_", "DOTNET_", "NUGET_", "XDG_")):
+                del os.environ[key]
+        os.environ.update(HOME=str(home), USERPROFILE=str(home), XDG_CACHE_HOME=str(home / ".cache"),
+                          PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
+        verify(root)
     print(f"Verified {archive.name}")
 
 

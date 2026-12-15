@@ -113,6 +113,19 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if name == "IsCancellationRequested"
+            && let Type::Class(class) = &base.ty
+        {
+            if class == stdlib::TOKEN_SOURCE {
+                return self.member(loc, self.member(loc, base, "Token")?, name);
+            }
+            if class == stdlib::TOKEN {
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Builtin(crate::hir::Builtin::Cancelled, vec![base]),
+                });
+            }
+        }
         if let Type::Task(result) = &base.ty {
             return match name {
                 "IsCompleted" => Ok(Expr {

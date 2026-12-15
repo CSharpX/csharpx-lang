@@ -1,0 +1,7 @@
+Numbers.Pick(1, 1);
+
+static class Numbers
+{
+    public static void Pick(int x, long y) {}
+    public static void Pick(long x, int y) {}
+}

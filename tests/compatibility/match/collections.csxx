@@ -1,0 +1,15 @@
+using System;
+using System.Collections.Generic;
+
+var items = new List<string> { "tea", "tea", "coffee" };
+var counts = new Dictionary<string, int>();
+foreach (var item in items)
+{
+    counts.TryAdd(item, 0);
+    counts[item]++;
+}
+Console.WriteLine(counts["tea"]);
+Console.WriteLine(counts["coffee"]);
+int missing = 99;
+Console.WriteLine(counts.TryGetValue("water", out missing));
+Console.WriteLine(missing);

@@ -1,0 +1,37 @@
+# C# 14 differential tests
+
+Run from the repository root with Clang, Rust and a stable .NET 10 SDK on
+`PATH`. Only this optional suite needs .NET. It runs independently of
+`cargo test` and the native SDK build.
+
+```sh
+cargo build --locked
+python3 tools/verify_compat.py
+```
+
+The default compiler is `target/debug/csxx`. Pass `--compiler /path/to/csxx`
+to test a different build. The runner selects the newest installed stable
+10.0 SDK and its newest 10.0 reference pack, prints the versions and invokes
+Roslyn's `csc.dll` with `-langversion:14.0`. It uses local reference assemblies
+without a project file, implicit usings or a NuGet restore.
+
+Each fixture goes into separate temporary directories as byte-identical
+`Program.cs` and `Program.csxx` files. [cases.json](cases.json) records inputs,
+outputs, exit codes and diagnostic IDs.
+
+| Group | Coverage | Expected result |
+| --- | --- | --- |
+| [match](match) | Evaluation order and wrapping, CLI arguments and recursion, generic methods, struct copies, reference parameters, overloads and virtual dispatch, UTF-16 and embedded NUL, collections, JSON, awaited tasks and cancellation | Roslyn matches the recorded output. Both native Debug and Release executables match Roslyn. |
+| [reject](reject) | Syntax, local and `out` assignment, ambiguous calls, narrowing, overflow, writes to iteration variables and `await` in a synchronous method | Each compiler rejects the source with its recorded error ID. |
+| [unsupported](unsupported) | C# 14 null-conditional assignment, rectangular arrays and a lambda passed to `Task.Run` | Roslyn compiles and runs the program. `csxx check` reports the recorded error. These are known gaps. |
+
+Runtime comparisons include the exit status and both output streams as bytes.
+On Windows the runner converts CRLF pairs to LF. Default inputs and standard
+error are empty and the default exit code is zero. The task fixture observes
+results and a caught exception without relying on scheduling order. The
+cancellation fixture cancels the source before starting the delay and checks
+that both the delay and a direct token check raise `OperationCanceledException`.
+
+Add a `.csxx` file and a matching entry under its group in the manifest.
+When CSharpX gains a previously unsupported feature, move its fixture into
+`match` and remove its expected error ID.

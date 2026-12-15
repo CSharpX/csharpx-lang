@@ -1,0 +1,18 @@
+using System;
+
+class Program
+{
+    static int Main(string[] args)
+    {
+        int n = int.Parse(Console.ReadLine());
+        Console.WriteLine(args[0] + ": " + Factorial(n));
+        Console.Error.WriteLine(args[1]);
+        return 7;
+    }
+
+    static long Factorial(int n)
+    {
+        if (n <= 1) return 1;
+        return n * Factorial(n - 1);
+    }
+}

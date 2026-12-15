@@ -232,6 +232,8 @@ def main():
         files[f"stdlib/{path.name}"] = path
     files.update({
         "LICENSE": ROOT / "LICENSE",
+        "docs/compatibility.md": (ROOT / "docs/compatibility.md").read_bytes().replace(
+            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
         "docs/json.md": ROOT / "docs/json.md",
         "docs/tasks.md": ROOT / "docs/tasks.md",
         "docs/language.md": ROOT / "docs/language.md",

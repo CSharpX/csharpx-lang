@@ -52,9 +52,15 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Option<Expr>> {
-        use crate::stdlib::{HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER};
+        use crate::stdlib::{HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER, TOKEN, TOKEN_SOURCE};
         let string = Type::String;
         let native = match (self.definition.class.as_str(), name) {
+            (TOKEN_SOURCE, "Intrinsic.NewToken") => {
+                Some((B::NewToken, Type::Class(TOKEN.into()), vec![]))
+            }
+            (TOKEN_SOURCE, "Intrinsic.Cancel") => {
+                Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
+            }
             (HTTP_CLIENT, "Intrinsic.Send") => Some((
                 B::HttpSend,
                 Type::Array(Box::new(string.clone())),

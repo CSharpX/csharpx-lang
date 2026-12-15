@@ -12,6 +12,68 @@ enum { MAX_WORKERS = 128, MAX_TASK_ARGS = 64 };
 static atomic_int active_workers;
 typedef uint64_t (*TaskEntry)(const uint64_t *);
 
+// Cancellation shares only these atomics. Each managed wrapper owns one
+// reference, retained before launch and released by its own collector.
+// The native state never contains a managed reference or a stack address.
+typedef struct {
+    atomic_size_t references;
+    atomic_int cancelled;
+} CancelState;
+
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    CancelState *state;
+} CancelToken;
+
+_Static_assert(offsetof(CancelToken, class_tag) == offsetof(Instance, class_tag) &&
+               offsetof(CancelToken, state) == offsetof(Instance, data),
+               "cancellation token ABI mismatch");
+
+#ifdef CSXX_TEST_TASKS
+static atomic_size_t live_cancel_states;
+#endif
+
+void *csxx_cancel_new(uint64_t class_tag) {
+    CancelToken *token = allocate(sizeof(CancelToken), GC_TOKEN);
+    token->class_tag = class_tag;
+    token->state = malloc(sizeof(CancelState));
+    if (!token->state) FAIL("out of memory");
+    atomic_init(&token->state->references, 1);
+    atomic_init(&token->state->cancelled, 0);
+#ifdef CSXX_TEST_TASKS
+    atomic_fetch_add(&live_cancel_states, 1);
+#endif
+    return token;
+}
+
+static CancelToken *checked_token(void *value) {
+    Object *object = value;
+    if (!object || object->kind != GC_TOKEN) FAIL("expected a cancellation token");
+    return value;
+}
+
+void csxx_cancel(void *value) {
+    CancelState *state = checked_token(value)->state;
+    atomic_store_explicit(&state->cancelled, 1, memory_order_release);
+}
+
+int32_t csxx_cancelled(void *value) {
+    CancelState *state = checked_token(value)->state;
+    return atomic_load_explicit(&state->cancelled, memory_order_acquire);
+}
+
+static void release_token(Object *object) {
+    CancelState *state = ((CancelToken *)object)->state;
+    if (atomic_fetch_sub_explicit(&state->references, 1, memory_order_acq_rel) == 1) {
+#ifdef CSXX_TEST_TASKS
+        atomic_fetch_sub(&live_cancel_states, 1);
+#endif
+        free(state);
+    }
+}
+
 typedef struct {
     TaskEntry entry;
     atomic_int ready;
@@ -110,29 +172,50 @@ static void *run_task(void *context) {
     return 0;
 }
 
-static uint64_t copy_argument(Job *job, const Text *text) {
+static void *job_allocate(Job *job, size_t size, uint16_t kind) {
+    if (size > SIZE_MAX - job->bytes) FAIL("task arguments too large");
+    Object *copy = calloc(1, size);
+    if (!copy) FAIL("out of memory");
+    copy->kind = kind;
+    copy->size = size;
+    copy->next = job->objects;
+    job->objects = copy;
+    job->bytes += size;
+    return copy;
+}
+
+static uint64_t copy_string(Job *job, const Text *text) {
     if (!text) return 0;
     if (text->object.kind != GC_LITERAL && text->object.kind != GC_STRING)
         FAIL("expected a string task argument");
-    size_t size = sizeof(Text) + (size_t)text->bytes + 1;
-    if (size > SIZE_MAX - job->bytes) FAIL("task arguments too large");
-    Text *copy = calloc(1, size);
-    if (!copy) FAIL("out of memory");
-    copy->object.kind = GC_STRING;
-    copy->object.size = size;
-    copy->object.next = job->objects;
-    job->objects = &copy->object;
-    job->bytes += size;
+    Text *copy = job_allocate(job, sizeof(Text) + (size_t)text->bytes + 1, GC_STRING);
     copy->bytes = text->bytes;
     copy->units = text->units;
     memcpy(copy->data, text->data, (size_t)text->bytes);
     return (uint64_t)(uintptr_t)copy;
 }
 
-void *csxx_task_start(TaskEntry entry, int32_t argc, const uint64_t *args,
-                      uint64_t text_mask, int32_t result_ref) {
+static uint64_t copy_token(Job *job, void *value) {
+    if (!value) return 0;
+    CancelToken *source = checked_token(value);
+    // Preserve aliases if the same token appears in several argument slots.
+    for (Object *object = job->objects; object; object = object->next) {
+        if (object->kind == GC_TOKEN && ((CancelToken *)object)->state == source->state)
+            return (uint64_t)(uintptr_t)object;
+    }
+    CancelToken *copy = job_allocate(job, sizeof(CancelToken), GC_TOKEN);
+    copy->object.identity = source->object.identity;
+    copy->class_tag = source->class_tag;
+    copy->state = source->state;
+    atomic_fetch_add_explicit(&copy->state->references, 1, memory_order_relaxed);
+    return (uint64_t)(uintptr_t)copy;
+}
+
+void *csxx_task_start_tokens(TaskEntry entry, int32_t argc, const uint64_t *args,
+                             uint64_t text_mask, uint64_t token_mask, int32_t result_ref) {
     if (!entry || argc < 0 || argc > MAX_TASK_ARGS || (argc && !args) ||
-        (argc < MAX_TASK_ARGS && (text_mask >> argc)))
+        (text_mask & token_mask) ||
+        (argc < MAX_TASK_ARGS && ((text_mask | token_mask) >> argc)))
         FAIL("invalid task arguments");
     if (atomic_fetch_add(&active_workers, 1) >= MAX_WORKERS)
         FAIL("too many active tasks (limit 128)");
@@ -145,9 +228,13 @@ void *csxx_task_start(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->result_ref = result_ref;
     atomic_init(&job->ready, 0);
     for (int32_t i = 0; i < argc; ++i) {
-        job->args[i] = (text_mask & (UINT64_C(1) << i))
-            ? copy_argument(job, (const Text *)(uintptr_t)args[i])
-            : args[i];
+        uint64_t bit = UINT64_C(1) << i;
+        if (text_mask & bit)
+            job->args[i] = copy_string(job, (const Text *)(uintptr_t)args[i]);
+        else if (token_mask & bit)
+            job->args[i] = copy_token(job, (void *)(uintptr_t)args[i]);
+        else
+            job->args[i] = args[i];
     }
 #ifdef _WIN32
     init_streams();
@@ -160,6 +247,11 @@ void *csxx_task_start(TaskEntry entry, int32_t argc, const uint64_t *args,
     // Ask for collection at the next compiler-inserted safepoint.
     csxx_gc_due = 1;
     return task;
+}
+
+void *csxx_task_start(TaskEntry entry, int32_t argc, const uint64_t *args,
+                      uint64_t text_mask, int32_t result_ref) {
+    return csxx_task_start_tokens(entry, argc, args, text_mask, 0, result_ref);
 }
 
 static Task *checked_task(void *value) {

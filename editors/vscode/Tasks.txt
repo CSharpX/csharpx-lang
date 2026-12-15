@@ -1,6 +1,29 @@
 // CSharpX task and thread declarations for editor navigation.
+namespace System
+{
+    public sealed class OperationCanceledException : Exception
+    {
+        public OperationCanceledException();
+    }
+}
+
 namespace System.Threading
 {
+    public sealed class CancellationToken
+    {
+        private CancellationToken();
+        public bool IsCancellationRequested { get; }
+        public void ThrowIfCancellationRequested();
+    }
+
+    public sealed class CancellationTokenSource
+    {
+        public CancellationTokenSource();
+        public CancellationToken Token { get; }
+        public bool IsCancellationRequested { get; }
+        public void Cancel();
+    }
+
     public static class Thread
     {
         public static void Sleep(int milliseconds);
@@ -14,6 +37,7 @@ namespace System.Threading.Tasks
     {
         private Task();
         public static async Task Delay(int milliseconds);
+        public static async Task Delay(int milliseconds, CancellationToken token);
 
         // Action and Func<TResult> indicate a parameterless static method group.
         // Pass its name, for example Task.Run(Worker.Calculate).

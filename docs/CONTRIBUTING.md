@@ -115,3 +115,27 @@ Include the behavior change and test results in your pull request.
 [Open a bug report](https://github.com/CSharpX/csharpx-lang/issues/new?template=bug_report.yml)
 with a minimal example, the exact command, expected and actual results, and
 redacted `csxx doctor` output. Remove personal details, secrets and private code.
+
+## Preview release checks
+
+The CI release gate requires every host test job and the separate Roslyn
+compatibility job to succeed. A skipped, failed or canceled prerequisite
+keeps the gate closed. The workflow uploads preview artifacts for testing.
+It does not publish releases or change repository branch protection.
+
+- Every host runs `cargo test --locked`, including task transfer, HTTP,
+  cancellation, GC and exception regressions in native programs. The
+  [cancellation test](../tests/cancellation.rs) exercises normal and stress
+  collection in Debug and Release with a process deadline.
+- Linux runs the native heap harness under ASan and UBSan. macOS runs it
+  under TSan. These checks complement functional tests. They cover the
+  executed paths and cannot prove every scheduling interleaving safe.
+- Each host verifies the packaged ZIP with `python3 tools/verify_sdk.py PATH_TO_ZIP`.
+  The verifier uses a temporary home and a fresh extraction, selects the
+  packaged `csxx` on PATH, creates a consumer outside the SDK and builds the
+  bundled JSON, async and HTTP examples from source. HTTP traffic stays on
+  loopback. System compilers, linkers, headers and HTTP libraries must be
+  available. The verifier can run without the Rust or .NET SDKs.
+- The [differential suite](../tests/compatibility) runs on Linux with its own
+  .NET 10 SDK. Run `python3 tools/verify_compat.py` after `cargo build --locked`
+  to reproduce it locally.

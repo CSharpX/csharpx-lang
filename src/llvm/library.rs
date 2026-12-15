@@ -18,6 +18,10 @@ declare ptr @csxx_read_line()
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
 declare ptr @csxx_from_double(double, i32)
+declare ptr @csxx_cancel_new(i64)
+declare void @csxx_cancel(ptr)
+declare i32 @csxx_cancelled(ptr)
+declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
 declare i64 @csxx_task_wait(ptr)
 declare i32 @csxx_task_ready(ptr)
@@ -91,6 +95,18 @@ impl Emitter {
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
         match op {
+            NewToken => {
+                let tag = self.class_tags[crate::stdlib::TOKEN];
+                self.value(format_args!("call ptr @csxx_cancel_new(i64 {tag})"))
+            }
+            Cancel => {
+                self.line(format_args!("call void @csxx_cancel(ptr {})", values[0]));
+                String::new()
+            }
+            Cancelled => {
+                let flag = self.value(format_args!("call i32 @csxx_cancelled(ptr {})", values[0]));
+                self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
             Spawn(id) => {
                 self.workers.insert(id);
                 let params = args

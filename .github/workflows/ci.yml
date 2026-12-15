@@ -55,12 +55,12 @@ jobs:
           export CSXX_TEST_COMPILER=target/debug/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then export CSXX_TEST_COMPILER=target/debug/csxx.exe; fi
           node --test editors/vscode/test/editor.test.js
-      - name: Build and verify the preview SDK
+      - name: Build and verify the preview SDK in a fresh user directory
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
-          "$python" tools/verify_sdk.py
+          "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
       - name: Verify the Apple Silicon build
         if: runner.os == 'macOS'
         run: |
@@ -77,3 +77,31 @@ jobs:
           path: target/sdk/*
           if-no-files-found: error
           compression-level: 0
+
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compare shared C# programs against Roslyn
+        run: |
+          cargo +stable build --locked
+          python3 tools/verify_compat.py --compiler target/debug/csxx
+
+  release-gate:
+    if: always()
+    needs: [test, compatibility]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all native, GC, concurrency, SDK and compatibility checks
+        env:
+          NATIVE: ${{ needs.test.result }}
+          ORACLE: ${{ needs.compatibility.result }}
+        run: |
+          test "$NATIVE" = success
+          test "$ORACLE" = success

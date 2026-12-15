@@ -1,0 +1,3 @@
+int[,] grid = new int[1, 2];
+grid[0, 1] = 42;
+System.Console.WriteLine(grid[0, 1]);

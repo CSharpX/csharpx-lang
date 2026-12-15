@@ -1,0 +1,3 @@
+long wide = 42;
+int narrow = wide;
+System.Console.WriteLine(narrow);

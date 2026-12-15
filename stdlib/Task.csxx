@@ -6,4 +6,17 @@ public static class Task
     {
         System.Threading.Thread.Sleep(milliseconds);
     }
+
+    public static async Task Delay(int milliseconds, System.Threading.CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        while (milliseconds > 5)
+        {
+            System.Threading.Thread.Sleep(5);
+            milliseconds -= 5;
+            token.ThrowIfCancellationRequested();
+        }
+        System.Threading.Thread.Sleep(milliseconds);
+        token.ThrowIfCancellationRequested();
+    }
 }

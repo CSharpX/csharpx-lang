@@ -1,0 +1,34 @@
+{
+  "match": {
+    "evaluation": { "stdout": "11\nFalse\n2\n-2147483648\n1\n" },
+    "entry": {
+      "args": ["batch one", "--literal"],
+      "stdin": "13\n",
+      "stdout": "batch one: 6227020800\n",
+      "stderr": "--literal\n",
+      "exit": 7
+    },
+    "references": { "stdout": "5 -> 8\n5\n" },
+    "dispatch": { "stdout": "int override\nlong\n" },
+    "text": { "stdout": "6\nA\u0000Z\n|one||two|\nFalse\n0\n" },
+    "collections": { "stdout": "2\n1\nFalse\n0\n" },
+    "json": { "stdout": "2\n[3,6]\nFalse\ninvalid\n" },
+    "tasks": { "stdout": "42\n10\nworker failed\n" },
+    "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\n" }
+  },
+  "reject": {
+    "syntax": { "roslyn": "CS1525", "csxx": "CSXX1001" },
+    "unassigned": { "roslyn": "CS0165", "csxx": "CSXX2021" },
+    "out_return": { "roslyn": "CS0177", "csxx": "CSXX2021" },
+    "ambiguous": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "narrowing": { "roslyn": "CS0266", "csxx": "CSXX2003" },
+    "overflow": { "roslyn": "CS0220", "csxx": "CSXX2009" },
+    "foreach_write": { "roslyn": "CS1656", "csxx": "CSXX2010" },
+    "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" }
+  },
+  "unsupported": {
+    "conditional_assignment": { "stdout": "7\n", "csxx": "CSXX1002" },
+    "rectangular_array": { "stdout": "42\n", "csxx": "CSXX1002" },
+    "task_lambda": { "stdout": "42\n", "csxx": "CSXX1002" }
+  }
+}

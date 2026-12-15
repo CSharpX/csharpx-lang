@@ -85,11 +85,52 @@ impl<'a> Reader<'a> {
     }
 
     fn unsupported(&self, node: Node) -> anyhow::Error {
-        anyhow!(
-            "{}: error CSXX1002: unsupported C# syntax '{}'",
-            self.loc(node),
-            node.kind()
-        )
+        let feature = match node.kind() {
+            "lambda_expression" | "anonymous_method_expression" => {
+                "lambdas and anonymous methods are unsupported. Task.Run accepts a named static method"
+            }
+            "record_declaration" => {
+                "records are unsupported. Declare a class or struct with explicit members"
+            }
+            "delegate_declaration" => {
+                "delegate declarations are unsupported. Call a named method directly"
+            }
+            "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
+            "switch_expression" | "switch_statement" => "switch is unsupported. Use if and else",
+            "yield_statement" => "iterator methods are unsupported. Return an array or list",
+            "local_declaration_statement"
+                if self.text(node).starts_with("using")
+                    || self.text(node).starts_with("await using") =>
+            {
+                "using declarations and automatic disposal are unsupported"
+            }
+            "using_statement" => "using statements and automatic disposal are unsupported",
+            "interpolated_string_expression" => {
+                "interpolated strings are unsupported. Use string concatenation"
+            }
+            "conditional_access_expression" => {
+                "null-conditional access and assignment are unsupported. Test the receiver against null first"
+            }
+            "array_rank_specifier" => "only one-dimensional arrays are supported",
+            "local_function_statement" => {
+                "local functions are unsupported. Declare a static method on a class"
+            }
+            "tuple_expression" | "tuple_type" => {
+                "tuples are unsupported. Use a struct with named fields"
+            }
+            "query_expression" => "LINQ queries are unsupported. Use a foreach loop",
+            "for_each_statement" | "foreach_statement" if self.text(node).starts_with("await") => {
+                "await foreach is unsupported. Enumerate a completed array, list or dictionary"
+            }
+            kind => {
+                return anyhow!(
+                    "{}: error CSXX1002: unsupported C# syntax '{}'",
+                    self.loc(node),
+                    kind.replace('_', " ")
+                );
+            }
+        };
+        anyhow!("{}: error CSXX1002: {feature}", self.loc(node))
     }
 
     // Check anonymous tokens as well as named nodes, before lowering anything.
@@ -1093,6 +1134,31 @@ mod tests {
         ] {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn explain_valid_csharp_outside_the_subset() {
+        for (source, feature) in [
+            ("record Label(string Name);", "records"),
+            ("box?.Value = 7;", "null-conditional"),
+            (
+                "using System.Threading.Tasks; Task.Run(() => 1);",
+                "named static method",
+            ),
+            ("class C { void Run() { lock(this) {} } }", "lock"),
+            ("int[,] values = new int[2,3];", "one-dimensional"),
+            (r#"var msg = $"value {1}";"#, "string concatenation"),
+            ("int n = 42; switch(n) { case 42: break; }", "switch"),
+            ("using var a = new File();", "automatic disposal"),
+            ("int Sum() => 1;", "local functions"),
+            ("await foreach (var n in xs) {}", "await foreach"),
+        ] {
+            let error = read(source).unwrap_err().to_string();
+            assert!(
+                error.contains("error CSXX1002") && error.contains(feature),
+                "{source}: {error}"
+            );
         }
     }
 

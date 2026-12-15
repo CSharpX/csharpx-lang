@@ -1,0 +1,10 @@
+Box box = null;
+box?.Value = 1;
+box = new Box();
+box?.Value = 7;
+System.Console.WriteLine(box.Value);
+
+class Box
+{
+    public int Value;
+}

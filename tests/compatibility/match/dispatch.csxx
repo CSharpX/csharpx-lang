@@ -1,0 +1,22 @@
+using System;
+
+IPrinter printer = new Derived();
+Console.WriteLine(printer.Pick(1));
+Console.WriteLine(printer.Pick(1L));
+
+interface IPrinter
+{
+    string Pick(int value);
+    string Pick(long value);
+}
+
+class Printer : IPrinter
+{
+    public virtual string Pick(int value) => "int";
+    public string Pick(long value) => "long";
+}
+
+class Derived : Printer
+{
+    public override string Pick(int value) => base.Pick(value) + " override";
+}

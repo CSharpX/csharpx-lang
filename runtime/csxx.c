@@ -60,7 +60,7 @@ _Noreturn void csxx_fail(const char *message) {
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -114,6 +114,7 @@ _Thread_local void *csxx_pending;
 static _Atomic uint32_t next_identity;
 static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
+static void release_token(Object *object);
 #else
 static uint32_t next_identity;
 #endif
@@ -124,6 +125,7 @@ static void dispose_objects(Object *list) {
         list = list->next;
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
+        if (object->kind == GC_TOKEN) release_token(object);
 #endif
         free(object);
     }
@@ -135,6 +137,8 @@ static void release_heap(void) {
                 collections, reclaimed, peak, bytes);
     }
     dispose_objects(heap);
+    heap = NULL;
+    bytes = 0;
 }
 
 static int enabled(const char *name) {
@@ -156,7 +160,7 @@ static void *allocate(size_t size, uint16_t kind) {
     object->next = heap;
     object->size = size;
     object->kind = kind;
-    if (kind == GC_INSTANCE || kind == GC_ARRAY || kind == GC_TASK)
+    if (kind == GC_INSTANCE || kind == GC_ARRAY || kind == GC_TASK || kind == GC_TOKEN)
         object->identity = ++next_identity;
     heap = object;
     bytes += size;
@@ -566,7 +570,8 @@ uint32_t csxx_hash(void *value, int32_t nested) {
         if (!nested) FAIL("null dictionary key");
         return 0;
     }
-    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY || object->kind == GC_TASK)
+    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY ||
+        object->kind == GC_TASK || object->kind == GC_TOKEN)
         return object->identity;
     Text *text = value;
     uint32_t hash = UINT32_C(2166136261);

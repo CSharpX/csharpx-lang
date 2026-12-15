@@ -1,0 +1,17 @@
+using System;
+using System.Text.Json;
+
+var root = JsonDocument.Parse("{\"n\":1,\"ids\":[3, 5],\"n\":2}").RootElement;
+Console.WriteLine(root.GetProperty("n").GetInt32());
+var ids = JsonSerializer.Deserialize<int[]>(root.GetProperty("ids").GetRawText());
+ids[1]++;
+Console.WriteLine(JsonSerializer.Serialize(ids));
+Console.WriteLine(root.TryGetProperty("missing", out var item));
+try
+{
+    JsonDocument.Parse("[1,]");
+}
+catch (JsonException error)
+{
+    Console.WriteLine("invalid");
+}

@@ -116,7 +116,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
-            Op::Spawn(_)
+            Op::NewToken
+            | Op::Spawn(_)
             | Op::Wait
             | Op::JsonScan
             | Op::JsonText

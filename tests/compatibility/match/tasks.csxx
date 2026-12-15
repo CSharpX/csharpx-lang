@@ -1,0 +1,37 @@
+using System;
+using System.Threading.Tasks;
+
+class Program
+{
+    static async Task<int> Main()
+    {
+        var first = Task.Run(First);
+        var second = TwiceAsync(5);
+        int sum = await first + await second;
+        Console.WriteLine(sum);
+        Console.WriteLine(second.Result);
+        try
+        {
+            await FailAsync();
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine(error.Message);
+        }
+        return 0;
+    }
+
+    static int First() => 32;
+
+    static async Task<int> TwiceAsync(int input)
+    {
+        await Task.Delay(1);
+        return input * 2;
+    }
+
+    static async Task FailAsync()
+    {
+        await Task.Delay(1);
+        throw new Exception("worker failed");
+    }
+}

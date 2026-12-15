@@ -91,7 +91,9 @@ The [type checker](../src/sema/tasks.rs) checks the body of `async Task<T>` as r
 
 The heap list, mark worklist, allocation counters, collection flag and pending exception are thread-local. A worker collects its heap with its result or pending exception rooted before publishing completion. The owner joins the OS thread before attaching the surviving graph to its own heap. Reachable task handles trace cached references and exceptions. A GC poll may join finished workers and must join unreachable workers before disposing of their heaps. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
 
-Native threads use pthreads on Unix and `_beginthreadex` on Windows. The process-wide active count and object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers cleanup after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
+Cancellation is the one explicit shared signal. The caller owns the mutable source. Each managed token wrapper holds one reference to a native state containing an atomic reference count and an atomic flag. A second parameter mask identifies tokens. The launcher retains each state before starting a worker and places a wrapper on the worker heap. Each collector releases its wrapper independently. A release store publishes cancellation and acquire loads observe it. The state never points into a managed heap.
+
+Native threads use pthreads on Unix and `_beginthreadex` on Windows. The process-wide active count and object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers an exit handler that runs after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
 ## Text and HTTP
 
@@ -113,9 +115,12 @@ Lists double their backing array on demand. Appending is amortized constant time
 
 ## Measuring performance
 
+The [request log workload](../benchmarks/workload) compares native CSharpX, Rust and .NET Native AOT executables on deterministic input. It verifies every output before reporting startup, complete-process throughput, maximum resident set size and executable size. Run `python3 benchmarks/workload.py --rows 100000 --rounds 12 --output results.json` on macOS or Linux with the benchmark prerequisites. The [first measurements](../benchmarks/results/README.md) describe one machine and one workload.
+
+
 Run `python3 benchmarks/compare.py`. The [benchmark](../benchmarks/compare.py) builds the CSharpX and Rust programs, then counts primes up to one million using the same trial division algorithm. Each executable runs three warm-ups and 20 timed trials in alternating order. Every run must print `78498`. The script reports median and range from process startup through exit, including output and excluding compilation. It uses Clang `-O2` and rustc `-C opt-level=2`.
 
-This workload exercises integer loops, branches and remainders. Future measurements should cover runtime input, function calls, contiguous memory, text processing, allocation pressure and I/O. Validate equal results before comparing timings. Record the CPU, compiler versions, target instruction set, safety checks, peak memory, binary size and full and incremental build times.
+This workload exercises integer loops, branches and remainders. Use the log workload for runtime input, string parsing, dictionaries, allocation pressure and I/O. Validate equal results before comparing timings. Record the CPU, compiler versions, target instruction set, safety checks, peak memory, binary size and full and incremental build times.
 
 ## Roadmap
 
@@ -128,7 +133,7 @@ The 0.8 preview is an implementation milestone. The last column records work tha
 | Control flow | Explicit exceptions, typed handlers, rethrow, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
 | I/O | UTF-8 files, arguments, standard streams, synchronous and worker-backed GET and POST | Streaming, nonblocking transport and recoverable file errors |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, blocking await, isolated workers, task results and exceptions | Continuations, pooling, cancellation and shared-state synchronization |
+| Concurrency | Static async methods, blocking await, isolated workers, cooperative cancellation, task results and exceptions | Continuations, pooling, cancellable HTTP and shared-state synchronization |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

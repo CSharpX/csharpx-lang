@@ -1,0 +1,29 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+var source = new CancellationTokenSource();
+var token = source.Token;
+Console.WriteLine(token.IsCancellationRequested);
+token.ThrowIfCancellationRequested();
+source.Cancel();
+source.Cancel();
+Console.WriteLine(source.IsCancellationRequested);
+Console.WriteLine(token.IsCancellationRequested);
+
+try
+{
+    await Task.Delay(10, token);
+}
+catch (OperationCanceledException error)
+{
+    Console.WriteLine("delay canceled");
+}
+try
+{
+    token.ThrowIfCancellationRequested();
+}
+catch (OperationCanceledException error)
+{
+    Console.WriteLine("token canceled");
+}

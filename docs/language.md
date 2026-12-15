@@ -2,6 +2,8 @@
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
+See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
+
 ## Programs
 
 An executable has one entry point. Put top-level statements in one source file or define a static `Main` that returns `void` or `int`. An `async` entry point returns `Task` or `Task<int>`. A named entry point takes zero parameters or one `string[]`. Top-level statements see an implicit `string[] args`. Both forms exclude the executable name.
@@ -312,7 +314,7 @@ Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigat
 
 ## Native tasks
 
-Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments. `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
+Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
 
 ## HTTP client
 

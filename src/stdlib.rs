@@ -5,6 +5,9 @@ use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
 pub const TASK: &str = "System.Threading.Tasks.Task";
+pub const TOKEN: &str = "System.Threading.CancellationToken";
+pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
+const CANCELED: &str = "System.OperationCanceledException";
 pub const THREAD: &str = "System.Threading.Thread";
 pub const JSON_ELEMENT: &str = "System.Text.Json.JsonElement";
 pub const JSON_SERIALIZER: &str = "System.Text.Json.JsonSerializer";
@@ -27,11 +30,22 @@ const HTTP_TYPES: &[&str] = &[
 ];
 
 pub fn types() -> HashSet<String> {
-    [EXCEPTION, PAIR, LIST, DICTIONARY, ENCODING, TASK, THREAD]
-        .into_iter()
-        .chain(HTTP_TYPES.iter().chain(JSON_TYPES).copied())
-        .map(str::to_owned)
-        .collect()
+    [
+        EXCEPTION,
+        PAIR,
+        LIST,
+        DICTIONARY,
+        ENCODING,
+        TASK,
+        THREAD,
+        TOKEN,
+        TOKEN_SOURCE,
+        CANCELED,
+    ]
+    .into_iter()
+    .chain(HTTP_TYPES.iter().chain(JSON_TYPES).copied())
+    .map(str::to_owned)
+    .collect()
 }
 
 pub const EXCEPTION: &str = "System.Exception";
@@ -50,7 +64,16 @@ pub fn collection(name: &str) -> bool {
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
+    let tasks = http
+        || [TASK, THREAD, TOKEN, TOKEN_SOURCE, CANCELED]
+            .iter()
+            .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            TOKEN,
+            "stdlib/Cancellation.csxx",
+            include_str!("../stdlib/Cancellation.csxx"),
+        ),
         (
             TASK,
             "stdlib/Task.csxx",
@@ -93,10 +116,10 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
-            || name == TASK && required.contains(THREAD)
+            || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
             || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
-            || http && matches!(name, HTTP_CLIENT | EXCEPTION | ENCODING | TASK))
+            || http && matches!(name, HTTP_CLIENT | ENCODING))
         {
             continue;
         }

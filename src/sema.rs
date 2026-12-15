@@ -779,6 +779,11 @@ impl<'a> Checker<'a> {
             match name {
                 "System.Threading.Tasks.Task.Run" => return self.task_run(loc, args),
                 "System.Threading.Thread.Sleep" => return self.sleep(loc, args),
+                "System.Threading.Tasks.Task.WhenAll" | "System.Threading.Tasks.Task.WhenAny" => {
+                    bail!(
+                        "{loc}: error CSXX2024: '{name}' is unsupported. Start the tasks first and await each handle explicitly"
+                    );
+                }
                 _ => {}
             }
         }

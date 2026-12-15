@@ -17,17 +17,26 @@ def main():
     if args.sanitize:
         checks = "address,undefined" if args.sanitize == "address" else "thread"
         flags.extend([f"-fsanitize={checks}", "-fno-sanitize-recover=all"])
-    env = dict(os.environ, CSXX_GC_STRESS="1", CSXX_GC_STATS="0")
+    env = dict(os.environ, CSXX_GC_STATS="0")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
         binary = Path(directory) / "tasks"
         subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, source, "-lm", "-o", binary],
                        check=True, timeout=60)
-        out = subprocess.check_output([binary], env=env, timeout=60)
-        if out != b"finished\n" * 8:
-            raise SystemExit(f"Missing or interleaved worker output at exit: {out!r}")
-        failed = subprocess.run([binary, "fatal"], env=env, capture_output=True, timeout=15)
-        if failed.returncode != 1 or failed.stderr != b"CSharpX runtime error: negative sleep duration\n":
-            raise SystemExit(f"Unexpected worker failure: {failed!r}")
+        for stress in ("0", "1"):
+            env["CSXX_GC_STRESS"] = stress
+            out = subprocess.check_output([binary], env=env, timeout=60)
+            if out != b"finished\n" * 8:
+                raise SystemExit(f"Missing or interleaved worker output at exit: {out!r}")
+        for case, reason in [
+            ("fatal", "negative sleep duration"),
+            ("overlap", "invalid task arguments"),
+            ("range", "invalid task arguments"),
+            ("forged", "expected a cancellation token"),
+        ]:
+            failed = subprocess.run([binary, case], env=env, capture_output=True, timeout=15)
+            expected = f"CSharpX runtime error: {reason}\n".encode()
+            if failed.returncode != 1 or failed.stderr != expected:
+                raise SystemExit(f"Unexpected worker failure: {failed!r}")
     print("Native task checks passed")
 
 

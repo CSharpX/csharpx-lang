@@ -266,6 +266,9 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels('Task.'), []);
     assert.deepEqual(labels('System.Threading.Tasks.Task.'), ['Delay', 'Run']);
     assert.deepEqual(labels(workers + 'Thread.'), ['Sleep']);
+    const cancel = workers + 'var source = new CancellationTokenSource(); ';
+    assert.deepEqual(labels(cancel + 'source.'), ['Token', 'IsCancellationRequested', 'Cancel']);
+    assert.deepEqual(labels(cancel + 'source.Token.'), ['IsCancellationRequested', 'ThrowIfCancellationRequested']);
     assert.ok(!labels(workers + 'new Task').includes('Task'));
     assert.deepEqual(labels(workers + 'Task.Run(Worker.'), ['Read', 'Log']);
     for (const expr of ['Task.Delay(1).', 'var t = Worker.Pause(); t.', 'Task.Run(Worker.Log).']) {

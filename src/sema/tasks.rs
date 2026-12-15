@@ -3,7 +3,9 @@ use super::*;
 use crate::hir::Builtin;
 
 fn input(ty: &Type) -> bool {
-    ty.numeric() || matches!(ty, Bool | Type::String)
+    ty.numeric()
+        || matches!(ty, Bool | Type::String)
+        || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
 }
 
 pub(super) fn validate_result(loc: &Loc, ty: &Type) -> Result<()> {
@@ -27,7 +29,7 @@ pub(super) fn validate_method(method: &Method) -> Result<()> {
         ensure!(
             method.params.len() <= 64
                 && (method.entry_point() || method.params.iter().all(|(_, ty, _)| input(ty))),
-            "{loc}: error CSXX2024: async methods accept at most 64 scalar or string parameters"
+            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string or CancellationToken parameters"
         );
     }
     Ok(())
@@ -37,7 +39,7 @@ pub(super) fn spawn(loc: &Loc, index: usize, result: Type, args: Vec<Expr>) -> R
     validate_result(loc, &result)?;
     ensure!(
         args.len() <= 64 && args.iter().all(|arg| input(&arg.ty)),
-        "{loc}: error CSXX2024: tasks can only copy scalar or string arguments"
+        "{loc}: error CSXX2024: tasks can only copy scalar, string or CancellationToken arguments"
     );
     Ok(Expr {
         ty: Type::Task(Box::new(result)),

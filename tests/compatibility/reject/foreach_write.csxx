@@ -1,0 +1,4 @@
+foreach (int item in new int[] { 1, 2 })
+{
+    item = 3;
+}

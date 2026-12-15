@@ -259,7 +259,8 @@ impl<'a> Rewrite<'a> {
                 if (crate::stdlib::collection(self.class)
                     || matches!(
                         self.class,
-                        crate::stdlib::HTTP_CLIENT
+                        crate::stdlib::TOKEN_SOURCE
+                            | crate::stdlib::HTTP_CLIENT
                             | crate::stdlib::JSON_ELEMENT
                             | crate::stdlib::JSON_SERIALIZER
                     ))

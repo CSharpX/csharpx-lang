@@ -58,16 +58,24 @@ impl Emitter {
                 "%packet"
             };
             let mut mask = 0u64;
+            let mut tokens = 0u64;
             for (i, t) in params.iter().enumerate() {
                 if *t == Type::String {
                     mask |= 1u64 << i;
+                } else if matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN) {
+                    tokens |= 1u64 << i;
                 }
                 let bits = self.pack(t, format!("%a{i}"));
                 let slot = self.value(format_args!("getelementptr i64, ptr {packet}, i64 {i}"));
                 self.line(format_args!("store i64 {bits}, ptr {slot}"));
             }
             let owned = i32::from(f.ret.reference());
-            let task = self.value(format_args!("call ptr @csxx_task_start(ptr @csxx.worker.{id}, i32 {count}, ptr {packet}, i64 {mask}, i32 {owned})"));
+            let (start, extra) = if tokens == 0 {
+                ("csxx_task_start", String::new())
+            } else {
+                ("csxx_task_start_tokens", format!(", i64 {tokens}"))
+            };
+            let task = self.value(format_args!("call ptr @{start}(ptr @csxx.worker.{id}, i32 {count}, ptr {packet}, i64 {mask}{extra}, i32 {owned})"));
             self.end(format_args!("ret ptr {task}"));
             writeln!(
                 self.code,

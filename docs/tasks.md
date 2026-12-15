@@ -4,7 +4,7 @@ A call to a static `async` method starts a native worker immediately. The
 caller can keep working or launch a second task. `await` **blocks the calling
 thread** until a result or exception is available. This preview supports
 parallel work with isolated heaps. It has no continuation scheduler, thread
-pool, cancellation tokens or event loop.
+pool or event loop. Cancellation is cooperative.
 
 ## Run two batches
 
@@ -81,7 +81,7 @@ another call.
 ## Cross-thread values and errors
 
 - A worker receives at most 64 arguments. It copies `bool`, `int`, `long`,
-  `float`, `double` and nullable string values. A string is copied by byte
+  `float`, `double`, nullable strings and `CancellationToken` values. A string is copied by byte
   length, including embedded NULs. Mutable objects, arrays, tasks, struct
   arguments, `ref`, `out` and pointers cannot be passed into a worker.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
@@ -105,6 +105,46 @@ another call.
 For example, `static async Task Edit(int[] items)` fails type checking
 because it would expose the caller's array to the worker. Pass serialized
 data or a file name and return the new array instead.
+
+## Cooperative cancellation
+
+A `CancellationTokenSource` belongs to the caller. Pass only its `Token` to a
+worker. Calling `Cancel()` sets a one-way flag. Repeating the call is safe.
+The worker must read `IsCancellationRequested` or call
+`ThrowIfCancellationRequested()`. The two-argument `Task.Delay` checks the
+flag before and after sleeping and between slices of at most 5 ms. Operating
+system scheduling can add delay.
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+var source = new CancellationTokenSource();
+Task pending = Task.Delay(10000, source.Token);
+source.Cancel();
+try
+{
+    await pending;
+}
+catch (OperationCanceledException)
+{
+    Console.WriteLine("Canceled");
+}
+```
+
+Each worker receives a local wrapper. Only a reference-counted native flag
+is shared. The preview represents `CancellationToken` as a sealed reference
+type. Obtain one from a source. Do not use reference identity to compare
+tokens across heaps. Cancellation that throws follows normal exception and
+`finally` rules. A task that returns after reading the flag can still succeed.
+
+Keep handles live until requesting cancellation and waiting for completion.
+Abandoning a task does not signal it. A collector or shutdown may block
+indefinitely if a worker is waiting for a signal the caller never sends.
+Cancellation cannot interrupt a running HTTP request, `Thread.Sleep` or
+arbitrary synchronous code. There is no forced thread abort, callback
+registration, `CancelAfter`, `Dispose` or separate canceled-task status.
 
 ## HTTP and JSON
 

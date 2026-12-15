@@ -1,6 +1,7 @@
 // Exercise the generated-code ABI, including cases that need control over
 // exactly which roots are live at each safepoint. Run tools/verify_tasks.py.
 #define CSXX_TASKS 1
+#define CSXX_TEST_TASKS 1
 #include "../../runtime/csxx.c"
 #include "../../runtime/tasks.c"
 #include <assert.h>
@@ -105,20 +106,159 @@ static void round_trip(void) {
     assert(!heap && !bytes && !atomic_load(&active_workers));
 }
 
+// A child is held open by the token until its parent has exited, the entire
+// graph has changed owners and the creator's original token has been swept.
+typedef struct {
+    Text *message;
+    Task *child;
+    CancelToken *token;
+} Envelope;
+
+static Instance *envelope(Text *text, Task *child_task, CancelToken *token) {
+    static const int64_t layout[] = {
+        3, offsetof(Envelope, message), offsetof(Envelope, child), offsetof(Envelope, token)
+    };
+    Instance *instance = csxx_object(sizeof(Envelope), layout, 2);
+    Envelope *result = (Envelope *)instance->data;
+    result->message = text;
+    result->child = child_task;
+    result->token = token;
+    return instance;
+}
+
+static uint64_t cancellable(const uint64_t *args) {
+    CancelToken *token = (CancelToken *)(uintptr_t)args[0];
+    Text *text = (Text *)(uintptr_t)args[1];
+    Frame *frame = roots(2);
+    frame->roots[0] = token;
+    frame->roots[1] = text;
+    // Exceed the normal collection threshold even with stress mode disabled.
+    for (int i = 0; i < 128; ++i) {
+        csxx_array(4096, sizeof(int), NULL);
+        if (csxx_gc_due) csxx_gc_collect(frame);
+    }
+    assert(collections > 0 && !csxx_cancelled(token));
+    atomic_fetch_add(&started, 1);
+    while (!csxx_cancelled(token)) csxx_sleep(1);
+    csxx_gc_collect(frame);
+    free(frame);
+    assert(!memcmp(text->data, sample, sizeof sample));
+    // Cancellation is cooperative. Some workers return normally and others
+    // choose to throw an exception retaining their own managed token wrapper.
+    if (args[2] & 1) {
+        csxx_pending = envelope(text, NULL, token);
+        return UINT64_MAX;
+    }
+    return (uint64_t)(uintptr_t)token;
+}
+
+static uint64_t parent(const uint64_t *args) {
+    int text_index = args[0] & 1 ? 62 : 63;
+    int token_index = args[0] & 1 ? 63 : 62;
+    assert(args[token_index] == args[1] && !args[2]);
+    CancelToken *token = (CancelToken *)(uintptr_t)args[token_index];
+    assert(!token->layout && token->class_tag == 17 && csxx_hash(token, 0) == args[3]);
+    uint64_t packet[] = {args[1], args[text_index], args[0]};
+    Task *task = csxx_task_start_tokens(cancellable, 3, packet, 2, 1, 1);
+    Instance *result = envelope((Text *)(uintptr_t)args[text_index], task, token);
+    if (args[0] & 1) {
+        csxx_pending = result;
+        return UINT64_MAX;
+    }
+    return (uint64_t)(uintptr_t)result;
+}
+
+static void assert_empty(void) {
+    assert(!heap && !bytes && !atomic_load(&active_workers) && !atomic_load(&live_cancel_states));
+}
+
+static void cancellation_round_trip(void) {
+    atomic_store(&started, 0);
+    Frame *frame = roots(WORKERS + 1);
+    CancelToken *source = csxx_cancel_new(17);
+    frame->roots[WORKERS] = source;
+    Envelope *values[WORKERS];
+    for (int i = 0; i < WORKERS; ++i) {
+        uint64_t args[64] = {(uint64_t)i, (uint64_t)(uintptr_t)source, 0, csxx_hash(source, 0)};
+        int text_index = i & 1 ? 62 : 63;
+        int token_index = i & 1 ? 63 : 62;
+        args[text_index] = (uint64_t)(uintptr_t)csxx_string(sample, sizeof sample - 1);
+        args[token_index] = args[1];
+        frame->roots[i] = csxx_task_start_tokens(parent, 64, args, UINT64_C(1) << text_index,
+                                                  (UINT64_C(1) << token_index) | 6, 1);
+        csxx_gc_collect(frame);
+    }
+    while (atomic_load(&started) != WORKERS) csxx_sleep(1);
+    for (int i = 0; i < WORKERS; ++i) {
+        Instance *result = (Instance *)(uintptr_t)csxx_task_wait(frame->roots[i]);
+        if (i & 1) {
+            assert(!result && csxx_pending);
+            // Drop the parent handle. Keep only its exception as a root.
+            frame->roots[i] = result = csxx_pending;
+            csxx_pending = NULL;
+        } else assert(result && !csxx_pending);
+        values[i] = (Envelope *)result->data;
+        assert(values[i]->token != source && !csxx_task_ready(values[i]->child));
+    }
+    frame->count = WORKERS;
+    csxx_gc_collect(frame);
+    CancelToken *retained = values[0]->token;
+    assert(atomic_load(&retained->state->references) == 2 * WORKERS);
+    assert(atomic_load(&active_workers) == WORKERS && !csxx_cancelled(retained));
+    csxx_cancel(retained);
+    csxx_cancel(retained);
+    // Abandon two nested jobs with live token copies and collect their owners.
+    frame->count -= 2;
+    csxx_gc_collect(frame);
+    for (size_t i = 0; i < frame->count; ++i) {
+        assert(csxx_cancelled(values[i]->token));
+        Task *task = values[i]->child;
+        void *first = NULL;
+        for (int pass = 0; pass < 2; ++pass) {
+            void *result = (void *)(uintptr_t)csxx_task_wait(task);
+            if (i & 1) {
+                assert(!result && csxx_pending);
+                Instance *error = csxx_pending;
+                result = error;
+                csxx_pending = NULL;
+                assert(csxx_cancelled(((Envelope *)error->data)->token));
+            } else assert(result && !csxx_pending && csxx_cancelled(result));
+            if (!pass) first = result;
+            assert(first == result);
+            csxx_gc_collect(frame);
+        }
+    }
+    assert(atomic_load(&retained->state->references) == 2 * frame->count);
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
+}
+
 static uint64_t on_exit_worker(const uint64_t *args) {
     csxx_sleep((int32_t)args[0]);
+    assert(csxx_cancelled((void *)(uintptr_t)args[1]));
     csxx_print(csxx_string("finished", 8), 1, 0);
-    return 0;
+    return args[1];
 }
 
 int main(int argc, char **argv) {
-    uint64_t ms = 1;
-    if (argc == 2 && !strcmp(argv[1], "fatal")) {
-        ms = UINT64_MAX;
-        csxx_task_start(on_exit_worker, 1, &ms, 0, 0);
+    assert(atexit(assert_empty) == 0);
+    if (argc == 2) {
+        uint64_t args[] = {UINT64_MAX, 0};
+        if (!strcmp(argv[1], "fatal")) csxx_task_start(on_exit_worker, 2, args, 0, 0);
+        else if (!strcmp(argv[1], "overlap")) csxx_task_start_tokens(child, 2, args, 2, 2, 0);
+        else if (!strcmp(argv[1], "range")) csxx_task_start_tokens(child, 2, args, 0, 4, 0);
+        else if (!strcmp(argv[1], "forged")) csxx_cancel(csxx_object(8, NULL, 17));
+        else return 2;
         return 0;
     }
     for (int i = 0; i < 10; ++i) round_trip();
-    for (int i = 0; i < WORKERS; ++i) csxx_task_start(on_exit_worker, 1, &ms, 0, 0);
+    for (int i = 0; i < 5; ++i) cancellation_round_trip();
+    for (int i = 0; i < WORKERS; ++i) {
+        CancelToken *token = csxx_cancel_new(17);
+        csxx_cancel(token);
+        uint64_t args[] = {1, (uint64_t)(uintptr_t)token};
+        csxx_task_start_tokens(on_exit_worker, 2, args, 0, 2, 1);
+    }
     return 0; // The process exit handler must join every remaining worker.
 }

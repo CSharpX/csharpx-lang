@@ -53,6 +53,7 @@ class Program
 ```
 
 - Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name. The preview does not support delegate variables, lambdas or captures.
+- With `using System.Threading;`, complete `source.Token.` on a `CancellationTokenSource` to inspect the cancellation APIs. Only the source has `Cancel()`.
 - Trigger suggestions after `job.` to see `IsCompleted`, `Result` and `Wait`. The editor infers `Task<JsonElement>` from the return type of `Read`. A plain `Task`, such as `Task.Delay(1)`, has no `Result`.
 - Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.
 - In a scratch buffer with `using System.Text.Json;`, type `JsonSerializer.Deserialize<string[]>("[\"x\"]")[0].` to see string members. The declaration in `Json.txt` lists the supported result types. The compiler checks those constraints when you save.

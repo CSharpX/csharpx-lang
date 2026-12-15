@@ -98,6 +98,9 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    NewToken,
+    Cancel,
+    Cancelled,
     Spawn(usize),
     Wait,
     Ready,

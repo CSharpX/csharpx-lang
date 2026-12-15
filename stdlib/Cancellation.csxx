@@ -1,0 +1,40 @@
+namespace System
+{
+    public sealed class OperationCanceledException : Exception
+    {
+        public OperationCanceledException() : base("The operation was canceled.") {}
+    }
+}
+
+namespace System.Threading
+{
+    // Each heap owns its wrapper. Only the runtime can create or copy the
+    // atomic state behind a token. No managed source is shared with a worker.
+    public sealed class CancellationToken
+    {
+        private CancellationToken() {}
+
+        public void ThrowIfCancellationRequested()
+        {
+            if (this.IsCancellationRequested)
+            {
+                throw new System.OperationCanceledException();
+            }
+        }
+    }
+
+    public sealed class CancellationTokenSource
+    {
+        public CancellationToken Token { get; }
+
+        public CancellationTokenSource()
+        {
+            Token = Intrinsic.NewToken();
+        }
+
+        public void Cancel()
+        {
+            Intrinsic.Cancel(Token);
+        }
+    }
+}

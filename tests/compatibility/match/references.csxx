@@ -1,0 +1,23 @@
+using System;
+
+var point = new Point { X = 5 };
+var copy = Values.Copy<Point>(point);
+Values.Add(ref point.X, out var previous);
+Console.WriteLine(previous + " -> " + point.X);
+Console.WriteLine(copy.X);
+
+struct Point
+{
+    public int X;
+}
+
+static class Values
+{
+    public static T Copy<T>(T value) => value;
+
+    public static void Add(ref int value, out int old)
+    {
+        old = value;
+        value += 3;
+    }
+}

@@ -1,0 +1,56 @@
+# C# source compatibility in CSharpX 0.8
+
+CSharpX follows a **subset of C# 14 source syntax**. It has its own type
+checker, standard library, collector and ABI. The compiler parses `.csxx`,
+specializes generic code, emits LLVM IR and links a native executable. A
+`.csxxproj` describes source inputs. It cannot import .NET assemblies,
+execute MSBuild targets or resolve NuGet packages.
+
+## What to expect when porting code
+
+| Area | Supported behavior | Boundaries and differences |
+| --- | --- | --- |
+| Programs | Top-level statements or a static `Main` with optional `string[]`, positional calls, blocks, loops and early exits | One entry point. Local functions, records, delegates, lambdas, LINQ and switch expressions are outside the subset. |
+| Values | `bool`, signed `int` and `long`, `float`, `double`, `string`, structs and one-dimensional arrays | No `decimal`, unsigned integer family, boxing, nullable value types or multidimensional arrays. Struct copies preserve references in their fields. |
+| Expressions | Left-to-right evaluation, short-circuit logic, checked constant integer overflow, wrapping runtime add/subtract/multiply | Integer division, remainder, indexing and null access have fatal runtime checks. No checked context or exception-based recovery from these checks. |
+| Text | Ordinal equality, concatenation, embedded NUL, UTF-16 `Length` and substring indexes | Storage is UTF-8. Unpaired surrogates and slices splitting a surrogate pair are rejected. No culture-sensitive formatting contract. |
+| Objects | Single class inheritance, constructors, access checks, auto-properties, abstract and virtual methods, interfaces | No custom accessors, interface inheritance, arbitrary static fields, reflection or dynamic binding. `internal` covers the compiled source graph. |
+| Methods | Overloads, numeric widening, `ref` and `out` parameters and definite assignment | The supported overload rules are in the [language guide](language.md#overloads). Generic static calls require explicit type arguments. Constraints and generic instance methods are unavailable. |
+| Errors | Explicit `throw`, typed `catch`, rethrow and `finally` including on early return | An unhandled explicit exception exits with status 1. A fatal runtime check can skip cleanup. There are no exception filters or managed stack traces. |
+| Collections | Native specializations of lists, dictionaries and key/value pairs | No general .NET collection interface family or custom comparers. Dictionary iteration order is unspecified. |
+| JSON | Read-only elements, scalar conversions, array and dictionary contracts | `ValueKind` is a string. Enumeration materializes arrays. No reflection binding, `Dispose` or streaming parser. See [JSON](json.md). |
+| HTTP | GET and POST with text bodies, blocking and worker-backed variants | `Body` exposes decoded text. `TimeoutMilliseconds` configures transport timeouts. No automatic redirects or streaming. See [HTTP](language.md#http-client). |
+| Tasks | Static `async Task` and `async Task<T>` methods, top-level `await`, named static `Task.Run` targets, cooperative cancellation and explicit waits | Each launch starts a native thread. **Await blocks the waiting thread.** Calls do not execute a synchronous prefix on the caller. `CancellationToken` is a sealed wrapper around a shared native flag. No scheduler, closures or shared mutable managed graphs. See [tasks](tasks.md). |
+| Native interop | Scoped scalar pointers in unsafe blocks, statically linked C functions with numeric parameters | No CLR marshaling, dynamic assembly loading or implicit ABI verification. See [storage and native calls](language.md#storage-and-native-calls). |
+
+## Check a program
+
+Run `csxx check App.csxx` before building. The first diagnostic includes
+the file, line, column and a CSharpX code. The following examples show how
+to interpret failures.
+
+| Input | Diagnostic | Supported approach |
+| --- | --- | --- |
+| `Task.Run(() => 42)` | `CSXX1002` for a lambda | Declare a static method returning 42 and pass its name. |
+| `box?.Value = 7;` | `CSXX1002` for null-conditional assignment | Guard the assignment with `if (box != null)`. |
+| `int[,] grid` | `CSXX1002` for the array rank | Use a flat array with an explicit stride. |
+| `JsonSerializer.Deserialize<Customer>(text)` | `CSXX2023` for the contract | Check the fields on a `JsonElement` and invoke the constructor. |
+| `await` in a synchronous method | `CSXX2024` for the context | Use a supported async signature or an explicit wait. |
+| `static async Task Edit(int[] items)` | `CSXX2024` for the parameter | Send an immutable serialized input and return the new array. |
+
+## Differential checks
+
+`python3 tools/verify_compat.py` uses a separate .NET 10 SDK as an oracle.
+Build the local compiler first with `cargo build --locked`. The
+[fixtures](../tests/compatibility) separate matching execution, mutual
+rejection and intentionally unsupported C# syntax. Each shared program
+uses identical source and input. Its exit status, standard output and
+standard error must agree with the expected result and with Roslyn in both
+CSharpX profiles. Negative tests compare diagnostic identifiers in each
+compiler's own numbering system. C#-only cases must compile with Roslyn
+and fail clearly in CSharpX.
+
+This corpus checks particular observable results. It cannot establish full
+C# compatibility, equivalent scheduling, equal object layout or binary
+interoperability. Roslyn and its runtime are isolated test dependencies.
+Neither ships inside the CSharpX compiler or SDK.

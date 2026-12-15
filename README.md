@@ -5,7 +5,7 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Language guide](docs/language.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
+[Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/design.md#roadmap) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 

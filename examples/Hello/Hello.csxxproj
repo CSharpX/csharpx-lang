@@ -1,0 +1,7 @@
+<Project Sdk="CSharpX.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <LangVersion>14.0</LangVersion>
+    <AssemblyName>Hello</AssemblyName>
+  </PropertyGroup>
+</Project>

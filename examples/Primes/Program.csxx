@@ -1,0 +1,15 @@
+using System;
+
+class Program
+{
+    static void Main()
+    {
+        int count = 0;
+        for (int n = 2; n <= 1_000_000; n++)
+        {
+            if (Primes.IsPrime(n))
+                count++;
+        }
+        Console.WriteLine(count);
+    }
+}

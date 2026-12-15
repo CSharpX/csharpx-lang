@@ -1,0 +1,32 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "CSharpX: check current project",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--locked", "--", "check", "${fileDirname}"],
+      "group": "build",
+      "problemMatcher": {
+        "owner": "csxx",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^csxx: (.*):(\\d+):(\\d+): (error) (CSXX\\d+): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "code": 5,
+          "message": 6
+        }
+      }
+    },
+    {
+      "label": "CSharpX: run current project",
+      "type": "process",
+      "command": "cargo",
+      "args": ["run", "--locked", "--", "run", "${fileDirname}"],
+      "problemMatcher": []
+    }
+  ]
+}

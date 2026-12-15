@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible problem with CSharpX or the csxx CLI.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public.** Use a small example you can share.
+        Remove personal details, usernames, private paths, credentials and
+        confidential code from all commands and logs.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Include the smallest relevant `.csxx` source, any necessary `.csxxproj`
+        settings and the exact command with its flags. Use relative paths.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What output, diagnostic or exit status did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior and output
+      description: Paste relevant diagnostics and exit status, or describe what happened if there was no output.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Toolchain and platform
+      description: |
+        Share the redacted output of `csxx doctor` and your OS version.
+        If the compiler cannot start, list the CSharpX version or revision,
+        OS, CPU architecture and Clang version if known. For build failures,
+        include `rustc --version` and `cargo --version`.
+      render: text
+    validations:
+      required: true

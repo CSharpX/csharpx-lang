@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustc -Vv
+          clang --version
+      - name: Check Rust formatting and lints
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Run unit and native integration tests
+        run: cargo test --locked
+      - name: Verify the release compiler and examples
+        run: |
+          cargo build --locked --release
+          target/release/csxx doctor
+          test "$(target/release/csxx run examples/Hello)" = 'Hello, CSharpX!'
+          target/release/csxx build examples/Primes --release
+          test "$(examples/Primes/bin/Release/Primes)" = '78498'
+          file examples/Primes/bin/Release/Primes

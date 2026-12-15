@@ -1,0 +1,6 @@
+{
+  "files.associations": {
+    "*.csxx": "csharp",
+    "*.csxxproj": "xml"
+  }
+}

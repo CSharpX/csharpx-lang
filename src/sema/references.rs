@@ -30,6 +30,10 @@ impl Checker<'_> {
         if let E::ObjectField(owner, index) = &target.kind
             && let Type::Class(class) = &owner.ty
         {
+            ensure!(
+                !owner.ty.shared_cell() || target.ty != Type::String,
+                "{loc}: error CSXX2027: a shared string cannot be passed by reference"
+            );
             let field = &self.objects[class][*index];
             ensure!(
                 !field.property && field.setter != ast::Setter::Constructor,

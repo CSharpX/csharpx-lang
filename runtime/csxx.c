@@ -64,7 +64,7 @@ _Noreturn void csxx_fail(const char *message) {
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER, GC_SHARED };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -78,6 +78,12 @@ typedef struct {
     int64_t stride;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
     int32_t columns, rank;
+#ifdef CSXX_TASKS
+    // A remote handle retains only this allocation's untraced scalar data.
+    // Mark bits, GC links and object lists are always private to one heap.
+    void *storage;
+    atomic_size_t owners;
+#endif
     _Alignas(max_align_t) unsigned char data[];
 } Array;
 
@@ -120,6 +126,13 @@ static _Atomic uint32_t next_identity;
 static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
 static void release_token(Object *object);
+static void release_shared(Object *object);
+static Array *array_storage(Array *a) {
+    return a && a->storage ? a->storage : a;
+}
+int32_t csxx_array_equal(void *a, void *b) {
+    return array_storage(a) == array_storage(b);
+}
 static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
@@ -135,6 +148,14 @@ static void dispose_objects(Object *list) {
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
         if (object->kind == GC_TOKEN) release_token(object);
+        if (object->kind == GC_SHARED) release_shared(object);
+        if (object->kind == GC_ARRAY) {
+            Array *storage = array_storage((Array *)object);
+            if ((void *)storage != (void *)object) free(object);
+            if (atomic_fetch_sub_explicit(&storage->owners, 1, memory_order_acq_rel) == 1)
+                free(storage);
+            continue;
+        }
 #endif
 #ifdef CSXX_LISTENER
         if (object->kind == GC_LISTENER) csxx_listener_stop(object);
@@ -167,6 +188,14 @@ static Object *new_object(size_t size, uint16_t kind) {
 
 static void reclaim(Object *object) {
     size_t size = object->size;
+#ifdef CSXX_TASKS
+    if (object->kind == GC_ARRAY && (((Array *)object)->storage ||
+            atomic_load_explicit(&((Array *)object)->owners, memory_order_acquire) != 1)) {
+        object->next = NULL;
+        dispose_objects(object);
+        return;
+    }
+#endif
     // Tasks and cancellation tokens always take their normal disposal path.
     if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
         reuse.retained <= min_interval - size) {
@@ -306,6 +335,9 @@ void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
     array->rank = 1;
     array->stride = element_size;
     array->layout = layout;
+#ifdef CSXX_TASKS
+    atomic_init(&array->owners, 1);
+#endif
     return array;
 }
 
@@ -344,6 +376,9 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
     Array *array = value;
     if ((uint32_t)index >= (uint32_t)csxx_length(array)) FAIL("array index out of bounds");
     if (element_size != array->stride) FAIL("array element size mismatch");
+#ifdef CSXX_TASKS
+    array = array_storage(array);
+#endif
     return array->data + (size_t)index * (size_t)element_size;
 }
 
@@ -792,10 +827,18 @@ int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
     int status = parse_integer(value, bits, &number);
     if (bits == 32) {
         int32_t narrow = (int32_t)number;
+#ifdef CSXX_TASKS
+        atomic_store_explicit((_Atomic int32_t *)out_storage, narrow, memory_order_relaxed);
+#else
         memcpy(out_storage, &narrow, sizeof narrow);
+#endif
     } else {
         if (bits != 64) FAIL("invalid integer size");
+#ifdef CSXX_TASKS
+        atomic_store_explicit((_Atomic int64_t *)out_storage, number, memory_order_relaxed);
+#else
         memcpy(out_storage, &number, sizeof number);
+#endif
     }
     return status == INTEGER_OK;
 }

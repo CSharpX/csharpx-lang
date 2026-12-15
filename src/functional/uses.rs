@@ -6,6 +6,11 @@ use super::*;
 pub(super) struct Uses {
     pub names: std::collections::BTreeSet<String>,
     pub captured: HashSet<String>,
+    pub shared: HashSet<String>,
+    pub awaits: bool,
+    pub worker_targets: HashSet<String>,
+    pub written: HashSet<String>,
+    workers: usize,
     parameters: Vec<HashSet<String>>,
 }
 
@@ -18,6 +23,9 @@ impl Uses {
         self.names.insert(first.to_owned());
         if !self.parameters.is_empty() {
             self.captured.insert(first.to_owned());
+            if self.workers > 0 {
+                self.shared.insert(first.to_owned());
+            }
         }
     }
 
@@ -65,12 +73,33 @@ impl Uses {
                 self.stmt(body);
             }
             S::Unsafe(s) => self.stmt(s),
+            S::Local(_, id, e)
+                if self.worker_targets.contains(id) && matches!(e.kind, E::Lambda(_)) =>
+            {
+                self.workers += 1;
+                self.expr(e);
+                self.workers -= 1;
+            }
             S::Expr(e) | S::Local(_, _, e) | S::Return(Some(e)) | S::Throw(Some(e)) => self.expr(e),
             _ => {}
         }
     }
 
     fn expr(&mut self, expr: &Expr) {
+        let write = match &expr.kind {
+            E::Assign(v, ..) | E::ByRef(v, _) | E::Increment(v, ..) => Some(v),
+            E::Unary(op, v) if op == "&" => Some(v),
+            _ => None,
+        };
+        if let Some(v) = write {
+            let mut left = v.as_ref();
+            while let E::Group(inner) = &left.kind {
+                left = inner;
+            }
+            if let E::Name(id) = &left.kind {
+                self.written.insert(id.clone());
+            }
+        }
         match &expr.kind {
             E::Lambda(l) => {
                 self.parameters
@@ -80,6 +109,10 @@ impl Uses {
             }
             E::Name(n) => self.name(n),
             E::This => self.name("this"),
+            E::Unary(op, v) if op == "await" => {
+                self.awaits |= self.parameters.is_empty();
+                self.expr(v);
+            }
             E::Group(v)
             | E::ByRef(v, _)
             | E::Cast(_, v)
@@ -135,6 +168,25 @@ impl Uses {
                 for e in items.entries.iter().flatten() {
                     self.expr(e);
                 }
+            }
+            E::Call(n, args)
+                if n == "System.Threading.Tasks.Task.Run"
+                    && matches!(expr.qualifier, Some(Qualifier::Type(_))) =>
+            {
+                if let [
+                    Expr {
+                        kind: E::Name(local),
+                        ..
+                    },
+                ] = args.as_slice()
+                {
+                    self.worker_targets.insert(local.clone());
+                }
+                self.workers += 1;
+                for e in args {
+                    self.expr(e);
+                }
+                self.workers -= 1;
             }
             E::Call(n, args) | E::GenericCall(n, _, args) => {
                 self.name(n);

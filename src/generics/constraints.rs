@@ -1,0 +1,337 @@
+//! Keep declaration facts available before layouts are closed. The same
+//! predicate filters method candidates and checks explicit type arguments.
+use super::*;
+use crate::ast::{ParameterRule, Variance};
+use crate::functional::substitute;
+
+#[derive(Default)]
+pub(super) struct Facts {
+    pub params: Vec<String>,
+    pub bases: Vec<Type>,
+    pub interface: bool,
+    pub sealed: bool,
+    pub constructor: bool,
+    pub variance: Vec<Variance>,
+    // An opaque validation argument is a value type only if promised by
+    // its declaration. An unconstrained marker must satisfy neither bound.
+    pub value: bool,
+}
+
+impl Template {
+    pub(super) fn rules(&self) -> &[ParameterRule] {
+        match &self.declaration {
+            Declaration::Method { method, .. } => &method.rules,
+            Declaration::Struct(s) => &s.rules,
+            Declaration::Class(c) => &c.rules,
+        }
+    }
+}
+
+pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
+    match ty {
+        Type::Struct(n) | Type::Class(n) => Some((n, &[])),
+        Type::Generic(n, args) => Some((n, args)),
+        _ => None,
+    }
+}
+
+impl Expansion {
+    pub(super) fn index_bounds(&mut self, files: &[File]) -> Result<()> {
+        for c in files.iter().flat_map(|f| &f.classes) {
+            let mut ctors = c.methods.iter().filter(|m| m.name == "<ctor>").peekable();
+            let constructor = !c.abstract_class
+                && !c.interface
+                && !c.static_class
+                && (ctors.peek().is_none()
+                    || ctors.any(|m| m.params.is_empty() && m.access == Access::Public));
+            self.facts.insert(
+                c.name.clone(),
+                Facts {
+                    params: c.type_params.clone(),
+                    bases: c.interfaces.iter().map(|(_, t)| t.clone()).collect(),
+                    interface: c.interface,
+                    sealed: c.sealed || c.static_class || c.delegate,
+                    constructor,
+                    variance: c.declared_variance(),
+                    value: false,
+                },
+            );
+        }
+        for file in files {
+            for s in &file.structs {
+                self.check_rules(&s.loc, &s.type_params, &s.rules)?;
+            }
+            for c in &file.classes {
+                self.check_variance(c)?;
+                self.check_rules(&c.loc, &c.type_params, &c.rules)?;
+                for m in &c.methods {
+                    if !m.rules.is_empty() {
+                        let mut params = c.type_params.clone();
+                        params.extend_from_slice(&m.type_params);
+                        self.check_rules(&m.loc, &params, &m.rules)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_rules(&self, loc: &Loc, params: &[String], rules: &[ParameterRule]) -> Result<()> {
+        for rule in rules {
+            ensure!(
+                rule.reference != Some(false) || rule.bounds.is_empty(),
+                "{loc}: error CSXX2014: additional type bounds on struct parameters are unsupported"
+            );
+            for (i, bound) in rule.bounds.iter().enumerate() {
+                let Some((n, args)) = parts(bound) else {
+                    bail!("{loc}: error CSXX2014: '{bound}' is not a class or interface constraint")
+                };
+                if params.iter().any(|p| p == n) && args.is_empty() {
+                    // Detect cycles of parameter dependencies. Recursive
+                    // constructed bounds such as ICompare<T> are valid.
+                    let mut todo = vec![n];
+                    let mut seen = HashSet::new();
+                    while let Some(name) = todo.pop() {
+                        ensure!(
+                            name != rule.name,
+                            "{loc}: error CSXX2014: circular type parameter constraint on '{name}'"
+                        );
+                        if !seen.insert(name) {
+                            continue;
+                        }
+                        if let Some(r) = rules.iter().find(|r| r.name == name) {
+                            for b in &r.bounds {
+                                if let Type::Struct(x) = b {
+                                    todo.push(x);
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Some(facts) = self.facts.get(n) else {
+                    bail!("{loc}: error CSXX2014: unknown class or interface constraint '{bound}'")
+                };
+                ensure!(
+                    facts.params.len() == args.len()
+                        && !facts.sealed
+                        && (facts.interface || (i == 0 && rule.reference.is_none())),
+                    "{loc}: error CSXX2014: invalid class or interface constraint '{bound}'"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    // Compare unspecialized forms. This is also used during validation, when
+    // a constraint may itself be a constructed type containing a parameter.
+    pub(super) fn derives_shape(&self, actual: &Type, bound: &Type) -> bool {
+        // The hierarchy checker runs later. Limit total visits as well as
+        // depth so malformed, branching cycles cannot grow exponentially.
+        self.derives(actual, bound, 0, &mut 4096)
+    }
+
+    fn derives(&self, actual: &Type, bound: &Type, depth: usize, remaining: &mut usize) -> bool {
+        if actual == bound {
+            return true;
+        }
+        if depth >= 128 || *remaining == 0 {
+            return false;
+        }
+        *remaining -= 1;
+        let Some((name, args)) = parts(actual) else {
+            return false;
+        };
+        let Some(facts) = self.facts.get(name) else {
+            return false;
+        };
+        if facts.interface
+            && let Some((dest, target)) = parts(bound)
+            && name == dest
+            && args.len() == target.len()
+        {
+            return args
+                .iter()
+                .zip(target)
+                .zip(&facts.variance)
+                .all(|((a, b), v)| {
+                    a == b
+                        || match v {
+                            Variance::Out => self.derives(a, b, depth + 1, remaining),
+                            Variance::In => self.derives(b, a, depth + 1, remaining),
+                            Variance::Invariant => false,
+                        }
+                });
+        }
+        let map = facts
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        facts.bases.iter().any(|base| {
+            let b = substitute(base, &map);
+            b.to_string().len() < 4096 && self.derives(&b, bound, depth + 1, remaining)
+        })
+    }
+
+    pub(crate) fn violation(&self, id: usize, types: &[Type]) -> Option<String> {
+        let t = &self.templates[id];
+        if t.rules().is_empty() {
+            return None;
+        }
+        let (_, _, params) = t.signature();
+        let mut map: HashMap<_, _> = params
+            .iter()
+            .cloned()
+            .zip(types.iter().map(|ty| self.shape(ty)))
+            .collect();
+        if let Declaration::Method { context, .. } = &t.declaration {
+            for (p, ty) in context {
+                map.entry(p.clone()).or_insert_with(|| self.shape(ty));
+            }
+        }
+        for r in t.rules() {
+            let idx = params.iter().position(|p| p == &r.name)?;
+            let actual = &types[idx];
+            let shape = &map[&r.name];
+            let facts = parts(shape).and_then(|(n, _)| self.facts.get(n));
+            let value = !actual.reference() && facts.is_none_or(|f| f.value);
+            let fail = |bound: &str| {
+                Some(format!(
+                    "type argument '{actual}' does not satisfy '{0} : {bound}'",
+                    r.name
+                ))
+            };
+            if r.reference == Some(true) && !actual.reference() {
+                return fail("class");
+            }
+            if r.reference == Some(false) && !value {
+                return fail("struct");
+            }
+            if r.constructor && !(value || facts.is_some_and(|f| f.constructor)) {
+                return fail("new()");
+            }
+            for b in &r.bounds {
+                let bound = substitute(b, &map);
+                if !self.derives_shape(shape, &bound) {
+                    return fail(&bound.to_string());
+                }
+            }
+        }
+        None
+    }
+
+    // Build abstract reference witnesses for nominal constraints. Their base
+    // lists make exactly the guaranteed members visible to the ordinary binder.
+    // Opaque structs stand for unconstrained or value-type parameters.
+    pub(super) fn witnesses(&mut self, id: usize, files: &mut [File]) -> Result<Vec<Type>> {
+        let t = &self.templates[id];
+        let (loc, _, params) = t.signature();
+        let file = t.file;
+        let loc = loc.clone();
+        let mut names = params.to_vec();
+        let rules = t.rules().to_vec();
+        // Bounds inherited by overrides may already include substituted
+        // receiver parameters. Distinguish the witnesses on each receiver
+        // if its method can have receiver-specific nominal constraints.
+        let mut owner = String::new();
+        if let Declaration::Method { context, .. } = &t.declaration
+            && !context.is_empty()
+            && rules.iter().any(|r| !r.bounds.is_empty())
+        {
+            owner = format!("#{id}");
+        }
+        let mut types = vec![];
+        for p in params {
+            let name = format!("<{file}:{}:{}:{p}{owner}>", loc.line, loc.column);
+            let reference = rules
+                .iter()
+                .any(|r| &r.name == p && (r.reference == Some(true) || !r.bounds.is_empty()));
+            types.push(if reference {
+                Type::Class(name)
+            } else {
+                Type::Struct(name)
+            });
+        }
+        let count = types.len();
+        if let Declaration::Method { context, .. } = &t.declaration {
+            for (name, ty) in context {
+                names.push(name.clone());
+                types.push(ty.clone());
+            }
+        }
+        // Declare all markers and their open relationships before closing
+        // any bound. I<T> where T : I<T> and F<T,U> where T : I<U>
+        // both need the entire parameter list at the first request.
+        let mut map = HashMap::new();
+        for (p, t) in names.iter().zip(&types) {
+            map.entry(p.clone()).or_insert_with(|| self.shape(t));
+        }
+        let mut fresh = vec![];
+        for i in 0..count {
+            let rule = rules.iter().find(|r| r.name == names[i]);
+            let name = parts(&types[i]).unwrap().0.to_owned();
+            if self.depths.insert(name.clone(), 0).is_some() {
+                continue;
+            }
+            let bases = rule
+                .into_iter()
+                .flat_map(|r| &r.bounds)
+                .map(|b| substitute(b, &map))
+                .collect();
+            self.facts.insert(
+                name.clone(),
+                Facts {
+                    constructor: rule.is_some_and(|r| r.constructor),
+                    value: rule.is_some_and(|r| r.reference == Some(false)),
+                    bases,
+                    ..Facts::default()
+                },
+            );
+            fresh.push((i, name, rule));
+        }
+        for (i, name, rule) in fresh {
+            if types[i].reference() {
+                let mut interfaces = vec![];
+                self.classes.insert(name.clone());
+                for bound in &rule.unwrap().bounds {
+                    let mut b = bound.clone();
+                    Rewrite::new(self, "", &names, &types).ty(&loc, &mut b)?;
+                    if matches!(b, Type::Class(_)) {
+                        interfaces.push((loc.clone(), b));
+                    } else {
+                        self.witness_bounds
+                            .entry(name.clone())
+                            .or_default()
+                            .insert(b);
+                    }
+                }
+                files[file].classes.push(Class {
+                    loc: loc.clone(),
+                    name: name.clone(),
+                    delegate: false,
+                    type_params: vec![],
+                    rules: vec![],
+                    interface: false,
+                    static_class: false,
+                    abstract_class: true,
+                    sealed: false,
+                    interfaces,
+                    fields: vec![],
+                    methods: vec![],
+                });
+            } else {
+                files[file].structs.push(Struct {
+                    loc: loc.clone(),
+                    name: name.clone(),
+                    type_params: vec![],
+                    rules: vec![],
+                    fields: vec![],
+                });
+            }
+        }
+        types.truncate(count);
+        Ok(types)
+    }
+}

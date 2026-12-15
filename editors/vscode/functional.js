@@ -12,7 +12,7 @@ function invokeMember(row, owner, args) {
 
 const name = String.raw`@?[\p{L}_][\p{L}\p{N}_]*`;
 const lambda = new RegExp(String.raw`(?:(${name})|\(([^();{}]*)\))\s*=>`, 'gu');
-const range = new RegExp(String.raw`\bfrom\s+(${name})\s+in\s+(.+?)\s+(?:where|orderby|select|group)\b`, 'su');
+const range = new RegExp(String.raw`\b(?:from|join)\s+(${name})\s+in\s+(.+?)\s+(?=(?:where|orderby|select|group|from|join|let|on)\b)`, 'gsu');
 
 // Consider only parameters whose expression still encloses the cursor.
 // The masked code and all recorded offsets count UTF-16 code units.
@@ -20,8 +20,7 @@ function parametersAt(code, offset, parameterTypes, elementType) {
     const prefix = code.slice(Math.max(0, code.lastIndexOf(';', offset - 1) + 1), offset);
     const start = offset - prefix.length;
     const rows = [];
-    const query = range.exec(prefix);
-    if (query) {
+    for (const query of prefix.matchAll(range)) {
         const type = elementType(query[2]);
         if (type) rows.push({ name: query[1], type, offset: start + query.index + query[0].indexOf(query[1], 4) });
     }

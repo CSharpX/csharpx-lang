@@ -13,6 +13,8 @@ mod linq;
 mod multicast;
 mod types;
 mod uses;
+mod workers;
+pub(crate) use types::substitute;
 use types::*;
 use uses::Uses;
 
@@ -34,6 +36,7 @@ fn class(at: &Loc, name: String) -> Class {
         loc: at.clone(),
         name,
         type_params: vec![],
+        rules: vec![],
         delegate: false,
         interface: false,
         sealed: true,
@@ -62,6 +65,7 @@ fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> 
         ret,
         body,
         type_params: vec![],
+        rules: vec![],
         access: Access::Public,
         is_async: false,
         instance: true,
@@ -118,6 +122,8 @@ struct Binding {
     ty: Option<Type>,
     storage: Expr,
     cell: bool,
+    shared: bool,
+    launch: Option<Box<(Expr, Type)>>,
     readonly: bool,
     uninitialized: bool,
 }
@@ -128,6 +134,8 @@ impl Binding {
             ty,
             storage: name(at, id),
             cell: false,
+            shared: false,
+            launch: None,
             readonly: false,
             uninitialized: false,
         }
@@ -151,6 +159,9 @@ struct Context<'a> {
     observed: Option<Type>,
     vars: HashMap<String, Binding>,
     cells: HashSet<String>,
+    shared: HashSet<String>,
+    worker_targets: HashSet<String>,
+    written: HashSet<String>,
 }
 
 pub fn lower(files: &mut [File]) -> Result<()> {
@@ -180,6 +191,9 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 result: None,
                 vars: HashMap::new(),
                 cells: HashSet::new(),
+                shared: HashSet::new(),
+                worker_targets: HashSet::new(),
+                written: HashSet::new(),
             };
             context.body(
                 &mut body,
@@ -205,6 +219,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 );
             }
             for method in &mut class.methods {
+                let first_generated = generated.len();
                 let params: Vec<_> = class
                     .type_params
                     .iter()
@@ -223,6 +238,9 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     result: Some(method.result().clone()),
                     vars: HashMap::new(),
                     cells: HashSet::new(),
+                    shared: HashSet::new(),
+                    worker_targets: HashSet::new(),
+                    written: HashSet::new(),
                 };
                 if method.instance {
                     let ty = named(
@@ -239,6 +257,12 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     context.vars.insert("this".into(), binding);
                 }
                 context.body(&mut method.body, &method.params)?;
+                for c in &mut generated[first_generated..] {
+                    if c.name.contains("#lambda") || c.name.starts_with("#chain") {
+                        c.rules
+                            .extend(class.rules.iter().chain(&method.rules).cloned());
+                    }
+                }
             }
         }
         file.classes.extend(
@@ -266,15 +290,16 @@ impl Context<'_> {
         }
     }
 
-    fn cell(&mut self, at: &Loc, ty: Type, value: Expr) -> (Type, Expr) {
-        if !self.generated.iter().any(|c| c.name == "#Cell") {
-            let mut cell = class(at, "#Cell".into());
+    fn cell(&mut self, at: &Loc, ty: Type, value: Expr, shared: bool) -> (Type, Expr) {
+        let class_name = if shared { "#Shared" } else { "#Cell" };
+        if !self.generated.iter().any(|c| c.name == class_name) {
+            let mut cell = class(at, class_name.into());
             cell.type_params.push("#T".into());
             cell.fields
                 .push(field(at, "Value".into(), Type::Struct("#T".into())));
             self.generated.push(cell);
         }
-        let cell = Type::Generic("#Cell".into(), vec![ty]);
+        let cell = Type::Generic(class_name.into(), vec![ty]);
         let init = expr(
             at,
             E::NewInstance(cell.clone(), vec![], vec![("Value".into(), value)]),
@@ -285,17 +310,30 @@ impl Context<'_> {
     fn body(&mut self, body: &mut Stmt, params: &[(Loc, Type, String)]) -> Result<()> {
         let mut uses = Uses::default();
         uses.stmt(body);
+        if !uses.worker_targets.is_empty() {
+            // Revisit local initializers after finding all Task.Run(f) sites.
+            // Only a single immutable lambda target is statically known.
+            uses.worker_targets.retain(|id| !uses.written.contains(id));
+            uses.stmt(body);
+            self.worker_targets = uses
+                .worker_targets
+                .difference(&uses.written)
+                .cloned()
+                .collect();
+        }
         self.cells = uses.captured;
+        self.shared = uses.shared;
+        self.written = uses.written;
         let mut prefix = vec![];
         for (loc, ty, id) in params {
             let mut binding = Binding::plain(loc, id, Some(ty.clone()));
-            if self.cells.contains(id) {
+            if self.should_box(loc, id, &mut binding)? {
                 ensure!(
                     !matches!(ty, Type::ByRef(..) | Type::Pointer(_)),
                     "{loc}: error CSXX2025: cannot capture a ref, out or pointer parameter"
                 );
                 let alias = format!("#cell{}", self.next());
-                let (ty, value) = self.cell(loc, ty.clone(), name(loc, id));
+                let (ty, value) = self.cell(loc, ty.clone(), name(loc, id), binding.shared);
                 prefix.push(Stmt {
                     loc: loc.clone(),
                     kind: S::Local(Some(ty), alias.clone(), value),
@@ -331,13 +369,20 @@ impl Context<'_> {
             S::Local(ty, id, rhs) => {
                 let callable = matches!(rhs.kind, E::Lambda(_))
                     || matches!(&rhs.kind, E::NewInstance(t, ..) if self.catalog.signature(t).is_some());
+                let worker = (self.worker_targets.contains(id) && matches!(rhs.kind, E::Lambda(_)))
+                    .then(|| rhs.clone());
                 let inferred = self.expr(rhs, ty.as_ref())?;
                 if ty.is_none() && callable {
                     *ty = inferred.clone();
                 }
                 let actual = ty.clone().or(inferred);
                 let mut binding = Binding::plain(loc, id, actual.clone());
-                if self.cells.contains(id) {
+                if let Some(worker) = worker
+                    && let Some(t) = &actual
+                {
+                    binding.launch = Some(Box::new(self.local_worker(loc, worker, t)?));
+                }
+                if self.should_box(loc, id, &mut binding)? {
                     let inner = actual.ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2025: specify the type of captured local '{id}'")
                     })?;
@@ -349,7 +394,7 @@ impl Context<'_> {
                         "{loc}: error CSXX2025: cannot capture '{id}' of type '{inner}'"
                     );
                     let init = std::mem::replace(rhs, expr(loc, E::Null));
-                    let (boxed, value) = self.cell(loc, inner, init);
+                    let (boxed, value) = self.cell(loc, inner, init, binding.shared);
                     *ty = Some(boxed);
                     *rhs = value;
                     binding.cell = true;

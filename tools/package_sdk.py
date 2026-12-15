@@ -112,6 +112,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/Async --release
 {command} run examples/Continuations --release
 {command} run examples/Analytics --release
+{command} run examples/Probe --release
 ```
 
 The first program summarizes a JSON task list. The second starts two tasks
@@ -119,6 +120,8 @@ and prints a combined stock change of 18. The third awaits two timers and
 prints `done 42`, even with `CSXX_WORKERS` set to `1`.
 The fourth combines [enums](docs/enums.md), [generic inference](docs/generic-inference.md)
 and [delegates and LINQ](docs/functions.md) to total request timings.
+[Probe](examples/Probe/README.md) summarizes offline data by default.
+Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
@@ -246,6 +249,7 @@ def main():
         "docs/compatibility.md": (ROOT / "docs/compatibility.md").read_bytes().replace(
             b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
         "docs/json.md": ROOT / "docs/json.md",
+        "docs/http-async.md": ROOT / "docs/http-async.md",
         "docs/http-server.md": ROOT / "docs/http-server.md",
         "docs/performance.md": (ROOT / "docs/performance.md").read_bytes().replace(
             b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/benchmarks/"),
@@ -253,8 +257,10 @@ def main():
             b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/benchmarks/"),
         "docs/enums.md": (ROOT / "docs/enums.md").read_bytes().replace(
             b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/tests/"),
-        "docs/functions.md": ROOT / "docs/functions.md",
-        "docs/generic-inference.md": ROOT / "docs/generic-inference.md",
+        "docs/functions.md": (ROOT / "docs/functions.md").read_bytes().replace(
+            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
+        "docs/generic-inference.md": (ROOT / "docs/generic-inference.md").read_bytes().replace(
+            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/tests/"),
         "docs/language.md": ROOT / "docs/language.md",
         "docs/packages.md": ROOT / "docs/packages.md",
         "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(

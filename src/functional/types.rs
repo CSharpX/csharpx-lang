@@ -32,11 +32,12 @@ pub(super) fn element(ty: &Type) -> Option<Type> {
         Type::Generic(n, p)
             if matches!(
                 n.as_str(),
-                stdlib::LIST | stdlib::SEQUENCE | stdlib::ITERATOR
+                stdlib::LIST | stdlib::ORDERED | stdlib::SEQUENCE | stdlib::ITERATOR
             ) =>
         {
             p.first().cloned()
         }
+        Type::Generic(n, p) if n == stdlib::LOOKUP => Some(named(stdlib::GROUPING, p.clone())),
         Type::Generic(n, p) if n == stdlib::GROUPING => p.get(1).cloned(),
         Type::Generic(n, p) if n == stdlib::DICTIONARY => Some(named(stdlib::PAIR, p.clone())),
         _ => None,
@@ -69,7 +70,7 @@ pub(super) fn builtin_signature(ty: &Type) -> Option<(Vec<Type>, Type)> {
     Some((args, ret))
 }
 
-pub(super) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
+pub(crate) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Struct(n) if map.contains_key(n) => map[n].clone(),
         Type::Generic(n, args) => named(n, args.iter().map(|t| substitute(t, map)).collect()),
@@ -135,12 +136,39 @@ pub(super) struct Signature {
 
 #[derive(Default)]
 struct Shape {
+    variance: Vec<Variance>,
+    reference: bool,
     params: Vec<String>,
     bases: Vec<Type>,
     interface: bool,
     fields: HashMap<String, Type>,
     methods: HashMap<String, Vec<Signature>>,
     delegate: bool,
+}
+
+// Keep the evidence that led to a contextual type. An additional upper
+// bound can narrow it even if the previous choice was already a base class.
+pub(super) struct SourceBounds {
+    fixed: HashMap<String, Type>,
+    bounds: HashMap<String, Vec<(Type, Variance)>>,
+}
+impl SourceBounds {
+    pub fn new(params: &[String], explicit: &[Type]) -> Self {
+        Self {
+            fixed: params
+                .iter()
+                .cloned()
+                .zip(explicit.iter().cloned())
+                .collect(),
+            bounds: HashMap::new(),
+        }
+    }
+}
+impl std::ops::Deref for SourceBounds {
+    type Target = HashMap<String, Type>;
+    fn deref(&self) -> &Self::Target {
+        &self.fixed
+    }
 }
 
 #[derive(Default)]
@@ -168,6 +196,8 @@ impl Catalog {
             }
             for c in &f.classes {
                 let mut shape = Shape {
+                    variance: c.declared_variance(),
+                    reference: true,
                     params: c.type_params.clone(),
                     delegate: c.delegate,
                     bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
@@ -249,32 +279,72 @@ impl Catalog {
         found
     }
 
-    // Approximate input bounds for contextual delegate conversion. The
-    // regular checker recomputes inference from fully bound argument types.
+    fn reference(&self, ty: &Type) -> bool {
+        ty.reference()
+            || parts(ty).is_some_and(|(n, _)| self.classes.get(n).is_some_and(|s| s.reference))
+    }
+
+    fn position(&self, name: &str, index: usize) -> Variance {
+        self.classes
+            .get(name)
+            .and_then(|s| s.variance.get(index))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    // The source catalog precedes specialization. Compare nominal types
+    // through their declared bases while keeping value arguments invariant.
+    fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
+        if from == to {
+            return true;
+        }
+        if depth >= 128 {
+            return false;
+        }
+        let Some((source, original)) = parts(from) else {
+            return common(Some(from.clone()), Some(to.clone())).as_ref() == Some(to);
+        };
+        let Some((target, args)) = parts(to) else {
+            return false;
+        };
+        if source != target {
+            return self
+                .projection(from, target)
+                .is_some_and(|base| self.implicit(&base, to, depth + 1));
+        }
+        original.len() == args.len()
+            && original.iter().zip(args).enumerate().all(|(i, (a, b))| {
+                a == b
+                    || self.reference(a)
+                        && self.reference(b)
+                        && match self.position(source, i) {
+                            Variance::Out => self.implicit(a, b, depth + 1),
+                            Variance::In => self.implicit(b, a, depth + 1),
+                            Variance::Invariant => false,
+                        }
+            })
+    }
+
     pub fn bind(
         &self,
         formal: &Type,
         actual: &Type,
         params: &[String],
-        map: &mut HashMap<String, Type>,
+        map: &mut SourceBounds,
+        direction: Variance,
     ) {
         match (plain(formal), plain(actual)) {
             (Type::Struct(n), value) if params.contains(n) && *value != Type::Null => {
-                let slot = map.entry(n.clone()).or_insert_with(|| value.clone());
-                if slot != value {
-                    if let Some(wider) = common(Some(slot.clone()), Some(value.clone())) {
-                        *slot = wider;
-                    } else if let Some((target, _)) = parts(value)
-                        && self.projection(slot, target).as_ref() == Some(value)
-                    {
-                        *slot = value.clone();
-                    }
+                let bounds = map.bounds.entry(n.clone()).or_default();
+                bounds.push((value.clone(), direction));
+                if let Some(fixed) = crate::generics::fix(bounds, |a, b| self.implicit(a, b, 0)) {
+                    map.fixed.insert(n.clone(), fixed);
                 }
             }
             (Type::Array(a), Type::Array(b))
             | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map),
-            (Type::ByRef(a, _), b) => self.bind(a, b, params, map),
+            | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map, Variance::Invariant),
+            (Type::ByRef(a, _), b) => self.bind(a, b, params, map, Variance::Invariant),
             (Type::Generic(a, left), b) => {
                 let Some((name, _)) = parts(b) else {
                     return;
@@ -282,18 +352,25 @@ impl Catalog {
                 let projected;
                 let cand = if name == a {
                     b
-                } else {
+                } else if direction == Variance::Out {
                     projected = self.projection(b, a);
                     let Some(ref supertype) = projected else {
                         return;
                     };
                     supertype
+                } else {
+                    return;
                 };
                 let Some((_, right)) = parts(cand) else {
                     return;
                 };
-                for (f, t) in left.iter().zip(right) {
-                    self.bind(f, t, params, map);
+                for (i, (f, t)) in left.iter().zip(right).enumerate() {
+                    let bound = if self.reference(t) {
+                        direction.compose(self.position(a, i))
+                    } else {
+                        Variance::Invariant
+                    };
+                    self.bind(f, t, params, map, bound);
                 }
             }
             _ => {}

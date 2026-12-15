@@ -46,6 +46,121 @@ fn contextual_delegate_inputs_outputs_method_groups_and_nested_captures() {
 }
 
 #[test]
+fn constraints_variant_interfaces_and_generic_virtual_dispatch() {
+    profiles(
+        include_str!("compatibility/match/generic_contracts.csxx"),
+        "42\n42\n41\n0\n7\n7\n41\n41\n41\n41\n6\nselected\n",
+    );
+}
+
+#[test]
+fn recursive_and_dependent_bounds_and_contextual_overloads() {
+    profiles(
+        include_str!("compatibility/match/generic_bounds.csxx"),
+        "5\nword\n3\n8\n4\n12\nfallback\ngeneric\n12\n6\ntext\n2\n10\n8\nboxed\ninherited\n7\n",
+    );
+}
+
+#[test]
+fn inherited_bounds_use_the_correct_closed_receiver() {
+    profiles(
+        r#"
+using System;
+Console.WriteLine(new Derived<int>().Get(new A()));
+Console.WriteLine(new Derived<string>().Get(new B()));
+Console.WriteLine(Use.Forward(new A(), 0));
+interface IValue<T> { T Read(); }
+class A : IValue<int> { public int Read() => 3; }
+class B : IValue<string> { public string Read() => "done"; }
+class Base<T>
+{
+    public virtual T Get<U>(U value) where U : IValue<T> => value.Read();
+}
+class Derived<R> : Base<R>
+{
+    public override R Get<V>(V value) => value.Read();
+}
+static class Use
+{
+    public static U Forward<T, U>(T value, U other) where T : IValue<U> => value.Read();
+}
+"#,
+        "3\ndone\n3\n",
+    );
+}
+
+#[test]
+fn variant_dispatch_preserves_overload_slots_and_nested_sequence_types() {
+    profiles(
+        r#"
+using System;
+using System.Linq;
+using System.Collections.Generic;
+
+var item = new Dog { Number = 3 };
+INeed<Animal> sink = new Handler();
+INeed<Dog> specific = sink;
+Console.WriteLine(specific.Handle(item));
+Console.WriteLine(specific.Handle(item, 4));
+Console.WriteLine(Context.Read(sink, specific, item, x => x.Number));
+var dogs = new Dog[] { item, new Dog { Number = 8 } };
+IEnumerable<Dog> typed = dogs.Where(d => true);
+IEnumerable<Animal> wide = typed;
+Console.WriteLine(wide.Sum(x => x.Amount()));
+ISelect view = new Last();
+Console.WriteLine(view.Pick(typed, item).Amount());
+Console.WriteLine(view.Pick(typed, new Animal()).Amount());
+Console.WriteLine(view.Pick(item, typed).Amount());
+var last = new Last();
+Console.WriteLine(last.Pick<int>(1,2));
+Console.WriteLine(last.Pick(1,2));
+Console.WriteLine(last.Pick(typed, item).Number);
+
+interface INeed<in T> { int Handle(T x); int Handle(T x, int n); }
+static class Context
+{
+    public static int Read<T>(INeed<T> a, INeed<T> b, T item, Func<T, int> read) => read(item);
+}
+class Handler : INeed<Animal>
+{
+    public int Handle(Animal x) => x.Amount();
+    public int Handle(Dog x) => 0;
+    public int Handle(Animal x, int n) => x.Amount() + n;
+}
+class Animal { public virtual int Amount() => 0; }
+class Dog : Animal
+{
+    public int Number;
+    public override int Amount() => Number;
+}
+interface ISelect
+{
+    T Pick<T>(IEnumerable<T> values, T fallback) where T : Animal;
+    U Pick<U>(U fallback, IEnumerable<U> values) where U : Animal;
+}
+class First : ISelect
+{
+    public virtual T Pick<T>(IEnumerable<T> values, T fallback) where T : Animal => fallback;
+    public virtual T Pick<T>(T fallback, IEnumerable<T> values) where T : Animal => fallback;
+    public virtual T Pick<T>(T left, T right) where T : struct => left;
+    public int Pick(int left, int right) => left + right;
+}
+class Middle : First
+{
+    public override T Pick<T>(IEnumerable<T> values, T fallback) => values.Last();
+    public override T Pick<T>(T left, T right) => right;
+}
+class Last : Middle
+{
+    public override U Pick<U>(IEnumerable<U> values, U fallback) => base.Pick(values, fallback);
+    public override U Pick<U>(U fallback, IEnumerable<U> values) => values.First();
+}
+"#,
+        "3\n7\n3\n11\n8\n8\n3\n2\n3\n8\n",
+    );
+}
+
+#[test]
 fn matrices_bounds_declarations_and_task_shapes() {
     profiles(
         r#"
@@ -94,6 +209,91 @@ static class C {
 fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declarations() {
     let dir = tempfile::tempdir().unwrap();
     for (code, source) in [
+        (
+            "CSXX2014",
+            "G<Loop> g = null; interface I {} class G<T> where T : I {} class Loop : Loop, Loop {}",
+        ),
+        (
+            "CSXX2014",
+            "return; class C<T> where T : new() { T Make<T>() => new T(); }",
+        ),
+        (
+            "CSXX2014",
+            "C.F(1); class C { public static T F<T>(T v) where T : class => v; }",
+        ),
+        (
+            "CSXX2014",
+            "C.F<string>(); class C { public static void F<T>() where T : struct {} }",
+        ),
+        ("CSXX2014", "return; class C { T Make<T>() => new T(); }"),
+        (
+            "CSXX2014",
+            "C.Make<X>(); class X { private X() {} } class C { public static T Make<T>() where T : new() => new T(); }",
+        ),
+        (
+            "CSXX2014",
+            "C.Make<X>(); abstract class X {} class C { public static T Make<T>() where T : new() => new T(); }",
+        ),
+        (
+            "CSXX2014",
+            "return; class C { void F<T>(T x) { G(x); } void G<U>(U x) where U : struct {} }",
+        ),
+        (
+            "CSXX2014",
+            "G<int> g = default; struct G<T> where T : class { public T Value; }",
+        ),
+        (
+            "CSXX2014",
+            "G<int> g = null; delegate void G<T>(T x) where T : class;",
+        ),
+        ("CSXX2014", "G<int> g = null; class G<T> where T : class {}"),
+        (
+            "CSXX2014",
+            "G<string> g = null; interface I {} class G<T> where T : I {}",
+        ),
+        (
+            "CSXX2014",
+            "return; class X<T,U> where T : U where U : T {}",
+        ),
+        ("CSXX2014", "return; class X<T> where T : Missing {}"),
+        ("CSXX2014", "return; class X<T> where U : class {}"),
+        (
+            "CSXX2014",
+            "return; class X<T> where T : new(), I {} interface I {}",
+        ),
+        (
+            "CSXX2014",
+            "return; class C<T> where T : X<int> {} class X<U> where U : class {}",
+        ),
+        (
+            "CSXX2014",
+            "return; interface I<out T> { void Write(T x); }",
+        ),
+        ("CSXX2014", "return; delegate T F<in T>();"),
+        (
+            "CSXX2014",
+            "return; interface I<out T> { Box<T> Get(); } class Box<T> {}",
+        ),
+        (
+            "CSXX2014",
+            "return; interface I { void F<T>(T x) where T : class; } class C : I { public void F<T>(T x) {} }",
+        ),
+        (
+            "CSXX2003",
+            "I<int> n = null; I<long> m = n; interface I<out T> { T Get(); }",
+        ),
+        (
+            "CSXX2003",
+            "I<B> n = null; I<D> m = n; interface I<out T> { T Get(); } class B {} class D : B {}",
+        ),
+        (
+            "CSXX2003",
+            "return; class C<T> where T : struct { public T Get() => null; }",
+        ),
+        (
+            "CSXX2008",
+            "return; interface I { int Read(); } class C<T> where T : I { public int F(T x) => x.Missing(); }",
+        ),
         (
             "CSXX2025",
             "using System; C.Map(x => x + 1); class C { public static U Map<T,U>(Func<T,U> f) => f(default(T)); }",
@@ -159,8 +359,14 @@ fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declaratio
             "CSXX2017",
             "G<int>.Bad(1); class G<T> { public U Bad<U>(U x) => x; }",
         ),
-        ("CSXX2014", "class C { public virtual T M<T>(T x) => x; }"),
-        ("CSXX1002", "interface I { T M<T>(T x); }"),
+        (
+            "CSXX2020",
+            "return; class C { public override T M<T>(T x) => x; }",
+        ),
+        (
+            "CSXX2018",
+            "return; interface I { T M<T>(T x); } class C : I {}",
+        ),
         (
             "CSXX2024",
             "using System.Threading.Tasks; C.Echo(new C()); class C { public static async Task<T> Echo<T>(T x) => x; }",

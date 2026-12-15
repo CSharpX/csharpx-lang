@@ -17,6 +17,7 @@ fn implicit_ctor(class: &Class) -> Method {
         loc: class.loc.clone(),
         name: "<ctor>".into(),
         type_params: vec![],
+        rules: vec![],
         instance: true,
         external: false,
         dispatch: Dispatch::Normal,
@@ -115,6 +116,17 @@ impl Contracts {
                     current.fields.len(),
                 ));
             }
+            if class.name.starts_with('<') {
+                let mut interfaces: Vec<_> = bases
+                    .iter()
+                    .filter(|n| contracts.is_interface(n))
+                    .cloned()
+                    .collect();
+                interfaces.sort();
+                contracts
+                    .witness_interfaces
+                    .insert(class.name.clone(), interfaces);
+            }
             for name in &bases {
                 if let Some(implementations) = contracts.implementors.get_mut(name) {
                     implementations.push((class.loc.clone(), class.name.clone()));
@@ -126,7 +138,8 @@ impl Contracts {
         }
         for class in files.iter_mut().flat_map(|f| &mut f.classes) {
             class.fields = layouts.remove(&class.name).unwrap_or_default();
-            if contracts.parents.contains_key(&class.name)
+            if !class.name.starts_with('<')
+                && contracts.parents.contains_key(&class.name)
                 && !class.methods.iter().any(|m| m.name == "<ctor>")
             {
                 class.methods.push(implicit_ctor(class));
@@ -147,6 +160,13 @@ impl Contracts {
         std::iter::successors(Some(class), |name| {
             self.parents.get(*name).map(String::as_str)
         })
+        .chain(
+            self.witness_interfaces
+                .get(class)
+                .into_iter()
+                .flatten()
+                .map(String::as_str),
+        )
     }
 
     pub(super) fn implementation<'a>(

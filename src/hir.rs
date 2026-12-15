@@ -102,7 +102,18 @@ pub enum ExprKind {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub enum AtomicOp {
+    Increment,
+    Decrement,
+    Add,
+    Exchange,
+    CompareExchange,
+    Read,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    Interlocked(AtomicOp),
     NumericCast,
     EnumText,
     HasFlag,
@@ -133,7 +144,7 @@ pub enum Builtin {
     ListenAccept,
     ListenReply,
     ListenStop,
-    HttpSend,
+    HttpReceive,
     Trim,
     CompareOrdinal,
     DelegateTarget,

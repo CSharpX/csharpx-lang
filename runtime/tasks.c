@@ -7,7 +7,6 @@ typedef HANDLE TaskThread;
 typedef CONDITION_VARIABLE TaskCondition;
 static SRWLOCK pool_lock = SRWLOCK_INIT;
 static TaskCondition work = CONDITION_VARIABLE_INIT, space = CONDITION_VARIABLE_INIT;
-static TaskCondition io_work = CONDITION_VARIABLE_INIT;
 static void lock_pool(void) { AcquireSRWLockExclusive(&pool_lock); }
 static void unlock_pool(void) { ReleaseSRWLockExclusive(&pool_lock); }
 static void init_condition(TaskCondition *condition) { InitializeConditionVariable(condition); }
@@ -32,7 +31,6 @@ typedef pthread_t TaskThread;
 typedef pthread_cond_t TaskCondition;
 static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
 static TaskCondition work = PTHREAD_COND_INITIALIZER, space = PTHREAD_COND_INITIALIZER;
-static TaskCondition io_work = PTHREAD_COND_INITIALIZER;
 static void lock_pool(void) { pthread_mutex_lock(&pool_lock); }
 static void unlock_pool(void) { pthread_mutex_unlock(&pool_lock); }
 static void init_condition(TaskCondition *condition) {
@@ -65,7 +63,7 @@ static int wait_ms(TaskCondition *condition, int64_t ms) {
 }
 #endif
 
-enum { MAX_WORKERS = 128, MAX_IO = 8, MAX_BACKLOG = 128, MAX_TASK_ARGS = 64, MAX_JOBS = 65536 };
+enum { MAX_WORKERS = 128, MAX_BACKLOG = 128, MAX_TASK_ARGS = 64, MAX_JOBS = 65536 };
 static atomic_int active_workers;
 static _Thread_local int in_worker;
 typedef uint64_t (*TaskEntry)(const uint64_t *);
@@ -150,6 +148,7 @@ struct Job {
     Job *next, *waiter;
     Continuation continuation;
     int abandoned;
+    void *external_result;
     size_t threshold, peak, collections, reclaimed;
     int due;
     TaskCondition done;
@@ -364,15 +363,8 @@ static struct {
     Job *head, *tail;
     Job **timers;
     int sleeping, capacity;
+    void (*stop_external)(void);
 } pool;
-
-// A separate bounded lane runs the blocking HTTP transport. Its workers
-// only exist if a program starts an asynchronous HTTP request.
-static struct {
-    TaskThread threads[MAX_IO];
-    Job *head, *tail;
-    int count, queued, active;
-} io_pool;
 
 static void enqueue(Job *job) {
     if (pool.tail) pool.tail->next = job;
@@ -485,25 +477,6 @@ static void dispatch(void) {
     wake_one(&space);
 }
 
-static void dispatch_io(void) {
-    if (!io_pool.head) {
-        wait_for(&io_work);
-        return;
-    }
-    Job *job = io_pool.head;
-    io_pool.head = job->next;
-    if (!io_pool.head) io_pool.tail = NULL;
-    job->next = NULL;
-    --io_pool.queued;
-    ++io_pool.active;
-    unlock_pool();
-    run_task(job);
-    lock_pool();
-    --io_pool.active;
-    if (job->continuation.resume) FAIL("unexpected suspension in transport");
-    finish_job(job);
-}
-
 static _Thread_local int wait_depth;
 
 static void wait_for_job(Job *job) {
@@ -533,12 +506,10 @@ static unsigned __stdcall pool_worker(void *context) {
 #else
 static void *pool_worker(void *context) {
 #endif
+    (void)context;
     in_worker = 1;
     lock_pool();
-    while (!pool.stopping) {
-        if (context) dispatch_io();
-        else dispatch();
-    }
+    while (!pool.stopping) dispatch();
     unlock_pool();
     return 0;
 }
@@ -556,23 +527,31 @@ static int worker_limit(void) {
     return limit;
 }
 
-static void grow_pool(TaskThread *thread, void *context) {
+static void grow_pool(TaskThread *thread) {
 #ifdef _WIN32
-    *thread = (HANDLE)_beginthreadex(NULL, 0, pool_worker, context, 0, NULL);
+    *thread = (HANDLE)_beginthreadex(NULL, 0, pool_worker, NULL, 0, NULL);
     if (!*thread) FAIL("cannot start task");
 #else
-    if (pthread_create(thread, NULL, pool_worker, context)) FAIL("cannot start task");
+    if (pthread_create(thread, NULL, pool_worker, NULL)) FAIL("cannot start task");
 #endif
 }
 
-static void schedule(Job *job, int io) {
+// Called with pool_lock held. A transport completion publishes its private
+// response buffer before making the corresponding worker entry runnable.
+static void ready_job(Job *job) {
+    enqueue(job);
+    if (pool.count < pool.limit && pool.count < active_workers + pool.queued)
+        grow_pool(&pool.threads[pool.count++]);
+}
+
+static void schedule(Job *job, int deferred) {
     lock_pool();
     if (!pool.limit) pool.limit = worker_limit();
     if (pool.stopping) FAIL("cannot submit a task after shutdown");
     // Throttle fresh root submissions. A continuation or nested job must
     // never wait behind its own parent. Suspended jobs count only towards
     // the hard cap, which bounds the number of private heaps and frames.
-    while (!in_worker && !io && active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG) {
+    while (!in_worker && !deferred && active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG) {
 #ifdef CSXX_TEST_TASKS
         ++blocked_submissions;
 #endif
@@ -581,19 +560,9 @@ static void schedule(Job *job, int io) {
     }
     if (pool.outstanding >= MAX_JOBS) FAIL("too many outstanding tasks (limit 65536)");
     ++pool.outstanding;
-    if (io) {
-        if (io_pool.tail) io_pool.tail->next = job;
-        else io_pool.head = job;
-        io_pool.tail = job;
-        ++io_pool.queued;
-        if (io_pool.count < MAX_IO && io_pool.count < io_pool.active + io_pool.queued)
-            grow_pool(&io_pool.threads[io_pool.count++], &io_pool);
-        else wake_one(&io_work);
-    } else {
-        enqueue(job);
-        if (pool.count < pool.limit && pool.count < active_workers + pool.queued)
-            grow_pool(&pool.threads[pool.count++], NULL);
-    }
+    // A deferred entry reserves capacity now, but its private heap is
+    // untouched by the compute pool until the transport signals completion.
+    if (!deferred) ready_job(job);
     unlock_pool();
 }
 
@@ -602,10 +571,10 @@ static void shutdown_tasks(void) {
     while (pool.outstanding) wait_for(&space);
     pool.stopping = 1;
     wake_all(&work);
-    wake_all(&io_work);
     unlock_pool();
-    for (int i = 0; i < pool.count + io_pool.count; ++i) {
-        TaskThread thread = i < pool.count ? pool.threads[i] : io_pool.threads[i - pool.count];
+    if (pool.stop_external) pool.stop_external();
+    for (int i = 0; i < pool.count; ++i) {
+        TaskThread thread = pool.threads[i];
 #ifdef _WIN32
         if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0 || !CloseHandle(thread))
             FAIL("cannot join task worker");
@@ -613,7 +582,7 @@ static void shutdown_tasks(void) {
         if (pthread_join(thread, NULL)) FAIL("cannot join task worker");
 #endif
     }
-    pool.count = io_pool.count = 0;
+    pool.count = 0;
     free(pool.timers);
     pool.timers = NULL;
     pool.capacity = 0;
@@ -658,11 +627,146 @@ static uint64_t copy_token(Job *job, void *value) {
     return (uint64_t)(uintptr_t)copy;
 }
 
+// A shared capture contains no managed references. Every participating
+// heap owns a normal, individually traced wrapper. The job packet retains
+// its state before publication, so collection never has to wait on a worker.
+typedef struct {
+    atomic_size_t owners;
+    atomic_bool busy;
+    _Alignas(8) unsigned char scalar[8];
+    char *text;
+    int32_t bytes;
+} SharedState;
+
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    SharedState *state;
+} SharedCell;
+
+_Static_assert(offsetof(SharedCell, state) == offsetof(Instance, data), "capture ABI mismatch");
+
+#ifdef CSXX_TEST_TASKS
+static atomic_size_t live_cells;
+#endif
+
+static SharedState *cell_state(void *value) {
+    SharedCell *cell = value;
+    if (!cell || cell->object.kind != GC_SHARED) FAIL("expected a shared capture");
+    return cell->state;
+}
+
+void *csxx_shared_new(uint64_t tag) {
+    SharedCell *cell = allocate(sizeof(SharedCell), GC_SHARED);
+    cell->class_tag = tag;
+    cell->state = calloc(1, sizeof(SharedState));
+    if (!cell->state) FAIL("out of memory");
+    atomic_init(&cell->state->owners, 1);
+    atomic_init(&cell->state->busy, 0);
+#ifdef CSXX_TEST_TASKS
+    atomic_fetch_add(&live_cells, 1);
+#endif
+    return cell;
+}
+
+static void release_shared(Object *object) {
+    SharedState *state = cell_state(object);
+    if (atomic_fetch_sub_explicit(&state->owners, 1, memory_order_acq_rel) == 1) {
+        free(state->text);
+        free(state);
+#ifdef CSXX_TEST_TASKS
+        atomic_fetch_sub(&live_cells, 1);
+#endif
+    }
+}
+
+void *csxx_shared_slot(void *value) {
+    // LLVM emits naturally aligned atomic loads, stores and Interlocked
+    // instructions of the exact source width at this address.
+    return cell_state(value)->scalar;
+}
+
+void *csxx_shared_read_text(void *value) {
+    SharedState *state = cell_state(value);
+    while (atomic_exchange_explicit(&state->busy, 1, memory_order_acquire)) {}
+    // csxx_string allocates but never runs the collector or user code.
+    void *copy = state->text ? csxx_string(state->text, state->bytes) : NULL;
+    atomic_store_explicit(&state->busy, 0, memory_order_release);
+    return copy;
+}
+
+void csxx_shared_write_text(void *value, void *text) {
+    SharedState *state = cell_state(value);
+    const Text *source = text;
+    char *copy = NULL;
+    if (source) {
+        copy = malloc((size_t)source->bytes + 1);
+        if (!copy) FAIL("out of memory");
+        memcpy(copy, source->data, (size_t)source->bytes + 1);
+    }
+    while (atomic_exchange_explicit(&state->busy, 1, memory_order_acquire)) {}
+    char *old = state->text;
+    state->text = copy;
+    state->bytes = source ? source->bytes : 0;
+    atomic_store_explicit(&state->busy, 0, memory_order_release);
+    free(old);
+}
+
+static uint64_t copy_shared(Job *job, void *value) {
+    if (!value) return 0;
+    Object *object = value;
+    if (object->kind == GC_INSTANCE) {
+        // The only managed class accepted here is the sealed source with
+        // one read-only Token field. Rebuild its entire graph locally.
+        Instance *source = value;
+        if (object->size != sizeof(Instance) + sizeof(void *) || !source->layout ||
+                source->layout[0] != 1 || source->layout[1] != 0)
+            FAIL("expected a cancellation source");
+        CancelToken *token;
+        memcpy(&token, source->data, sizeof token);
+        if (!token) FAIL("expected a cancellation token");
+        CancelToken *local = (CancelToken *)(uintptr_t)copy_token(job, token);
+        for (Object *p = job->objects; p; p = p->next) {
+            if (p->kind == GC_INSTANCE && ((Instance *)p)->class_tag == source->class_tag &&
+                    !memcmp(((Instance *)p)->data, &local, sizeof local)) return (uint64_t)(uintptr_t)p;
+        }
+        Instance *copy = job_allocate(job, object->size, GC_INSTANCE);
+        copy->object.identity = object->identity;
+        copy->class_tag = source->class_tag;
+        copy->layout = source->layout;
+        memcpy(copy->data, &local, sizeof local);
+        return (uint64_t)(uintptr_t)copy;
+    }
+    if (object->kind == GC_ARRAY) {
+        Array *source = value;
+        if (source->layout || source->stride > 8) FAIL("expected a scalar array");
+        Array *copy = job_allocate(job, sizeof(Array), GC_ARRAY);
+        copy->object.identity = source->object.identity;
+        copy->length = source->length;
+        copy->stride = source->stride;
+        copy->rows = source->rows;
+        copy->columns = source->columns;
+        copy->rank = source->rank;
+        Array *storage = array_storage(source);
+        atomic_fetch_add_explicit(&storage->owners, 1, memory_order_relaxed);
+        copy->storage = storage;
+        return (uint64_t)(uintptr_t)copy;
+    }
+    SharedState *state = cell_state(value);
+    SharedCell *copy = job_allocate(job, sizeof(SharedCell), GC_SHARED);
+    copy->class_tag = ((SharedCell *)value)->class_tag;
+    copy->state = state;
+    atomic_fetch_add_explicit(&state->owners, 1, memory_order_relaxed);
+    return (uint64_t)(uintptr_t)copy;
+}
+
 static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
-                       uint64_t text_mask, uint64_t token_mask, int32_t result_ref, int io) {
+                       uint64_t text_mask, uint64_t token_mask, uint64_t shared_mask,
+                       int32_t result_ref, int io) {
     if (!entry || argc < 0 || argc > MAX_TASK_ARGS || (argc && !args) ||
-        (text_mask & token_mask) ||
-        (argc < MAX_TASK_ARGS && ((text_mask | token_mask) >> argc)))
+        (text_mask & token_mask) || (shared_mask & (text_mask | token_mask)) ||
+        (argc < MAX_TASK_ARGS && ((text_mask | token_mask | shared_mask) >> argc)))
         FAIL("invalid task arguments");
     Task *task = allocate(sizeof(Task), GC_TASK);
     Job *job = calloc(1, sizeof(Job) + (size_t)argc * sizeof(uint64_t));
@@ -682,6 +786,8 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
             job->args[i] = copy_string(job, (const Text *)(uintptr_t)args[i]);
         else if (token_mask & bit)
             job->args[i] = copy_token(job, (void *)(uintptr_t)args[i]);
+        else if (shared_mask & bit)
+            job->args[i] = copy_shared(job, (void *)(uintptr_t)args[i]);
         else
             job->args[i] = args[i];
     }
@@ -700,12 +806,13 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
 
 void *csxx_task_start_tokens(TaskEntry entry, int32_t argc, const uint64_t *args,
                              uint64_t text_mask, uint64_t token_mask, int32_t result_ref) {
-    return start_job(entry, argc, args, text_mask, token_mask, result_ref, 0);
+    return start_job(entry, argc, args, text_mask, token_mask, 0, result_ref, 0);
 }
 
-void *csxx_task_start_io(TaskEntry entry, int32_t argc, const uint64_t *args,
-                         uint64_t text_mask, int32_t result_ref) {
-    return start_job(entry, argc, args, text_mask, 0, result_ref, 1);
+void *csxx_task_start_shared(TaskEntry entry, int32_t argc, const uint64_t *args,
+                             uint64_t text_mask, uint64_t token_mask,
+                             uint64_t shared_mask, int32_t result_ref) {
+    return start_job(entry, argc, args, text_mask, token_mask, shared_mask, result_ref, 0);
 }
 
 void *csxx_task_start(TaskEntry entry, int32_t argc, const uint64_t *args,

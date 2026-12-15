@@ -31,7 +31,7 @@ const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public protected private internal static extern abstract virtual override sealed ' +
     'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var int long float double bool string true false null async await ' +
-    'switch case default when do is and or not enum delegate from where select group by orderby ascending descending';
+    'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
 const arrayMembers = [
     ...['Length', 'Rank'].map(name => ({ ...property(name, 'int'), type: 'int' })),
     { ...item('GetLength', 'Method', 'int GetLength(int dimension)'), type: 'int',
@@ -189,14 +189,17 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     const sequence = types.get('System.Collections.Generic.IEnumerable');
     const grouping = types.get('System.Linq.IGrouping');
+    const ordered = types.get('System.Linq.IOrderedEnumerable');
+    const lookup = types.get('System.Linq.ILookup');
     function elementType(type, namespace, iteration = false) {
         if (type.endsWith('[]')) return type.slice(0, -2);
         if (type.endsWith('[,]')) return type.slice(0, -3);
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
         if (!owner) return undefined;
-        if (iteration && owner === sequence) return args[0];
+        if (iteration && (owner === sequence || owner === ordered)) return args[0];
         if (iteration && owner === grouping) return args[1];
+        if (iteration && owner === lookup) return 'System.Linq.IGrouping<' + args.join(', ') + '>';
         if (iteration && owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'Dictionary') {
             const pair = name.includes('.') ? qualify(owner.row.namespace, 'KeyValuePair') : 'KeyValuePair';
             return pair + '<' + args.join(', ') + '>';
@@ -218,8 +221,9 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const seen = new Set();
         let element = vector ? type.slice(0, -2) : undefined;
         for (const { owner, args } of family) {
-            if (owner === sequence) element = args[0];
+            if (owner === sequence || owner === ordered) element = args[0];
             if (owner === grouping) element = args[1];
+            if (owner === lookup) element = 'System.Linq.IGrouping<' + args.join(', ') + '>';
             if (owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'List') element = args[0];
             if (instance && !index && owner.row.kind === 'enum') {
                 entries.push(method('ToString()', 'string'), {
@@ -284,19 +288,19 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         return first && { ...first, overloads };
     }
 
-    // A method group takes no arguments. An incomplete expression lambda may
-    // still acquire literal arguments while the user is selecting its target.
+    // A method group takes no arguments. A lambda can call an overload
+    // with arguments or return the result of an async operation.
     function workerMethod(entry, values = []) {
         if (entry?.kind !== 'Method') return;
         const numeric = ['int', 'long', 'float', 'double'];
         const matches = [entry, ...(entry.overloads || [])].filter(({ type, symbol, params = [] }) => {
-            if (!symbol || symbol.instance || symbol.async || symbol.external || symbol.typeParams?.length) return false;
+            if (!symbol || symbol.instance || symbol.external || symbol.typeParams?.length) return false;
             if (params.length > 64 || (values && params.length !== values.length)) return false;
             const owner = resolve(splitType(type)[0], symbol.namespace)?.row;
-            if (type.endsWith('*') || owner?.kind === 'struct' || isTask(owner)) return false;
+            if (type.endsWith('*') || owner?.kind === 'struct' || (isTask(owner) && !symbol.async)) return false;
             return params.every((param, index) => {
                 if (!values) return numeric.includes(param.type) || ['string', 'bool'].includes(param.type);
-                const actual = literalType(values[index]);
+                const actual = literalType(values[index]) || visible.get(values[index])?.type;
                 return actual === param.type ||
                     (numeric.includes(actual) && numeric.indexOf(actual) <= numeric.indexOf(param.type));
             });
@@ -305,10 +309,19 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
 
     function workerType(argument) {
-        const lambda = /^\s*(?:static\s*)?\(\s*\)\s*=>/.exec(argument);
+        const lambda = /^\s*(?:(?:static|async)\s*){0,2}\(\s*\)\s*=>/.exec(argument);
         let target = argument, values = [];
         if (lambda) {
-            const body = argument.slice(lambda[0].length).trim();
+            let body = argument.slice(lambda[0].length).trim();
+            if (body.startsWith('{') && body.endsWith('}')) {
+                const returns = [...body.matchAll(/\breturn\s+([^;]+);/g)];
+                if (!returns.length) return 'void';
+                if (returns.length !== 1) return;
+                body = returns[0][1].trim();
+            }
+            body = body.replace(/^await\s+/, '');
+            const local = visible.get(body);
+            if (local?.kind === 'Variable') return local.type;
             if (body === 'null') return;
             const literal = literalType(body);
             if (literal) return literal;
@@ -320,7 +333,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (!/^\s*[@\p{L}_][\p{L}\p{N}_]*(?:\s*\.\s*[@\p{L}_][\p{L}\p{N}_]*)*\s*$/u.test(target)) return;
         const parts = chain(target);
         const name = parts.pop().name;
-        const method = workerMethod(follow(parts).entries.get(name), values);
+        const entry = follow(parts).entries.get(name);
+        if (!lambda && entry?.kind === 'Variable' && entry.type) {
+            const [family, args] = splitType(entry.type);
+            if (family.endsWith('Action') && !args.length) return 'void';
+            if (family.endsWith('Func') && args.length === 1) return args[0];
+        }
+        const method = workerMethod(entry, values);
+        if (method?.symbol.async) return splitType(resultType(method.type, method.symbol))[1][0] || 'void';
         if (method) return resultType(method.type, method.symbol);
     }
 
@@ -361,7 +381,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
             }
-            if (!generic && current.element && ['Select', 'SelectMany', 'GroupBy', 'ToDictionary'].includes(name)) {
+            if (!generic && current.element && ['Select', 'SelectMany', 'GroupBy', 'CountBy', 'ToLookup', 'ToDictionary'].includes(name)) {
                 const text = '(' + part.argument + ')';
                 const selectors = argumentsAt(text, text, 0);
                 const option = [current, ...(current.overloads || [])].find(e => e.params.length === selectors.length);
@@ -505,8 +525,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     if (runCall) {
         const target = chain(buffer.code.slice(0, runCall.end));
         if (target.pop()?.name === 'Run' && follow(target).entries.get('Run')?.workerType) {
-            const lambda = /^\s*(?:static\s*)?\(\s*\)\s*=>/.test(buffer.code.slice(runCall.open + 1));
-            return result.flatMap(entry => ['Module', 'Class', 'Struct'].includes(entry.kind)
+            const lambda = /^\s*(?:(?:static|async)\s*){0,2}\(\s*\)\s*=>/.test(buffer.code.slice(runCall.open + 1));
+            return result.flatMap(entry => ['Module', 'Class', 'Struct'].includes(entry.kind) || (lambda && entry.kind === 'Variable')
                 ? entry : workerMethod(entry, lambda ? null : []) || []);
         }
     }

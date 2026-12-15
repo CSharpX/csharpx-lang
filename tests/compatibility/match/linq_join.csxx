@@ -1,0 +1,18 @@
+using System;
+using System.Linq;
+
+int[] ids = [2, 1, 0, 2, 4];
+string[] names = ["a", "ab", "", "b", "cd"];
+var joined = from id in ids
+             join name in names on id equals name.Length
+             orderby id ascending, name descending
+             select id + ":" + name;
+Console.WriteLine(string.Join(",", joined.ToArray()));
+
+var grouped = from id in ids
+              join name in names on id equals name.Length into matches
+              select id + "=" + matches.Count();
+Console.WriteLine(string.Join(",", grouped.ToArray()));
+
+string[] keys = [null, "a", "b", null];
+Console.WriteLine(Enumerable.Join(keys, keys, x => x, y => y, (x, y) => x).Count());

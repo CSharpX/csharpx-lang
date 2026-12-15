@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.12 alpha adds [enums](docs/enums.md), [generic method inference](docs/generic-inference.md), [delegates, closures and LINQ](docs/functions.md). A pending [`await`](docs/tasks.md#what-can-suspend) releases its worker through native LLVM continuations. The [Analytics example](examples/Analytics/Program.csxx) combines all six features. The supported C# 14 subset, runtime ABI and SDK are experimental.
+The 0.13 alpha adds [constrained generic inference and dispatch](docs/generic-inference.md), [cross-thread closures and atomic updates](docs/tasks.md#worker-closures), [asynchronous HTTP with cancellation](docs/http-async.md) and [LINQ joins, hash grouping and multi-key sorting](docs/functions.md). Try [Probe](examples/Probe/README.md) to run concurrent GETs and summarize their status codes. A pending [`await`](docs/tasks.md#what-can-suspend) releases its worker through native LLVM continuations. The supported C# 14 subset, runtime ABI and SDK are experimental.
 
 ```csharp
 using System;
@@ -95,6 +95,7 @@ csxx run examples/Primes --release
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
 - [Analytics](examples/Analytics/Program.csxx) processes a JSON array of request timings. Its two queries print totals of 155 ms and 100 ms with the default data. Try `-- '[1,40,39,50]'` for custom input.
+- [Probe](examples/Probe/README.md) groups a recorded batch offline or checks up to 32 HTTP endpoints concurrently. Run `csxx run examples/Probe --release` to try the offline example.
 - [Continuations](examples/Continuations/Program.csxx) awaits two calculations and prints `done 42`. Set `CSXX_WORKERS=1` to try it on one worker.
 - [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
 - [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).

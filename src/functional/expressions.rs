@@ -13,6 +13,19 @@ impl Context<'_> {
     }
 
     pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
+        if let E::Call(id, args) = &e.kind
+            && id == "System.Threading.Tasks.Task.Run"
+            && matches!(e.qualifier, Some(Qualifier::Type(_)))
+            && matches!(
+                args.as_slice(),
+                [Expr {
+                    kind: E::Lambda(_) | E::Name(_),
+                    ..
+                }]
+            )
+        {
+            return self.worker(e, expected, None).map(Some);
+        }
         if matches!(e.kind, E::Lambda(_)) {
             let E::Lambda(lambda) = std::mem::replace(&mut e.kind, E::Null) else {
                 unreachable!()
@@ -172,6 +185,9 @@ impl Context<'_> {
                 let t = self.expr(owner, None)?;
                 self.expr(i, None)?;
                 match &t {
+                    Some(Type::Generic(n, args)) if n == stdlib::LOOKUP => args
+                        .get(1)
+                        .map(|t| named(stdlib::SEQUENCE, vec![t.clone()])),
                     Some(Type::Generic(n, args)) if n == stdlib::DICTIONARY => args.get(1).cloned(),
                     _ => t.as_ref().and_then(element),
                 }
@@ -249,6 +265,17 @@ impl Context<'_> {
     }
 
     fn check_write(&self, e: &Expr) -> Result<()> {
+        if let E::Group(inner) = &e.kind {
+            return self.check_write(inner);
+        }
+        if let E::Name(id) = &e.kind
+            && self.vars.get(id).is_some_and(|b| b.shared && !b.cell)
+        {
+            bail!(
+                "{}: error CSXX2027: cannot reassign a captured array or cancellation token",
+                e.loc
+            )
+        }
         if self.in_lambda
             && let E::Name(id) = &e.kind
             && self.vars.get(id).is_some_and(|b| b.readonly)
@@ -301,12 +328,7 @@ impl Context<'_> {
             {
                 continue;
             }
-            let mut map = s
-                .generics
-                .iter()
-                .cloned()
-                .zip(explicit.iter().cloned())
-                .collect();
+            let mut map = SourceBounds::new(&s.generics, explicit);
             for (arg, formal) in args.iter().zip(&s.params) {
                 if !matches!(ungroup(arg), E::Lambda(_)) && !self.known_method_group(arg) {
                     continue;
@@ -326,7 +348,13 @@ impl Context<'_> {
                     for ((_, declared, _), input) in lambda.params.iter().zip(inputs) {
                         if let Some(ty) = declared {
                             if explicit.is_empty() {
-                                self.catalog.bind(&input, ty, &s.generics, &mut map);
+                                self.catalog.bind(
+                                    &input,
+                                    ty,
+                                    &s.generics,
+                                    &mut map,
+                                    Variance::Invariant,
+                                );
                             }
                             if plain(ty) != plain(&substitute(&input, &map)) {
                                 continue 'candidate;
@@ -389,12 +417,13 @@ impl Context<'_> {
                 && let Some(actual) = &values[i]
             {
                 for (s, map) in &mut candidates {
-                    self.catalog.bind(&s.params[i], actual, &s.generics, map);
+                    self.catalog
+                        .bind(&s.params[i], actual, &s.generics, map, Variance::Out);
                 }
             }
         }
         if candidates.len() > 1 {
-            let exact = |(s, map): &(Signature, HashMap<String, Type>)| {
+            let exact = |(s, map): &(Signature, SourceBounds)| {
                 s.params
                     .iter()
                     .zip(&values)
@@ -408,27 +437,58 @@ impl Context<'_> {
             let best = candidates.iter().map(exact).max().unwrap();
             candidates.retain(|c| exact(c) == best);
         }
-        let mut selected = (candidates.len() == 1).then(|| candidates.pop().unwrap());
         while !deferred.is_empty() {
             // A ready lambda's output may supply the input type of another
             // lambda, even when that second lambda appears first in source.
             let ready = deferred.iter().enumerate().find_map(|(pos, &i)| {
-                let (s, map) = selected.as_ref()?;
-                let target = self.catalog.contextual(&s.params[i], &s.generics, map)?;
-                Some((pos, target))
+                let targets = candidates
+                    .iter()
+                    .map(|(s, map)| self.catalog.contextual(&s.params[i], &s.generics, map))
+                    .collect::<Option<Vec<_>>>()?;
+                let first = targets.first()?;
+                if targets.iter().all(|t| t == first) {
+                    return Some((pos, first.clone()));
+                }
+                // Overloaded Func targets can agree on all lambda inputs
+                // while differing in their result. Lower the body once and
+                // let its actual output participate in overload selection.
+                let (inputs, _) = builtin_signature(first)?;
+                targets
+                    .iter()
+                    .all(|t| {
+                        parts(t).is_some_and(|(n, _)| n.starts_with("System.Func#"))
+                            && builtin_signature(t).is_some_and(|(p, _)| p == inputs)
+                    })
+                    .then(|| (pos, delegate(inputs, Type::Null)))
             });
             let (pos, target) = ready.map_or((0, None), |(p, t)| (p, Some(t)));
             let i = deferred.remove(pos);
-            let actual = self.expr(&mut args[i], target.as_ref())?;
-            if explicit.is_empty()
-                && let (Some((s, map)), Some(actual)) = (&mut selected, actual)
-            {
-                self.catalog.bind(&s.params[i], &actual, &s.generics, map);
+            if let Some(actual) = self.expr(&mut args[i], target.as_ref())? {
+                if explicit.is_empty() {
+                    for (s, map) in &mut candidates {
+                        self.catalog
+                            .bind(&s.params[i], &actual, &s.generics, map, Variance::Out);
+                    }
+                }
+                if candidates.len() > 1 {
+                    let exact = |(s, map): &(Signature, SourceBounds)| {
+                        substitute(&s.params[i], map) == actual
+                    };
+                    if candidates.iter().any(exact) {
+                        candidates.retain(exact);
+                    }
+                }
             }
         }
-        Ok(selected.and_then(|(s, map)| {
+        let mut results = candidates.into_iter().map(|(s, map)| {
             (!unresolved(&s.result, &s.generics, &map)).then(|| substitute(&s.result, &map))
-        }))
+        });
+        let result = results.next().flatten();
+        Ok(if results.all(|other| other == result) {
+            result
+        } else {
+            None
+        })
     }
 
     fn call(&mut self, e: &mut Expr) -> Result<Option<Type>> {
@@ -567,8 +627,21 @@ impl Context<'_> {
             explicit.as_slice(),
             args.as_mut_slice(),
         ) {
+            (Some((stdlib::INTERLOCKED, _)), _, [], [first, rest @ ..]) if obj.is_none() => {
+                let t = self.expr(first, None)?;
+                for e in rest {
+                    self.expr(e, None)?;
+                }
+                t
+            }
             (Some((stdlib::TASK, _)), "Run", [], [body]) if obj.is_none() => {
-                self.expr(body, None)?.map(|t| Type::Task(Box::new(t)))
+                self.expr(body, None)?.map(|t| {
+                    if matches!(t, Type::Task(_)) {
+                        t
+                    } else {
+                        Type::Task(Box::new(t))
+                    }
+                })
             }
             (Some((stdlib::JSON_SERIALIZER, _)), "Deserialize", [ty], [input]) if obj.is_none() => {
                 self.expr(input, Some(&Type::String))?;
@@ -598,6 +671,7 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
             "ToUpper" | "ToLower" | "Trim" | "Substring" | "Replace" | "TrimStart" | "TrimEnd",
         ) => Some(String),
         (String, "Split") => Some(Array(Box::new(String))),
+        (Struct(n), "Sleep") if n == stdlib::THREAD => Some(Void),
         (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
         (Struct(n), "Parse") => match n.as_str() {
             "int" => Some(Int),

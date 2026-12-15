@@ -61,25 +61,36 @@ impl Emitter {
             };
             let mut mask = 0u64;
             let mut tokens = 0u64;
+            let mut shared = 0u64;
             for (i, t) in params.iter().enumerate() {
                 if *t == Type::String {
                     mask |= 1u64 << i;
                 } else if matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN) {
                     tokens |= 1u64 << i;
+                } else if matches!(t, Type::Array(_) | Type::Matrix(_))
+                    || t.shared_cell()
+                    || matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN_SOURCE)
+                {
+                    shared |= 1u64 << i;
                 }
                 let bits = self.pack(t, format!("%a{i}"));
                 let slot = self.value(format_args!("getelementptr i64, ptr {packet}, i64 {i}"));
                 self.line(format_args!("store i64 {bits}, ptr {slot}"));
             }
             let owned = i32::from(f.ret.reference());
-            // Only the private snapshot transport runs in the bounded I/O
-            // pool. User code and its continuations stay on compute workers.
+            // The HTTP reactor queues this worker only when a terminal
+            // response is available.
             let io = f.source.as_ref().is_some_and(|(name, _)| {
                 name.strip_prefix(crate::stdlib::HTTP_CLIENT) == Some(".SendCoreAsync")
             });
             let (start, extra) = if io {
-                debug_assert!(!self.gc.suspends(id) && tokens == 0);
-                ("csxx_task_start_io", String::new())
+                debug_assert!(!self.gc.suspends(id) && tokens == 32 && mask == 15 && count == 6);
+                ("csxx_task_start_http", String::new())
+            } else if shared != 0 {
+                (
+                    "csxx_task_start_shared",
+                    format!(", i64 {tokens}, i64 {shared}"),
+                )
             } else if tokens == 0 {
                 ("csxx_task_start", String::new())
             } else {

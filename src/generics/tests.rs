@@ -52,7 +52,7 @@ fn invalid_declarations_are_checked_even_when_unused() {
         ("static void F<T>() { int T = 1; }", "CSXX2014"),
         ("static void F<T>() => F<T[]>();", "CSXX2014"),
         ("static void F<T>() {} static void F<U>() {}", "CSXX2002"),
-        ("static void F<T>() where T : struct {}", "CSXX1002"),
+        ("static void F<T>() where T : struct, new() {}", "CSXX1003"),
     ] {
         let source = format!("class C {{ {decl} }}");
         let error = expand_source(&source).expect_err(decl).to_string();

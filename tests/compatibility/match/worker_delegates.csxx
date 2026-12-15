@@ -1,0 +1,24 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+int x = 39;
+Func<int> next = () => Interlocked.Increment(ref x);
+Action increment = () => x++;
+Console.WriteLine(next());
+await Task.Run(increment);
+Console.WriteLine(await Task.Run(next));
+Console.WriteLine(x);
+var source = new CancellationTokenSource();
+var token = source.Token;
+await Task.Run(() => source.Cancel());
+Console.WriteLine(token.IsCancellationRequested);
+Console.WriteLine(await Gen.Run(8));
+Console.WriteLine(await Gen.Run("hello"));
+Console.WriteLine(await Gen.First(new int[] { 20 }));
+Console.WriteLine(await Task.Run(Gen.Load));
+Console.WriteLine(await Task.Run(() => Gen.Load()));
+static class Gen {
+    public static async Task<int> Load() { await Task.Delay(1); return 42; }
+    public static Task<T> Run<T>(T value) => Task.Run(() => value);
+    public static Task<T> First<T>(T[] values) => Task.Run(() => values[0]);
+}

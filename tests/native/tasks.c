@@ -181,6 +181,69 @@ static void assert_empty(void) {
     drain();
     assert(!heap && !bytes && !atomic_load(&active_workers));
     assert(!atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
+    assert(!atomic_load(&live_cells));
+}
+
+// Keep a proxy, collect the original header's heap and then launch again
+// from the proxy. Neither a collector nor the reuse cache may touch the
+// retained scalar bytes. A returned proxy can become the last owner.
+static uint64_t shared_leaf(const uint64_t *args) {
+    void *array = (void *)(uintptr_t)args[0];
+    void *cell = (void *)(uintptr_t)args[1];
+    void *text = (void *)(uintptr_t)args[2];
+    Frame *frame = roots(3);
+    frame->roots[0] = array;
+    frame->roots[1] = cell;
+    frame->roots[2] = text;
+    while (!atomic_load(&proceed)) csxx_sleep(1);
+    csxx_gc_collect(frame);
+    Text *message = csxx_shared_read_text(text);
+    assert(message->bytes == sizeof sample - 1 && !memcmp(message->data, sample, sizeof sample));
+    csxx_shared_write_text(text, message);
+    atomic_fetch_add((_Atomic int *)csxx_shared_slot(cell), 1);
+    atomic_fetch_add((_Atomic int *)csxx_at(array, 1, sizeof(int)), 1);
+    free(frame);
+    return args[0];
+}
+
+static uint64_t shared_parent(const uint64_t *args) {
+    Task *task = csxx_task_start_shared(shared_leaf, 3, args, 0, 0, 7, 1);
+    Frame *frame = roots(1);
+    frame->roots[0] = task;
+    csxx_gc_collect(frame);
+    free(frame);
+    return csxx_task_wait(task);
+}
+
+static void shared_round_trip(void) {
+    atomic_store(&proceed, 0);
+    Array *array = csxx_array(3, sizeof(int), NULL);
+    SharedCell *cell = csxx_shared_new(21);
+    SharedCell *text = csxx_shared_new(22);
+    csxx_shared_write_text(text, csxx_string(sample, sizeof sample - 1));
+    uint64_t args[] = {(uintptr_t)array, (uintptr_t)cell, (uintptr_t)text};
+    Frame *frame = roots(WORKERS);
+    for (int i = 0; i < WORKERS; ++i) {
+        frame->roots[i] = csxx_task_start_shared(shared_parent, 3, args, 0, 0, 7, 1);
+    }
+    csxx_gc_collect(frame);
+    assert(atomic_load(&live_cells) == 2);
+    for (int i = 0; i < 32; ++i) {
+        csxx_array(3, sizeof(int), NULL);
+        csxx_gc_collect(frame);
+    }
+    atomic_store(&proceed, 1);
+    Array *previous = NULL;
+    for (int i = 0; i < WORKERS; ++i) {
+        Array *result = (Array *)(uintptr_t)csxx_task_wait(frame->roots[i]);
+        assert(!csxx_pending && result && (!previous || csxx_array_equal(previous, result)));
+        previous = result;
+        csxx_gc_collect(frame);
+    }
+    assert(*(int *)csxx_at(previous, 1, sizeof(int)) == WORKERS);
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
 }
 
 static uint64_t serial_job(const uint64_t *args) {
@@ -293,25 +356,34 @@ static uint64_t synchronous_join(const uint64_t *args) {
     return csxx_task_wait(csxx_task_start(parent_await, 1, args, 0, 0));
 }
 
-static uint64_t blocked_transport(const uint64_t *args) {
-    atomic_fetch_add(&started, 1);
-    while (!atomic_load(&proceed)) csxx_sleep(1);
+static uint64_t completed_transport(const uint64_t *args) {
+    assert((uintptr_t)running_job->external_result == args[0] + 1);
     return args[0];
 }
 
 static void transport_progress(void) {
-    assert(!io_pool.count);
-    atomic_store(&started, 0);
-    atomic_store(&proceed, 0);
-    Frame *frame = roots(2 * MAX_IO);
-    for (uint64_t i = 0; i < frame->count; ++i)
-        frame->roots[i] = csxx_task_start_io(blocked_transport, 1, &i, 0, 0);
-    while (atomic_load(&started) != MAX_IO) csxx_sleep(1);
+    // Keep requests pending without occupying any worker. Drop half of the
+    // handles, collect, then publish out-of-order completions as the HTTP
+    // reactor would. The scheduler must dispose of the abandoned graphs.
+    enum { REQUESTS = 512 };
+    Frame *frame = roots(REQUESTS);
+    Job *pending_jobs[REQUESTS];
+    for (uint64_t i = 0; i < frame->count; ++i) {
+        Task *task = start_job(completed_transport, 1, &i, 0, 0, 0, 0, 1);
+        frame->roots[i] = task;
+        pending_jobs[i] = task->job;
+    }
+    frame->count = REQUESTS / 2;
     csxx_gc_collect(frame);
-    assert(io_pool.count == MAX_IO && pool.count <= pool.limit);
     uint64_t arg = 42;
     assert(csxx_task_wait(csxx_task_start(timer, 1, &arg, 0, 0)) == arg);
-    atomic_store(&proceed, 1);
+    for (size_t i = REQUESTS; i > 0; --i) {
+        lock_pool();
+        Job *job = pending_jobs[i - 1];
+        job->external_result = (void *)(uintptr_t)i;
+        ready_job(job);
+        unlock_pool();
+    }
     for (size_t i = 0; i < frame->count; ++i)
         assert(csxx_task_wait(frame->roots[i]) == i);
     free(frame);
@@ -428,7 +500,6 @@ static void assert_stopped(void) {
     assert_empty();
     assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
     assert(!pool.sleeping && !pool.outstanding && !pool.timers);
-    assert(!io_pool.count && !io_pool.queued && !io_pool.active && !io_pool.head && !io_pool.tail);
 }
 
 int main(int argc, char **argv) {
@@ -446,6 +517,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     serial_reuse();
+    shared_round_trip();
     for (int i = 0; i < 10; ++i) round_trip();
     for (int i = 0; i < 5; ++i) cancellation_round_trip();
     saturation();

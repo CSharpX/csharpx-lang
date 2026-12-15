@@ -1,0 +1,29 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+long sum = 4;
+int[] data = new int[] { 1, 2, 3 };
+int[] alias = data;
+int[,] grid = new int[2, 2];
+string text = "first";
+bool complete = false;
+Func<long> read = () => sum;
+var job = Task.Run(async () => {
+    await Task.Delay(1);
+    text += "\0last";
+    complete = true;
+    grid[1, 1] = Interlocked.Add(ref data[1], 5);
+    Interlocked.Increment(ref sum);
+    return alias == data ? grid[1, 1] : -1;
+});
+Console.WriteLine(await job);
+Console.WriteLine(complete);
+Console.WriteLine(text);
+Console.WriteLine(read());
+Console.WriteLine(Interlocked.CompareExchange(ref sum, 40, 5));
+Console.WriteLine(await Task.Run(() => Interlocked.Increment(ref sum)));
+Console.WriteLine(Interlocked.Exchange(ref sum, 43));
+Console.WriteLine(Interlocked.Decrement(ref sum));
+Console.WriteLine(Interlocked.Read(ref sum));
+Console.WriteLine(alias[1]);

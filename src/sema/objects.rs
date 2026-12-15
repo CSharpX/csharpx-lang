@@ -38,6 +38,7 @@ pub(super) fn register(
         loc: class.loc.clone(),
         name: name.clone(),
         type_params: vec![],
+        rules: vec![],
         fields: class
             .fields
             .iter()

@@ -5,6 +5,8 @@ use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
 pub const LINQ: &str = "System.Linq.Enumerable";
+pub const LOOKUP: &str = "System.Linq.ILookup";
+pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
 pub const GROUPING: &str = "System.Linq.IGrouping";
 pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
 pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
@@ -12,6 +14,7 @@ pub const TASK: &str = "System.Threading.Tasks.Task";
 pub const TOKEN: &str = "System.Threading.CancellationToken";
 pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
 const CANCELED: &str = "System.OperationCanceledException";
+pub const INTERLOCKED: &str = "System.Threading.Interlocked";
 pub const THREAD: &str = "System.Threading.Thread";
 pub const JSON_ELEMENT: &str = "System.Text.Json.JsonElement";
 pub const JSON_SERIALIZER: &str = "System.Text.Json.JsonSerializer";
@@ -48,7 +51,13 @@ pub fn types() -> HashSet<String> {
     [
         LINQ,
         GROUPING,
+        ORDERED,
+        LOOKUP,
         "System.Linq.Grouped",
+        "System.Linq.GroupResults",
+        "System.Linq.KeyedFold",
+        "System.Linq.Joined",
+        "System.Linq.QueryPair",
         SEQUENCE,
         ITERATOR,
         "System.Linq.RangeIterator",
@@ -57,8 +66,16 @@ pub fn types() -> HashSet<String> {
         "System.Linq.Projection",
         "System.Linq.Flatten",
         "System.Linq.Window",
+        "System.Linq.Tail",
+        "System.Linq.Chunks",
+        "System.Linq.Defaulted",
+        "System.Linq.Zipped",
         "System.Linq.Combined",
-        "System.Linq.Ordered",
+        "System.Linq.LookupKey",
+        "System.Linq.IndexOrder",
+        "System.Linq.OrderPlan",
+        "System.Linq.OrderLevel",
+        "System.Linq.PreparedOrder",
         "System.Linq.Unique",
         "System.Linq.Generator",
         "System.Linq.Reversed",
@@ -74,6 +91,7 @@ pub fn types() -> HashSet<String> {
         ENCODING,
         TASK,
         THREAD,
+        INTERLOCKED,
         TOKEN,
         TOKEN_SOURCE,
         CANCELED,
@@ -108,6 +126,8 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let linq = [
         LINQ,
         GROUPING,
+        ORDERED,
+        LOOKUP,
         SEQUENCE,
         ITERATOR,
         "System.InvalidOperationException",

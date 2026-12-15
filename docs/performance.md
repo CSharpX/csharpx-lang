@@ -55,3 +55,22 @@ samples per build. The baseline median was 59.75 ms and the revised runtime
 median was 20.11 ms. Median peak RSS measured 2,736 KiB and 2,752 KiB
 respectively. These results apply to that host, module and input. Use the
 full benchmark above to include changes in the compiler and standard library.
+
+## High-cardinality grouping
+
+[The LINQ benchmark](../benchmarks/linq.py) builds one [integer workload](../benchmarks/linq/Program.csxx)
+in Release mode with both compilers. It checks the output of every invocation.
+Time includes process startup and shutdown. Use the same Clang, machine and
+power settings for both builds. Run with an older executable from revision
+`1c59fce` to compare against 0.12.
+
+```sh
+cargo build --locked --release
+python3 benchmarks/linq.py --baseline /path/to/0.12/csxx --repeats 7
+```
+
+The input contains two rows per key. Earlier versions scanned the keys
+accumulated so far on each insertion. Hash-based lookup reduces the expected
+work to linear time while preserving first-seen order. This workload focuses
+on integer keys and does not predict other queries, collision-heavy input or
+network throughput.

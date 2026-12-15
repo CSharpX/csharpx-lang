@@ -15,7 +15,7 @@ class Receiver(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        self.reply(200, b"ready")
+        self.reply(404 if self.path == "/missing" else 200, b"ready")
 
     def do_POST(self):
         content = self.rfile.read(int(self.headers["Content-Length"]))
@@ -98,10 +98,12 @@ def verify_apps(root, run):
     ))
     run("build", "examples/Taskbook", "--release")
     run("build", "examples/Http", "--release")
+    run("run", "examples/Probe", "--release", expected="HTTP 200 x 3\nHTTP 404 x 2\nHTTP 503 x 2\n")
     run("build", "examples/Api", "--release")
     suffix = ".exe" if os.name == "nt" else ""
     book = root / "examples/Taskbook/bin/Release" / ("taskbook" + suffix)
     http = root / "examples/Http/bin/Release" / ("Http" + suffix)
+    probe = root / "examples/Probe/bin/Release" / ("Probe" + suffix)
     api = root / "examples/Api/bin/Release" / ("Api" + suffix)
     env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     verify_api(api, http, env)
@@ -119,6 +121,13 @@ def verify_apps(root, run):
         try:
             base = f"http://127.0.0.1:{server.server_port}"
             payload = '{"note":"caf\u00e9 \U0001f680"}'
+            batch = subprocess.run(
+                [probe, base, base + "/missing", base + "/ok"],
+                env=dict(env, CSXX_WORKERS="1", CSXX_GC_STRESS="1"),
+                cwd=directory, capture_output=True, encoding="utf-8", timeout=20,
+            )
+            if batch.returncode != 1 or batch.stdout != "HTTP 200 x 2\nHTTP 404 x 1\n2/3 successful\n":
+                raise SystemExit(f"Unexpected concurrent Probe result: {batch}")
             check(http, base, expected="HTTP 200\nready\n")
             check(http, base + "/echo", payload, expected=f"HTTP 201\n{payload}\n")
 
@@ -139,4 +148,4 @@ def verify_apps(root, run):
         finally:
             server.shutdown()
             worker.join()
-    print("Verified native GET, JSON POST and Taskbook persistence on loopback.")
+    print("Verified concurrent Probe, native GET, JSON POST and Taskbook persistence on loopback.")

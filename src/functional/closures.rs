@@ -236,11 +236,12 @@ impl Context<'_> {
                 !matches!(ty, Type::ByRef(..) | Type::Pointer(_)),
                 "{at}: error CSXX2025: cannot capture a ref, out or pointer"
             );
-            let storage = if b.cell { named("#Cell", vec![ty]) } else { ty };
+            let storage = b.storage_type(ty);
             let key = format!("#capture{0}", fields.len());
             c.fields.push(field(at, key.clone(), storage));
             fields.push((key.clone(), b.storage.clone()));
             let mut inner = b.clone();
+            inner.launch = None;
             inner.storage = member(expr(at, E::This), &key);
             vars.insert(id, inner);
         }
@@ -263,6 +264,9 @@ impl Context<'_> {
             observed: None,
             vars,
             cells: HashSet::new(),
+            shared: HashSet::new(),
+            worker_targets: HashSet::new(),
+            written: HashSet::new(),
         };
         child.body(&mut l.body, &params)?;
         if ret == Some(Type::Void)

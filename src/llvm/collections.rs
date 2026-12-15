@@ -94,6 +94,10 @@ impl Emitter {
                 }
                 result
             }
+            Type::Array(_) | Type::Matrix(_) if self.shared_arrays => {
+                let same = self.value(format_args!("call i32 @csxx_array_equal(ptr {a}, ptr {b})"));
+                self.value(format_args!("icmp ne i32 {same}, 0"))
+            }
             Type::String => {
                 let same = self.value(format_args!("call i32 @csxx_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))

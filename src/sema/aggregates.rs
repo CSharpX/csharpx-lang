@@ -295,6 +295,22 @@ impl Checker<'_> {
         let base = self.expr(base)?;
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
+            if let Type::Class(class) = &base.ty
+                && class.split('<').next() == Some(stdlib::LOOKUP)
+            {
+                let Some([(id, method)]) = self
+                    .symbols
+                    .get(&(class.as_str(), "GetItem"))
+                    .map(Vec::as_slice)
+                else {
+                    bail!("{loc}: missing lookup indexer");
+                };
+                let index = self.convert(loc, index, method.params[0].1.clone())?;
+                return Ok(Expr {
+                    ty: method.ret.clone(),
+                    kind: E::InstanceCall(*id, Box::new(base), vec![index]),
+                });
+            }
             if matches!(&base.ty, Type::Class(class) if class == stdlib::JSON_ELEMENT) {
                 let method = match index.ty {
                     Int => "GetElement",
@@ -397,7 +413,7 @@ impl Checker<'_> {
             Type::Class(name)
                 if matches!(
                     name.split('<').next(),
-                    Some(stdlib::SEQUENCE | stdlib::GROUPING)
+                    Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
                 ) =>
             {
                 let iter = self.invoke(loc, receiver(), "GetEnumerator", &[], false, None)?;

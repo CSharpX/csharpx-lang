@@ -135,7 +135,8 @@ fn respond(
 ) -> io::Result<()> {
     let (status, headers, body): (_, _, &[u8]) = match request.path.as_str() {
         "/in%20box?a=A%2BB&n=1" => ("201 Created", "", "saved \u{1f680}".as_bytes()),
-        "/echo" | "/parallel" => ("200 OK", "", &request.body),
+        "/echo" | "/parallel" | "/batch" => ("200 OK", "", &request.body),
+        "/barrier" | "/ready" => ("200 OK", "", b"seen"),
         "/redirect" => (
             "307 Temporary Redirect",
             "Location: /followed\r\n",
@@ -143,9 +144,35 @@ fn respond(
         ),
         "/missing" => ("404 Not Found", "", b"missing"),
         "/invalid" => ("200 OK", "", b"invalid \xf0\x9f"),
+        "/truncated" => {
+            return socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\npartial",
+            );
+        }
+        "/oversize" => {
+            // Reject an advertised length over the limit before reading.
+            socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\nConnection: close\r\n\r\n",
+            )?;
+            stalled.push(socket);
+            return Ok(());
+        }
+        "/chunked" => {
+            // Also enforce the limit when the total is unknown at the start.
+            socket.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )?;
+            let chunk = [b'a'; 16384];
+            for _ in 0..512 {
+                socket.write_all(b"4000\r\n")?;
+                socket.write_all(&chunk)?;
+                socket.write_all(b"\r\n")?;
+            }
+            return socket.write_all(b"1\r\n!\r\n0\r\n\r\n");
+        }
         "/drop" => return Ok(()),
-        "/stall" => {
-            // Keep the connection open until the client times out.
+        "/stall" | "/cancel" | "/storm" => {
+            // Only the client can finish these requests.
             stalled.push(socket);
             return Ok(());
         }
@@ -168,7 +195,7 @@ fn monitor(child: &mut Child, server: Option<TcpListener>) -> io::Result<Vec<Req
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut requests = Vec::new();
     let mut stalled = Vec::new();
-    let mut held = None;
+    let mut held = Vec::new();
     while child.try_wait()?.is_none() {
         if Instant::now() > deadline {
             return Err(io::Error::other("HTTP test exceeded its deadline"));
@@ -177,16 +204,24 @@ fn monitor(child: &mut Child, server: Option<TcpListener>) -> io::Result<Vec<Req
             match listener.accept() {
                 Ok((mut socket, _)) => {
                     let request = read_request(&mut socket)?;
-                    // Neither parallel POST gets a response until both bodies
-                    // have arrived. A sequential implementation would time out.
-                    if request.path == "/parallel" {
-                        if let Some((peer, previous)) = held.take() {
-                            respond(peer, &previous, &mut stalled)?;
-                            requests.push(previous);
-                        } else {
-                            held = Some((socket, request));
-                            continue;
+                    // Withhold replies until the entire group arrives, then
+                    // release them in reverse order. The cancellation barrier
+                    // acknowledges receipt of the request that will be aborted.
+                    let count = match request.path.as_str() {
+                        "/parallel" | "/cancel" | "/barrier" => 2,
+                        "/batch" => 24,
+                        "/storm" | "/ready" => 33,
+                        _ => 1,
+                    };
+                    if count > 1 {
+                        held.push((socket, request));
+                        if held.len() == count {
+                            for (peer, previous) in held.drain(..).rev() {
+                                respond(peer, &previous, &mut stalled)?;
+                                requests.push(previous);
+                            }
                         }
+                        continue;
                     }
                     respond(socket, &request, &mut stalled)?;
                     requests.push(request);
@@ -391,11 +426,141 @@ static class Worker {
 }
 
 #[test]
+fn single_worker_multiplexes_transfers_and_cancels_live_requests() {
+    // A blocking pool with eight transport threads can never reach the
+    // 24-request barrier, even if the compute worker stays available.
+    let source = r#"using System;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+string root = "http://" + args[0];
+var client = new HttpClient();
+client.TimeoutMilliseconds = 10000;
+var source = new CancellationTokenSource();
+var jobs = new Task<HttpResponseMessage>[24];
+for (int i = 0; i < jobs.Length; i++) {
+    var content = new StringContent("body" + i);
+    jobs[i] = client.PostAsync(root + "/batch", content, source.Token);
+}
+await Task.Delay(2);
+for (int i = 0; i < jobs.Length; i++) {
+    var response = await jobs[i];
+    if (response.Body != "body" + i) return 1;
+}
+Console.WriteLine("batch");
+
+var request = new HttpRequestMessage(HttpMethod.Get, root + "/cancel");
+var live = client.SendAsync(request, source.Token);
+var barrier = await client.GetAsync(root + "/barrier");
+if (barrier.Body != "seen" || live.IsCompleted) return 2;
+source.Cancel();
+OperationCanceledException saved = null;
+try {
+    await live;
+    return 3;
+} catch (OperationCanceledException ex) { saved = ex; }
+for (int i = 0; i < 30; i++) { var garbage = new string[64]; }
+try {
+    await live;
+    return 4;
+} catch (OperationCanceledException ex) { Console.WriteLine(saved == ex); }
+try {
+    await client.GetAsync(root + "/never-sent", source.Token);
+    return 5;
+} catch (OperationCanceledException ex) { Console.WriteLine("canceled"); }
+if ((await jobs[0]).Body != "body0") return 6;
+if ((await Worker.SyncPost(root)) != "recovered") return 7;
+// Normal shutdown must drain unobserved transfers after their handles die.
+for (int i = 0; i < 12; i++) client.GetAsync(root + "/empty");
+return 0;
+
+static class Worker {
+    public static async Task<string> SyncPost(string root) {
+        // A synchronous call lends the only worker to its pending result.
+        var client = new HttpClient();
+        return client.Post(root + "/echo", new StringContent("recovered")).Body;
+    }
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Client.csxx"), source).unwrap();
+    for profile in ["Debug", "Release"] {
+        let (output, requests) = run_client(dir.path(), profile);
+        assert_eq!(output.stdout, b"batch\nTrue\ncanceled\n", "{profile}");
+        assert_eq!(requests.len(), 39, "{profile}: {requests:?}");
+        assert!(
+            requests[..24]
+                .iter()
+                .all(|r| r.method == "POST" && r.path == "/batch")
+        );
+        assert!(requests[24..26].iter().any(|r| r.path == "/cancel"));
+        assert!(requests[24..26].iter().any(|r| r.path == "/barrier"));
+        assert_eq!(requests[26].path, "/echo");
+        assert!(requests[27..].iter().all(|r| r.path == "/empty"));
+    }
+}
+
+#[test]
+fn cancellation_fanout_and_invalid_bodies_release_transport_resources() {
+    let source = r#"using System;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+string root = "http://" + args[0];
+var client = new HttpClient();
+client.TimeoutMilliseconds = 15000;
+var source = new CancellationTokenSource();
+var jobs = new Task<HttpResponseMessage>[32];
+for (int i = 0; i < jobs.Length; i++) {
+    jobs[i] = client.PostAsync(root + "/storm", new StringContent("hold" + i), source.Token);
+}
+if ((await client.GetAsync(root + "/ready")).Body != "seen") return 1;
+source.Cancel();
+source.Cancel();
+for (int i = 0; i < jobs.Length; i++) {
+    try {
+        await jobs[i];
+        return 2;
+    } catch (OperationCanceledException ex) {}
+}
+Console.WriteLine("canceled");
+try {
+    await client.GetAsync(root + "/oversize");
+    return 3;
+} catch (HttpRequestException ex) { Console.WriteLine(ex.Message.Contains("8 MiB")); }
+try {
+    await client.GetAsync(root + "/chunked");
+    return 4;
+} catch (HttpRequestException ex) { Console.WriteLine(ex.Message.Contains("8 MiB")); }
+try {
+    await client.GetAsync(root + "/truncated");
+    return 5;
+} catch (HttpRequestException ex) { Console.WriteLine("truncated"); }
+Console.WriteLine((await client.GetAsync(root + "/empty")).StatusCode);
+return 0;
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Client.csxx"), source).unwrap();
+    for profile in ["Debug", "Release"] {
+        let (output, requests) = run_client(dir.path(), profile);
+        assert_eq!(
+            output.stdout, b"canceled\nTrue\nTrue\ntruncated\n204\n",
+            "{profile}: {requests:?}"
+        );
+        assert_eq!(requests.len(), 37, "{profile}: {requests:?}");
+        assert_eq!(requests.iter().filter(|r| r.path == "/storm").count(), 32);
+    }
+}
+
+#[test]
 fn http_signatures_and_response_fields_are_checked_before_linking() {
     let dir = tempfile::tempdir().unwrap();
     for (statement, code) in [
         (r#"new HttpRequestMessage("POST", "");"#, "CSXX2003"),
         (r#"new HttpClient().Post("", "text");"#, "CSXX2003"),
+        (r#"new HttpClient().GetAsync("", 42);"#, "CSXX2003"),
         ("new HttpClient().TimeoutMilliseconds = 2.5;", "CSXX2003"),
         (r#"new StringContent("text", "UTF-8");"#, "CSXX2003"),
         (r#"new HttpClient().Get("").StatusCode = 200;"#, "CSXX2017"),

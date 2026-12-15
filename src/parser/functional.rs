@@ -21,7 +21,7 @@ impl Reader<'_> {
                 "modifier" if !access && matches!(self.text(part), "public" | "internal") => {
                     access = true
                 }
-                "modifier" | "attribute_list" | "type_parameter_constraints_clause" => {
+                "modifier" | "attribute_list" => {
                     return Err(self.unsupported(part));
                 }
                 _ => {}
@@ -42,6 +42,7 @@ impl Reader<'_> {
             external: false,
             access: Access::Public,
             type_params: vec![],
+            rules: vec![],
             ret: self.ty(self.field(node, "type")?, true)?,
             params: self.parameters(self.field(node, "parameters")?)?,
             body: Stmt {
@@ -60,6 +61,7 @@ impl Reader<'_> {
             delegate: true,
             loc,
             name: self.ident(id)?,
+            rules: self.parameter_rules(node, &type_params)?,
             type_params,
             static_class: false,
             abstract_class: false,
@@ -72,9 +74,12 @@ impl Reader<'_> {
     }
 
     pub(super) fn lambda(&self, node: Node) -> Result<ExprKind> {
+        self.lambda_parts(node, &parts(node))
+    }
+
+    pub(super) fn lambda_parts(&self, node: Node, tokens: &[Node]) -> Result<ExprKind> {
         let loc = self.loc(node);
-        let tokens = parts(node);
-        let (is_static, items) = match tokens.as_slice() {
+        let (is_static, items) = match tokens {
             [modifier, rest @ ..]
                 if modifier.kind() == "modifier" && self.text(*modifier) == "static" =>
             {
@@ -135,75 +140,8 @@ impl Reader<'_> {
     }
 
     pub(super) fn query(&self, node: Node) -> Result<ExprKind> {
-        let clauses: Vec<_> = named(node).collect();
-        let [first, rest @ ..] = clauses.as_slice() else {
-            return Err(self.unsupported(node));
-        };
-        let [_, id, _, source] = parts(*first)[..] else {
-            return Err(self.unsupported(*first));
-        };
-        let name = self.local_name(id)?;
-        let mut current = self.expr(source)?;
-        let mut selected = false;
-        for clause in rest {
-            let loc = self.loc(*clause);
-            ensure!(
-                !selected,
-                "{loc}: error CSXX2026: query continuations are unsupported"
-            );
-            let mut element = None;
-            let (method, part) = match (clause.kind(), parts(*clause).as_slice()) {
-                ("where_clause", [_, filter]) => ("Where", *filter),
-                ("order_by_clause", [_, key]) => ("OrderBy", *key),
-                ("order_by_clause", [_, key, direction])
-                    if matches!(direction.kind(), "ascending" | "descending") =>
-                {
-                    (
-                        if direction.kind() == "descending" {
-                            "OrderByDescending"
-                        } else {
-                            "OrderBy"
-                        },
-                        *key,
-                    )
-                }
-                ("group_clause", [_, value, _, key]) => {
-                    selected = true;
-                    element = Some(*value);
-                    ("GroupBy", *key)
-                }
-                ("select_clause", [_, project]) => {
-                    selected = true;
-                    ("Select", *project)
-                }
-                _ => bail!(
-                    "{loc}: error CSXX2026: expected where, a single orderby key, group or select after from"
-                ),
-            };
-            let mut args = vec![];
-            for part in std::iter::once(part).chain(element) {
-                let body = Stmt {
-                    loc: self.loc(part),
-                    kind: StmtKind::Return(Some(self.expr(part)?)),
-                };
-                let lambda = Lambda {
-                    params: vec![(self.loc(id), None, name.clone())],
-                    body,
-                    expression: true,
-                    is_static: false,
-                };
-                args.push(make(&loc, ExprKind::Lambda(Box::new(lambda))));
-            }
-            current = make(
-                &loc,
-                ExprKind::Invoke(Box::new(current), method.to_owned(), args),
-            );
-        }
-        ensure!(
-            selected,
-            "{}: error CSXX2026: a query must end with select or group",
-            self.loc(node)
-        );
-        Ok(current.kind)
+        query::translate(self, node)
     }
 }
+
+mod query;

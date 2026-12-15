@@ -1,0 +1,17 @@
+using System;
+using System.Linq;
+
+int[] ids = [2, 1, 4];
+string[] words = ["ab", "a", "cd", "xyz", "b"];
+var counts = words.CountBy(word => word.Length);
+foreach (var pair in counts) Console.WriteLine(pair.Key + ":" + pair.Value);
+var lengths = words.AggregateBy(word => word.Length, 10, (sum, word) => sum + word.Length);
+Console.WriteLine(lengths.Sum(pair => pair.Value));
+var labels = words.AggregateBy(word => word.Length, key => key + "=", (text, word) => text + word);
+Console.WriteLine(string.Join(",", labels.Select(pair => pair.Value).ToArray()));
+var left = ids.LeftJoin(words, id => id, word => word.Length,
+    (id, word) => id + ":" + (word == null ? "?" : word));
+var right = ids.RightJoin(words, id => id, word => word.Length, (id, word) => id + ":" + word);
+Console.WriteLine(string.Join(",", left.ToArray()));
+Console.WriteLine(string.Join(",", right.ToArray()));
+foreach (var batch in words.Chunk(2)) Console.WriteLine(string.Join("+", batch));

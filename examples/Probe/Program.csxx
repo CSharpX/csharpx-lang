@@ -1,0 +1,65 @@
+using System;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Without URLs, summarize a recorded batch without opening any sockets.
+if (args.Length == 0)
+{
+    var sample = JsonSerializer.Deserialize<int[]>("[200,503,404,200,404,200,503]");
+    Report.Print(sample);
+    return 0;
+}
+
+if (args.Length > 32)
+{
+    Console.Error.WriteLine("Pass up to 32 URLs per batch.");
+    return 2;
+}
+
+int succeeded = 0;
+var codes = new int[args.Length];
+var jobs = new Task[args.Length];
+for (int i = 0; i < args.Length; i++)
+{
+    int slot = i;
+    string url = args[i];
+    jobs[i] = Task.Run(async () =>
+    {
+        var client = new HttpClient();
+        client.TimeoutMilliseconds = 5000;
+        try
+        {
+            var response = await client.GetAsync(url);
+            codes[slot] = response.StatusCode;
+            if (response.IsSuccessStatusCode)
+                Interlocked.Increment(ref succeeded);
+        }
+        catch (HttpRequestException error)
+        {
+            codes[slot] = 0;
+        }
+    });
+}
+
+foreach (var job in jobs) await job;
+Report.Print(codes);
+Console.WriteLine($"{succeeded}/{codes.Length} successful");
+return succeeded == codes.Length ? 0 : 1;
+
+static class Report
+{
+    public static void Print(int[] codes)
+    {
+        var groups = codes.CountBy(status => status)
+                          .OrderByDescending(group => group.Value)
+                          .ThenBy(group => group.Key);
+        foreach (var group in groups)
+        {
+            string label = group.Key == 0 ? "Transport error" : "HTTP " + group.Key;
+            Console.WriteLine($"{label} x {group.Value}");
+        }
+    }
+}

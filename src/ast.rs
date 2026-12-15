@@ -74,11 +74,29 @@ pub struct EnumType {
     pub members: Vec<(String, i64)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Variance {
+    #[default]
+    Invariant,
+    In,
+    Out,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParameterRule {
+    pub name: String,
+    pub variance: Variance,
+    pub reference: Option<bool>,
+    pub constructor: bool,
+    pub bounds: Vec<Type>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
+    pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,
 }
 
@@ -88,6 +106,7 @@ pub struct Class {
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
+    pub rules: Vec<ParameterRule>,
     pub static_class: bool,
     pub abstract_class: bool,
     pub sealed: bool,
@@ -149,6 +168,7 @@ pub struct Method {
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
+    pub rules: Vec<ParameterRule>,
     pub instance: bool,
     pub external: bool,
     pub access: Access,
@@ -295,4 +315,16 @@ pub fn call_parts(name: &str) -> Option<(&str, &str)> {
     let base = name.split('<').next()?;
     let dot = base.rfind('.')?;
     Some((&name[..dot], &name[dot + 1..]))
+}
+
+impl Type {
+    pub fn shared_cell(&self) -> bool {
+        matches!(self, Type::Class(name) if name.starts_with("#Shared<"))
+    }
+    pub fn shareable_element(&self) -> bool {
+        matches!(
+            self,
+            Type::Int | Type::Long | Type::Float | Type::Double | Type::Bool | Type::Enum(_)
+        )
+    }
 }

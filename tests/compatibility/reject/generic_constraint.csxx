@@ -1,0 +1,8 @@
+using System;
+
+Console.WriteLine(Ops.Reference(1));
+
+static class Ops
+{
+    public static T Reference<T>(T value) where T : class => value;
+}

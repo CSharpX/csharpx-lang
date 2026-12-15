@@ -1,16 +1,6 @@
-//! Recognize only the expression lambda that can use a static worker entry.
+//! Keep the body intact through namespace binding. Only the standard
+//! Task.Run can opt into async worker conversion.
 use super::*;
-
-fn literal(expr: &Expr) -> bool {
-    use ExprKind as E;
-    match &expr.kind {
-        E::Integer(_) | E::Float(_) | E::Bool(_) | E::String(_) | E::Null => true,
-        E::Unary(op, arg) if matches!(op.as_str(), "-" | "+") => {
-            matches!(arg.kind, E::Integer(_) | E::Float(_))
-        }
-        _ => false,
-    }
-}
 
 impl Reader<'_> {
     pub(super) fn worker_lambda(&self, function: Node, args: Node) -> Result<Option<ExprKind>> {
@@ -30,32 +20,19 @@ impl Reader<'_> {
         ) {
             return Ok(None);
         }
-        let (params, body) = match parts(lambda)[..] {
-            [params, _, body] => (params, body),
-            [modifier, params, _, body]
-                if modifier.kind() == "modifier" && self.text(modifier) == "static" =>
-            {
-                (params, body)
-            }
-            _ => return Err(self.unsupported(lambda)),
+        let mut tokens = parts(lambda);
+        let Some(index) = tokens
+            .iter()
+            .position(|n| n.kind() == "modifier" && self.text(*n) == "async")
+        else {
+            return Ok(None);
         };
-        if params.kind() != "parameter_list" || parts(params).len() != 2 || body.kind() == "block" {
-            return Err(self.unsupported(lambda));
-        }
-        let mut target = self.expr(body)?;
-        // Literals can be copied into an argument packet. Evaluating a local,
-        // property or another call here would change when the lambda runs.
-        if let ExprKind::Call(_, inputs) = &target.kind {
-            if let Some(input) = inputs.iter().find(|arg| !literal(arg)) {
-                bail!(
-                    "{}: error CSXX1002: Task.Run lambda arguments must be literals",
-                    input.loc
-                );
-            }
-        } else if !literal(&target) || matches!(target.kind, ExprKind::Null) {
-            return Err(self.unsupported(lambda));
-        }
-        target.qualifier = Some(Qualifier::TaskLambda);
+        tokens.remove(index);
+        let target = Expr {
+            loc: self.loc(lambda),
+            kind: self.lambda_parts(lambda, &tokens)?,
+            qualifier: Some(Qualifier::TaskLambda),
+        };
         Ok(Some(ExprKind::Call(name, vec![target])))
     }
 }

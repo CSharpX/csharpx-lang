@@ -1,0 +1,73 @@
+using System;
+var left = new Factory<int>();
+var right = new Factory<string>();
+Console.WriteLine(left.Unwrap(new Number()));
+Console.WriteLine(right.Unwrap(new Word()));
+Console.WriteLine(Factory<int>.Widen(3));
+Console.WriteLine(Bounds.Up(new Sub(), new Parent()).Value());
+Console.WriteLine(Bounds.Up(4, 5));
+Console.WriteLine(Bounds.Upper(new Wide(), new Narrow(), new Sub()).OnlyHere());
+Console.WriteLine(Bounds.First(3));
+Console.WriteLine(Bounds.First("generic"));
+Console.WriteLine(Bounds.Compare(new Sub()));
+Console.WriteLine(Bounds.Apply(3, Bounds.Twice));
+Console.WriteLine(Bounds.Apply(3, x => "text"));
+Console.WriteLine(Bounds.Apply(1, x => x + 1));
+var own = new Owner<Item>();
+Console.WriteLine(own.Construct().Value);
+Transformer<Parent, Sub> specific = x => new Sub();
+Transformer<Sub, Parent> general = specific;
+Console.WriteLine(general(new Sub()).Value());
+IMap<int> add = new Box<int>();
+Console.WriteLine(add.Make(1, "boxed"));
+Console.WriteLine(new Override().Echo("inherited"));
+Console.WriteLine(new Override().Echo(7));
+
+interface IBox<T> { T Read(); }
+class Number : IBox<int> { public int Read() => 5; }
+class Word : IBox<string> { public string Read() => "word"; }
+class Factory<U>
+{
+    public U Unwrap<T>(T value) where T : IBox<U> => value.Read();
+    public static U Widen<T>(T value) where T : U => value;
+}
+class Parent { public virtual int Value() => 0; }
+class Sub : Parent, ICompare<Sub>
+{
+    public override int Value() => 8;
+    public int OnlyHere() => 12;
+    public int Compare(Sub other) => other.OnlyHere();
+}
+interface IConsumer<in T> { void Push(T item); }
+interface ICompare<T> where T : ICompare<T> { int Compare(T other); }
+class Wide : IConsumer<Parent> { public void Push(Parent item) {} }
+class Narrow : IConsumer<Sub> { public void Push(Sub item) {} }
+class Item
+{
+    public int Value;
+    public Item() { Value = 10; }
+}
+class Owner<T> where T : class, new()
+{
+    public T Construct()
+    {
+        Func<T> make = () => new T();
+        return make();
+    }
+}
+delegate R Transformer<in T, out R>(T x);
+interface IMap<T> { U Make<U>(T first, U value); }
+class Box<K> : IMap<K> { public V Make<V>(K a, V b) => b; }
+class Root { public virtual T Echo<T>(T value) => value; }
+class Override : Root { public override U Echo<U>(U x) => base.Echo(x); }
+static class Bounds
+{
+    public static U Up<T, U>(T value, U other) where T : U => value;
+    public static T Upper<T>(IConsumer<T> a, IConsumer<T> b, T x) => x;
+    public static T First<T>(T value) where T : class => value;
+    public static string First(long fallback) => "fallback";
+    public static int Compare<T>(T x) where T : ICompare<T> => x.Compare(x);
+    public static int Twice(int x) => x * 2;
+    public static int Apply<T>(T value, Func<T, int> f) => f(value);
+    public static string Apply<T>(T value, Func<T, string> f) => f(value);
+}

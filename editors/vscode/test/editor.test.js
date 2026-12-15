@@ -93,6 +93,15 @@ test('LINQ follows sequence types, selectors and range variables only in scope',
     }
     assert.deepEqual(labels(prefix + 'rows.SelectMany(r => r.Name.Split(",")).First().'), stringMembers);
     assert.deepEqual(labels(prefix + 'rows.ToDict'), ['ToDictionary']);
+    assert.deepEqual(labels(prefix + 'rows.Then'), []);
+    assert.deepEqual(labels(prefix + 'rows.OrderBy(r => r.Name).Then'), ['ThenBy', 'ThenByDescending']);
+    assert.deepEqual(labels(prefix + 'rows.OrderBy(r => r.Name).ThenBy(r => r.Name).First().'), ['Name']);
+    assert.deepEqual(labels(prefix + 'rows.DistinctBy(r => r.Name).SkipLast(2).MaxBy(r => r.'), ['Name']);
+    assert.deepEqual(labels(prefix + 'from r in rows join x in list on r.Name equals x.'), ['Name']);
+    assert.deepEqual(labels(prefix + 'from r in rows from x in list where r.'), ['Name']);
+    assert.deepEqual(labels(prefix + 'rows.ToLookup(r => r.Name)["k"].First().'), ['Name']);
+    assert.deepEqual(labels(prefix + 'rows.Chunk(3).First()[0].'), ['Name']);
+    assert.deepEqual(labels(prefix + 'rows.CountBy(r => r.Name).First().Key.'), stringMembers);
     const dictionary = prefix + 'rows.ToDictionary(';
     assert.equal(signatureHelp(dictionary, dictionary.length).signatures.length, 2);
     assert.deepEqual(labels(prefix + 'rows.ToDictionary(r => r.Name, item => item.'), ['Name']);
@@ -244,7 +253,8 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
         assert.deepEqual(labels(source + expression + '.'), response, expression);
     }
     for (const expression of ['client.GetAsync(url)', 'client.PostAsync(url, new StringContent(text))',
-        'client.SendAsync(request)', 'new HttpClient().GetAsync(url)']) {
+        'client.SendAsync(request)', 'new HttpClient().GetAsync(url)', 'client.GetAsync(url, token)',
+        'client.PostAsync(url, new StringContent(text), token)', 'client.SendAsync(request, token)']) {
         assert.deepEqual(labels(source + expression + '.'), ['IsCompleted', 'Result', 'Wait'], expression);
         assert.deepEqual(labels(source + 'var message = await ' + expression + '; message.'), response, expression);
         assert.deepEqual(labels(source + expression + '.Result.'), response, expression);
@@ -264,8 +274,11 @@ test('HTTP signatures and definitions cover StringContent overloads and chained 
         ['client.Send(request)', 'Send', 'HttpResponseMessage Send(HttpRequestMessage request)'],
         ['client.Post(url, new StringContent(text))', 'Post', 'HttpResponseMessage Post(string url, StringContent content)'],
         ['client.GetAsync(url)', 'GetAsync', 'Task<HttpResponseMessage> GetAsync(string url)'],
+        ['client.GetAsync(url, token)', 'GetAsync', 'Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken)'],
         ['client.PostAsync(url, content)', 'PostAsync', 'Task<HttpResponseMessage> PostAsync(string url, StringContent content)'],
+        ['client.PostAsync(url, content, token)', 'PostAsync', 'Task<HttpResponseMessage> PostAsync(string url, StringContent content, CancellationToken cancellationToken)'],
         ['client.SendAsync(request)', 'SendAsync', 'Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)'],
+        ['client.SendAsync(request, token)', 'SendAsync', 'Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)'],
         ['client.Get(url).EnsureSuccessStatusCode()', 'EnsureSuccessStatusCode', 'HttpResponseMessage EnsureSuccessStatusCode()']
     ]) {
         const code = source + call;
@@ -410,8 +423,8 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels(cancel + 'source.'), ['Token', 'IsCancellationRequested', 'Cancel']);
     assert.deepEqual(labels(cancel + 'source.Token.'), ['IsCancellationRequested', 'ThrowIfCancellationRequested']);
     assert.ok(!labels(workers + 'new Task').includes('Task'));
-    assert.deepEqual(labels(workers + 'Task.Run(Worker.'), ['Read', 'Log']);
-    for (const expr of ['Task.Delay(1).', 'var t = Worker.Pause(); t.', 'Task.Run(Worker.Log).']) {
+    assert.deepEqual(labels(workers + 'Task.Run(Worker.'), ['Read', 'Log', 'Pause']);
+    for (const expr of ['Task.Delay(1).', 'var t = Worker.Pause(); t.', 'Task.Run(Worker.Log).', 'Task.Run(Worker.Pause).']) {
         assert.deepEqual(labels(workers + expr), ['IsCompleted', 'Wait'], expr);
     }
     for (const expr of ['Worker.Words(3).', 'var job = Task.Run(Worker.Read); job.', 'Task<int> job = null; job.']) {
@@ -426,7 +439,7 @@ test('task completion infers awaited values, separates plain tasks and limits me
     ]) assert.deepEqual(labels(workers + expr), stringMembers, expr);
     for (const expr of [
         'Task.Run(Worker.Read()).', 'Task.Run(() => 1 + 2).', 'Task.Run(Worker.Hidden).',
-        'Task.Run(Worker.WithInput).', 'Task.Run(Worker.Native).', 'Task.Run(Worker.Instance).', 'Task.Run(Worker.Pause).',
+        'Task.Run(Worker.WithInput).', 'Task.Run(Worker.Native).', 'Task.Run(Worker.Instance).',
         'Task.Delay(1).Result.', 'var value = await Worker.Read(); value.'
     ]) assert.deepEqual(labels(workers + expr), [], expr);
     assert.deepEqual(labels('class Task<T> { public T Data; } Task<string> t = null; var v = await t; v.'), []);
@@ -434,11 +447,20 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels(local + 'var text = await Task.Run(Get); text.'), stringMembers);
 });
 
+test('worker captures, async returns and Interlocked are available in the editor', () => {
+    const source = workers + 'string message = "hello"; int n = 2; ';
+    assert.deepEqual(labels(source + 'Interlocked.'), ['Increment', 'Decrement', 'Add', 'Exchange', 'CompareExchange', 'Read']);
+    assert.deepEqual(labels(source + 'Task.Run(() => message).Result.'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.Run(() => Worker.WithInput(n)).'), ['IsCompleted', 'Result', 'Wait']);
+    assert.deepEqual(labels(source + 'Task.Run(async () => await Worker.Words(1)).Result[0].'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.Run(async () => { await Worker.Pause(); return message; }).Result.'), stringMembers);
+});
+
 test('Task.Run expression lambdas allow direct static calls with literal inputs', () => {
     const source = workers.replace('class Worker {', 'class Worker { ' +
         'public static string Format(int n, string text, bool ok) => text;');
-    assert.deepEqual(labels(source + 'Task.Run(() => Worker.'), ['Format', 'Read', 'Log', 'WithInput']);
-    assert.deepEqual(labels(source + 'Task.Run(static () => Worker.'), ['Format', 'Read', 'Log', 'WithInput']);
+    assert.deepEqual(labels(source + 'Task.Run(() => Worker.'), ['Format', 'Read', 'Log', 'WithInput', 'Pause', 'Words']);
+    assert.deepEqual(labels(source + 'Task.Run(static () => Worker.'), ['Format', 'Read', 'Log', 'WithInput', 'Pause', 'Words']);
     assert.deepEqual(labels(source + 'Task.Run(() => Worker.Log()).'), ['IsCompleted', 'Wait']);
     assert.deepEqual(labels(source + 'Task.Run(() => Worker.Read()).Result.GetRawText().'), stringMembers);
     assert.deepEqual(labels(source + 'Task.Run(static () => "ready").Result.'), stringMembers);
@@ -457,7 +479,7 @@ test('Task.Run expression lambdas allow direct static calls with literal inputs'
         assert.equal(hints.signatures[hints.activeSignature].label, 'Task<TResult> Run<TResult>(Func<TResult> function)');
     }
     for (const target of ['WithInput(n)', 'WithInput(1 + 2)', 'WithInput("bad")', 'WithInput(Worker.Read())',
-        'WithInput()', 'Hidden()', 'Pause()', 'Instance()', 'Native()']) {
+        'WithInput()', 'Hidden()', 'Instance()', 'Native()']) {
         assert.deepEqual(labels(source + 'Task.Run(() => Worker.' + target + ').'), [], target);
     }
 });

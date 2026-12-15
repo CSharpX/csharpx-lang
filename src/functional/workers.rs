@@ -1,0 +1,203 @@
+//! Convert worker lambdas into compiler-private async entry points. Each
+//! argument is either copied by value or backed by independent native storage.
+//! No worker may retain a pointer into another task's managed heap.
+use super::*;
+
+impl Binding {
+    pub(super) fn storage_type(&self, ty: Type) -> Type {
+        if self.cell {
+            named(if self.shared { "#Shared" } else { "#Cell" }, vec![ty])
+        } else {
+            ty
+        }
+    }
+}
+
+fn handle(ty: &Type) -> bool {
+    matches!(plain(ty), Type::Array(t) | Type::Matrix(t) if t.shareable_element())
+        || matches!(parts(ty), Some((stdlib::TOKEN | stdlib::TOKEN_SOURCE, _)))
+}
+
+impl Context<'_> {
+    pub(super) fn should_box(&self, at: &Loc, id: &str, b: &mut Binding) -> Result<bool> {
+        if !self.cells.contains(id) {
+            return Ok(false);
+        }
+        if !self.shared.contains(id) {
+            return Ok(true);
+        }
+        let t = b.ty.as_ref().map(plain).ok_or_else(|| {
+            anyhow!("{at}: error CSXX2027: specify the type of cross-thread capture '{id}'")
+        })?;
+        b.shared = true;
+        // A binding with no writes or address escapes has a stable value.
+        // Put it in the ordinary packet, avoiding an allocation for scalars
+        // and a lock plus a fresh byte copy on every string access.
+        if !self.written.contains(id) && (t.shareable_element() || *t == Type::String) {
+            return Ok(false);
+        }
+        let parameter = |ty: &Type| matches!(ty,Type::Struct(n) if self.type_params.contains(n));
+        if handle(t) || matches!(t,Type::Array(e)|Type::Matrix(e) if parameter(e)) {
+            return Ok(false);
+        }
+        ensure!(
+            t.shareable_element() || *t == Type::String || parameter(t),
+            "{at}: error CSXX2027: cannot capture '{id}' of type '{t}' across tasks. Capture a scalar, string, scalar array or cancellation handle"
+        );
+        Ok(true)
+    }
+
+    pub(super) fn local_worker(
+        &mut self,
+        at: &Loc,
+        lambda: Expr,
+        ty: &Type,
+    ) -> Result<(Expr, Type)> {
+        let (params, result) = builtin_signature(ty).ok_or_else(|| {
+            anyhow!("{at}: error CSXX2027: Task.Run expects an Action or a Func<TResult>")
+        })?;
+        ensure!(
+            params.is_empty(),
+            "{at}: error CSXX2027: Task.Run requires a parameterless delegate"
+        );
+        let mut launch = expr(
+            at,
+            E::Call("System.Threading.Tasks.Task.Run".into(), vec![lambda]),
+        );
+        let task = self.worker(&mut launch, None, Some(result))?;
+        Ok((launch, task))
+    }
+
+    pub(super) fn worker(
+        &mut self,
+        e: &mut Expr,
+        expected: Option<&Type>,
+        declared: Option<Type>,
+    ) -> Result<Type> {
+        let at = &e.loc;
+        let E::Call(_, mut args) = std::mem::replace(&mut e.kind, E::Null) else {
+            unreachable!()
+        };
+        let arg = args.pop().unwrap();
+        let is_async = matches!(arg.qualifier, Some(Qualifier::TaskLambda));
+        if let E::Name(local) = &arg.kind {
+            let binding = self.vars.get(local).and_then(|b|b.launch.as_deref()).ok_or_else(|| anyhow!(
+                "{at}: error CSXX2027: Task.Run needs a local initialized with a single lambda and never reassigned"))?;
+            e.kind = binding.0.kind.clone();
+            e.qualifier = None;
+            return Ok(binding.1.clone());
+        }
+        let E::Lambda(mut l) = arg.kind else {
+            unreachable!()
+        };
+        ensure!(
+            l.params.is_empty(),
+            "{at}: error CSXX2027: Task.Run needs a parameterless lambda"
+        );
+        let mut uses = Uses::default();
+        uses.stmt(&l.body);
+        ensure!(
+            is_async || !uses.awaits,
+            "{at}: error CSXX2027: use an async lambda to await inside Task.Run"
+        );
+        let mut params = Vec::new();
+        let mut inputs = Vec::new();
+        let mut vars = HashMap::new();
+        let owner = Type::Struct(self.owner.to_owned());
+        for id in uses.names {
+            let Some(b) = self.vars.get(&id) else {
+                ensure!(
+                    self.catalog.field(&owner, &id).is_none()
+                        && !self.catalog.methods(&owner, &id).iter().any(|m| m.instance),
+                    "{at}: error CSXX2027: implicit capture of this for '{id}' is not supported across tasks"
+                );
+                continue;
+            };
+            ensure!(
+                !l.is_static,
+                "{at}: error CSXX2027: a static worker cannot capture '{id}'"
+            );
+            ensure!(
+                !b.uninitialized,
+                "{at}: error CSXX2027: initialize '{id}' at its declaration before capture"
+            );
+            let ty = b.ty.clone().ok_or_else(|| {
+                anyhow!("{at}: error CSXX2027: cannot infer the type of worker capture '{id}'")
+            })?;
+            ensure!(
+                b.shared
+                    || (b.readonly
+                        && (ty.shareable_element() || ty == Type::String || handle(&ty))),
+                "{at}: error CSXX2027: cannot capture '{id}' of type '{ty}' across tasks"
+            );
+            let key = format!("#arg{}", params.len());
+            let mut inner = b.clone();
+            inner.storage = name(at, &key);
+            vars.insert(id, inner);
+            params.push((at.clone(), b.storage_type(ty), key));
+            inputs.push(b.storage.clone());
+        }
+        let unique = self.next();
+        let mut c = class(at, format!("{}#lambda{unique}#worker", self.owner));
+        c.type_params = self.type_params.to_vec();
+        c.sealed = false;
+        c.static_class = true;
+        let target = match expected.map(plain) {
+            Some(Type::Task(t)) => Some(*t.clone()),
+            _ => None,
+        };
+        let mut child = Context {
+            catalog: self.catalog,
+            generated: self.generated,
+            serial: self.serial,
+            owner: self.owner,
+            type_params: self.type_params,
+            linq: self.linq,
+            in_lambda: true,
+            result: target.clone(),
+            observed: None,
+            vars,
+            cells: HashSet::new(),
+            shared: HashSet::new(),
+            worker_targets: HashSet::new(),
+            written: HashSet::new(),
+        };
+        child.body(&mut l.body, &[])?;
+        let mut result = declared.or(child.observed).or(target).unwrap_or(Type::Void);
+        if !is_async && let Type::Task(item) = result {
+            let S::Return(Some(value)) = l.body.kind else {
+                bail!(
+                    "{at}: error CSXX2027: use an async worker and await the nested task in the block"
+                )
+            };
+            result = *item;
+            l.body.kind = S::Return(Some(expr(at, E::Unary("await".into(), Box::new(value)))));
+        }
+        if result == Type::Void
+            && l.expression
+            && let S::Return(Some(value)) = l.body.kind
+        {
+            l.body.kind = S::Expr(value);
+        }
+        let task = Type::Task(Box::new(result));
+        let mut entry = invoke(at, params, task.clone(), l.body);
+        entry.name = "#run".into();
+        entry.instance = false;
+        entry.is_async = true;
+        c.methods.push(entry);
+        let ty = if c.type_params.is_empty() {
+            Type::Class(c.name.clone())
+        } else {
+            named(
+                &c.name,
+                c.type_params.iter().cloned().map(Type::Struct).collect(),
+            )
+        };
+        *e = expr(
+            at,
+            E::Invoke(Box::new(expr(at, E::TypeName(ty))), "#run".into(), inputs),
+        );
+        self.generated.push(c);
+        Ok(task)
+    }
+}

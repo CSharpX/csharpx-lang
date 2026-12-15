@@ -12,10 +12,24 @@ mod exceptions;
 mod gc;
 mod library;
 mod objects;
+mod shared;
 mod tasks;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
+    ir.shared_arrays = program.functions.iter().any(|f| {
+        f.source
+            .as_ref()
+            .is_some_and(|(name, _)| name.contains("#worker"))
+            && f.locals[..f.param_count]
+                .iter()
+                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+    });
+    ir.shared_references = ir.shared_arrays
+        || program
+            .structs
+            .iter()
+            .any(|s| s.name.starts_with("#Shared<"));
     ir.gc.analyze(program);
     for (ordinal, s) in program.structs.iter().enumerate() {
         // Identity is independent of field layout. Even empty classes and
@@ -169,6 +183,8 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    shared_arrays: bool,
+    shared_references: bool,
     workers: std::collections::BTreeSet<usize>,
     coroutine: Option<coroutines::Coroutine>,
     has_coroutines: bool,
@@ -472,13 +488,19 @@ impl Emitter {
             }
             ExprKind::Address(i) => format!("%slot{i}"),
             ExprKind::Borrow(_) => unreachable!("borrow retains its target's owner"),
+            ExprKind::ObjectField(obj, _) if obj.ty.shared_cell() && expr.ty == Type::String => {
+                let receiver = self.expr(obj);
+                self.value(format_args!(
+                    "call ptr @csxx_shared_read_text(ptr {receiver})"
+                ))
+            }
             ExprKind::Load(_)
             | ExprKind::Cell(..)
             | ExprKind::Index(..)
             | ExprKind::Deref(_)
             | ExprKind::ObjectField(..) => {
                 let address = self.address(expr);
-                self.value(format_args!("load {t}, ptr {address}"))
+                self.load_at(expr, &address)
             }
             ExprKind::Field(base, field) => {
                 let obj = self.expr(base);
@@ -575,6 +597,12 @@ impl Emitter {
                 value,
                 postfix,
             } => {
+                if let ExprKind::ObjectField(obj, _) = &target.kind
+                    && obj.ty.shared_cell()
+                    && target.ty == Type::String
+                {
+                    return self.assign_text(obj, op.as_deref(), value);
+                }
                 if matches!(target.kind, ExprKind::Item { .. }) {
                     return self.assign_item(target, op.as_deref(), value, *postfix);
                 }
@@ -588,7 +616,7 @@ impl Emitter {
                     let col = self.expr(column);
                     let new = self.expr(value);
                     let address = self.cell_slot(&array, &row, &col, &target.ty);
-                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    self.store_at(target, &new, &address);
                     return new;
                 }
                 if op.is_none()
@@ -598,7 +626,7 @@ impl Emitter {
                     let ix = self.expr(index);
                     let new = self.expr(value);
                     let address = self.array_slot(&base, &ix, &target.ty);
-                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    self.store_at(target, &new, &address);
                     return new;
                 }
                 if op.is_none()
@@ -607,12 +635,12 @@ impl Emitter {
                     let receiver = self.expr(obj);
                     let new = self.expr(value);
                     let address = self.object_field(&obj.ty, &receiver, *field);
-                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    self.store_at(target, &new, &address);
                     return new;
                 }
                 let address = self.address(target);
                 let (new, old) = if let Some(op) = op {
-                    let old = self.value(format_args!("load {t}, ptr {address}"));
+                    let old = self.load_at(target, &address);
                     self.gc.hold(&target.ty, &old);
                     if op == "??" {
                         let flag = self.value(format_args!("icmp eq ptr {old}, null"));
@@ -631,7 +659,7 @@ impl Emitter {
                 } else {
                     (self.expr(value), None)
                 };
-                self.line(format_args!("store {t} {new}, ptr {address}"));
+                self.store_at(target, &new, &address);
                 if *postfix { old.unwrap() } else { new }
             }
             ExprKind::Call(id, args) => {
@@ -766,6 +794,16 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if self.shared_arrays
+            && matches!(lhs, Type::Array(_) | Type::Matrix(_))
+            && matches!(op, "==" | "!=")
+        {
+            let eq = self.value(format_args!(
+                "call i32 @csxx_array_equal(ptr {left}, ptr {right})"
+            ));
+            let pred = if op == "==" { "ne" } else { "eq" };
+            return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
+        }
         if op == "+" && (*lhs == Type::String || b.ty == Type::String) {
             let a = self.stringify(lhs, left);
             let b = self.stringify(&b.ty, right);

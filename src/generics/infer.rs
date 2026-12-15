@@ -1,6 +1,7 @@
 //! Infer from the binder's argument types. The pass never evaluates user
 //! expressions. An incomplete set of specializations is discarded before IR.
 use super::*;
+use crate::ast::Variance::{self, In, Invariant, Out};
 use std::fmt;
 
 /// Missing specializations in this round of checking. This is an internal
@@ -128,62 +129,72 @@ impl Expansion {
         };
         for ((_, formal, _), actual) in method.params.iter().zip(args) {
             if let Some(actual) = actual {
-                inference.collect(formal, actual, false);
+                inference.collect(formal, actual, Out);
             }
         }
         inference
             .bounds
             .into_iter()
-            .map(|bounds| {
-                // Every candidate must come from an argument. In particular,
-                // never invent a common parent, infer from the assignment target
-                // or let null alone pick a type.
-                bounds
-                    .iter()
-                    .map(|(ty, _)| ty)
-                    .find(|ty| {
-                        bounds.iter().all(|(from, exact)| {
-                            if *exact {
-                                from == *ty
-                            } else {
-                                implicit(from, ty)
-                            }
-                        })
-                    })
-                    .cloned()
-            })
+            .map(|bounds| fix(&bounds, &implicit))
             .collect()
     }
+}
+
+// Both contextual lambda typing and the final overload binder choose among
+// argument bounds. Never invent a common parent or infer from the assignment.
+pub(crate) fn fix(
+    bounds: &[(Type, Variance)],
+    implicit: impl Fn(&Type, &Type) -> bool,
+) -> Option<Type> {
+    if let [(only, _)] = bounds {
+        return Some(only.clone());
+    }
+    let viable: Vec<_> = bounds
+        .iter()
+        .map(|(ty, _)| ty)
+        .filter(|ty| {
+            bounds.iter().all(|(from, direction)| match direction {
+                Invariant => from == *ty,
+                Out => implicit(from, ty),
+                In => implicit(ty, from),
+            })
+        })
+        .collect();
+    viable
+        .iter()
+        .copied()
+        .find(|ty| viable.iter().all(|other| implicit(other, ty)))
+        .cloned()
 }
 
 struct Inference<'a> {
     expansion: &'a Expansion,
     bases: &'a HashMap<String, HashSet<String>>,
     parameters: &'a [String],
-    bounds: Vec<Vec<(Type, bool)>>,
+    bounds: Vec<Vec<(Type, Variance)>>,
 }
 
 impl Inference<'_> {
-    fn collect(&mut self, formal: &Type, actual: &Type, exact: bool) {
+    fn collect(&mut self, formal: &Type, actual: &Type, direction: Variance) {
         if matches!(actual, Type::Null | Type::Void | Type::Pointer(_)) {
             return;
         }
         match (formal, actual) {
-            (Type::Annotated(inner), _) => self.collect(inner, actual, exact),
+            (Type::Annotated(inner), _) => self.collect(inner, actual, direction),
             (Type::Struct(name), _) if !matches!(actual, Type::ByRef(..)) => {
                 if let Some(i) = self.parameters.iter().position(|p| p == name) {
-                    self.bounds[i].push((actual.clone(), exact));
+                    self.bounds[i].push((actual.clone(), direction));
                 }
             }
             (Type::Array(a), Type::Array(b))
             | (Type::Matrix(a), Type::Matrix(b))
-            | (Type::Task(a), Type::Task(b)) => self.collect(a, b, true),
+            | (Type::Task(a), Type::Task(b)) => self.collect(a, b, Invariant),
             (Type::ByRef(a, out), Type::ByRef(b, other)) if out == other => {
-                self.collect(a, b, true)
+                self.collect(a, b, Invariant)
             }
             (Type::Generic(name, params), Type::Struct(ty) | Type::Class(ty)) => {
                 let mut args = self.expansion.arguments(ty, name);
-                if !exact
+                if direction == Out
                     && args.is_none()
                     && let Some(bases) = self.bases.get(ty)
                 {
@@ -198,8 +209,13 @@ impl Inference<'_> {
                     }
                 }
                 if let Some(args) = args {
-                    for (a, b) in params.iter().zip(args) {
-                        self.collect(a, b, true);
+                    for (i, (a, b)) in params.iter().zip(args).enumerate() {
+                        let nested = if b.reference() {
+                            direction.compose(self.expansion.position(name, i))
+                        } else {
+                            Invariant
+                        };
+                        self.collect(a, b, nested);
                     }
                 }
             }
@@ -210,7 +226,10 @@ impl Inference<'_> {
 
 // A generic signature is independent of its type parameter spellings and
 // return type. As for ordinary overloads, ref and out share signature space.
-pub(super) fn signature(method: &Method) -> (String, usize, Vec<Type>) {
+pub(super) fn signature(
+    method: &Method,
+    context: &HashMap<String, Type>,
+) -> (String, usize, Vec<Type>) {
     fn canonical(ty: &Type, params: &[String]) -> Type {
         let nested = |t: &Type| Box::new(canonical(t, params));
         match ty {
@@ -233,7 +252,9 @@ pub(super) fn signature(method: &Method) -> (String, usize, Vec<Type>) {
     let types = method
         .params
         .iter()
-        .map(|(_, ty, _)| canonical(ty, &method.type_params))
+        .map(|(_, ty, _)| {
+            crate::functional::substitute(&canonical(ty, &method.type_params), context)
+        })
         .collect();
     (method.name.clone(), method.type_params.len(), types)
 }

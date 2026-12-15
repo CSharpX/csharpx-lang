@@ -185,6 +185,12 @@ impl<'a> Checker<'a> {
                 }
             }
             for (id, open) in self.expansion.methods(owner, name) {
+                if matches!(
+                    open.dispatch,
+                    ast::Dispatch::Override | ast::Dispatch::SealedOverride
+                ) {
+                    continue;
+                }
                 if explicit.is_some_and(|args| args.len() != open.type_params.len()) {
                     continue;
                 }
@@ -247,6 +253,7 @@ impl<'a> Checker<'a> {
                 })
                 .collect();
             let mut instances = vec![];
+            let mut violation = None;
             for (depth, owner, id, open) in templates {
                 // No inferred specialization can beat an exact, non-generic
                 // match on a receiver at least as derived as this template.
@@ -273,6 +280,10 @@ impl<'a> Checker<'a> {
                 } else {
                     continue;
                 };
+                if let Some(reason) = self.expansion.violation(id, &parameters) {
+                    violation = Some(reason);
+                    continue;
+                }
                 let key = (id, parameters);
                 if let Some(concrete) = self.expansion.method_name(&key) {
                     let &(index, method) = self
@@ -292,6 +303,11 @@ impl<'a> Checker<'a> {
             }
             if !instances.is_empty() {
                 return Err(crate::generics::Required(instances).into());
+            }
+            if candidates.is_empty()
+                && let Some(reason) = violation
+            {
+                bail!("{loc}: error CSXX2014: {reason}");
             }
             ensure!(
                 !candidates.is_empty(),

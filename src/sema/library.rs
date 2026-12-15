@@ -108,11 +108,9 @@ impl Checker<'_> {
                 string.clone(),
                 vec![handle(), string.clone(), Int, string.clone(), string],
             )),
-            (HTTP_CLIENT, "Intrinsic.Send") => Some((
-                B::HttpSend,
-                Type::Array(Box::new(string.clone())),
-                vec![string.clone(), string.clone(), string.clone(), string, Int],
-            )),
+            (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
+                Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
+            }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
             }
@@ -139,7 +137,8 @@ impl Checker<'_> {
                 kind: E::Builtin(op, values),
             }));
         }
-        if crate::stdlib::collection(&self.definition.class)
+        if (crate::stdlib::collection(&self.definition.class)
+            || (self.definition.class == crate::stdlib::LINQ && name == "Intrinsic.Equal"))
             && let Some(method) = name.strip_prefix("Intrinsic.")
         {
             return self.intrinsic(loc, method, args).map(Some);

@@ -41,6 +41,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             .combine(expression(c, calls))
             .combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
+        ObjectField(obj, _) if obj.ty.shared_cell() && e.ty == Type::String => {
+            expression(obj, calls)
+        }
         Unary(_, obj)
         | Field(obj, _)
         | ObjectField(obj, _)
@@ -134,6 +137,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
     effects.allocates |= match &e.kind {
         Array(..) | Matrix(..) | NewObject { .. } => true,
+        ObjectField(obj, _) => obj.ty.shared_cell() && e.ty == Type::String,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
@@ -148,7 +152,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::Listen
             | Op::ListenAccept
             | Op::ListenReply
-            | Op::HttpSend
+            | Op::HttpReceive
             | Op::ReadLine
             | Op::ReadFile
             | Op::Trim

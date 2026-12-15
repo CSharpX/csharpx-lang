@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.12.0.vsix
+code --install-extension target/sdk/csharpx-0.13.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.12 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.13 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -62,7 +62,7 @@ class Program
 }
 ```
 
-- Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name or try `Task.Run(static () => Worker.Read())`. A worker lambda can return a scalar or string literal or call a synchronous static method with literal arguments. Captures, block bodies and delegate variables are outside this subset.
+- Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name or try `Task.Run(static () => Worker.Read())`. Worker lambdas support expressions, blocks and `async` bodies. Try `Task.Run(() => Interlocked.Increment(ref count))` with a local `int count = 0;` and `using System.Threading;`. Run **Check Project** to validate cross-thread captures.
 - With `using System.Threading;`, complete `source.Token.` on a `CancellationTokenSource` to inspect the cancellation APIs. Only the source has `Cancel()`.
 - Trigger suggestions after `job.` to see `IsCompleted`, `Result` and `Wait`. The editor infers `Task<JsonElement>` from the return type of `Read`. A plain `Task`, such as `Task.Delay(1)`, has no `Result`.
 - Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.

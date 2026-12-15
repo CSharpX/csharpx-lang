@@ -66,12 +66,12 @@ creating the closure. A declaration embedded in `out int n` or `out var n`
 cannot be captured in this preview.
 
 A closure can live across `await` in one job and can reach the caller as part
-of a completed task result. Worker inputs still follow the
-[isolated heap rules](tasks.md#expression-lambdas). Passing a live closure
-into `Task.Run` would share mutable state between collectors and is rejected.
-Async lambdas, events, expression trees, delegate variance, reference
-parameters and full overload resolution for method groups are outside this
-subset.
+of a completed task result. [Worker closures](tasks.md#worker-closures)
+support shared scalar and string bindings, scalar array elements and
+cancellation handles. `Task.Run` also accepts an unchanged local `Action`
+or `Func<TResult>` initialized with a parameterless lambda. General async
+delegates, events, expression trees, by-reference delegate parameters and
+full overload resolution for method groups are outside this subset.
 
 ## Multicast calls
 
@@ -126,43 +126,108 @@ foreach (var bucket in values.GroupBy(n => n % 2))
 
 This prints 40, 140, `1=3` and `0=3`. Query construction stores the source
 and delegates. Enumeration reevaluates the predicate using the current
-minimum. Each enumeration gets an independent cursor. The query syntax
-accepts one `from`, `where` clauses, a single `orderby` key per clause and a
-terminal `select` or `group value by key`.
+minimum. Each enumeration gets an independent cursor.
+
+### Joins and continuations
+
+Use additional `from` clauses for correlated sources. A `let` expression
+computes a value once per row. A `join` uses `on ... equals ...` with the
+outer key on the left. Add `into` to keep all matching inner values as a
+sequence. A second `from` with `DefaultIfEmpty` keeps unmatched rows.
+
+```csharp
+using System;
+using System.Linq;
+
+int[] ids = [2, 1, 4];
+string[] names = ["a", "ab", "b", "cd"];
+var rows = from id in ids
+           join name in names on id equals name.Length into matches
+           from name in matches.DefaultIfEmpty("?")
+           let label = id + ":" + name
+           orderby id, name descending
+           select label;
+Console.WriteLine(string.Join(",", rows.ToArray()));
+```
+
+The output is `1:b,1:a,2:cd,2:ab,4:?`. A grouped join keeps the outer
+range variables. Both `select expression into x` and
+`group value by key into g` start a fresh scope with just `x` or `g`.
+The next clauses can filter, sort and project that result. Query range
+variables must be untyped. Each `orderby` accepts multiple keys with
+individual `ascending` or `descending` directions.
+
+### Supported operators
 
 | Operations | Behavior |
 | --- | --- |
 | `Range`, `Repeat`, `Empty<T>`, `AsEnumerable` | Produce a sequence. |
-| `Where`, `Select`, `SelectMany` | Stream matching values or projections. `SelectMany` accepts one selector returning an array, list or sequence. |
-| `Take`, `Skip`, `Concat`, `Distinct` | Stream a window, concatenate sources or keep first occurrences. |
-| `OrderBy`, `OrderByDescending`, `Reverse` | Buffer each enumeration. Sorting is stable and computes each key once. Numeric, enum and ordinal string keys are supported. |
-| `GroupBy` | Accept a key selector and optional element selector. Buffer groups in first-key order and preserve input order within each group. |
-| `ToArray`, `ToList`, `ToDictionary` | Materialize immediately. The dictionary overloads take a key selector and optional value selector. Duplicate or null keys throw. |
-| `Any`, `All`, `Contains`, `Count` | Quantifiers short-circuit. `Count` and `Any` accept an optional predicate. |
-| `First`, `Last`, `Single` and their `OrDefault` forms | Accept an optional predicate. `SingleOrDefault` still throws for multiple results. |
-| `Sum`, `Average`, `Min`, `Max` | Accept an optional selector. Integer sums use checked accumulation. Float totals use a double accumulator. String extrema skip nulls. |
-| `Aggregate` | Fold with a binary function and an optional initial value. |
+| `Where`, `Select`, `TakeWhile`, `SkipWhile` | Stream values with an optional zero-based index as the second lambda parameter. |
+| `SelectMany` | Flatten vectors, lists or sequences. Accept an optional index in the collection selector and an optional binary result selector. |
+| `Take`, `Skip`, `Concat`, `Append`, `Prepend`, `DefaultIfEmpty` | Stream a window, combine inputs or supply one fallback value for an empty source. |
+| `SkipLast`, `TakeLast`, `Chunk` | A ring buffers up to the requested tail length. `Chunk` returns independent arrays and permits a shorter final batch. |
+| `Distinct`, `Union`, `Except`, `Intersect` and their `By` forms | Preserve first occurrences. `ExceptBy` and `IntersectBy` take a sequence of keys as the second source. |
+| `Join`, `GroupJoin`, `LeftJoin`, `RightJoin` | Match keys with a hash index. Ignore null keys. Outer joins supply `default(T)` on the unmatched side. Right joins enumerate in right-source order. |
+| `Zip` | Combine two sources with a binary selector, stopping at the shorter source. |
+| `Order`, `OrderDescending`, `OrderBy`, `OrderByDescending`, `ThenBy`, `ThenByDescending`, `Reverse` | Buffer each enumeration. Secondary keys require an ordered source. Sorting is stable and evaluates each key once per row per level. |
+| `CountBy`, `AggregateBy` | Produce `KeyValuePair` entries in first-key order. `AggregateBy` accepts a fixed seed or a seed selector invoked once per distinct key. Null keys throw during enumeration. |
+| `GroupBy` | Accept a key selector, optional element selector and optional result selector `(key, items) => ...`. Preserve group order by first key occurrence and source order within groups. |
+| `ToArray`, `ToList`, `ToDictionary`, `ToLookup` | Materialize immediately. Dictionary and lookup accept a key selector and optional element selector. Duplicate or null dictionary keys throw. Lookup accepts null keys and returns an empty sequence for an absent key. |
+| `Any`, `All`, `Contains`, `SequenceEqual`, `Count`, `LongCount` | Quantifiers and equality tests short-circuit. Both counts and `Any` accept an optional predicate. |
+| `First`, `Last`, `Single`, `ElementAt` and their `OrDefault` forms | Use a zero-based `int` index for `ElementAt`. The other methods accept an optional predicate and their `OrDefault` forms accept an explicit fallback. Multiple matches still fail for `SingleOrDefault`. |
+| `Sum`, `Average`, `Min`, `Max`, `MinBy`, `MaxBy` | Integer sums are checked. Float totals use a double accumulator. String extrema skip nulls. Key-based extrema keep the first tied item. |
+| `Aggregate` | Fold with a binary function. The seeded form also accepts a final result selector. |
 
-### Differences and limits
+### Execution and limits
 
 * A list source is copied when its cursor opens. Later enumerations see later
   mutations. An active cursor does not perform .NET list version checks.
   Vectors are read directly.
-* `IEnumerable<T>` and `IEnumerator<T>` are native interfaces. The cursor
-  exposes `Current()` as a method. `IGrouping<K, T>` is a concrete native class
-  with a `Key` property. There is no disposal protocol, `yield return`,
-  `IQueryable`, async stream or expression-tree provider.
-* Ordering uses ordinal UTF-16 code unit order for strings. `string.CompareOrdinal`
-  supplies the sign of the comparison. The exact magnitude can differ from
-  .NET. Floating-point ordering has no special NaN comparer.
-* `Distinct` and `GroupBy` use linear lookups and can take quadratic time.
-  Avoid them on large high-cardinality inputs. `OrderBy` uses a stable merge sort.
+* `IEnumerable<out T>` and `IEnumerator<out T>` support reference covariance.
+  The cursor exposes `Current()` as a method. `IGrouping<K, T>`,
+  `IOrderedEnumerable<T>` and `ILookup<K, T>` are concrete native classes.
+  There is no disposal protocol, `yield return`, `IQueryable`, async stream
+  or expression-tree provider.
+* Ordering accepts signed numbers, enums, booleans and strings. String
+  comparison uses ordinal UTF-16 code units. NaNs precede numbers when
+  sorting in ascending order. Equality and hashing use native dictionary
+  semantics, including structural equality for structs.
+* With well-distributed hashes, `Distinct` and `GroupBy` take expected
+  linear time. `Distinct` stores one entry per key and streams results.
+  `GroupBy` stores all rows. `ToLookup` takes a reusable snapshot.
+  For reports, `rows.CountBy(r => r.Category)` and
+  `rows.AggregateBy(r => r.Category, 0, (sum, r) => sum + r.Amount)`
+  retain only a running value per distinct key. Both scan the source
+  at enumeration time and rebuild the totals on each pass.
+  A join indexes the inner input once per enumeration after the first outer
+  row is available. A right join swaps these roles. Stable merge sorting
+  uses linear temporary storage per key level.
 * Invalid query arguments, invalid cardinality and checked total overflow
   use `InvalidOperationException`. .NET uses several exception classes.
   Predicate and selector exceptions propagate normally.
-* Indexed selectors, custom comparers, `ThenBy`, joins, query continuations
-  and additional overloads are outside this preview. Use `CSXX2026` diagnostics
-  to identify unsupported query forms and `CSXX2025` for delegate conversions.
+* Custom comparers, tuple-returning `Zip`, `Cast`, `OfType` and `ToHashSet`
+  are outside this subset. Use a typed `Func`
+  to disambiguate overloaded method groups. Unsupported overloads can
+  produce `CSXX2026`, and incompatible delegates can produce `CSXX2025`.
+
+### Verification
 
 Run `cargo test --locked --test functional --test linq_values --test linq_collections`
-in a compiler checkout for the native regression suite.
+for native regressions. The `linq_join`, `linq_order`, `linq_report` and `linq_sets`
+[compatibility fixtures](../tests/compatibility/match) also run against Roslyn.
+
+For a focused high-cardinality benchmark, run the following from a checkout.
+
+```sh
+cargo build --locked --release
+python3 benchmarks/linq.py --baseline /path/to/previous/csxx
+```
+
+Omit `--baseline` for a single compiler or use `--compiler` for another
+current binary. Both compilers build the same native Release program. Each
+integer key occurs twice, in forward then reverse order. The script checks
+every checksum and reports median wall time over seven measured runs after
+one warm-up per configuration. It alternates the order of the binaries.
+Timing includes process startup, input creation and exit. The two default
+sizes are 8,192 and 16,384 keys. These measurements cover only this integer
+workload and exclude compilation.

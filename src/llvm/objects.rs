@@ -22,6 +22,20 @@ impl Emitter {
         let name = class_name(class);
         let body = Type::Struct(name.to_owned());
         let tag = self.class_tags[name];
+        if class.shared_cell() {
+            let [(0, field)] = fields else {
+                unreachable!("generated cell needs an initial value")
+            };
+            let value = self.expr(field);
+            let object = self.value(format_args!("call ptr @csxx_shared_new(i64 {tag})"));
+            if field.ty == Type::String {
+                self.store_text(&object, &value);
+            } else {
+                let slot = self.value(format_args!("call ptr @csxx_shared_slot(ptr {object})"));
+                self.atomic_store(&field.ty, &value, &slot);
+            }
+            return object;
+        }
         let size = stride(&body);
         let layout = self.reference_layout(&body);
         let object = self.value(format_args!(
@@ -91,6 +105,9 @@ impl Emitter {
     }
 
     pub(super) fn object_field(&mut self, class: &Type, object: &str, field: usize) -> String {
+        if class.shared_cell() {
+            return self.value(format_args!("call ptr @csxx_shared_slot(ptr {object})"));
+        }
         self.check_receiver(object);
         let data = self.instance_data(object);
         self.field_address(&Type::Struct(class_name(class).to_owned()), &data, field)

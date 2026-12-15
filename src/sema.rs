@@ -107,6 +107,7 @@ pub fn check(
     let mut classes = HashSet::new();
     let mut objects = objects::Members::new();
     let mut contracts = interfaces::Contracts::collect(&mut files)?;
+    contracts.variance(expansion)?;
     let mut structs = vec![];
     let mut entry = None;
     let mut top_level = false;
@@ -145,6 +146,7 @@ pub fn check(
                     dispatch: ast::Dispatch::Normal,
                     base_args: None,
                     type_params: vec![],
+                    rules: vec![],
                     instance: false,
                     external: false,
                     access: ast::Access::Private,
@@ -162,6 +164,7 @@ pub fn check(
             });
         }
         for class in file.classes {
+            tasks::validate_cell(&class)?;
             objects::register(&class, &mut objects, &mut structs)?;
             let name = class.name;
             ensure!(
@@ -957,6 +960,9 @@ impl<'a> Checker<'a> {
             return Ok(result);
         }
         if type_args.is_none() && matches!(qualifier, Some(ast::Qualifier::Type(_))) {
+            if let Some(op) = name.strip_prefix("System.Threading.Interlocked.") {
+                return self.interlocked(loc, op, args);
+            }
             match name {
                 "System.Threading.Tasks.Task.Run" => return self.task_run(loc, args),
                 "System.Threading.Thread.Sleep" => return self.sleep(loc, args),
@@ -988,7 +994,13 @@ impl<'a> Checker<'a> {
         let (index, method, args) =
             self.resolve_generic_call(loc, key, receiver, args, type_args)?;
         if method.is_async {
-            return tasks::spawn(loc, index, method.result().clone(), args);
+            return tasks::spawn(
+                loc,
+                index,
+                method.result().clone(),
+                args,
+                method.name == "#run",
+            );
         }
         let kind = if method.instance {
             E::InstanceCall(index, Box::new(self.this(loc)?), args)

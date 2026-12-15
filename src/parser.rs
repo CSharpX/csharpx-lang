@@ -93,7 +93,7 @@ impl<'a> Reader<'a> {
     fn unsupported(&self, node: Node) -> anyhow::Error {
         let feature = match node.kind() {
             "lambda_expression" | "anonymous_method_expression" => {
-                "Task.Run supports only a literal or a named static method call with literal arguments in a parameterless lambda"
+                "expected a synchronous lambda or a Task.Run worker"
             }
             "record_declaration" => {
                 "records are unsupported. Declare a class or struct with explicit members"
@@ -1186,10 +1186,6 @@ mod tests {
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
             ("record Label(string Name);", "records"),
-            (
-                "using System.Threading.Tasks; Task.Run(() => 1 + 2);",
-                "named static method",
-            ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:X}";"#, "interpolation format"),

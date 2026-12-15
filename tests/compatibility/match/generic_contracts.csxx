@@ -1,0 +1,75 @@
+using System;
+
+var counter = Ops.Make<Counter>();
+counter.Value = 41;
+IReader reader = new Increment();
+Console.WriteLine(reader.Read(counter));
+Reader other = new Increment();
+Console.WriteLine(other.Read(counter));
+Console.WriteLine(Ops.Capture(counter));
+Console.WriteLine(Ops.Zero<int>());
+
+ISource<Counter> source = new CounterSource();
+ISource<Base> wider = source;
+Console.WriteLine(wider.Get().Read());
+Console.WriteLine(Ops.First(source, new Base()).Read());
+ISink<Base> sink = new Sink();
+ISink<Counter> narrower = sink;
+narrower.Push(counter);
+Console.WriteLine(Ops.Put(sink, counter).Read());
+Func<Base, Counter> transform = x => counter;
+Func<Counter, Base> converted = transform;
+Console.WriteLine(converted(counter).Read());
+Console.WriteLine(Ops.Apply(5, x => x + 1));
+Console.WriteLine(Ops.Apply(5, x => "selected"));
+
+interface IValue { int Read(); }
+class Base : IValue { public virtual int Read() => 0; }
+class Counter : Base
+{
+    public int Value;
+    public override int Read() => Value;
+}
+
+interface IReader { int Read<T>(T value) where T : IValue; }
+abstract class Reader : IReader
+{
+    public abstract int Read<U>(U value) where U : IValue;
+}
+class Increment : Reader
+{
+    public override int Read<V>(V value) => value.Read() + 1;
+}
+
+interface ISource<out T> { T Get(); }
+interface ISink<in T> { void Push(T value); }
+class CounterSource : ISource<Counter>
+{
+    public Counter Get() => new Counter { Value = 7 };
+}
+class Sink : ISink<Base>
+{
+    public void Push(Base value) => Console.WriteLine(value.Read());
+}
+
+static class Ops
+{
+    public static T Make<T>() where T : class, new() => new T();
+    public static T Zero<T>() where T : struct => new T();
+
+    public static int Capture<T>(T value) where T : IValue
+    {
+        Func<int> read = () => value.Read();
+        return read();
+    }
+
+    public static T First<T>(ISource<T> source, T fallback) => source.Get();
+    public static T Put<T>(ISink<T> sink, T value)
+    {
+        sink.Push(value);
+        return value;
+    }
+
+    public static int Apply<T>(T value, Func<T, int> fn) => fn(value);
+    public static string Apply<T>(T value, Func<T, string> fn) => fn(value);
+}

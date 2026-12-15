@@ -135,8 +135,96 @@ impl Reader<'_> {
 
     pub(super) fn type_params(&self, list: Node) -> Result<Vec<String>> {
         named(list)
-            .map(|p| self.ident(self.only_child(p)?))
+            .map(|p| self.ident(self.field(p, "name")?))
             .collect()
+    }
+
+    pub(super) fn parameter_rules(
+        &self,
+        node: Node,
+        params: &[String],
+    ) -> Result<Vec<ParameterRule>> {
+        let mut rules = vec![];
+        let mut clauses = std::collections::HashSet::new();
+        for child in named(node) {
+            if child.kind() == "type_parameter_list" {
+                for p in named(child) {
+                    let variance = match parts(p).as_slice() {
+                        [_] => continue,
+                        [v, _] if v.kind() == "in" => Variance::In,
+                        [v, _] if v.kind() == "out" => Variance::Out,
+                        _ => return Err(self.unsupported(p)),
+                    };
+                    ensure!(
+                        matches!(
+                            node.kind(),
+                            "interface_declaration" | "delegate_declaration"
+                        ),
+                        "{}: error CSXX1003: variance is only valid on interface and delegate type parameters",
+                        self.loc(p)
+                    );
+                    rules.push(ParameterRule {
+                        name: self.ident(self.field(p, "name")?)?,
+                        variance,
+                        ..Default::default()
+                    });
+                }
+            }
+            if child.kind() != "type_parameter_constraints_clause" {
+                continue;
+            }
+            let mut items = named(child);
+            let id = items.next().ok_or_else(|| self.unsupported(child))?;
+            let name = self.ident(id)?;
+            let loc = self.loc(id);
+            ensure!(
+                params.contains(&name) && clauses.insert(name.clone()),
+                "{loc}: error CSXX2014: unknown or repeated constrained parameter '{name}'"
+            );
+            let mut rule = ParameterRule {
+                name: name.clone(),
+                ..Default::default()
+            };
+            for (i, item) in items.enumerate() {
+                let v = self.only_child(item)?;
+                ensure!(
+                    !rule.constructor,
+                    "{loc}: error CSXX2014: new() must be the last constraint"
+                );
+                match v.kind() {
+                    "class" | "struct" => {
+                        ensure!(
+                            i == 0,
+                            "{loc}: error CSXX2014: class or struct must be the first constraint"
+                        );
+                        rule.reference = Some(v.kind() == "class");
+                    }
+                    "constructor_constraint" => {
+                        ensure!(
+                            rule.reference != Some(false),
+                            "{loc}: error CSXX1003: struct already guarantees new()"
+                        );
+                        rule.constructor = true;
+                    }
+                    "identifier" | "qualified_name" | "generic_name" => {
+                        let ty = self.named_type(v)?;
+                        ensure!(
+                            ty != Type::Struct(name.clone()) && !rule.bounds.contains(&ty),
+                            "{loc}: error CSXX2014: circular or repeated constraint '{ty}'"
+                        );
+                        rule.bounds.push(ty);
+                    }
+                    _ => return Err(self.unsupported(v)),
+                }
+            }
+            if let Some(previous) = rules.iter_mut().find(|r| r.name == name) {
+                rule.variance = previous.variance;
+                *previous = rule;
+            } else {
+                rules.push(rule);
+            }
+        }
+        Ok(rules)
     }
 
     fn interfaces(&self, node: Node) -> Result<Vec<(Loc, Type)>> {
@@ -178,7 +266,11 @@ impl Reader<'_> {
             }
             _ => (vec![], tail),
         };
-        let interfaces = match tail {
+        let end = tail
+            .iter()
+            .position(|n| n.kind() == "type_parameter_constraints_clause")
+            .unwrap_or(tail.len());
+        let interfaces = match &tail[..end] {
             [] => vec![],
             [list] if kw.kind() == "class" && !flags.is_static && list.kind() == "base_list" => {
                 self.interfaces(*list)?
@@ -235,6 +327,7 @@ impl Reader<'_> {
             delegate: false,
             loc: self.loc(self.field(node, "name")?),
             name,
+            rules: self.parameter_rules(node, &type_params)?,
             type_params,
             static_class,
             abstract_class,
@@ -372,11 +465,20 @@ impl Reader<'_> {
 
     fn interface_method(&self, node: Node) -> Result<Method> {
         let children = parts(node);
-        ensure!(
-            !children.iter().any(|n| n.kind() == "type_parameter_list"),
-            "{}: error CSXX1002: generic interface methods are unsupported",
-            self.loc(node)
-        );
+        let type_params = node
+            .child_by_field_name("type_parameters")
+            .map(|list| self.type_params(list))
+            .transpose()?
+            .unwrap_or_default();
+        let children: Vec<_> = children
+            .into_iter()
+            .filter(|n| {
+                !matches!(
+                    n.kind(),
+                    "type_parameter_list" | "type_parameter_constraints_clause"
+                )
+            })
+            .collect();
         let decl = match children.as_slice() {
             [access, rest @ ..]
                 if access.kind() == "modifier" && self.text(*access) == "public" =>
@@ -397,7 +499,8 @@ impl Reader<'_> {
             base_args: None,
             loc: self.loc(*id),
             name: self.ident(*id)?,
-            type_params: vec![],
+            rules: self.parameter_rules(node, &type_params)?,
+            type_params,
             instance: true,
             external: false,
             access: Access::Public,
@@ -471,6 +574,11 @@ impl Reader<'_> {
             }
             _ => (None, rest),
         };
+        let rules = self.parameter_rules(node, &type_params)?;
+        let rest = &rest[rest
+            .iter()
+            .take_while(|n| n.kind() == "type_parameter_constraints_clause")
+            .count()..];
         let body = match (external, flags.dispatch == Dispatch::Abstract, rest) {
             (true, false, [semi]) if semi.kind() == ";" => {
                 let scalar =
@@ -524,6 +632,7 @@ impl Reader<'_> {
             external,
             access: flags.access,
             type_params,
+            rules,
             ret,
             params,
             body,
@@ -604,7 +713,7 @@ mod tests {
             "interface I { private void F(); }",
             "interface I { internal void F(); }",
             "interface I { public public void F(); }",
-            "interface I { T F<T>(T x); }",
+            "interface I { T F<out T>(T x); }",
             "interface I { void F(in int x); }",
             "interface I { void F(int x = 1); }",
             "interface I { void F() {} }",
@@ -846,7 +955,7 @@ mod tests {
             "F(ref int x);",
             "unsafe { int* p; }",
             "class C(int x) {}",
-            "class C<T> where T : struct {}",
+            "class C<T> where T : struct, new() {}",
             "class C { public Wrong() {} }",
             "class C { static C() {} }",
             "class C { public C() : this(1) {} }",

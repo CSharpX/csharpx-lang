@@ -2,14 +2,6 @@ namespace System.Threading.Tasks;
 
 public static class Task
 {
-    // Literal lambda bodies use the same worker ABI as named methods.
-    private static int Literal(int value) => value;
-    private static long Literal(long value) => value;
-    private static float Literal(float value) => value;
-    private static double Literal(double value) => value;
-    private static bool Literal(bool value) => value;
-    private static string Literal(string value) => value;
-
     public static async Task Delay(int milliseconds)
     {
         Intrinsic.Delay(milliseconds);

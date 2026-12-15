@@ -1,3 +1,4 @@
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace System.Net.Http;
@@ -108,28 +109,42 @@ public sealed class HttpClient
 
     public Task<HttpResponseMessage> GetAsync(string url)
     {
-        return SendAsync(new HttpRequestMessage(HttpMethod.Get, url));
+        return GetAsync(url, null);
+    }
+
+    public Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken)
+    {
+        return SendAsync(new HttpRequestMessage(HttpMethod.Get, url), cancellationToken);
     }
 
     public Task<HttpResponseMessage> PostAsync(string url, StringContent content)
     {
+        return PostAsync(url, content, null);
+    }
+
+    public Task<HttpResponseMessage> PostAsync(string url, StringContent content, CancellationToken cancellationToken)
+    {
         var request = new HttpRequestMessage(HttpMethod.Post, url);
         request.Content = content;
-        return SendAsync(request);
+        return SendAsync(request, cancellationToken);
     }
 
     public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
     {
+        return SendAsync(request, null);
+    }
+
+    public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
         GetContent(request, out string payload, out string media);
-        // Snapshot the request and timeout before starting the worker. Neither
-        // the client nor the message is visible from the worker's heap.
-        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds);
+        // Snapshot the request at submission. The transport owns a private
+        // job until a response, timeout or cancellation makes it runnable.
+        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds, cancellationToken);
     }
 
     public HttpResponseMessage Send(HttpRequestMessage request)
     {
-        GetContent(request, out string payload, out string media);
-        return SendCore(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds);
+        return SendAsync(request).Result;
     }
 
     private void GetContent(HttpRequestMessage request, out string payload, out string media)
@@ -160,18 +175,19 @@ public sealed class HttpClient
         }
     }
 
+    // This private entry's parameters form the native HTTP request packet.
+    // It runs only once the reactor has released every transport handle.
     private static async Task<HttpResponseMessage> SendCoreAsync(
-        string method, string url, string payload, string media, int timeout)
+        string method, string url, string payload, string media, int timeout, CancellationToken token)
     {
-        return SendCore(method, url, payload, media, timeout);
+        string[] result = Intrinsic.TakeResponse();
+        if (result.Length == 0) throw new System.OperationCanceledException();
+        return Decode(result);
     }
 
-    private static HttpResponseMessage SendCore(
-        string method, string url, string payload, string media, int timeout)
+    private static HttpResponseMessage Decode(string[] result)
     {
-        // The native transport returns either a status/body pair or an error.
         // HTTP error responses remain readable until the caller opts to throw.
-        string[] result = Intrinsic.Send(method, url, payload, media, timeout);
         if (result[2] != null)
         {
             throw new HttpRequestException(result[2]);

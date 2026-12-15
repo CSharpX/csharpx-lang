@@ -76,8 +76,8 @@ would run the calls sequentially.
 | --- | --- |
 | `static async Task Work()` | The worker returns no value. Use `return;` or reach the end. |
 | `static async Task<T> Work(...)` | The worker returns a value of type `T`. Every normal exit must supply one. |
-| `Task.Run(Work.Compute)` | Starts an accessible, parameterless, synchronous static CSharpX method. Pass the method name without parentheses. |
-| `Task.Run(() => Work.Compute())` | Calls the synchronous static method on a worker. Arguments must be literals. |
+| `Task.Run(Work.Compute)` | Starts an accessible, parameterless static CSharpX method. Pass the method name without parentheses. |
+| `Task.Run(() => Work.Compute())` | Evaluates the lambda on a worker. It can use local captures or await another task in an `async` body. |
 | `Task.Run(static () => 42)` | Returns a literal on a worker. The `static` modifier is optional. |
 | `Task.Delay(ms)` | Queues a timer for a nonnegative duration in milliseconds. A pending timer occupies no worker. |
 | `Thread.Sleep(ms)` | Blocks this thread for the requested duration. Import `System.Threading`. |
@@ -92,34 +92,61 @@ initial thread and may take `string[] args`. A returned integer becomes the
 process exit code. A synchronous method can return a task it obtained from
 another call.
 
-## Expression lambdas
+## Worker closures
 
-Inside `Task.Run`, a parameterless lambda can return a numeric, Boolean or
-string literal, or call a synchronous static CSharpX method. The compiler
-checks the target's visibility and selects the overload before generating
-the worker. Method exceptions surface at the wait.
+`Task.Run` accepts parameterless expression and block lambdas. An `async`
+worker can suspend. A synchronous expression that calls a task-returning
+method forwards its result after the inner task finishes.
 
 ```csharp
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 
-var first = Task.Run(() => Report.Format("total", 42));
-var second = Task.Run(static () => -7);
-Console.WriteLine(await first);
-Console.WriteLine(await second);
-
-static class Report
-{
-    public static string Format(string label, int value) => label + "=" + value;
-}
+int count = 0;
+int[] values = new int[2];
+Func<int> next = () => Interlocked.Increment(ref count);
+var first = Task.Run(next);
+var second = Task.Run(async () => {
+    await Task.Delay(1);
+    values[1] = 42;
+    return Interlocked.Increment(ref count);
+});
+values[0] = await first;
+await second;
+Console.WriteLine(count);
+Console.WriteLine(values[1]);
 ```
 
-The method call can take signed numeric literals, `true`, `false`, string
-literals and `null` for supported reference parameters. A bare `null` body
-cannot determine a result type. Captured variables, instance receivers,
-block bodies, nested calls in arguments and arithmetic expressions such as
-`Task.Run(() => x + 1)` are unsupported. To use a runtime value, pass it as
-an explicit argument to a static `async` method.
+This prints `2` and `42`. Either increment can run first. The [Probe
+example](../examples/Probe/Program.csxx) uses the same pattern with real GETs.
+
+| Capture | Semantics |
+| --- | --- |
+| `int`, `long`, `bool`, `float`, `double` and enums | Reads and writes of each shared scalar are indivisible. Changes remain visible to the caller, sibling tasks and ordinary closures. |
+| `string` | A mutable binding holds synchronized UTF-8 bytes. A read builds a string on the reader's heap. Null, empty and embedded NULs are distinct. |
+| Vectors and rectangular arrays of those scalars | Element updates share one backing allocation. The binding cannot be reassigned or passed by reference. |
+| `CancellationToken` and `CancellationTokenSource` | Each job has a local wrapper. Capturing the source also grants the worker permission to call `Cancel()`. The binding cannot be reassigned. |
+| Local `Action` or `Func<TResult>` passed directly to `Task.Run` | Initialize it with a single parameterless lambda in the same method and leave it unchanged. The compiler generates a worker entry using those same bindings. |
+
+Immutable scalar and string inputs can be copied at launch. Mutable captures
+retain a private wrapper per heap over reference-counted native storage.
+No live GC header or stack address is shared. Ordinary `count++`, `+=` and
+`??=` are separate reads and writes. A concurrent update can be lost.
+Use `System.Threading.Interlocked` for sequentially consistent operations
+on `ref int` and `ref long`. `Increment`, `Decrement` and `Add` return the
+new value. `Exchange` and `CompareExchange(ref location, value, comparand)`
+return the previous value. `Read` takes `ref long`. Await the jobs before
+reading the complete result. Do not use unsynchronized reads as a lock.
+
+A `for` counter is one binding. Declare a local inside the loop for a stable
+per-job index. A `foreach` variable is already a fresh read-only value.
+`static` lambdas cannot capture locals. The maximum is 64 inputs per job.
+Generic captures are checked again after specialization. `CSXX2027` covers
+unsupported captures, including `this`, mutable class graphs, lists,
+arrays of references, pointers, `ref` parameters and reassigned delegates.
+Pass selected fields as locals, or construct the object on the worker.
+A public async method still uses the explicit parameter rules below.
 
 ## What can suspend
 
@@ -151,14 +178,16 @@ while the method is suspended.
 
 The runtime starts workers on demand and keeps them until normal shutdown.
 Set `CSXX_WORKERS` to a decimal integer from 1 to 128 before starting the
-program to cap the compute pool. The default cap is 128. Async HTTP calls
-can start up to eight additional transport threads.
+program to cap the compute pool. The default cap is 128. The first HTTP
+request starts a separate [completion loop](http-async.md) for the process.
+Native network libraries can also use their own threads.
 
 When 256 compute jobs are running or queued, a fresh submission from the
 initial thread waits for capacity. A five-second wait that times out with
 the queue still full is fatal. Nested submissions and resumed tasks can
-proceed while the queue is full. Suspended jobs and pending timers only
-count toward the hard limit of 65,536 unfinished jobs across both pools.
+proceed while the queue is full. Suspended jobs, pending timers and
+in-flight HTTP requests count toward the hard limit of 65,536 unfinished
+jobs. They do not occupy compute queue slots while waiting.
 Exceeding that limit is fatal.
 
 Dropping a task handle allows collection to detach the job. It can still
@@ -174,8 +203,8 @@ workers, with and without GC stress. A parked job awaits a long, cancellable
 timer. A sibling must finish before the caller cancels the timer. The test
 also checks 160 nested async calls, temporary references across waits,
 exceptions and asynchronous cleanup. `tests/native/tasks.c` checks abandoned
-continuations, heap disposal and timer progress with all transport threads
-occupied.
+continuations, heap disposal and timer progress with 512 pending jobs
+waiting for external completions.
 
 ```sh
 cargo test --locked --test continuations --test tasks --test cancellation --test http --test listener
@@ -219,10 +248,10 @@ application throughput or the latency of network requests.
 
 ## Cross-thread values and errors
 
-- A worker receives at most 64 arguments. It copies `bool`, `int`, `long`,
+- A named async method receives at most 64 arguments. It copies `bool`, `int`, `long`,
   `float`, `double`, enums, nullable strings and `CancellationToken` values.
   A string is copied by byte length, including embedded NULs. Mutable objects, arrays, tasks, struct
-  arguments, `ref`, `out` and pointers cannot be passed into a worker.
+  arguments, `ref`, `out` and pointers are invalid as explicit async inputs.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
   job finishes, the waiting thread takes ownership of the reachable graph.
   Later waits on the same handle see the same object. Inline struct results
@@ -234,18 +263,17 @@ application throughput or the latency of network requests.
   Collection of a handle does not cancel its job.
 - Thread creation failure, waiting on a null task and a negative sleep
   duration are fatal runtime errors.
-- A worker cannot capture variables from the caller. Instance `async`
-  methods, `async void`, shared mutable managed objects and synchronization
-  primitives for shared memory are outside the subset. Files, consoles and native C libraries remain process
-  resources. Only call thread-safe native code from concurrent workers.
+- Instance `async` methods, `async void`, shared arbitrary object graphs
+  and general synchronization primitives such as `lock` are outside the subset.
+  Files, consoles and native C libraries remain process resources. Only call
+  thread-safe native code from concurrent workers.
 
-For example, `static async Task Edit(int[] items)` fails type checking
-because it would expose the caller's array to the worker. Pass serialized
-data or a file name and return the new array instead.
+For example, `static async Task Edit(int[] items)` fails type checking.
+Use `Task.Run(() => items[0] = 42)` to update a captured scalar array.
 
 ## Cooperative cancellation
 
-A `CancellationTokenSource` belongs to the caller. Pass only its `Token` to a
+A `CancellationTokenSource` controls cancellation. Pass its `Token` to a
 worker. Calling `Cancel()` sets a one-way flag. Repeating the call is safe.
 The worker must read `IsCancellationRequested` or call
 `ThrowIfCancellationRequested()`. The two-argument `Task.Delay` checks the
@@ -279,8 +307,9 @@ tokens across heaps. Cancellation that throws follows normal exception and
 Keep handles live until requesting cancellation and waiting for completion.
 Abandoning a task does not signal it. Shutdown may block
 indefinitely if a worker is waiting for a signal the caller never sends.
-Cancellation cannot interrupt a running HTTP request, `Thread.Sleep` or
-arbitrary synchronous code. There is no forced thread abort, callback
+The [HTTP client](http-async.md) checks tokens during in-flight transfers.
+Cancellation cannot interrupt `Thread.Sleep` or arbitrary synchronous code.
+There is no forced thread abort, callback
 registration, `CancelAfter`, `Dispose` or separate canceled-task status.
 
 ## HTTP and JSON
@@ -314,15 +343,18 @@ catch (Exception error)
 ```
 
 The client snapshots the URL, method, body, media type and timeout.
-`GetAsync`, `PostAsync` and `SendAsync` use the separate transport pool.
-Each active request occupies one transport thread until its blocking
-native call finishes. Additional requests queue. Synchronous HTTP calls
-still block their caller. No transport threads start until the first
-asynchronous HTTP request.
+`GetAsync`, `PostAsync` and `SendAsync` accept an optional trailing
+`CancellationToken` through overloads. One native loop multiplexes transfers.
+The scheduler queues the response for decoding on a compute worker after
+transport completion. Synchronous HTTP calls still block their caller.
+See [asynchronous HTTP](http-async.md) for cancellation, timeouts and
+platform limits.
 
 The one-worker loopback test in `tests/listener.rs` keeps the HTTP response
 pending while awaiting a timer, checks the request is still in flight and
-then sends the response. `tests/http.rs` also checks two simultaneous POSTs.
+then sends the response. `tests/http.rs` withholds responses until 24 POSTs
+arrive, then checks cancellation of a live request and shutdown with
+unobserved requests.
 
 Request shape and timeout checks can fail at the call site. Transport
 exceptions surface on wait. HTTP error statuses are readable responses

@@ -21,9 +21,15 @@ declare ptr @csxx_from_double(double, i32)
 declare ptr @csxx_cancel_new(i64)
 declare void @csxx_cancel(ptr)
 declare i32 @csxx_cancelled(ptr)
+declare ptr @csxx_shared_new(i64)
+declare ptr @csxx_shared_slot(ptr)
+declare ptr @csxx_shared_read_text(ptr)
+declare void @csxx_shared_write_text(ptr, ptr)
+declare i32 @csxx_array_equal(ptr, ptr)
+declare ptr @csxx_task_start_shared(ptr, i32, ptr, i64, i64, i64, i32)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
-declare ptr @csxx_task_start_io(ptr, i32, ptr, i64, i32)
+declare ptr @csxx_task_start_http(ptr, i32, ptr, i64, i32)
 declare i64 @csxx_task_wait(ptr)
 declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
@@ -35,7 +41,7 @@ declare i32 @csxx_listener_port(ptr)
 declare void @csxx_listener_stop(ptr)
 declare ptr @csxx_listener_accept(ptr, i32)
 declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr)
-declare ptr @csxx_http(ptr, ptr, ptr, ptr, i32)
+declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
 declare ptr @csxx_trim(ptr)
@@ -167,6 +173,7 @@ impl Emitter {
                 let flag = self.value(format_args!("call i32 @csxx_task_ready(ptr {})", values[0]));
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
             }
+            Interlocked(op) => self.interlocked(op, &t, &values),
             Sleep => {
                 self.line(format_args!("call void @csxx_sleep(i32 {})", values[0]));
                 String::new()
@@ -247,10 +254,7 @@ impl Emitter {
                 "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
                 values[0], values[1], values[2], values[3], values[4]
             )),
-            HttpSend => self.value(format_args!(
-                "call ptr @csxx_http(ptr {}, ptr {}, ptr {}, ptr {}, i32 {})",
-                values[0], values[1], values[2], values[3], values[4]
-            )),
+            HttpReceive => self.value("call ptr @csxx_http_receive()"),
             TryParse { bits } => {
                 let ok = self.value(format_args!(
                     "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {bits})",

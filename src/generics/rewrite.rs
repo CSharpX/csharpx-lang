@@ -3,6 +3,7 @@ use super::*;
 use crate::ast::{Expr, ExprKind as E, Qualifier, Stmt, StmtKind as S, call_parts};
 
 pub(super) struct Rewrite<'a> {
+    constructors: HashSet<String>,
     expansion: &'a mut Expansion,
     class: &'a str,
     params: &'a [String],
@@ -17,11 +18,25 @@ impl<'a> Rewrite<'a> {
         types: &'a [Type],
     ) -> Self {
         Self {
+            constructors: HashSet::new(),
             expansion,
             class,
             params,
             types,
         }
+    }
+
+    pub(super) fn constructors<'r>(
+        mut self,
+        rules: impl IntoIterator<Item = &'r crate::ast::ParameterRule>,
+    ) -> Self {
+        self.constructors.extend(
+            rules
+                .into_iter()
+                .filter(|r| r.constructor || r.reference == Some(false))
+                .map(|r| r.name.clone()),
+        );
+        self
     }
 
     fn binding(&self, loc: &Loc, name: &str) -> Result<()> {
@@ -73,7 +88,7 @@ impl<'a> Rewrite<'a> {
 
     // Resolve nested arguments from the inside out. Each argument then has
     // its final identity before the containing signature is interned.
-    fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+    pub(super) fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         self.resolve_type(loc, ty, false)
     }
 
@@ -300,13 +315,28 @@ impl<'a> Rewrite<'a> {
                 }
             }
             E::NewInstance(ty, args, fields) => {
-                for value in args {
-                    self.expr(value)?;
+                if let Type::Struct(name) = ty
+                    && self.params.contains(name)
+                {
+                    ensure!(
+                        self.constructors.contains(name) && args.is_empty(),
+                        "{loc}: error CSXX2014: new {name}() requires a new() or struct constraint"
+                    );
+                    self.ty(loc, ty)?;
+                    if !ty.reference() || matches!(ty,Type::Class(n) if n.starts_with('<')) {
+                        ensure!(
+                            fields.is_empty(),
+                            "{loc}: error CSXX2014: type parameter initializers are unsupported"
+                        );
+                        expr.kind = E::Default(Some(ty.clone()));
+                        return Ok(());
+                    }
+                } else {
+                    for value in args {
+                        self.expr(value)?;
+                    }
+                    self.ty(loc, ty)?;
                 }
-                if let Type::Struct(name) = ty {
-                    self.binding(loc, name)?; // new T() would require a constructor constraint.
-                }
-                self.ty(loc, ty)?;
                 for (_, value) in fields {
                     self.expr(value)?;
                 }

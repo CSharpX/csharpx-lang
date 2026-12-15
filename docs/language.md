@@ -1,4 +1,4 @@
-# CSharpX 0.12 preview language guide
+# CSharpX 0.13 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -286,7 +286,7 @@ class Box<T>
 
 ## Generic methods
 
-Static and non-virtual instance methods can declare type parameters, including methods on generic classes. The compiler infers type arguments from ordinary values, array elements, reference arguments, constructed types and typed delegate inputs and outputs. You can supply explicit arguments to resolve missing bounds. Each used combination has its own native specialization. See [generic methods and inference](generic-inference.md) for the exact rules and limits.
+Static and instance methods, including virtual methods and methods on invariant interfaces, can declare type parameters. Supported `where` clauses include reference and value type bounds, `new()`, class, interface and type parameter bounds. Interfaces and delegates can use `in` and `out` variance on reference arguments. The compiler infers type arguments from ordinary values, array elements, reference arguments, constructed types and typed delegate inputs and outputs. You can supply explicit arguments to resolve missing bounds. Each used combination has its own native specialization. See [generic methods and inference](generic-inference.md) for the exact rules and limits.
 
 ```csharp
 int[] values = [42, 7];
@@ -298,7 +298,7 @@ static class Items
 }
 ```
 
-A generic body must type-check without assuming that `T` supports arithmetic or has particular fields. The compiler checks unused definitions too.
+A generic body must type-check using its declared constraints. An unconstrained `T` supplies no arithmetic operations or fields. The compiler checks unused definitions too.
 
 ## Enums, delegates and queries
 
@@ -306,7 +306,7 @@ A namespace-level [enum](enums.md) is a distinct value type backed by `int` or `
 
 A [delegate](functions.md#delegates) is a callable reference. Named delegate declarations, `Func`, `Action`, `Predicate` and `Comparison` accept method groups and compatible synchronous lambdas. A captured local can outlive the call that created it. Multicast calls preserve registration order. Captures remain subject to the [task isolation rules](tasks.md).
 
-Import `System.Linq` for [query expressions and method syntax](functions.md#linq-to-objects) on vectors, lists and native sequences. `Where`, `Select` and `SelectMany` are deferred. `OrderBy` and `GroupBy` buffer each enumeration. `ToList`, `ToArray` and `ToDictionary` materialize their input immediately.
+Import `System.Linq` for [query expressions and method syntax](functions.md#linq-to-objects) on vectors, lists and native sequences. `Where`, `Select` and `SelectMany` are deferred. `OrderBy` with `ThenBy` caches sort keys per enumeration. `GroupBy` and joins use a hash lookup. Query syntax includes `let`, `join`, `group` and continuations with `into`. `ToList`, `ToArray` and `ToDictionary` materialize their input immediately.
 
 ## Collections
 
@@ -339,7 +339,7 @@ This prints `2`. Run the [Collections example](../examples/Collections) to count
 - An indexer evaluates its receiver and key once. A struct-valued item is a copy. To change its fields, update a local copy and write it back.
 - `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration causes a runtime error at the next iteration check. Replacing an existing dictionary value is supported.
 - Strings compare by contents. Classes and arrays compare by identity. Structs compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
-- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers and LINQ are outside this preview.
+- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers are outside this preview. See the [sequence guide](functions.md#linq-to-objects) for LINQ operators.
 
 ## Standard library
 
@@ -394,13 +394,13 @@ Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigat
 
 ## Native tasks
 
-Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method queues the entire body with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Restricted [expression lambdas](tasks.md#expression-lambdas) can return a literal or call a static method with literal arguments. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap.
+Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method queues the entire body with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless static method. [Worker closures](tasks.md#worker-closures) support block and expression lambdas, including `async`, with scalar, string, scalar array and cancellation captures. Use `Interlocked.Increment(ref n)` for a counter written by multiple workers. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap.
 
 Use `await` at top level or inside an `async` method. On a pending task it suspends the method and releases its worker. Top-level code and `async Main` resume on the initial thread. Other continuations can move between workers. `Task.Delay` schedules a timer. `Thread.Sleep` blocks a thread, and `.Wait()` and `.Result` wait synchronously. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
 
 ## HTTP client
 
-Import `System.Net.Http` to make synchronous or worker-backed requests. The [Http example](../examples/Http/Program.csxx) accepts a URL and an optional JSON string. This example expects the destination in `args[0]`.
+Import `System.Net.Http` to make synchronous or [asynchronous requests](http-async.md). The [Http example](../examples/Http/Program.csxx) accepts a URL and an optional JSON string. This example expects the destination in `args[0]`.
 
 ```csharp
 using System;
@@ -431,8 +431,8 @@ catch (HttpRequestException error)
 - `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET has no body and POST requires a non-null string.
 - `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
 - Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
-- `TimeoutMilliseconds` must be positive and defaults to 30000. libcurl uses a whole-request timeout. WinHTTP applies timeouts by phase and limits response reads by a deadline. The preview has no streaming, custom headers or automatic retries by CSharpX.
-- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. They copy the request data and run the blocking transport on a separate pool of up to eight threads. See the [concurrent HTTP example](tasks.md#http-and-json).
+- `TimeoutMilliseconds` must be positive and defaults to 30000. The request deadline starts at submission and covers reading the response. The preview has no streaming, custom headers or automatic retries by CSharpX.
+- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. Each also accepts a trailing `CancellationToken`. One completion loop drives libcurl multi or asynchronous WinHTTP. Outstanding transfers require no compute worker. A synchronous system resolver can still block a libcurl loop. See the [concurrent HTTP example](tasks.md#http-and-json).
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 

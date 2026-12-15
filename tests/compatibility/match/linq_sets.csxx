@@ -1,0 +1,16 @@
+using System;
+using System.Linq;
+
+string[] a = ["a", "ab", "b", "ab", "abc"];
+string[] b = ["b", "c", "ab", "", "abcd"];
+int[] keys = [2, 2, 3];
+Console.WriteLine(string.Join(",", a.DistinctBy(s => s.Length).ToArray()));
+Console.WriteLine(string.Join(",", a.Intersect(b).ToArray()));
+Console.WriteLine(string.Join(",", a.IntersectBy(keys, s => s.Length).ToArray()));
+Console.WriteLine(string.Join(",", a.Except(b).ToArray()));
+Console.WriteLine(string.Join(",", a.ExceptBy(keys, s => s.Length).ToArray()));
+Console.WriteLine(string.Join(",", a.Union(b).ToArray()));
+Console.WriteLine(string.Join(",", a.UnionBy(b, s => s.Length).ToArray()));
+string[] nullable = ["hello", null, "hi", null, "hello"];
+Console.WriteLine(nullable.Distinct().Count());
+Console.WriteLine(nullable.GroupBy(s => s).Count());

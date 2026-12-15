@@ -7,7 +7,13 @@ fn sequence(item: &Type) -> Type {
 }
 
 pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Expr> {
-    if matches!(parts(ty), Some((stdlib::SEQUENCE | stdlib::GROUPING, _))) {
+    if matches!(
+        parts(ty),
+        Some((
+            stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP,
+            _
+        ))
+    ) {
         return Ok(value);
     }
     let adapter = if matches!(plain(ty), Type::Array(_)) {
@@ -21,20 +27,47 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
 }
 
 pub(super) fn extension(ty: &Type, method: &str) -> bool {
+    if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
+        return false;
+    }
     if matches!(parts(ty), Some((stdlib::LIST, _))) && matches!(method, "ToArray" | "Contains") {
         return false;
     }
     matches!(
         method,
         "Where"
+            | "TakeWhile"
+            | "SkipWhile"
             | "Select"
             | "SelectMany"
             | "GroupBy"
+            | "Join"
+            | "LeftJoin"
+            | "RightJoin"
+            | "GroupJoin"
             | "ToDictionary"
+            | "ToLookup"
+            | "CountBy"
+            | "AggregateBy"
+            | "Chunk"
             | "AsEnumerable"
             | "Any"
             | "All"
             | "Count"
+            | "LongCount"
+            | "Zip"
+            | "DefaultIfEmpty"
+            | "ElementAt"
+            | "ElementAtOrDefault"
+            | "SequenceEqual"
+            | "Order"
+            | "OrderDescending"
+            | "MinBy"
+            | "MaxBy"
+            | "Append"
+            | "Prepend"
+            | "TakeLast"
+            | "SkipLast"
             | "Sum"
             | "Average"
             | "Min"
@@ -43,6 +76,15 @@ pub(super) fn extension(ty: &Type, method: &str) -> bool {
             | "Skip"
             | "Concat"
             | "Distinct"
+            | "DistinctBy"
+            | "Except"
+            | "ExceptBy"
+            | "Intersect"
+            | "IntersectBy"
+            | "Union"
+            | "UnionBy"
+            | "ThenBy"
+            | "ThenByDescending"
             | "Reverse"
             | "Contains"
             | "ToArray"
@@ -76,18 +118,39 @@ impl Context<'_> {
         let a = || name(at, "#a");
         let b = || name(at, "#b");
         let n = |i: &str| expr(at, E::Integer(i.into()));
+        let test =
+            |op: &str, left, right| expr(at, E::Binary(op.into(), Box::new(left), Box::new(right)));
+        let choose = |condition, yes, no| {
+            expr(
+                at,
+                E::Choice(Box::new(condition), Box::new(yes), Box::new(no)),
+            )
+        };
+        let negative = || expr(at, E::Unary("-".into(), Box::new(n("1"))));
         let body = match plain(ty) {
             Type::String => expr(at, E::Call("string.CompareOrdinal".into(), vec![a(), b()])),
+            Type::Bool => choose(
+                a(),
+                choose(b(), n("0"), n("1")),
+                choose(b(), negative(), n("0")),
+            ),
             Type::Int | Type::Long | Type::Float | Type::Double | Type::Enum(_) => {
-                let test = |op: &str| {
-                    Box::new(expr(at, E::Binary(op.into(), Box::new(a()), Box::new(b()))))
-                };
-                let negative = expr(at, E::Unary("-".into(), Box::new(n("1"))));
-                let high = expr(at, E::Choice(test(">"), Box::new(n("1")), Box::new(n("0"))));
-                expr(at, E::Choice(test("<"), Box::new(negative), Box::new(high)))
+                let high = choose(test(">", a(), b()), n("1"), n("0"));
+                let numeric = choose(test("<", a(), b()), negative(), high);
+                // Order all NaNs before any number. A pair of NaNs ties.
+                if matches!(plain(ty), Type::Float | Type::Double) {
+                    let nan_b = || test("!=", b(), b());
+                    choose(
+                        test("!=", a(), a()),
+                        choose(nan_b(), n("0"), negative()),
+                        choose(nan_b(), n("1"), numeric),
+                    )
+                } else {
+                    numeric
+                }
             }
             _ => bail!(
-                "{at}: error CSXX2026: expected a numeric, enum or string ordering key, found '{ty}'"
+                "{at}: error CSXX2026: expected a numeric, bool, enum or string ordering key, found '{ty}'"
             ),
         };
         let lambda = Lambda {
@@ -173,7 +236,17 @@ impl Context<'_> {
         expected: Option<&Type>,
         method: &str,
     ) -> Result<Type> {
-        let hint = delegate(vec![item.clone()], expected.cloned().unwrap_or(Type::Null));
+        self.result_type(selector, vec![item.clone()], expected, method)
+    }
+
+    fn result_type(
+        &mut self,
+        selector: &mut Expr,
+        inputs: Vec<Type>,
+        expected: Option<&Type>,
+        method: &str,
+    ) -> Result<Type> {
+        let hint = delegate(inputs, expected.cloned().unwrap_or(Type::Null));
         let actual = self.expr(selector, Some(&hint))?;
         if matches!(actual, Some(Type::Null))
             && let Some(ty) = expected
@@ -199,6 +272,354 @@ impl Context<'_> {
         Ok(result)
     }
 
+    fn arity(&self, selector: &Expr) -> Option<usize> {
+        match &selector.kind {
+            E::Lambda(lambda) => Some(lambda.params.len()),
+            E::Group(inner) => self.arity(inner),
+            E::Cast(ty, _) => self.catalog.signature(ty).map(|s| s.0.len()),
+            E::Name(id) if self.vars.contains_key(id) => {
+                let ty = self.vars.get(id)?.ty.as_ref()?;
+                self.catalog.signature(ty).map(|s| s.0.len())
+            }
+            E::Name(id) => self.method_arity(&Type::Struct(self.owner.into()), id),
+            E::Member(base, id) => {
+                let ty = match &base.kind {
+                    E::Name(owner) => self
+                        .vars
+                        .get(owner)
+                        .and_then(|v| v.ty.clone())
+                        .unwrap_or_else(|| Type::Struct(owner.clone())),
+                    E::TypeName(ty) | E::NewInstance(ty, ..) => ty.clone(),
+                    _ => return None,
+                };
+                self.method_arity(&ty, id)
+            }
+            _ => None,
+        }
+    }
+
+    fn method_arity(&self, owner: &Type, name: &str) -> Option<usize> {
+        if let Some(field) = self.catalog.field(owner, name) {
+            return self.catalog.signature(&field).map(|s| s.0.len());
+        }
+        let methods = self.catalog.methods(owner, name);
+        let count = methods.first()?.params.len();
+        if methods.iter().all(|m| m.params.len() == count) {
+            Some(count)
+        } else {
+            None
+        }
+    }
+
+    fn identity(&mut self, at: &Loc, item: &Type, outer: Option<&Type>) -> Result<Expr> {
+        let mut params = vec![];
+        if let Some(t) = outer {
+            params.push((at.clone(), Some(t.clone()), "#outer".into()));
+        }
+        params.push((at.clone(), Some(item.clone()), "#value".into()));
+        let identity = Lambda {
+            params,
+            body: Stmt {
+                loc: at.clone(),
+                kind: S::Return(Some(name(at, "#value"))),
+            },
+            expression: true,
+            is_static: true,
+        };
+        let mut lambda = expr(at, E::Null);
+        self.lambda(&mut lambda, identity, None, None)?;
+        Ok(lambda)
+    }
+
+    fn query_pair(
+        &mut self,
+        at: &Loc,
+        input: Expr,
+        item: Type,
+        explicit: &[Type],
+        method: &str,
+        mut args: Vec<Expr>,
+    ) -> Result<(Expr, Type)> {
+        let zipped = method == "Zip";
+        if zipped {
+            ensure!(
+                args.len() == 2,
+                "{at}: error CSXX2026: Zip expects another sequence and a result selector"
+            );
+        } else {
+            ensure!(
+                args.len() == 4,
+                "{at}: error CSXX2026: {method} expects an inner sequence, two keys and a result selector"
+            );
+        }
+        let right = &mut args[0];
+        let actual = self
+            .expr(right, None)?
+            .ok_or_else(|| anyhow!("{at}: error CSXX2026: cannot infer {method} inner sequence"))?;
+        let inner = element(&actual)
+            .ok_or_else(|| anyhow!("{at}: error CSXX2026: {method} expects an inner sequence"))?;
+        ensure!(
+            explicit.get(1).is_none_or(|ty| plain(ty) == plain(&inner)),
+            "{at}: error CSXX2026: incompatible {method} inner type '{inner}'"
+        );
+        *right = source(at, right.clone(), &actual, &inner)?;
+        let mut params = vec![item.clone(), inner.clone()];
+        if !zipped {
+            let key = self.selector_type(&mut args[1], &item, explicit.get(2), method)?;
+            self.selector_type(&mut args[2], &inner, Some(&key), method)?;
+            params.push(key);
+        }
+        let second = if method == "GroupJoin" {
+            sequence(&inner)
+        } else {
+            inner
+        };
+        let out = self.result_type(
+            args.last_mut().unwrap(),
+            vec![item, second],
+            explicit.get(params.len()),
+            method,
+        )?;
+        params.push(out.clone());
+        let mut values = vec![input];
+        values.extend(args);
+        Ok((call(at, method, params, values), sequence(&out)))
+    }
+
+    fn query_set(
+        &mut self,
+        at: &Loc,
+        input: Expr,
+        item: Type,
+        explicit: &[Type],
+        method: &str,
+        mut args: Vec<Expr>,
+    ) -> Result<(Expr, Type)> {
+        let by_key = method.ends_with("By");
+        let binary = !method.starts_with("Distinct");
+        ensure!(
+            args.len() == usize::from(by_key) + usize::from(binary),
+            "{at}: error CSXX2026: unsupported {method} overload"
+        );
+        let (selector, key) = if by_key {
+            let mut selector = args.pop().unwrap();
+            let key = self.selector_type(&mut selector, &item, explicit.get(1), method)?;
+            (selector, key)
+        } else {
+            (self.identity(at, &item, None)?, item.clone())
+        };
+        let mut values = vec![input];
+        let mut operation = "DistinctBy";
+        if let Some(mut other) = args.pop() {
+            if method.starts_with("Union") {
+                self.expr(&mut other, Some(&sequence(&item)))?;
+                values.push(other);
+                values = vec![call(at, "Concat", vec![item.clone()], values)];
+            } else {
+                self.expr(&mut other, Some(&sequence(&key)))?;
+                operation = "SetBy";
+                values.push(other);
+            }
+        }
+        values.push(selector);
+        if operation == "SetBy" {
+            values.push(expr(at, E::Bool(method.starts_with("Intersect"))));
+        }
+        Ok((
+            call(at, operation, vec![item.clone(), key], values),
+            sequence(&item),
+        ))
+    }
+
+    fn query_flatten(
+        &mut self,
+        at: &Loc,
+        input: Expr,
+        item: Type,
+        explicit: &[Type],
+        method: &str,
+        mut args: Vec<Expr>,
+    ) -> Result<(Expr, Type)> {
+        ensure!(
+            matches!(args.len(), 1 | 2),
+            "{at}: error CSXX2026: SelectMany expects a collection selector and an optional result selector"
+        );
+        let mut selector = args.remove(0);
+        let indexed = self.arity(&selector) == Some(2);
+        let mut inputs = vec![item.clone()];
+        if indexed {
+            inputs.push(Type::Int);
+        }
+        let result = self.result_type(&mut selector, inputs, None, method)?;
+        let (slot, inner) = match plain(&result) {
+            Type::Array(inner) => (1, inner.as_ref()),
+            Type::Generic(name, params) if params.len() == 1 && name == stdlib::LIST => {
+                (2, &params[0])
+            }
+            Type::Generic(name, params)
+                if params.len() == 1
+                    && matches!(name.as_str(), stdlib::SEQUENCE | stdlib::ORDERED) =>
+            {
+                (3, &params[0])
+            }
+            Type::Generic(name, params) if params.len() == 2 && name == stdlib::GROUPING => {
+                (3, &params[1])
+            }
+            _ => bail!(
+                "{at}: error CSXX2026: SelectMany selector must return a vector, List<T> or IEnumerable<T>, found '{result}'"
+            ),
+        };
+        ensure!(
+            explicit.get(1).is_none_or(|ty| plain(ty) == plain(inner)),
+            "{at}: error CSXX2026: SelectMany element type '{inner}' does not match the requested result type"
+        );
+        let mut values = vec![expr(at, E::Null); 7];
+        values[0] = input;
+        values[slot + if indexed { 3 } else { 0 }] = selector;
+        let result = if let Some(mut project) = args.pop() {
+            let out = self.result_type(
+                &mut project,
+                vec![item.clone(), inner.clone()],
+                explicit.get(2),
+                method,
+            )?;
+            values.push(project);
+            out
+        } else {
+            values.push(self.identity(at, inner, Some(&item))?);
+            inner.clone()
+        };
+        Ok((
+            call(
+                at,
+                method,
+                vec![item, inner.clone(), result.clone()],
+                values,
+            ),
+            sequence(&result),
+        ))
+    }
+
+    fn query_group(
+        &mut self,
+        at: &Loc,
+        input: Expr,
+        item: Type,
+        explicit: &[Type],
+        method: &str,
+        mut args: Vec<Expr>,
+    ) -> Result<(Expr, Type)> {
+        let project = if method == "GroupBy"
+            && (args.len() == 3 || (args.len() == 2 && self.arity(&args[1]) == Some(2)))
+        {
+            args.pop()
+        } else {
+            None
+        };
+        ensure!(
+            matches!(args.len(), 1 | 2),
+            "{at}: error CSXX2026: {method} expects a key selector and an optional value selector"
+        );
+        let key = self.selector_type(&mut args[0], &item, explicit.get(1), method)?;
+        let mut params = vec![item.clone(), key.clone()];
+        let value = if let Some(selector) = args.get_mut(1) {
+            let ty = self.selector_type(selector, &item, explicit.get(2), method)?;
+            params.push(ty.clone());
+            ty
+        } else {
+            if matches!(method, "GroupBy" | "ToLookup") {
+                args.push(self.identity(at, &item, None)?);
+                params.push(item.clone());
+            }
+            item
+        };
+        let mut values = vec![input];
+        values.extend(args);
+        if let Some(mut selector) = project {
+            let out = self.result_type(
+                &mut selector,
+                vec![key, sequence(&value)],
+                explicit.last(),
+                method,
+            )?;
+            values.push(selector);
+            params.push(out.clone());
+            return Ok((call(at, "GroupResults", params, values), sequence(&out)));
+        }
+        let ty = if method == "GroupBy" {
+            sequence(&named(stdlib::GROUPING, vec![key, value]))
+        } else if method == "ToLookup" {
+            named(stdlib::LOOKUP, vec![key, value])
+        } else {
+            named(stdlib::DICTIONARY, vec![key, value])
+        };
+        Ok((call(at, method, params, values), ty))
+    }
+
+    fn query_fold_by(
+        &mut self,
+        at: &Loc,
+        input: Expr,
+        item: Type,
+        explicit: &[Type],
+        method: &str,
+        mut args: Vec<Expr>,
+    ) -> Result<(Expr, Type)> {
+        if method == "CountBy" {
+            ensure!(
+                args.len() == 1,
+                "{at}: error CSXX2026: CountBy expects a key selector"
+            );
+            // CountBy is AggregateBy with a checked increment for every row.
+            let increment = call(at, "NextCount", vec![], vec![name(at, "#count")]);
+            let step = Lambda {
+                params: vec![
+                    (at.clone(), None, "#count".into()),
+                    (at.clone(), None, "#ignored".into()),
+                ],
+                body: Stmt {
+                    loc: at.clone(),
+                    kind: S::Return(Some(increment)),
+                },
+                expression: true,
+                is_static: true,
+            };
+            args.push(expr(at, E::Integer("0".into())));
+            args.push(expr(at, E::Lambda(Box::new(step))));
+        }
+        let [selector, seed, reduce] = args.as_mut_slice() else {
+            bail!(
+                "{at}: error CSXX2026: AggregateBy expects a key selector, seed or seed selector, and accumulator"
+            );
+        };
+        let key = self.selector_type(selector, &item, explicit.get(1), method)?;
+        let (op, acc) = if self.arity(seed) == Some(1) {
+            (
+                "FoldByKey",
+                self.selector_type(seed, &key, explicit.get(2), method)?,
+            )
+        } else {
+            let actual = self.expr(seed, explicit.get(2))?;
+            let ty = explicit
+                .get(2)
+                .cloned()
+                .or(actual)
+                .filter(|t| !matches!(t, Type::Null | Type::Void))
+                .ok_or_else(|| {
+                    anyhow!("{at}: error CSXX2026: cannot infer {method} accumulator type")
+                })?;
+            ("FoldBy", ty)
+        };
+        self.expr(
+            reduce,
+            Some(&delegate(vec![acc.clone(), item.clone()], acc.clone())),
+        )?;
+        let result = sequence(&named(stdlib::PAIR, vec![key.clone(), acc.clone()]));
+        let mut values = vec![input];
+        values.extend(args);
+        Ok((call(at, op, vec![item, key, acc], values), result))
+    }
+
     pub(super) fn query_call(
         &mut self,
         at: &Loc,
@@ -212,9 +633,13 @@ impl Context<'_> {
             .ok_or_else(|| anyhow!("{at}: error CSXX2026: expected an enumerable source"))?;
         if let Some(first) = explicit.first() {
             let arity = match method {
-                "OrderBy" | "OrderByDescending" | "Select" | "SelectMany" => 2,
-                "ToDictionary" | "GroupBy" => args.len() + 1,
-                "Aggregate" if args.len() == 2 => 2,
+                "OrderBy" | "OrderByDescending" | "ThenBy" | "ThenByDescending" | "DistinctBy"
+                | "ExceptBy" | "IntersectBy" | "UnionBy" | "Select" | "MinBy" | "MaxBy" => 2,
+                "SelectMany" | "ToDictionary" | "ToLookup" | "GroupBy" => args.len() + 1,
+                "Join" | "LeftJoin" | "RightJoin" | "GroupJoin" => 4,
+                "CountBy" => 2,
+                "Zip" | "AggregateBy" => 3,
+                "Aggregate" if matches!(args.len(), 2 | 3) => args.len(),
                 "Sum" | "Average" if args.is_empty() => 0,
                 "Min" | "Max" if args.len() == 1 && explicit.len() == 2 => 2,
                 _ => 1,
@@ -229,83 +654,89 @@ impl Context<'_> {
             );
         }
         let mut input = source(at, receiver, ty, &item)?;
+        if matches!(
+            method,
+            "Join" | "LeftJoin" | "RightJoin" | "GroupJoin" | "Zip"
+        ) {
+            return self.query_pair(at, input, item, explicit, method, args);
+        }
+        if matches!(
+            method,
+            "Distinct"
+                | "DistinctBy"
+                | "Union"
+                | "UnionBy"
+                | "Intersect"
+                | "IntersectBy"
+                | "Except"
+                | "ExceptBy"
+        ) {
+            return self.query_set(at, input, item, explicit, method, args);
+        }
         if method == "SelectMany" {
-            let [selector] = args.as_mut_slice() else {
-                bail!(
-                    "{at}: error CSXX2026: SelectMany supports one collection selector without an index or result selector"
-                );
-            };
-            let result = self.selector_type(selector, &item, None, method)?;
-            let (slot, inner) = match plain(&result) {
-                Type::Array(inner) => (1, inner.as_ref()),
-                Type::Generic(name, params) if params.len() == 1 && name == stdlib::LIST => {
-                    (2, &params[0])
-                }
-                Type::Generic(name, params) if params.len() == 1 && name == stdlib::SEQUENCE => {
-                    (3, &params[0])
-                }
-                _ => bail!(
-                    "{at}: error CSXX2026: SelectMany selector must return a vector, List<T> or IEnumerable<T>, found '{result}'"
-                ),
-            };
+            return self.query_flatten(at, input, item, explicit, method, args);
+        }
+        if matches!(method, "CountBy" | "AggregateBy") {
+            return self.query_fold_by(at, input, item, explicit, method, args);
+        }
+        if matches!(method, "ToDictionary" | "ToLookup" | "GroupBy") {
+            return self.query_group(at, input, item, explicit, method, args);
+        }
+        if matches!(method, "Order" | "OrderDescending") {
             ensure!(
-                explicit.get(1).is_none_or(|ty| plain(ty) == plain(inner)),
-                "{at}: error CSXX2026: SelectMany element type '{inner}' does not match the requested result type"
+                args.is_empty(),
+                "{at}: error CSXX2026: unsupported {method} overload"
             );
-            let mut values = vec![
-                input,
-                expr(at, E::Null),
-                expr(at, E::Null),
-                expr(at, E::Null),
-            ];
-            values[slot] = args.remove(0);
+            let selector = self.identity(at, &item, None)?;
+            let cmp = self.comparator(at, &item)?;
+            let desc = expr(at, E::Bool(method == "OrderDescending"));
             return Ok((
-                call(at, method, vec![item, inner.clone()], values),
-                sequence(inner),
+                call(
+                    at,
+                    "SortBy",
+                    vec![item.clone(), item.clone()],
+                    vec![input, selector, cmp, desc],
+                ),
+                named(stdlib::ORDERED, vec![item]),
             ));
         }
-        if matches!(method, "ToDictionary" | "GroupBy") {
+        if matches!(method, "MinBy" | "MaxBy") {
             ensure!(
-                matches!(args.len(), 1 | 2),
-                "{at}: error CSXX2026: {method} expects a key selector and an optional value selector"
+                args.len() == 1,
+                "{at}: error CSXX2026: {method} expects one key selector"
             );
-            let key = self.selector_type(&mut args[0], &item, explicit.get(1), method)?;
-            let mut params = vec![item.clone(), key.clone()];
-            let value = if let Some(selector) = args.get_mut(1) {
-                let ty = self.selector_type(selector, &item, explicit.get(2), method)?;
-                params.push(ty.clone());
-                ty
+            let mut selector = args.remove(0);
+            let key = self.selector_type(&mut selector, &item, explicit.get(1), method)?;
+            let cmp = self.comparator(at, &key)?;
+            let max = expr(at, E::Bool(method == "MaxBy"));
+            return Ok((
+                call(
+                    at,
+                    "ExtremeBy",
+                    vec![item.clone(), key],
+                    vec![input, selector, cmp, max],
+                ),
+                item,
+            ));
+        }
+        let mut fallback = None;
+        if matches!(
+            method,
+            "FirstOrDefault" | "LastOrDefault" | "SingleOrDefault"
+        ) {
+            if args.len() == 2 || (args.len() == 1 && self.arity(&args[0]).is_none()) {
+                let mut value = args.pop().unwrap();
+                self.expr(&mut value, Some(&item))?;
+                fallback = Some(value);
             } else {
-                if method == "GroupBy" {
-                    let identity = Lambda {
-                        params: vec![(at.clone(), Some(item.clone()), "#value".into())],
-                        body: Stmt {
-                            loc: at.clone(),
-                            kind: S::Return(Some(name(at, "#value"))),
-                        },
-                        expression: true,
-                        is_static: true,
-                    };
-                    let mut lambda = expr(at, E::Null);
-                    self.lambda(&mut lambda, identity, None, None)?;
-                    args.push(lambda);
-                    params.push(item.clone());
-                }
-                item
-            };
-            let mut values = vec![input];
-            values.extend(args);
-            let ty = if method == "GroupBy" {
-                sequence(&named(stdlib::GROUPING, vec![key, value]))
-            } else {
-                named(stdlib::DICTIONARY, vec![key, value])
-            };
-            return Ok((call(at, method, params, values), ty));
+                fallback = Some(expr(at, E::Default(Some(item.clone()))));
+            }
         }
         let predicate = matches!(
             method,
             "Any"
                 | "Count"
+                | "LongCount"
                 | "First"
                 | "FirstOrDefault"
                 | "Last"
@@ -314,19 +745,38 @@ impl Context<'_> {
                 | "SingleOrDefault"
         );
         let scalar = matches!(method, "Sum" | "Average" | "Min" | "Max");
-        let order = matches!(method, "OrderBy" | "OrderByDescending");
-        if method == "Where" || method == "All" || (predicate && !args.is_empty()) {
+        let secondary = matches!(method, "ThenBy" | "ThenByDescending");
+        let order = secondary || matches!(method, "OrderBy" | "OrderByDescending");
+        ensure!(
+            !secondary || matches!(parts(ty), Some((stdlib::ORDERED, _))),
+            "{at}: error CSXX2026: {method} requires an ordered source. Use OrderBy first"
+        );
+        let filtering = matches!(method, "Where" | "TakeWhile" | "SkipWhile");
+        if filtering || method == "All" || (predicate && !args.is_empty()) {
             ensure!(
                 args.len() == 1,
                 "{at}: error CSXX2026: {method} needs one predicate"
             );
             let mut filter = args.remove(0);
-            self.expr(&mut filter, Some(&delegate(vec![item.clone()], Type::Bool)))?;
+            let indexed = filtering && self.arity(&filter) == Some(2);
+            let mut inputs = vec![item.clone()];
+            if indexed {
+                inputs.push(Type::Int);
+            }
+            self.expr(&mut filter, Some(&delegate(inputs, Type::Bool)))?;
             if method == "All" {
                 return Ok((call(at, "All", vec![item], vec![input, filter]), Type::Bool));
             }
-            input = call(at, "Where", vec![item.clone()], vec![input, filter]);
-            if method == "Where" {
+            let mut values = vec![
+                input,
+                expr(at, E::Null),
+                expr(at, E::Null),
+                expr(at, E::Bool(method == "SkipWhile")),
+                expr(at, E::Bool(method == "TakeWhile")),
+            ];
+            values[if indexed { 2 } else { 1 }] = filter;
+            input = call(at, "ApplyFilter", vec![item.clone()], values);
+            if filtering {
                 return Ok((input, sequence(&item)));
             }
         }
@@ -336,19 +786,29 @@ impl Context<'_> {
                 "{at}: error CSXX2026: {method} needs one selector"
             );
             let mut selector = args.remove(0);
-            let out = self.selector_type(&mut selector, &item, explicit.get(1), method)?;
+            let indexed = method == "Select" && self.arity(&selector) == Some(2);
+            let mut inputs = vec![item.clone()];
+            if indexed {
+                inputs.push(Type::Int);
+            }
+            let out = self.result_type(&mut selector, inputs, explicit.get(1), method)?;
             if order {
                 let cmp = self.comparator(at, &out)?;
-                let desc = expr(at, E::Bool(method == "OrderByDescending"));
+                let desc = expr(at, E::Bool(method.ends_with("Descending")));
                 let op = call(
                     at,
-                    "SortBy",
+                    if secondary { "SortThen" } else { "SortBy" },
                     vec![item.clone(), out],
                     vec![input, selector, cmp, desc],
                 );
-                return Ok((op, sequence(&item)));
+                return Ok((op, named(stdlib::ORDERED, vec![item])));
             }
-            input = call(at, "Select", vec![item, out.clone()], vec![input, selector]);
+            input = call(
+                at,
+                if indexed { "SelectAt" } else { "Select" },
+                vec![item, out.clone()],
+                vec![input, selector],
+            );
             item = out;
             if method == "Select" {
                 return Ok((input, sequence(&item)));
@@ -359,16 +819,39 @@ impl Context<'_> {
         let mut values = vec![input];
         let result = match (method, args.as_mut_slice()) {
             ("Count", []) => Type::Int,
+            ("LongCount", []) => Type::Long,
+            ("DefaultIfEmpty", []) => {
+                values.push(expr(at, E::Default(Some(item.clone()))));
+                sequence(&item)
+            }
+            ("DefaultIfEmpty" | "Append" | "Prepend", [value]) => {
+                self.expr(value, Some(&item))?;
+                sequence(&item)
+            }
+            ("SequenceEqual", [other]) => {
+                self.expr(other, Some(&sequence(&item)))?;
+                Type::Bool
+            }
+            ("ElementAt" | "ElementAtOrDefault", [index]) => {
+                op = "At";
+                self.expr(index, Some(&Type::Int))?;
+                args.push(expr(at, E::Bool(method == "ElementAtOrDefault")));
+                item
+            }
             ("Any", []) => Type::Bool,
             (
                 "First" | "FirstOrDefault" | "Last" | "LastOrDefault" | "Single"
                 | "SingleOrDefault",
                 [],
             ) => item,
-            ("AsEnumerable" | "Distinct" | "Reverse", []) => sequence(&item),
+            ("AsEnumerable" | "Reverse", []) => sequence(&item),
             ("ToArray", []) => Type::Array(Box::new(item)),
             ("ToList", []) => named(stdlib::LIST, vec![item]),
-            ("Skip" | "Take", [n]) => {
+            ("Chunk", [n]) => {
+                self.expr(n, Some(&Type::Int))?;
+                sequence(&Type::Array(Box::new(item)))
+            }
+            ("Skip" | "Take" | "TakeLast" | "SkipLast", [n]) => {
                 self.expr(n, Some(&Type::Int))?;
                 sequence(&item)
             }
@@ -388,7 +871,7 @@ impl Context<'_> {
                 )?;
                 item
             }
-            ("Aggregate", [seed, reduce]) => {
+            ("Aggregate", [seed, reduce, rest @ ..]) if rest.len() <= 1 => {
                 let actual = self.expr(seed, explicit.get(1))?;
                 let acc = explicit.get(1).cloned().or(actual).ok_or_else(|| {
                     anyhow!("{at}: error CSXX2026: cannot infer accumulator type")
@@ -398,7 +881,14 @@ impl Context<'_> {
                     reduce,
                     Some(&delegate(vec![acc.clone(), item], acc.clone())),
                 )?;
-                acc
+                if let [project] = rest {
+                    op = "Fold";
+                    let result = self.selector_type(project, &acc, explicit.get(2), method)?;
+                    params.push(result.clone());
+                    result
+                } else {
+                    acc
+                }
             }
             ("Sum" | "Average", []) => {
                 ensure!(
@@ -426,6 +916,7 @@ impl Context<'_> {
             _ => bail!("{at}: error CSXX2026: unsupported {method} overload"),
         };
         values.extend(args);
+        values.extend(fallback);
         Ok((call(at, op, params, values), result))
     }
 }

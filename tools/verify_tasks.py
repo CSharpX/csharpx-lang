@@ -7,9 +7,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def verify_generated(args, sources, directory, flags, env):
+def verify_generated(args, sources, directory, flags, env, name, expected):
     """Exercise LLVM's generated resume functions with the same runtime checks."""
-    fixture = sources / "continuations.csxx"
+    fixture = sources / f"{name}.csxx"
     ir = subprocess.check_output([args.compiler, "emit-ir", fixture], timeout=60,
                                  encoding="utf-8")
     if "call i8 @llvm.coro.suspend(" not in ir:
@@ -21,22 +21,22 @@ def verify_generated(args, sources, directory, flags, env):
             if line.startswith("define ") else line
             for line in ir.splitlines(keepends=True)
         )
-    module = directory / "continuations.ll"
+    module = directory / f"{name}.ll"
     module.write_text(ir, encoding="utf-8")
     runtime = directory / "runtime.c"
     runtime.write_text('#define CSXX_TASKS 1\n#include "csxx.c"\n#include "tasks.c"\n',
                        encoding="utf-8")
-    binary = directory / "continuations"
+    binary = directory / name
     subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
                     "-I", sources.parents[1] / "runtime", module, runtime, "-lm", "-o", binary],
                    check=True, timeout=90)
     for workers in ("1", "4"):
-        cwd = directory / f"generated-{workers}"
+        cwd = directory / f"{name}-{workers}"
         cwd.mkdir()
         target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS="1")
         out = subprocess.check_output([binary], cwd=cwd, env=target, timeout=30)
-        if out != b"canceled\npreserved\ncomplete\n":
-            raise SystemExit(f"Unexpected continuation output: {out!r}")
+        if out != expected:
+            raise SystemExit(f"Unexpected {name} output: {out!r}")
 
 
 def main():
@@ -85,7 +85,11 @@ def main():
             if failed.returncode != 1 or failed.stderr != expected:
                 raise SystemExit(f"Unexpected worker failure: {failed!r}")
         if args.compiler:
-            verify_generated(args, sources, Path(directory), flags, env)
+            for name, expected in [
+                ("continuations", b"canceled\npreserved\ncomplete\n"),
+                ("shared", b"shared\n"),
+            ]:
+                verify_generated(args, sources, Path(directory), flags, env, name, expected)
     print("Native heap, listener and task checks passed")
 
 

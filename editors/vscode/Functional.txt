@@ -21,6 +21,21 @@ namespace System.Linq
         IEnumerator<TElement> GetEnumerator();
     }
 
+    public interface ILookup<TKey, TElement>
+    {
+        int Count { get; }
+        bool Contains(TKey key);
+        IEnumerable<TElement> this[TKey key] { get; }
+        IEnumerator<IGrouping<TKey, TElement>> GetEnumerator();
+    }
+
+    public interface IOrderedEnumerable<T>
+    {
+        IEnumerator<T> GetEnumerator();
+        IOrderedEnumerable<T> ThenBy<TKey>(Func<T, TKey> keySelector);
+        IOrderedEnumerable<T> ThenByDescending<TKey>(Func<T, TKey> keySelector);
+    }
+
     public static class Enumerable
     {
         public static IEnumerable<int> Range(int start, int count);
@@ -38,37 +53,85 @@ namespace System.Collections.Generic
         IEnumerator<T> GetEnumerator();
         IEnumerable<T> AsEnumerable();
         IEnumerable<T> Where(Func<T, bool> predicate);
+        IEnumerable<T> Where(Func<T, int, bool> predicate);
+        IEnumerable<T> SkipWhile(Func<T, bool> predicate);
+        IEnumerable<T> SkipWhile(Func<T, int, bool> predicate);
+        IEnumerable<T> TakeWhile(Func<T, bool> predicate);
+        IEnumerable<T> TakeWhile(Func<T, int, bool> predicate);
         IEnumerable<TResult> Select<TResult>(Func<T, TResult> selector);
+        IEnumerable<TResult> Select<TResult>(Func<T, int, TResult> selector);
         IEnumerable<TResult> SelectMany<TResult>(Func<T, IEnumerable<TResult>> selector);
+        IEnumerable<TResult> SelectMany<TResult>(Func<T, int, IEnumerable<TResult>> selector);
+        IEnumerable<TResult> SelectMany<TCollection, TResult>(Func<T, IEnumerable<TCollection>> collectionSelector, Func<T, TCollection, TResult> resultSelector);
+        IEnumerable<TResult> SelectMany<TCollection, TResult>(Func<T, int, IEnumerable<TCollection>> collectionSelector, Func<T, TCollection, TResult> resultSelector);
+        IEnumerable<TResult> Join<TInner, TKey, TResult>(IEnumerable<TInner> inner, Func<T, TKey> outerKey, Func<TInner, TKey> innerKey, Func<T, TInner, TResult> resultSelector);
+        IEnumerable<TResult> LeftJoin<TInner, TKey, TResult>(IEnumerable<TInner> inner, Func<T, TKey> outerKey, Func<TInner, TKey> innerKey, Func<T, TInner, TResult> resultSelector);
+        IEnumerable<TResult> RightJoin<TInner, TKey, TResult>(IEnumerable<TInner> inner, Func<T, TKey> outerKey, Func<TInner, TKey> innerKey, Func<T, TInner, TResult> resultSelector);
+        IEnumerable<TResult> GroupJoin<TInner, TKey, TResult>(IEnumerable<TInner> inner, Func<T, TKey> outerKey, Func<TInner, TKey> innerKey, Func<T, IEnumerable<TInner>, TResult> resultSelector);
+        IEnumerable<TResult> Zip<TSecond, TResult>(IEnumerable<TSecond> second, Func<T, TSecond, TResult> resultSelector);
         IEnumerable<IGrouping<TKey, T>> GroupBy<TKey>(Func<T, TKey> keySelector);
         IEnumerable<IGrouping<TKey, TElement>> GroupBy<TKey, TElement>(Func<T, TKey> keySelector, Func<T, TElement> elementSelector);
+        IEnumerable<TResult> GroupBy<TKey, TResult>(Func<T, TKey> keySelector, Func<TKey, IEnumerable<T>, TResult> resultSelector);
+        IEnumerable<TResult> GroupBy<TKey, TElement, TResult>(Func<T, TKey> keySelector, Func<T, TElement> elementSelector, Func<TKey, IEnumerable<TElement>, TResult> resultSelector);
         Dictionary<TKey, T> ToDictionary<TKey>(Func<T, TKey> keySelector);
         Dictionary<TKey, TValue> ToDictionary<TKey, TValue>(Func<T, TKey> keySelector, Func<T, TValue> valueSelector);
+        IEnumerable<KeyValuePair<TKey, int>> CountBy<TKey>(Func<T, TKey> keySelector);
+        IEnumerable<KeyValuePair<TKey, TAccumulate>> AggregateBy<TKey, TAccumulate>(Func<T, TKey> keySelector, TAccumulate seed, Func<TAccumulate, T, TAccumulate> func);
+        IEnumerable<KeyValuePair<TKey, TAccumulate>> AggregateBy<TKey, TAccumulate>(Func<T, TKey> keySelector, Func<TKey, TAccumulate> seedSelector, Func<TAccumulate, T, TAccumulate> func);
+        ILookup<TKey, T> ToLookup<TKey>(Func<T, TKey> keySelector);
+        ILookup<TKey, TElement> ToLookup<TKey, TElement>(Func<T, TKey> keySelector, Func<T, TElement> elementSelector);
+        IEnumerable<T[]> Chunk(int size);
         IEnumerable<T> Take(int count);
         IEnumerable<T> Skip(int count);
+        IEnumerable<T> TakeLast(int count);
+        IEnumerable<T> SkipLast(int count);
+        IEnumerable<T> Append(T element);
+        IEnumerable<T> Prepend(T element);
+        IEnumerable<T> DefaultIfEmpty();
+        IEnumerable<T> DefaultIfEmpty(T defaultValue);
         IEnumerable<T> Distinct();
+        IEnumerable<T> DistinctBy<TKey>(Func<T, TKey> keySelector);
+        IEnumerable<T> Intersect(IEnumerable<T> second);
+        IEnumerable<T> Union(IEnumerable<T> second);
+        IEnumerable<T> Except(IEnumerable<T> second);
+        IEnumerable<T> IntersectBy<TKey>(IEnumerable<TKey> second, Func<T, TKey> keySelector);
+        IEnumerable<T> UnionBy<TKey>(IEnumerable<T> second, Func<T, TKey> keySelector);
+        IEnumerable<T> ExceptBy<TKey>(IEnumerable<TKey> second, Func<T, TKey> keySelector);
+        bool SequenceEqual(IEnumerable<T> second);
         IEnumerable<T> Concat(IEnumerable<T> second);
         IEnumerable<T> Reverse();
-        IEnumerable<T> OrderBy<TKey>(Func<T, TKey> keySelector);
-        IEnumerable<T> OrderByDescending<TKey>(Func<T, TKey> keySelector);
+        IOrderedEnumerable<T> Order();
+        IOrderedEnumerable<T> OrderDescending();
+        IOrderedEnumerable<T> OrderBy<TKey>(Func<T, TKey> keySelector);
+        IOrderedEnumerable<T> OrderByDescending<TKey>(Func<T, TKey> keySelector);
         bool Any();
         bool Any(Func<T, bool> predicate);
         bool All(Func<T, bool> predicate);
         bool Contains(T value);
         int Count();
         int Count(Func<T, bool> predicate);
+        long LongCount();
+        long LongCount(Func<T, bool> predicate);
+        T ElementAt(int index);
+        T ElementAtOrDefault(int index);
         T First();
         T First(Func<T, bool> predicate);
         T FirstOrDefault();
         T FirstOrDefault(Func<T, bool> predicate);
+        T FirstOrDefault(T defaultValue);
+        T FirstOrDefault(Func<T, bool> predicate, T defaultValue);
         T Last();
         T Last(Func<T, bool> predicate);
         T LastOrDefault();
         T LastOrDefault(Func<T, bool> predicate);
+        T LastOrDefault(T defaultValue);
+        T LastOrDefault(Func<T, bool> predicate, T defaultValue);
         T Single();
         T Single(Func<T, bool> predicate);
         T SingleOrDefault();
         T SingleOrDefault(Func<T, bool> predicate);
+        T SingleOrDefault(T defaultValue);
+        T SingleOrDefault(Func<T, bool> predicate, T defaultValue);
         T Sum();
         TResult Sum<TResult>(Func<T, TResult> selector);
         double Average();
@@ -77,8 +140,11 @@ namespace System.Collections.Generic
         TResult Min<TResult>(Func<T, TResult> selector);
         T Max();
         TResult Max<TResult>(Func<T, TResult> selector);
+        T MinBy<TKey>(Func<T, TKey> keySelector);
+        T MaxBy<TKey>(Func<T, TKey> keySelector);
         T Aggregate(Func<T, T, T> func);
         TAccumulate Aggregate<TAccumulate>(TAccumulate seed, Func<TAccumulate, T, TAccumulate> func);
+        TResult Aggregate<TAccumulate, TResult>(TAccumulate seed, Func<TAccumulate, T, TAccumulate> func, Func<TAccumulate, TResult> resultSelector);
         T[] ToArray();
         List<T> ToList();
     }

@@ -1,0 +1,27 @@
+using System;
+using System.Linq;
+
+int[] data = [2, 3, 1];
+var cross = from n in data
+            from j in Enumerable.Range(1, n)
+            let t = n * j
+            orderby t ascending, n descending
+            select n + "/" + j + "=" + t;
+Console.WriteLine(string.Join(",", cross.ToArray()));
+
+var indexed = data.Select((n, i) => n + i).SkipWhile((x, i) => i < 1)
+    .Where((n, i) => n >= i).TakeWhile(x => x > 0);
+Console.WriteLine(indexed.Sum());
+var projected = data.SelectMany((n, i) => Enumerable.Repeat(n, i + 1),
+    (outer, inner) => outer + inner);
+Console.WriteLine(projected.Sum());
+
+var query = from x in data
+            let doubled = x * 2
+            let triple = x + doubled
+            where triple > 3
+            group doubled by x into g
+            select g.Sum();
+Console.WriteLine(query.Sum());
+var continued = from i in data select i * i into x where x != 1 select x;
+Console.WriteLine(continued.Sum());

@@ -143,12 +143,22 @@ fn resolve_file(
     resolver.values.clear();
     for s in &mut file.structs {
         resolver.parameters = &s.type_params;
+        for rule in &mut s.rules {
+            for ty in &mut rule.bounds {
+                resolver.ty(&s.loc, ty)?;
+            }
+        }
         for (loc, ty, _) in &mut s.fields {
             resolver.ty(loc, ty)?;
         }
     }
     for class in &mut file.classes {
         resolver.parameters = &class.type_params;
+        for rule in &mut class.rules {
+            for ty in &mut rule.bounds {
+                resolver.ty(&class.loc, ty)?;
+            }
+        }
         for (loc, ty) in &mut class.interfaces {
             resolver.ty(loc, ty)?;
         }
@@ -160,6 +170,11 @@ fn resolve_file(
             .push(class.fields.iter().map(|f| f.name.clone()).collect());
         for method in &mut class.methods {
             resolver.method_params = &method.type_params;
+            for rule in &mut method.rules {
+                for ty in &mut rule.bounds {
+                    resolver.ty(&method.loc, ty)?;
+                }
+            }
             resolver.ty(&method.loc, &mut method.ret)?;
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
@@ -607,8 +622,15 @@ impl Resolver<'_> {
                         task_run,
                         "{loc}: error CSXX1002: a worker lambda requires System.Threading.Tasks.Task.Run"
                     );
-                    target.qualifier = None;
-                } else if task_run {
+                } else if task_run
+                    && !matches!(
+                        args.as_slice(),
+                        [Expr {
+                            kind: E::Lambda(_),
+                            ..
+                        }]
+                    )
+                {
                     let [target] = args.as_mut_slice() else {
                         bail!(
                             "{loc}: error CSXX2024: Task.Run expects one method group or worker lambda"
@@ -619,7 +641,9 @@ impl Resolver<'_> {
                             "{loc}: error CSXX2024: Task.Run expects a named static method, without parentheses"
                         );
                     };
-                    target.kind = E::Call(method, vec![]);
+                    if !self.values.iter().any(|scope| scope.contains(&method)) {
+                        target.kind = E::Call(method, vec![]);
+                    }
                 }
                 for arg in args {
                     self.expr(arg)?;

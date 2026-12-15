@@ -128,7 +128,7 @@ def main():
         raise SystemExit(f"{failed} compatibility cases failed")
     print(f"{len(cases['match'])} matched programs (Debug and Release), "
           f"{len(cases['reject'])} shared rejections, "
-          f"{len(cases['unsupported'])} documented gaps")
+          f"{len(cases['unsupported'])} documented gap(s)")
 
 
 if __name__ == "__main__":

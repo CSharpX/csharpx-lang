@@ -4,6 +4,12 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Contracts {
+    // A variant interface reuses the source implementation for the same
+    // declaration slot. Do not add these edges to the nominal inference graph.
+    variants: HashMap<String, HashSet<String>>,
+    witness_bounds: HashMap<String, HashSet<Type>>,
+    adapted: HashMap<String, HashMap<String, String>>,
+    pub(super) witness_interfaces: HashMap<String, Vec<String>>,
     pub(super) implementors: HashMap<String, Vec<(Loc, String)>>,
     pub(super) concrete: Vec<(Loc, String)>,
     pub(super) parents: HashMap<String, String>,
@@ -14,17 +20,86 @@ pub(super) struct Contracts {
 }
 
 impl Contracts {
+    pub(super) fn variance(&mut self, expansion: &crate::generics::Expansion) -> Result<()> {
+        self.witness_bounds.clone_from(&expansion.witness_bounds);
+        let pairs = expansion.variant_pairs();
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let direct = self.implementors.clone();
+        for (source, target) in pairs {
+            self.variants
+                .entry(source.into())
+                .or_default()
+                .insert(target.into());
+            for (loc, class) in &direct[source] {
+                if self.bases[class].contains(target) {
+                    continue;
+                }
+                self.variants
+                    .entry(class.clone())
+                    .or_default()
+                    .insert(target.into());
+                ensure!(
+                    self.adapted
+                        .entry(target.into())
+                        .or_default()
+                        .insert(class.clone(), source.into())
+                        .is_none(),
+                    "{loc}: error CSXX2014: multiple variant implementations of '{target}' on '{class}'"
+                );
+                self.implementors
+                    .get_mut(target)
+                    .unwrap()
+                    .push((loc.clone(), class.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    // Verify the closed slot as well as the open declaration. A direct call
+    // in a variant dispatcher can adapt reference pointers only. Parameter
+    // conversions run in the opposite direction to the return conversion.
+    fn variant_slot(&self, source: &Method, target: &Method) -> bool {
+        let compatible = |from: &Type, to: &Type| {
+            from == to
+                || (matches!((from, to), (Type::Class(_), Type::Class(_)))
+                    && self.accepts(to, from))
+        };
+        let inputs = source.params.len() == target.params.len()
+            && source
+                .params
+                .iter()
+                .zip(&target.params)
+                .all(|(a, b)| compatible(&b.1, &a.1));
+        // The compiler-owned delegate helper always creates a fresh copy.
+        // This exception is private to its result, never a general array cast.
+        let fresh_list = target.name == "GetInvocationList"
+            && matches!((&source.ret,&target.ret),(Type::Array(a),Type::Array(b)) if compatible(a,b));
+        inputs && (compatible(&source.ret, &target.ret) || fresh_list)
+    }
+
     pub(super) fn is_interface(&self, name: &str) -> bool {
         self.implementors.contains_key(name)
     }
 
     pub(super) fn accepts(&self, target: &Type, source: &Type) -> bool {
-        let (Type::Class(target), Type::Class(source)) = (target, source) else {
+        let Type::Class(source) = source else {
             return false;
+        };
+        let Type::Class(target) = target else {
+            return self
+                .witness_bounds
+                .get(source)
+                .is_some_and(|bounds| bounds.contains(target));
         };
         self.bases
             .get(source)
             .is_some_and(|interfaces| interfaces.contains(target))
+            || self
+                .variants
+                .get(source)
+                .is_some_and(|s| s.contains(target))
     }
 }
 
@@ -55,8 +130,42 @@ impl Checker<'_> {
         let method = &self.definition.method;
         let mut targets = vec![];
         for (loc, class) in &self.contracts.implementors[interface] {
+            if class.starts_with('<') {
+                continue;
+            }
+            let source = if let Some(owner) = self
+                .contracts
+                .adapted
+                .get(interface)
+                .and_then(|owners| owners.get(class))
+            {
+                // Closing a generic interface preserves source overload order.
+                // Only pointer-compatible reference positions were allowed to vary.
+                let slot = self.symbols[&(interface.as_str(), method.name.as_str())]
+                    .iter()
+                    .position(|(_, m)| std::ptr::eq(*m, method))
+                    .unwrap();
+                let Some(&(_, source)) = self
+                    .symbols
+                    .get(&(owner.as_str(), method.name.as_str()))
+                    .and_then(|group| group.get(slot))
+                else {
+                    bail!(
+                        "{loc}: error CSXX2018: missing variant slot for '{}'",
+                        overloads::signature(interface, method)
+                    );
+                };
+                ensure!(
+                    self.contracts.variant_slot(source, method),
+                    "{loc}: error CSXX2018: incompatible variant slot for '{}'",
+                    overloads::signature(interface, method)
+                );
+                source
+            } else {
+                method
+            };
             let Some((id, implementation)) =
-                self.contracts.implementation(self.symbols, class, method)
+                self.contracts.implementation(self.symbols, class, source)
             else {
                 bail!(
                     "{loc}: error CSXX2018: '{class}' does not implement '{}'",
@@ -66,7 +175,7 @@ impl Checker<'_> {
             ensure!(
                 implementation.instance
                     && implementation.access == ast::Access::Public
-                    && implementation.ret == method.ret,
+                    && implementation.ret == source.ret,
                 "{}: error CSXX2018: '{class}.{}' must be a public instance method matching '{}'",
                 implementation.loc,
                 method.name,

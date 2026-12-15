@@ -9,8 +9,11 @@ use std::{
     mem,
 };
 
+mod constraints;
+mod dispatch;
 mod infer;
-pub(crate) use infer::Required;
+mod variance;
+pub(crate) use infer::{Required, fix};
 mod rewrite;
 #[cfg(test)]
 mod tests;
@@ -50,6 +53,13 @@ struct MethodScope {
 #[derive(Default)]
 pub(crate) struct Expansion {
     templates: Vec<Template>,
+    slot_shapes: HashMap<(String, usize, Vec<Type>), usize>,
+    slot: HashMap<usize, usize>,
+    dispatch: bool,
+    facts: HashMap<String, constraints::Facts>,
+    // A validation witness can be constrained to a parameter with no class
+    // layout, e.g. the conversion T -> U in a method with "where T : U".
+    pub(crate) witness_bounds: HashMap<String, HashSet<Type>>,
     scopes: HashMap<String, MethodScope>,
     type_templates: HashMap<String, usize>,
     classes: HashSet<String>,
@@ -124,6 +134,7 @@ impl Expansion {
     // cross-project references follow the same rules.
     fn collect(files: &mut [File]) -> Result<Self> {
         let mut this = Self::default();
+        this.index_bounds(files)?;
         let mut declared = HashSet::new();
         let classes: HashSet<_> = files
             .iter()
@@ -262,19 +273,25 @@ impl Expansion {
                 class.methods.push(method);
                 continue;
             }
+            let mut map = HashMap::new();
+            for (p, t) in params.iter().zip(types) {
+                if !method.type_params.contains(p) {
+                    map.insert(p.clone(), self.shape(t));
+                }
+            }
+            let signature = infer::signature(&method, &map);
             let name = &method.name;
             Self::check_params(&method.loc, name, &method.type_params)?;
             ensure!(
                 name != simple_name(class.name.split('<').next().unwrap())
-                    && signatures.insert(infer::signature(&method)),
+                    && signatures.insert(signature.clone()),
                 "{}: error CSXX2002: conflicting method '{name}'",
                 method.loc
             );
-            ensure!(
-                !class.interface && method.dispatch == crate::ast::Dispatch::Normal,
-                "{}: error CSXX2014: generic methods must be non-virtual and have a body",
-                method.loc
-            );
+            self.dispatch |= class.interface || method.dispatch != crate::ast::Dispatch::Normal;
+            let slot = self.slot_shapes.len();
+            let canonical = *self.slot_shapes.entry(signature).or_insert(slot);
+            self.slot.insert(self.templates.len(), canonical);
             let scope = self
                 .scopes
                 .entry(class.name.clone())
@@ -314,6 +331,9 @@ impl Expansion {
             "{loc}: error CSXX2014: '{base}' expects {} type arguments",
             params.len()
         );
+        if let Some(reason) = self.violation(id, &key.1) {
+            bail!("{loc}: error CSXX2014: {reason}");
+        }
         // Nested types can grow even if the number of templates is small.
         // Bound depth (Box<T>), spelling size (Pair<T,T>) and permutations.
         ensure!(
@@ -336,7 +356,7 @@ impl Expansion {
         if matches!(template.declaration, Declaration::Method { .. }) {
             // An overload such as F<T>(T) can have the same closed signature
             // as F<T>(int). Preserve template identity through specialization.
-            name.push_str(&format!("#{id}"));
+            name.push_str(&format!("#{}", self.slot[&id]));
         } else {
             self.depths.insert(name.clone(), depth);
             self.closed.insert(name.clone(), key.clone());
@@ -354,55 +374,76 @@ impl Expansion {
     }
 
     fn emit(&mut self, files: &mut [File]) -> Result<()> {
-        while let Some((id, types, name)) = self.pending.pop_front() {
-            let t = &self.templates[id];
-            let file = &mut files[t.file];
-            match &t.declaration {
-                Declaration::Struct(s) => {
-                    let mut s = s.clone();
-                    s.name = name;
-                    let params = mem::take(&mut s.type_params);
-                    Rewrite::new(self, "", &params, &types).fields(&mut s)?;
-                    file.structs.push(s);
-                }
-                Declaration::Class(c) => {
-                    let mut class = c.clone();
-                    class.name = name;
-                    let params = mem::take(&mut class.type_params);
-                    self.collect_methods(t.file, file.classes.len(), &mut class, &params, &types)?;
-                    Rewrite::new(self, &class.name, &params, &types).members(
-                        &mut class.interfaces,
-                        &mut class.fields,
-                        &mut class.methods,
-                    )?;
-                    file.classes.push(class);
-                }
-                Declaration::Method {
-                    class,
-                    method,
-                    context,
-                } => {
-                    let class = &mut file.classes[*class];
-                    let mut method = Method::clone(method);
-                    method.name = name;
-                    let mut params = mem::take(&mut method.type_params);
-                    let mut types = types;
-                    // Method parameters shadow enclosing type parameters.
-                    for (param, ty) in context {
-                        params.push(param.clone());
-                        types.push(ty.clone());
+        loop {
+            while let Some((id, types, name)) = self.pending.pop_front() {
+                let t = &self.templates[id];
+                let file = &mut files[t.file];
+                match &t.declaration {
+                    Declaration::Struct(s) => {
+                        let mut s = s.clone();
+                        s.name = name;
+                        let params = mem::take(&mut s.type_params);
+                        Rewrite::new(self, "", &params, &types).fields(&mut s)?;
+                        file.structs.push(s);
                     }
-                    Rewrite::new(self, &class.name, &params, &types).method(&mut method)?;
-                    class.methods.push(method);
+                    Declaration::Class(c) => {
+                        let mut class = c.clone();
+                        class.name = name;
+                        let params = mem::take(&mut class.type_params);
+                        self.collect_methods(
+                            t.file,
+                            file.classes.len(),
+                            &mut class,
+                            &params,
+                            &types,
+                        )?;
+                        Rewrite::new(self, &class.name, &params, &types)
+                            .constructors(&class.rules)
+                            .members(
+                                &mut class.interfaces,
+                                &mut class.fields,
+                                &mut class.methods,
+                            )?;
+                        file.classes.push(class);
+                    }
+                    Declaration::Method {
+                        class,
+                        method,
+                        context,
+                    } => {
+                        let class = &mut file.classes[*class];
+                        let mut method = Method::clone(method);
+                        method.name = name;
+                        let mut params = mem::take(&mut method.type_params);
+                        let mut types = types;
+                        let method_arity = params.len();
+                        // Method parameters shadow enclosing type parameters.
+                        for (param, ty) in context {
+                            params.push(param.clone());
+                            types.push(ty.clone());
+                        }
+                        Rewrite::new(self, &class.name, &params, &types)
+                            .constructors(
+                                class
+                                    .rules
+                                    .iter()
+                                    .filter(|r| !params[..method_arity].contains(&r.name)),
+                            )
+                            .constructors(&method.rules)
+                            .method(&mut method)?;
+                        class.methods.push(method);
+                    }
                 }
             }
+            self.complete_slots(files)?;
+            if self.pending.is_empty() {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 
-    // Check every declaration, including unused ones, against distinct opaque
-    // value types. They have no members, operators, conversions or null value.
-    // These checking-only structs and methods never reach LLVM.
+    // Check unused bodies against types exposing only the declared constraints.
+    // These validation-only declarations never reach LLVM.
     fn validate(mut self, mut files: Vec<File>) -> Result<()> {
         let mut checked = 0;
         while checked < self.templates.len() {
@@ -417,23 +458,8 @@ impl Expansion {
                 {
                     continue;
                 }
-                let (loc, _, params) = t.signature();
-                let loc = loc.clone();
-                let mut types = vec![];
-                for param in params {
-                    // Repeated specializations of one declaration share a marker.
-                    // An inner method parameter remains distinct from its owner.
-                    let name = format!("<{}:{}:{}:{param}>", t.file, loc.line, loc.column);
-                    if self.depths.insert(name.clone(), 0).is_none() {
-                        files[t.file].structs.push(Struct {
-                            loc: loc.clone(),
-                            name: name.clone(),
-                            type_params: vec![],
-                            fields: vec![],
-                        });
-                    }
-                    types.push(Type::Struct(name));
-                }
+                let loc = t.signature().0.clone();
+                let types = self.witnesses(id, &mut files)?;
                 self.request(id, types, &loc)?;
             }
             self.emit(&mut files)?;

@@ -1,0 +1,62 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+// All workers share cells, but no wrapper, root frame or GC header.
+int count = 0;
+long total = 0;
+string stamp = "ready";
+bool[] seen = new bool[32];
+int[] bins = new int[8];
+var jobs = new Task<int>[seen.Length];
+for (int i = 0; i < jobs.Length; i++) {
+    int slot = i;
+    jobs[i] = Task.Run(async () => {
+        await Task.Delay(slot % 3);
+        seen[slot] = true;
+        for (int n = 0; n < 100; n++) {
+            Interlocked.Increment(ref count);
+            Interlocked.Add(ref total, slot);
+            Interlocked.Increment(ref bins[slot % 8]);
+            stamp = "worker " + slot;
+            if (!stamp.Contains("worker ")) return -1;
+        }
+        return await Task.Run(() => slot + 10);
+    });
+}
+for (int i = jobs.Length - 1; i >= 0; i--) {
+    if (await jobs[i] != i + 10 || !seen[i]) return 1;
+}
+if (count != 3200 || total != 49600) return 2;
+foreach (var bin in bins) if (bin != 400) return 3;
+
+var source = new CancellationTokenSource();
+var token = source.Token;
+var fault = Task.Run(async () => {
+    try { await Task.Delay(60000, token); }
+    finally { Interlocked.Increment(ref count); }
+});
+source.Cancel();
+for (int i = 0; i < 2; i++) {
+    try { await fault; return 4; }
+    catch (OperationCanceledException ex) {}
+}
+if (count != 3201) return 5;
+var result = await Work.Start();
+if (result[0] != 42) return 6;
+for (int i = 0; i < 48; i++) Work.Start();
+Console.WriteLine("shared");
+return 0;
+
+static class Work {
+    // Both captures outlive the activation and can outlive the entire heap.
+    public static Task<int[]> Start() {
+        int[] values = new int[] { 40 };
+        int delta = 2;
+        return Task.Run(async () => {
+            await Task.Delay(1);
+            values[0] += delta;
+            return values;
+        });
+    }
+}

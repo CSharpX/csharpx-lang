@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.13 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.14 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -76,7 +76,7 @@ The emitter asks LLVM for the target stride of array elements. The runtime check
 
 A [by-reference argument](../src/sema/references.rs) can point into an object or array. The emitter keeps the original owner alive even if a later argument replaces the caller's last reference to that owner. The collector reads the current contents of managed reference parameters at safepoints. Managed local slots start zeroed so an `out` destination is safe to trace before the first assignment.
 
-[Explicit exceptions](../src/llvm/exceptions.rs) use a thread-local pending object pointer. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. An exception escaping a worker is saved for its waiter. Unhandled exceptions on the main thread terminate at the native entry point. Fatal runtime checks still exit immediately.
+[Explicit exceptions](../src/llvm/exceptions.rs) use a thread-local pending object pointer. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. An exception escaping a worker is saved for its waiter. Unhandled exceptions on the main thread terminate at the native entry point. The [fault emitter](../src/llvm/faults.rs) routes selected [native faults](runtime-faults.md) through the same handlers. Native array operations signal failure with a null result so successful accesses skip the pending-pointer load. A caught fault can allocate even if the successful loop body would never allocate. The analysis marks those loops for collection.
 
 The first collection is requested at 1 MiB of managed allocations. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
 
@@ -143,18 +143,18 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 ## Roadmap
 
-The 0.13 preview is an implementation milestone. The last column records work that remains open.
+The 0.14 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | Pattern tests, switch, conditional access, explicit exceptions, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
-| I/O | UTF-8 files, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Streaming, asynchronous file I/O and recoverable file errors |
+| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
+| I/O | UTF-8 files with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Streaming and asynchronous file I/O |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, cooperative cancellation, shared worker captures and atomic updates | Managed graph sharing, general synchronization and task combinators |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, cooperative cancellation, shared worker captures and atomic updates | Managed graph sharing, general synchronization and task combinators |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
-| Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
+| Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
 | Reuse and libraries | Namespaces, generic method inference, constraints, variance, generic virtual dispatch and source libraries | More contextual overloads and additional constraint forms |
 | Functions and queries | Named and multicast delegates, closures, worker lambdas, deferred LINQ, hash grouping, joins and multi-key sorting | Events, general async delegates and asynchronous streams |

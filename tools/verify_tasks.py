@@ -51,7 +51,8 @@ def main():
     if args.sanitize:
         checks = "address,undefined" if args.sanitize == "address" else "thread"
         flags.extend([f"-fsanitize={checks}", "-fno-sanitize-recover=all"])
-    env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128")
+    env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128",
+               CSXX_MAX_JOBS="65536", CSXX_QUEUE_TIMEOUT_MS="5000")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
         for name in ("small_heap", "listener", "tasks"):
             binary = Path(directory) / name
@@ -87,6 +88,7 @@ def main():
         if args.compiler:
             for name, expected in [
                 ("continuations", b"canceled\npreserved\ncomplete\n"),
+                ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
             ]:
                 verify_generated(args, sources, Path(directory), flags, env, name, expected)

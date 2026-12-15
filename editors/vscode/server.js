@@ -3,7 +3,7 @@
 
 // Standalone LSP 3.x server. Keep stdout exclusively for UTF-8 JSON-RPC frames.
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { complete, definition, signatureHelp } = require('./completion');
+const { complete, definition, hover, signatureHelp } = require('./completion');
 const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, contains } = require('./checks');
 
@@ -46,6 +46,10 @@ async function lookup(uri, position, method) {
     const root = roots.find(folder => contains(folder, file));
     const rows = options.checkOnSave === false ? [] : await symbols.read(file, root, options.compilerPath || 'csxx');
     if (method === 'textDocument/signatureHelp') return signatureHelp(text, offset, rows);
+    if (method === 'textDocument/hover') {
+        const value = hover(text, offset, rows);
+        return value ? { contents: { kind: 'plaintext', value } } : null;
+    }
     if (method === 'textDocument/definition') {
         const target = await location(definition(text, offset, rows), text, file);
         return target && { uri: pathToFileURL(target.file).href, range: target.range };
@@ -81,6 +85,7 @@ function dispatch({ id, method, params = {} }) {
                     completionProvider: { triggerCharacters: ['.'] },
                     signatureHelpProvider: { triggerCharacters: ['(', ',', '['] },
                     definitionProvider: true,
+                    hoverProvider: true,
                     positionEncoding: 'utf-16'
                 },
                 serverInfo: { name: 'CSharpX' }
@@ -100,6 +105,7 @@ function dispatch({ id, method, params = {} }) {
             if (uri.startsWith('file:')) checks.close(fileURLToPath(uri));
             return;
         case 'textDocument/completion':
+        case 'textDocument/hover':
         case 'textDocument/signatureHelp':
         case 'textDocument/definition':
             return lookup(uri, params.position, method)

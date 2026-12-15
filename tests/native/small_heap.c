@@ -36,6 +36,20 @@ int main(void) {
     assert(text->object.kind == GC_STRING && text->object.identity == 0);
     for (int i = 0; i <= text->bytes; ++i) assert(text->data[i] == 0);
 
+    // Text copy can skip clearing a recycled payload only when it writes
+    // every byte and restores the sentinel even after an embedded NUL.
+    const int32_t length = text->bytes;
+    memset(text->data, 0xff, (size_t)length + 1);
+    csxx_gc_collect(frame);
+    char sample[MAX_REUSE];
+    memset(sample, 'x', sizeof sample);
+    sample[1] = '\0';
+    Text *copy = csxx_string(sample, length);
+    assert(stress || (uintptr_t)copy == address);
+    assert(copy->object.kind == GC_STRING && !copy->object.identity);
+    assert(copy->bytes == length && copy->units == length);
+    assert(!memcmp(copy->data, sample, (size_t)length) && copy->data[length] == '\0');
+
     // Grow well beyond the cap, then keep just the original rooted key.
     for (size_t i = 0; i < 2 * min_interval / size; ++i) text_array(4);
     csxx_gc_collect(frame);

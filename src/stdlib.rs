@@ -47,6 +47,24 @@ const HTTP_TYPES: &[&str] = &[
     "System.Net.Http.HttpRequestException",
 ];
 
+const FAULT_TYPES: &[&str] = &[
+    "System.SystemException",
+    "System.ArithmeticException",
+    "System.DivideByZeroException",
+    "System.OverflowException",
+    "System.IndexOutOfRangeException",
+    "System.NullReferenceException",
+    "System.InvalidOperationException",
+    "System.FormatException",
+    "System.ArgumentException",
+    "System.ArgumentNullException",
+    "System.ArgumentOutOfRangeException",
+    "System.UnauthorizedAccessException",
+    "System.IO.IOException",
+    "System.IO.FileNotFoundException",
+    "System.Collections.Generic.KeyNotFoundException",
+];
+
 pub fn types() -> HashSet<String> {
     [
         LINQ,
@@ -79,7 +97,6 @@ pub fn types() -> HashSet<String> {
         "System.Linq.Unique",
         "System.Linq.Generator",
         "System.Linq.Reversed",
-        "System.InvalidOperationException",
         "System.Func",
         "System.Action",
         "System.Predicate",
@@ -102,6 +119,7 @@ pub fn types() -> HashSet<String> {
             .iter()
             .chain(JSON_TYPES)
             .chain(LISTENER_TYPES)
+            .chain(FAULT_TYPES)
             .copied(),
     )
     .map(str::to_owned)
@@ -123,17 +141,9 @@ pub fn collection(name: &str) -> bool {
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
-    let linq = [
-        LINQ,
-        GROUPING,
-        ORDERED,
-        LOOKUP,
-        SEQUENCE,
-        ITERATOR,
-        "System.InvalidOperationException",
-    ]
-    .iter()
-    .any(|name| required.contains(*name));
+    let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
+        .iter()
+        .any(|name| required.contains(*name));
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let tasks = http
@@ -198,6 +208,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
+            || name == EXCEPTION && FAULT_TYPES.iter().any(|ty| required.contains(*ty))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || listener && matches!(name, LISTENER | EXCEPTION)
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)

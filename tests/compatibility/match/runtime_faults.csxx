@@ -1,0 +1,46 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading.Tasks;
+
+int[] one = new int[1];
+int side = 0;
+try { one[2] = ++side; }
+catch (IndexOutOfRangeException e) { Console.WriteLine(side); }
+try { one[2] += ++side; }
+catch (IndexOutOfRangeException e) { Console.WriteLine(side); }
+try { Console.WriteLine(Compute.Divide(0)); }
+catch (ArithmeticException e) { Console.WriteLine("arithmetic"); }
+finally { Console.WriteLine("cleanup"); }
+try { Console.WriteLine(int.Parse("1.2")); }
+catch (FormatException e) { Console.WriteLine("format"); }
+try { Console.WriteLine(long.Parse("9223372036854775808")); }
+catch (OverflowException e) { Console.WriteLine("overflow"); }
+string missing = null;
+try { Console.WriteLine(missing.Length); }
+catch (NullReferenceException e) { Console.WriteLine("null"); }
+try { Console.WriteLine("abc".Substring(4)); }
+catch (ArgumentOutOfRangeException e) { Console.WriteLine("range"); }
+try { Console.WriteLine(File.ReadAllText("missing.txt")); }
+catch (FileNotFoundException e) { Console.WriteLine("missing"); }
+var values = new Dictionary<string, int>();
+try { Console.WriteLine(values["missing"]); }
+catch (KeyNotFoundException e) { Console.WriteLine("key"); }
+
+var job = Task.Run(() => Compute.Divide(0));
+Exception seen = null;
+for (int pass = 0; pass < 2; pass++)
+{
+    try { Console.WriteLine(await job); }
+    catch (DivideByZeroException e)
+    {
+        if (pass == 0) seen = e;
+        else Console.WriteLine(e == seen);
+    }
+}
+Console.WriteLine(Compute.Divide(2));
+
+static class Compute
+{
+    public static int Divide(int n) => 84 / n;
+}

@@ -10,6 +10,8 @@ struct Effects {
     allocates: bool,
     polls: bool,
     throws: bool,
+    faults: bool,
+    handles: bool,
     suspends: bool,
 }
 
@@ -19,6 +21,8 @@ impl Effects {
             allocates: self.allocates || other.allocates,
             polls: self.polls || other.polls,
             throws: self.throws || other.throws,
+            faults: self.faults || other.faults,
+            handles: self.handles || other.handles,
             suspends: self.suspends || other.suspends,
         }
     }
@@ -41,15 +45,11 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             .combine(expression(c, calls))
             .combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
-        ObjectField(obj, _) if obj.ty.shared_cell() && e.ty == Type::String => {
-            expression(obj, calls)
-        }
+        ObjectField(obj, _) | Length(obj) => expression(obj, calls),
         Unary(_, obj)
         | Field(obj, _)
-        | ObjectField(obj, _)
         | AsInterface(obj)
         | IsInstance(obj, _)
-        | Length(obj)
         | Borrow(obj)
         | Deref(obj)
         | Widen(obj) => {
@@ -68,11 +68,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 all.combine(expression(value, calls))
             })
         }
-        InstanceCall(id, receiver, args) => {
-            return calls[*id]
-                .combine(expression(receiver, calls))
-                .combine(expressions(args, calls));
-        }
+        InstanceCall(id, receiver, args) => calls[*id]
+            .combine(expression(receiver, calls))
+            .combine(expressions(args, calls)),
         CollectionInit(object, items) => {
             return items
                 .iter()
@@ -85,11 +83,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             index,
             get,
             ..
-        } => {
-            return calls[*get]
-                .combine(expression(receiver, calls))
-                .combine(expression(index, calls));
-        }
+        } => calls[*get]
+            .combine(expression(receiver, calls))
+            .combine(expression(index, calls)),
         Struct(fields) => {
             return fields.iter().fold(Effects::default(), |all, (_, value)| {
                 all.combine(expression(value, calls))
@@ -119,6 +115,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 if op.is_some() {
                     invoked = invoked.combine(calls[*get]);
                 }
+                invoked.faults = true;
                 invoked
                     .combine(expression(receiver, calls))
                     .combine(expression(index, calls))
@@ -135,6 +132,43 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     // function. Only the method containing an await becomes a coroutine.
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
+    // A fault can unwind through any number of otherwise pure helpers.
+    // Keep it separate from explicit throws so programs with no handler
+    // or worker boundary still use the direct fatal checks.
+    effects.faults |= match &e.kind {
+        Cell(..)
+        | Index(..)
+        | Length(_)
+        | Array(..)
+        | Matrix(..)
+        | ObjectField(..)
+        | InstanceCall(..)
+        | Item { .. } => true,
+        Binary(op, ..) | Assign { op: Some(op), .. } => matches!(op.as_str(), "/" | "%"),
+        Builtin(op, _) => matches!(
+            op,
+            Op::Spawn(_)
+                | Op::Ready
+                | Op::Delay
+                | Op::Sleep
+                | Op::Cancelled
+                | Op::Require(_)
+                | Op::Rank
+                | Op::Dimension
+                | Op::Abs
+                | Op::Parse
+                | Op::ReadFile
+                | Op::WriteFile { .. }
+                | Op::Trim
+                | Op::Split
+                | Op::Join
+                | Op::Contains
+                | Op::Replace
+                | Op::Substring
+                | Op::Hash
+        ),
+        _ => false,
+    };
     effects.allocates |= match &e.kind {
         Array(..) | Matrix(..) | NewObject { .. } => true,
         ObjectField(obj, _) => obj.ty.shared_cell() && e.ty == Type::String,
@@ -186,6 +220,7 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
     match s {
         Stmt::Throw(e) => Effects {
             throws: true,
+            faults: true,
             ..expression(e, calls)
         },
         Stmt::Try {
@@ -193,9 +228,13 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
             catches,
             finally,
         } => {
-            let effects = catches.iter().fold(statement(body, calls), |all, c| {
+            let mut effects = catches.iter().fold(statement(body, calls), |all, c| {
                 all.combine(statement(&c.body, calls))
             });
+            // Creating an exception allocates only on the exceptional
+            // edge. A loop can revisit that edge only through a handler.
+            effects.handles = true;
+            effects.allocates |= !catches.is_empty() && effects.faults;
             finally
                 .as_ref()
                 .map_or(effects, |s| effects.combine(statement(s, calls)))
@@ -222,6 +261,7 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
 
 #[derive(Default)]
 pub(super) struct Collector {
+    pub(super) recover: bool,
     effects: Vec<Effects>,
     // A field path descends only into inline structs. Classes and arrays are references,
     // even when their element type is a struct containing another array.
@@ -252,6 +292,7 @@ impl Collector {
                 break;
             }
         }
+        self.recover = program.tasks || self.effects.iter().any(|e| e.handles);
         for s in &program.structs {
             self.struct_paths(program, &s.name);
         }
@@ -296,7 +337,7 @@ impl Collector {
     }
 
     pub(super) fn throws(&self, id: usize) -> bool {
-        self.effects[id].throws
+        self.effects[id].throws || self.recover && self.effects[id].faults
     }
 
     pub(super) fn track(&mut self, slot: usize, t: &Type) {

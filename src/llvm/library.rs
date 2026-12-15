@@ -9,6 +9,8 @@ pub(super) const DECLARATIONS: &str = r#"
 @csxx_gc_due = external thread_local global i32
 @csxx_pending = external thread_local global ptr
 declare void @csxx_unhandled(ptr) noreturn
+declare void @csxx_enable_faults(ptr, i32)
+declare void @csxx_raise(i64, ptr) cold
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_concat(ptr, ptr)
 declare i32 @csxx_equal(ptr, ptr)
@@ -112,7 +114,68 @@ impl Emitter {
         use Builtin::*;
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
-        match op {
+        // Evaluate every argument before checking the receiver, as for
+        // ordinary instance calls. The address of an array element is
+        // checked when it is acquired, before evaluating later arguments.
+        if self.gc.recover {
+            match op {
+                Rank | Dimension | Trim | Split | Substring | Contains | Replace => {
+                    self.check_length(&values[0], &args[0].ty)
+                }
+                Join => self.check_null(
+                    &values[1],
+                    "System.ArgumentNullException",
+                    "null array reference",
+                ),
+                Await | Wait | Ready => self.check_null(
+                    &values[0],
+                    "System.NullReferenceException",
+                    "expected a task",
+                ),
+                Cancelled => self.check_null(
+                    &values[0],
+                    "System.NullReferenceException",
+                    "expected a cancellation token",
+                ),
+                Parse => self.check_null(
+                    &values[0],
+                    "System.ArgumentNullException",
+                    "null numeric input",
+                ),
+                Hash if args[0].ty.reference() => self.check_null(
+                    &values[0],
+                    "System.ArgumentNullException",
+                    "null dictionary key",
+                ),
+                Sleep | Delay => {
+                    let negative = self.value(format_args!("icmp slt i32 {}, 0", values[0]));
+                    self.fault_if(
+                        &negative,
+                        "System.ArgumentOutOfRangeException",
+                        "negative sleep duration",
+                    );
+                }
+                _ => {}
+            }
+            if matches!(op, Contains | Replace) {
+                self.check_null(
+                    &values[1],
+                    "System.ArgumentNullException",
+                    "null string reference",
+                );
+                if matches!(op, Replace) {
+                    let length =
+                        self.value(format_args!("call i32 @csxx_strlen(ptr {})", values[1]));
+                    let empty = self.value(format_args!("icmp eq i32 {length}, 0"));
+                    self.fault_if(
+                        &empty,
+                        "System.ArgumentException",
+                        "cannot replace an empty string",
+                    );
+                }
+            }
+        }
+        let operand = match op {
             NumericCast => {
                 if *result == Type::Float {
                     return self.value(format_args!("fptrunc double {} to float", values[0]));
@@ -155,7 +218,13 @@ impl Emitter {
                     .map(|(arg, value)| format!("{} {value}", ty(&arg.ty)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                self.value(format_args!("call ptr @csxx.spawn.{id}({params})"))
+                let task = self.value(format_args!("call ptr @csxx.spawn.{id}({params})"));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
             }
             Delay => {
                 self.suspend(None, &values[0]);
@@ -181,14 +250,14 @@ impl Emitter {
             Hash => self.hash_code(&args[0].ty, &values[0], false),
             Equal => self.equals(&args[0].ty, &values[0], &values[1]),
             DefaultValue => "zeroinitializer".to_owned(),
-            Require => {
+            Require(exception) => {
                 let ExprKind::String(message) = &args[1].kind else {
                     unreachable!("Require expects a literal diagnostic")
                 };
                 let failed = self.value(format_args!("xor i1 {}, true", values[0]));
                 let prefix = "CSharpX runtime error: ";
                 let reason = message.strip_prefix(prefix).unwrap_or(message);
-                self.fail_if(&failed, &format!("{prefix}{reason}"));
+                self.fault_if(&failed, exception, reason);
                 String::new()
             }
             Print { newline, stderr } => {
@@ -344,7 +413,11 @@ impl Emitter {
                 };
                 let v = &values[0];
                 let overflow = self.value(format_args!("icmp eq {t} {v}, {min}"));
-                self.fail_if(&overflow, "CSharpX runtime error: absolute value overflow");
+                self.fault_if(
+                    &overflow,
+                    "System.OverflowException",
+                    "absolute value overflow",
+                );
                 let neg = self.value(format_args!("icmp slt {t} {v}, 0"));
                 let abs = self.value(format_args!("sub {t} 0, {v}"));
                 self.value(format_args!("select i1 {neg}, {t} {abs}, {t} {v}"))
@@ -357,6 +430,15 @@ impl Emitter {
                     values[0], values[1]
                 ))
             }
+        };
+        if self.gc.recover
+            && matches!(
+                op,
+                Dimension | Substring | Parse | ReadFile | WriteFile { .. }
+            )
+        {
+            self.check_exception();
         }
+        operand
     }
 }

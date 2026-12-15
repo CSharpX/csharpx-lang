@@ -174,13 +174,15 @@ static _Thread_local struct {
     int enabled;
 } reuse;
 
-static Object *new_object(size_t size, uint16_t kind) {
+static Object *new_object(size_t size, uint16_t kind, int copying_text) {
     if (size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size]) {
         Object *object = reuse.heads[size];
         reuse.heads[size] = object->next;
         reuse.retained -= size;
-        // Clear the whole allocation, even when the new type is different.
-        memset(object, 0, size);
+        // Only copy_text writes the full payload before the next safepoint.
+        // It appends the NUL itself. All other objects start fully zeroed.
+        if (copying_text) memset(object, 0, sizeof(Text));
+        else memset(object, 0, size);
         return object;
     }
     return calloc(1, size);
@@ -229,7 +231,7 @@ static int enabled(const char *name) {
 }
 
 // Allocation requests a collection. Only compiler-inserted safepoints run one.
-static void *allocate(size_t size, uint16_t kind) {
+static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
     if (!threshold) {
         if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
         threshold = min_interval;
@@ -240,7 +242,7 @@ static void *allocate(size_t size, uint16_t kind) {
         reuse.enabled = !stress;
     }
     if (size > SIZE_MAX - bytes) FAIL("allocation too large");
-    Object *object = new_object(size, kind);
+    Object *object = new_object(size, kind, copying_text);
     if (!object) FAIL("out of memory");
     object->next = heap;
     object->size = size;
@@ -251,6 +253,10 @@ static void *allocate(size_t size, uint16_t kind) {
     if (bytes > peak) peak = bytes;
     if (stress || bytes >= threshold) csxx_gc_due = 1;
     return object;
+}
+
+static void *allocate(size_t size, uint16_t kind) {
+    return allocate_storage(size, kind, 0);
 }
 
 static void mark(Object *object) {
@@ -326,8 +332,46 @@ void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
     return instance;
 }
 
+// Mirrored by NATIVE_FAULTS in src/llvm/faults.rs. The immutable table
+// is installed by main before any worker starts. A bare runtime or program
+// without a handler retains the original process-level diagnostics.
+typedef enum {
+    FAULT_NULL, FAULT_INDEX, FAULT_OVERFLOW, FAULT_RANGE, FAULT_FORMAT,
+    FAULT_NULL_ARGUMENT, FAULT_ARGUMENT, FAULT_IO, FAULT_NOT_FOUND, FAULT_ACCESS,
+    FAULT_COUNT
+} FaultKind;
+
+static const uint64_t *fault_tags;
+static const int64_t fault_layout[] = {1, 0};
+
+void csxx_enable_faults(const uint64_t *tags, int32_t count) {
+    if (!tags || count != FAULT_COUNT) FAIL("invalid runtime fault table");
+    fault_tags = tags;
+}
+
+void csxx_raise(uint64_t tag, void *message) {
+    // Runtime exception classes add no fields to Exception.Message.
+    // Allocation cannot poll here. The next safepoint traces csxx_pending.
+    Instance *exception = csxx_object(sizeof message, fault_layout, tag);
+    memcpy(exception->data, &message, sizeof message);
+    csxx_pending = exception;
+}
+
+void *csxx_string(const char *data, int64_t size);
+
+static void runtime_fault(FaultKind kind, const char *reason) {
+    if (!fault_tags) {
+        fputs("CSharpX runtime error: ", stderr);
+        csxx_fail(reason);
+    }
+    csxx_raise(fault_tags[kind], csxx_string(reason, (int64_t)strlen(reason)));
+}
+
 void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
-    if (length < 0) FAIL("negative array length");
+    if (length < 0) {
+        runtime_fault(FAULT_OVERFLOW, "negative array length");
+        return NULL;
+    }
     if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array)) / (size_t)element_size)
         FAIL("invalid array size");
     Array *array = allocate(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY);
@@ -344,9 +388,15 @@ void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
 // Rectangular arrays share the same contiguous element storage and GC
 // descriptor. Preserve both extents even when one of them is zero.
 void *csxx_matrix(int32_t rows, int32_t columns, int64_t element_size, const int64_t *layout) {
-    if (rows < 0 || columns < 0) FAIL("negative array length");
+    if (rows < 0 || columns < 0) {
+        runtime_fault(FAULT_OVERFLOW, "negative array length");
+        return NULL;
+    }
     int64_t count = (int64_t)rows * columns;
-    if (count > INT32_MAX) FAIL("array length overflow");
+    if (count > INT32_MAX) {
+        runtime_fault(FAULT_OVERFLOW, "array length overflow");
+        return NULL;
+    }
     Array *array = csxx_array((int32_t)count, element_size, layout);
     array->rank = 2;
     array->rows = rows;
@@ -367,14 +417,24 @@ int32_t csxx_rank(void *value) {
 int32_t csxx_dimension(void *value, int32_t axis) {
     Array *array = value;
     int32_t rank = csxx_rank(value);
-    if ((uint32_t)axis >= (uint32_t)rank) FAIL("array dimension out of bounds");
+    if ((uint32_t)axis >= (uint32_t)rank) {
+        runtime_fault(FAULT_INDEX, "array dimension out of bounds");
+        return 0;
+    }
     if (rank == 1) return array->length;
     return axis == 0 ? array->rows : array->columns;
 }
 
 void *csxx_at(void *value, int32_t index, int64_t element_size) {
     Array *array = value;
-    if ((uint32_t)index >= (uint32_t)csxx_length(array)) FAIL("array index out of bounds");
+    if (!array) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return NULL;
+    }
+    if ((uint32_t)index >= (uint32_t)array->length) {
+        runtime_fault(FAULT_INDEX, "array index out of bounds");
+        return NULL;
+    }
     if (element_size != array->stride) FAIL("array element size mismatch");
 #ifdef CSXX_TASKS
     array = array_storage(array);
@@ -384,10 +444,17 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
 
 void *csxx_at2(void *value, int32_t row, int32_t column, int64_t element_size) {
     Array *array = value;
-    if (csxx_rank(array) != 2) FAIL("array rank mismatch");
+    if (!array) {
+        runtime_fault(FAULT_NULL, "null array reference");
+        return NULL;
+    }
+    if (array->rank != 2) FAIL("array rank mismatch");
     if ((uint32_t)row >= (uint32_t)array->rows ||
         (uint32_t)column >= (uint32_t)array->columns)
-        FAIL("array index out of bounds");
+        {
+        runtime_fault(FAULT_INDEX, "array index out of bounds");
+        return NULL;
+    }
     // Both coordinates are in range and rows * columns fits in int32_t.
     return csxx_at(array, row * array->columns + column, element_size);
 }
@@ -434,6 +501,17 @@ static Text *new_text(int64_t bytes) {
     return text;
 }
 
+// Only for validated byte ranges with an already known UTF-16 length.
+// A recycled object may contain arbitrary old bytes until the copy finishes.
+static Text *copy_text(const char *data, int32_t bytes, int32_t units) {
+    Text *text = allocate_storage(sizeof(Text) + (size_t)bytes + 1, GC_STRING, 1);
+    text->bytes = bytes;
+    text->units = units;
+    if (bytes) memcpy(text->data, data, (size_t)bytes);
+    text->data[bytes] = '\0';
+    return text;
+}
+
 static Text *decode_utf8(const char *data, int64_t size, int required) {
     if (size < 0 || size > INT32_MAX) FAIL("invalid string size");
     if (size && !data) FAIL("null string data");
@@ -443,10 +521,7 @@ static Text *decode_utf8(const char *data, int64_t size, int required) {
         if (required) csxx_fail(error);
         return NULL;
     }
-    Text *text = new_text(size);
-    text->units = units;
-    if (size) memcpy(text->data, data, (size_t)size);
-    return text;
+    return copy_text(data, (int32_t)size, units);
 }
 
 void *csxx_string(const char *data, int64_t size) {
@@ -506,7 +581,10 @@ static int32_t advance_units(const Text *text, int32_t offset, int32_t units) {
     while (units > 0) {
         int width = scalar_width((unsigned char)text->data[offset]);
         units -= width == 4 ? 2 : 1;
-        if (units < 0) FAIL("substring splits a UTF-16 surrogate pair");
+        if (units < 0) {
+            runtime_fault(FAULT_RANGE, "substring splits a UTF-16 surrogate pair");
+            return -1;
+        }
         offset += width;
     }
     return offset;
@@ -514,20 +592,25 @@ static int32_t advance_units(const Text *text, int32_t offset, int32_t units) {
 
 static Text *slice(Text *text, int32_t start, int32_t end, int32_t units) {
     if (start == 0 && end == text->bytes) return text;
-    Text *result = new_text(end - start);
-    result->units = units;
-    memcpy(result->data, text->data + start, (size_t)result->bytes);
-    return result;
+    return copy_text(text->data + start, end - start, units);
 }
 
 void *csxx_substring(void *value, int32_t start, int32_t count, int32_t has_count) {
     Text *text = value;
     int32_t length = csxx_strlen(text);
-    if (start < 0 || start > length) FAIL("substring start out of range");
+    if (start < 0 || start > length) {
+        runtime_fault(FAULT_RANGE, "substring start out of range");
+        return NULL;
+    }
     if (!has_count) count = length - start;
-    if (count < 0 || count > length - start) FAIL("substring length out of range");
+    if (count < 0 || count > length - start) {
+        runtime_fault(FAULT_RANGE, "substring length out of range");
+        return NULL;
+    }
     int32_t first = advance_units(text, 0, start);
+    if (first < 0) return NULL;
     int32_t last = count == length - start ? text->bytes : advance_units(text, first, count);
+    if (last < 0) return NULL;
     return slice(text, first, last, count);
 }
 
@@ -609,6 +692,19 @@ static int32_t find_match(const Search *s, int32_t start) {
 
 static int32_t match_count(const Search *s, int32_t *hits, int32_t capacity) {
     int32_t count = 0;
+    if (s->needle->bytes == 1) {
+        const char *data = s->text->data;
+        const char *end = data + s->text->bytes;
+        const char *p = data;
+        while (p < end) {
+            p = memchr(p, s->needle->data[0], (size_t)(end - p));
+            if (!p) break;
+            if (count < capacity) hits[count] = (int32_t)(p - data);
+            ++count;
+            ++p;
+        }
+        return count;
+    }
     for (int32_t i = 0; i < s->text->bytes;) {
         int32_t hit = find_match(s, i);
         if (hit == s->text->bytes) break;
@@ -659,13 +755,13 @@ void *csxx_split(void *value, void *separator) {
             parts[i] = empty;
         } else if (text->bytes == text->units) {
             // Every byte of an ASCII string already represents one unit.
-            parts[i] = slice(text, start, hit, hit - start);
+            parts[i] = copy_text(text->data + start, hit - start, hit - start);
         } else {
             parts[i] = csxx_string(text->data + start, hit - start);
         }
         if (i < count) start = hit + sep->bytes;
     }
-    free(s.prefix);
+    if (s.prefix) free(s.prefix);
     return array;
 }
 
@@ -791,6 +887,18 @@ static int parse_integer(Text *text, int32_t bits, int64_t *result) {
     if (!text || (bits != 32 && bits != 64)) return INTEGER_INVALID;
     const unsigned char *p = (const unsigned char *)text->data;
     const unsigned char *end = p + text->bytes;
+    // Up to nine unsigned decimal digits always fit both target widths.
+    // Only accept a complete field, preserving all sign and suffix checks.
+    if (text->bytes > 0 && text->bytes <= 9) {
+        uint32_t value = 0;
+        const unsigned char *cursor = p;
+        while (cursor < end && (unsigned)(*cursor - '0') < 10)
+            value = value * 10 + (*cursor++ - '0');
+        if (cursor == end) {
+            *result = value;
+            return INTEGER_OK;
+        }
+    }
     while (p < end && number_space(*p)) ++p;
     int negative = p < end && *p == '-';
     if (negative || (p < end && *p == '+')) ++p;
@@ -817,8 +925,14 @@ static int parse_integer(Text *text, int32_t bits, int64_t *result) {
 int64_t csxx_parse_i64(void *value, int32_t bits) {
     int64_t number;
     int status = parse_integer(value, bits, &number);
-    if (status == INTEGER_INVALID) FAIL("invalid integer");
-    if (status == INTEGER_OVERFLOW) FAIL("integer out of range");
+    if (status == INTEGER_INVALID) {
+        runtime_fault(FAULT_FORMAT, "invalid integer");
+        return 0;
+    }
+    if (status == INTEGER_OVERFLOW) {
+        runtime_fault(FAULT_OVERFLOW, "integer out of range");
+        return 0;
+    }
     return number;
 }
 
@@ -843,16 +957,34 @@ int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
     return status == INTEGER_OK;
 }
 
+static int number_word(const char *s, const char *word) {
+    while (*word) {
+        if (tolower((unsigned char)*s++) != *word++) return 0;
+    }
+    return end_of_number(s);
+}
+
 double csxx_parse_double(void *value) {
     Text *text = value;
-    if (!c_string(text)) FAIL("invalid floating-point number");
+    if (!c_string(text)) {
+        runtime_fault(FAULT_FORMAT, "invalid floating-point number");
+        return 0;
+    }
     const char *s = text->data;
     while (isspace((unsigned char)*s)) ++s;
     if (*s == '+' || *s == '-') ++s;
-    if (*s == '0' && (s[1] == 'x' || s[1] == 'X')) FAIL("invalid floating-point number");
+    // strtod also accepts hex floats, abbreviated infinities and NaN payloads.
+    if ((*s == '0' && (s[1] == 'x' || s[1] == 'X')) ||
+        (isalpha((unsigned char)*s) && !number_word(s, "nan") && !number_word(s, "infinity"))) {
+        runtime_fault(FAULT_FORMAT, "invalid floating-point number");
+        return 0;
+    }
     char *end;
     double number = strtod(text->data, &end);
-    if (end == text->data || !end_of_number(end)) FAIL("invalid floating-point number");
+    if (end == text->data || !end_of_number(end)) {
+        runtime_fault(FAULT_FORMAT, "invalid floating-point number");
+        return 0;
+    }
     return number;
 }
 
@@ -992,7 +1124,8 @@ _Noreturn void csxx_unhandled(void *value) {
     Text *message;
     memcpy(&message, exception->data, sizeof message);
     CSXX_LOCK(stderr);
-    fputs(message ? "Unhandled exception: " : "Unhandled exception", stderr);
+    if (exception->layout == fault_layout) fputs("CSharpX runtime error: ", stderr);
+    else fputs(message ? "Unhandled exception: " : "Unhandled exception", stderr);
     fflush(stderr);
     print_text(stderr, message, 1);
     CSXX_UNLOCK(stderr);
@@ -1019,6 +1152,68 @@ static void append_bytes(Buffer *buf, const void *bytes, size_t count) {
     buf->size += count;
 }
 
+#ifndef CSXX_NATIVE_INPUT
+// Only regular files can be read ahead. Pipes and terminals may need to
+// produce a line immediately, even if the other end stays open. Programs
+// linked with native sources must leave subsequent bytes available to stdio.
+static int regular_input(void) {
+#ifdef _WIN32
+    return !wide_input && GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_DISK;
+#else
+    struct stat status;
+    return !fstat(fileno(stdin), &status) && S_ISREG(status.st_mode);
+#endif
+}
+
+// The stream lock protects the entire cursor, including a CR at the end
+// of a block. Never store a managed pointer in the shared input buffer.
+static Text *read_regular_line(void) {
+    static char block[16384];
+    static size_t cursor, end;
+    static int after_cr, has_cr;
+    Buffer buf = {0};
+    for (;;) {
+        if (cursor == end) {
+            cursor = 0;
+            end = fread(block, 1, sizeof block, stdin);
+            if (ferror(stdin)) FAIL("console read failed");
+            if (!end) {
+                if (!buf.size) return NULL;
+                break;
+            }
+            has_cr = memchr(block, '\r', end) != NULL;
+        }
+        if (after_cr) {
+            after_cr = 0;
+            if (block[cursor] == '\n') {
+                ++cursor;
+                continue;
+            }
+        }
+
+        size_t start = cursor;
+        if (has_cr) {
+            while (cursor < end && block[cursor] != '\r' && block[cursor] != '\n')
+                ++cursor;
+        } else {
+            const char *lf = memchr(block + cursor, '\n', end - cursor);
+            cursor = lf ? (size_t)(lf - block) : end;
+        }
+        size_t length = cursor - start;
+        if (cursor < end) {
+            after_cr = block[cursor++] == '\r';
+            if (!buf.size) return csxx_string(block + start, (int64_t)length);
+            append_bytes(&buf, block + start, length);
+            break;
+        }
+        append_bytes(&buf, block + start, length);
+    }
+    Text *line = csxx_string(buf.data, (int64_t)buf.size);
+    free(buf.data);
+    return line;
+}
+#endif
+
 static int next_input(void) {
 #ifdef _WIN32
     if (wide_input) {
@@ -1035,6 +1230,11 @@ static int next_input(void) {
 static void *read_line(void) {
 #ifdef _WIN32
     init_streams();
+#endif
+#ifndef CSXX_NATIVE_INPUT
+    static int regular = -1;
+    if (regular < 0) regular = regular_input();
+    if (regular) return read_regular_line();
 #endif
     // Consume an optional LF on the next read. A lone CR can end a line
     // without blocking on another character.
@@ -1100,18 +1300,27 @@ int32_t csxx_file_exists(void *name) {
 }
 
 static FILE *open_file(const Text *path, char mode) {
-    if (!c_string(path) || !path->bytes) FAIL("invalid file path");
+    if (!c_string(path) || !path->bytes) {
+        runtime_fault(path ? FAULT_ARGUMENT : FAULT_NULL_ARGUMENT, "invalid file path");
+        return NULL;
+    }
 #ifdef _WIN32
     wchar_t *wide = to_wide(path);
     wchar_t options[] = {(wchar_t)mode, L'b', 0};
     FILE *file = _wfopen(wide, options);
+    int code = errno;
     free(wide);
 #else
     char options[] = {mode, 'b', 0};
     FILE *file = fopen(path->data, options);
+    int code = errno;
 #endif
-    if (!file) {
-        fprintf(stderr, "CSharpX runtime error: cannot open '%s' (errno %d)\n", path->data, errno);
+    if (!file && fault_tags) {
+        if (code == ENOENT && mode == 'r') runtime_fault(FAULT_NOT_FOUND, "File not found.");
+        else if (code == EACCES || code == EPERM) runtime_fault(FAULT_ACCESS, "File access denied.");
+        else runtime_fault(FAULT_IO, "Cannot open file.");
+    } else if (!file) {
+        fprintf(stderr, "CSharpX runtime error: cannot open '%s' (errno %d)\n", path->data, code);
         terminate_runtime();
     }
     return file;
@@ -1119,20 +1328,27 @@ static FILE *open_file(const Text *path, char mode) {
 
 void *csxx_read_file(void *path) {
     FILE *file = open_file(path, 'r');
+    if (!file) return NULL;
     Buffer buf = {0};
     char chunk[8192];
     size_t n;
     while ((n = fread(chunk, 1, sizeof chunk, file))) append_bytes(&buf, chunk, n);
     int failed = ferror(file);
-    if (fclose(file) || failed) FAIL("file read failed");
+    if (fclose(file) || failed) {
+        free(buf.data);
+        runtime_fault(FAULT_IO, "file read failed");
+        return NULL;
+    }
     size_t bom = buf.size >= 3 && !memcmp(buf.data, "\xEF\xBB\xBF", 3) ? 3 : 0;
-    Text *text = csxx_string(bom ? buf.data + bom : buf.data, (int64_t)(buf.size - bom));
+    Text *text = decode_utf8(bom ? buf.data + bom : buf.data, (int64_t)(buf.size - bom), !fault_tags);
     free(buf.data);
+    if (!text) runtime_fault(FAULT_IO, "invalid UTF-8 file contents");
     return text;
 }
 
 void csxx_write_file(void *path, void *contents, int32_t append) {
     FILE *file = open_file(path, append ? 'a' : 'w');
+    if (!file) return;
     int ok = write_text(file, contents);
-    if (fclose(file) || !ok) FAIL("file write failed");
+    if (fclose(file) || !ok) runtime_fault(FAULT_IO, "file write failed");
 }

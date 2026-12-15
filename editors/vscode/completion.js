@@ -9,7 +9,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'System.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -45,16 +45,11 @@ const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
 const globals = [
     ...keywords.split(' ').map(word => item(word, 'Keyword', 'CSharpX keyword')),
-    item('System', 'Module', 'Namespace'),
-    ...['Console', 'File', 'Math'].map(name => item(name, 'Class', 'Standard library')),
     item('args', 'Variable', 'string[]')
 ];
 const members = new Map([
-    ['System', [item('IO', 'Module'), item('Console', 'Class'), item('Math', 'Class')]],
-    ['IO', [item('File', 'Class')]],
     ['Console', [method('ReadLine()', 'string'), ...methods('Write(value)', 'WriteLine(value)'), property('Error', 'Standard error')]],
     ['Console.Error', methods('Write(value)', 'WriteLine(value)')],
-    ['File', [method('ReadAllText(path)', 'string'), ...methods('WriteAllText(path, contents)', 'AppendAllText(path, contents)', 'Exists(path)')]],
     ['Math', methods('Sqrt(value)', 'Abs(value)', 'Min(x, y)', 'Max(x, y)')],
     ...['double', 'float', 'Double', 'Single'].map(type => [type, methods('Parse(text)')])
 ]);
@@ -150,7 +145,7 @@ function chain(text, depth = 0) {
     return parts.reverse();
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall } = {}) {
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception } = {}) {
     const types = new Map();
     const namespaces = new Map();
     const visible = new Map(globals.map(entry => [entry.label, entry]));
@@ -158,6 +153,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (!namespaces.has(namespace)) namespaces.set(namespace, new Map());
         namespaces.get(namespace).set(entry.label, entry);
     }
+    for (const name of ['Console', 'Math']) add('System', item(name, 'Class', 'Standard library'));
     const rows = [...library, ...project, ...buffer.rows];
     for (const row of rows) {
         const kind = typeKinds.get(row.kind);
@@ -182,7 +178,11 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         else owner.members.push(row);
     }
     for (const ns of buffer.imports) {
-        for (const [name, entry] of namespaces.get(ns) || []) visible.set(name, entry);
+        for (const [name, entry] of namespaces.get(ns) || []) {
+            // A using directive imports the types in a namespace, not its child namespaces.
+            if (entry.namespace && ns && ns !== buffer.namespace && !buffer.namespace.startsWith(ns + '.')) continue;
+            visible.set(name, entry);
+        }
     }
 
     const { resolve, resultType, lineage, accessible, base } = hierarchy(types, visible, buffer);
@@ -351,15 +351,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         for (const part of parts) {
             const { name, indexed, called, generic } = part;
             path = qualify(path, name);
-            const builtin = members.get(path.replace(/^System\.(?:IO\.)?/, ''));
+            const builtin = members.get(path.replace(/^System\./, ''));
             let current = name === '"' ? { type: 'string' } : entries.get(name);
             if (builtin && !current?.symbol) {
                 entries = new Map(builtin.map(entry => [entry.label, entry]));
-                if (path === 'System') {
-                    for (const [key, value] of namespaces.get('System')) entries.set(key, value);
-                }
                 continue;
             }
+            // Keep inferring chains in a scratch buffer before the import is typed.
+            if (!current && path === 'File') current = namespaces.get('System.IO').get('File');
             if (!current) return missing;
             if (current.namespace) {
                 entries = namespaces.get(current.namespace);
@@ -521,7 +520,11 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
     const parts = receiver ? chain(receiver) : [];
     if (receiver && !parts.length) return [];
-    const result = [...follow(parts, indexer).entries.values()];
+    let result = [...follow(parts, indexer).entries.values()];
+    if (exception) {
+        result = result.filter(entry => entry.kind === 'Module' || (entry.kind === 'Class' && entry.type &&
+            lineage(entry.type, '').some(base => base.type === 'System.Exception')));
+    }
     if (runCall) {
         const target = chain(buffer.code.slice(0, runCall.end));
         if (target.pop()?.name === 'Run' && follow(target).entries.get('Run')?.workerType) {
@@ -558,7 +561,11 @@ function lookup(buffer, offset, project, exact) {
     const overriding = !exact && !receiver && /\boverride(?:\s+[\p{L}\p{N}_@.<>[\],]+)?$/u.test(left);
     const runCall = /\bRun\s*\((?:\s*(?:static\s*)?\(\s*\)\s*=>)?[@\p{L}\p{N}_.\s]*$/u.test(left)
         && activeCall(buffer.code, offset);
-    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall });
+    const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
+    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall, exception });
+    if (!exact && /\busing(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left)) {
+        entries = entries.filter(entry => entry.kind === 'Module');
+    }
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
             (e.kind === 'Class' && e.symbol && e.label !== buffer.owner && !e.symbol.sealed && !e.symbol.static));
@@ -586,7 +593,9 @@ function indexer(buffer, offset, project) {
     return candidates(buffer, project, receiver, { indexer: true }).find(entry => entry.kind === 'Indexer');
 }
 
-function definition(source, offset, project = []) {
+// Hover and navigation must select the same overload and declaring type,
+// including inherited members on the inferred receiver.
+function entryAt(source, offset, project) {
     const buffer = scan(source, offset);
     if (!buffer) return;
     if (buffer.code[offset] === '[') {
@@ -594,16 +603,32 @@ function definition(source, offset, project = []) {
         if (target) {
             const options = overloads(target);
             const args = argumentsAt(source, buffer.code, offset);
-            return options[bestOverload(options, args, buffer.locals)].symbol;
+            return options[bestOverload(options, args, buffer.locals)];
         }
     }
     const [entry] = lookup(buffer, offset, project, true);
-    if (!entry?.overloads?.length) return entry?.symbol;
+    if (!entry?.overloads?.length) return entry;
     const suffix = /^[@\p{L}\p{N}_]*\s*(?:(<[^;()]+>)\s*)?\(/u.exec(buffer.code.slice(offset));
-    if (!suffix) return entry.symbol;
+    if (!suffix) return entry;
     const args = argumentsAt(source, buffer.code, offset + suffix[0].length - 1);
     const options = overloads(entry, suffix[1], args);
-    return options[bestOverload(options, args, buffer.locals)].symbol;
+    return options[bestOverload(options, args, buffer.locals)];
+}
+
+function definition(source, offset, project = []) {
+    return entryAt(source, offset, project)?.symbol;
+}
+
+function hover(source, offset, project = []) {
+    const entry = entryAt(source, offset, project);
+    if (!entry || entry.kind === 'Keyword') return;
+    const { detail, kind, label, symbol } = entry;
+    if (kind === 'Module') return 'namespace ' + entry.namespace;
+    if (kind === 'Variable') return detail + ' ' + label;
+    if (symbol?.owner && (kind === 'Property' || kind === 'Field')) {
+        return detail + ' ' + qualify(symbol.namespace, symbol.owner) + '.' + label;
+    }
+    return detail;
 }
 
 function signatureHelp(source, offset, project = []) {
@@ -630,4 +655,4 @@ function signatureHelp(source, offset, project = []) {
         activeParameter: Math.max(0, values.length - 1) };
 }
 
-module.exports = { complete, definition, signatureHelp };
+module.exports = { complete, definition, hover, signatureHelp };

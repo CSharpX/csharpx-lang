@@ -21,11 +21,13 @@ outputs, exit codes and diagnostic IDs.
 
 | Group | Coverage | Expected result |
 | --- | --- | --- |
-| [match](match) | Evaluation order and wrapping, CLI arguments, recursion, constrained generic dispatch and variance, generic method inference, enum constants and flags, delegate invocation lists, closures across suspension, deferred LINQ queries, grouping, joins and stable sorting, struct copies, reference parameters, virtual dispatch, interpolation, UTF-16 and embedded NUL, patterns and switch guards, conditional evaluation, nullable reference annotations, rectangular arrays, collections, JSON, worker captures, atomic updates, awaited tasks and cancellation | Roslyn matches the recorded output. Both native Debug and Release executables match Roslyn. |
-| [reject](reject) | Syntax, switch fallthrough, skipped writes, local and `out` assignment, ambiguous calls, narrowing, overflow, invalid captures, lambda arity, nested output inference, incorrect query type arguments, writes to iteration variables and `await` in a synchronous method | Each compiler rejects the source with its recorded error ID. |
+| [match](match) | Evaluation order and wrapping, CLI arguments, recursion, constrained generic dispatch and variance, generic method inference, enum constants and flags, delegate invocation lists, closures across suspension, deferred LINQ queries, grouping, joins and stable sorting, struct copies, reference parameters, virtual dispatch, interpolation, UTF-16 and embedded NUL, patterns and switch guards, conditional evaluation, nullable reference annotations, rectangular arrays, collections, JSON, worker captures, atomic updates, awaited tasks, typed runtime faults and cancellation | Roslyn matches the recorded output. Both native Debug and Release executables match Roslyn. |
+| [reject](reject) | Syntax, unreachable exception handlers, switch fallthrough, skipped writes, local and `out` assignment, ambiguous calls, narrowing, overflow, invalid captures, lambda arity, nested output inference, incorrect query type arguments, writes to iteration variables and `await` in a synchronous method | Each compiler rejects the source with its recorded error ID. |
 | [unsupported](unsupported) | Record declarations | Roslyn compiles and runs the program. `csxx check` reports the recorded error. These are known gaps. |
 
-Runtime comparisons include the exit status and both output streams as bytes.
+The oracle runs with invariant globalization for reproducible numeric
+parsing and formatting across hosts. This suite does not test localized
+number formats. Runtime comparisons include the exit status and both output streams as bytes.
 On Windows the runner converts CRLF pairs to LF. Default inputs and standard
 error are empty and the default exit code is zero. The task fixture observes
 results and a caught exception without relying on scheduling order. The

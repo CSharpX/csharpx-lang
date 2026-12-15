@@ -1,0 +1,52 @@
+using System;
+using System.Threading.Tasks;
+
+for (int i = 0; i < 32; i++)
+{
+    var job = Work.Fault(i);
+    Exception saved = null;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        try { await job; return 1; }
+        catch (FormatException error)
+        {
+            if (error.Message == null || error.Message.Length == 0) return 2;
+            if (pass == 0) saved = error;
+            else if (saved != error) return 3;
+        }
+    }
+}
+Console.WriteLine("recovered");
+return 0;
+
+static class Work
+{
+    public static async Task<int> Fault(int i)
+    {
+        try
+        {
+            return int.Parse("invalid " + i);
+        }
+        catch (FormatException original)
+        {
+            await Task.Delay(1);
+            throw;
+        }
+        finally
+        {
+            // The original exception must stay live while a second one is
+            // handled and the cleanup frame is suspended or moved to a worker.
+            try { Divide(0); }
+            catch (ArithmeticException secondary)
+            {
+                for (int n = 0; n < 10; n++)
+                {
+                    string[] discard = new string[] { secondary.Message + n };
+                }
+                await Task.Delay(1);
+            }
+        }
+    }
+
+    public static int Divide(int divisor) => 1 / divisor;
+}

@@ -1,5 +1,6 @@
 {
   "match": {
+    "parse_faults": { "stdout": "invalid\ninvalid\ninvalid\ninvalid\ninvalid\ninvalid\n125\nNaN\nInfinity\n" },
     "linq_report": { "stdout": "2:2\n1:2\n3:1\n39\n2=abcd,1=ab,3=xyz\n2:ab,2:cd,1:a,1:b,4:?\n2:ab,1:a,2:cd,0:xyz,1:b\nab+a\ncd+xyz\nb\n" },
     "worker_delegates": { "stdout": "40\n42\n42\nTrue\n8\nhello\n20\n42\n42\n" },
     "generic_bounds": { "stdout": "5\nword\n3\n8\n4\n12\nfallback\ngeneric\n12\n6\ntext\n2\n10\n8\nboxed\ninherited\n7\n" },
@@ -39,11 +40,14 @@
     "text": { "stdout": "6\nA\u0000Z\n|one||two|\nFalse\n0\n" },
     "collections": { "stdout": "2\n1\nFalse\n0\n" },
     "json": { "stdout": "2\n[3,6]\nFalse\ninvalid\n" },
+    "runtime_faults": { "stdout": "1\n1\narithmetic\ncleanup\nformat\noverflow\nnull\nrange\nmissing\nkey\nTrue\n42\n" },
     "tasks": { "stdout": "42\n10\nworker failed\n" },
     "task_lambda": { "stdout": "42\n42\n" },
-    "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\n" }
+    "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "listener_catch_order": { "roslyn": "CS0160", "csxx": "CSXX2022" },
+    "fault_order": { "roslyn": "CS0160", "csxx": "CSXX2022" },
     "generic_constraint": { "roslyn": "CS0452", "csxx": "CSXX2014" },
     "nested_output": { "roslyn": "CS0411", "csxx": "CSXX2014" },
     "static_capture": { "roslyn": "CS8820", "csxx": "CSXX2025" },

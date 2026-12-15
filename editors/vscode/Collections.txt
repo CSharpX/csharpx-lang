@@ -38,3 +38,9 @@ public struct KeyValuePair<TKey, TValue>
     public TKey Key { get; }
     public TValue Value { get; }
 }
+
+public class KeyNotFoundException : System.SystemException
+{
+    public KeyNotFoundException();
+    public KeyNotFoundException(string message);
+}

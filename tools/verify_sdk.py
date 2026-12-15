@@ -80,6 +80,10 @@ def verify(root):
     run("run", "examples/Memory", expected="42\n")
     run("run", "examples/Json", expected='{"project":"CSharpX","completed":2,"total":3}\n')
     run("run", "examples/Async", expected='{"first":12,"second":6,"total":18}\n')
+    run("run", "examples/ResilientBatch", "--release",
+        expected="Row 2: invalid integer\nRow 3: out of range\nAccepted 2, rejected 2, total 42\n")
+    run("run", "examples/ResilientBatch", "--", "1", "2", "3", "4", "5", "6", "bad", "8", "9", "10", "11",
+        expected="Row 7: invalid integer\nAccepted 10, rejected 1, total 59\n")
     run("run", "examples/Continuations", "--release", expected="done 42\n")
     for flags in ([], ["--release"]):
         run("run", "examples/Analytics", *flags, expected="All requests: 155 ms\nSlow requests: 100 ms\n")

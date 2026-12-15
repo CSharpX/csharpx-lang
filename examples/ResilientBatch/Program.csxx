@@ -1,0 +1,50 @@
+using System;
+using System.Threading.Tasks;
+
+// Sum batches of signed 32-bit readings, keeping diagnostics in input order.
+string[] readings = args;
+if (readings.Length == 0)
+    readings = new string[] { "19", "bad", "2147483648", "23" };
+
+int accepted = 0;
+int rejected = 0;
+long total = 0;
+int width = 8;
+for (int start = 0; start < readings.Length; start += width)
+{
+    int count = Math.Min(width, readings.Length - start);
+    var jobs = new Task<int>[count];
+    for (int i = 0; i < count; i++)
+    {
+        string reading = readings[start + i];
+        try { jobs[i] = Task.Run(() => int.Parse(reading)); }
+        catch (InvalidOperationException error)
+        {
+            // The scheduler rejected this submission. A null slot means
+            // the consumer below will parse it once on the calling thread.
+        }
+    }
+
+    for (int i = 0; i < count; i++)
+    {
+        int row = start + i + 1;
+        try
+        {
+            int value = jobs[i] == null ? int.Parse(readings[row - 1]) : await jobs[i];
+            total += value;
+            accepted++;
+        }
+        catch (FormatException error)
+        {
+            Console.WriteLine($"Row {row}: invalid integer");
+            rejected++;
+        }
+        catch (OverflowException error)
+        {
+            Console.WriteLine($"Row {row}: out of range");
+            rejected++;
+        }
+    }
+}
+Console.WriteLine($"Accepted {accepted}, rejected {rejected}, total {total}");
+return accepted == 0 ? 1 : 0;

@@ -1,6 +1,6 @@
 namespace System.Net;
 
-public class HttpListenerException : System.Exception
+public class HttpListenerException : System.SystemException
 {
     public HttpListenerException(string message) : base(message)
     {

@@ -16,6 +16,7 @@ FILES = (
     "functional.js",
     "Collections.txt",
     "System.txt",
+    "IO.txt",
     "Http.txt",
     "Json.txt",
     "Tasks.txt",

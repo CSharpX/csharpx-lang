@@ -17,7 +17,7 @@ public class Dictionary<TKey, TValue>
 
     public Dictionary(int capacity)
     {
-        Intrinsic.Require(capacity >= 0, "negative dictionary capacity");
+        Intrinsic.RequireRange(capacity >= 0, "negative dictionary capacity");
         if (capacity < 4)
         {
             capacity = 4;
@@ -92,7 +92,7 @@ public class Dictionary<TKey, TValue>
     private TValue GetItem(TKey key)
     {
         int slot = Find(key, Hash(key));
-        Intrinsic.Require(slot >= 0, "dictionary key not found");
+        Intrinsic.RequireKey(slot >= 0, "dictionary key not found");
         return values[slot];
     }
 
@@ -141,7 +141,7 @@ public class Dictionary<TKey, TValue>
 
     public void Add(TKey key, TValue value)
     {
-        Intrinsic.Require(TryAdd(key, value), "duplicate dictionary key");
+        Intrinsic.RequireArgument(TryAdd(key, value), "duplicate dictionary key");
     }
 
     public bool TryGetValue(TKey key, out TValue value)

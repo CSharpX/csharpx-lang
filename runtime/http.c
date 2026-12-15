@@ -535,6 +535,7 @@ void *csxx_task_start_http(TaskEntry entry, int32_t argc, const uint64_t *args,
         FAIL("invalid HTTP task arguments");
     int64_t deadline = task_now() + (int32_t)args[4];
     Task *task = start_job(entry, argc, args, text_mask, UINT64_C(32), 0, result_ref, 1);
+    if (!task) return NULL;
     Job *job = task->job;
     HttpTransfer *t = calloc(1, sizeof *t);
     if (!t) FAIL("cannot allocate HTTP request");

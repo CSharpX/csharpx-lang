@@ -257,6 +257,11 @@ static uint64_t serial_job(const uint64_t *args) {
 }
 
 static void serial_reuse(void) {
+    uint64_t value = 0;
+    deny_worker_start = 1;
+    assert(!csxx_task_start(child, 1, &value, 0, 0));
+    assert(!pool.count && !pool.outstanding && !heap && !bytes);
+    deny_worker_start = 0;
     for (uint64_t i = 0; i < 256; ++i) {
         Task *task = csxx_task_start(serial_job, 1, &i, 0, 0);
         uint64_t value = csxx_task_wait(task);
@@ -270,11 +275,13 @@ static void serial_reuse(void) {
     assert(pool.count == 1);
 }
 
+static atomic_int allow_release;
+
 static uint64_t blocked_job(const uint64_t *args) {
     atomic_fetch_add(&started, 1);
     if (!args[0]) {
         // Only the next submission into a full queue can release the barrier.
-        while (!atomic_load(&blocked_submissions)) csxx_sleep(1);
+        while (!atomic_load(&allow_release) || !atomic_load(&blocked_submissions)) csxx_sleep(1);
         atomic_store(&proceed, 1);
     }
     while (!atomic_load(&proceed)) csxx_sleep(1);
@@ -285,11 +292,27 @@ static uint64_t blocked_job(const uint64_t *args) {
 static void saturation(void) {
     atomic_store(&started, 0);
     atomic_store(&proceed, 0);
+    atomic_store(&allow_release, 0);
     Frame *frame = roots(MAX_WORKERS + MAX_BACKLOG + 1);
     for (uint64_t i = 0; i < frame->count; ++i) {
         if (i == MAX_WORKERS) {
             while (atomic_load(&started) != MAX_WORKERS) csxx_sleep(1);
             assert(atomic_load(&active_workers) == MAX_WORKERS);
+        }
+        if (i == MAX_WORKERS + MAX_BACKLOG) {
+            lock_pool();
+            int timeout = pool.queue_timeout_ms;
+            pool.queue_timeout_ms = 3;
+            unlock_pool();
+            int64_t now = task_now();
+            assert(!csxx_task_start(blocked_job, 1, &i, 0, 0));
+            assert(task_now() - now >= 3 && atomic_load(&blocked_submissions));
+            lock_pool();
+            assert(pool.outstanding == MAX_WORKERS + MAX_BACKLOG);
+            pool.queue_timeout_ms = timeout;
+            unlock_pool();
+            atomic_store(&blocked_submissions, 0);
+            atomic_store(&allow_release, 1);
         }
         frame->roots[i] = csxx_task_start(blocked_job, 1, &i, 0, 0);
     }
@@ -356,9 +379,67 @@ static uint64_t synchronous_join(const uint64_t *args) {
     return csxx_task_wait(csxx_task_start(parent_await, 1, args, 0, 0));
 }
 
+static void failed_expansion(void) {
+    // The sole worker must be able to finish accepted work, including a
+    // nested synchronous wait, even if no new thread can be started.
+    lock_pool();
+    deny_worker_start = 1;
+    unlock_pool();
+    uint64_t value = 42;
+    assert(csxx_task_wait(csxx_task_start(synchronous_join, 1, &value, 0, 0)) == value + 1);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    lock_pool();
+    assert(pool.count == 1);
+    deny_worker_start = 0;
+    unlock_pool();
+}
+
 static uint64_t completed_transport(const uint64_t *args) {
     assert((uintptr_t)running_job->external_result == args[0] + 1);
     return args[0];
+}
+
+static void reject_at_capacity(void) {
+    lock_pool();
+    int saved = pool.max_jobs;
+    pool.max_jobs = 1;
+    unlock_pool();
+
+    // Hold an unpublished transport. Rejection must precede both GC handle
+    // allocation and the first retain of any argument's native storage.
+    uint64_t value = 7;
+    Task *transport = start_job(completed_transport, 1, &value, 0, 0, 0, 0, 1);
+    Job *pending_job = transport->job;
+    SharedCell *cell = csxx_shared_new(3);
+    CancelToken *token = csxx_cancel_new(5);
+    Array *array = csxx_array(4, sizeof(int), NULL);
+    uint64_t args[] = {(uintptr_t)csxx_string(sample, sizeof sample - 1),
+                       (uintptr_t)token, (uintptr_t)cell, (uintptr_t)array};
+    size_t before = bytes;
+    for (int i = 0; i < 1024; ++i) {
+        assert(!start_job(child, 4, args, 1, 2, 12, 0, i & 1));
+    }
+    assert(bytes == before && atomic_load(&live_jobs) == 1);
+    assert(atomic_load(&cell->state->owners) == 1);
+    assert(atomic_load(&token->state->references) == 1);
+    assert(atomic_load(&array->owners) == 1);
+    csxx_gc_collect(NULL);
+    // Dropping the last handle cannot release capacity until the detached
+    // transfer actually finishes and its independent heap has been disposed.
+    assert(!csxx_task_start(child, 1, &value, 0, 0));
+    lock_pool();
+    assert(pool.outstanding == 1 && pending_job->abandoned);
+    pending_job->external_result = (void *)(uintptr_t)(value + 1);
+    ready_job(pending_job);
+    unlock_pool();
+    assert_empty();
+    assert(csxx_task_wait(csxx_task_start(child, 1, &value, 0, 0)) == value);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    lock_pool();
+    pool.max_jobs = saved;
+    unlock_pool();
 }
 
 static void transport_progress(void) {
@@ -517,6 +598,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     serial_reuse();
+    failed_expansion();
+    reject_at_capacity();
     shared_round_trip();
     for (int i = 0; i < 10; ++i) round_trip();
     for (int i = 0; i < 5; ++i) cancellation_round_trip();

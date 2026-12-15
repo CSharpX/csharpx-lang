@@ -69,7 +69,11 @@ impl Emitter {
 
     pub(super) fn check_receiver(&mut self, object: &str) {
         let missing = self.value(format_args!("icmp eq ptr {object}, null"));
-        self.fail_if(&missing, "CSharpX runtime error: null object reference\n");
+        self.fault_if(
+            &missing,
+            "System.NullReferenceException",
+            "null object reference",
+        );
     }
 
     // An interface value is the instance pointer itself. Guard the load so

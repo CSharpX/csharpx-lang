@@ -1,0 +1,22 @@
+// CSharpX file I/O declarations for editor navigation.
+namespace System.IO;
+
+public static class File
+{
+    public static string ReadAllText(string path);
+    public static void WriteAllText(string path, string contents);
+    public static void AppendAllText(string path, string contents);
+    public static bool Exists(string path);
+}
+
+public class IOException : System.SystemException
+{
+    public IOException();
+    public IOException(string message);
+}
+
+public class FileNotFoundException : IOException
+{
+    public FileNotFoundException();
+    public FileNotFoundException(string message);
+}

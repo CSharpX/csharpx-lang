@@ -1,6 +1,6 @@
 namespace System
 {
-    public sealed class OperationCanceledException : Exception
+    public sealed class OperationCanceledException : SystemException
     {
         public OperationCanceledException() : base("The operation was canceled.") {}
     }

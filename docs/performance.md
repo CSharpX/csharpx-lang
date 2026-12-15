@@ -1,31 +1,39 @@
 # Native text workload
 
-The runtime changes in the 0.11 preview target streaming text programs. The
+The 0.11 and 0.14 runtime changes target streaming text programs. The
 [request log benchmark](../benchmarks/workload/README.md) reads tab-separated
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
 ## Runtime changes
 
-- `Console.ReadLine()` holds the stream lock for one complete call. It reads
-  without reacquiring the lock for every byte. A 512-byte stack buffer covers
-  short UTF-8 lines. Longer lines spill into a growable buffer. The Windows
-  console keeps its UTF-16 conversion path. A lone CR finishes a line
-  immediately, including on an open pipe.
+- `Console.ReadLine()` holds the stream lock for one complete call. When
+  standard input is a regular file, the runtime reads 16 KiB blocks and
+  scans for LF in blocks without CR. It joins lines that span refills before
+  validating UTF-8, including scalars split across block boundaries. A CR
+  followed by LF in the next block still counts as one line break.
+- Terminals, pipes and programs with linked C sources keep the original
+  stdio path. A 512-byte stack buffer covers short UTF-8 lines. A lone CR
+  finishes a line immediately, even on an open pipe. A linked C function
+  can read from stdin between consecutive calls to `Console.ReadLine()`.
+  The Windows console keeps its UTF-16 conversion path.
 - UTF-8 validation skips full words of ASCII with bounded `memcpy` reads.
   Non-ASCII input still goes through scalar validation. `Split` saves up to
   16 delimiter positions while counting fields. Longer records continue the
-  search from the last saved boundary. ASCII slices already have a known
-  UTF-16 length.
-- Integer parsing walks the declared string length once, including optional
-  whitespace and sign. An overflow flag survives unsigned wrap. Embedded
-  NULs and invalid suffixes still fail, and `TryParse` clears its output on
-  failure. Floating-point parsing is unchanged.
+  search from the last saved boundary. One-byte separators use a direct
+  `memchr` loop. ASCII slices already have a known UTF-16 length.
+- One to nine unsigned decimal digits always fit `int` and `long`. The
+  parser checks for a complete digit sequence of this length first. Other
+  inputs take the full path with optional whitespace, sign and overflow
+  checks. Embedded NULs and invalid suffixes still fail, and `TryParse`
+  clears its output on failure.
 - The main thread can reuse swept strings, arrays and instances up to
   128 bytes in size. The free lists match exact allocation sizes and retain
-  at most 1 MiB of allocation payloads including object headers. A reused
-  block is fully zeroed before initialization. Arrays and instances receive
-  fresh identities. Worker heaps, resource handles and GC stress mode bypass
+  at most 1 MiB of allocation payloads including object headers. Reuse clears
+  the full allocation except when copying a validated string. That path
+  clears the header and writes every payload byte plus the NUL terminator
+  before a GC safepoint. Arrays and instances receive fresh identities.
+  Worker heaps, resource handles and GC stress mode bypass
   reuse. GC byte counts describe the managed heap. RSS also includes retained
   blocks, allocator overhead, executable pages and other resident memory.
 
@@ -55,6 +63,22 @@ samples per build. The baseline median was 59.75 ms and the revised runtime
 median was 20.11 ms. Median peak RSS measured 2,736 KiB and 2,752 KiB
 respectively. These results apply to that host, module and input. Use the
 full benchmark above to include changes in the compiler and standard library.
+
+## 0.14 text measurements
+
+On macOS 26.6.2 arm64 with Apple Clang 21.0.0, the 100,000-row input
+(3,342,792 bytes) from `benchmarks/workload.py` was redirected from a
+regular file. Each pair of builds had two warm-ups and 24 measured runs
+per binary, alternating execution order. Every run checked the result
+against the independent oracle. Whole-process medians include startup.
+
+| Comparison | Baseline | Updated |
+| --- | ---: | ---: |
+| Same 0.13 LLVM module built at `-O2`, varying only text runtime code | 21.08 ms | 16.99 ms |
+| 0.13 SDK at `db32487` and a 0.14 development build with runtime fault checks, both Release | 21.51 ms | 17.92 ms |
+
+These local comparisons apply to that input and host. Programs using
+pipes, terminals or linked C sources use a different input path.
 
 ## High-cardinality grouping
 

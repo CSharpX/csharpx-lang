@@ -157,6 +157,37 @@ while (true) {
 }
 
 #[test]
+fn floating_parse_rejects_c_only_spellings() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = b"NaN\n -nAn\n+nAN \nInfinity\n-INFINITY\n +inFinITy\t\n\
+                  iNf\n+Inf\n-inF\nNaN()\n-NaN(123)\n+nan(test)\n0x1p+4\n125e-1\n";
+    let expected = format!(
+        "{}Infinity\nInfinity\n-Infinity\n-Infinity\nInfinity\nInfinity\n{}12.5\n12.5\n",
+        "NaN\n".repeat(6),
+        "format\n".repeat(14)
+    );
+    for release in [false, true] {
+        let app = compile(
+            dir.path(),
+            r#"using System;
+while (true) {
+    string line = Console.ReadLine();
+    if (line == null) break;
+    try { Console.WriteLine(double.Parse(line)); }
+    catch (FormatException e) { Console.WriteLine("format"); }
+    try { Console.WriteLine(float.Parse(line)); }
+    catch (FormatException e) { Console.WriteLine("format"); }
+}"#,
+            release,
+        );
+        let result = run(dir.path(), &app, input);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, expected.as_bytes());
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
 fn small_allocations_are_bounded_zeroed_and_rooted() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join(format!("heap{EXE_SUFFIX}"));
@@ -176,4 +207,145 @@ fn small_allocations_are_bounded_zeroed_and_rooted() {
             .unwrap();
         assert!(output.status.success(), "stress={stress}: {output:?}");
     }
+}
+
+#[test]
+fn redirected_lines_preserve_crlf_and_scalars_across_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        dir.path(),
+        r#"using System;
+while (true) {
+    string line = Console.ReadLine();
+    if (line == null) break;
+    Console.WriteLine(line.Length + ":" + string.Join("/", line.Split("\0")));
+}"#,
+        true,
+    );
+    const BLOCK: usize = 16384;
+    // Split CRLF, a UTF-8 scalar, and a repeated delimiter across refill boundaries.
+    for (n, suffix) in [
+        (1, "\r\n\r\nend\r"),
+        (2, "🚀\0tail\n\nend"),
+        (3, "\0\0x\rend\r\n"),
+    ] {
+        let data = format!("{}{suffix}", "x".repeat(n * BLOCK - 1));
+        let normalized = data.replace("\r\n", "\n").replace('\r', "\n");
+        let expected: String = normalized
+            .split_terminator('\n')
+            .map(|line| {
+                format!(
+                    "{}:{}\n",
+                    line.encode_utf16().count(),
+                    line.replace('\0', "/")
+                )
+            })
+            .collect();
+        let result = run(dir.path(), &app, data.as_bytes());
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(result.stdout, expected.as_bytes());
+    }
+    let mut input = vec![b'x'; BLOCK - 1];
+    input.extend_from_slice(b"\xf0\x9f\n");
+    let bad = run(dir.path(), &app, &input);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("incomplete UTF-8 sequence"));
+
+    for &end in b"\n\rz" {
+        let mut bytes = vec![b'x'; BLOCK - 1];
+        bytes.push(end);
+        let result = run(dir.path(), &app, &bytes);
+        assert!(result.status.success(), "{result:?}");
+        let len = if end == b'z' { BLOCK } else { BLOCK - 1 };
+        assert_eq!(
+            result.stdout,
+            format!("{len}:{}\n", String::from_utf8_lossy(&bytes[..len])).as_bytes()
+        );
+    }
+}
+
+#[test]
+fn linked_c_can_read_between_console_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Reader.csxxproj"),
+        r#"<Project Sdk="CSharpX.Sdk">
+    <ItemGroup><NativeCompile Include="reader.c" /></ItemGroup>
+</Project>"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("reader.c"),
+        "#include <stdio.h>\nint Next(void) { return getchar(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("Read.csxx"),
+        r#"using System;
+using System.Runtime.InteropServices;
+Console.WriteLine(Console.ReadLine());
+Console.WriteLine(Native.Next());
+Console.WriteLine(Console.ReadLine());
+static class Native {
+    [DllImport("__Internal")]
+    public static extern int Next();
+}"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(dir.path())
+        .args(["build", "Reader.csxxproj", "--release"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let binary = dir.path().join(format!("bin/Release/Reader{EXE_SUFFIX}"));
+    let out = run(dir.path(), &binary, b"first\nZlast\n");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"first\n90\nlast\n");
+}
+
+#[test]
+fn concurrent_readers_share_one_cursor_across_refills() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        dir.path(),
+        r#"using System;
+using System.Threading.Tasks;
+
+var tasks = new Task<long>[4];
+for (int i = 0; i < tasks.Length; i++) tasks[i] = Task.Run(Read.Sum);
+long result = 0;
+foreach (var job in tasks) result += await job;
+Console.WriteLine(result);
+
+static class Read {
+    public static long Sum() {
+        long total = 0;
+        while (true) {
+            string line = Console.ReadLine();
+            if (line == null) break;
+            total += 1000000000L + int.Parse(line);
+        }
+        return total;
+    }
+}"#,
+        true,
+    );
+    let mut data = String::new();
+    let mut expected = 0_i64;
+    for n in 1..=6400 {
+        let ending = ["\n", "\r", "\r\n"][n % 3];
+        data.push_str(&format!("{n}{ending}"));
+        expected += 1_000_000_000 + n as i64;
+    }
+    let input = dir.path().join("rows");
+    fs::write(&input, data).unwrap();
+    let out = Command::new(app)
+        .stdin(fs::File::open(input).unwrap())
+        .env("CSXX_WORKERS", "4")
+        .env("CSXX_GC_STRESS", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, format!("{expected}\n").as_bytes());
 }

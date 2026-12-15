@@ -108,7 +108,7 @@ namespace System.Net
         public void Close(string body);
     }
 
-    public class HttpListenerException : System.Exception
+    public class HttpListenerException : System.SystemException
     {
         public HttpListenerException(string message);
     }

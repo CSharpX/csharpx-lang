@@ -8,7 +8,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { complete, definition, signatureHelp } = require('../completion');
+const { complete, definition, hover, signatureHelp } = require('../completion');
 const { location, ProjectSymbols } = require('../symbols');
 const { targetFor } = require('../checks');
 const { activate } = require('../extension');
@@ -643,7 +643,8 @@ test('collection members, element types and built-in declaration locations', asy
         ''
     ].join('\n');
     const entries = suffix => complete(prefix + suffix, prefix.length + suffix.length);
-    assert.deepEqual(labels('System.Collections.Generic.'), ['List', 'Dictionary', 'KeyValuePair', 'IEnumerable', 'IEnumerator']);
+    assert.deepEqual(labels('System.Collections.Generic.'),
+        ['List', 'Dictionary', 'KeyValuePair', 'KeyNotFoundException', 'IEnumerable', 'IEnumerator']);
     assert.deepEqual(labels('Lis'), []);
     assert.deepEqual(entries('books.').map(e => e.label),
         ['Count', 'Add', 'Insert', 'Remove', 'RemoveAt', 'IndexOf', 'Contains', 'Clear', 'ToArray']);
@@ -785,6 +786,64 @@ test('catch variables are scoped and Exception navigates to its API declarations
     assert.equal(info.signatures[info.activeSignature].label, 'Exception(string message)');
 });
 
+test('fault types follow using scopes and retain inherited Message and both constructors', async () => {
+    for (const [namespace, file, names] of [
+        ['System', 'System.txt', ['SystemException', 'ArithmeticException', 'DivideByZeroException', 'OverflowException',
+            'IndexOutOfRangeException', 'NullReferenceException', 'InvalidOperationException', 'FormatException',
+            'ArgumentException', 'ArgumentNullException', 'ArgumentOutOfRangeException', 'UnauthorizedAccessException']],
+        ['System.IO', 'IO.txt', ['IOException', 'FileNotFoundException']],
+        ['System.Collections.Generic', 'Collections.txt', ['KeyNotFoundException']]
+    ]) {
+        for (const name of names) {
+            const prefix = 'using ' + namespace + '; try {} catch (';
+            const qualified = namespace + '.' + name;
+            assert.deepEqual(labels('try {} catch (' + name), []);
+            assert.deepEqual(labels(prefix + name), [name]);
+            assert.deepEqual(labels('throw new ' + qualified), [name]);
+            const source = prefix + name + ' failure) { failure.Message';
+            assert.deepEqual(labels(source + '.'), stringMembers);
+            assert.deepEqual(labels(source + '; } failure.'), []);
+            assert.equal(hover(source, source.length), 'string System.Exception.Message');
+            const inherited = definition(source, source.length);
+            assert.equal(inherited.owner, 'Exception');
+            assert.equal(path.basename(inherited.file), 'System.txt');
+
+            const call = 'new ' + qualified + '("bad")';
+            const at = call.indexOf(name);
+            const hints = signatureHelp(call, call.length - 1);
+            assert.deepEqual(hints.signatures.map(sig => sig.label), [name + '()', name + '(string message)']);
+            assert.equal(hints.activeSignature, 1);
+            assert.equal(hover(call, at), name + '(string message)');
+            const target = await location(definition(call, at), call, 'Program.csxx');
+            assert.equal(path.basename(target.file), file);
+            const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+            assert.equal(line.trim(), 'public ' + name + '(string message);');
+            assert.deepEqual(labels(call + '.'), ['Message']);
+        }
+    }
+});
+
+test('namespace and exception completions distinguish File, fault types and custom subclasses', () => {
+    assert.deepEqual(labels('using System.I'), ['IO']);
+    assert.deepEqual(labels('using System.IO.'), []);
+    assert.deepEqual(labels('using System; IO.'), []);
+    assert.deepEqual(labels('using System; FileNot'), []);
+    assert.deepEqual(labels('namespace A { using System.IO; } namespace B { FileNot'), []);
+    assert.deepEqual(labels('System.IO.'), ['File', 'IOException', 'FileNotFoundException']);
+    assert.deepEqual(labels('try {} catch (System.IO.'), ['IOException', 'FileNotFoundException']);
+    assert.deepEqual(labels('throw new System.Collections.Generic.'), ['KeyNotFoundException']);
+    const prefix = 'using System.IO; class MyFault : IOException {} class MyData {} ';
+    assert.deepEqual(labels(prefix + 'try {} catch (My'), ['MyFault']);
+    assert.deepEqual(labels(prefix + 'throw new My'), ['MyFault']);
+    assert.deepEqual(labels(prefix + 'new My'), ['MyFault', 'MyData']);
+    assert.deepEqual(labels(prefix + 'try {} catch (MyFault e) { e.'), ['Message']);
+    const call = 'System.IO.File.ReadAllText(path)';
+    assert.equal(hover(call, call.indexOf('Read')), 'string ReadAllText(string path)');
+    assert.equal(path.basename(definition(call, call.indexOf('Read')).file), 'IO.txt');
+    assert.equal(hover('/* System.Exception */', 12), undefined);
+    assert.equal(hover('"System.Exception"', 12), undefined);
+});
+
 test('ref and out parameters retain the declared signature and infer out variables', () => {
     const declarations = [
         'class Data { public string Text { get; } }',
@@ -813,6 +872,27 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('compiler symbols preserve an imported exception base across files', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const projectFile = path.join(root, 'App.csxxproj');
+        const source = 'using Demo; try { throw new LoadError(); } catch (LoadError ex) { System.Console.WriteLine(ex.Message); }';
+        await fs.writeFile(projectFile, '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, source);
+        await fs.writeFile(path.join(root, 'Errors.csxx'),
+            'using System.IO; namespace Demo; public class LoadError : IOException { public LoadError() : base("load") {} }');
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        const execute = require('node:util').promisify(require('node:child_process').execFile);
+        await execute(compiler, ['check', projectFile]);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const rows = await symbols.read(file, root, compiler);
+        const offset = source.indexOf('Message');
+        assert.equal(hover(source, offset, rows), 'string System.Exception.Message');
+        assert.equal(path.basename(definition(source, offset, rows).file), 'System.txt');
+        assert.deepEqual(complete(source, source.indexOf('LoadError ex') + 4, rows).map(e => e.label), ['LoadError']);
+    });
+
     test('saved enum and delegate declarations travel through csxx symbols', async t => {
         const root = await workspace(t);
         const file = path.join(root, 'Program.csxx');
@@ -1061,7 +1141,7 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     const doc = { uri: { scheme: 'file' }, fileName };
     const tasks = [];
     const commands = new Map();
-    let completions, definitions, signatures;
+    let completions, definitions, hovers, signatures;
     const noop = () => {};
     const config = {
         compilerPath: '${workspaceFolder}/.tools/csxx',
@@ -1083,10 +1163,13 @@ test('extension restricts execution to trusted workspaces and forwards arguments
             createDiagnosticCollection: () => ({ clear: noop }),
             registerCompletionItemProvider: (_, provider) => { completions = provider; },
             registerDefinitionProvider: (_, provider) => { definitions = provider; },
+            registerHoverProvider: (_, provider) => { hovers = provider; },
             registerSignatureHelpProvider: (_, provider) => { signatures = provider; }
         },
         CompletionItemKind: { Variable: 6 },
         CompletionItem: class { constructor(label) { this.label = label; } },
+        MarkdownString: class { appendText(value) { this.value = value; return this; } },
+        Hover: class { constructor(contents) { this.contents = contents; } },
         SignatureHelp: class {},
         SignatureInformation: class { constructor(label) { this.label = label; } },
         ParameterInformation: class { constructor(label) { this.label = label; } },
@@ -1112,6 +1195,9 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     await fs.writeFile(path.join(root, 'symbols'), 'require("node:fs").writeFileSync("called", "1")');
     assert.equal((await completions.provideCompletionItems(doc))[0].label, 'count');
     assert.equal((await definitions.provideDefinition(doc)).range.character, 4);
+    const caught = 'try {} catch (System.IO.FileNotFoundException ex) { ex.Message';
+    const hint = await hovers.provideHover({ ...doc, getText: () => caught, offsetAt: () => caught.length });
+    assert.equal(hint.contents.value, 'string System.Exception.Message');
     const constructor = 'using System.Collections.Generic; new List<int>(10';
     const hints = await signatures.provideSignatureHelp({ ...doc, getText: () => constructor, offsetAt: () => constructor.length });
     assert.equal(hints.activeSignature, 1);
@@ -1216,6 +1302,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.equal(ready.id, 1);
     assert.deepEqual(ready.result.capabilities.completionProvider.triggerCharacters, ['.']);
     assert.equal(ready.result.capabilities.definitionProvider, true);
+    assert.equal(ready.result.capabilities.hoverProvider, true);
     assert.deepEqual(ready.result.capabilities.signatureHelpProvider.triggerCharacters, ['(', ',', '[']);
     server.stdin.write(Buffer.concat([
         frame(undefined, 'initialized', {}),
@@ -1324,6 +1411,17 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     server.stdin.write(frame(28, 'textDocument/signatureHelp', at(tasks.lastIndexOf('Read') + 4)));
     const run = (await receive()).result;
     assert.equal(run.signatures[run.activeSignature].label, 'Task<TResult> Run<TResult>(Func<TResult> function)');
+
+    const fault = '/*🚀*/ try {} catch (System.IO.FileNotFoundException error) { error.Message; }';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 10 }, contentChanges: [{ text: fault }] }),
+        frame(29, 'textDocument/hover', at(fault.indexOf('Message')))
+    ]));
+    assert.deepEqual((await receive()).result, { contents: { kind: 'plaintext', value: 'string System.Exception.Message' } });
+    server.stdin.write(frame(30, 'textDocument/definition', at(fault.indexOf('FileNot'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../IO.txt')).href);
+    server.stdin.write(frame(31, 'textDocument/hover', at(3)));
+    assert.equal((await receive()).result, null);
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));

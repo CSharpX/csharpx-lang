@@ -1,7 +1,7 @@
 // CSharpX task and thread declarations for editor navigation.
 namespace System
 {
-    public sealed class OperationCanceledException : Exception
+    public sealed class OperationCanceledException : SystemException
     {
         public OperationCanceledException();
     }

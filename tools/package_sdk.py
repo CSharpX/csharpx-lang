@@ -113,6 +113,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/Continuations --release
 {command} run examples/Analytics --release
 {command} run examples/Probe --release
+{command} run examples/ResilientBatch --release
 ```
 
 The first program summarizes a JSON task list. The second starts two tasks
@@ -122,6 +123,8 @@ The fourth combines [enums](docs/enums.md), [generic inference](docs/generic-inf
 and [delegates and LINQ](docs/functions.md) to total request timings.
 [Probe](examples/Probe/README.md) summarizes offline data by default.
 Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
+[ResilientBatch](examples/ResilientBatch/README.md) handles
+[runtime faults](docs/runtime-faults.md) in worker tasks and totals the valid readings.
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
@@ -248,6 +251,9 @@ def main():
         "LICENSE": ROOT / "LICENSE",
         "docs/compatibility.md": (ROOT / "docs/compatibility.md").read_bytes().replace(
             b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
+        "docs/runtime-faults.md": ROOT / "docs/runtime-faults.md",
+        "docs/soak.md": (ROOT / "docs/soak.md").read_bytes().replace(
+            b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
         "docs/json.md": ROOT / "docs/json.md",
         "docs/http-async.md": ROOT / "docs/http-async.md",
         "docs/http-server.md": ROOT / "docs/http-server.md",

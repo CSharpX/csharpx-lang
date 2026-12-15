@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      soak_seconds:
+        description: Native test duration per GC mode in seconds
+        type: choice
+        options: ['10', '120', '1800']
+        default: '10'
 
 permissions:
   contents: read
@@ -17,7 +23,7 @@ jobs:
         # Keep macOS tests running when hosted Apple Silicon capacity is limited.
         os: [ubuntu-24.04, macos-26-intel, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 90 || 20 }}
     defaults:
       run:
         shell: bash
@@ -44,6 +50,14 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Run unit and native integration tests
         run: cargo test --locked
+      - name: Exercise workers and GC in a long-lived native process
+        env:
+          SOAK_SECONDS: ${{ inputs.soak_seconds || '10' }}
+        run: |
+          python=python3
+          compiler=target/debug/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/debug/csxx.exe; fi
+          "$python" tools/verify_soak.py --compiler "$compiler" --seconds "$SOAK_SECONDS"
       - name: Check native heaps, listener and tasks under ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tools/verify_tasks.py --sanitize address --compiler target/debug/csxx

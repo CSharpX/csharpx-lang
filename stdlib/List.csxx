@@ -13,7 +13,7 @@ public class List<T>
 
     public List(int capacity)
     {
-        Intrinsic.Require(capacity >= 0, "negative list capacity");
+        Intrinsic.RequireRange(capacity >= 0, "negative list capacity");
         items = new T[capacity];
     }
 
@@ -39,7 +39,7 @@ public class List<T>
 
     private void CheckIndex(int index)
     {
-        Intrinsic.Require(index >= 0 && index < Count, "list index out of range");
+        Intrinsic.RequireRange(index >= 0 && index < Count, "list index out of range");
     }
 
     private T GetItem(int index)
@@ -82,7 +82,7 @@ public class List<T>
 
     public void Insert(int index, T item)
     {
-        Intrinsic.Require(index >= 0 && index <= Count, "list index out of range");
+        Intrinsic.RequireRange(index >= 0 && index <= Count, "list index out of range");
         if (Count == items.Length)
         {
             Grow();

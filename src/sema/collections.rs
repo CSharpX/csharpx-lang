@@ -23,10 +23,17 @@ impl<'a> Checker<'a> {
             ("Hash", [_]) => (Builtin::Hash, Int),
             ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
             ("DefaultValue", [value]) => (Builtin::DefaultValue, value.ty.clone()),
-            ("Require", [condition, message])
+            (check, [condition, message])
                 if condition.ty == Bool && matches!(message.kind, E::String(_)) =>
             {
-                (Builtin::Require, Void)
+                let exception = match check {
+                    "RequireRange" => "System.ArgumentOutOfRangeException",
+                    "RequireArgument" => "System.ArgumentException",
+                    "RequireKey" => "System.Collections.Generic.KeyNotFoundException",
+                    "Require" => "System.InvalidOperationException",
+                    _ => bail!("{loc}: invalid collection intrinsic '{name}'"),
+                };
+                (Builtin::Require(exception), Void)
             }
             _ => bail!("{loc}: invalid collection intrinsic '{name}'"),
         };

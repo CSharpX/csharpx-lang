@@ -30,6 +30,10 @@ fn link(
 ) -> Result<()> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = NamedTempFile::new_in(output.parent().unwrap())?;
+    if !sources.is_empty() {
+        // Linked C code may interleave its own stdio reads with Console.
+        runtime.write_all(b"#define CSXX_NATIVE_INPUT 1\n")?;
+    }
     if features.tasks {
         runtime.write_all(b"#define CSXX_TASKS 1\n")?;
     }

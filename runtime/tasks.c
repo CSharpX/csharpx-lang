@@ -91,6 +91,7 @@ _Static_assert(offsetof(CancelToken, class_tag) == offsetof(Instance, class_tag)
 static atomic_size_t live_cancel_states;
 static atomic_size_t live_jobs;
 static atomic_int blocked_submissions;
+static int deny_worker_start;
 #endif
 
 void *csxx_cancel_new(uint64_t class_tag) {
@@ -360,6 +361,7 @@ static void run_task(Job *job) {
 static struct {
     TaskThread threads[MAX_WORKERS];
     int count, limit, queued, outstanding, stopping, helpers;
+    int max_jobs, queue_timeout_ms;
     Job *head, *tail;
     Job **timers;
     int sleeping, capacity;
@@ -514,56 +516,87 @@ static void *pool_worker(void *context) {
     return 0;
 }
 
-static int worker_limit(void) {
-    const char *value = getenv("CSXX_WORKERS");
-    if (!value) return MAX_WORKERS;
+static int pool_setting(const char *name, int fallback, int min, int max) {
+    const char *value = getenv(name);
+    if (!value) return fallback;
     int limit = 0;
-    while (*value) {
-        if (*value < '0' || *value > '9') FAIL("CSXX_WORKERS must be between 1 and 128");
-        limit = limit * 10 + (*value++ - '0');
-        if (limit > MAX_WORKERS) FAIL("CSXX_WORKERS must be between 1 and 128");
+    if (*value) {
+        while (*value >= '0' && *value <= '9') {
+            // All limits fit within 65,536. Check after every digit so
+            // arbitrarily long configuration strings cannot overflow.
+            limit = limit * 10 + (*value++ - '0');
+            if (limit > max) break;
+        }
+        if (!*value && limit >= min && limit <= max) return limit;
     }
-    if (!limit) FAIL("CSXX_WORKERS must be between 1 and 128");
-    return limit;
+    char message[128];
+    snprintf(message, sizeof message, "CSharpX runtime error: %s must be between %d and %d",
+             name, min, max);
+    csxx_fail(message);
 }
 
-static void grow_pool(TaskThread *thread) {
+static int worker_limit(void) {
+    return pool_setting("CSXX_WORKERS", MAX_WORKERS, 1, MAX_WORKERS);
+}
+
+static int grow_pool(void) {
+#ifdef CSXX_TEST_TASKS
+    if (deny_worker_start) return 0;
+#endif
+    TaskThread *thread = &pool.threads[pool.count];
 #ifdef _WIN32
     *thread = (HANDLE)_beginthreadex(NULL, 0, pool_worker, NULL, 0, NULL);
-    if (!*thread) FAIL("cannot start task");
+    if (!*thread) return 0;
 #else
-    if (pthread_create(thread, NULL, pool_worker, NULL)) FAIL("cannot start task");
+    if (pthread_create(thread, NULL, pool_worker, NULL)) return 0;
 #endif
+    ++pool.count;
+    return 1;
 }
 
 // Called with pool_lock held. A transport completion publishes its private
 // response buffer before making the corresponding worker entry runnable.
 static void ready_job(Job *job) {
     enqueue(job);
+    // Admission already guaranteed one worker. Failure to expand the pool
+    // must not orphan an already accepted job or its continuation.
     if (pool.count < pool.limit && pool.count < active_workers + pool.queued)
-        grow_pool(&pool.threads[pool.count++]);
+        grow_pool();
 }
 
-static void schedule(Job *job, int deferred) {
+// Reserve a slot before allocating a handle or copying any references.
+// A rejected submission owns no resources and has no observable side effects
+// beyond argument evaluation. LLVM turns NULL into InvalidOperationException.
+static int reserve_job(int deferred) {
     lock_pool();
-    if (!pool.limit) pool.limit = worker_limit();
-    if (pool.stopping) FAIL("cannot submit a task after shutdown");
-    // Throttle fresh root submissions. A continuation or nested job must
-    // never wait behind its own parent. Suspended jobs count only towards
-    // the hard cap, which bounds the number of private heaps and frames.
+    if (!pool.limit) {
+        pool.limit = worker_limit();
+        pool.max_jobs = pool_setting("CSXX_MAX_JOBS", MAX_JOBS, 1, MAX_JOBS);
+        pool.queue_timeout_ms = pool_setting("CSXX_QUEUE_TIMEOUT_MS", 5000, 0, 60000);
+    }
+    int64_t deadline = 0;
+    // Only fresh main-thread submissions can block. Never extend the total
+    // timeout on unrelated wakeups. A hard-cap rejection is always immediate.
     while (!in_worker && !deferred && active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG) {
+        if (pool.stopping || pool.outstanding >= pool.max_jobs || !pool.queue_timeout_ms)
+            goto rejected;
+        int64_t now = task_now();
+        if (!deadline) deadline = now + pool.queue_timeout_ms;
+        if (now >= deadline) goto rejected;
 #ifdef CSXX_TEST_TASKS
         ++blocked_submissions;
 #endif
-        if (!wait_ms(&space, 5000) && active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG)
-            FAIL("task queue remained full for 5 seconds");
+        wait_ms(&space, deadline - now);
     }
-    if (pool.outstanding >= MAX_JOBS) FAIL("too many outstanding tasks (limit 65536)");
+    if (pool.stopping || pool.outstanding >= pool.max_jobs) goto rejected;
+    if (!pool.count && !grow_pool()) goto rejected;
     ++pool.outstanding;
-    // A deferred entry reserves capacity now, but its private heap is
-    // untouched by the compute pool until the transport signals completion.
-    if (!deferred) ready_job(job);
     unlock_pool();
+    return 1;
+
+rejected:
+    unlock_pool();
+    return 0;
 }
 
 static void shutdown_tasks(void) {
@@ -768,6 +801,7 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
         (text_mask & token_mask) || (shared_mask & (text_mask | token_mask)) ||
         (argc < MAX_TASK_ARGS && ((text_mask | token_mask | shared_mask) >> argc)))
         FAIL("invalid task arguments");
+    if (!reserve_job(io)) return NULL;
     Task *task = allocate(sizeof(Task), GC_TASK);
     Job *job = calloc(1, sizeof(Job) + (size_t)argc * sizeof(uint64_t));
     if (!job) FAIL("out of memory");
@@ -797,7 +831,12 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->peak = job->bytes;
     job->threshold = min_interval;
     job->due = stress || job->bytes >= min_interval;
-    schedule(job, io);
+    // Deferred jobs stay private until the HTTP loop publishes completion.
+    if (!io) {
+        lock_pool();
+        ready_job(job);
+        unlock_pool();
+    }
     // The handle is small but an abandoned job may retain an entire heap.
     // Ask for collection at the next compiler-inserted safepoint.
     csxx_gc_due = 1;

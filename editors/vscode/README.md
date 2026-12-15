@@ -1,6 +1,6 @@
 # CSharpX editor support
 
-The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, Go to Definition, Signature Help and compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
+The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, hover, Go to Definition, Signature Help and compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
 
 ## Install the VS Code extension
 
@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.13.0.vsix
+code --install-extension target/sdk/csharpx-0.14.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.13 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.14 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -29,6 +29,34 @@ Open `Program.csxx` with a matching CSharpX 0.13 compiler on your path. Try the 
 - In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
 - Type `$"Hello, {name.Trim()}"` after declaring a string called `name`. Completion, Signature Help and **F12** work inside the expression. Double the braces to include them as text. Verbatim interpolation accepts both `$@"..."` and `@$"..."`.
 - For `string[,] cells = new string[2, 3];`, trigger suggestions after `cells.` to see `Length`, `Rank` and `GetLength(int dimension)`. After `cells[0, 1].` the editor offers string members.
+
+### Explore exceptions and file I/O
+
+Try this in a scratch `.csxx` file. The editor can resolve the types and inherited members offline.
+
+```csharp
+using System;
+using System.IO;
+
+try
+{
+    Console.WriteLine(File.ReadAllText("settings.json"));
+}
+catch (FileNotFoundException error)
+{
+    Console.Error.WriteLine(error.Message);
+}
+catch (IOException error)
+{
+    Console.Error.WriteLine(error.Message);
+}
+```
+
+- Type `catch (System.IO.` to see `IOException` and `FileNotFoundException`. The `using System.IO;` directive lets you use either short name. **F12** on the exception type or `File.ReadAllText` opens `IO.txt`.
+- Hover over `Message` to see `string System.Exception.Message`. **F12** takes you to the inherited property in `System.txt`. The catch variable is in scope only inside its handler.
+- Try `throw new FormatException(` for both constructor signatures. For a missing dictionary key, import `System.Collections.Generic` or type `catch (System.Collections.Generic.KeyNotFoundException error)`.
+
+The suggestions in a catch clause or after `throw new` include namespaces and classes that the editor can trace to `System.Exception`. **Check Project** verifies the catch order and type relationships.
 
 ### Explore enums, delegates and LINQ
 
@@ -131,7 +159,7 @@ Use Node.js 18 or newer. Configure your editor to launch the following command f
 node editors/vscode/server.js
 ```
 
-The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full document synchronization, UTF-16 positions, `textDocument/completion`, `textDocument/definition`, `textDocument/signatureHelp`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
+The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full document synchronization, UTF-16 positions, `textDocument/completion`, `textDocument/definition`, `textDocument/hover`, `textDocument/signatureHelp`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
 
 ## Scope and verification
 
@@ -145,6 +173,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover strings, integer parsing, JSON, HTTP, tasks, collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, integer parsing, JSON, HTTP, tasks, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

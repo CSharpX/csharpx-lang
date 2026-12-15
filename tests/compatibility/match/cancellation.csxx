@@ -27,3 +27,12 @@ catch (OperationCanceledException error)
 {
     Console.WriteLine("token canceled");
 }
+
+try
+{
+    await Task.Delay(10, token);
+}
+catch (SystemException error)
+{
+    Console.WriteLine("system cancellation");
+}

@@ -2,11 +2,6 @@
 // to the number of Func and Action type arguments at the call site.
 namespace System
 {
-    public class InvalidOperationException : Exception
-    {
-        public InvalidOperationException(string message);
-    }
-
     public delegate TResult Func<T, TResult>(T arg);
     public delegate void Action<T>(T arg);
     public delegate bool Predicate<T>(T value);

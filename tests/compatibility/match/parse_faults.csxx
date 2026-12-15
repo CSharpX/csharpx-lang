@@ -1,0 +1,15 @@
+using System;
+
+string[] samples = { "NaN(123)", "-nan()", "inf", "+INF", "0x1p2", "2e+", "1.25e2", "-NaN", "+Infinity" };
+foreach (string input in samples)
+{
+    try
+    {
+        double value = double.Parse(input);
+        Console.WriteLine(value);
+    }
+    catch (FormatException error)
+    {
+        Console.WriteLine("invalid");
+    }
+}

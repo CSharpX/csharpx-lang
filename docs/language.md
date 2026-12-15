@@ -1,4 +1,4 @@
-# CSharpX 0.13 preview language guide
+# CSharpX 0.14 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -238,7 +238,7 @@ finally
 
 Use `throw;` inside a handler to rethrow the original exception. A `finally` block runs on normal completion, on an exception and on a `return`, `break` or `continue` that exits the protected region. These control transfers cannot leave the `finally` block itself. Throwing a new exception during cleanup replaces a pending exception or return.
 
-An unhandled exception prints its message to standard error and exits with code 1. This mechanism covers explicit throws of exception objects. Runtime faults such as bounds violations and `throw null` terminate the process directly and bypass cleanup. Exception filters and stack traces are outside this preview. The [Payments project](../examples/Payments) combines a custom exception with virtual calls, dictionary lookup and reference parameters.
+An unhandled exception prints its message to standard error and exits with code 1. The same handlers also catch [runtime faults](runtime-faults.md) such as array bounds violations and `throw null`. Allocation failures, console errors and some native failures can still bypass cleanup. Exception filters and stack traces are outside this preview. The [Payments project](../examples/Payments) combines a custom exception with virtual calls, dictionary lookup and reference parameters.
 
 ## Overloads
 
@@ -337,9 +337,9 @@ This prints `2`. Run the [Collections example](../examples/Collections) to count
 - Lists preserve insertion order. `Remove` deletes the first equal item and returns whether it found one. `IndexOf` returns `-1` on a miss. `ToArray` makes a new array with a shallow copy of each item.
 - A dictionary indexer assignment inserts or replaces a value. `TryAdd` returns `false` on a duplicate and keeps the original value. `Add` rejects a duplicate. `Remove` returns `false` on a missing key. Both `new Dictionary<string, int> { { "tea", 2 } }` and `new Dictionary<string, int> { ["tea"] = 2 }` work. The first calls `Add` and the second uses the indexer.
 - An indexer evaluates its receiver and key once. A struct-valued item is a copy. To change its fields, update a local copy and write it back.
-- `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration causes a runtime error at the next iteration check. Replacing an existing dictionary value is supported.
+- `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration raises `InvalidOperationException` at the next iteration check. Replacing an existing dictionary value is supported.
 - Strings compare by contents. Classes and arrays compare by identity. Structs compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
-- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers are outside this preview. See the [sequence guide](functions.md#linq-to-objects) for LINQ operators.
+- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads raise [typed exceptions](runtime-faults.md). Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers are outside this preview. See the [sequence guide](functions.md#linq-to-objects) for LINQ operators.
 
 ## Standard library
 
@@ -352,10 +352,10 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `Console.Error.Write`, `Console.Error.WriteLine` | Send the same forms to standard error. |
 | `File.Exists`, `File.ReadAllText` | Query a file or read UTF-8 text. Reading strips an initial UTF-8 BOM. |
 | `File.WriteAllText`, `File.AppendAllText` | Overwrite or append UTF-8 text without adding a newline. |
-| `int.Parse`, `long.Parse`, `float.Parse`, `double.Parse` | Parse numeric text using the runtime's locale-independent default. |
+| `int.Parse`, `long.Parse`, `float.Parse`, `double.Parse` | Parse numeric text using the runtime's locale-independent default. Floating-point parsing accepts `NaN` and `Infinity` with an optional sign and ignores case. C spellings such as `inf`, `NaN(123)` and hexadecimal floats raise `FormatException`. |
 | `Math.Sqrt`, `Math.Abs`, `Math.Min`, `Math.Max` | Compute a square root, magnitude or numeric extremum. |
 
-The runtime reports failures such as invalid numeric input, invalid UTF-8, missing files, null dereferences and out-of-bounds access to standard error, then exits with code 1. These faults cannot be caught by an [exception handler](#exceptions). Formatting and parsing do not implement .NET culture settings.
+An [exception handler](#exceptions) can recover from malformed numeric input, missing files and invalid UTF-8 file contents. See [runtime faults](runtime-faults.md) for exception types and the remaining fatal errors. Formatting and parsing do not implement .NET culture settings.
 
 ## Text processing
 
@@ -382,7 +382,7 @@ This prints `#12 Publish release`. The operations below preserve embedded NUL by
 | `s.Trim()` | Remove leading and trailing Unicode whitespace. |
 | `s.Contains(value)` | Case-sensitive ordinal search. An empty string matches every string. |
 | `s.Replace(oldValue, newValue)` | Replace non-overlapping occurrences from left to right. A null replacement removes matches. The old value must be nonempty. |
-| `s.Substring(startIndex)`, `s.Substring(startIndex, length)` | Select a slice by UTF-16 code units. Out-of-range indices and boundaries inside a surrogate pair are fatal runtime errors. |
+| `s.Substring(startIndex)`, `s.Substring(startIndex, length)` | Select a slice by UTF-16 code units. Out-of-range indices and boundaries inside a surrogate pair raise `ArgumentOutOfRangeException`. |
 | `s.Split(separator)` | Split on one string, preserving empty fields. A null or empty separator yields a single element. |
 | `string.Join(separator, values)` | Combine the elements of a `string[]`. Null elements and a null separator contribute empty strings. |
 
@@ -482,7 +482,7 @@ The property and item groups are optional. A project defaults to an executable n
 
 `csxx new --lib MathKit` creates a source library. Use `csxx add MathKit/MathKit.csxxproj --project App` to insert a reference. The CLI resolves both arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 
-`csxx test` finds non-generic `public` or `internal` static parameterless `bool` methods named `Test...` in non-generic classes in the selected project. For example, `public static bool TestAdd() => Add(19, 23) == 42;`. A separate `.tests` executable runs them without invoking the application's entry point or discovering tests in dependencies. Each test prints `PASS` or `FAIL`. A false result fails the suite after the remaining tests run. An empty suite or invalid test signature is a diagnostic. A runtime fault terminates the test process.
+`csxx test` finds non-generic `public` or `internal` static parameterless `bool` methods named `Test...` in non-generic classes in the selected project. For example, `public static bool TestAdd() => Add(19, 23) == 42;`. A separate `.tests` executable runs them without invoking the application's entry point or discovering tests in dependencies. Each test prints `PASS` or `FAIL`. A false result fails the suite after the remaining tests run. An empty suite or invalid test signature is a diagnostic. An uncaught exception terminates the test process.
 
 ## Compatibility policy
 

@@ -72,19 +72,28 @@ impl Emitter {
         escape
     }
 
+    pub(super) fn unwind_fault(&mut self) {
+        let target = self.exception_target();
+        self.jump(target);
+    }
+
     pub(super) fn check_exception(&mut self) {
         let pending = self.value("load ptr, ptr @csxx_pending");
         let failed = self.value(format_args!("icmp ne ptr {pending}, null"));
+        self.propagate_if(&failed);
+    }
+
+    pub(super) fn propagate_if(&mut self, failed: &str) {
         let handler = self.exception_target();
         let resume = self.label("call.ok");
-        self.branch(&failed, handler, resume);
+        self.branch(failed, handler, resume);
         self.start(resume);
     }
 
     pub(super) fn throw_exception(&mut self, expr: &Expr) {
         let value = self.full_expr(expr);
         let null = self.value(format_args!("icmp eq ptr {value}, null"));
-        self.fail_if(&null, "CSharpX runtime error: cannot throw null");
+        self.fault_if(&null, "System.NullReferenceException", "cannot throw null");
         self.line(format_args!("store ptr {value}, ptr @csxx_pending"));
         let target = self.exception_target();
         self.jump(target);

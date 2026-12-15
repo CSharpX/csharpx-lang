@@ -82,6 +82,8 @@ def compare(root, source, group, case, csc, csxx):
     config = {"runtimeOptions": {"tfm": "net10.0", "framework": {
         "name": "Microsoft.NETCore.App", "version": "10.0.0"
     }}}
+    # Use the same numeric spellings on hosts with different ICU defaults.
+    config["runtimeOptions"]["configProperties"] = {"System.Globalization.Invariant": True}
     (oracle / "Program.runtimeconfig.json").write_text(json.dumps(config), encoding="utf-8")
     golden = (case.get("exit", 0), case["stdout"].encode(), case.get("stderr", "").encode())
     reference = run_program("Roslyn", ["dotnet", "Program.dll"], oracle, case, golden)

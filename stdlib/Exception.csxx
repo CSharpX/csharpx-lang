@@ -1,20 +1,117 @@
-namespace System;
-
-public class Exception
+namespace System
 {
-    public string Message { get; }
-
-    public Exception()
+    public class Exception
     {
-        Message = "An exception was thrown.";
+        public string Message { get; }
+
+        public Exception()
+        {
+            Message = "An exception was thrown.";
+        }
+
+        public Exception(string message)
+        {
+            if (message == null)
+            {
+                message = "An exception was thrown.";
+            }
+            Message = message;
+        }
     }
 
-    public Exception(string message)
+    public class SystemException : Exception
     {
-        if (message == null)
-        {
-            message = "An exception was thrown.";
-        }
-        Message = message;
+        public SystemException() : base("A system error occurred.") {}
+        public SystemException(string message) : base(message) {}
+    }
+
+    public class ArithmeticException : SystemException
+    {
+        public ArithmeticException() : base("An arithmetic error occurred.") {}
+        public ArithmeticException(string message) : base(message) {}
+    }
+
+    public class DivideByZeroException : ArithmeticException
+    {
+        public DivideByZeroException() : base("division by zero") {}
+        public DivideByZeroException(string message) : base(message) {}
+    }
+
+    public class OverflowException : ArithmeticException
+    {
+        public OverflowException() : base("Arithmetic overflow.") {}
+        public OverflowException(string message) : base(message) {}
+    }
+
+    public class IndexOutOfRangeException : SystemException
+    {
+        public IndexOutOfRangeException() : base("array index out of bounds") {}
+        public IndexOutOfRangeException(string message) : base(message) {}
+    }
+
+    public class NullReferenceException : SystemException
+    {
+        public NullReferenceException() : base("null object reference") {}
+        public NullReferenceException(string message) : base(message) {}
+    }
+
+    public class InvalidOperationException : SystemException
+    {
+        public InvalidOperationException() : base("Invalid operation.") {}
+        public InvalidOperationException(string message) : base(message) {}
+    }
+
+    public class FormatException : SystemException
+    {
+        public FormatException() : base("Invalid input format.") {}
+        public FormatException(string message) : base(message) {}
+    }
+
+    public class ArgumentException : SystemException
+    {
+        public ArgumentException() : base("Invalid argument.") {}
+        public ArgumentException(string message) : base(message) {}
+    }
+
+    public class ArgumentNullException : ArgumentException
+    {
+        public ArgumentNullException() : base("A required argument was null.") {}
+        public ArgumentNullException(string message) : base(message) {}
+    }
+
+    public class ArgumentOutOfRangeException : ArgumentException
+    {
+        public ArgumentOutOfRangeException() : base("Argument out of range.") {}
+        public ArgumentOutOfRangeException(string message) : base(message) {}
+    }
+
+    public class UnauthorizedAccessException : SystemException
+    {
+        public UnauthorizedAccessException() : base("Access denied.") {}
+        public UnauthorizedAccessException(string message) : base(message) {}
+    }
+}
+
+namespace System.IO
+{
+    public class IOException : System.SystemException
+    {
+        public IOException() : base("I/O error.") {}
+        public IOException(string message) : base(message) {}
+    }
+
+    public class FileNotFoundException : IOException
+    {
+        public FileNotFoundException() : base("File not found.") {}
+        public FileNotFoundException(string message) : base(message) {}
+    }
+}
+
+namespace System.Collections.Generic
+{
+    public class KeyNotFoundException : System.SystemException
+    {
+        public KeyNotFoundException() : base("dictionary key not found") {}
+        public KeyNotFoundException(string message) : base(message) {}
     }
 }

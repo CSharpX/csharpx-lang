@@ -170,25 +170,67 @@ while the method is suspended.
 - `Thread.Sleep`, synchronous file and network calls, and native code can
   block a worker. When every worker is blocked, ready tasks cannot run.
 - `.Wait()` and `.Result` keep the caller on its native stack. A waiting
-  pool worker can execute other jobs until its dependency completes. This
-  is limited to 64 nested synchronous waits per thread. Prefer `await` for
-  chains of dependent tasks.
+  pool worker can execute other jobs until its dependency completes.
+  Exceeding 64 nested synchronous waits on one worker is a fatal error.
+  Prefer `await` for chains of dependent tasks.
 
 ## Pool capacity and shutdown
 
-The runtime starts workers on demand and keeps them until normal shutdown.
-Set `CSXX_WORKERS` to a decimal integer from 1 to 128 before starting the
-program to cap the compute pool. The default cap is 128. The first HTTP
-request starts a separate [completion loop](http-async.md) for the process.
-Native network libraries can also use their own threads.
+The runtime starts compute workers on demand and keeps them until normal
+shutdown. The first HTTP request starts a separate [completion loop](http-async.md).
+Native network libraries can also use their own threads. The scheduler reads
+these decimal settings at the first task submission. Invalid settings are
+fatal configuration errors.
 
-When 256 compute jobs are running or queued, a fresh submission from the
-initial thread waits for capacity. A five-second wait that times out with
-the queue still full is fatal. Nested submissions and resumed tasks can
-proceed while the queue is full. Suspended jobs, pending timers and
-in-flight HTTP requests count toward the hard limit of 65,536 unfinished
-jobs. They do not occupy compute queue slots while waiting.
-Exceeding that limit is fatal.
+| Environment variable | Range | Default | Effect |
+| --- | --- | --- | --- |
+| `CSXX_WORKERS` | 1–128 | 128 | Maximum compute threads. |
+| `CSXX_MAX_JOBS` | 1–65,536 | 65,536 | Maximum unfinished jobs, including suspended continuations, pending timers, detached jobs and HTTP transfers. |
+| `CSXX_QUEUE_TIMEOUT_MS` | 0–60,000 | 5,000 | Maximum wait in milliseconds for a fresh compute submission from the initial thread when 256 compute jobs are running or queued. Zero rejects immediately. |
+
+At the job limit, new submissions fail immediately. Existing jobs can resume
+and finish. Nested submissions and HTTP transfers bypass the compute queue
+wait but still need a job slot. Leave room for each dependency. For example,
+an async worker that calls `Task.Delay` needs a second slot for the timer.
+
+A full queue at the deadline, an exhausted job limit or failure to start
+the first compute worker raises `System.InvalidOperationException` at the
+call site. The rejected call creates no task and starts no user work or
+HTTP transfer. Arguments have already been evaluated. If a worker lets this
+exception escape, awaiting its task rethrows it as usual.
+
+If the OS prevents the compute pool from expanding, existing workers keep
+processing admitted jobs. Memory allocation failure and failure to start
+the HTTP completion loop remain fatal.
+
+Keep the submission inside the `try` block. A service can shed work or
+wait for an existing job to finish before retrying. This example holds the
+only slot until cancellation when run with `CSXX_MAX_JOBS=1`.
+
+```csharp
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+var first = Task.Run(() => {
+    while (!stop.Token.IsCancellationRequested) Thread.Sleep(1);
+});
+try
+{
+    await Task.Delay(1);
+}
+catch (InvalidOperationException error)
+{
+    Console.WriteLine(error.Message);
+}
+finally
+{
+    stop.Cancel();
+}
+await first;
+Console.WriteLine(await Task.Run(() => 42));
+```
 
 Dropping a task handle allows collection to detach the job. It can still
 run, await dependencies and perform cleanup. The runtime disposes of its
@@ -204,10 +246,12 @@ timer. A sibling must finish before the caller cancels the timer. The test
 also checks 160 nested async calls, temporary references across waits,
 exceptions and asynchronous cleanup. `tests/native/tasks.c` checks abandoned
 continuations, heap disposal and timer progress with 512 pending jobs
-waiting for external completions.
+waiting for external completions. It checks that a rejected job retains
+no shared arguments. `tests/task_capacity.rs` exercises the queue deadline,
+the job limit and recovery after nested and HTTP submission failures.
 
 ```sh
-cargo test --locked --test continuations --test tasks --test cancellation --test http --test listener
+cargo test --locked --test continuations --test tasks --test task_capacity --test cancellation --test http --test listener
 python3 tools/verify_tasks.py --compiler target/debug/csxx
 ```
 
@@ -256,13 +300,14 @@ application throughput or the latency of network requests.
   job finishes, the waiting thread takes ownership of the reachable graph.
   Later waits on the same handle see the same object. Inline struct results
   and direct nested `Task<Task<T>>` results are unsupported.
-- Explicit exceptions travel with the task. Every wait rethrows the original
+- Explicit exceptions and [recoverable faults](runtime-faults.md) travel with the task. Every wait rethrows the original
   exception on the waiting thread. Use `try`, `catch` and `finally` there.
   Failure to observe a discarded task leaves its exception unreported.
 - Keep the handles and explicitly await tasks whose completion matters.
   Collection of a handle does not cancel its job.
-- Thread creation failure, waiting on a null task and a negative sleep
-  duration are fatal runtime errors.
+- A null task raises `NullReferenceException`. Negative durations raise
+  `ArgumentOutOfRangeException` synchronously for `Thread.Sleep` and on the
+  timer task for `Task.Delay`. See [runtime faults](runtime-faults.md).
 - Instance `async` methods, `async void`, shared arbitrary object graphs
   and general synchronization primitives such as `lock` are outside the subset.
   Files, consoles and native C libraries remain process resources. Only call

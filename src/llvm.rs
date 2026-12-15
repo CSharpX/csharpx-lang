@@ -9,6 +9,7 @@ mod coroutines;
 mod debug;
 mod enums;
 mod exceptions;
+mod faults;
 mod gc;
 mod library;
 mod objects;
@@ -64,6 +65,7 @@ pub fn emit(program: &Program, debug: bool) -> String {
         }
     }
     ir.emit_workers(program);
+    let faults = ir.fault_setup();
     let entry = program.entry.expect("only executable programs are emitted");
     let f = &program.functions[entry];
     let mut args = Vec::new();
@@ -108,7 +110,7 @@ source_filename = "CSharpX"
 {}
 {}{}
 define i32 @main(i32 %argc, ptr %argv) {{
-entry:
+entry:{faults}
   %args = call ptr @csxx_args(i32 %argc, ptr %argv)
   {main}{check}
   ret i32 {status}
@@ -534,6 +536,7 @@ impl Emitter {
             }
             ExprKind::Length(base) => {
                 let v = self.expr(base);
+                self.check_length(&v, &base.ty);
                 let len = if base.ty == Type::String {
                     "csxx_strlen"
                 } else {
@@ -555,6 +558,7 @@ impl Emitter {
                 let size = stride(item);
                 let layout = self.reference_layout(item);
                 let array = self.value(format_args!("call ptr {call}, i64 {size}, ptr {layout})"));
+                self.checked_pointer(&array);
                 self.gc.hold(&expr.ty, &array);
                 let base = self.gc.temporaries.len();
                 for (index, e) in values.iter().enumerate() {
@@ -727,17 +731,21 @@ impl Emitter {
     }
 
     fn cell_slot(&mut self, base: &str, row: &str, col: &str, element: &Type) -> String {
-        self.value(format_args!(
+        let address = self.value(format_args!(
             "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {})",
             stride(element)
-        ))
+        ));
+        self.checked_pointer(&address);
+        address
     }
 
     fn array_slot(&mut self, base: &str, index: &str, element: &Type) -> String {
-        self.value(format_args!(
+        let address = self.value(format_args!(
             "call ptr @csxx_at(ptr {base}, i32 {index}, i64 {})",
             stride(element)
-        ))
+        ));
+        self.checked_pointer(&address);
+        address
     }
 
     fn address(&mut self, target: &Expr) -> String {
@@ -836,7 +844,7 @@ impl Emitter {
         if matches!(op, "/" | "%") {
             // Both sdiv and srem have undefined behavior for these inputs.
             let zero = self.value(format_args!("icmp eq {t} {right}, 0"));
-            self.fail_if(&zero, "CSharpX runtime error: division by zero\n");
+            self.fault_if(&zero, "System.DivideByZeroException", "division by zero");
             let min = if *lhs == Type::Int {
                 i32::MIN as i64
             } else {
@@ -845,9 +853,10 @@ impl Emitter {
             let is_min = self.value(format_args!("icmp eq {t} {left}, {min}"));
             let neg_one = self.value(format_args!("icmp eq {t} {right}, -1"));
             let overflow = self.value(format_args!("and i1 {is_min}, {neg_one}"));
-            self.fail_if(
+            self.fault_if(
                 &overflow,
-                "CSharpX runtime error: integer division overflow\n",
+                "System.OverflowException",
+                "integer division overflow",
             );
         } else if matches!(op, "<<" | ">>" | ">>>") {
             // C# takes the low five or six bits of an int shift count.
@@ -878,15 +887,6 @@ impl Emitter {
             _ => unreachable!("unknown binary operator {op}"),
         };
         self.value(format_args!("{instruction} {t} {left}, {right}"))
-    }
-
-    fn fail_if(&mut self, cond: &str, message: &str) {
-        let fail = self.label("check.fail");
-        let ok = self.label("check.ok");
-        self.branch(cond, fail, ok);
-        self.start(fail);
-        self.fail(message);
-        self.start(ok);
     }
 
     fn fail(&mut self, message: &str) {

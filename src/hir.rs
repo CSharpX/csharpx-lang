@@ -131,7 +131,7 @@ pub enum Builtin {
     Hash,
     Equal,
     DefaultValue,
-    Require,
+    Require(&'static str),
     Print { newline: bool, stderr: bool },
     ReadLine,
     Parse,

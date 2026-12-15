@@ -1,0 +1,120 @@
+using System;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+// The driver sends one seed at a time. Block between windows so each RSS
+// observation measures the same point in the lifetime of this process.
+while (true)
+{
+    string input = Console.ReadLine();
+    if (input == null) break;
+    int seed = int.Parse(input);
+    int checksum = 0;
+    for (int round = 0; round < 4; round++)
+        checksum += await Soak.Round(seed + round);
+    Console.WriteLine($"{seed} {checksum}");
+}
+return 0;
+
+static class Soak
+{
+    public static async Task<int> Round(int epoch)
+    {
+        long started = 0;
+        long detached = 0;
+        int cleanup = 0;
+        int total = 0;
+        string stamp = "initial";
+        var source = new CancellationTokenSource();
+        var token = source.Token;
+
+        // Drop the handle before the caller's next GC poll. The task must
+        // retain its roots and execute its finally even after detachment.
+        Task.Run(async () => {
+            try { await Task.Delay(60000, token); }
+            finally { Interlocked.Increment(ref detached); }
+        });
+        var canceled = Task.Run(async () => {
+            var timer = Task.Delay(60000, token);
+            Interlocked.Increment(ref started);
+            try { await timer; }
+            finally { Interlocked.Increment(ref cleanup); }
+        });
+
+        int[] bins = new int[16];
+        var jobs = new Task<int>[bins.Length];
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            int slot = i;
+            jobs[i] = Task.Run(async () => {
+                try
+                {
+                    int offset = (epoch + slot) % 31;
+                    var rows = JsonSerializer.Deserialize<int[]>("[1,2,2,5,8,5,13,13]");
+                    var query = rows.Distinct().Select(n => n + offset);
+                    await Task.Delay(1);
+                    int sum = query.Sum();
+                    bins[slot] = sum;
+                    Interlocked.Add(ref total, sum);
+                    stamp = "worker " + slot;
+                    if (!stamp.Contains("worker ")) return -1;
+                    // Exercise a failed native array access and a failed
+                    // LLVM arithmetic check after the continuation resumes.
+                    if (slot == 0) return bins[bins.Length];
+                    if (slot == 5) return sum / (slot - 5);
+                    if (slot % 5 == 0) throw new Exception("fault " + sum);
+                    return sum;
+                }
+                finally { Interlocked.Increment(ref cleanup); }
+            });
+        }
+
+        int expected = 0;
+        for (int j = jobs.Length - 1; j >= 0; j--)
+        {
+            int want = 29 + 5 * ((epoch + j) % 31);
+            expected += want;
+            // Repeated waits must yield the same value or rethrow the
+            // original exception after other workers and collectors run.
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int value = -1;
+                try { value = await jobs[j]; }
+                catch (IndexOutOfRangeException error)
+                {
+                    if (j != 0) throw;
+                    continue;
+                }
+                catch (DivideByZeroException error)
+                {
+                    if (j != 5) throw;
+                    continue;
+                }
+                catch (Exception error)
+                {
+                    if ((j != 10 && j != 15) || error.Message != "fault " + want) throw;
+                    continue;
+                }
+                if (j % 5 == 0 || value != want)
+                    throw new Exception("Unexpected worker result");
+            }
+            if (bins[j] != want) throw new Exception("Lost array update");
+        }
+
+        while (Interlocked.Read(ref started) == 0) await Task.Delay(1);
+        if (canceled.IsCompleted) throw new Exception("Timer ended too early");
+        source.Cancel();
+        for (int retry = 0; retry < 2; retry++)
+        {
+            try { await canceled; }
+            catch (OperationCanceledException error) { continue; }
+            throw new Exception("Cancellation was lost");
+        }
+        while (Interlocked.Read(ref detached) == 0) await Task.Delay(1);
+        if (total != expected || cleanup != jobs.Length + 1 || detached != 1)
+            throw new Exception("Lost update or missing cleanup");
+        return total;
+    }
+}

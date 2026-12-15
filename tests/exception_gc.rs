@@ -275,3 +275,26 @@ static class Worker {
 fn loop_transfers_cross_only_the_finalizers_they_exit() {
     run(EXITS, "ABcatch1ABABreturnCdone\n");
 }
+
+#[test]
+fn caught_implicit_faults_alone_require_a_loop_safepoint() {
+    // No successful expression in the loop allocates. Omitting this poll
+    // retains every exception and all the messages allocated by the parser.
+    run(
+        r#"using System;
+Exception first = null;
+int count = 0;
+for (int i = 0; i < 512; i++) {
+    try { Parser.Read(); }
+    catch (FormatException error) {
+        if (i == 0) first = error;
+        count++;
+    }
+}
+Console.WriteLine(first.Message);
+Console.WriteLine(count);
+static class Parser { public static int Read() => int.Parse("bad"); }
+"#,
+        "invalid integer\n512\n",
+    );
+}

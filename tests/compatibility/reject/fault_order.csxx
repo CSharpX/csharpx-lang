@@ -1,0 +1,4 @@
+using System;
+try { throw new DivideByZeroException(); }
+catch (ArithmeticException general) { Console.WriteLine(general.Message); }
+catch (DivideByZeroException specific) { Console.WriteLine(specific.Message); }

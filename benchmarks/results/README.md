@@ -1,5 +1,21 @@
 # Request log measurements
 
+## Five-program comparison with the 0.19 preview
+
+These are follow-up runs with the [released 0.19.0-alpha.1 SDK](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1) on one Apple M5 Pro, 24 GiB, macOS 26.6.2 arm64. The [five-program runner](../workload-five) was added after the preview. Results are specific to these implementations and inputs.
+
+The table reports medians from the [first POSIX reader run](five-0.19/five-posix-1.json). Each program processed 100,000 input rows and emitted all 128 expected groups. Each run used three warmups and 30 measured rounds per mode, including the empty launch. Peak RSS uses `wait4` per process. Startup is included in whole-run time.
+
+| Executable | Rows/s | Whole run (ms) | Empty launch (ms) | Peak RSS (MiB) | Binary (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CSharpX 0.19.0-alpha.1 | 6,873,813 | 14.548 | 1.446 | 2.80 | 88,640 |
+| Rust 1.97.1 | 7,990,585 | 12.515 | 1.505 | 1.78 | 408,432 |
+| .NET 10 Native AOT | 6,138,469 | 16.291 | 3.248 | 15.09 | 1,196,864 |
+| C++20 with POSIX getline | 11,388,969 | 8.780 | 1.733 | 1.47 | 54,864 |
+| Go 1.26.5 | 9,778,107 | 10.227 | 2.058 | 8.68 | 2,422,128 |
+
+Changing the C++ input reader had a large effect on this host. With Apple Clang 21 and libc++ the default `std::getline` version took [132.221 ms](five-0.19/five-iostream-1.json) and [133.730 ms](five-0.19/five-iostream-2.json). With POSIX `getline` the same aggregation took [8.780 ms](five-0.19/five-posix-1.json) and [8.724 ms](five-0.19/five-posix-2.json). The four CSharpX medians ranged from 14.317 to 14.733 ms. The raw files include both order seeds, exact source and driver hashes, build commands, versions, dependencies and all 1,320 invocations. The comparison does not establish a language ranking.
+
 ## CSharpX 0.11 preview
 
 The [0.8 retest](macos-arm64-0.8-retest.json) and [0.11 run](macos-arm64-0.11.json)

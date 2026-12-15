@@ -4,7 +4,8 @@ This benchmark compares three native command-line programs on one generated
 request log. It exercises standard input, string splitting, integer parsing,
 hash tables, allocation, aggregation and formatted output.
 
-See the [macOS arm64 baseline and raw samples](../results/README.md).
+See the [macOS arm64 baseline and raw samples](../results/README.md) and the
+[separate five-program comparison](../workload-five) with C++ and Go.
 Run it from the repository root on macOS or Linux.
 
 ```sh

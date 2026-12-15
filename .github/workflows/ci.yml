@@ -114,6 +114,14 @@ jobs:
         run: |
           cargo +stable build --locked
           python3 tools/verify_compat.py --compiler target/debug/csxx
+      - name: Validate five native implementations of the frozen request log
+        timeout-minutes: 8
+        run: |
+          python3 benchmarks/test_log_five.py
+          for reader in iostream posix; do
+            python3 benchmarks/log_five.py --csxx target/debug/csxx --rows 2048 --groups 1 \
+              --cpp-reader "$reader" --output "target/log-five-$reader.json"
+          done
 
   release-gate:
     if: always()

@@ -86,7 +86,18 @@ def verify_aot(work, rid):
     raise RuntimeError("The .NET 10 Native AOT compiler for this host was not restored.")
 
 
-def build(work, csxx, env):
+def finish_binary(program, run):
+    name = program.name
+    if platform.system() == "Darwin":
+        run("strip", "-S", "-x", name)
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", name)
+    else:
+        run("strip", "--strip-all", name)
+    if not program.is_file():
+        raise RuntimeError(f"Missing executable for {name}")
+
+
+def build(work, csxx, env, *, durations_ns=None):
     commands = []
 
     def run(*args):
@@ -94,7 +105,10 @@ def build(work, csxx, env):
         if os.path.isabs(command[0]):
             command[0] = "$CSXX"
         commands.append(command)
+        start = time.perf_counter_ns()
         subprocess.run(args, cwd=work, env=env, check=True)
+        if durations_ns is not None:
+            durations_ns.append(time.perf_counter_ns() - start)
 
     def version(*args):
         return subprocess.check_output(args, cwd=work, env=env, text=True).strip()
@@ -135,11 +149,7 @@ def build(work, csxx, env):
     }.items():
         program = work / name
         shutil.copy2(source, program)
-        if platform.system() == "Darwin":
-            run("strip", "-S", "-x", name)
-            run("codesign", "--force", "--sign", "-", "--timestamp=none", name)
-        else:
-            run("strip", "--strip-all", name)
+        finish_binary(program, run)
         programs[name] = program
     return programs, {
         "versions": versions, "rid": rid, "commands": commands,
@@ -151,7 +161,7 @@ def build(work, csxx, env):
     }
 
 
-def sample(program, mode, data, expected, env, args=()):
+def sample(program, mode, data, expected, env, args=(), *, cpu=False):
     argv = [str(program)]
     if mode == "empty":
         argv.append("--empty")
@@ -180,7 +190,10 @@ def sample(program, mode, data, expected, env, args=()):
                     raise ValueError(f"{program.name} {mode} produced {got!r}, expected {want!r}")
     # wait4 reports peak RSS per PID, in bytes on macOS and KiB on Linux.
     rss = usage.ru_maxrss * (1024 if platform.system() == "Linux" else 1)
-    return {"elapsed_ns": elapsed, "peak_rss_bytes": rss or None}
+    result = {"elapsed_ns": elapsed, "peak_rss_bytes": rss or None}
+    if cpu:
+        result.update(user_cpu_s=usage.ru_utime, system_cpu_s=usage.ru_stime)
+    return result
 
 
 def measure(programs, data, expected, env, warmups, rounds):

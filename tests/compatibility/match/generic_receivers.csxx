@@ -1,0 +1,20 @@
+using System;
+using Demo;
+var box = new Box<int>();
+Console.WriteLine(box.Select(1, "first"));
+Console.WriteLine(box.Select<string>(1, "second"));
+Console.WriteLine(new Box<string>().Select<int>("word", 3));
+Console.WriteLine(new Child().Select(true, 4));
+Console.WriteLine(Box<string>.Make(5));
+Console.WriteLine(Demo.Box<string>.Make<int>(6));
+Box<string> missing = null;
+Console.WriteLine(missing?.Select<int>("a", 7) ?? 8);
+Console.WriteLine(box.Select<int>(1, 9));
+namespace Demo {
+    class Box<T> {
+        public U Select<U>(T unused, U item) => Id(item);
+        public V Id<V>(V value) => value;
+        public static U Make<U>(U value) => value;
+    }
+    class Child : Box<bool> {}
+}

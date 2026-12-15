@@ -28,7 +28,7 @@ impl Reader<'_> {
             name.as_str(),
             "Task.Run" | "System.Threading.Tasks.Task.Run"
         ) {
-            return Err(self.unsupported(lambda));
+            return Ok(None);
         }
         let (params, body) = match parts(lambda)[..] {
             [params, _, body] => (params, body),

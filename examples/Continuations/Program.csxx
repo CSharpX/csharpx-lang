@@ -1,0 +1,17 @@
+using System;
+using System.Threading.Tasks;
+
+// Even a single worker can run both jobs while their timers are pending.
+var first = Work.Compute(20);
+var second = Work.Compute(22);
+int total = await first + await second;
+Console.WriteLine($"done {total}");
+
+static class Work
+{
+    public static async Task<int> Compute(int value)
+    {
+        await Task.Delay(20);
+        return value;
+    }
+}

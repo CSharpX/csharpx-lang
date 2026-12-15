@@ -25,6 +25,7 @@ pub enum Type {
     String,
     Struct(String),
     Class(String),
+    Enum(std::sync::Arc<EnumType>),
     Generic(String, Vec<Type>),
     Task(Box<Type>),
     Annotated(Box<Type>),
@@ -53,6 +54,24 @@ pub struct File {
     pub top_level: Vec<Stmt>,
     pub classes: Vec<Class>,
     pub structs: Vec<Struct>,
+    pub enums: Vec<EnumDecl>,
+}
+
+#[derive(Clone, Debug)]
+pub struct EnumDecl {
+    pub loc: Loc,
+    pub name: String,
+    pub wide: bool,
+    pub flags: bool,
+    pub members: Vec<(Loc, String, Option<Expr>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct EnumType {
+    pub name: String,
+    pub wide: bool,
+    pub flags: bool,
+    pub members: Vec<(String, i64)>,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +84,7 @@ pub struct Struct {
 
 #[derive(Clone, Debug)]
 pub struct Class {
+    pub delegate: bool,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -222,7 +242,18 @@ pub struct Initializers {
 }
 
 #[derive(Clone, Debug)]
+pub struct Lambda {
+    pub params: Vec<(Loc, Option<Type>, String)>,
+    pub body: Stmt,
+    pub expression: bool,
+    pub is_static: bool,
+}
+
+#[derive(Clone, Debug)]
 pub enum ExprKind {
+    Lambda(Box<Lambda>),
+    EnumValue(Type, i64),
+    Cast(Type, Box<Expr>),
     Default(Option<Type>),
     Integer(String),
     Float(String),
@@ -251,6 +282,8 @@ pub enum ExprKind {
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
     CollectionInit(Box<Expr>, Initializers),
     Invoke(Box<Expr>, String, Vec<Expr>),
+    GenericInvoke(Box<Expr>, String, Vec<Type>, Vec<Expr>),
+    TypeName(Type), // Constructed static receiver, e.g. Box<int>.Create().
     Assign(Box<Expr>, String, Box<Expr>),
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified

@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.11 alpha adds [switch expressions, null-aware operators, interpolation and rectangular arrays](docs/language.md#branches-and-patterns). The runtime [reuses native workers](docs/tasks.md) and speeds up [text processing](docs/performance.md). The [loopback API](docs/http-server.md) combines native GET and POST with [JSON](docs/json.md). `await` still blocks the calling thread. The supported C# 14 subset, runtime ABI and SDK are experimental.
+The 0.12 alpha adds [enums](docs/enums.md), [generic method inference](docs/generic-inference.md), [delegates, closures and LINQ](docs/functions.md). A pending [`await`](docs/tasks.md#what-can-suspend) releases its worker through native LLVM continuations. The [Analytics example](examples/Analytics/Program.csxx) combines all six features. The supported C# 14 subset, runtime ABI and SDK are experimental.
 
 ```csharp
 using System;
@@ -74,6 +74,8 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 csxx run examples/Hello
 csxx run examples/Json
 csxx run examples/Async --release
+csxx run examples/Continuations --release
+csxx run examples/Analytics --release
 csxx test examples/Taskbook
 csxx build examples/Http --release
 csxx run examples/Payments --release
@@ -91,7 +93,9 @@ csxx run examples/Primes --release
 ```
 
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
-- [Async](examples/Async/Program.csxx) launches two workers to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
+- [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
+- [Analytics](examples/Analytics/Program.csxx) groups request timings by threshold. Its two deferred queries print totals of 155 ms and 100 ms after their timers fire.
+- [Continuations](examples/Continuations/Program.csxx) awaits two calculations and prints `done 42`. Set `CSXX_WORKERS=1` to try it on one worker.
 - [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
 - [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).
 - [Collections](examples/Collections) counts orders with `List<string>` and `Dictionary<string, int>`. The command above prints `tea = 2`, `iced coffee = 1`, `milk = 1` and `Total = 4`. In VS Code, try Signature Help on either `Report.Print` call.

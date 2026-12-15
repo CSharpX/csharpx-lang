@@ -1,0 +1,596 @@
+//! Propagate source types only where an anonymous function or an extension
+//! method needs a target before generic specialization.
+use super::*;
+
+impl Context<'_> {
+    fn variable(&self, id: &str, at: &Loc) -> Option<(Expr, Option<Type>)> {
+        if let Some(b) = self.vars.get(id) {
+            return Some((b.value(at), b.ty.clone()));
+        }
+        let this = self.vars.get("this")?;
+        let ty = self.catalog.field(this.ty.as_ref()?, id)?;
+        Some((member(this.value(at), id), Some(ty)))
+    }
+
+    pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
+        if matches!(e.kind, E::Lambda(_)) {
+            let E::Lambda(lambda) = std::mem::replace(&mut e.kind, E::Null) else {
+                unreachable!()
+            };
+            return self.lambda(e, *lambda, expected, None).map(Some);
+        }
+        if let Some(ty) = expected
+            && matches!(e.kind, E::Name(_) | E::Member(..))
+            && let Some(actual) = self.group(e, ty)?
+        {
+            return Ok(Some(actual));
+        }
+        let at = e.loc.clone();
+        use Type::{Bool, Double, Float, Int, Long};
+        let result = match &mut e.kind {
+            E::Name(id) => {
+                if let Some((value, ty)) = self.variable(id, &at) {
+                    if self.vars.contains_key(id) || self.in_lambda {
+                        *e = value;
+                    }
+                    ty
+                } else {
+                    None
+                }
+            }
+            E::This => {
+                if let Some(b) = self.vars.get("this") {
+                    *e = b.value(&at);
+                    b.ty.clone()
+                } else {
+                    ensure!(
+                        !self.in_lambda,
+                        "{at}: error CSXX2025: the lambda cannot access this"
+                    );
+                    None
+                }
+            }
+            E::Integer(s) => Some(if s.ends_with(['l', 'L']) { Long } else { Int }),
+            E::Float(s) => Some(if s.ends_with(['f', 'F']) {
+                Float
+            } else {
+                Double
+            }),
+            E::Bool(_) => Some(Bool),
+            E::String(_) => Some(Type::String),
+            E::Null => Some(Type::Null),
+            E::Default(t) => t.clone().or_else(|| expected.cloned()),
+            E::TypeName(t) | E::EnumValue(t, _) => Some(t.clone()),
+            E::Cast(t, x) => {
+                self.expr(x, None)?;
+                Some(t.clone())
+            }
+            E::Group(x) => self.expr(x, expected)?,
+            E::NewArray(ty, size, values) => {
+                if let Some(n) = size {
+                    self.expr(n, None)?;
+                }
+                let mut elem = ty.clone();
+                for value in values {
+                    let t = self.expr(value, ty.as_ref())?;
+                    if ty.is_none() {
+                        elem = common(elem, t);
+                    }
+                }
+                elem.map(|t| Type::Array(Box::new(t)))
+            }
+            E::NewMatrix(t, a, b, items) => {
+                self.expr(a, None)?;
+                self.expr(b, None)?;
+                for v in items {
+                    self.expr(v, Some(t))?;
+                }
+                Some(Type::Matrix(Box::new(t.clone())))
+            }
+            E::CollectionInit(base, items) => {
+                let owner = self.expr(base, None)?;
+                let types = owner
+                    .as_ref()
+                    .and_then(parts)
+                    .map(|p| p.1)
+                    .unwrap_or_default();
+                for row in &mut items.entries {
+                    for (i, item) in row.iter_mut().enumerate() {
+                        self.expr(item, types.get(i))?;
+                    }
+                }
+                owner
+            }
+            E::NewInstance(ty, args, fields) => {
+                if self.catalog.signature(ty).is_some() && args.len() == 1 && fields.is_empty() {
+                    let ty = ty.clone();
+                    let mut value = args.pop().unwrap();
+                    self.expr(&mut value, Some(&ty))?;
+                    *e = value;
+                    Some(ty)
+                } else {
+                    let signatures = self.catalog.methods(ty, "<ctor>");
+                    self.arguments(args, signatures, &[])?;
+                    for (id, init) in fields {
+                        self.expr(init, self.catalog.field(ty, id).as_ref())?;
+                    }
+                    Some(ty.clone())
+                }
+            }
+            E::Member(obj, id) => {
+                let owner = self.expr(obj, None)?;
+                owner.as_ref().and_then(|t| self.catalog.field(t, id))
+            }
+            E::Assign(lhs, op, rhs) => {
+                self.check_write(lhs)?;
+                let simple = matches!(lhs.kind, E::Name(_))
+                    || matches!(&lhs.kind, E::Member(base, _) if matches!(base.kind, E::Name(_) | E::This));
+                let ty = self.expr(lhs, None)?;
+                self.expr(rhs, ty.as_ref())?;
+                if matches!(op.as_str(), "+=" | "-=")
+                    && let Some(t) = &ty
+                    && self.catalog.signature(t).is_some()
+                {
+                    ensure!(
+                        simple,
+                        "{at}: error CSXX2025: use a local for a compound delegate assignment with a complex receiver"
+                    );
+                    **rhs = self.delegate_op(&at, t, op, *lhs.clone(), *rhs.clone())?;
+                    *op = "=".into();
+                }
+                ty
+            }
+            E::Increment(lhs, ..) | E::ByRef(lhs, _) => {
+                self.check_write(lhs)?;
+                self.expr(lhs, None)?
+            }
+            E::OutVar(t, id) => {
+                ensure!(
+                    !self.cells.contains(id),
+                    "{at}: error CSXX2025: declare and initialize '{id}' before passing it as out to capture it"
+                );
+                self.vars
+                    .insert(id.clone(), Binding::plain(&at, id, t.clone()));
+                t.clone()
+            }
+            E::Bind(id, init, body) | E::Guard(id, init, body) => {
+                let ty = self.expr(init, None)?;
+                self.vars.insert(id.clone(), Binding::plain(&at, id, ty));
+                let result = self.expr(body, expected)?;
+                self.vars.remove(id);
+                result
+            }
+            E::Unary(op, x) => {
+                let inner = self.expr(x, None)?;
+                match (op.as_str(), inner) {
+                    ("await", Some(Type::Task(t))) => Some(*t),
+                    ("!", _) => Some(Bool),
+                    (_, other) => other,
+                }
+            }
+            E::Index(owner, i) => {
+                let t = self.expr(owner, None)?;
+                self.expr(i, None)?;
+                match &t {
+                    Some(Type::Generic(n, args)) if n == stdlib::DICTIONARY => args.get(1).cloned(),
+                    _ => t.as_ref().and_then(element),
+                }
+            }
+            E::Cell(owner, i, j) => {
+                let t = self.expr(owner, None)?;
+                self.expr(i, None)?;
+                self.expr(j, None)?;
+                t.as_ref().and_then(element)
+            }
+            E::Choice(test, a, b) => {
+                self.expr(test, None)?;
+                common(self.expr(a, expected)?, self.expr(b, expected)?)
+            }
+            E::Switch(arms, other) => {
+                let mut ty = None;
+                for (guard, value) in arms {
+                    self.expr(guard, None)?;
+                    ty = common(ty, self.expr(value, expected)?);
+                }
+                common(ty, self.expr(other, expected)?)
+            }
+            E::Pattern(_, a, b) => {
+                self.expr(a, None)?;
+                self.expr(b, None)?;
+                Some(Bool)
+            }
+            E::Binary(op, a, b) => {
+                let lhs = self.expr(a, None)?;
+                let delegate = lhs
+                    .as_ref()
+                    .filter(|ty| self.catalog.signature(ty).is_some());
+                let rhs = self.expr(b, delegate)?;
+                if let Some(ty) = delegate
+                    && matches!(op.as_str(), "+" | "-" | "==" | "!=")
+                    && (!matches!(op.as_str(), "==" | "!=") || rhs != Some(Type::Null))
+                {
+                    let result = if matches!(op.as_str(), "==" | "!=") {
+                        Bool
+                    } else {
+                        ty.clone()
+                    };
+                    *e = self.delegate_op(&at, ty, op, *a.clone(), *b.clone())?;
+                    return Ok(Some(result));
+                }
+                match (op.as_str(), &lhs, &rhs) {
+                    ("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||", _, _) => Some(Bool),
+                    ("+", Some(Type::String), _) | ("+", _, Some(Type::String)) => {
+                        Some(Type::String)
+                    }
+                    ("-", Some(Type::Enum(def)), _) if lhs == rhs => Some(def.underlying()),
+                    ("+" | "-", Some(Type::Enum(_)), _) => lhs,
+                    ("+", _, Some(Type::Enum(_))) => rhs,
+                    _ => common(lhs, rhs),
+                }
+            }
+            E::Call(..) | E::GenericCall(..) | E::Invoke(..) | E::GenericInvoke(..) => {
+                self.call(e)?
+            }
+            E::Base => None,
+            E::Lambda(_) => unreachable!(),
+        };
+        if let (Some(Type::Generic(id, args)), Some(actual)) =
+            (expected.map(plain), result.as_ref())
+            && id == stdlib::SEQUENCE
+            && args.len() == 1
+            && element(actual).is_some()
+            && parts(actual).is_none_or(|(id, _)| id != stdlib::SEQUENCE)
+        {
+            let old = std::mem::replace(e, expr(&at, E::Null));
+            *e = super::linq::source(&at, old, actual, &args[0])?;
+            return Ok(expected.cloned());
+        }
+        Ok(result)
+    }
+
+    fn check_write(&self, e: &Expr) -> Result<()> {
+        if self.in_lambda
+            && let E::Name(id) = &e.kind
+            && self.vars.get(id).is_some_and(|b| b.readonly)
+        {
+            bail!(
+                "{}: error CSXX2010: cannot modify a captured iteration variable",
+                e.loc
+            )
+        }
+        Ok(())
+    }
+
+    fn known_method_group(&self, arg: &Expr) -> bool {
+        let (owner, id) = match &arg.kind {
+            E::Name(id) if !self.vars.contains_key(id) => (Type::Struct(self.owner.into()), id),
+            E::Member(base, id) => {
+                let ty = match &base.kind {
+                    E::Name(owner) => self
+                        .variable(owner, &base.loc)
+                        .and_then(|(_, t)| t)
+                        .unwrap_or_else(|| Type::Struct(owner.clone())),
+                    E::TypeName(ty) | E::NewInstance(ty, ..) => ty.clone(),
+                    _ => return false,
+                };
+                (ty, id)
+            }
+            _ => return false,
+        };
+        !self.catalog.methods(&owner, id).is_empty()
+    }
+
+    fn arguments(
+        &mut self,
+        args: &mut [Expr],
+        sigs: Vec<Signature>,
+        explicit: &[Type],
+    ) -> Result<Option<Type>> {
+        fn ungroup(e: &Expr) -> &E {
+            match &e.kind {
+                E::Group(inner) => ungroup(inner),
+                kind => kind,
+            }
+        }
+        // Only contextual conversion needs a source signature. The ordinary
+        // overload resolver makes the final decision after lambda lowering.
+        let mut candidates = vec![];
+        'candidate: for s in sigs {
+            if s.params.len() != args.len()
+                || !explicit.is_empty() && s.generics.len() != explicit.len()
+            {
+                continue;
+            }
+            let mut map = s
+                .generics
+                .iter()
+                .cloned()
+                .zip(explicit.iter().cloned())
+                .collect();
+            for (arg, formal) in args.iter().zip(&s.params) {
+                if !matches!(ungroup(arg), E::Lambda(_)) && !self.known_method_group(arg) {
+                    continue;
+                }
+                let context = substitute(formal, &map);
+                let signature = self.catalog.signature(&context);
+                if signature.is_none() && !unresolved(formal, &s.generics, &map) {
+                    continue 'candidate;
+                }
+                if let E::Lambda(lambda) = ungroup(arg) {
+                    let Some((inputs, _)) = signature else {
+                        continue;
+                    };
+                    if inputs.len() != lambda.params.len() {
+                        continue 'candidate;
+                    }
+                    for ((_, declared, _), input) in lambda.params.iter().zip(inputs) {
+                        if let Some(ty) = declared {
+                            if explicit.is_empty() {
+                                self.catalog.bind(&input, ty, &s.generics, &mut map);
+                            }
+                            if plain(ty) != plain(&substitute(&input, &map)) {
+                                continue 'candidate;
+                            }
+                        }
+                    }
+                }
+            }
+            candidates.push((s, map));
+        }
+        // Bind ordinary values first, including values after a lambda in
+        // source order. This pass never changes the order of evaluation.
+        let mut deferred = Vec::new();
+        let mut values = vec![None; args.len()];
+        for (i, arg) in args.iter_mut().enumerate() {
+            let kind = ungroup(arg);
+            let group = match kind {
+                E::Name(id) => !self.vars.contains_key(id),
+                E::Member(..) => true,
+                _ => false,
+            };
+            if matches!(kind, E::Lambda(_))
+                || group
+                    && candidates.iter().any(|(s, map)| {
+                        self.catalog
+                            .signature(&substitute(&s.params[i], map))
+                            .is_some()
+                    })
+            {
+                deferred.push(i);
+                continue;
+            }
+            let target = match &candidates[..] {
+                [(s, map)] if !unresolved(&s.params[i], &s.generics, map) => {
+                    Some(substitute(&s.params[i], map))
+                }
+                _ => None,
+            };
+            let mut actual = self.expr(arg, target.as_ref())?;
+            // Even before T is fixed, a vector or list supplies the element
+            // type of IEnumerable<T>. Keep the original shape if another
+            // candidate can accept the collection directly.
+            if target.is_none()
+                && !candidates.is_empty()
+                && candidates
+                    .iter()
+                    .all(|(s, _)| matches!(parts(&s.params[i]), Some((stdlib::SEQUENCE, _))))
+                && let Some(t) = &actual
+                && (matches!(plain(t), Type::Array(_))
+                    || matches!(parts(t), Some((stdlib::LIST, _))))
+                && let Some(item) = element(t)
+            {
+                let at = arg.loc.clone();
+                let value = std::mem::replace(arg, expr(&at, E::Null));
+                *arg = super::linq::source(&at, value, t, &item)?;
+                actual = Some(named(stdlib::SEQUENCE, vec![item]));
+            }
+            values[i] = actual;
+            if explicit.is_empty()
+                && let Some(actual) = &values[i]
+            {
+                for (s, map) in &mut candidates {
+                    self.catalog.bind(&s.params[i], actual, &s.generics, map);
+                }
+            }
+        }
+        if candidates.len() > 1 {
+            let exact = |(s, map): &(Signature, HashMap<String, Type>)| {
+                s.params
+                    .iter()
+                    .zip(&values)
+                    .filter(|(formal, actual)| {
+                        actual
+                            .as_ref()
+                            .is_some_and(|ty| *ty == substitute(formal, map))
+                    })
+                    .count()
+            };
+            let best = candidates.iter().map(exact).max().unwrap();
+            candidates.retain(|c| exact(c) == best);
+        }
+        let mut selected = (candidates.len() == 1).then(|| candidates.pop().unwrap());
+        while !deferred.is_empty() {
+            // A ready lambda's output may supply the input type of another
+            // lambda, even when that second lambda appears first in source.
+            let ready = deferred.iter().enumerate().find_map(|(pos, &i)| {
+                let (s, map) = selected.as_ref()?;
+                let target = self.catalog.contextual(&s.params[i], &s.generics, map)?;
+                Some((pos, target))
+            });
+            let (pos, target) = ready.map_or((0, None), |(p, t)| (p, Some(t)));
+            let i = deferred.remove(pos);
+            let actual = self.expr(&mut args[i], target.as_ref())?;
+            if explicit.is_empty()
+                && let (Some((s, map)), Some(actual)) = (&mut selected, actual)
+            {
+                self.catalog.bind(&s.params[i], &actual, &s.generics, map);
+            }
+        }
+        Ok(selected.and_then(|(s, map)| {
+            (!unresolved(&s.result, &s.generics, &map)).then(|| substitute(&s.result, &map))
+        }))
+    }
+
+    fn call(&mut self, e: &mut Expr) -> Result<Option<Type>> {
+        let at = e.loc.clone();
+        let (mut obj, mut id, explicit, mut args) = match std::mem::replace(&mut e.kind, E::Null) {
+            E::Invoke(obj, id, args) => (Some(obj), id, vec![], args),
+            E::GenericInvoke(obj, id, types, args) => (Some(obj), id, types, args),
+            E::Call(id, args) => (None, id, vec![], args),
+            E::GenericCall(id, types, args) => (None, id, types, args),
+            _ => unreachable!(),
+        };
+        let mut owner = Type::Struct(self.owner.into());
+        let mut method = id.clone();
+        let mut receiver = None;
+        if let Some(base) = &mut obj {
+            receiver = self.expr(base, None)?;
+        } else if let Some((path, last)) = call_parts(&id) {
+            method = last.into();
+            let mut segments = path.split('.');
+            let first = segments.next().unwrap();
+            if let Some((mut value, mut ty)) = self.variable(first, &at) {
+                for field in segments {
+                    value = member(value, field);
+                    ty = ty.as_ref().and_then(|t| self.catalog.field(t, field));
+                }
+                if self.vars.get(first).is_some_and(|b| b.cell)
+                    || self.in_lambda
+                    || ty
+                        .as_ref()
+                        .is_some_and(|t| self.catalog.signature(t).is_some())
+                    || ty
+                        .as_ref()
+                        .is_some_and(|t| element(t).is_some() && super::linq::extension(t, last))
+                    || ty
+                        .as_ref()
+                        .and_then(|t| self.catalog.field(t, last))
+                        .as_ref()
+                        .and_then(|t| self.catalog.signature(t))
+                        .is_some()
+                {
+                    obj = Some(Box::new(value));
+                    id = method.clone();
+                    e.qualifier = None;
+                }
+                receiver = ty;
+            } else {
+                owner = Type::Struct(path.into());
+            }
+        } else if let Some((value, ty)) = self.variable(&id, &at)
+            && ty
+                .as_ref()
+                .and_then(|t| self.catalog.signature(t))
+                .is_some()
+        {
+            obj = Some(Box::new(value));
+            receiver = ty;
+            method = "Invoke".into();
+            id = method.clone();
+            e.qualifier = None;
+        } else if self.in_lambda && !self.owner.is_empty() {
+            let methods = self.catalog.methods(&owner, &method);
+            if methods.iter().any(|m| m.instance)
+                && let Some(this) = self.vars.get("this")
+            {
+                obj = Some(Box::new(this.value(&at)));
+                receiver = this.ty.clone();
+            } else if !methods.is_empty() {
+                id = format!("{}.{}", self.owner, method);
+                e.qualifier = Some(Qualifier::Type(self.owner.into()));
+            }
+        }
+        if let Some(r) = &receiver {
+            owner = r.clone();
+        }
+        if let Some(base) = &mut obj
+            && let Some(field) = self.catalog.field(&owner, &method)
+            && self.catalog.signature(&field).is_some()
+        {
+            **base = member(*base.clone(), &method);
+            method = "Invoke".into();
+            id = method.clone();
+            owner = field;
+        }
+        if parts(&owner).is_some_and(|(id, _)| id == stdlib::LINQ)
+            && obj.is_none()
+            && let Some((value, ty)) = self.static_query(&at, &method, &mut args, &explicit)?
+        {
+            *e = value;
+            return Ok(Some(ty));
+        }
+        if let Some(base) = obj.as_ref()
+            && element(&owner).is_some()
+            && super::linq::extension(&owner, &method)
+        {
+            ensure!(
+                self.linq,
+                "{at}: error CSXX2026: import System.Linq to use {method}"
+            );
+            let (value, ty) =
+                self.query_call(&at, *base.clone(), &owner, &explicit, &method, args)?;
+            *e = value;
+            return Ok(Some(ty));
+        }
+        if self.catalog.signature(&owner).is_some()
+            && explicit.is_empty()
+            && let Some(base) = &obj
+        {
+            if method == "GetInvocationList" && args.is_empty() {
+                self.enable_delegates()?;
+                e.kind = E::Invoke(base.clone(), method, args);
+                return Ok(Some(Type::Array(Box::new(owner))));
+            }
+            if method == "Equals" && args.len() == 1 {
+                self.expr(&mut args[0], Some(&owner))?;
+                *e = self.delegate_op(&at, &owner, "==", *base.clone(), args.remove(0))?;
+                return Ok(Some(Type::Bool));
+            }
+        }
+        let mut methods = self.catalog.methods(&owner, &method);
+        if method == "Invoke"
+            && let Some((inputs, ret)) = self.catalog.signature(&owner)
+        {
+            methods = vec![Signature {
+                params: inputs,
+                result: ret,
+                generics: vec![],
+                instance: true,
+            }];
+        }
+        let result = self.arguments(&mut args, methods, &explicit)?;
+        let result = result.or_else(|| builtin_result(&owner, &method));
+        e.kind = match (obj, explicit.is_empty()) {
+            (Some(receiver), true) => E::Invoke(receiver, id, args),
+            (Some(receiver), false) => E::GenericInvoke(receiver, id, explicit, args),
+            (None, true) => E::Call(id, args),
+            (None, false) => E::GenericCall(id, explicit, args),
+        };
+        Ok(result)
+    }
+}
+
+fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
+    use Type::*;
+    match (plain(owner), name) {
+        (String, "StartsWith" | "EndsWith" | "Contains" | "Equals") => Some(Bool),
+        (String, "IndexOf") => Some(Int),
+        (
+            String,
+            "ToUpper" | "ToLower" | "Trim" | "Substring" | "Replace" | "TrimStart" | "TrimEnd",
+        ) => Some(String),
+        (String, "Split") => Some(Array(Box::new(String))),
+        (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
+        (Struct(n), "Parse") => match n.as_str() {
+            "int" => Some(Int),
+            "long" => Some(Long),
+            "float" => Some(Float),
+            "double" => Some(Double),
+            _ => None,
+        },
+        (Enum(_), "HasFlag") => Some(Bool),
+        (_, "ToString") => Some(String),
+        (_, "GetLength") => Some(Int),
+        _ => None,
+    }
+}

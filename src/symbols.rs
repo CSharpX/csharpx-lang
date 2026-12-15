@@ -45,6 +45,18 @@ pub fn print(project: &Project) -> Result<()> {
                     "type": "", "params": [], "typeParams": [], "public": true
                 })
             };
+            for decl in unit.enums {
+                let mut item = symbol(&decl.name, "enum", "", &decl.loc);
+                item["type"] = json!(if decl.wide { "long" } else { "int" });
+                entries.push(item);
+                for (loc, name, _) in decl.members {
+                    let mut field = symbol(&name, "field", &decl.name, &loc);
+                    field["type"] = json!(decl.name);
+                    field["instance"] = json!(false);
+                    field["setter"] = json!("readonly");
+                    entries.push(field);
+                }
+            }
             for s in unit.structs {
                 let mut item = symbol(&s.name, "struct", "", &s.loc);
                 item["typeParams"] = json!(s.type_params);
@@ -56,7 +68,9 @@ pub fn print(project: &Project) -> Result<()> {
                 }
             }
             for class in unit.classes {
-                let kind = if class.interface {
+                let kind = if class.delegate {
+                    "delegate"
+                } else if class.interface {
                     "interface"
                 } else {
                     "class"

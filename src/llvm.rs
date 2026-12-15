@@ -5,7 +5,9 @@ use std::fmt::{self, Display, Write};
 
 mod choices;
 mod collections;
+mod coroutines;
 mod debug;
+mod enums;
 mod exceptions;
 mod gc;
 mod library;
@@ -59,6 +61,13 @@ pub fn emit(program: &Program, debug: bool) -> String {
     }
     let arg = args.join(", ");
     let (main, status) = match f.ret {
+        Type::Int | Type::Void if ir.gc.suspends(entry) => (
+            format!(
+                "call {} @csxx.{entry}({arg})\n  %result = call i32 @csxx_main_status()",
+                ty(&f.ret)
+            ),
+            "%result",
+        ),
         Type::Void => (format!("call void @csxx.{entry}({arg})"), "0"),
         Type::Int => (
             format!("%result = call i32 @csxx.{entry}({arg})"),
@@ -104,6 +113,13 @@ fn ty(t: &Type) -> String {
         Type::Bool => "i1",
         Type::Int => "i32",
         Type::Long => "i64",
+        Type::Enum(def) => {
+            if def.wide {
+                "i64"
+            } else {
+                "i32"
+            }
+        }
         Type::Float => "float",
         Type::Double => "double",
         Type::Annotated(_) | Type::Generic(..) => {
@@ -154,7 +170,10 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     workers: std::collections::BTreeSet<usize>,
+    coroutine: Option<coroutines::Coroutine>,
+    has_coroutines: bool,
     strings: HashMap<String, usize>,
+    enum_text_helpers: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
     field_types: HashMap<String, Vec<Type>>,
     externals: HashMap<usize, String>,
@@ -208,14 +227,22 @@ impl Emitter {
         } else {
             String::new()
         };
+        let attr = if self.gc.suspends(id) {
+            " presplitcoroutine"
+        } else {
+            ""
+        };
         writeln!(
             self.code,
-            "\ndefine internal {} @csxx.{id}({}){metadata} {{",
+            "\ndefine internal {} @csxx.{id}({}){attr}{metadata} {{",
             ty(&function.ret),
             params.join(", ")
         )
         .unwrap();
         self.start(Label("entry", 0));
+        if self.gc.suspends(id) {
+            self.begin_coroutine(&function.ret);
+        }
         let entry = self.code.len();
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
         for (i, t) in function.locals.iter().enumerate() {
@@ -230,13 +257,14 @@ impl Emitter {
         if self.open.is_some() {
             // Non-void fallthrough was rejected by the type checker. A loop
             // with no exit may still have an unreferenced end block.
-            self.end(if function.ret == Type::Void {
-                "ret void"
+            if function.ret == Type::Void {
+                self.emit_return(None);
             } else {
-                "unreachable"
-            });
+                self.end("unreachable");
+            }
         }
         self.finish_exceptions(&function.ret);
+        self.finish_coroutine();
         self.finish_frame(entry);
         self.code.push_str("}\n");
     }

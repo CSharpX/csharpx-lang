@@ -1,0 +1,44 @@
+using System;
+using System.Collections.Generic;
+
+Status code = 0;
+Console.WriteLine($"{code} {(int)code}");
+var messages = new Dictionary<Status, string>();
+messages[Status.Ok] = "accepted";
+Console.WriteLine(messages[code]);
+Status[] states = { Status.Failed, Status.Ok, Status.Waiting };
+foreach (var state in states)
+{
+    Console.WriteLine(state switch
+    {
+        Status.Ok => "ok",
+        Status.Failed => "error",
+        _ => state.ToString()
+    });
+}
+
+var mask = Access.Read | Access.Write;
+Console.WriteLine(mask);
+Console.WriteLine(mask.HasFlag(Access.Write));
+mask &= ~Access.Read;
+Console.WriteLine((int)mask);
+Console.WriteLine(Access.All.ToString());
+Console.WriteLine((Access)32);
+long raw = (long)RangeCode.Big;
+Console.WriteLine(raw);
+Console.WriteLine((RangeCode)raw == RangeCode.Big);
+Console.WriteLine((long)RangeCode.Low);
+
+enum Status { Failed = -1, Ok, Waiting = Later - 1, Later = 8 }
+
+[Flags]
+enum Access : int
+{
+    None,
+    Read = 1,
+    Write = 1 << 1,
+    Execute = 4,
+    All = Read | Write | Execute
+}
+
+enum RangeCode : long { Big = 4294967296L, Low = -9223372036854775808L }

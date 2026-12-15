@@ -1,0 +1,91 @@
+// Representative delegate signatures for editor navigation. Invoke adapts
+// to the number of Func and Action type arguments at the call site.
+namespace System
+{
+    public class InvalidOperationException : Exception
+    {
+        public InvalidOperationException(string message);
+    }
+
+    public delegate TResult Func<T, TResult>(T arg);
+    public delegate void Action<T>(T arg);
+    public delegate bool Predicate<T>(T value);
+    public delegate int Comparison<T>(T left, T right);
+}
+
+namespace System.Linq
+{
+    public interface IGrouping<TKey, TElement>
+    {
+        TKey Key { get; }
+        IEnumerator<TElement> GetEnumerator();
+    }
+
+    public static class Enumerable
+    {
+        public static IEnumerable<int> Range(int start, int count);
+        public static IEnumerable<T> Repeat<T>(T value, int count);
+        public static IEnumerable<T> Empty<T>();
+    }
+}
+
+namespace System.Collections.Generic
+{
+    // Project the System.Linq extension signatures onto this element type.
+    // The adapters offer them on sequences, vectors and lists when imported.
+    public interface IEnumerable<T>
+    {
+        IEnumerator<T> GetEnumerator();
+        IEnumerable<T> AsEnumerable();
+        IEnumerable<T> Where(Func<T, bool> predicate);
+        IEnumerable<TResult> Select<TResult>(Func<T, TResult> selector);
+        IEnumerable<TResult> SelectMany<TResult>(Func<T, IEnumerable<TResult>> selector);
+        IEnumerable<IGrouping<TKey, T>> GroupBy<TKey>(Func<T, TKey> keySelector);
+        IEnumerable<IGrouping<TKey, TElement>> GroupBy<TKey, TElement>(Func<T, TKey> keySelector, Func<T, TElement> elementSelector);
+        Dictionary<TKey, T> ToDictionary<TKey>(Func<T, TKey> keySelector);
+        Dictionary<TKey, TValue> ToDictionary<TKey, TValue>(Func<T, TKey> keySelector, Func<T, TValue> valueSelector);
+        IEnumerable<T> Take(int count);
+        IEnumerable<T> Skip(int count);
+        IEnumerable<T> Distinct();
+        IEnumerable<T> Concat(IEnumerable<T> second);
+        IEnumerable<T> Reverse();
+        IEnumerable<T> OrderBy<TKey>(Func<T, TKey> keySelector);
+        IEnumerable<T> OrderByDescending<TKey>(Func<T, TKey> keySelector);
+        bool Any();
+        bool Any(Func<T, bool> predicate);
+        bool All(Func<T, bool> predicate);
+        bool Contains(T value);
+        int Count();
+        int Count(Func<T, bool> predicate);
+        T First();
+        T First(Func<T, bool> predicate);
+        T FirstOrDefault();
+        T FirstOrDefault(Func<T, bool> predicate);
+        T Last();
+        T Last(Func<T, bool> predicate);
+        T LastOrDefault();
+        T LastOrDefault(Func<T, bool> predicate);
+        T Single();
+        T Single(Func<T, bool> predicate);
+        T SingleOrDefault();
+        T SingleOrDefault(Func<T, bool> predicate);
+        T Sum();
+        TResult Sum<TResult>(Func<T, TResult> selector);
+        double Average();
+        double Average<TResult>(Func<T, TResult> selector);
+        T Min();
+        TResult Min<TResult>(Func<T, TResult> selector);
+        T Max();
+        TResult Max<TResult>(Func<T, TResult> selector);
+        T Aggregate(Func<T, T, T> func);
+        TAccumulate Aggregate<TAccumulate>(TAccumulate seed, Func<TAccumulate, T, TAccumulate> func);
+        T[] ToArray();
+        List<T> ToList();
+    }
+
+    public interface IEnumerator<T>
+    {
+        bool MoveNext();
+        T Current();
+    }
+}

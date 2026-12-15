@@ -4,7 +4,10 @@ use std::path::Path;
 
 fn expand_source(source: &str) -> Result<File> {
     let mut file = parser::parse(Path::new("Generic.csxx"), source)?;
-    expand(std::slice::from_mut(&mut file))?;
+    let files = std::slice::from_mut(&mut file);
+    let mut expansion = expand(files)?;
+    expansion.bind(files, sema::Mode::Validation)?;
+    expansion.validate(files.to_vec())?;
     Ok(file)
 }
 
@@ -48,7 +51,7 @@ fn invalid_declarations_are_checked_even_when_unused() {
         ("static void F<T>(int T) {}", "CSXX2014"),
         ("static void F<T>() { int T = 1; }", "CSXX2014"),
         ("static void F<T>() => F<T[]>();", "CSXX2014"),
-        ("static void F<T>() {} static void F() {}", "CSXX2002"),
+        ("static void F<T>() {} static void F<U>() {}", "CSXX2002"),
         ("static void F<T>() where T : struct {}", "CSXX1002"),
     ] {
         let source = format!("class C {{ {decl} }}");
@@ -58,9 +61,9 @@ fn invalid_declarations_are_checked_even_when_unused() {
 }
 
 #[test]
-fn calls_require_explicit_valid_arguments_and_obey_name_lookup() {
+fn calls_require_valid_arguments_and_obey_name_lookup() {
     for (call, code) in [
-        ("C.Id(1);", "CSXX2014"),
+        ("C.Id(null);", "CSXX2014"),
         ("C.Id<>(1);", "CSXX1003"),
         ("C.Id<int, int>(1);", "CSXX2014"),
         ("C.Id<Unknown>(1);", "CSXX2014"),

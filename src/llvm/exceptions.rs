@@ -59,11 +59,7 @@ impl Emitter {
         debug_assert!(self.exceptions.cleanups.is_empty());
         if let Some(escape) = self.exceptions.escape {
             self.start(escape);
-            if *ret == Type::Void {
-                self.end("ret void");
-            } else {
-                self.end(format_args!("ret {} zeroinitializer", ty(ret)));
-            }
+            self.emit_return((*ret != Type::Void).then(|| (ty(ret), "zeroinitializer".into())));
         }
     }
 
@@ -134,11 +130,7 @@ impl Emitter {
                 *value = self.value(format_args!("load {t}, ptr %slot{slot}"));
             }
         }
-        if let Some((t, value)) = result {
-            self.end(format_args!("ret {t} {value}"));
-        } else {
-            self.end("ret void");
-        }
+        self.emit_return(result);
     }
 
     pub(super) fn try_block(&mut self, body: &Stmt, catches: &[Catch], finally: Option<&Stmt>) {

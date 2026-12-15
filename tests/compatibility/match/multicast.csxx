@@ -1,0 +1,41 @@
+using System;
+
+int total = 0;
+Action<int> add = n => total += n;
+Action<int> twice = n => total += n * 2;
+Action<int> pair = add + twice;
+Action<int> combined = pair + pair;
+combined += add;
+combined -= pair;
+combined(3);
+Console.WriteLine(total);
+Console.WriteLine(combined.GetInvocationList().Length);
+Console.WriteLine(combined == pair + add);
+combined -= add;
+combined -= pair;
+Console.WriteLine(combined == null);
+pair(1);
+Console.WriteLine(total);
+
+var box = new Counter();
+Handler first = box.Add;
+Handler second = box.Add;
+Handler other = new Counter().Add;
+Console.WriteLine(first == second);
+Console.WriteLine(first != other);
+Handler both = first + second;
+Console.WriteLine(both(4));
+both -= box.Add;
+Console.WriteLine(both.Equals(first));
+Handler positive = Counter.Positive;
+Handler same = Counter.Positive;
+Console.WriteLine(positive == same);
+
+delegate int Handler(int n);
+
+class Counter
+{
+    private int value;
+    public int Add(int n) => value += n;
+    public static int Positive(int n) => n < 0 ? -n : n;
+}

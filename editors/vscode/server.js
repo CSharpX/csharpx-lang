@@ -13,7 +13,7 @@ function send(message) {
 }
 
 const kinds = { Method: 2, Constructor: 4, Field: 5, Variable: 6, Class: 7, Interface: 8,
-    Module: 9, Property: 10, Keyword: 14, Struct: 22 };
+    Module: 9, Property: 10, Enum: 13, Keyword: 14, EnumMember: 20, Struct: 22, Function: 3 };
 const documents = new Map();
 const symbols = new ProjectSymbols();
 const checks = new ProjectChecks((file, diagnostics) =>

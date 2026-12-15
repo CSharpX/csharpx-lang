@@ -51,7 +51,12 @@ pub(super) fn register(
 impl Checker<'_> {
     // Access applies to a generic declaration across all of its closed types.
     pub(super) fn same_declaration(&self, class: &str) -> bool {
-        self.definition.class.split('<').next() == class.split('<').next()
+        let current = self.definition.class.split('<').next().unwrap();
+        let owner = class.split('<').next().unwrap();
+        current == owner
+            || current
+                .split_once("#lambda")
+                .is_some_and(|(context, _)| context == owner)
     }
 
     pub(super) fn accessible(
@@ -221,7 +226,13 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
         base: bool,
+        explicit: Option<&[Type]>,
     ) -> Result<Expr> {
+        ensure!(
+            explicit.is_none() || matches!(receiver.ty, Type::Class(_)),
+            "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
+            receiver.ty
+        );
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
             return tasks::wait(loc, receiver, true);
         }
@@ -237,6 +248,9 @@ impl Checker<'_> {
                 ),
             });
         }
+        if matches!(receiver.ty, Type::Enum(_)) {
+            return self.enum_method(loc, receiver, name, args);
+        }
         if receiver.ty == Type::String {
             return self.string_method(loc, receiver, name, args);
         }
@@ -246,7 +260,7 @@ impl Checker<'_> {
                 receiver.ty
             )
         };
-        let (index, method, args) = self.resolve_call(
+        let (index, method, args) = self.resolve_generic_call(
             loc,
             (class, name),
             if base {
@@ -255,6 +269,7 @@ impl Checker<'_> {
                 Receiver::Instance
             },
             args,
+            explicit,
         )?;
         Ok(Expr {
             ty: method.ret.clone(),

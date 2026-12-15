@@ -110,10 +110,15 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 ```
 {command} run examples/Json
 {command} run examples/Async --release
+{command} run examples/Continuations --release
+{command} run examples/Analytics --release
 ```
 
-The first program summarizes a JSON task list. The second starts two workers,
-then waits for their results and prints a combined stock change of 18.
+The first program summarizes a JSON task list. The second starts two tasks
+and prints a combined stock change of 18. The third awaits two timers and
+prints `done 42`, even with `CSXX_WORKERS` set to `1`.
+The fourth combines [enums](docs/enums.md), [generic inference](docs/generic-inference.md)
+and [delegates and LINQ](docs/functions.md) to total request timings.
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
@@ -246,6 +251,10 @@ def main():
             b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/benchmarks/"),
         "docs/tasks.md": (ROOT / "docs/tasks.md").read_bytes().replace(
             b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/benchmarks/"),
+        "docs/enums.md": (ROOT / "docs/enums.md").read_bytes().replace(
+            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/tests/"),
+        "docs/functions.md": ROOT / "docs/functions.md",
+        "docs/generic-inference.md": ROOT / "docs/generic-inference.md",
         "docs/language.md": ROOT / "docs/language.md",
         "docs/packages.md": ROOT / "docs/packages.md",
         "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(

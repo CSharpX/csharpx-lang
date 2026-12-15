@@ -1,0 +1,25 @@
+using System;
+using System.Linq;
+
+int[] numbers = [3, 2, 5, 7, 4, 6];
+int calls = 0;
+var groups = numbers.GroupBy(n => { calls++; return n % 2; });
+Console.WriteLine(calls);
+foreach (var group in groups) Console.WriteLine($"{group.Key}={group.Sum()}");
+Console.WriteLine(calls);
+var query = from n in numbers where n < 6 group n * 2 by n % 2;
+foreach (var group in query)
+{
+    Console.WriteLine(group.Key);
+    foreach (var n in group) Console.WriteLine(n);
+}
+Console.WriteLine(groups.Select(g => g.Count()).Sum());
+Console.WriteLine(calls);
+
+string[] names = ["ax", null, "a", "ax", null];
+Console.WriteLine(names.GroupBy(s => s).Count());
+var totals = groups.ToDictionary(g => g.Key, g => g.Sum());
+Console.WriteLine(totals[1]);
+Console.WriteLine(numbers.SelectMany(n => Enumerable.Repeat(n, 2)).Take(3).Sum());
+try { var duplicate = numbers.ToDictionary(n => n % 2); }
+catch (Exception) { Console.WriteLine("duplicate"); }

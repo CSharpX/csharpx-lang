@@ -74,6 +74,10 @@ impl<'a> Rewrite<'a> {
     // Resolve nested arguments from the inside out. Each argument then has
     // its final identity before the containing signature is interned.
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
+        self.resolve_type(loc, ty, false)
+    }
+
+    fn resolve_type(&mut self, loc: &Loc, ty: &mut Type, receiver: bool) -> Result<()> {
         match ty {
             Type::Annotated(inner) => {
                 self.ty(loc, inner)?;
@@ -118,7 +122,12 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, arg)?;
                 }
                 let concrete = self.expansion.request(id, mem::take(args), loc)?;
-                *ty = if self.expansion.classes.contains(&concrete) {
+                let is_static = self.expansion.static_classes.contains(&concrete);
+                ensure!(
+                    !is_static || receiver,
+                    "{loc}: error CSXX2017: static class '{concrete}' cannot be used as a value type"
+                );
+                *ty = if is_static || self.expansion.classes.contains(&concrete) {
                     Type::Class(concrete)
                 } else {
                     Type::Struct(concrete)
@@ -206,11 +215,13 @@ impl<'a> Rewrite<'a> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<()> {
         let loc = &expr.loc;
-        let arity = match &expr.kind {
-            E::GenericCall(_, types, _) => Some(types.len()),
-            _ => None,
-        };
         match &mut expr.kind {
+            E::Lambda(_) => bail!("{loc}: error CSXX2025: lambda needs a delegate target"),
+            E::Cast(ty, value) => {
+                self.ty(loc, ty)?;
+                self.expr(value)?;
+            }
+            E::EnumValue(..) => {}
             E::Default(ty) => {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
@@ -266,6 +277,16 @@ impl<'a> Rewrite<'a> {
                     self.expr(v)?;
                 }
             }
+            E::TypeName(ty) => self.resolve_type(loc, ty, true)?,
+            E::GenericInvoke(base, _, parameters, args) => {
+                self.expr(base)?;
+                for ty in parameters {
+                    self.ty(loc, ty)?;
+                }
+                for arg in args {
+                    self.expr(arg)?;
+                }
+            }
             E::Invoke(base, _, args) => {
                 self.expr(base)?;
                 for value in args {
@@ -298,6 +319,8 @@ impl<'a> Rewrite<'a> {
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
+                            | crate::stdlib::LINQ
+                            | crate::stdlib::TASK
                             | crate::stdlib::HTTP_CLIENT
                             | crate::stdlib::LISTENER
                             | crate::stdlib::LISTENER_RESPONSE
@@ -309,12 +332,20 @@ impl<'a> Rewrite<'a> {
                     return Ok(());
                 }
                 let qualified = call_parts(name);
-                let (owner, method) = qualified.unwrap_or((self.class, name));
+
                 let spelling = match &expr.qualifier {
                     Some(Qualifier::TaskLambda) => {
                         bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
                     }
-                    Some(Qualifier::Value | Qualifier::Predefined) => {
+                    Some(Qualifier::Value) => {
+                        if let E::GenericCall(_, types, _) = &mut expr.kind {
+                            for ty in types {
+                                self.ty(loc, ty)?;
+                            }
+                        }
+                        return Ok(());
+                    }
+                    Some(Qualifier::Predefined) => {
                         ensure!(
                             matches!(expr.kind, E::Call(..)),
                             "{loc}: error CSXX2008: expected a static generic method"
@@ -328,40 +359,18 @@ impl<'a> Rewrite<'a> {
                 self.binding(loc, first)?;
                 if qualified.is_some() {
                     ensure!(
-                        self.expansion
-                            .generic_method(loc, self.class, first, None)?
-                            .is_none(),
+                        !self.expansion.shadows(loc, self.class, first)?,
                         "{loc}: error CSXX2008: '{first}' refers to a method"
                     );
                 }
-                let id = self.expansion.generic_method(loc, owner, method, arity)?;
                 if let E::GenericCall(name, types, args) = &mut expr.kind {
-                    if name == "System.Text.Json.JsonSerializer.Deserialize" {
-                        for ty in types.iter_mut() {
-                            self.ty(loc, ty)?;
-                        }
-                        let suffix = json_target(loc, types, self.expansion)?;
-                        expr.kind = E::Call(format!("{name}{suffix}"), mem::take(args));
-                        return Ok(());
-                    }
-                    let id = id.ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2014: unknown generic method '{name}'")
-                    })?;
                     for ty in types.iter_mut() {
                         self.ty(loc, ty)?;
                     }
-                    let mut target = self.expansion.request(id, mem::take(types), loc)?;
-                    if let Some((class, _)) = call_parts(name) {
-                        // Keep the receiver as written. Semantic lookup checks
-                        // access to the specialization in its declaring class.
-                        target = format!("{class}.{target}");
+                    if name == "System.Text.Json.JsonSerializer.Deserialize" {
+                        let suffix = json_target(loc, types, self.expansion)?;
+                        expr.kind = E::Call(format!("{name}{suffix}"), mem::take(args));
                     }
-                    expr.kind = E::Call(target, mem::take(args));
-                } else {
-                    ensure!(
-                        id.is_none(),
-                        "{loc}: error CSXX2014: explicit type arguments required"
-                    );
                 }
             }
             E::This

@@ -1,0 +1,3 @@
+using System.Linq;
+int[] values = [1];
+var first = values.First<string>();

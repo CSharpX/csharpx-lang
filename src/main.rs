@@ -1,4 +1,5 @@
 mod ast;
+mod functional;
 mod generics;
 mod hir;
 mod llvm;
@@ -132,8 +133,8 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
         }
     }
     namespaces::resolve(&mut files)?;
-    generics::expand(&mut files)?;
-    sema::check(files, mode)
+    functional::lower(&mut files)?;
+    generics::check(files, mode)
 }
 
 fn compile(options: Build, tests: bool) -> Result<PathBuf> {

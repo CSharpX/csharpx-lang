@@ -42,6 +42,70 @@ test('qualified standard library members and lexical symbols', () => {
     }
 });
 
+test('enum constants, delegate signatures and inferred lambda parameters', () => {
+    const prefix = 'using System; [Flags] public enum Access : long { None, Read = 1, /* Hidden, */ Write = 2 } ' +
+        'delegate string Render<T>(T item); Render<Access> render; ';
+    const hints = suffix => {
+        const source = prefix + suffix;
+        return signatureHelp(source, source.length)?.signatures.map(s => s.label);
+    };
+    assert.deepEqual(labels(prefix + 'Access.'), ['None', 'Read', 'Write']);
+    const member = prefix + 'Access.Write';
+    assert.equal(complete(member, member.length)[0].kind, 'EnumMember');
+    assert.equal(definition(member, member.length).offset, prefix.indexOf('Write'));
+    assert.deepEqual(labels(prefix + 'var access = Access.Read; access.'), ['ToString', 'HasFlag']);
+    assert.deepEqual(labels(prefix + 'Access.Read.ToString().'), stringMembers);
+    assert.deepEqual(hints('Access.Read.HasFlag('), ['bool HasFlag(Access flag)']);
+    assert.deepEqual(labels(prefix + 'render.'), ['Invoke']);
+    assert.deepEqual(labels(prefix + 'render(Access.Read).'), stringMembers);
+    assert.deepEqual(hints('render('), ['string render(Access item)']);
+    assert.deepEqual(hints('render.Invoke('), ['string Invoke(Access item)']);
+    assert.deepEqual(hints('Action action; action('), ['void action()']);
+    assert.deepEqual(hints('Func<int, bool, Access> get; get('), ['Access get(int arg1, bool arg2)']);
+    assert.deepEqual(hints('Predicate<string> test; test('), ['bool test(string value)']);
+    assert.deepEqual(hints('Comparison<int> bySize; bySize('), ['int bySize(int left, int right)']);
+    assert.deepEqual(labels(prefix + 'Func<int, Access, string> f = (id, right) => right.'), ['ToString', 'HasFlag']);
+    assert.deepEqual(labels(prefix + 'Render<string> plain = s => s.'), stringMembers);
+    assert.deepEqual(labels(prefix + 'Render<string> plain = s => s.Trim(); s.'), []);
+});
+
+test('LINQ follows sequence types, selectors and range variables only in scope', () => {
+    const prefix = 'using System.Linq; using System.Collections.Generic; ' +
+        'class Row { public string Name; } Row[] rows; List<Row> list; IEnumerable<Row> stream; ';
+    assert.deepEqual(labels('string[] rows; rows.'), arrayMembers);
+    assert.deepEqual(labels(prefix + 'string[,] grid; grid.'), arrayMembers);
+    assert.deepEqual(labels(prefix + 'Enumerable.'), ['Range', 'Repeat', 'Empty']);
+    assert.deepEqual(labels(prefix + 'Enumerable.Empty<string>().SingleOrDefault().'), stringMembers);
+    assert.deepEqual(labels(prefix + 'rows.AsEnumerable().GetEnumerator().Current().'), ['Name']);
+    assert.deepEqual(labels(prefix + 'Enumerable.Repeat("a", 2).Single().'), stringMembers);
+    assert.deepEqual(labels(prefix + 'Enumerable.Range(1, 2).Wh'), ['Where']);
+    for (const name of ['rows', 'list', 'stream']) {
+        const receiver = prefix + name;
+        assert.deepEqual(labels(receiver + '.Where(row => row.'), ['Name']);
+        assert.deepEqual(labels(receiver + '.Select(row => row.Name).First().'), stringMembers);
+        assert.deepEqual(labels(receiver + '.Take(1).ToList()[0].'), ['Name']);
+        assert.deepEqual(labels(receiver + '.Aggregate(0, (total, row) => row.'), ['Name']);
+        assert.deepEqual(labels(prefix + 'from item in ' + name + ' where item.'), ['Name']);
+        assert.deepEqual(labels(receiver + '.Where(row => true); row.'), []);
+        const count = receiver + '.Count(';
+        assert.deepEqual(signatureHelp(count, count.length).signatures.map(s => s.label),
+            ['int Count()', 'int Count(Func<Row, bool> predicate)']);
+    }
+    assert.deepEqual(labels(prefix + 'rows.SelectMany(r => r.Name.Split(",")).First().'), stringMembers);
+    assert.deepEqual(labels(prefix + 'rows.ToDict'), ['ToDictionary']);
+    const dictionary = prefix + 'rows.ToDictionary(';
+    assert.equal(signatureHelp(dictionary, dictionary.length).signatures.length, 2);
+    assert.deepEqual(labels(prefix + 'rows.ToDictionary(r => r.Name, item => item.'), ['Name']);
+    assert.deepEqual(labels(prefix + 'from item in rows group item by item.'), ['Name']);
+    assert.ok(labels(prefix + 'from item in rows group item b').includes('by'));
+    assert.deepEqual(labels(prefix + 'rows.GroupBy(r => r.Name).First().Key.'), stringMembers);
+    assert.deepEqual(labels(prefix + 'rows.GroupBy(r => r.Name, r => r.Name).First().First().'), stringMembers);
+    assert.deepEqual(labels(prefix + 'var grouped = from r in rows group r by r.Name; grouped.First().First().'), ['Name']);
+    const source = prefix + 'rows.Select';
+    assert.equal(path.basename(definition(source, source.length).file), 'Functional.txt');
+    assert.equal(complete(source, source.length)[0].detail, 'IEnumerable<TResult> Select<TResult>(Func<Row, TResult> selector)');
+});
+
 test('array declarations, rectangular initializers and indexed elements preserve their types', () => {
     for (const prefix of [
         'string[,] grid = new string[2, 3]; ', 'var grid = new string[Math.Max(2, 3), 1]; ',
@@ -557,7 +621,7 @@ test('collection members, element types and built-in declaration locations', asy
         ''
     ].join('\n');
     const entries = suffix => complete(prefix + suffix, prefix.length + suffix.length);
-    assert.deepEqual(labels('System.Collections.Generic.'), ['List', 'Dictionary', 'KeyValuePair']);
+    assert.deepEqual(labels('System.Collections.Generic.'), ['List', 'Dictionary', 'KeyValuePair', 'IEnumerable', 'IEnumerator']);
     assert.deepEqual(labels('Lis'), []);
     assert.deepEqual(entries('books.').map(e => e.label),
         ['Count', 'Add', 'Insert', 'Remove', 'RemoveAt', 'IndexOf', 'Contains', 'Clear', 'ToArray']);
@@ -727,6 +791,24 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('saved enum and delegate declarations travel through csxx symbols', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Contract.csxx');
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, 'namespace Api;\npublic enum Stage { Draft, Published }\npublic delegate string Render(Stage input);');
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const project = await symbols.read(file, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+        const source = 'using Api; Render fn; Stage.Published';
+        const stage = definition(source, source.length, project);
+        assert.equal(path.basename(stage.file), 'Contract.csxx');
+        assert.deepEqual((await location(stage, source, file)).range.start, { line: 1, character: 27 });
+        const call = 'using Api; Render fn; fn(';
+        assert.equal(signatureHelp(call, call.length, project).signatures[0].label, 'string fn(Stage input)');
+    });
+
     test('compiler symbols retain async return types and resolve JSON from another file', async t => {
         const root = await workspace(t);
         const file = path.join(root, 'Program.csxx');

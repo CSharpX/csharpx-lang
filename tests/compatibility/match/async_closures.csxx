@@ -1,0 +1,30 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+
+var delayed = Work.Factory(35);
+var total = Work.Query();
+var read = await delayed;
+Console.WriteLine(read());
+await Task.Delay(1);
+Console.WriteLine(read());
+Console.WriteLine(await total);
+
+static class Work
+{
+    public static async Task<Func<int>> Factory(int start)
+    {
+        Func<int> next = () => ++start;
+        await Task.Delay(2);
+        return next;
+    }
+
+    public static async Task<int> Query()
+    {
+        int minimum = 1;
+        var filtered = Enumerable.Range(1, 12).Where(n => n >= minimum);
+        await Task.Delay(1);
+        minimum = 9;
+        return filtered.Sum();
+    }
+}

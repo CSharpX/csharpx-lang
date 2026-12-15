@@ -394,6 +394,22 @@ impl Checker<'_> {
                 let step = update(loc, index(), "+", constant(Int, 1), false)?;
                 (item, 0, cond, Some(step))
             }
+            Type::Class(name)
+                if matches!(
+                    name.split('<').next(),
+                    Some(stdlib::SEQUENCE | stdlib::GROUPING)
+                ) =>
+            {
+                let iter = self.invoke(loc, receiver(), "GetEnumerator", &[], false, None)?;
+                let slot = self.locals.len();
+                let iter_type = iter.ty.clone();
+                self.locals.push(iter_type.clone());
+                statements.push(Stmt::Expr(store(slot, iter)));
+                let iter = || local(slot, iter_type.clone());
+                let cond = self.invoke(loc, iter(), "MoveNext", &[], false, None)?;
+                let item = self.invoke(loc, iter(), "Current", &[], false, None)?;
+                (item, 0, cond, None)
+            }
             Type::Class(name) if stdlib::collection(name) => {
                 let version_slot = self.locals.len();
                 self.locals.push(Int);

@@ -27,10 +27,10 @@ impl Reader<'_> {
         let obj = Box::new(source);
         let member = match binding.kind() {
             "member_binding_expression" => {
-                let id = self.ident(self.field(binding, "name")?)?;
+                let id = self.field(binding, "name")?;
                 match args {
-                    Some(args) => E::Invoke(obj, id, args),
-                    None => E::Member(obj, id),
+                    Some(args) => self.call_member(obj, id, args)?,
+                    None => E::Member(obj, self.ident(id)?),
                 }
             }
             "element_binding_expression" if args.is_none() => {
@@ -59,6 +59,7 @@ impl Reader<'_> {
         let receiver = match &mut kind {
             E::Member(obj, _)
             | E::Invoke(obj, ..)
+            | E::GenericInvoke(obj, ..)
             | E::Index(obj, _)
             | E::Cell(obj, ..)
             | E::Assign(obj, ..) => obj,
@@ -121,9 +122,15 @@ impl Reader<'_> {
                 ensure!(
                     matches!(
                         expr.kind,
-                        E::Integer(_) | E::Float(_) | E::Bool(_) | E::Null | E::String(_)
+                        E::Integer(_)
+                            | E::Float(_)
+                            | E::Bool(_)
+                            | E::Null
+                            | E::String(_)
+                            | E::Member(..)
+                            | E::Cast(..)
                     ) || matches!(&expr.kind, E::Unary(sign, n) if matches!(sign.as_str(),"+"|"-") && matches!(n.kind,E::Integer(_)|E::Float(_))),
-                    "{}: error CSXX1002: patterns require a literal constant",
+                    "{}: error CSXX1002: patterns require a literal constant or enum member",
                     self.loc(literal)
                 );
                 let op = if node.kind() == "constant_pattern" {

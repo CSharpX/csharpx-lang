@@ -447,6 +447,25 @@ static int scalar_width(unsigned char lead) {
     return lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
 }
 
+// Lexicographic UTF-16 order puts surrogate pairs before U+E000..U+FFFF.
+// For valid UTF-8, the leading byte of a scalar identifies those ranges.
+int32_t csxx_compare_ordinal(void *left, void *right) {
+    const Text *a = left, *b = right;
+    if (a == b) return 0;
+    if (!a || !b) return a ? 1 : -1;
+    int32_t i = 0;
+    while (i < a->bytes && i < b->bytes) {
+        unsigned x = (unsigned char)a->data[i], y = (unsigned char)b->data[i];
+        if (x != y) {
+            if (x >= 0xf0 && (y == 0xee || y == 0xef)) return -1;
+            if (y >= 0xf0 && (x == 0xee || x == 0xef)) return 1;
+            return x < y ? -1 : 1;
+        }
+        ++i;
+    }
+    return (a->bytes > b->bytes) - (a->bytes < b->bytes);
+}
+
 static int32_t advance_units(const Text *text, int32_t offset, int32_t units) {
     if (text->bytes == text->units) return offset + units;
     while (units > 0) {

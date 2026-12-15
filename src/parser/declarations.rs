@@ -133,7 +133,7 @@ impl Reader<'_> {
         Ok((flags, decl))
     }
 
-    fn type_params(&self, list: Node) -> Result<Vec<String>> {
+    pub(super) fn type_params(&self, list: Node) -> Result<Vec<String>> {
         named(list)
             .map(|p| self.ident(self.only_child(p)?))
             .collect()
@@ -232,6 +232,7 @@ impl Reader<'_> {
             }
         }
         Ok(Class {
+            delegate: false,
             loc: self.loc(self.field(node, "name")?),
             name,
             type_params,
@@ -342,7 +343,7 @@ impl Reader<'_> {
         )
     }
 
-    fn parameters(&self, list: Node) -> Result<Vec<(Loc, Type, String)>> {
+    pub(super) fn parameters(&self, list: Node) -> Result<Vec<(Loc, Type, String)>> {
         if list.kind() != "parameter_list" {
             return Err(self.unsupported(list));
         }
@@ -371,6 +372,11 @@ impl Reader<'_> {
 
     fn interface_method(&self, node: Node) -> Result<Method> {
         let children = parts(node);
+        ensure!(
+            !children.iter().any(|n| n.kind() == "type_parameter_list"),
+            "{}: error CSXX1002: generic interface methods are unsupported",
+            self.loc(node)
+        );
         let decl = match children.as_slice() {
             [access, rest @ ..]
                 if access.kind() == "modifier" && self.text(*access) == "public" =>
@@ -805,6 +811,16 @@ mod tests {
     }
 
     #[test]
+    fn generic_calls_on_computed_receivers() {
+        let file = read("new C().Get<int>();").unwrap();
+        let S::Expr(call) = &file.top_level[0].kind else {
+            panic!("expected a call")
+        };
+        assert!(matches!(&call.kind, E::GenericInvoke(_, id, args, params)
+            if id == "Get" && args == &[Type::Int] && params.is_empty()));
+    }
+
+    #[test]
     fn unsupported_class_features_are_diagnostics() {
         for source in [
             "abstract sealed class C {}",
@@ -851,7 +867,6 @@ mod tests {
             "class C { public void F() => this; }",
             "new C(value: 1);",
             "new C(in value);",
-            "new C().Get<int>();",
         ] {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");

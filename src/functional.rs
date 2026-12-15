@@ -1,0 +1,429 @@
+//! Closure conversion after namespace binding and before specialization.
+//! Delegates are nominal interfaces. Each lambda supplies a concrete Invoke
+//! implementation. Captured locals use one managed cell per lexical binding.
+use crate::{
+    ast::{ExprKind as E, StmtKind as S, *},
+    stdlib,
+};
+use anyhow::{Result, anyhow, bail, ensure};
+use std::collections::{HashMap, HashSet};
+mod closures;
+mod expressions;
+mod linq;
+mod multicast;
+mod types;
+mod uses;
+use types::*;
+use uses::Uses;
+
+fn expr(at: &Loc, kind: E) -> Expr {
+    Expr {
+        loc: at.clone(),
+        qualifier: None,
+        kind,
+    }
+}
+fn name(at: &Loc, s: &str) -> Expr {
+    expr(at, E::Name(s.into()))
+}
+fn member(obj: Expr, field: &str) -> Expr {
+    expr(&obj.loc.clone(), E::Member(Box::new(obj), field.into()))
+}
+fn class(at: &Loc, name: String) -> Class {
+    Class {
+        loc: at.clone(),
+        name,
+        type_params: vec![],
+        delegate: false,
+        interface: false,
+        sealed: true,
+        abstract_class: false,
+        static_class: false,
+        interfaces: vec![],
+        fields: vec![],
+        methods: vec![],
+    }
+}
+fn field(at: &Loc, name: String, ty: Type) -> ClassField {
+    ClassField {
+        loc: at.clone(),
+        name,
+        ty,
+        access: Access::Public,
+        property: false,
+        setter: Setter::Public,
+    }
+}
+fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> Method {
+    Method {
+        loc: at.clone(),
+        name: "Invoke".into(),
+        params,
+        ret,
+        body,
+        type_params: vec![],
+        access: Access::Public,
+        is_async: false,
+        instance: true,
+        external: false,
+        base_args: None,
+        dispatch: Dispatch::Normal,
+    }
+}
+fn template(at: &Loc, tag: String, count: usize) -> Class {
+    let mut c = class(at, tag);
+    c.type_params = (0..count).map(|i| format!("#T{i}")).collect();
+    let ty = named(
+        &c.name,
+        c.type_params.iter().cloned().map(Type::Struct).collect(),
+    );
+    let (params, ret) = builtin_signature(&ty).unwrap();
+    c.delegate = true;
+    c.interface = true;
+    c.sealed = false;
+    c.methods.push(invoke(
+        at,
+        params
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (at.clone(), t, format!("arg{i}")))
+            .collect(),
+        ret,
+        Stmt {
+            loc: at.clone(),
+            kind: S::Empty,
+        },
+    ));
+    c
+}
+
+pub fn builtin_types(files: &mut [File], required: &HashSet<String>) {
+    let Some(first) = files.first_mut() else {
+        return;
+    };
+    let mut names: Vec<_> = required
+        .iter()
+        .filter(|s| s.starts_with("System.") && s.contains('#'))
+        .collect();
+    names.sort();
+    for name in names {
+        if let Some(n) = name.rsplit('#').next().and_then(|n| n.parse().ok()) {
+            first.classes.push(template(&first.loc, name.clone(), n));
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Binding {
+    ty: Option<Type>,
+    storage: Expr,
+    cell: bool,
+    readonly: bool,
+    uninitialized: bool,
+}
+
+impl Binding {
+    fn plain(at: &Loc, id: &str, ty: Option<Type>) -> Self {
+        Self {
+            ty,
+            storage: name(at, id),
+            cell: false,
+            readonly: false,
+            uninitialized: false,
+        }
+    }
+    fn value(&self, at: &Loc) -> Expr {
+        let mut e = self.storage.clone();
+        e.loc = at.clone();
+        if self.cell { member(e, "Value") } else { e }
+    }
+}
+
+struct Context<'a> {
+    catalog: &'a Catalog,
+    generated: &'a mut Vec<Class>,
+    serial: &'a mut usize,
+    owner: &'a str,
+    type_params: &'a [String],
+    linq: bool,
+    in_lambda: bool,
+    result: Option<Type>,
+    observed: Option<Type>,
+    vars: HashMap<String, Binding>,
+    cells: HashSet<String>,
+}
+
+pub fn lower(files: &mut [File]) -> Result<()> {
+    let catalog = Catalog::new(files);
+    let mut serial = 0;
+    let mut generated_names = HashSet::new();
+    for file in files.iter_mut() {
+        if file.namespace == "System" || file.namespace.starts_with("System.") {
+            continue;
+        }
+        let linq = file.imports.iter().any(|i| i.path == "System.Linq");
+        let mut generated = vec![];
+        if !file.top_level.is_empty() {
+            let mut body = Stmt {
+                loc: file.loc.clone(),
+                kind: S::Block(std::mem::take(&mut file.top_level)),
+            };
+            let mut context = Context {
+                catalog: &catalog,
+                generated: &mut generated,
+                serial: &mut serial,
+                owner: "",
+                type_params: &[],
+                linq,
+                in_lambda: false,
+                observed: None,
+                result: None,
+                vars: HashMap::new(),
+                cells: HashSet::new(),
+            };
+            context.body(
+                &mut body,
+                &[(
+                    file.loc.clone(),
+                    Type::Array(Box::new(Type::String)),
+                    "args".into(),
+                )],
+            )?;
+            let S::Block(stmts) = body.kind else {
+                unreachable!()
+            };
+            file.top_level = stmts;
+        }
+        for class in &mut file.classes {
+            if class.interface {
+                continue;
+            }
+            for (at, base) in &class.interfaces {
+                ensure!(
+                    catalog.signature(base).is_none(),
+                    "{at}: error CSXX2025: a delegate cannot be used as a base type"
+                );
+            }
+            for method in &mut class.methods {
+                let params: Vec<_> = class
+                    .type_params
+                    .iter()
+                    .chain(&method.type_params)
+                    .cloned()
+                    .collect();
+                let mut context = Context {
+                    catalog: &catalog,
+                    generated: &mut generated,
+                    serial: &mut serial,
+                    owner: &class.name,
+                    type_params: &params,
+                    linq,
+                    in_lambda: false,
+                    observed: None,
+                    result: Some(method.result().clone()),
+                    vars: HashMap::new(),
+                    cells: HashSet::new(),
+                };
+                if method.instance {
+                    let ty = named(
+                        &class.name,
+                        class
+                            .type_params
+                            .iter()
+                            .cloned()
+                            .map(Type::Struct)
+                            .collect(),
+                    );
+                    let mut binding = Binding::plain(&method.loc, "this", Some(ty));
+                    binding.storage.kind = E::This;
+                    context.vars.insert("this".into(), binding);
+                }
+                context.body(&mut method.body, &method.params)?;
+            }
+        }
+        file.classes.extend(
+            generated
+                .into_iter()
+                .filter(|c| generated_names.insert(c.name.clone())),
+        );
+    }
+    multicast::finish(files);
+    Ok(())
+}
+
+impl Context<'_> {
+    fn next(&mut self) -> usize {
+        *self.serial += 1;
+        *self.serial
+    }
+    fn require_template(&mut self, at: &Loc, ty: &Type) {
+        if let Some((id, types)) = parts(ty)
+            && builtin_signature(ty).is_some()
+            && !self.catalog.known(id)
+            && !self.generated.iter().any(|c| c.name == id)
+        {
+            self.generated.push(template(at, id.into(), types.len()));
+        }
+    }
+
+    fn cell(&mut self, at: &Loc, ty: Type, value: Expr) -> (Type, Expr) {
+        if !self.generated.iter().any(|c| c.name == "#Cell") {
+            let mut cell = class(at, "#Cell".into());
+            cell.type_params.push("#T".into());
+            cell.fields
+                .push(field(at, "Value".into(), Type::Struct("#T".into())));
+            self.generated.push(cell);
+        }
+        let cell = Type::Generic("#Cell".into(), vec![ty]);
+        let init = expr(
+            at,
+            E::NewInstance(cell.clone(), vec![], vec![("Value".into(), value)]),
+        );
+        (cell, init)
+    }
+
+    fn body(&mut self, body: &mut Stmt, params: &[(Loc, Type, String)]) -> Result<()> {
+        let mut uses = Uses::default();
+        uses.stmt(body);
+        self.cells = uses.captured;
+        let mut prefix = vec![];
+        for (loc, ty, id) in params {
+            let mut binding = Binding::plain(loc, id, Some(ty.clone()));
+            if self.cells.contains(id) {
+                ensure!(
+                    !matches!(ty, Type::ByRef(..) | Type::Pointer(_)),
+                    "{loc}: error CSXX2025: cannot capture a ref, out or pointer parameter"
+                );
+                let alias = format!("#cell{}", self.next());
+                let (ty, value) = self.cell(loc, ty.clone(), name(loc, id));
+                prefix.push(Stmt {
+                    loc: loc.clone(),
+                    kind: S::Local(Some(ty), alias.clone(), value),
+                });
+                binding.storage = name(loc, &alias);
+                binding.cell = true;
+            }
+            self.vars.insert(id.clone(), binding);
+        }
+        self.stmt(body)?;
+        if !prefix.is_empty() {
+            let old = std::mem::replace(&mut body.kind, S::Empty);
+            prefix.push(Stmt {
+                loc: body.loc.clone(),
+                kind: old,
+            });
+            body.kind = S::Block(prefix);
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
+        let loc = &stmt.loc;
+        match &mut stmt.kind {
+            S::Block(body) => {
+                let saved = self.vars.clone();
+                for s in body {
+                    self.stmt(s)?;
+                }
+                self.vars = saved;
+            }
+            S::Unsafe(body) => self.stmt(body)?,
+            S::Local(ty, id, rhs) => {
+                let callable = matches!(rhs.kind, E::Lambda(_))
+                    || matches!(&rhs.kind, E::NewInstance(t, ..) if self.catalog.signature(t).is_some());
+                let inferred = self.expr(rhs, ty.as_ref())?;
+                if ty.is_none() && callable {
+                    *ty = inferred.clone();
+                }
+                let actual = ty.clone().or(inferred);
+                let mut binding = Binding::plain(loc, id, actual.clone());
+                if self.cells.contains(id) {
+                    let inner = actual.ok_or_else(|| {
+                        anyhow!("{loc}: error CSXX2025: specify the type of captured local '{id}'")
+                    })?;
+                    ensure!(
+                        !matches!(
+                            inner,
+                            Type::ByRef(..) | Type::Pointer(_) | Type::Void | Type::Null
+                        ),
+                        "{loc}: error CSXX2025: cannot capture '{id}' of type '{inner}'"
+                    );
+                    let init = std::mem::replace(rhs, expr(loc, E::Null));
+                    let (boxed, value) = self.cell(loc, inner, init);
+                    *ty = Some(boxed);
+                    *rhs = value;
+                    binding.cell = true;
+                }
+                self.vars.insert(id.clone(), binding);
+            }
+            S::Uninitialized(ty, id) => {
+                let mut b = Binding::plain(loc, id, Some(ty.clone()));
+                b.uninitialized = true;
+                self.vars.insert(id.clone(), b);
+            }
+            S::For(init, test, step, body) => {
+                let saved = self.vars.clone();
+                if let Some(s) = init {
+                    self.stmt(s)?;
+                }
+                if let Some(e) = test {
+                    self.expr(e, None)?;
+                }
+                if let Some(e) = step {
+                    self.expr(e, None)?;
+                }
+                self.stmt(body)?;
+                self.vars = saved;
+            }
+            S::ForEach(ty, id, source, body) => {
+                let src = self.expr(source, None)?;
+                let item = ty.clone().or_else(|| src.as_ref().and_then(element));
+                let saved = self.vars.clone();
+                let mut b = Binding::plain(loc, id, item);
+                b.readonly = true;
+                self.vars.insert(id.clone(), b);
+                self.stmt(body)?;
+                self.vars = saved;
+            }
+            S::If(cond, body, otherwise) => {
+                self.expr(cond, None)?;
+                self.stmt(body)?;
+                if let Some(s) = otherwise {
+                    self.stmt(s)?;
+                }
+            }
+            S::While(test, body) | S::Do(test, body) => {
+                self.expr(test, None)?;
+                self.stmt(body)?;
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.stmt(body)?;
+                for catch in catches {
+                    let saved = self.vars.clone();
+                    if let Some(id) = &catch.name {
+                        self.vars
+                            .insert(id.clone(), Binding::plain(&catch.loc, id, catch.ty.clone()));
+                    }
+                    self.stmt(&mut catch.body)?;
+                    self.vars = saved;
+                }
+                if let Some(s) = finally {
+                    self.stmt(s)?;
+                }
+            }
+            S::Expr(e) | S::Throw(Some(e)) => {
+                self.expr(e, None)?;
+            }
+            S::Return(Some(e)) => {
+                let ty = self.expr(e, self.result.clone().as_ref())?;
+                self.observed = common(self.observed.take(), ty);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}

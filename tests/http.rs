@@ -234,6 +234,7 @@ fn run_client(dir: &Path, profile: &str) -> (Output, Vec<Request>) {
             .current_dir(dir)
             .arg(server.local_addr().unwrap().to_string())
             .env("CSXX_GC_STRESS", "1")
+            .env("CSXX_WORKERS", "1")
             .env("NO_PROXY", "*")
             .env("no_proxy", "*"),
         Some(server),

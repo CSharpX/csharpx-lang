@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.11.0.vsix
+code --install-extension target/sdk/csharpx-0.12.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.11 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.12 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -29,6 +29,14 @@ Open `Program.csxx` with a matching CSharpX 0.11 compiler on your path. Try the 
 - In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
 - Type `$"Hello, {name.Trim()}"` after declaring a string called `name`. Completion, Signature Help and **F12** work inside the expression. Double the braces to include them as text. Verbatim interpolation accepts both `$@"..."` and `@$"..."`.
 - For `string[,] cells = new string[2, 3];`, trigger suggestions after `cells.` to see `Length`, `Rank` and `GetLength(int dimension)`. After `cells[0, 1].` the editor offers string members.
+
+### Explore enums, delegates and LINQ
+
+- Complete `Access.` to see the constants declared in an enum. On an enum value, try `ToString()` and `HasFlag(...)`. Use **F12** on a constant to reach its declaration.
+- Declare `Func<string, int> length = text => text.Length;` with `using System;`. Signature Help works for `length(` and `length.Invoke(`. A custom delegate uses the parameter names from its declaration.
+- With `using System.Linq;`, try `args.Where(s => s.Length > 0).Select(s => s.Trim()).First().`. Completion follows simple selectors and supplies members on the range variable in `from s in args where s.Length > 0 select s`. **F12** on a LINQ method opens `Functional.txt`.
+
+Lambda and query completions use the active buffer and known signatures. Complex expressions, nested scopes and incomplete block bodies may need explicit parameter types. Run `csxx check` for authoritative diagnostics.
 
 ### Explore JSON and tasks
 
@@ -60,7 +68,7 @@ class Program
 - Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.
 - In a scratch buffer with `using System.Text.Json;`, type `JsonSerializer.Deserialize<string[]>("[\"x\"]")[0].` to see string members. The declaration in `Json.txt` lists the supported result types. The compiler checks those constraints when you save.
 
-The preview runs work on native threads. Waiting with `await`, `Wait()` or `Result` blocks the caller until the task finishes. Use **Check Project** to verify argument and result types before running the example.
+The preview runs work on native threads. A pending `await` suspends the method and releases its worker. `Wait()` and `Result` wait synchronously. Use **Check Project** to verify argument and result types before running the example.
 
 In `examples/Json/Program.csxx`, trigger Signature Help inside `JsonSerializer.Serialize(report)` to see the dictionary overload. In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
 

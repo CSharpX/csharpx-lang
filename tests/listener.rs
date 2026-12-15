@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 var server = new HttpListener();
 try { server.Start(-1); return 2; }
@@ -30,6 +31,10 @@ client.TimeoutMilliseconds = 10000;
 string url = $"http://127.0.0.1:{server.Port}";
 var first = client.GetAsync(url + "/health?v=2");
 var context = server.GetContext();
+// Hold the HTTP response open while the only compute worker runs a timer.
+// A blocking transport on that worker would time out before this can return.
+await Task.Delay(5);
+if (first.IsCompleted) return 13;
 Console.WriteLine(context.Request.HttpMethod + " " + context.Request.RawUrl);
 try { server.GetContext(); return 7; }
 catch (HttpListenerException e) { Console.WriteLine("active"); }
@@ -67,6 +72,7 @@ return 0;
             .args(["run", "Loop.csxx"])
             .args(release.then_some("--release"))
             .env("CSXX_GC_STRESS", "1")
+            .env("CSXX_WORKERS", "1")
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1")
             .output()

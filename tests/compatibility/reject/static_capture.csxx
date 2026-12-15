@@ -1,0 +1,3 @@
+using System;
+int value = 1;
+Func<int> read = static () => value;

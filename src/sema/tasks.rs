@@ -4,8 +4,11 @@ use crate::hir::Builtin;
 
 fn input(ty: &Type) -> bool {
     ty.numeric()
-        || matches!(ty, Bool | Type::String)
+        || matches!(ty, Bool | Type::String | Type::Enum(_))
         || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
+        // Only generic body validation uses these unspellable placeholders.
+        // Recheck the concrete specialization before generating any native code.
+        || matches!(ty, Type::Struct(name) if name.starts_with('<') && name.ends_with('>'))
 }
 
 pub(super) fn validate_result(loc: &Loc, ty: &Type) -> Result<()> {
@@ -48,6 +51,14 @@ pub(super) fn spawn(loc: &Loc, index: usize, result: Type, args: Vec<Expr>) -> R
 }
 
 pub(super) fn wait(loc: &Loc, task: Expr, discard: bool) -> Result<Expr> {
+    wait_op(loc, task, discard, Builtin::Wait)
+}
+
+pub(super) fn await_task(loc: &Loc, task: Expr) -> Result<Expr> {
+    wait_op(loc, task, false, Builtin::Await)
+}
+
+fn wait_op(loc: &Loc, task: Expr, discard: bool, op: Builtin) -> Result<Expr> {
     let Type::Task(result) = &task.ty else {
         bail!(
             "{loc}: error CSXX2024: expected a task, found '{}'",
@@ -56,7 +67,7 @@ pub(super) fn wait(loc: &Loc, task: Expr, discard: bool) -> Result<Expr> {
     };
     Ok(Expr {
         ty: if discard { Void } else { (**result).clone() },
-        kind: E::Builtin(Builtin::Wait, vec![task]),
+        kind: E::Builtin(op, vec![task]),
     })
 }
 

@@ -58,7 +58,37 @@ impl Checker<'_> {
         };
         let string = Type::String;
         let handle = || Type::Class(LISTENER_HANDLE.into());
+        if name == "#identity"
+            && let [target] = args
+        {
+            let arg = self.expr(target)?;
+            ensure!(
+                matches!(arg.ty, Type::Class(_) | Type::String),
+                "{loc}: error CSXX2025: a delegate receiver must be a reference"
+            );
+            return Ok(Some(Expr {
+                ty: Long,
+                kind: E::Builtin(B::DelegateTarget, vec![arg]),
+            }));
+        }
+        // Generic key selectors can return references or scalar values.
+        // Resolve this check after specialization, before Dictionary hashes.
+        if self.definition.class == crate::stdlib::LINQ
+            && name == "Intrinsic.IsNullKey"
+            && let [key] = args
+        {
+            let key = self.expr(key)?;
+            if !key.ty.reference() {
+                return Ok(Some(constant(Bool, 0)));
+            }
+            let null = Expr {
+                ty: key.ty.clone(),
+                kind: E::Null,
+            };
+            return super::binary(loc, "==", key, null).map(Some);
+        }
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::TASK, "Intrinsic.Delay") => Some((B::Delay, Void, vec![Int])),
             (TOKEN_SOURCE, "Intrinsic.NewToken") => {
                 Some((B::NewToken, Type::Class(TOKEN.into()), vec![]))
             }
@@ -135,6 +165,7 @@ impl Checker<'_> {
                     | "double.Parse"
                     | "int.TryParse"
                     | "long.TryParse"
+                    | "string.CompareOrdinal"
                     | "string.Join"
             )
         {
@@ -171,6 +202,9 @@ impl Checker<'_> {
                 }));
             }
             "Console.ReadLine" => (B::ReadLine, string, vec![]),
+            "string.CompareOrdinal" | "String.CompareOrdinal" => {
+                (B::CompareOrdinal, Int, vec![string.clone(), string])
+            }
             "string.Join" | "String.Join" => (
                 B::Join,
                 string.clone(),

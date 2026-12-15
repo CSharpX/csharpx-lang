@@ -103,6 +103,9 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    NumericCast,
+    EnumText,
+    HasFlag,
     Dimension,
     Rank,
     NewToken,
@@ -110,6 +113,8 @@ pub enum Builtin {
     Cancelled,
     Spawn(usize),
     Wait,
+    Await,
+    Delay,
     Ready,
     Sleep,
     Hash,
@@ -130,6 +135,8 @@ pub enum Builtin {
     ListenStop,
     HttpSend,
     Trim,
+    CompareOrdinal,
+    DelegateTarget,
     Contains,
     Replace,
     Split,

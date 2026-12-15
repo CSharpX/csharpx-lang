@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.11 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.12 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -16,7 +16,8 @@ flowchart TD
   F --> T["Parse with Tree-sitter C#"]
   T --> A["AST with source locations"]
   A --> N["Resolve namespaces and imports"]
-  N --> G["Specialize generic types and static methods"]
+  N --> C["Convert closures and lower query expressions"]
+  C --> G["Infer and specialize generic types and methods"]
   G --> H["Resolve names and type-check"]
   H --> I["Typed HIR"]
   I --> L["LLVM IR"]
@@ -27,7 +28,7 @@ flowchart TD
 
 1. The [project loader](../src/project.rs) reads a limited XML schema and sorts source paths for deterministic processing. Passing a single source file bypasses project discovery. Project files cannot execute scripts.
 2. The [parser](../src/parser.rs) uses the Rust bindings for [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp). It rejects missing tokens, error recovery nodes, invalid uses of reserved words and unsupported constructs. It builds an [abstract syntax tree](../src/ast.rs) with file, line and column information. Nesting deeper than 128 levels produces a diagnostic. For ambiguous expressions such as `(x) + y * z`, the parser can reparse the input in memory up to twice while preserving byte offsets. This keeps operator precedence intact when the grammar initially interprets a parenthesized identifier as a cast.
-3. [Semantic analysis](../src/sema.rs) runs after [generic specialization](../src/generics.rs) and collects type and method signatures across all files before binding parameters, locals and calls. It checks entry points, visibility, override signatures, types, scope and return paths. The [definite assignment pass](../src/sema/flow.rs) intersects assigned slots at reachable control-flow joins. A normal call assigns its `out` arguments after the last argument has been evaluated. The [typed high-level intermediate representation (HIR)](../src/hir.rs) assigns function indices and local slots within each build. It represents widening conversions, assignments, side effects and control flow explicitly. `csxx check` stops here.
+3. [Semantic analysis](../src/sema.rs) works with [generic specialization](../src/generics.rs) to resolve method type arguments from checked expressions. It collects type and method signatures across all files before binding parameters, locals and calls. It checks entry points, visibility, override signatures, types, scope and return paths. The [definite assignment pass](../src/sema/flow.rs) intersects assigned slots at reachable control-flow joins. A normal call assigns its `out` arguments after the last argument has been evaluated. The [typed high-level intermediate representation (HIR)](../src/hir.rs) assigns function indices and local slots within each build. It represents widening conversions, assignments, side effects and control flow explicitly. `csxx check` stops here.
 4. The [code generator](../src/llvm.rs) emits [LLVM IR](https://llvm.org/docs/LangRef.html) directly. It allocates mutable locals in the entry block so LLVM can promote them to static single assignment (SSA) values. Branches and `phi` nodes implement short-circuit evaluation. Loop conditions, updates and exits use separate control-flow targets. `csxx emit-ir` prints the resulting text.
 5. The [build driver](../src/tools.rs) invokes [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) with `-x ir` for generated code and `-x c` for the [embedded runtime](../runtime/csxx.c) and any explicit native sources. It uses `-O0` by default and `-O2` for `--release`. The driver stages the executable in a temporary directory and replaces the previous binary only after linking succeeds. The generated `.ll` file is a build artifact. The executable runs independently of it.
 
@@ -93,11 +94,13 @@ The [native scanner](../runtime/json.c) validates a complete UTF-8 value and cou
 
 The [type checker](../src/sema/tasks.rs) checks the body of `async Task<T>` as returning `T` while callers receive an opaque task handle. The [LLVM backend](../src/llvm/tasks.rs) generates a launcher and worker entry per target. The launcher evaluates arguments once and passes 64-bit slots plus a string mask to the [native task runtime](../runtime/tasks.c). The runtime copies string bytes before starting the worker. Its initial GC parent frame is null.
 
-The heap list, mark worklist, allocation counters, collection flag and pending exception are thread-local. A worker collects its heap with its result or pending exception rooted before publishing completion. The worker detaches the surviving graph from its thread-local state before publication. The owner waits for completion before attaching that graph to its own heap. Pool threads can then run unrelated jobs without inheriting managed state. Reachable task handles trace cached references and exceptions. A GC poll can adopt completed results and must wait for unreachable jobs before disposing of their heaps. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
+The [coroutine emitter](../src/llvm/coroutines.rs) marks methods containing `await` or a library timer for LLVM coroutine splitting. A heap frame retains live values and GC roots across a suspension. The running job records its dependency or deadline before yielding. After the native invocation returns, the scheduler checks completion again under the queue lock. It attaches the waiter to a pending child, adds a timer to a min-heap or queues an already-ready continuation. The executable boundary waits and resumes the entry frame on the initial thread.
+
+A running job uses thread-local heap pointers, allocation counters, a collection flag and a pending exception. A suspension detaches that state, and the next worker restores it. A collector runs synchronously to completion and cannot suspend with a nonempty mark worklist. A worker collects its heap with its result or pending exception rooted before publishing completion. The worker detaches the surviving graph from its thread-local state before publication. The owner waits for completion before attaching that graph to its own heap. Pool threads can then run unrelated jobs without inheriting managed state. Reachable task handles trace cached references and exceptions. A GC poll can adopt completed results or detach a job whose handle is unreachable. The scheduler disposes of a detached job’s graph after completion. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
 
 Cancellation is the one explicit shared signal. The caller owns the mutable source. Each managed token wrapper holds one reference to a native state containing an atomic reference count and an atomic flag. A second parameter mask identifies tokens. The launcher retains each state before starting a worker and places a wrapper on the worker heap. Each collector releases its wrapper independently. A release store publishes cancellation and acquire loads observe it. The state never points into a managed heap.
 
-Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-wide lock protects the worker queue and capacity. Native threads are joined at normal shutdown. Object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers an exit handler that runs after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
+Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-wide lock protects both work queues, deadlines, waiters and capacity. Native threads are joined at normal shutdown. Object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers an exit handler that runs after all normal joins. Blocking transport calls use independent request handles. Async HTTP uses a separate on-demand pool of at most eight threads. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
 ## Text and HTTP
 
@@ -130,22 +133,29 @@ Run `python3 benchmarks/compare.py`. The [benchmark](../benchmarks/compare.py) b
 
 This workload exercises integer loops, branches and remainders. Use the log workload for runtime input, string parsing, dictionaries, allocation pressure and I/O. Validate equal results before comparing timings. Record the CPU, compiler versions, target instruction set, safety checks, peak memory, binary size and full and incremental build times.
 
+## Functions and sequences
+
+The [closure conversion pass](../src/functional.rs) runs after namespace resolution. It constructs a nominal delegate signature, a concrete class for each callable and managed cells for mutable captures. A method group saves its receiver once. Lambda calls read captured cells each time. [Multicast operations](../src/functional/multicast.rs) use typed arrays and [specialized helpers](../stdlib/Delegates.csxx). The GC traces these classes and arrays through the same descriptors as user objects. The program cannot access the private identity tokens used by invocation-list comparison.
+
+[Query translation](../src/functional/linq.rs) resolves the element and selector types before requesting a concrete operation in the [sequence library](../stdlib/Linq.csxx). Captured predicates and selectors stay reachable through the sequence. Each enumeration constructs a new cursor. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
+
 ## Roadmap
 
-The 0.11 preview is an implementation milestone. The last column records work that remains open.
+The 0.12 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, vectors, rectangular arrays, structs, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
 | I/O | UTF-8 files, arguments, standard streams, GET and POST clients and a loopback JSON server | Streaming, nonblocking transport and recoverable file errors |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, blocking await, pooled isolated workers, cooperative cancellation, task results and exceptions | Continuations, cancellable HTTP and shared-state synchronization |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, cooperative cancellation, task results and exceptions | Cancellable HTTP and shared-state synchronization |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
-| Reuse and libraries | Namespaces, generic types and static methods, source libraries, lists, dictionaries and math | Type inference, constraints and more library APIs |
+| Reuse and libraries | Namespaces, generic types, method inference, source libraries, lists, dictionaries and math | Generic constraints, variance and more overload cases |
+| Functions and queries | Named and multicast delegates, closures, deferred LINQ operators and query syntax | Events, async lambdas, joins, multiple sort keys and faster grouping |
 | Dependencies and testing | Local and HTTPS packages, exact pins, source references and native tests | Version resolution, registry and test filtering |
 | Debugging and performance | DWARF lines on Unix hosts, optimization, native regression tests and a comparison benchmark | Local variable inspection, Windows debug metadata and differential tests |
 | Distribution and stability | Host SDK ZIPs, VSIX, language guide and third-party notices | A reviewed specification, compatibility commitments and signed releases |

@@ -17,6 +17,14 @@ static Frame *roots(size_t count) {
     return frame;
 }
 
+// Discarding the last handle no longer waits in the collector. Observe
+// completion of all outstanding disposal work before checking heap totals.
+static void drain(void) {
+    lock_pool();
+    while (pool.outstanding) wait_for(&space);
+    unlock_pool();
+}
+
 static uint64_t child(const uint64_t *args) {
     csxx_sleep(1);
     return args[0];
@@ -103,6 +111,7 @@ static void round_trip(void) {
     }
     free(frame);
     csxx_gc_collect(NULL);
+    drain();
     assert(!heap && !bytes && !atomic_load(&active_workers));
 }
 
@@ -169,6 +178,7 @@ static uint64_t parent(const uint64_t *args) {
 }
 
 static void assert_empty(void) {
+    drain();
     assert(!heap && !bytes && !atomic_load(&active_workers));
     assert(!atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
 }
@@ -231,14 +241,117 @@ static void saturation(void) {
     assert_empty();
 }
 
-static uint64_t nested_at_limit(const uint64_t *args) {
-    atomic_fetch_add(&started, 1);
-    while (atomic_load(&started) != MAX_WORKERS) csxx_sleep(1);
-    // Every worker is busy. A queued child could never wake this parent.
-    // This submission must fail immediately.
-    if (!args[0]) return csxx_task_wait(csxx_task_start(child, 1, args, 0, 0));
-    while (!atomic_load(&proceed)) csxx_sleep(1);
+// Drive the same ABI as LLVM's split functions with C callbacks so the
+// scheduler, frame transitions and private heap transfers run under TSan.
+typedef struct {
+    Task *task;
+    Text *text;
+    uint64_t index;
+    size_t bytes;
+} Suspended;
+
+static atomic_int resumed, timers;
+
+static void timer_resume(void *frame) {
+    atomic_fetch_add(&timers, 1);
+    csxx_coro_result(frame, *(uint64_t *)frame);
+}
+
+static uint64_t timer(const uint64_t *args) {
+    uint64_t *frame = csxx_frame_allocate(sizeof(*frame));
+    *frame = args[0];
+    assert(csxx_park(frame, timer_resume, NULL, (int32_t)(1 + args[0] % 7), 1));
     return 0;
+}
+
+static void parent_resume(void *frame) {
+    Suspended *state = frame;
+    assert(!csxx_pending && state->bytes == bytes);
+    assert(csxx_task_ready(state->task));
+    assert(csxx_task_wait(state->task) == state->index);
+    Frame *live = roots(1);
+    live->roots[0] = state->text;
+    csxx_gc_collect(live);
+    free(live);
+    assert(state->text->bytes == 7 && !memcmp(state->text->data, sample, 7));
+    if (state->index & 1) csxx_pending = csxx_object(8, NULL, 1);
+    atomic_fetch_add(&resumed, 1);
+    csxx_coro_result(frame, state->index + 1);
+}
+
+static uint64_t parent_await(const uint64_t *args) {
+    Suspended *state = csxx_frame_allocate(sizeof(*state));
+    state->text = csxx_string(sample, sizeof sample - 1);
+    state->index = args[0];
+    state->task = csxx_task_start(timer, 1, args, 0, 0);
+    state->bytes = bytes;
+    if (!csxx_park(state, parent_resume, state->task, 0, 0)) parent_resume(state);
+    return 0;
+}
+
+static uint64_t synchronous_join(const uint64_t *args) {
+    return csxx_task_wait(csxx_task_start(parent_await, 1, args, 0, 0));
+}
+
+static uint64_t blocked_transport(const uint64_t *args) {
+    atomic_fetch_add(&started, 1);
+    while (!atomic_load(&proceed)) csxx_sleep(1);
+    return args[0];
+}
+
+static void transport_progress(void) {
+    assert(!io_pool.count);
+    atomic_store(&started, 0);
+    atomic_store(&proceed, 0);
+    Frame *frame = roots(2 * MAX_IO);
+    for (uint64_t i = 0; i < frame->count; ++i)
+        frame->roots[i] = csxx_task_start_io(blocked_transport, 1, &i, 0, 0);
+    while (atomic_load(&started) != MAX_IO) csxx_sleep(1);
+    csxx_gc_collect(frame);
+    assert(io_pool.count == MAX_IO && pool.count <= pool.limit);
+    uint64_t arg = 42;
+    assert(csxx_task_wait(csxx_task_start(timer, 1, &arg, 0, 0)) == arg);
+    atomic_store(&proceed, 1);
+    for (size_t i = 0; i < frame->count; ++i)
+        assert(csxx_task_wait(frame->roots[i]) == i);
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
+}
+
+static void continuations(void) {
+    enum { JOBS = 512 };
+    Frame *frame = roots(JOBS);
+    for (uint64_t i = 0; i < JOBS; ++i) {
+        frame->roots[i] = csxx_task_start(parent_await, 1, &i, 0, 0);
+        if (!(i % 13)) csxx_gc_collect(frame);
+    }
+    frame->count = JOBS / 2;
+    csxx_gc_collect(frame);
+    for (size_t i = 0; i < frame->count; ++i) {
+        uint64_t result = csxx_task_wait(frame->roots[i]);
+        if (i & 1) {
+            assert(!result && csxx_pending);
+            csxx_pending = NULL;
+        } else assert(result == i + 1 && !csxx_pending);
+        csxx_gc_collect(frame);
+    }
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    assert(atomic_load(&resumed) == JOBS && atomic_load(&timers) == JOBS);
+    uint64_t arg = 41;
+    assert(!csxx_task_wait(csxx_task_start(synchronous_join, 1, &arg, 0, 0)));
+    assert(csxx_pending);
+    csxx_pending = NULL;
+    csxx_gc_collect(NULL);
+    assert_empty();
+    assert(pool.count <= pool.limit && pool.limit == worker_limit());
+    assert(!pool.sleeping && !pool.head && !pool.tail && !pool.helpers);
+    transport_progress();
+    // Exit with a pending continuation. release_heap drops its handle and
+    // shutdown must still let it launch and finish its nested timer.
+    csxx_task_start(parent_await, 1, &arg, 0, 0);
 }
 
 static void cancellation_round_trip(void) {
@@ -297,6 +410,7 @@ static void cancellation_round_trip(void) {
             csxx_gc_collect(frame);
         }
     }
+    drain();
     assert(atomic_load(&retained->state->references) == 2 * frame->count);
     free(frame);
     csxx_gc_collect(NULL);
@@ -313,6 +427,8 @@ static uint64_t on_exit_worker(const uint64_t *args) {
 static void assert_stopped(void) {
     assert_empty();
     assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
+    assert(!pool.sleeping && !pool.outstanding && !pool.timers);
+    assert(!io_pool.count && !io_pool.queued && !io_pool.active && !io_pool.head && !io_pool.tail);
 }
 
 int main(int argc, char **argv) {
@@ -323,10 +439,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[1], "overlap")) csxx_task_start_tokens(child, 2, args, 2, 2, 0);
         else if (!strcmp(argv[1], "range")) csxx_task_start_tokens(child, 2, args, 0, 4, 0);
         else if (!strcmp(argv[1], "forged")) csxx_cancel(csxx_object(8, NULL, 17));
-        else if (!strcmp(argv[1], "nested")) {
-            for (uint64_t i = 0; i < MAX_WORKERS; ++i)
-                csxx_task_start(nested_at_limit, 1, &i, 0, 0);
-        } else return 2;
+        else if (!strcmp(argv[1], "continuations")) continuations();
+        else if (!strcmp(argv[1], "timer")) csxx_park(NULL, NULL, NULL, -1, 1);
+        else if (!strcmp(argv[1], "null")) csxx_park(NULL, NULL, NULL, 0, 0);
+        else return 2;
         return 0;
     }
     serial_reuse();

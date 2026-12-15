@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.11
+# C# source compatibility in CSharpX 0.12
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -10,17 +10,20 @@ execute MSBuild targets or resolve NuGet packages.
 
 | Area | Supported behavior | Boundaries and differences |
 | --- | --- | --- |
-| Programs | Top-level statements or a static `Main` with optional `string[]`, positional calls, blocks, loops including `do`, switch statements and expressions, early exits | One entry point. Switch expressions need a final discard arm. Local functions, records, delegates, general lambdas and LINQ are outside the subset. |
+| Programs | Top-level statements or a static `Main` with optional `string[]`, positional calls, blocks, loops including `do`, switch statements and expressions, early exits | One entry point. Switch expressions need a final discard arm. Local functions and records are outside the subset. |
 | Values | `bool`, signed `int` and `long`, `float`, `double`, `string`, structs, vectors and rectangular `T[,]` arrays | No `decimal`, unsigned integer family, boxing, nullable value types, jagged arrays or rank above two. Reference annotations do not provide nullability warnings. Struct copies preserve references in their fields. |
 | Expressions | Left-to-right evaluation, short-circuit logic, `?:`, `??`, `??=`, conditional access, literal and relational patterns, checked constant integer overflow, wrapping runtime add/subtract/multiply | Integer division, remainder, indexing and null access have fatal runtime checks. No checked context or exception-based recovery from these checks. |
 | Text | Ordinal equality, interpolation without format or alignment clauses, concatenation, embedded NUL, UTF-16 `Length` and substring indexes | Storage is UTF-8. Unpaired surrogates and slices splitting a surrogate pair are rejected. No culture-sensitive formatting contract. |
 | Objects | Single class inheritance, constructors, access checks, auto-properties, abstract and virtual methods, interfaces | No custom accessors, interface inheritance, arbitrary static fields, reflection or dynamic binding. `internal` covers the compiled source graph. |
-| Methods | Overloads, numeric widening, `ref` and `out` parameters and definite assignment | The supported overload rules are in the [language guide](language.md#overloads). Generic static calls require explicit type arguments. Constraints and generic instance methods are unavailable. |
+| Methods | Overloads, numeric widening, `ref` and `out` parameters and definite assignment | The supported overload rules are in the [language guide](language.md#overloads). [Generic inference](generic-inference.md) covers static and non-virtual instance methods. Constraints, variance and generic virtual or interface methods are unavailable. |
+| [Enums](enums.md) | Namespace-level declarations, constants, casts, bitwise flags, `HasFlag` and formatting | Only `int` and `long` bases. No reflection. |
+| [Delegates and closures](functions.md) | Method groups, named delegates, built-in delegate families, synchronous lambdas, mutable captures and multicast invocation | Value parameters only. No events, async lambdas or mutable captures passed into a worker. |
+| [LINQ](functions.md#linq-to-objects) | Deferred sequences, filtering, projection, grouping, ordering, aggregation and materialization | One range variable, no joins or custom comparers. Strings sort ordinally. List cursors take snapshots. |
 | Errors | Explicit `throw`, typed `catch`, rethrow and `finally` including on early return | An unhandled explicit exception exits with status 1. A fatal runtime check can skip cleanup. There are no exception filters or managed stack traces. |
 | Collections | Native specializations of lists, dictionaries and key/value pairs | No general .NET collection interface family or custom comparers. Dictionary iteration order is unspecified. |
 | JSON | Read-only elements, scalar conversions, array and dictionary contracts | `ValueKind` is a string. Enumeration materializes arrays. No reflection binding, `Dispose` or streaming parser. See [JSON](json.md). |
 | HTTP | GET and POST with text bodies, blocking and worker-backed variants | `Body` exposes decoded text. `TimeoutMilliseconds` configures transport timeouts. No automatic redirects or streaming. [Client](language.md#http-client) and [sequential loopback listener](http-server.md) have separate transports. The listener has no TLS or public binding. |
-| Tasks | Static `async Task` and `async Task<T>` methods, top-level `await`, named static `Task.Run` targets and [restricted expression lambdas](tasks.md#expression-lambdas), cooperative cancellation and explicit waits | Jobs reuse native threads with isolated heaps. **Await blocks the waiting thread.** Calls do not execute a synchronous prefix on the caller. `CancellationToken` is a sealed wrapper around a shared native flag. No continuation scheduler, captured locals or shared mutable managed graphs. See [tasks](tasks.md). |
+| Tasks | Static `async Task` and `async Task<T>` methods, top-level `await`, named static `Task.Run` targets and [restricted expression lambdas](tasks.md#expression-lambdas), cooperative cancellation and explicit waits | Jobs queue the entire body on isolated heaps. `await` releases the worker while pending. Top-level code resumes on the initial thread. Explicit waits are synchronous. `CancellationToken` is a sealed wrapper around a shared native flag. Worker arguments cannot include captures or shared mutable managed graphs. See [tasks](tasks.md). |
 | Native interop | Scoped scalar pointers in unsafe blocks, statically linked C functions with numeric parameters | No CLR marshaling, dynamic assembly loading or implicit ABI verification. See [storage and native calls](language.md#storage-and-native-calls). |
 
 ## Check a program
@@ -31,6 +34,8 @@ to interpret failures.
 
 | Input | Diagnostic | Supported approach |
 | --- | --- | --- |
+| `Func<int> f = static () => x;` | `CSXX2025` for a static capture | Use an ordinary lambda to capture the local in the same job. |
+| `intArray.First<string>()` | `CSXX2026` for the inconsistent source type | Use `intArray.First()` to infer the element type. |
 | `Task.Run(() => local)` | `CSXX1002` for a capture | Pass the value to a static async method. |
 | `int? count = null;` | `CSXX1002` for a nullable value type | Use a separate flag or a reference wrapper. |
 | `int[,,] grid` | `CSXX1002` for the array rank | Use a flat array with an explicit stride. |

@@ -3,6 +3,7 @@
 // The active buffer can be syntactically incomplete. Keep offsets in UTF-16,
 // mask comments and strings, then collect simple declarations near the cursor.
 const { argumentsAt } = require('./calls');
+const { splitType } = require('./types');
 const identifier = String.raw`@?[\p{L}_][\p{L}\p{N}_]*`;
 const qualified = String.raw`${identifier}(?:\.${identifier})*`;
 const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
@@ -12,10 +13,13 @@ const declarations = new RegExp(
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
     'abstract|virtual|override|sealed|async|ref|out)\\s+)*)' +
     '(?:(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
-    ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
+    ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
+    String.raw`\bdelegate\s+(?<result>${typeName}(?:\[\])?)\s+(?<delegate>${identifier})` +
+    String.raw`(?<params>${generic})?\s*\((?<args>[^();{}]*)\)\s*;`, 'gu');
+const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const reserved = new Set(('using namespace new return if else for foreach while in break continue ref out ' +
-    'try catch finally throw await switch case default do is').split(' '));
+    'try catch finally throw await switch case default do is delegate from where select group by orderby ascending descending').split(' '));
 
 // Keep a quote as the receiver token for a string. Inside an interpolation,
 // expose only the expression containing the cursor. Other holes and escaped
@@ -115,6 +119,19 @@ function scan(source, offset, allowLiteral = false) {
     for (const match of code.matchAll(declarations)) {
         const scope = scopes.at(-1);
         const [, directive, path, delimiter, modifiers, raw, declared, generic, constructor] = match;
+        if (match.groups.delegate) {
+            const { result, delegate: name, params, args } = match.groups;
+            const offset = match.index + match[0].indexOf(name, match[0].indexOf(result, 8) + result.length);
+            const symbol = { namespace: scope.namespace, offset };
+            rows.push({ ...symbol, kind: 'delegate', name, typeParams: splitType(params || '')[1] });
+            const parameters = splitType('<' + args + '>')[1].flatMap(value => {
+                const pair = /^(.+)\s+(\S+)$/.exec(value);
+                return pair ? [{ type: pair[1].replace(/\s/g, ''), name: pair[2] }] : [];
+            });
+            rows.push({ ...symbol, owner: name, name: 'Invoke', kind: 'method', access: 'public',
+                instance: true, type: result, typeParams: [], params: parameters });
+            continue;
+        }
         if (directive === 'using') {
             scope.imports.add(path);
             continue;
@@ -154,7 +171,17 @@ function scan(source, offset, allowLiteral = false) {
         const start = match.index + match[0].indexOf(name, modifiers.length + (raw?.length || 0));
         const typeParams = generic ? generic.slice(1, -1).split(',').map(s => s.trim()) : [];
         const symbol = { name, type, namespace: scope.namespace, typeParams, offset: start };
-        if (type === 'class' || type === 'struct' || type === 'interface') {
+        if (type === 'enum') {
+            rows.push({ ...symbol, kind: 'enum' });
+            const block = /^[^;{}]*\{([^{}]*)/.exec(code.slice(next));
+            if (!block) continue;
+            const body = next + block[0].indexOf('{') + 1;
+            for (const entry of block[1].matchAll(enumMember)) {
+                const offset = body + entry.index + entry[0].length - entry[1].length;
+                rows.push({ ...symbol, kind: 'field', access: 'public', instance: false,
+                    owner: name, type: name, name: entry[1], offset });
+            }
+        } else if (type === 'class' || type === 'struct' || type === 'interface') {
             owner = { name, kind: type, depth: depth + 1 };
             if (start <= offset) enclosing = owner;
             if (code[next] === ':') {
@@ -214,7 +241,7 @@ function scan(source, offset, allowLiteral = false) {
             locals.push({ ...symbol, depth: parameter || iteration || caught ? depth + 1 : depth });
         }
     }
-    return { code, source, imports: active.imports, namespace: active.namespace,
+    return { code, source, offset, imports: active.imports, namespace: active.namespace,
         owner: enclosing?.name, instance: activeMethod?.instance, rows, locals };
 }
 

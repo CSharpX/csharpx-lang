@@ -12,7 +12,7 @@ public static class Task
 
     public static async Task Delay(int milliseconds)
     {
-        System.Threading.Thread.Sleep(milliseconds);
+        Intrinsic.Delay(milliseconds);
     }
 
     public static async Task Delay(int milliseconds, System.Threading.CancellationToken token)
@@ -20,11 +20,11 @@ public static class Task
         token.ThrowIfCancellationRequested();
         while (milliseconds > 5)
         {
-            System.Threading.Thread.Sleep(5);
+            Intrinsic.Delay(5);
             milliseconds -= 5;
             token.ThrowIfCancellationRequested();
         }
-        System.Threading.Thread.Sleep(milliseconds);
+        Intrinsic.Delay(milliseconds);
         token.ThrowIfCancellationRequested();
     }
 }

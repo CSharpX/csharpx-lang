@@ -1,0 +1,29 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+
+int[] values = [3, 2, 1, 3, 2, 4];
+int threshold = 3;
+int visits = 0;
+var q = values.Where(x => { visits++; return x >= threshold; }).Select(x => x * 10);
+Console.WriteLine(visits);
+Console.WriteLine(q.Take(1).First());
+Console.WriteLine(visits);
+threshold = 2;
+foreach (var x in q.Distinct().OrderByDescending(n => n)) Console.WriteLine(x);
+Console.WriteLine(q.Sum());
+Console.WriteLine(visits);
+
+var words = new List<string>() { "hi", "hello", "X", "ok" };
+var sorted = from word in words
+             where word.Length >= 2
+             orderby word.Length descending
+             select word + "!";
+Console.WriteLine(string.Join(",", sorted.ToArray()));
+var r = Enumerable.Range(1, 10).Where(n => n % 2 == 0).ToList();
+Console.WriteLine(r.Sum());
+Console.WriteLine(r.Aggregate(1, (a, b) => a * b));
+Console.WriteLine(r.Select(n => n + 1).Average());
+Console.WriteLine(Enumerable.Repeat("ha", 3).Count());
+Console.WriteLine(Enumerable.Empty<int>().FirstOrDefault());
+Console.WriteLine(words.OrderBy(x => x.Length).First());

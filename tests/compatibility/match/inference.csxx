@@ -1,0 +1,52 @@
+using System;
+
+var values = new[] { 41, 7 };
+var box = new Box<int[]> { Value = values };
+Console.WriteLine(Pick.First(Pick.Unwrap(box)));
+Console.WriteLine(Pick.Choose(3, 5000000000L));
+Console.WriteLine(Pick.Choose(null, "text"));
+Console.WriteLine(Pick.Read(new Reader()));
+Pick.Put(42, out var n);
+Pick.Swap(ref n, ref values[1]);
+Console.WriteLine(n);
+Console.WriteLine(values[1]);
+Console.WriteLine(Pick.Kind(1));
+Console.WriteLine(Pick.Kind("word"));
+Console.WriteLine(Pick.Kind(values));
+Console.WriteLine(Pick.Id(Pick.Id(9)));
+
+struct Box<T>
+{
+    public T Value;
+}
+
+interface ISource<T>
+{
+    T Get();
+}
+
+class Reader : ISource<int>
+{
+    public int Get() => 16;
+}
+
+static class Pick
+{
+    public static T Id<T>(T value) => value;
+    public static T First<T>(T[] items) => Id(items[0]);
+    public static T Unwrap<T>(Box<T> box) => box.Value;
+    public static T Choose<T>(T left, T right) => right;
+    public static T Read<T>(ISource<T> source) => source.Get();
+    public static void Put<T>(T value, out T target) { target = value; }
+
+    public static void Swap<T>(ref T left, ref T right)
+    {
+        T tmp = left;
+        left = right;
+        right = tmp;
+    }
+
+    public static string Kind(int value) => "integer";
+    public static string Kind<T>(T value) => "scalar";
+    public static string Kind<T>(T[] value) => "array";
+}

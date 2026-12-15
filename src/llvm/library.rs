@@ -23,6 +23,7 @@ declare void @csxx_cancel(ptr)
 declare i32 @csxx_cancelled(ptr)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
+declare ptr @csxx_task_start_io(ptr, i32, ptr, i64, i32)
 declare i64 @csxx_task_wait(ptr)
 declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
@@ -39,6 +40,7 @@ declare i64 @csxx_parse_i64(ptr, i32)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
 declare ptr @csxx_trim(ptr)
 declare ptr @csxx_split(ptr, ptr)
+declare i32 @csxx_compare_ordinal(ptr,ptr)
 declare i32 @csxx_contains(ptr, ptr)
 declare ptr @csxx_replace(ptr, ptr, ptr)
 declare ptr @csxx_join(ptr, ptr)
@@ -69,6 +71,7 @@ declare float @llvm.maximum.f32(float, float)
 impl Emitter {
     pub(super) fn stringify(&mut self, t: &Type, v: String) -> String {
         match t {
+            Type::Enum(def) => self.enum_text(def, &v),
             Type::Null | Type::String => v,
             Type::Bool => {
                 let yes = self.literal("True");
@@ -104,6 +107,23 @@ impl Emitter {
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
         match op {
+            NumericCast => {
+                if *result == Type::Float {
+                    return self.value(format_args!("fptrunc double {} to float", values[0]));
+                }
+                let from = ty(&args[0].ty);
+                if from == t {
+                    return values[0].clone();
+                }
+                let op = if t == "i64" { "sext" } else { "trunc" };
+                self.value(format_args!("{op} {from} {} to {t}", values[0]))
+            }
+            EnumText => self.stringify(&args[0].ty, values[0].clone()),
+            HasFlag => {
+                let source = ty(&args[0].ty);
+                let bits = self.value(format_args!("and {source} {}, {}", values[0], values[1]));
+                self.value(format_args!("icmp eq {source} {bits}, {}", values[1]))
+            }
             Rank => self.value(format_args!("call i32 @csxx_rank(ptr {})", values[0])),
             Dimension => self.value(format_args!(
                 "call i32 @csxx_dimension(ptr {}, i32 {})",
@@ -131,7 +151,14 @@ impl Emitter {
                     .join(", ");
                 self.value(format_args!("call ptr @csxx.spawn.{id}({params})"))
             }
-            Wait => {
+            Delay => {
+                self.suspend(None, &values[0]);
+                String::new()
+            }
+            Await | Wait => {
+                if matches!(op, Await) {
+                    self.suspend(Some(&values[0]), "0");
+                }
                 let bits = self.value(format_args!("call i64 @csxx_task_wait(ptr {})", values[0]));
                 self.check_exception();
                 self.unpack(result, bits)
@@ -239,6 +266,11 @@ impl Emitter {
                     values[0], values[1]
                 ))
             }
+            DelegateTarget => self.value(format_args!("ptrtoint ptr {} to i64", values[0])),
+            CompareOrdinal => self.value(format_args!(
+                "call i32 @csxx_compare_ordinal(ptr {}, ptr {})",
+                values[0], values[1]
+            )),
             Contains => {
                 let found = self.value(format_args!(
                     "call i32 @csxx_contains(ptr {}, ptr {})",

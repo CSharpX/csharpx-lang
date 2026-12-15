@@ -44,7 +44,7 @@ impl Checker<'_> {
 
     pub(super) fn argument(&mut self, node: &ast::Expr) -> Result<Option<Expr>> {
         match &node.kind {
-            A::OutVar(..) => Ok(None),
+            A::OutVar(..) | A::Default(None) => Ok(None),
             A::ByRef(value, out) => {
                 let target = self.target(value)?;
                 self.borrow(&node.loc, target, *out).map(Some)
@@ -62,6 +62,9 @@ impl Checker<'_> {
         let loc = &node.loc;
         if let Some(value) = value {
             return self.convert(loc, value, ty.clone());
+        }
+        if matches!(node.kind, A::Default(None)) {
+            return self.value_as(node, ty.clone());
         }
         let A::OutVar(declared, name) = &node.kind else {
             unreachable!()

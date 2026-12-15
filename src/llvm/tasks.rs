@@ -3,9 +3,10 @@
 use super::*;
 
 impl Emitter {
-    fn pack(&mut self, t: &Type, value: String) -> String {
+    pub(super) fn pack(&mut self, t: &Type, value: String) -> String {
         match t {
             Type::Void => "0".into(),
+            Type::Enum(def) => self.pack(&def.underlying(), value),
             Type::Long => value,
             Type::Bool | Type::Int => self.value(format_args!("zext {} {value} to i64", ty(t))),
             Type::Float => {
@@ -21,6 +22,7 @@ impl Emitter {
     pub(super) fn unpack(&mut self, t: &Type, bits: String) -> String {
         match t {
             Type::Void => String::new(),
+            Type::Enum(def) => self.unpack(&def.underlying(), bits),
             Type::Long => bits,
             Type::Bool | Type::Int => self.value(format_args!("trunc i64 {bits} to {}", ty(t))),
             Type::Float => {
@@ -70,7 +72,15 @@ impl Emitter {
                 self.line(format_args!("store i64 {bits}, ptr {slot}"));
             }
             let owned = i32::from(f.ret.reference());
-            let (start, extra) = if tokens == 0 {
+            // Only the private snapshot transport runs in the bounded I/O
+            // pool. User code and its continuations stay on compute workers.
+            let io = f.source.as_ref().is_some_and(|(name, _)| {
+                name.strip_prefix(crate::stdlib::HTTP_CLIENT) == Some(".SendCoreAsync")
+            });
+            let (start, extra) = if io {
+                debug_assert!(!self.gc.suspends(id) && tokens == 0);
+                ("csxx_task_start_io", String::new())
+            } else if tokens == 0 {
                 ("csxx_task_start", String::new())
             } else {
                 ("csxx_task_start_tokens", format!(", i64 {tokens}"))

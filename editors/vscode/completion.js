@@ -3,12 +3,13 @@
 const { scan, maskSource } = require('./lexical');
 const { qualify, parameters, splitType, specialize, hierarchy } = require('./types');
 const { activeCall, argumentsAt, bestOverload, literalType } = require('./calls');
+const { invokeMember, parametersAt } = require('./functional');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'System.txt', 'Http.txt', 'Json.txt', 'Tasks.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'System.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -30,13 +31,14 @@ const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public protected private internal static extern abstract virtual override sealed ' +
     'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var int long float double bool string true false null async await ' +
-    'switch case default when do is and or not';
+    'switch case default when do is and or not enum delegate from where select group by orderby ascending descending';
 const arrayMembers = [
     ...['Length', 'Rank'].map(name => ({ ...property(name, 'int'), type: 'int' })),
     { ...item('GetLength', 'Method', 'int GetLength(int dimension)'), type: 'int',
         params: [{ name: 'dimension', type: 'int' }] }
 ];
-const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct']]);
+const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct'],
+    ['enum', 'Enum'], ['delegate', 'Function']]);
 const aliases = new Map([['string', 'System.String'], ['int', 'System.Int32'], ['long', 'System.Int64']]);
 const primitiveTypes = new Set(aliases.values());
 const taskNamespace = 'System.Threading.Tasks';
@@ -185,12 +187,16 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     const { resolve, resultType, lineage, accessible, base } = hierarchy(types, visible, buffer);
 
+    const sequence = types.get('System.Collections.Generic.IEnumerable');
+    const grouping = types.get('System.Linq.IGrouping');
     function elementType(type, namespace, iteration = false) {
         if (type.endsWith('[]')) return type.slice(0, -2);
         if (type.endsWith('[,]')) return type.slice(0, -3);
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
         if (!owner) return undefined;
+        if (iteration && owner === sequence) return args[0];
+        if (iteration && owner === grouping) return args[1];
         if (iteration && owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'Dictionary') {
             const pair = name.includes('.') ? qualify(owner.row.namespace, 'KeyValuePair') : 'KeyValuePair';
             return pair + '<' + args.join(', ') + '>';
@@ -205,17 +211,31 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
 
     function entriesFor(type, namespace, instance, index = false, throughBase = false) {
-        if (type.endsWith('[]') || type.endsWith('[,]')) return arrayMembers;
+        const vector = type.endsWith('[]');
+        if (type.endsWith('[,]')) return arrayMembers;
         const family = lineage(aliases.get(type) || type, namespace);
-        const entries = [];
+        const entries = vector ? [...arrayMembers] : [];
         const seen = new Set();
+        let element = vector ? type.slice(0, -2) : undefined;
         for (const { owner, args } of family) {
-            for (const row of owner.members) {
+            if (owner === sequence) element = args[0];
+            if (owner === grouping) element = args[1];
+            if (owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'List') element = args[0];
+            if (instance && !index && owner.row.kind === 'enum') {
+                entries.push(method('ToString()', 'string'), {
+                    ...item('HasFlag', 'Method', 'bool HasFlag(' + type + ' flag)'), type: 'bool',
+                    params: [{ name: 'flag', type }]
+                });
+            }
+            for (let row of owner.members) {
+                if (owner === sequence && row.name !== 'GetEnumerator') continue;
                 if ((row.kind === 'indexer') !== index) continue;
                 if (instance !== undefined && (row.instance ?? row.kind !== 'method') !== instance) continue;
                 if (isTask(owner.row) && row.name === 'Result' && !args.length) continue;
                 if (!accessible(row, owner, family, throughBase)) continue;
+                if (owner.row.kind === 'delegate') row = invokeMember(row, owner.row, args);
                 const entry = member(row, owner.row.typeParams, args);
+                if (owner.row.kind === 'enum') entry.kind = 'EnumMember';
                 if (isTask(owner.row) && row.name === 'Run') entry.workerType = workerType;
                 // The nearest override wins, while distinct overloads remain visible.
                 const key = JSON.stringify([entry.label, row.typeParams?.length || 0, entry.params?.map(p => p.type)]);
@@ -225,7 +245,28 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 entries.push(entry);
             }
         }
+        if (instance && !index && element && buffer.imports.has('System.Linq')) {
+            for (let row of sequence.members) {
+                if (row.name === 'GetEnumerator') continue;
+                if (['Average', 'Sum'].includes(row.name) && !row.params.length &&
+                    !['int', 'long', 'float', 'double'].includes(element)) continue;
+                const prior = entries.find(entry => entry.label === row.name && !entry.element);
+                const concrete = row.name === 'Average' && element === 'float' && !row.params.length
+                    ? { ...row, type: 'float' } : row;
+                const entry = { ...member(concrete, ['T'], [element]), element };
+                // List.Count is a property, and Count(...) is a LINQ call.
+                if (prior?.kind === 'Property') {
+                    if (!prior.callable) prior.callable = entry;
+                    else (prior.callable.overloads ||= []).push(entry);
+                } else if (!prior) entries.push(entry);
+            }
+        }
         return entries;
+    }
+
+    function delegate(type, namespace) {
+        if (resolve(splitType(type)[0], namespace)?.row.kind !== 'delegate') return;
+        return entriesFor(type, namespace, true).find(entry => entry.label === 'Invoke');
     }
 
     function constructor(owner, args, throughBase = false) {
@@ -283,8 +324,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (method) return resultType(method.type, method.symbol);
     }
 
-    function follow(parts, index = false) {
-        let entries = visible;
+    function follow(parts, index = false, scope = visible) {
+        let entries = scope;
         let type, path = '';
         const missing = { entries: new Map() };
         for (const part of parts) {
@@ -304,15 +345,43 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 entries = namespaces.get(current.namespace);
                 continue;
             }
+            if (called && current.callable) current = current.callable;
             const alias = current.kind === 'Keyword' && aliases.get(name);
-            const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct';
+            const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct'
+                || current.kind === 'Enum' || current.kind === 'Function';
             if (current.kind === 'Method' && !called) return missing;
             if (generic && current.overloads) current = overloads(current, generic)[0];
             if (!alias && !current.type && current.kind !== 'Variable') return missing;
             type = alias || current.type || current.detail;
+            if (called && !isType && current.kind !== 'Method') {
+                const invoke = delegate(type, current.symbol?.namespace);
+                if (invoke) type = invoke.type;
+            }
             if (generic && isType) type += generic;
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
+            }
+            if (!generic && current.element && ['Select', 'SelectMany', 'GroupBy', 'ToDictionary'].includes(name)) {
+                const text = '(' + part.argument + ')';
+                const selectors = argumentsAt(text, text, 0);
+                const option = [current, ...(current.overloads || [])].find(e => e.params.length === selectors.length);
+                if (option) {
+                    const outputs = selectors.map(arg => {
+                        const selector = /^\s*\(?\s*([@\p{L}\p{N}_]+)\s*\)?\s*=>\s*(.+)$/su.exec(arg);
+                        if (!selector) return;
+                        const local = new Map(scope);
+                        local.set(selector[1], { type: current.element });
+                        const value = selector[2].trim();
+                        const projected = literalType(value) || follow(chain(value), false, local).type;
+                        return projected && name === 'SelectMany' ? elementType(projected, buffer.namespace, true) : projected;
+                    });
+                    type = specialize(option.type, option.symbol.typeParams, outputs);
+                }
+            }
+            if (!generic && name === 'Repeat' && current.symbol?.namespace === 'System.Linq') {
+                const argument = part.argument.split(',')[0].trim();
+                const value = literalType(argument) || scope.get(argument)?.type;
+                if (value) type = specialize(type, ['T'], [value]);
             }
             if (current.workerType) {
                 const result = current.workerType(part.argument);
@@ -333,6 +402,19 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             for (const entry of items) insert(entries, entry);
         }
         return { entries, type };
+    }
+
+    function groupedQuery(text) {
+        const query = /^from\s+(\S+)\s+in\s+(.+?)\s+(?:(?:where|orderby)\s+.+?\s+)?group\s+(.+?)\s+by\s+(.+)$/su.exec(text);
+        if (!query || !buffer.imports.has('System.Linq')) return;
+        const input = follow(chain(query[2])).type;
+        const element = input && elementType(input, buffer.namespace, true);
+        if (!element) return;
+        const scope = new Map(visible);
+        scope.set(query[1], { type: element });
+        const result = value => literalType(value) || follow(chain(value), false, scope).type;
+        const key = result(query[4]), item = result(query[3]);
+        if (key && item) return 'System.Collections.Generic.IEnumerable<System.Linq.IGrouping<' + key + ',' + item + '>>';
     }
 
     if (buffer.owner) {
@@ -372,6 +454,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                     }
                 }
             }
+        } else if (row.initializer?.startsWith('from ')) {
+            type = groupedQuery(row.initializer) || type;
         } else if (row.initializer) {
             const parts = chain(row.initializer);
             const prefix = row.initializer.slice(0, parts[0]?.start).trim();
@@ -387,6 +471,34 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         row.type = type;
         visible.set(row.name, { ...item(row.name, 'Variable', type), type, symbol: row });
     }
+    function parameterTypes(at) {
+        const assignment = /([@\p{L}\p{N}_]+)\s*=\s*(?:static\s*)?$/u.exec(buffer.code.slice(0, at));
+        if (assignment) {
+            const target = visible.get(assignment[1]);
+            return target?.type && delegate(target.type, target.symbol?.namespace)?.params.map(p => p.type);
+        }
+        const call = activeCall(buffer.code, at);
+        if (!call) return;
+        const parts = chain(buffer.code.slice(0, call.end));
+        const name = parts.pop()?.name;
+        const method = follow(parts).entries.get(name);
+        const entry = method?.callable || method;
+        if (!entry) return;
+        const argument = argumentsAt(buffer.source, buffer.code, call.open, at + 1).length - 1;
+        for (const option of [entry, ...(entry.overloads || [])]) {
+            const type = option.params?.[argument]?.type;
+            if (!type) continue;
+            const invoke = delegate(type, option.element ? 'System' : option.symbol?.namespace);
+            if (invoke) return invoke.params.map(p => p.type);
+        }
+    }
+    const inputType = source => {
+        const result = follow(chain(source)).type;
+        return result && elementType(result, buffer.namespace, true);
+    };
+    for (const row of parametersAt(buffer.code, buffer.offset, parameterTypes, inputType)) {
+        visible.set(row.name, { ...item(row.name, 'Variable', row.type), type: row.type, symbol: row });
+    }
     const parts = receiver ? chain(receiver) : [];
     if (receiver && !parts.length) return [];
     const result = [...follow(parts, indexer).entries.values()];
@@ -398,11 +510,19 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 ? entry : workerMethod(entry, lambda ? null : []) || []);
         }
     }
-    if (!constructing) return result;
+    if (!constructing) {
+        for (const entry of result) {
+            if (entry.type && ['Variable', 'Property', 'Field'].includes(entry.kind)) {
+                const invoke = delegate(entry.type, entry.symbol?.namespace);
+                if (invoke) entry.callable = { ...invoke, detail: invoke.detail.replace(' Invoke(', ' ' + entry.label + '(') };
+            }
+        }
+        return result;
+    }
     return result.flatMap(entry => {
         if (entry.kind === 'Module') return entry;
         if (entry.kind === 'Keyword' && /^(int|long|float|double|string|bool)$/.test(entry.label)) return entry;
-        if (!['Class', 'Struct'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
+        if (!['Class', 'Struct', 'Enum'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
         if (primitiveTypes.has(entry.type)) return [];
         const owner = types.get(entry.type);
         return owner.constructors.length ? constructor(owner, []) || [] : entry;
@@ -471,8 +591,9 @@ function signatureHelp(source, offset, project = []) {
     if (!buffer) return null;
     const call = activeCall(buffer.code, offset);
     if (!call) return null;
-    const entry = buffer.code[call.open] === '[' ? indexer(buffer, call.open, project)
+    let entry = buffer.code[call.open] === '[' ? indexer(buffer, call.open, project)
         : lookup(buffer, call.end, project, true)[0];
+    entry = entry?.callable || entry;
     if (!entry?.params) return null;
     const values = argumentsAt(source, buffer.code, call.open, offset);
     const types = splitType(call.generic)[1];

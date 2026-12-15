@@ -1,0 +1,34 @@
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+
+// Both jobs can suspend while their deferred queries retain the input and
+// threshold. Even one worker can service both timers.
+var fast = Reports.TotalAsync(20);
+var slow = Reports.TotalAsync(40);
+int first = await fast;
+int second = await slow;
+
+FormatTotal format = n => $"{n} ms";
+Console.WriteLine(Reports.Map(first, n => "All requests: " + format(n)));
+Console.WriteLine(Reports.Map(second, n => "Slow requests: " + format(n)));
+
+enum Speed { Fast, Slow }
+delegate string FormatTotal(int milliseconds);
+
+static class Reports
+{
+    public static U Map<T, U>(T item, Func<T, U> transform) => transform(item);
+
+    public static async Task<int> TotalAsync(int threshold)
+    {
+        int[] timings = [20, 35, 40, 60];
+        Func<int, Speed> classify = ms => ms >= threshold ? Speed.Slow : Speed.Fast;
+        var filtered = from ms in timings
+                       where classify(ms) == Speed.Slow
+                       orderby ms descending
+                       select ms;
+        await Task.Delay(5);
+        return filtered.Sum();
+    }
+}

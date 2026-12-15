@@ -1,4 +1,4 @@
-//! Specialize explicitly typed methods, structs and classes before checking.
+//! Specialize generic declarations using argument types checked by the ordinary binder.
 use crate::{
     ast::{Access, Class, File, Loc, Method, Struct, Type},
     sema,
@@ -9,13 +9,19 @@ use std::{
     mem,
 };
 
+mod infer;
+pub(crate) use infer::Required;
 mod rewrite;
 #[cfg(test)]
 mod tests;
 use rewrite::Rewrite;
 
 enum Declaration {
-    Method { class: usize, method: Box<Method> },
+    Method {
+        class: usize,
+        method: Box<Method>,
+        context: Vec<(String, Type)>,
+    },
     Struct(Struct),
     Class(Class),
 }
@@ -35,16 +41,14 @@ impl Template {
     }
 }
 
-// Keep declaration names even when a generic class is removed for expansion.
-// The closed forms share a base declaration and cannot add generic methods.
+// A generic class adds a separate scope for each closed receiver type.
 struct MethodScope {
     parent: Option<String>,
-    ordinary: HashSet<String>,
-    generic: HashMap<String, usize>,
+    generic: HashMap<String, Vec<usize>>,
 }
 
 #[derive(Default)]
-struct Expansion {
+pub(crate) struct Expansion {
     templates: Vec<Template>,
     scopes: HashMap<String, MethodScope>,
     type_templates: HashMap<String, usize>,
@@ -53,10 +57,21 @@ struct Expansion {
     // Concrete type names and their type argument nesting depth.
     depths: HashMap<String, usize>,
     instances: HashMap<(usize, Vec<Type>), String>,
+    closed: HashMap<String, (usize, Vec<Type>)>,
     pending: VecDeque<(usize, Vec<Type>, String)>,
 }
 
-pub fn expand(files: &mut [File]) -> Result<()> {
+pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> {
+    let mut expansion = expand(&mut files)?;
+    if expansion.templates.is_empty() {
+        return sema::check(files, mode, &expansion);
+    }
+    let program = expansion.bind(&mut files, mode)?;
+    expansion.validate(files)?;
+    Ok(program)
+}
+
+fn expand(files: &mut [File]) -> Result<Expansion> {
     let mut expansion = Expansion::collect(files)?;
     for file in files.iter_mut() {
         let mut global = Rewrite::new(&mut expansion, "", &[], &[]);
@@ -74,11 +89,8 @@ pub fn expand(files: &mut [File]) -> Result<()> {
             )?;
         }
     }
-    if expansion.templates.is_empty() {
-        return Ok(());
-    }
     expansion.emit(files)?;
-    expansion.validate(files.to_vec())
+    Ok(expansion)
 }
 
 fn simple_name(name: &str) -> &str {
@@ -86,49 +98,26 @@ fn simple_name(name: &str) -> &str {
 }
 
 impl Expansion {
-    // A method with explicit type arguments skips ordinary overloads. A call
-    // without them can select an ordinary method declared by a derived type.
-    fn generic_method(
-        &self,
-        loc: &Loc,
-        class: &str,
-        name: &str,
-        arity: Option<usize>,
-    ) -> Result<Option<usize>> {
+    // Only the first identifier of a dotted call can be shadowed by a
+    // method. The regular binder handles all candidate and argument checks.
+    fn shadows(&self, loc: &Loc, class: &str, name: &str) -> Result<bool> {
         let owner = class.split_once('<').map_or(class, |(base, _)| base);
         let chain = std::iter::successors(Some(owner), |owner| {
             self.scopes.get(*owner)?.parent.as_deref()
         });
-        let mut fallback = None;
         for (depth, owner) in chain.enumerate() {
-            // The full hierarchy is validated after expansion. Enforce its
-            // depth limit here too so lookup cannot loop on a malformed base.
             ensure!(
                 depth < 128,
                 "{loc}: error CSXX2020: cyclic or excessively deep inheritance at '{owner}'"
             );
-            let Some(scope) = self.scopes.get(owner) else {
-                break;
-            };
-            if arity.is_none() && scope.ordinary.contains(name) {
-                return Ok(None);
+            if self
+                .methods(owner, name)
+                .any(|(_, m)| depth == 0 || m.access != Access::Private)
+            {
+                return Ok(true);
             }
-            let Some(&id) = scope.generic.get(name) else {
-                continue;
-            };
-            let Declaration::Method { method, .. } = &self.templates[id].declaration else {
-                unreachable!("a generic method scope only contains method templates")
-            };
-            if depth > 0 && method.access == Access::Private && arity.is_none() {
-                continue;
-            }
-            if arity.is_none_or(|n| n == method.type_params.len()) {
-                return Ok(Some(id));
-            }
-            // Preserve the type argument count diagnostic if no arity matched.
-            fallback.get_or_insert(id);
         }
-        Ok(fallback)
+        Ok(false)
     }
 
     // Collect declarations from every file first so forward references and
@@ -192,27 +181,16 @@ impl Expansion {
                     }
                     _ => None,
                 };
-                let scope = this
-                    .scopes
+                this.scopes
                     .entry(class.name.clone())
                     .or_insert_with(|| MethodScope {
                         parent,
-                        ordinary: class
-                            .methods
-                            .iter()
-                            .filter(|m| m.type_params.is_empty())
-                            .map(|m| m.name.clone())
-                            .collect(),
                         generic: HashMap::new(),
                     });
                 if !class.type_params.is_empty() {
                     ensure!(
-                        !class.static_class
-                            && class
-                                .methods
-                                .iter()
-                                .all(|m| m.type_params.is_empty() && !m.external),
-                        "{}: error CSXX2014: generic classes require non-generic methods and cannot be static or contain extern methods",
+                        class.methods.iter().all(|m| !m.external),
+                        "{}: error CSXX2014: generic classes cannot contain extern methods",
                         class.loc
                     );
                     for method in &class.methods {
@@ -245,56 +223,81 @@ impl Expansion {
                     this.depths.insert(class.name.clone(), 0);
                     this.classes.insert(class.name.clone());
                 }
-                let j = file.classes.len();
+                let mut class = class;
+                this.collect_methods(i, file.classes.len(), &mut class, &[], &[])?;
                 file.classes.push(class);
-                let class = &mut file.classes[j];
-                if class.methods.iter().all(|m| m.type_params.is_empty()) {
-                    continue;
-                }
-                // A generic method still owns its whole name. Ordinary
-                // methods sharing a name are checked by parameter signature.
-                for method in mem::take(&mut class.methods) {
-                    if method.type_params.is_empty() {
-                        class.methods.push(method);
-                        continue;
-                    }
-                    let name = &method.name;
-                    ensure!(
-                        name != simple_name(&class.name)
-                            && !scope.ordinary.contains(name)
-                            && scope
-                                .generic
-                                .insert(name.clone(), this.templates.len())
-                                .is_none(),
-                        "{}: error CSXX2002: conflicting method '{name}'",
-                        method.loc
-                    );
-                    ensure!(
-                        !method.instance,
-                        "{}: error CSXX2014: generic instance methods are unsupported",
-                        method.loc
-                    );
-                    this.templates.push(Template {
-                        file: i,
-                        declaration: Declaration::Method {
-                            class: j,
-                            method: Box::new(method),
-                        },
-                    });
-                }
             }
         }
         for template in &this.templates {
-            let (loc, name, params) = template.signature();
-            let mut seen = HashSet::new();
-            for p in params {
-                ensure!(
-                    seen.insert(p) && p != "var" && p != simple_name(name),
-                    "{loc}: error CSXX2014: duplicate or unsupported type parameter '{p}'"
-                );
+            if !matches!(template.declaration, Declaration::Method { .. }) {
+                let (loc, name, params) = template.signature();
+                Self::check_params(loc, name, params)?;
             }
         }
         Ok(this)
+    }
+
+    fn check_params(loc: &Loc, name: &str, params: &[String]) -> Result<()> {
+        let mut seen = HashSet::new();
+        for p in params {
+            ensure!(
+                seen.insert(p) && p != "var" && p != simple_name(name),
+                "{loc}: error CSXX2014: duplicate or unsupported type parameter '{p}'"
+            );
+        }
+        Ok(())
+    }
+
+    fn collect_methods(
+        &mut self,
+        file: usize,
+        index: usize,
+        class: &mut Class,
+        params: &[String],
+        types: &[Type],
+    ) -> Result<()> {
+        let mut signatures = HashSet::new();
+        for method in mem::take(&mut class.methods) {
+            if method.type_params.is_empty() {
+                class.methods.push(method);
+                continue;
+            }
+            let name = &method.name;
+            Self::check_params(&method.loc, name, &method.type_params)?;
+            ensure!(
+                name != simple_name(class.name.split('<').next().unwrap())
+                    && signatures.insert(infer::signature(&method)),
+                "{}: error CSXX2002: conflicting method '{name}'",
+                method.loc
+            );
+            ensure!(
+                !class.interface && method.dispatch == crate::ast::Dispatch::Normal,
+                "{}: error CSXX2014: generic methods must be non-virtual and have a body",
+                method.loc
+            );
+            let scope = self
+                .scopes
+                .entry(class.name.clone())
+                .or_insert_with(|| MethodScope {
+                    parent: None,
+                    generic: HashMap::new(),
+                });
+            scope
+                .generic
+                .entry(name.clone())
+                .or_default()
+                .push(self.templates.len());
+            let context = params.iter().cloned().zip(types.iter().cloned()).collect();
+            self.templates.push(Template {
+                file,
+                declaration: Declaration::Method {
+                    class: index,
+                    method: Box::new(method),
+                    context,
+                },
+            });
+        }
+        Ok(())
     }
 
     // Record a signature before visiting its body. Direct and mutual recursion
@@ -323,34 +326,27 @@ impl Expansion {
             if i > 0 {
                 name.push_str(", ");
             }
-            match ty {
-                Type::Struct(s) | Type::Class(s) => {
-                    let nested = self.depths.get(s).ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2014: unknown type argument '{s}'")
-                    })?;
-                    depth = depth.max(nested + 1);
-                    // Distinguish a user-defined @int from the built-in int.
-                    if !s.contains('<') {
-                        name.push('@');
-                    }
-                    name.push_str(s);
-                }
-                Type::Int | Type::Long | Type::Float | Type::Double | Type::Bool | Type::String => {
-                    name.push_str(&ty.to_string());
-                }
-                _ => bail!("{loc}: error CSXX2014: unsupported type argument '{ty}'"),
-            }
+            depth = depth.max(1 + self.spell(ty, &mut name, loc)?);
             ensure!(
                 depth <= 64 && name.len() < 4096,
                 "{loc}: error CSXX2014: generic type exceeds nesting or size limit"
             );
         }
         name.push('>');
-        if !matches!(template.declaration, Declaration::Method { .. }) {
+        if matches!(template.declaration, Declaration::Method { .. }) {
+            // An overload such as F<T>(T) can have the same closed signature
+            // as F<T>(int). Preserve template identity through specialization.
+            name.push_str(&format!("#{id}"));
+        } else {
             self.depths.insert(name.clone(), depth);
+            self.closed.insert(name.clone(), key.clone());
         }
-        if matches!(template.declaration, Declaration::Class(_)) {
-            self.classes.insert(name.clone());
+        if let Declaration::Class(class) = &template.declaration {
+            if class.static_class {
+                self.static_classes.insert(name.clone());
+            } else {
+                self.classes.insert(name.clone());
+            }
         }
         self.pending.push_back((id, key.1.clone(), name.clone()));
         self.instances.insert(key, name.clone());
@@ -373,6 +369,7 @@ impl Expansion {
                     let mut class = c.clone();
                     class.name = name;
                     let params = mem::take(&mut class.type_params);
+                    self.collect_methods(t.file, file.classes.len(), &mut class, &params, &types)?;
                     Rewrite::new(self, &class.name, &params, &types).members(
                         &mut class.interfaces,
                         &mut class.fields,
@@ -380,11 +377,21 @@ impl Expansion {
                     )?;
                     file.classes.push(class);
                 }
-                Declaration::Method { class, method } => {
+                Declaration::Method {
+                    class,
+                    method,
+                    context,
+                } => {
                     let class = &mut file.classes[*class];
                     let mut method = Method::clone(method);
                     method.name = name;
-                    let params = mem::take(&mut method.type_params);
+                    let mut params = mem::take(&mut method.type_params);
+                    let mut types = types;
+                    // Method parameters shadow enclosing type parameters.
+                    for (param, ty) in context {
+                        params.push(param.clone());
+                        types.push(ty.clone());
+                    }
                     Rewrite::new(self, &class.name, &params, &types).method(&mut method)?;
                     class.methods.push(method);
                 }
@@ -397,27 +404,42 @@ impl Expansion {
     // value types. They have no members, operators, conversions or null value.
     // These checking-only structs and methods never reach LLVM.
     fn validate(mut self, mut files: Vec<File>) -> Result<()> {
-        for id in 0..self.templates.len() {
-            let t = &self.templates[id];
-            let (loc, _, params) = t.signature();
-            let loc = loc.clone();
-            let mut types = vec![];
-            for param in params {
-                let name = format!("<{param}>");
-                if self.depths.insert(name.clone(), 0).is_none() {
-                    files[t.file].structs.push(Struct {
-                        loc: loc.clone(),
-                        name: name.clone(),
-                        type_params: vec![],
-                        fields: vec![],
-                    });
+        let mut checked = 0;
+        while checked < self.templates.len() {
+            let end = self.templates.len();
+            for id in checked..end {
+                let t = &self.templates[id];
+                // Only the compiler can instantiate these helpers. Their parameters
+                // are always a delegate and its generated invocation-list class.
+                // Check each requested specialization with its actual members.
+                if let Declaration::Method { class, .. } = &t.declaration
+                    && files[t.file].classes[*class].name == "#Delegate"
+                {
+                    continue;
                 }
-                types.push(Type::Struct(name));
+                let (loc, _, params) = t.signature();
+                let loc = loc.clone();
+                let mut types = vec![];
+                for param in params {
+                    // Repeated specializations of one declaration share a marker.
+                    // An inner method parameter remains distinct from its owner.
+                    let name = format!("<{}:{}:{}:{param}>", t.file, loc.line, loc.column);
+                    if self.depths.insert(name.clone(), 0).is_none() {
+                        files[t.file].structs.push(Struct {
+                            loc: loc.clone(),
+                            name: name.clone(),
+                            type_params: vec![],
+                            fields: vec![],
+                        });
+                    }
+                    types.push(Type::Struct(name));
+                }
+                self.request(id, types, &loc)?;
             }
-            self.request(id, types, &loc)?;
+            self.emit(&mut files)?;
+            self.bind(&mut files, sema::Mode::Validation)?;
+            checked = end;
         }
-        self.emit(&mut files)?;
-        sema::check(files, sema::Mode::Validation)?;
         Ok(())
     }
 }

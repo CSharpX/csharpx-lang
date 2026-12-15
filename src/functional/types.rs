@@ -1,0 +1,410 @@
+//! Source signatures used to supply contextual lambda types. The normal
+//! checker still resolves overloads and validates every generated call.
+use super::*;
+
+pub(super) fn plain(ty: &Type) -> &Type {
+    if let Type::Annotated(item) = ty {
+        plain(item)
+    } else {
+        ty
+    }
+}
+
+pub(super) fn named(id: &str, args: Vec<Type>) -> Type {
+    if args.is_empty() {
+        Type::Struct(id.into())
+    } else {
+        Type::Generic(id.into(), args)
+    }
+}
+
+pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
+    match plain(ty) {
+        Type::Struct(s) | Type::Class(s) => Some((s, &[])),
+        Type::Generic(s, args) => Some((s, args)),
+        _ => None,
+    }
+}
+
+pub(super) fn element(ty: &Type) -> Option<Type> {
+    match plain(ty) {
+        Type::Matrix(t) | Type::Array(t) => Some(*t.clone()),
+        Type::Generic(n, p)
+            if matches!(
+                n.as_str(),
+                stdlib::LIST | stdlib::SEQUENCE | stdlib::ITERATOR
+            ) =>
+        {
+            p.first().cloned()
+        }
+        Type::Generic(n, p) if n == stdlib::GROUPING => p.get(1).cloned(),
+        Type::Generic(n, p) if n == stdlib::DICTIONARY => Some(named(stdlib::PAIR, p.clone())),
+        _ => None,
+    }
+}
+
+pub(super) fn delegate(mut args: Vec<Type>, ret: Type) -> Type {
+    let kind = if ret == Type::Void {
+        "Action"
+    } else {
+        args.push(ret);
+        "Func"
+    };
+    named(&format!("System.{kind}#{}", args.len()), args)
+}
+
+pub(super) fn builtin_signature(ty: &Type) -> Option<(Vec<Type>, Type)> {
+    let (id, args) = parts(ty)?;
+    let mut args = args.to_vec();
+    let ret = match id.split_once('#')?.0 {
+        "System.Func" => args.pop()?,
+        "System.Action" => Type::Void,
+        "System.Predicate" => Type::Bool,
+        "System.Comparison" => {
+            args.push(args.first()?.clone());
+            Type::Int
+        }
+        _ => return None,
+    };
+    Some((args, ret))
+}
+
+pub(super) fn substitute(ty: &Type, map: &HashMap<String, Type>) -> Type {
+    match ty {
+        Type::Struct(n) if map.contains_key(n) => map[n].clone(),
+        Type::Generic(n, args) => named(n, args.iter().map(|t| substitute(t, map)).collect()),
+        Type::Array(item) => Type::Array(Box::new(substitute(item, map))),
+        Type::Matrix(item) => Type::Matrix(Box::new(substitute(item, map))),
+        Type::Task(item) => Type::Task(Box::new(substitute(item, map))),
+        Type::Annotated(item) => Type::Annotated(Box::new(substitute(item, map))),
+        Type::ByRef(item, out) => Type::ByRef(Box::new(substitute(item, map)), *out),
+        other => other.clone(),
+    }
+}
+
+// A null type in a contextual delegate signature marks an output whose
+// type will be inferred from a body, including a nested lambda's body.
+pub(super) fn pending_output(ty: &Type) -> bool {
+    match ty {
+        Type::Null => true,
+        Type::Generic(_, args) => args.iter().any(pending_output),
+        _ => false,
+    }
+}
+
+// A contextual return type can be supplied by the lambda body or a method
+// group. Keep a user-defined delegate's identity and parameter ordering.
+pub(super) fn with_return(ty: &Type, ret: &Type) -> Type {
+    let Type::Generic(n, args) = plain(ty) else {
+        return ty.clone();
+    };
+    named(
+        n,
+        args.iter()
+            .map(|t| {
+                if pending_output(t) {
+                    ret.clone()
+                } else {
+                    t.clone()
+                }
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Type>) -> bool {
+    match ty {
+        Type::Struct(n) => params.contains(n) && !map.contains_key(n),
+        Type::Generic(_, args) => args.iter().any(|t| unresolved(t, params, map)),
+        Type::Array(t)
+        | Type::Matrix(t)
+        | Type::Task(t)
+        | Type::Annotated(t)
+        | Type::ByRef(t, _) => unresolved(t, params, map),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Signature {
+    pub params: Vec<Type>,
+    pub result: Type,
+    pub generics: Vec<String>,
+    pub instance: bool,
+}
+
+#[derive(Default)]
+struct Shape {
+    params: Vec<String>,
+    bases: Vec<Type>,
+    interface: bool,
+    fields: HashMap<String, Type>,
+    methods: HashMap<String, Vec<Signature>>,
+    delegate: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Catalog {
+    classes: HashMap<String, Shape>,
+}
+
+impl Catalog {
+    pub fn new(files: &[File]) -> Self {
+        let mut catalog = Self::default();
+        for f in files {
+            for s in &f.structs {
+                catalog.classes.insert(
+                    s.name.clone(),
+                    Shape {
+                        params: s.type_params.clone(),
+                        fields: s
+                            .fields
+                            .iter()
+                            .map(|(_, ty, id)| (id.clone(), ty.clone()))
+                            .collect(),
+                        ..Shape::default()
+                    },
+                );
+            }
+            for c in &f.classes {
+                let mut shape = Shape {
+                    params: c.type_params.clone(),
+                    delegate: c.delegate,
+                    bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
+                    interface: c.interface,
+                    fields: c
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect(),
+                    ..Shape::default()
+                };
+                for m in &c.methods {
+                    shape
+                        .methods
+                        .entry(m.name.clone())
+                        .or_default()
+                        .push(Signature {
+                            params: m.params.iter().map(|p| p.1.clone()).collect(),
+                            result: m.ret.clone(),
+                            generics: m.type_params.clone(),
+                            instance: m.instance,
+                        });
+                }
+                catalog.classes.insert(c.name.clone(), shape);
+            }
+        }
+        catalog
+    }
+
+    // Source lookups may run before the inheritance graph has been checked.
+    // Stop on a repeated declaration even if its type arguments keep growing.
+    fn hierarchy<'a>(
+        &'a self,
+        owner: &Type,
+    ) -> impl Iterator<Item = (&'a Shape, HashMap<String, Type>)> {
+        let mut next = Some(owner.clone());
+        let mut seen = HashSet::new();
+        std::iter::from_fn(move || {
+            let ty = next.take()?;
+            let (id, args) = parts(&ty)?;
+            let shape = self.classes.get(id)?;
+            if seen.len() >= 128 || !seen.insert(id.to_owned()) {
+                return None;
+            }
+            let map = shape
+                .params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect();
+            if let Some(parent) = shape.bases.first()
+                && let Some((name, _)) = parts(parent)
+                && self.classes.get(name).is_some_and(|s| !s.interface)
+            {
+                let base = substitute(parent, &map);
+                // Do not duplicate arguments exponentially along a malformed
+                // chain. The specializer reports the type size diagnostic.
+                if base.to_string().len() < 4096 {
+                    next = Some(base);
+                }
+            }
+            Some((shape, map))
+        })
+    }
+
+    fn projection(&self, ty: &Type, target: &str) -> Option<Type> {
+        let mut found = None;
+        for (shape, map) in self.hierarchy(ty) {
+            for parent in &shape.bases {
+                if parts(parent).is_some_and(|(n, _)| n == target) {
+                    let concrete = substitute(parent, &map);
+                    if found.as_ref().is_some_and(|other| other != &concrete) {
+                        return None;
+                    }
+                    found = Some(concrete);
+                }
+            }
+        }
+        found
+    }
+
+    // Approximate input bounds for contextual delegate conversion. The
+    // regular checker recomputes inference from fully bound argument types.
+    pub fn bind(
+        &self,
+        formal: &Type,
+        actual: &Type,
+        params: &[String],
+        map: &mut HashMap<String, Type>,
+    ) {
+        match (plain(formal), plain(actual)) {
+            (Type::Struct(n), value) if params.contains(n) && *value != Type::Null => {
+                let slot = map.entry(n.clone()).or_insert_with(|| value.clone());
+                if slot != value {
+                    if let Some(wider) = common(Some(slot.clone()), Some(value.clone())) {
+                        *slot = wider;
+                    } else if let Some((target, _)) = parts(value)
+                        && self.projection(slot, target).as_ref() == Some(value)
+                    {
+                        *slot = value.clone();
+                    }
+                }
+            }
+            (Type::Array(a), Type::Array(b))
+            | (Type::Matrix(a), Type::Matrix(b))
+            | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map),
+            (Type::ByRef(a, _), b) => self.bind(a, b, params, map),
+            (Type::Generic(a, left), b) => {
+                let Some((name, _)) = parts(b) else {
+                    return;
+                };
+                let projected;
+                let cand = if name == a {
+                    b
+                } else {
+                    projected = self.projection(b, a);
+                    let Some(ref supertype) = projected else {
+                        return;
+                    };
+                    supertype
+                };
+                let Some((_, right)) = parts(cand) else {
+                    return;
+                };
+                for (f, t) in left.iter().zip(right) {
+                    self.bind(f, t, params, map);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn contextual(
+        &self,
+        formal: &Type,
+        params: &[String],
+        map: &HashMap<String, Type>,
+    ) -> Option<Type> {
+        if !unresolved(formal, params, map) {
+            return Some(substitute(formal, map));
+        }
+        let (inputs, result) = self.signature(formal)?;
+        if inputs.iter().any(|t| unresolved(t, params, map)) {
+            return None;
+        }
+        if let Type::Struct(name) = plain(&result)
+            && params.contains(name)
+            && !map.contains_key(name)
+        {
+            let mut pending = map.clone();
+            pending.insert(name.clone(), Type::Null);
+            return Some(substitute(formal, &pending));
+        }
+        // A compound output such as Func<int, Box<U>> is inferred from
+        // the full lambda body. The next bind() extracts its nested bounds.
+        if builtin_signature(formal).is_some() && unresolved(&result, params, map) {
+            // For a returned delegate, pass its already known inputs down
+            // so the inner lambda can infer its own parameter types.
+            let output = self.contextual(&result, params, map).unwrap_or(Type::Null);
+            return Some(delegate(
+                inputs.iter().map(|ty| substitute(ty, map)).collect(),
+                output,
+            ));
+        }
+        None
+    }
+
+    pub fn known(&self, id: &str) -> bool {
+        self.classes.contains_key(id)
+    }
+
+    pub fn signature(&self, ty: &Type) -> Option<(Vec<Type>, Type)> {
+        if let Some(sig) = builtin_signature(ty) {
+            return Some(sig);
+        }
+        let (id, _) = parts(ty)?;
+        if !self.classes.get(id)?.delegate {
+            return None;
+        }
+        let sig = self.methods(ty, "Invoke").into_iter().next()?;
+        Some((sig.params, sig.result))
+    }
+
+    pub fn field(&self, owner: &Type, id: &str) -> Option<Type> {
+        if id == "Length"
+            && matches!(
+                plain(owner),
+                Type::Array(_) | Type::Matrix(_) | Type::String
+            )
+        {
+            return Some(Type::Int);
+        }
+        if id == "Result"
+            && let Type::Task(t) = owner
+        {
+            return Some(*t.clone());
+        }
+        self.hierarchy(owner)
+            .find_map(|(shape, map)| Some(substitute(shape.fields.get(id)?, &map)))
+    }
+
+    pub fn methods(&self, owner: &Type, id: &str) -> Vec<Signature> {
+        let Some((methods, map)) = self
+            .hierarchy(owner)
+            .find_map(|(shape, map)| Some((shape.methods.get(id)?, map)))
+        else {
+            return vec![];
+        };
+        let mut result = methods.clone();
+        if !map.is_empty() {
+            for sig in &mut result {
+                let mut map = map.clone();
+                map.retain(|k, _| !sig.generics.contains(k));
+                for param in &mut sig.params {
+                    *param = substitute(param, &map);
+                }
+                sig.result = substitute(&sig.result, &map);
+            }
+        }
+        result
+    }
+}
+
+pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
+    match (a, b) {
+        (Some(a), Some(b)) if a != b => {
+            use Type::*;
+            if a == Null {
+                return Some(b);
+            }
+            if b == Null {
+                return Some(a);
+            }
+            let order = [Int, Long, Float, Double];
+            let rank = |ty: &Type| order.iter().position(|t| t == ty);
+            Some(order[rank(&a)?.max(rank(&b)?)].clone())
+        }
+        (a, b) => a.or(b),
+    }
+}

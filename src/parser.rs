@@ -1,13 +1,15 @@
 //! Convert tree-sitter's permissive C# syntax tree to the supported CSharpX subset.
 use crate::ast::*;
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail, ensure};
 use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
 use tree_sitter::{Node, Parser};
 
 mod aggregates;
 mod choices;
 mod declarations;
+mod enums;
 mod exceptions;
+mod functional;
 mod strings;
 mod units;
 mod workers;
@@ -38,7 +40,7 @@ pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
         let known = reader.grouped.len();
         reader.validate(root, 0)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
-        // another ambiguity on the second pass. Reject any remaining casts.
+        // another ambiguity on the second pass. Other casts reach the checker.
         if reader.grouped.len() == known || reparses == 2 {
             return reader.units(root);
         }
@@ -96,9 +98,6 @@ impl<'a> Reader<'a> {
             "record_declaration" => {
                 "records are unsupported. Declare a class or struct with explicit members"
             }
-            "delegate_declaration" => {
-                "delegate declarations are unsupported. Call a named method directly"
-            }
             "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
             "yield_statement" => "iterator methods are unsupported. Return an array or list",
             "local_declaration_statement"
@@ -115,7 +114,7 @@ impl<'a> Reader<'a> {
             "tuple_expression" | "tuple_type" => {
                 "tuples are unsupported. Use a struct with named fields"
             }
-            "query_expression" => "LINQ queries are unsupported. Use a foreach loop",
+            "query_expression" => "expected a from clause followed by where, orderby or select",
             "for_each_statement" | "foreach_statement" if self.text(node).starts_with("await") => {
                 "await foreach is unsupported. Enumerate a completed array, list or dictionary"
             }
@@ -458,7 +457,7 @@ impl<'a> Reader<'a> {
 
     fn statement_expr(&self, node: Node) -> Result<Expr> {
         let expr = self.expr(node)?;
-        if matches!(&expr.kind, ExprKind::Guard(_, _, body) if matches!(body.kind, ExprKind::Invoke(..) | ExprKind::Assign(..)))
+        if matches!(&expr.kind, ExprKind::Guard(_, _, body) if matches!(body.kind, ExprKind::Invoke(..) | ExprKind::GenericInvoke(..) | ExprKind::Assign(..)))
         {
             return Ok(expr);
         }
@@ -468,6 +467,7 @@ impl<'a> Reader<'a> {
                 ExprKind::Call(..)
                     | ExprKind::GenericCall(..)
                     | ExprKind::Invoke(..)
+                    | ExprKind::GenericInvoke(..)
                     | ExprKind::NewInstance(..)
                     | ExprKind::CollectionInit(..)
                     | ExprKind::Assign(..)
@@ -602,6 +602,30 @@ impl<'a> Reader<'a> {
         )
     }
 
+    fn generic_name(&self, generic: Node) -> Result<(String, Vec<Type>)> {
+        let [id, types] = parts(generic)[..] else {
+            return Err(self.unsupported(generic));
+        };
+        let types = named(types)
+            .map(|ty| self.ty(ty, false))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            !types.is_empty(),
+            "{}: error CSXX1003: expected explicit method type arguments",
+            self.loc(generic)
+        );
+        Ok((self.ident(id)?, types))
+    }
+
+    fn call_member(&self, receiver: Box<Expr>, id: Node, args: Vec<Expr>) -> Result<ExprKind> {
+        if id.kind() == "generic_name" {
+            let (name, types) = self.generic_name(id)?;
+            Ok(ExprKind::GenericInvoke(receiver, name, types, args))
+        } else {
+            Ok(ExprKind::Invoke(receiver, self.ident(id)?, args))
+        }
+    }
+
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
         let arguments = self.field(node, "arguments")?;
@@ -612,43 +636,45 @@ impl<'a> Reader<'a> {
             return Ok(call);
         }
         let args = self.arguments(arguments)?;
+        if matches!(
+            function.kind(),
+            "element_access_expression" | "invocation_expression" | "parenthesized_expression"
+        ) {
+            return Ok(ExprKind::Invoke(
+                self.operand(function)?,
+                "Invoke".into(),
+                args,
+            ));
+        }
         let (owner, generic) = match parts(function).as_slice() {
             [base, dot, id]
-                if function.kind() == "member_access_expression"
-                    && dot.kind() == "."
-                    && !Self::dotted_receiver(*base) =>
+                if function.kind() == "member_access_expression" && dot.kind() == "." =>
             {
-                return Ok(ExprKind::Invoke(
-                    self.receiver(*base)?,
-                    self.ident(*id)?,
-                    args,
-                ));
-            }
-            [base, dot, id]
-                if function.kind() == "member_access_expression"
-                    && dot.kind() == "."
-                    && id.kind() == "generic_name" =>
-            {
+                let constructed = base.kind() == "generic_name"
+                    || (base.kind() == "member_access_expression"
+                        && self.field(*base, "name")?.kind() == "generic_name");
+                if constructed {
+                    let receiver = Box::new(Expr {
+                        loc: self.loc(*base),
+                        qualifier: None,
+                        kind: ExprKind::TypeName(self.named_type(*base)?),
+                    });
+                    return self.call_member(receiver, *id, args);
+                }
+                if !Self::dotted_receiver(*base) {
+                    return self.call_member(self.receiver(*base)?, *id, args);
+                }
+                if id.kind() != "generic_name" {
+                    return Ok(ExprKind::Call(self.callee(function)?, args));
+                }
                 (Some(self.callee(*base)?), *id)
             }
             _ if function.kind() == "generic_name" => (None, function),
             _ => return Ok(ExprKind::Call(self.callee(function)?, args)),
         };
-        let [id, types] = parts(generic)[..] else {
-            return Err(self.unsupported(generic));
-        };
-        let mut name = self.ident(id)?;
+        let (mut name, types) = self.generic_name(generic)?;
         if let Some(owner) = owner {
             name = format!("{owner}.{name}");
-        }
-        let types = named(types)
-            .map(|ty| self.ty(ty, false))
-            .collect::<Result<Vec<_>>>()?;
-        if types.is_empty() {
-            bail!(
-                "{}: error CSXX1003: expected explicit method type arguments",
-                self.loc(generic)
-            );
         }
         Ok(ExprKind::GenericCall(name, types, args))
     }
@@ -685,6 +711,10 @@ impl<'a> Reader<'a> {
                 node.child_by_field_name("type")
                     .map(|ty| self.ty(ty, false))
                     .transpose()?,
+            ),
+            "cast_expression" => E::Cast(
+                self.ty(self.field(node, "type")?, false)?,
+                self.operand(self.field(node, "value")?)?,
             ),
             "null_literal" => E::Null,
             "boolean_literal" => E::Bool(self.text(node) == "true"),
@@ -748,6 +778,8 @@ impl<'a> Reader<'a> {
                 Box::new(self.expr(self.field(node, "alternative")?)?),
             ),
             "is_pattern_expression" => self.is_pattern(node)?,
+            "lambda_expression" | "anonymous_method_expression" => self.lambda(node)?,
+            "query_expression" => self.query(node)?,
             "switch_expression" => self.switch_expression(node)?,
             "conditional_access_expression" => self.guarded(node, None)?,
             "invocation_expression"
@@ -1181,8 +1213,7 @@ mod tests {
             "int i = 0, j = 1;",
             "if (true) int x = 1;",
             "int y = 2 + x = 1;",
-            "int x = (int) -1;",
-            "int x = (T) y;",
+            "int x = (void) -1;",
             "int x = (if) + 1;",
             "var x = 12uLl;",
             "var x = 0x1LL;",

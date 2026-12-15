@@ -1,0 +1,63 @@
+// The compiler specializes these helpers only for known delegate types.
+// Same compares the method and target of two individual invocation entries.
+internal static class DelegateOps
+{
+    private static bool Same<D>(D a, D b) => a == b;
+
+    public static D[] Copy<D>(D[] items)
+    {
+        D[] copy = new D[items.Length];
+        for (int i = 0; i < items.Length; i++) copy[i] = items[i];
+        return copy;
+    }
+
+    public static bool Equal<D>(D a, D b)
+    {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        D[] left = a.GetInvocationList();
+        D[] right = b.GetInvocationList();
+        if (left.Length != right.Length) return false;
+        for (int i = 0; i < left.Length; i++)
+            if (!Same<D>(left[i], right[i])) return false;
+        return true;
+    }
+
+    public static D Combine<D, M>(D a, D b, M result)
+    {
+        if (a == null) return b;
+        if (b == null) return a;
+        D[] left = a.GetInvocationList();
+        D[] right = b.GetInvocationList();
+        D[] items = new D[left.Length + right.Length];
+        for (int i = 0; i < left.Length; i++) items[i] = left[i];
+        for (int i = 0; i < right.Length; i++) items[left.Length + i] = right[i];
+        result.Items = items;
+        return result;
+    }
+
+    // Remove the last contiguous subsequence, preserving the original list.
+    public static D Remove<D, M>(D a, D b, M result)
+    {
+        if (a == null || b == null) return a;
+        D[] left = a.GetInvocationList();
+        D[] right = b.GetInvocationList();
+        int length = left.Length - right.Length;
+        for (int i = length; i >= 0; i--)
+        {
+            int j = 0;
+            while (j < right.Length && Same<D>(left[i + j], right[j])) j++;
+            if (j == right.Length)
+            {
+                if (length == 0) return null;
+                if (length == 1) return i == 0 ? left[right.Length] : left[0];
+                D[] items = new D[length];
+                for (int k = 0; k < length; k++)
+                    items[k] = k < i ? left[k] : left[k + right.Length];
+                result.Items = items;
+                return result;
+            }
+        }
+        return a;
+    }
+}

@@ -5,7 +5,7 @@ use crate::ast::{
 };
 use crate::stdlib;
 use anyhow::{Result, bail, ensure};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn path(expr: &Expr) -> Option<String> {
     match &expr.kind {
@@ -34,6 +34,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let builtin_types = stdlib::types();
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
+        "System.Linq".to_owned(),
         "System.Threading".to_owned(),
         "System.Threading.Tasks".to_owned(),
         "System.Net".to_owned(),
@@ -58,6 +59,21 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         {
             *name = qualify(&file.namespace, name);
             types.insert(name.clone());
+        }
+    }
+    let mut enums = HashMap::new();
+    for file in units.iter_mut() {
+        for decl in &mut file.enums {
+            decl.name = qualify(&file.namespace, &decl.name);
+            ensure!(
+                !matches!(decl.name.as_str(), "System" | "Console" | "var")
+                    && !namespaces.contains(&decl.name)
+                    && types.insert(decl.name.clone()),
+                "{}: error CSXX2002: conflicting type '{}'",
+                decl.loc,
+                decl.name
+            );
+            enums.insert(decl.name.clone(), crate::sema::enums::define(decl)?);
         }
     }
     for file in units.iter_mut() {
@@ -89,17 +105,21 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                     import.path
                 );
             };
+            if path == "System.Linq" {
+                required.insert(stdlib::LINQ.into());
+            }
             import.path = path;
         }
-        resolve_file(file, &mut required, &types)?;
+        resolve_file(file, &mut required, &types, &enums)?;
     }
     let first_builtin = units.len();
     stdlib::append(units, &required)?;
     // Resolve the library in isolation. User declarations must never
     // intercept references between types in the System namespace.
     for file in &mut units[first_builtin..] {
-        resolve_file(file, &mut required, &builtin_types)?;
+        resolve_file(file, &mut required, &builtin_types, &HashMap::new())?;
     }
+    crate::functional::builtin_types(units, &required);
     Ok(())
 }
 
@@ -107,13 +127,16 @@ fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
     types: &HashSet<String>,
+    enums: &HashMap<String, Type>,
 ) -> Result<()> {
     let mut resolver = Resolver {
         required,
         types,
+        enums,
         namespace: &file.namespace,
         imports: &file.imports,
         parameters: &[],
+        method_params: &[],
         values: vec![HashSet::from(["args".to_owned()])],
     };
     resolver.block(&mut file.top_level)?;
@@ -136,16 +159,7 @@ fn resolve_file(
             .values
             .push(class.fields.iter().map(|f| f.name.clone()).collect());
         for method in &mut class.methods {
-            ensure!(
-                class.type_params.is_empty() || method.type_params.is_empty(),
-                "{}: error CSXX2014: generic methods inside generic classes are unsupported",
-                method.loc
-            );
-            resolver.parameters = if class.type_params.is_empty() {
-                &method.type_params
-            } else {
-                &class.type_params
-            };
+            resolver.method_params = &method.type_params;
             resolver.ty(&method.loc, &mut method.ret)?;
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
@@ -159,6 +173,7 @@ fn resolve_file(
                 }
             }
             resolver.stmt(&mut method.body)?;
+            resolver.method_params = &[];
             resolver.values.pop();
         }
         resolver.values.pop();
@@ -169,15 +184,22 @@ fn resolve_file(
 struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
+    enums: &'a HashMap<String, Type>,
     namespace: &'a str,
     imports: &'a [Import],
     parameters: &'a [String],
+    method_params: &'a [String],
     values: Vec<HashSet<String>>,
 }
 
 impl Resolver<'_> {
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
-        if self.parameters.iter().any(|p| p == name) {
+        if self
+            .parameters
+            .iter()
+            .chain(self.method_params)
+            .any(|p| p == name)
+        {
             return Ok(None);
         }
         for scope in ancestors(self.namespace) {
@@ -216,9 +238,39 @@ impl Resolver<'_> {
                     if resolved.starts_with("System.") {
                         self.required.insert(resolved.clone());
                     }
+                    if let Some(def) = self.enums.get(&resolved) {
+                        ensure!(
+                            !matches!(ty, Type::Generic(..)),
+                            "{loc}: error CSXX2014: enum types have no type parameters"
+                        );
+                        *ty = def.clone();
+                        return Ok(());
+                    }
                     *name = resolved;
                 }
-                let task = name == stdlib::TASK;
+                if matches!(
+                    name.as_str(),
+                    "System.Func" | "System.Action" | "System.Predicate" | "System.Comparison"
+                ) {
+                    let arity = match ty {
+                        Type::Generic(_, args) => args.len(),
+                        _ => 0,
+                    };
+                    let (Type::Struct(name) | Type::Generic(name, _)) = ty else {
+                        unreachable!()
+                    };
+                    ensure!(
+                        match name.as_str() {
+                            "System.Func" => (1..=17).contains(&arity),
+                            "System.Action" => arity <= 16,
+                            _ => arity == 1,
+                        },
+                        "{loc}: error CSXX2025: invalid delegate arity for '{name}'"
+                    );
+                    name.push_str(&format!("#{arity}"));
+                    self.required.insert(name.clone());
+                }
+                let task = matches!(ty,Type::Generic(n,_)|Type::Struct(n) if n==stdlib::TASK);
                 if let Type::Generic(_, args) = ty {
                     for arg in args.iter_mut() {
                         self.ty(loc, arg)?;
@@ -361,9 +413,56 @@ impl Resolver<'_> {
         Ok(Some(E::NewInstance(Type::Struct(ty), args, vec![])))
     }
 
+    fn enum_constant(&self, loc: &Loc, owner: &str, member: &str) -> Result<Option<E>> {
+        if self.enums.is_empty()
+            || self
+                .values
+                .iter()
+                .any(|scope| scope.contains(owner.split('.').next().unwrap()))
+        {
+            return Ok(None);
+        }
+        let Some(ty @ Type::Enum(def)) = self
+            .lookup(loc, owner)?
+            .as_ref()
+            .and_then(|name| self.enums.get(name))
+        else {
+            return Ok(None);
+        };
+        let Some((_, value)) = def.members.iter().find(|(name, _)| name == member) else {
+            bail!(
+                "{loc}: error CSXX2005: enum '{}' has no member '{member}'",
+                def.name
+            );
+        };
+        Ok(Some(E::EnumValue(ty.clone(), *value)))
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
+        let generic = matches!(e.kind, E::GenericCall(..));
         match &mut e.kind {
+            E::Lambda(lambda) => {
+                for (at, ty, _) in &mut lambda.params {
+                    if let Some(ty) = ty {
+                        self.ty(at, ty)?;
+                    }
+                }
+                self.values.push(
+                    lambda
+                        .params
+                        .iter()
+                        .map(|(_, _, name)| name.clone())
+                        .collect(),
+                );
+                self.stmt(&mut lambda.body)?;
+                self.values.pop();
+            }
+            E::EnumValue(..) => {}
+            E::Cast(ty, value) => {
+                self.ty(loc, ty)?;
+                self.expr(value)?;
+            }
             E::Default(ty) => {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
@@ -398,7 +497,12 @@ impl Resolver<'_> {
                 self.expr(inner)?
             }
             E::Member(owner, member) => {
-                if let Some(value) = self.builtin_property(loc, owner, member)? {
+                if !self.enums.is_empty()
+                    && let Some(ty) = path(owner)
+                    && let Some(value) = self.enum_constant(loc, &ty, member)?
+                {
+                    e.kind = value;
+                } else if let Some(value) = self.builtin_property(loc, owner, member)? {
                     e.kind = value;
                 } else {
                     self.expr(owner)?;
@@ -426,6 +530,16 @@ impl Resolver<'_> {
                     self.expr(v)?;
                 }
             }
+            E::TypeName(ty) => self.ty(loc, ty)?,
+            E::GenericInvoke(base, _, parameters, args) => {
+                self.expr(base)?;
+                for ty in parameters {
+                    self.ty(loc, ty)?;
+                }
+                for arg in args {
+                    self.expr(arg)?;
+                }
+            }
             E::Invoke(receiver, _, args) => {
                 self.expr(receiver)?;
                 for arg in args {
@@ -449,6 +563,25 @@ impl Resolver<'_> {
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 if let Some((owner, method)) = ast::call_parts(name) {
+                    if !self.enums.is_empty()
+                        && let Some((ty, member)) = owner.rsplit_once('.')
+                        && let Some(kind) = self.enum_constant(loc, ty, member)?
+                    {
+                        ensure!(
+                            !generic,
+                            "{loc}: error CSXX2008: enum methods take no type arguments"
+                        );
+                        for arg in args.iter_mut() {
+                            self.expr(arg)?;
+                        }
+                        let receiver = Expr {
+                            kind,
+                            loc: loc.clone(),
+                            qualifier: None,
+                        };
+                        e.kind = E::Invoke(Box::new(receiver), method.into(), std::mem::take(args));
+                        return Ok(());
+                    }
                     let first = owner.split('.').next().unwrap();
                     if matches!(first, "int" | "long" | "float" | "double" | "string") {
                         e.qualifier = Some(Qualifier::Predefined);

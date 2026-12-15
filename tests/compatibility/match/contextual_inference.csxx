@@ -1,0 +1,52 @@
+using System;
+
+Console.WriteLine(C.Map(5, x => x + 1));
+Console.WriteLine(C.Map(5, C.Bump));
+Console.WriteLine(C.Map((int x) => x + 1));
+Console.WriteLine(C.Map(5, 5000000000L, x => x + 1));
+Console.WriteLine(C.Nested(6, name => name.Length, x => "native"));
+Console.WriteLine(C.Wrap("ok", s => new Box<string> { Value = s + "!" }));
+Console.WriteLine(C.Pick(5, x => x + 3));
+Console.WriteLine(C.Convert(7, x => x + 1));
+Console.WriteLine(new Child().Apply("test", x => x.Length));
+Console.WriteLine(C.Project(new Child(), x => x.Length));
+Console.WriteLine(C.Capture("closed"));
+var add = C.Returning<int, int>(5, x => y => x + y);
+Console.WriteLine(add(4));
+Func<int, int> plus = x => x + 2;
+Console.WriteLine(C.Map(C.Map(4, plus), x => x + 1));
+
+delegate U Conversion<U, T>(T input);
+
+class Box<T>
+{
+    public T Value;
+    public R Apply<R>(T x, Func<T, R> f) => f(x);
+}
+
+class Child : Box<string>
+{
+    public Child() { Value = "derived"; }
+}
+
+static class C
+{
+    public static int Bump(int x) => x + 1;
+    public static U Map<T, U>(T x, Func<T, U> f) => f(x);
+    public static T Map<T>(T x, int y) => x;
+    public static U Map<T, U>(Func<T, U> f) => f(default(T));
+    public static U Map<T, U>(T x, T y, Func<T, U> f) => f(y);
+    public static V Nested<T, U, V>(T x, Func<U, V> f, Func<T, U> g) => f(g(x));
+    public static U Wrap<T, U>(T x, Func<T, Box<U>> f) => f(x).Value;
+    public static U Pick<U>(int x, Func<int, U> f) => f(x);
+    public static U Pick<U>(long x, Func<long, U> f) => f(x);
+    public static U Convert<T, U>(T x, Conversion<U, T> f) => f(x);
+    public static U Project<T, U>(Box<T> obj, Func<T, U> f) => f(obj.Value);
+    public static Func<T, U> Returning<T, U>(T x, Func<T, Func<T, U>> f) => f(x);
+
+    public static T Capture<T>(T input)
+    {
+        Func<T> read = () => input;
+        return read();
+    }
+}

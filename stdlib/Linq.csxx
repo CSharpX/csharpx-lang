@@ -1,0 +1,667 @@
+using System;
+using System.Collections.Generic;
+
+namespace System
+{
+    public class InvalidOperationException : Exception
+    {
+        public InvalidOperationException(string message) : base(message) {}
+    }
+}
+
+namespace System.Collections.Generic
+{
+    public interface IEnumerable<T>
+    {
+        IEnumerator<T> GetEnumerator();
+    }
+
+    public interface IEnumerator<T>
+    {
+        bool MoveNext();
+        T Current();
+    }
+}
+
+namespace System.Linq
+{
+    // Operators store inputs and delegates. Every enumeration creates a fresh
+    // cursor, even when two loops read the same pipeline at the same time.
+    internal sealed class Source<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private T[] items;
+        private List<T> list;
+        private int index;
+
+        public Source(T[] data) { items = data; }
+        public Source(List<T> data) { list = data; }
+        public IEnumerator<T> GetEnumerator()
+        {
+            if (list != null) return new Source<T>(list.ToArray());
+            return new Source<T>(items);
+        }
+        public bool MoveNext()
+        {
+            if (index >= items.Length) return false;
+            index++;
+            return true;
+        }
+        public T Current() => items[index - 1];
+    }
+
+    internal sealed class Generator<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private T item;
+        private int size;
+        private int index;
+        public Generator(T value, int count)
+        {
+            if (count < 0) throw new InvalidOperationException("Negative sequence count.");
+            item = value;
+            size = count;
+        }
+        public IEnumerator<T> GetEnumerator() => new Generator<T>(item, size);
+        public bool MoveNext()
+        {
+            if (index >= size) return false;
+            index++;
+            return true;
+        }
+        public T Current() => item;
+    }
+
+    internal sealed class RangeIterator : IEnumerable<int>, IEnumerator<int>
+    {
+        private int first;
+        private int size;
+        private int index;
+        public RangeIterator(int start, int count)
+        {
+            if (count < 0 || start + 0L + count > 2147483648L)
+                throw new InvalidOperationException("Invalid range.");
+            first = start;
+            size = count;
+        }
+        public IEnumerator<int> GetEnumerator() => new RangeIterator(first, size);
+        public bool MoveNext()
+        {
+            if (index >= size) return false;
+            index++;
+            return true;
+        }
+        public int Current() => first + (index - 1);
+    }
+
+    internal sealed class Filter<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private IEnumerable<T> source;
+        private Func<T, bool> test;
+        private IEnumerator<T> cursor;
+        private T current;
+        public Filter(IEnumerable<T> input, Func<T, bool> predicate)
+        {
+            source = input;
+            if (predicate == null) throw new InvalidOperationException("Sequence predicate cannot be null.");
+            test = predicate;
+        }
+        public IEnumerator<T> GetEnumerator() => new Filter<T>(source, test);
+        public bool MoveNext()
+        {
+            if (cursor == null) cursor = source.GetEnumerator();
+            while (cursor.MoveNext())
+            {
+                current = cursor.Current();
+                if (test.Invoke(current)) return true;
+            }
+            return false;
+        }
+        public T Current() => current;
+    }
+
+    internal sealed class Projection<T, U> : IEnumerable<U>, IEnumerator<U>
+    {
+        private IEnumerable<T> source;
+        private Func<T, U> map;
+        private IEnumerator<T> cursor;
+        private U current;
+        public Projection(IEnumerable<T> input, Func<T, U> selector)
+        {
+            source = input;
+            if (selector == null) throw new InvalidOperationException("Sequence selector cannot be null.");
+            map = selector;
+        }
+        public IEnumerator<U> GetEnumerator() => new Projection<T, U>(source, map);
+        public bool MoveNext()
+        {
+            if (cursor == null) cursor = source.GetEnumerator();
+            if (!cursor.MoveNext()) return false;
+            current = map.Invoke(cursor.Current());
+            return true;
+        }
+        public U Current() => current;
+    }
+
+    // Each enumeration owns one outer cursor and at most one inner cursor.
+    // Only the selected adapter is populated. New inner sources are obtained
+    // when their parent element is reached, including on a repeated traversal.
+    internal sealed class Flatten<T, U> : IEnumerable<U>, IEnumerator<U>
+    {
+        private IEnumerable<T> source;
+        private Func<T, U[]> arrays;
+        private Func<T, List<U>> lists;
+        private Func<T, IEnumerable<U>> sequences;
+        private IEnumerator<T> outer;
+        private IEnumerator<U> inner;
+
+        public Flatten(IEnumerable<T> input, Func<T, U[]> a, Func<T, List<U>> b, Func<T, IEnumerable<U>> c)
+        {
+            if (a == null && b == null && c == null)
+                throw new InvalidOperationException("Sequence selector cannot be null.");
+            source = input;
+            arrays = a;
+            lists = b;
+            sequences = c;
+        }
+        public IEnumerator<U> GetEnumerator() => new Flatten<T, U>(source, arrays, lists, sequences);
+        public bool MoveNext()
+        {
+            if (outer == null) outer = source.GetEnumerator();
+            while (inner == null || !inner.MoveNext())
+            {
+                if (!outer.MoveNext()) return false;
+                T item = outer.Current();
+                IEnumerable<U> next = null;
+                if (arrays != null) next = Enumerable.FromArray<U>(arrays.Invoke(item));
+                else if (lists != null) next = Enumerable.FromList<U>(lists.Invoke(item));
+                else next = sequences.Invoke(item);
+                if (next == null) throw new InvalidOperationException("SelectMany selector returned null.");
+                inner = next.GetEnumerator();
+            }
+            return true;
+        }
+        public U Current() => inner.Current();
+    }
+
+    internal sealed class Window<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private IEnumerable<T> source;
+        private IEnumerator<T> cursor;
+        private int offset;
+        private int remaining;
+        public Window(IEnumerable<T> input, int skip, int take)
+        {
+            source = input;
+            offset = skip;
+            remaining = take;
+        }
+        public IEnumerator<T> GetEnumerator() => new Window<T>(source, offset, remaining);
+        public bool MoveNext()
+        {
+            if (remaining == 0) return false;
+            if (cursor == null) cursor = source.GetEnumerator();
+            while (offset > 0)
+            {
+                offset--;
+                if (!cursor.MoveNext()) return false;
+            }
+            if (remaining > 0) remaining--;
+            return cursor.MoveNext();
+        }
+        public T Current() => cursor.Current();
+    }
+
+    internal sealed class Unique<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private IEnumerable<T> source;
+        private IEnumerator<T> cursor;
+        private List<T> seen;
+        private T current;
+        public Unique(IEnumerable<T> input) { source = input; }
+        public IEnumerator<T> GetEnumerator() => new Unique<T>(source);
+        public bool MoveNext()
+        {
+            if (cursor == null)
+            {
+                cursor = source.GetEnumerator();
+                seen = new List<T>();
+            }
+            while (cursor.MoveNext())
+            {
+                current = cursor.Current();
+                if (!seen.Contains(current))
+                {
+                    seen.Add(current);
+                    return true;
+                }
+            }
+            return false;
+        }
+        public T Current() => current;
+    }
+
+    internal sealed class Combined<T> : IEnumerable<T>, IEnumerator<T>
+    {
+        private IEnumerable<T> left;
+        private IEnumerable<T> right;
+        private IEnumerator<T> cursor;
+        private bool second;
+        public Combined(IEnumerable<T> a, IEnumerable<T> b)
+        {
+            left = a;
+            right = b;
+        }
+        public IEnumerator<T> GetEnumerator() => new Combined<T>(left, right);
+        public bool MoveNext()
+        {
+            if (cursor == null) cursor = left.GetEnumerator();
+            if (cursor.MoveNext()) return true;
+            if (second) return false;
+            second = true;
+            cursor = right.GetEnumerator();
+            return cursor.MoveNext();
+        }
+        public T Current() => cursor.Current();
+    }
+
+    internal sealed class Reversed<T> : IEnumerable<T>
+    {
+        private IEnumerable<T> source;
+        public Reversed(IEnumerable<T> input) { source = input; }
+        public IEnumerator<T> GetEnumerator()
+        {
+            var data = Enumerable.ToArray<T>(source);
+            for (int i = 0; i < data.Length / 2; i++)
+            {
+                int j = data.Length - i - 1;
+                T temp = data[i];
+                data[i] = data[j];
+                data[j] = temp;
+            }
+            return new Source<T>(data);
+        }
+    }
+
+    // Stable merge sort over indices. Compute a key once per input element
+    // and keep the original order on ties for either direction.
+    internal sealed class Ordered<T, K> : IEnumerable<T>
+    {
+        private IEnumerable<T> source;
+        private Func<T, K> key;
+        private Comparison<K> compare;
+        private bool descending;
+
+        public Ordered(IEnumerable<T> input, Func<T, K> selector, Comparison<K> comparison, bool reverse)
+        {
+            source = input;
+            if (selector == null) throw new InvalidOperationException("Sequence selector cannot be null.");
+            key = selector;
+            compare = comparison;
+            descending = reverse;
+        }
+
+        private void Sort(int[] order, int[] temp, K[] keys, int start, int end)
+        {
+            if (end - start < 2) return;
+            int middle = start + (end - start) / 2;
+            Sort(order, temp, keys, start, middle);
+            Sort(order, temp, keys, middle, end);
+            int i = start;
+            int j = middle;
+            for (int k = start; k < end; k++)
+            {
+                bool takeLeft = j == end;
+                if (i < middle && j < end)
+                {
+                    int direction = compare.Invoke(keys[order[i]], keys[order[j]]);
+                    takeLeft = descending ? direction >= 0 : direction <= 0;
+                }
+                temp[k] = takeLeft ? order[i++] : order[j++];
+            }
+            for (int k = start; k < end; k++) order[k] = temp[k];
+        }
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            var values = Enumerable.ToArray<T>(source);
+            var keys = new K[values.Length];
+            var order = new int[values.Length];
+            for (int i = 0; i < values.Length; i++)
+            {
+                order[i] = i;
+                keys[i] = key.Invoke(values[i]);
+            }
+            Sort(order, new int[order.Length], keys, 0, order.Length);
+            var sorted = new T[values.Length];
+            for (int i = 0; i < order.Length; i++) sorted[i] = values[order[i]];
+            return new Source<T>(sorted);
+        }
+    }
+
+    public sealed class IGrouping<K, T> : IEnumerable<T>
+    {
+        public K Key { get; private set; }
+        private T[] values;
+        internal IGrouping(K key, T[] items)
+        {
+            Key = key;
+            values = items;
+        }
+        public IEnumerator<T> GetEnumerator() => new Source<T>(values);
+    }
+
+    // Buffer the input once per enumeration. The position in keys defines
+    // the output order. List equality also permits null string keys.
+    internal sealed class Grouped<T, K, U> : IEnumerable<IGrouping<K, U>>
+    {
+        private IEnumerable<T> source;
+        private Func<T, K> key;
+        private Func<T, U> project;
+        public Grouped(IEnumerable<T> input, Func<T, K> keySelector, Func<T, U> elementSelector)
+        {
+            if (keySelector == null || elementSelector == null)
+                throw new InvalidOperationException("Group selector cannot be null.");
+            source = input;
+            key = keySelector;
+            project = elementSelector;
+        }
+        public IEnumerator<IGrouping<K, U>> GetEnumerator()
+        {
+            var keys = new List<K>();
+            var buckets = new List<List<U>>();
+            foreach (var item in source)
+            {
+                K k = key.Invoke(item);
+                int index = keys.IndexOf(k);
+                if (index < 0)
+                {
+                    index = keys.Count;
+                    keys.Add(k);
+                    buckets.Add(new List<U>());
+                }
+                buckets[index].Add(project.Invoke(item));
+            }
+            var groups = new IGrouping<K, U>[keys.Count];
+            for (int i = 0; i < keys.Count; i++)
+                groups[i] = new IGrouping<K, U>(keys[i], buckets[i].ToArray());
+            return new Source<IGrouping<K, U>>(groups);
+        }
+    }
+
+    public static class Enumerable
+    {
+        // An implicit sequence conversion preserves null. Check the actual
+        // operator's arguments only after all expressions have been evaluated.
+        internal static IEnumerable<T> FromArray<T>(T[] source)
+        {
+            if (source == null) return null;
+            return new Source<T>(source);
+        }
+        internal static IEnumerable<T> FromList<T>(List<T> source)
+        {
+            if (source == null) return null;
+            return new Source<T>(source);
+        }
+
+        // Validate at operator invocation so empty inputs and deferred
+        // pipelines report invalid arguments before enumeration begins.
+        private static IEnumerable<T> Required<T>(IEnumerable<T> source)
+        {
+            if (source == null) throw new InvalidOperationException("Sequence cannot be null.");
+            return source;
+        }
+
+        public static IEnumerable<int> Range(int start, int count) => new RangeIterator(start, count);
+        public static IEnumerable<T> Repeat<T>(T value, int count) => new Generator<T>(value, count);
+        public static IEnumerable<T> Empty<T>() => new Generator<T>(default(T), 0);
+        public static IEnumerable<T> AsEnumerable<T>(IEnumerable<T> source) => source;
+        public static IEnumerable<T> Where<T>(IEnumerable<T> source, Func<T, bool> test) => new Filter<T>(Required<T>(source), test);
+        public static IEnumerable<U> Select<T, U>(IEnumerable<T> source, Func<T, U> map) => new Projection<T, U>(Required<T>(source), map);
+        internal static IEnumerable<U> SelectMany<T, U>(IEnumerable<T> source, Func<T, U[]> arrays,
+            Func<T, List<U>> lists, Func<T, IEnumerable<U>> sequences)
+            => new Flatten<T, U>(Required<T>(source), arrays, lists, sequences);
+
+        public static Dictionary<K, T> ToDictionary<T, K>(IEnumerable<T> source, Func<T, K> keySelector)
+        {
+            if (keySelector == null) throw new InvalidOperationException("Key selector cannot be null.");
+            var result = new Dictionary<K, T>();
+            foreach (T item in Required<T>(source))
+            {
+                K key = keySelector.Invoke(item);
+                if (Intrinsic.IsNullKey(key)) throw new InvalidOperationException("Dictionary key cannot be null.");
+                if (!result.TryAdd(key, item)) throw new InvalidOperationException("Duplicate dictionary key.");
+            }
+            return result;
+        }
+        public static Dictionary<K, U> ToDictionary<T, K, U>(IEnumerable<T> source, Func<T, K> keySelector, Func<T, U> valueSelector)
+        {
+            if (keySelector == null) throw new InvalidOperationException("Key selector cannot be null.");
+            if (valueSelector == null) throw new InvalidOperationException("Value selector cannot be null.");
+            var result = new Dictionary<K, U>();
+            foreach (T item in Required<T>(source))
+            {
+                K key = keySelector.Invoke(item);
+                U value = valueSelector.Invoke(item);
+                if (Intrinsic.IsNullKey(key)) throw new InvalidOperationException("Dictionary key cannot be null.");
+                if (!result.TryAdd(key, value)) throw new InvalidOperationException("Duplicate dictionary key.");
+            }
+            return result;
+        }
+
+        internal static IEnumerable<IGrouping<K, U>> GroupBy<T, K, U>(IEnumerable<T> source, Func<T, K> key, Func<T, U> project)
+            => new Grouped<T, K, U>(Required<T>(source), key, project);
+
+        public static IEnumerable<T> Take<T>(IEnumerable<T> source, int count) => new Window<T>(Required<T>(source), 0, count < 0 ? 0 : count);
+        public static IEnumerable<T> Skip<T>(IEnumerable<T> source, int count) => new Window<T>(Required<T>(source), count, -1);
+        public static IEnumerable<T> Concat<T>(IEnumerable<T> left, IEnumerable<T> right) => new Combined<T>(Required<T>(left), Required<T>(right));
+        public static IEnumerable<T> Reverse<T>(IEnumerable<T> source) => new Reversed<T>(Required<T>(source));
+        public static IEnumerable<T> Distinct<T>(IEnumerable<T> source) => new Unique<T>(Required<T>(source));
+        internal static IEnumerable<T> SortBy<T, K>(IEnumerable<T> source, Func<T, K> key, Comparison<K> cmp, bool desc)
+            => new Ordered<T, K>(Required<T>(source), key, cmp, desc);
+
+        public static List<T> ToList<T>(IEnumerable<T> source)
+        {
+            var result = new List<T>();
+            foreach (var item in Required<T>(source)) result.Add(item);
+            return result;
+        }
+        public static T[] ToArray<T>(IEnumerable<T> source) => ToList<T>(source).ToArray();
+        public static int Count<T>(IEnumerable<T> source)
+        {
+            int count = 0;
+            foreach (var item in Required<T>(source))
+            {
+                if (count == 2147483647) throw new InvalidOperationException("Sequence count overflow.");
+                count++;
+            }
+            return count;
+        }
+        public static bool Any<T>(IEnumerable<T> source) => Required<T>(source).GetEnumerator().MoveNext();
+        public static bool All<T>(IEnumerable<T> source, Func<T, bool> predicate)
+        {
+            if (predicate == null) throw new InvalidOperationException("Sequence predicate cannot be null.");
+            foreach (var value in Required<T>(source)) if (!predicate.Invoke(value)) return false;
+            return true;
+        }
+        public static bool Contains<T>(IEnumerable<T> source, T target)
+        {
+            var needle = new List<T>() { target };
+            foreach (var value in Required<T>(source)) if (needle.Contains(value)) return true;
+            return false;
+        }
+        public static T First<T>(IEnumerable<T> source)
+        {
+            foreach (var item in Required<T>(source)) return item;
+            throw new InvalidOperationException("Sequence contains no elements.");
+        }
+        public static T FirstOrDefault<T>(IEnumerable<T> source)
+        {
+            foreach (var item in Required<T>(source)) return item;
+            return default(T);
+        }
+        public static T Last<T>(IEnumerable<T> source)
+        {
+            var iter = Required<T>(source).GetEnumerator();
+            if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
+            T last = iter.Current();
+            while (iter.MoveNext()) last = iter.Current();
+            return last;
+        }
+        public static T LastOrDefault<T>(IEnumerable<T> source)
+        {
+            T last = default;
+            foreach (var item in Required<T>(source)) last = item;
+            return last;
+        }
+        public static T Single<T>(IEnumerable<T> source)
+        {
+            var iter = Required<T>(source).GetEnumerator();
+            if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
+            T item = iter.Current();
+            if (iter.MoveNext()) throw new InvalidOperationException("Sequence contains multiple elements.");
+            return item;
+        }
+        public static T SingleOrDefault<T>(IEnumerable<T> source)
+        {
+            var iter = Required<T>(source).GetEnumerator();
+            if (!iter.MoveNext()) return default(T);
+            T item = iter.Current();
+            if (iter.MoveNext()) throw new InvalidOperationException("Sequence contains multiple elements.");
+            return item;
+        }
+        public static U Aggregate<T, U>(IEnumerable<T> source, U seed, Func<U, T, U> reduce)
+        {
+            if (reduce == null) throw new InvalidOperationException("Sequence accumulator cannot be null.");
+            U result = seed;
+            foreach (var item in Required<T>(source)) result = reduce.Invoke(result, item);
+            return result;
+        }
+        internal static T Reduce<T>(IEnumerable<T> source, Func<T, T, T> reduce)
+        {
+            if (reduce == null) throw new InvalidOperationException("Sequence accumulator cannot be null.");
+            var iter = Required<T>(source).GetEnumerator();
+            if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
+            T value = iter.Current();
+            while (iter.MoveNext()) value = reduce.Invoke(value, iter.Current());
+            return value;
+        }
+        internal static T Extreme<T>(IEnumerable<T> source, Comparison<T> compare, bool max)
+        {
+            var iter = Required<T>(source).GetEnumerator();
+            if (!iter.MoveNext()) throw new InvalidOperationException("Sequence contains no elements.");
+            T best = iter.Current();
+            while (iter.MoveNext())
+            {
+                T next = iter.Current();
+                int order = compare.Invoke(next, best);
+                if (max ? order > 0 : order < 0) best = next;
+            }
+            return best;
+        }
+        internal static string ExtremeText(IEnumerable<string> source, Comparison<string> compare, bool max)
+        {
+            string best = null;
+            foreach (string next in Required<string>(source))
+            {
+                if (next == null) continue;
+                if (best == null)
+                {
+                    best = next;
+                    continue;
+                }
+                int order = compare.Invoke(next, best);
+                if (max ? order > 0 : order < 0) best = next;
+            }
+            return best;
+        }
+
+        private static long AddChecked(long total, long next)
+        {
+            if ((next > 0 && total > 9223372036854775807L - next) ||
+                (next < 0 && total < -9223372036854775808L - next))
+                throw new InvalidOperationException("Long total overflow.");
+            return total + next;
+        }
+
+        public static int Sum(IEnumerable<int> source)
+        {
+            int result = 0;
+            foreach (int n in Required<int>(source))
+            {
+                if ((n > 0 && result > 2147483647 - n) || (n < 0 && result < -2147483648 - n))
+                    throw new InvalidOperationException("Integer total overflow.");
+                result += n;
+            }
+            return result;
+        }
+        public static long Sum(IEnumerable<long> source)
+        {
+            long result = 0;
+            foreach (long n in Required<long>(source)) result = AddChecked(result, n);
+            return result;
+        }
+        public static double Sum(IEnumerable<double> source)
+        {
+            double total = 0;
+            foreach (double n in Required<double>(source)) total += n;
+            return total;
+        }
+        public static float Sum(IEnumerable<float> source)
+        {
+            double total = 0;
+            foreach (float n in Required<float>(source)) total += n;
+            return (float)total;
+        }
+
+        public static double Average(IEnumerable<int> source)
+        {
+            long total = 0;
+            long count = 0;
+            foreach (var item in Required<int>(source))
+            {
+                total = AddChecked(total, item);
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+            return (double)total / count;
+        }
+
+        public static double Average(IEnumerable<long> source)
+        {
+            long total = 0;
+            long count = 0;
+            foreach (var item in Required<long>(source))
+            {
+                total = AddChecked(total, item);
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+            return (double)total / count;
+        }
+
+        public static double Average(IEnumerable<double> source)
+        {
+            double total = 0;
+            long count = 0;
+            foreach (var item in Required<double>(source))
+            {
+                total += item;
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+            return total / count;
+        }
+
+        public static float Average(IEnumerable<float> source)
+        {
+            double total = 0;
+            long count = 0;
+            foreach (var item in Required<float>(source))
+            {
+                total += item;
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+            return (float)(total / count);
+        }
+    }
+}

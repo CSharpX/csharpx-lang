@@ -1,4 +1,4 @@
-# CSharpX 0.11 preview language guide
+# CSharpX 0.12 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -255,7 +255,7 @@ static class Printer
 }
 ```
 
-Overloads work in ordinary classes, generic classes and interfaces. Two declarations that produce the same signature after specialization are rejected. Generic methods cannot share their name with another method. Named arguments, optional arguments and `params` are outside the subset.
+Overloads work in ordinary classes, generic classes and interfaces. Two declarations that produce the same signature after specialization are rejected. Generic and non-generic methods can share a name. See [generic overload selection](generic-inference.md#rules-in-the-preview). Named arguments, optional arguments and `params` are outside the subset.
 
 ## Namespaces and generic types
 
@@ -286,11 +286,11 @@ class Box<T>
 
 ## Generic methods
 
-Call a generic static method with explicit type arguments. Each used combination generates a native specialization. Numeric types, `bool`, `string`, structs, classes and interfaces can serve as type arguments. Methods may use `T[]`. The preview requires explicit type arguments. It does not support array type arguments, constraints, generic instance methods, generic methods inside generic classes or static calls qualified by a constructed type such as `Box<int>.Create()`.
+Static and non-virtual instance methods can declare type parameters, including methods on generic classes. The compiler infers type arguments from ordinary values, array elements, reference arguments, constructed types and typed delegate inputs and outputs. You can supply explicit arguments to resolve missing bounds. Each used combination has its own native specialization. See [generic methods and inference](generic-inference.md) for the exact rules and limits.
 
 ```csharp
 int[] values = [42, 7];
-System.Console.WriteLine(Items.First<int>(values));
+System.Console.WriteLine(Items.First(values));
 
 static class Items
 {
@@ -299,6 +299,14 @@ static class Items
 ```
 
 A generic body must type-check without assuming that `T` supports arithmetic or has particular fields. The compiler checks unused definitions too.
+
+## Enums, delegates and queries
+
+A namespace-level [enum](enums.md) is a distinct value type backed by `int` or `long`. Members support constant initializers, explicit casts, bitwise flag operations and formatting.
+
+A [delegate](functions.md#delegates) is a callable reference. Named delegate declarations, `Func`, `Action`, `Predicate` and `Comparison` accept method groups and compatible synchronous lambdas. A captured local can outlive the call that created it. Multicast calls preserve registration order. Captures remain subject to the [task isolation rules](tasks.md).
+
+Import `System.Linq` for [query expressions and method syntax](functions.md#linq-to-objects) on vectors, lists and native sequences. `Where`, `Select` and `SelectMany` are deferred. `OrderBy` and `GroupBy` buffer each enumeration. `ToList`, `ToArray` and `ToDictionary` materialize their input immediately.
 
 ## Collections
 
@@ -386,7 +394,9 @@ Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigat
 
 ## Native tasks
 
-Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Restricted [expression lambdas](tasks.md#expression-lambdas) can return a literal or call a static method with literal arguments. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
+Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method queues the entire body with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Restricted [expression lambdas](tasks.md#expression-lambdas) can return a literal or call a static method with literal arguments. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap.
+
+Use `await` at top level or inside an `async` method. On a pending task it suspends the method and releases its worker. Top-level code and `async Main` resume on the initial thread. Other continuations can move between workers. `Task.Delay` schedules a timer. `Thread.Sleep` blocks a thread, and `.Wait()` and `.Result` wait synchronously. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
 
 ## HTTP client
 
@@ -422,7 +432,7 @@ catch (HttpRequestException error)
 - `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
 - Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
 - `TimeoutMilliseconds` must be positive and defaults to 30000. libcurl uses a whole-request timeout. WinHTTP applies timeouts by phase and limits response reads by a deadline. The preview has no streaming, custom headers or automatic retries by CSharpX.
-- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. They copy the request data and run the blocking transport on a worker. See the [concurrent HTTP example](tasks.md#http-and-json).
+- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. They copy the request data and run the blocking transport on a separate pool of up to eight threads. See the [concurrent HTTP example](tasks.md#http-and-json).
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 
@@ -436,7 +446,7 @@ error handling and differences from the .NET surface.
 
 ## Storage and native calls
 
-Locals have function storage. Each thread owns a nonmoving mark-and-sweep heap for dynamic strings, arrays, task handles and class instances, including cyclic graphs. The runtime transfers reachable results and exceptions after a worker finishes. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
+Locals have function storage. The entry point and each worker job own separate nonmoving mark-and-sweep heaps for dynamic strings, arrays, task handles and class instances, including cyclic graphs. The runtime transfers reachable results and exceptions after a worker finishes. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
 
 ```csharp
 int count = 41;

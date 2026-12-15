@@ -1,0 +1,39 @@
+using System;
+using System.Collections.Generic;
+
+int offset = 3;
+Console.WriteLine(Utility.Map(10, x => x + offset));
+Action<string> report = Console.WriteLine;
+report("Hello");
+var f = Utility.Make(5);
+Console.WriteLine(f());
+
+Func<int, int>[] funcs = new Func<int, int>[3];
+for (int i = 0; i < 3; i++) funcs[i] = x => i + x;
+Console.WriteLine(funcs[0](2));
+
+var items = new List<Func<int>>();
+foreach (var n in new int[] { 3, 4, 5 }) items.Add(() => n);
+foreach (var a in items) Console.WriteLine(a());
+
+Box box = new(2);
+var plus = box.Create();
+Console.WriteLine(plus(8));
+Func<int, int> add = box.Add;
+box = new Box(12);
+Console.WriteLine(add.Invoke(2));
+Console.WriteLine(Utility.Map("Hi", x => x.Length));
+
+class Box
+{
+    private int value;
+    public Box(int x) { value = x; }
+    public Func<int, int> Create() => n => value += n;
+    public int Add(int n) => value + n;
+}
+
+static class Utility
+{
+    public static R Map<T, R>(T value, Func<T, R> map) => map(value);
+    public static Func<T> Make<T>(T value) => () => value;
+}

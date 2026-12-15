@@ -1,0 +1,27 @@
+using System;
+
+int count = 0;
+Func<int, int> inc = n => count += n;
+Action report = () => Console.WriteLine(count);
+Console.WriteLine(inc(2));
+count += 7;
+report();
+
+var twice = (int n) => n * 2;
+Console.WriteLine(twice(3));
+var add = Factory.Make(9);
+Console.WriteLine(add(1));
+Console.WriteLine(add(2));
+
+Handler transform = Factory.Double;
+Console.WriteLine(transform(11));
+Func<int, Func<int, int>> sum = a => b => a + b;
+Console.WriteLine(sum(10)(32));
+
+delegate int Handler(int value);
+
+static class Factory
+{
+    public static Func<int, int> Make(int start) => x => start += x;
+    public static int Double(int n) => n * 2;
+}

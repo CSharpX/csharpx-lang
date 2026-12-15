@@ -9,6 +9,9 @@ impl Reader<'_> {
         let (prefix, name) = if node.kind() == "qualified_name" {
             let owner = self.callee(self.field(node, "qualifier")?)?;
             (format!("{owner}."), self.field(node, "name")?)
+        } else if node.kind() == "member_access_expression" {
+            let owner = self.callee(self.field(node, "expression")?)?;
+            (format!("{owner}."), self.field(node, "name")?)
         } else {
             (String::new(), node)
         };
@@ -52,6 +55,7 @@ impl Reader<'_> {
             top_level: vec![],
             classes: vec![],
             structs: vec![],
+            enums: vec![],
         };
         let mut declarations = false;
         let mut file_scoped = false;
@@ -110,12 +114,20 @@ impl Reader<'_> {
                     );
                     file.top_level.push(self.stmt(self.only_child(node)?)?);
                 }
+                "delegate_declaration" => {
+                    file.classes.push(self.delegate(node)?);
+                    declarations = true;
+                }
                 "class_declaration" | "interface_declaration" => {
                     let interop = file
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
                     file.classes.push(self.class(node, interop)?);
+                    declarations = true;
+                }
+                "enum_declaration" => {
+                    file.enums.push(self.enum_decl(node)?);
                     declarations = true;
                 }
                 "struct_declaration" => {

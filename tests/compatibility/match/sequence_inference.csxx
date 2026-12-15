@@ -1,0 +1,16 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+int[] data = [1, 2, 3];
+var texts = new List<string> { "abc", "DE" };
+Console.WriteLine(P.Sum(data, n => n * 2));
+Console.WriteLine(P.Sum(texts, s => s.Length));
+Console.WriteLine(P.First(data));
+Console.WriteLine(P.First(texts));
+
+static class P
+{
+    public static int Sum<T>(IEnumerable<T> items, Func<T, int> projection) => items.Sum(projection);
+    public static T First<T>(IEnumerable<T> items) => items.First();
+}

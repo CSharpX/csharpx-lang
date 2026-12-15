@@ -93,7 +93,6 @@ fn incompatible_generic_structs_and_invalid_templates_fail_during_check() {
         ),
         ("var b = new Box<int, bool>(); struct Box<T> {}", "CSXX2014"),
         ("var b = new Box(); struct Box<T> {}", "CSXX2014"),
-        ("var b = new Box<int[]>(); struct Box<T> {}", "CSXX2014"),
         ("return; struct Bad<T> { public Bad<T> Next; }", "CSXX2010"),
         (
             "return; struct Bad<T> { public Bad<Bad<T>>[] Next; }",

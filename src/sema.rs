@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 mod aggregates;
 mod choices;
 mod collections;
+pub(crate) mod enums;
 mod exceptions;
 mod flow;
 mod hierarchy;
@@ -42,7 +43,7 @@ impl Type {
         )
     }
     fn printable(&self) -> bool {
-        self.numeric() || matches!(self, Bool | Type::String | Null)
+        self.numeric() || matches!(self, Bool | Type::String | Null | Type::Enum(_))
     }
 }
 
@@ -60,6 +61,7 @@ impl std::fmt::Display for Type {
             Double => "double",
             Null => "null",
             Type::Struct(name) | Type::Class(name) => name,
+            Type::Enum(def) => &def.name,
             Type::Generic(name, args) => {
                 return write!(
                     f,
@@ -88,6 +90,7 @@ struct Definition {
     method: Method,
 }
 
+#[derive(Clone, Copy)]
 pub enum Mode<'a> {
     Application,
     Validation,
@@ -95,7 +98,11 @@ pub enum Mode<'a> {
     Tests(&'a [std::path::PathBuf]),
 }
 
-pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
+pub fn check(
+    mut files: Vec<ast::File>,
+    mode: Mode,
+    expansion: &crate::generics::Expansion,
+) -> Result<Program> {
     let mut definitions = Vec::new();
     let mut classes = HashSet::new();
     let mut objects = objects::Members::new();
@@ -236,10 +243,24 @@ pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
         }
     }
     let wrappers = contracts.bind(&definitions, &symbols)?;
-    let mut functions: Vec<_> = definitions
-        .iter()
-        .map(|def| Checker::check_function(def, &symbols, &layouts, &objects, &contracts))
-        .collect::<Result<_>>()?;
+    // A failed call blocks its enclosing body, but other methods can request
+    // their own specializations in this round. Never retain HIR across rounds
+    // as the new methods can change numeric symbol IDs.
+    let mut functions = Vec::with_capacity(definitions.len());
+    let mut pending = crate::generics::Required::default();
+    for def in &definitions {
+        match Checker::check_function(def, &symbols, &layouts, &objects, &contracts, expansion) {
+            Ok(f) => functions.push(f),
+            Err(error) => match error.downcast::<crate::generics::Required>() {
+                Ok(needed) => pending.0.extend(needed.0),
+                Err(error) if pending.0.is_empty() => return Err(error),
+                Err(_) => break, // Preserve diagnostic order on the next round.
+            },
+        }
+    }
+    if !pending.0.is_empty() {
+        return Err(pending.into());
+    }
     functions.extend(wrappers);
     match mode {
         Mode::Validation => {}
@@ -292,6 +313,7 @@ struct Scope {
 }
 
 struct Checker<'a> {
+    expansion: &'a crate::generics::Expansion,
     definition: &'a Definition,
     symbols: &'a Symbols<'a>,
     layouts: &'a aggregates::Layouts<'a>,
@@ -315,8 +337,10 @@ impl<'a> Checker<'a> {
         layouts: &'a aggregates::Layouts<'a>,
         objects: &'a objects::Members,
         contracts: &'a interfaces::Contracts,
+        expansion: &'a crate::generics::Expansion,
     ) -> Result<Function> {
         let mut checker = Self {
+            expansion,
             definition: def,
             symbols,
             layouts,
@@ -583,7 +607,10 @@ impl<'a> Checker<'a> {
     fn statement_expr(&mut self, expr: &ast::Expr) -> Result<Expr> {
         if let A::Guard(name, source, access) = &expr.kind {
             ensure!(
-                matches!(access.kind, A::Invoke(..) | A::Assign(..)),
+                matches!(
+                    access.kind,
+                    A::Invoke(..) | A::GenericInvoke(..) | A::Assign(..)
+                ),
                 "{}: error CSXX2006: expected a conditional call or assignment",
                 expr.loc
             );
@@ -596,7 +623,9 @@ impl<'a> Checker<'a> {
                     A::Assign(..)
                         | A::Increment(..)
                         | A::Call(..)
+                        | A::GenericCall(..)
                         | A::Invoke(..)
+                        | A::GenericInvoke(..)
                         | A::NewInstance(..)
                         | A::CollectionInit(..)
                 ),
@@ -613,6 +642,8 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, node: &ast::Expr) -> Result<Expr> {
         let loc = &node.loc;
         match &node.kind {
+            A::EnumValue(ty, n) => Ok(constant(ty.clone(), *n)),
+            A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone()),
             A::Bind(name, init, body) => {
                 let (slot, value) = self.bind_temp(loc, name, init)?;
                 let result = self.expr(body)?;
@@ -621,7 +652,23 @@ impl<'a> Checker<'a> {
             A::Switch(arms, other) => self.switch_value(loc, arms, other),
             A::Pattern(op, input, literal) => {
                 let input = self.expr(input)?;
+                if matches!(literal.kind, A::Member(..)) {
+                    bail!(
+                        "{loc}: error CSXX1002: patterns require a literal constant or enum member"
+                    );
+                }
                 let literal = self.value_as(literal, input.ty.clone())?;
+                let mut value = &literal;
+                while let E::Widen(inner) | E::Unary(_, inner) = &value.kind {
+                    value = inner;
+                }
+                ensure!(
+                    matches!(
+                        value.kind,
+                        E::Null | E::String(_) | E::Float(_) | E::Const(_)
+                    ),
+                    "{loc}: error CSXX1002: patterns require a literal constant or enum member"
+                );
                 self.binary(loc, op, input, literal)
             }
             A::Choice(test, yes, no) => {
@@ -709,6 +756,11 @@ impl<'a> Checker<'a> {
             A::NewInstance(Type::Class(name), args, fields) => {
                 self.new_object(loc, name, args, fields)
             }
+            A::NewInstance(ty @ Type::Enum(_), args, fields)
+                if args.is_empty() && fields.is_empty() =>
+            {
+                Ok(constant(ty.clone(), 0))
+            }
             A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
             A::CollectionInit(base, elements) => self.collection_init(loc, base, elements),
             A::This => self.this(loc),
@@ -716,17 +768,37 @@ impl<'a> Checker<'a> {
             A::ByRef(..) | A::OutVar(..) => {
                 bail!("{loc}: error CSXX2021: ref and out require a matching parameter")
             }
+            A::Lambda(_) => bail!("{loc}: error CSXX2025: a lambda needs a delegate target"),
             A::Name(name) => self.variable(loc, name),
-            A::Invoke(base, name, args) => {
+            A::TypeName(_) => bail!("{loc}: error CSXX2003: expected a value"),
+            A::Invoke(base, name, args) | A::GenericInvoke(base, name, _, args) => {
+                let explicit = if let A::GenericInvoke(_, _, types, _) = &node.kind {
+                    Some(types.as_slice())
+                } else {
+                    None
+                };
+                if let A::TypeName(ty) = &base.kind {
+                    let Type::Class(owner) = ty else {
+                        bail!("{loc}: error CSXX2008: expected a class as a static receiver")
+                    };
+                    return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
+                }
                 let receiver = self.expr(base)?;
-                self.invoke(loc, receiver, name, args, matches!(base.kind, A::Base))
+                self.invoke(
+                    loc,
+                    receiver,
+                    name,
+                    args,
+                    matches!(base.kind, A::Base),
+                    explicit,
+                )
             }
             A::Unary(op, arg) if op == "await" => {
                 ensure!(
                     self.definition.method.is_async || self.definition.class.is_empty(),
                     "{loc}: error CSXX2024: await requires an async method or top-level statements"
                 );
-                tasks::wait(loc, self.expr(arg)?, false)
+                tasks::await_task(loc, self.expr(arg)?)
             }
             A::Unary(op, arg) => {
                 if matches!(op.as_str(), "&" | "*") {
@@ -766,7 +838,7 @@ impl<'a> Checker<'a> {
                 let ty = value.ty.clone();
                 ensure!(
                     matches!(op.as_str(), "-" | "+") && ty.numeric()
-                        || op == "~" && ty.integral()
+                        || op == "~" && (ty.integral() || matches!(ty, Type::Enum(_)))
                         || op == "!" && ty == Bool,
                     "{loc}: error CSXX2007: cannot apply '{op}' to '{ty}'"
                 );
@@ -808,7 +880,7 @@ impl<'a> Checker<'a> {
             A::Increment(target, inc, prefix) => {
                 let target = self.target(target)?;
                 ensure!(
-                    target.ty.numeric(),
+                    target.ty.numeric() || matches!(target.ty, Type::Enum(_)),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
                 update(
@@ -819,8 +891,10 @@ impl<'a> Checker<'a> {
                     !*prefix,
                 )
             }
-            A::GenericCall(..) => bail!("{loc}: error CSXX2014: unresolved generic call"),
-            A::Call(name, args) => self.call(loc, name, args, node.qualifier.as_ref()),
+            A::GenericCall(name, types, args) => {
+                self.call(loc, name, args, node.qualifier.as_ref(), Some(types))
+            }
+            A::Call(name, args) => self.call(loc, name, args, node.qualifier.as_ref(), None),
         }
     }
 
@@ -830,6 +904,7 @@ impl<'a> Checker<'a> {
         name: &str,
         args: &[ast::Expr],
         qualifier: Option<&ast::Qualifier>,
+        type_args: Option<&[Type]>,
     ) -> Result<Expr> {
         let spelling = match qualifier {
             Some(ast::Qualifier::Predefined) => {
@@ -854,6 +929,7 @@ impl<'a> Checker<'a> {
                 matches!(
                     receiver.ty,
                     Type::Class(_)
+                        | Type::Enum(_)
                         | Type::String
                         | Type::Task(_)
                         | Type::Matrix(_)
@@ -862,7 +938,7 @@ impl<'a> Checker<'a> {
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );
-            return self.invoke(loc, receiver, method, args, false);
+            return self.invoke(loc, receiver, method, args, false, type_args);
         }
         ensure!(
             self.find(first).is_none()
@@ -874,12 +950,13 @@ impl<'a> Checker<'a> {
             explicit.is_none() || !self.has_method(first),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
-        if qualifier.is_none()
+        if type_args.is_none()
+            && qualifier.is_none()
             && let Some(result) = self.builtin(loc, name, args)?
         {
             return Ok(result);
         }
-        if matches!(qualifier, Some(ast::Qualifier::Type(_))) {
+        if type_args.is_none() && matches!(qualifier, Some(ast::Qualifier::Type(_))) {
             match name {
                 "System.Threading.Tasks.Task.Run" => return self.task_run(loc, args),
                 "System.Threading.Thread.Sleep" => return self.sleep(loc, args),
@@ -897,7 +974,19 @@ impl<'a> Checker<'a> {
         } else {
             Receiver::Static
         };
-        let (index, method, args) = self.resolve_call(loc, key, receiver, args)?;
+        self.method_call(loc, key, receiver, args, type_args)
+    }
+
+    fn method_call(
+        &mut self,
+        loc: &Loc,
+        key: (&str, &str),
+        receiver: Receiver,
+        args: &[ast::Expr],
+        type_args: Option<&[Type]>,
+    ) -> Result<Expr> {
+        let (index, method, args) =
+            self.resolve_generic_call(loc, key, receiver, args, type_args)?;
         if method.is_async {
             return tasks::spawn(loc, index, method.result().clone(), args);
         }
@@ -970,6 +1059,9 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if value.ty == ty {
         return Ok(value);
     }
+    if enums::zero(&value, &ty) {
+        return Ok(constant(ty, 0));
+    }
     if value.ty == Null && ty.reference() {
         value.ty = ty;
         return Ok(value);
@@ -1007,6 +1099,12 @@ fn common_type(a: &Type, b: &Type) -> Option<Type> {
 }
 
 fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
+    if (matches!(lhs.ty, Type::Enum(_)) || matches!(rhs.ty, Type::Enum(_)))
+        && lhs.ty != Type::String
+        && rhs.ty != Type::String
+    {
+        return enums::binary(loc, op, lhs, rhs);
+    }
     let ty = if lhs.ty.numeric() && rhs.ty.numeric() {
         if matches!(op, "<<" | ">>" | ">>>") {
             ensure!(

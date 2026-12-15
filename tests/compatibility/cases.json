@@ -1,5 +1,16 @@
 {
   "match": {
+    "sequence_inference": { "stdout": "12\n5\n1\nabc\n" },
+    "grouping": { "stdout": "0\n1=15\n0=12\n6\n1\n6\n10\n0\n4\n8\n6\n12\n3\n15\n8\nduplicate\n" },
+    "async_closures": { "stdout": "36\n37\n42\n" },
+    "multicast": { "stdout": "12\n3\nTrue\nTrue\n15\nTrue\nTrue\n8\nTrue\nTrue\n" },
+    "contextual_inference": { "stdout": "6\n6\n1\n5000000001\n6\nok!\n8\n8\n4\n7\nclosed\n9\n7\n" },
+    "closures": { "stdout": "2\n9\n6\n10\n12\n22\n42\n" },
+    "delegates": { "stdout": "13\nHello\n5\n5\n3\n4\n5\n10\n12\n2\n" },
+    "linq": { "stdout": "0\n30\n1\n40\n30\n20\n140\n13\nhello!,hi!,ok!\n30\n3840\n7\n3\n0\nX\n" },
+    "enums": { "stdout": "Ok 0\naccepted\nerror\nok\nWaiting\nRead, Write\nTrue\n2\nAll\n32\n4294967296\nTrue\n-9223372036854775808\n" },
+    "inference": { "stdout": "41\n5000000000\ntext\n16\n7\n42\ninteger\nscalar\narray\n9\n" },
+    "generic_receivers": { "stdout": "first\nsecond\n3\n4\n5\n6\n8\n9\n" },
     "conditional_chain": { "stdout": "skipped\nempty\nabsent\nready\n1\n42\n" },
     "rectangular_array": { "stdout": "1,2 -> 42\n2:2x3=6\n61\n4\n9\n2\n" },
     "decisions": { "stdout": "small\nmiddle\neven\nother\n5\n6\n6\n2\n8\nTrue\nFalse\n1\nFalse\nTrue\nsquare\n" },
@@ -24,6 +35,10 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\n" }
   },
   "reject": {
+    "nested_output": { "roslyn": "CS0411", "csxx": "CSXX2014" },
+    "static_capture": { "roslyn": "CS8820", "csxx": "CSXX2025" },
+    "lambda_arity": { "roslyn": "CS1593", "csxx": "CSXX2025" },
+    "wrong_source": { "roslyn": "CS1929", "csxx": "CSXX2026" },
     "fallthrough": { "roslyn": "CS0163", "csxx": "CSXX1003" },
     "skipped_assignment": { "roslyn": "CS0165", "csxx": "CSXX2021" },
     "syntax": { "roslyn": "CS1525", "csxx": "CSXX1001" },

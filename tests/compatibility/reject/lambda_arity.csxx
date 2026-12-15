@@ -1,0 +1,2 @@
+using System;
+Func<int, int> increment = (x, y) => x + y;

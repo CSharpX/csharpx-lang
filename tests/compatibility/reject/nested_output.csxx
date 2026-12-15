@@ -1,0 +1,8 @@
+using System;
+
+var add = C.Returning(5, x => y => x + y);
+
+static class C
+{
+    public static Func<T, U> Returning<T, U>(T x, Func<T, Func<T, U>> f) => f(x);
+}

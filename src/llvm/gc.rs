@@ -1,6 +1,7 @@
 //! Collection is synchronous. A loop can poll only between statements, but its
 //! caller might be halfway through an expression. Pass that caller's references
-//! in an explicit, stack-allocated frame to any method that can reach a poll.
+//! in an explicit frame to any method that can reach a poll. LLVM moves live
+//! frames into the coroutine allocation when a caller can suspend.
 use super::{Emitter, Expr, ExprKind, Function, Program, Stmt, Type, ty};
 use std::{collections::HashMap, fmt::Write};
 
@@ -9,6 +10,7 @@ struct Effects {
     allocates: bool,
     polls: bool,
     throws: bool,
+    suspends: bool,
 }
 
 impl Effects {
@@ -17,6 +19,7 @@ impl Effects {
             allocates: self.allocates || other.allocates,
             polls: self.polls || other.polls,
             throws: self.throws || other.throws,
+            suspends: self.suspends || other.suspends,
         }
     }
 }
@@ -125,15 +128,20 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(_, args) => expressions(args, calls),
         String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
     };
-    effects.throws |= matches!(&e.kind, Builtin(Op::Wait, _));
+    // Async calls lower to Spawn, never a direct Call into a suspending
+    // function. Only the method containing an await becomes a coroutine.
+    effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
+    effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
     effects.allocates |= match &e.kind {
         Array(..) | Matrix(..) | NewObject { .. } => true,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
-            Op::NewToken
+            Op::EnumText
+            | Op::NewToken
             | Op::Spawn(_)
             | Op::Wait
+            | Op::Await
             | Op::JsonScan
             | Op::JsonText
             | Op::JsonQuote
@@ -150,9 +158,12 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::Substring,
             _,
         ) => true,
-        Builtin(Op::Print { .. }, args) => args
-            .first()
-            .is_some_and(|a| matches!(a.ty, Type::Int | Type::Long | Type::Float | Type::Double)),
+        Builtin(Op::Print { .. }, args) => args.first().is_some_and(|a| {
+            matches!(
+                a.ty,
+                Type::Enum(_) | Type::Int | Type::Long | Type::Float | Type::Double
+            )
+        }),
         _ => false,
     };
     effects
@@ -274,6 +285,10 @@ impl Collector {
 
     pub(super) fn polls(&self, id: usize) -> bool {
         self.effects[id].polls
+    }
+
+    pub(super) fn suspends(&self, id: usize) -> bool {
+        self.effects[id].suspends
     }
 
     pub(super) fn throws(&self, id: usize) -> bool {

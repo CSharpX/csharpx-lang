@@ -140,7 +140,7 @@ fn inherited_generic_lookup_checks_access_shadowing_arity_and_cycles() {
             "CSXX2008",
         ),
         (
-            "B.Id(1); class A { public static T Id<T>(T x) => x; } class B : A {}",
+            "B.Id(null); class A { public static T Id<T>(T x) => x; } class B : A {}",
             "CSXX2014",
         ),
         (

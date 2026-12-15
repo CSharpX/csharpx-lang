@@ -1,10 +1,22 @@
 # Native tasks
 
-Calling a static `async` method submits work to a pool of native threads.
-The caller can keep working or submit a second task. Each job has a private
-heap. `await` **blocks the calling thread** until a result or exception is
-available. Cancellation is cooperative. The preview has no continuation
-scheduler or event loop.
+A static `async` method queues its entire body on the native worker pool.
+The caller receives a task immediately after submission. An `await` on a
+pending task suspends the current method and frees its worker for other
+jobs. Completed tasks use a fast path. Each job owns a private heap.
+Cancellation is cooperative.
+
+## Run with one worker
+
+The [continuations example](../examples/Continuations/Program.csxx) starts
+two calculations, each of which awaits a timer, then prints `done 42`.
+
+```sh
+CSXX_WORKERS=1 csxx run examples/Continuations --release
+```
+
+In PowerShell, set `$env:CSXX_WORKERS = "1"` before running the command
+and use `Remove-Item Env:CSXX_WORKERS` to restore the default.
 
 ## Run two batches
 
@@ -56,7 +68,7 @@ static class Work
 }
 ```
 
-This prints `42` and `10`. Both workers start before the first wait.
+This prints `42` and `10`. Both tasks are submitted before the first wait.
 Writing `await Work.DoubleAsync(5)` followed by another such statement
 would run the calls sequentially.
 
@@ -67,11 +79,11 @@ would run the calls sequentially.
 | `Task.Run(Work.Compute)` | Starts an accessible, parameterless, synchronous static CSharpX method. Pass the method name without parentheses. |
 | `Task.Run(() => Work.Compute())` | Calls the synchronous static method on a worker. Arguments must be literals. |
 | `Task.Run(static () => 42)` | Returns a literal on a worker. The `static` modifier is optional. |
-| `Task.Delay(ms)` | Starts a worker that sleeps for a nonnegative duration in milliseconds. |
+| `Task.Delay(ms)` | Queues a timer for a nonnegative duration in milliseconds. A pending timer occupies no worker. |
 | `Thread.Sleep(ms)` | Blocks this thread for the requested duration. Import `System.Threading`. |
-| `await task` | Waits for completion and yields a value for `Task<T>`. Valid at top level or in an `async` method. |
-| `task.Wait()` | Waits for completion and discards any return value. |
-| `task.Result` | Waits for the result of a `Task<T>`. |
+| `await task` | Suspends if needed and yields a value for `Task<T>`. Valid at top level or in an `async` method. |
+| `task.Wait()` | Waits synchronously for completion and discards any return value. |
+| `task.Result` | Waits synchronously for the result of a `Task<T>`. |
 | `task.IsCompleted` | Reads a completion flag without waiting. A failed task is also complete. |
 
 Use top-level statements or a `static async Task Main` or
@@ -109,26 +121,70 @@ block bodies, nested calls in arguments and arithmetic expressions such as
 `Task.Run(() => x + 1)` are unsupported. To use a runtime value, pass it as
 an explicit argument to a static `async` method.
 
+## What can suspend
+
+LLVM splits a method that contains an `await` into native code that starts
+the method and code that resumes it. The coroutine frame retains live
+locals, temporary values, GC root frames and pending `finally` exits. The
+scheduler registers a dependency only after the method yields. It checks
+again for completion during registration to avoid missing a wakeup.
+Once the dependency is ready, a worker restores the private heap and
+exception state before resuming the method. No collector runs on that heap
+while the method is suspended.
+
+- A resumed worker method may run on a different OS thread. External C
+  thread-local data may persist across unrelated jobs. Do not rely on
+  thread affinity or hold a thread-owned lock across an `await`.
+- Top-level statements and `async Main` resume on the initial thread.
+  The process waits there for the next dependency while the pool runs.
+  There is no UI synchronization context.
+- `Task.Delay` uses a shared queue ordered by monotonic deadlines. Timer
+  resolution and worker availability affect when a continuation runs.
+- `Thread.Sleep`, synchronous file and network calls, and native code can
+  block a worker. When every worker is blocked, ready tasks cannot run.
+- `.Wait()` and `.Result` keep the caller on its native stack. A waiting
+  pool worker can execute other jobs until its dependency completes. This
+  is limited to 64 nested synchronous waits per thread. Prefer `await` for
+  chains of dependent tasks.
+
 ## Pool capacity and shutdown
 
-The runtime adds a native thread when no worker is available, up to 128
-threads per process. Jobs run in parallel even when earlier jobs block on
-I/O. The pool keeps idle workers until normal shutdown. Each job resets
-its collector, exception state and roots before publishing the result.
-Thread-local data owned by external C code may persist between jobs.
+The runtime starts workers on demand and keeps them until normal shutdown.
+Set `CSXX_WORKERS` to a decimal integer from 1 to 128 before starting the
+program to cap the compute pool. The default cap is 128. Async HTTP calls
+can start up to eight additional transport threads.
 
-The initial thread can queue up to 128 additional jobs in submission order.
-When all 256 slots are occupied, submitting another job waits for capacity.
-If no slot opens for five seconds, the runtime reports a fatal error.
-A nested launch needs a free worker slot immediately. At 128 outstanding
-jobs it fails instead of risking a deadlock between waiting parents and
-queued children. Include nested calls and `Task.Delay` in your concurrency
-budget. Avoid waiting for signals from jobs that are still queued.
+When 256 compute jobs are running or queued, a fresh submission from the
+initial thread waits for capacity. A five-second wait that times out with
+the queue still full is fatal. Nested submissions and resumed tasks can
+proceed while the queue is full. Suspended jobs and pending timers only
+count toward the hard limit of 65,536 unfinished jobs across both pools.
+Exceeding that limit is fatal.
 
-Normal shutdown waits for outstanding jobs, disposes their remaining
-graphs and joins all pool threads. Idle workers retain their native stacks
-and OS handles until then. The runtime releases a completed job's native
-storage when its owner waits, collects the handle or shuts down.
+Dropping a task handle allows collection to detach the job. It can still
+run, await dependencies and perform cleanup. The runtime disposes of its
+private graph after the job finishes. Normal shutdown waits for every
+outstanding job, including abandoned jobs and their descendants, then
+joins all workers. A job that never finishes can prevent process exit.
+
+## Regression checks
+
+`tests/continuations.rs` runs Debug and Release programs with one and four
+workers, with and without GC stress. A parked job awaits a long, cancellable
+timer. A sibling must finish before the caller cancels the timer. The test
+also checks 160 nested async calls, temporary references across waits,
+exceptions and asynchronous cleanup. `tests/native/tasks.c` checks abandoned
+continuations, heap disposal and timer progress with all transport threads
+occupied.
+
+```sh
+cargo test --locked --test continuations --test tasks --test cancellation --test http --test listener
+python3 tools/verify_tasks.py --compiler target/debug/csxx
+```
+
+The native test script targets macOS and Linux. Pass `--compiler` to test
+generated LLVM continuations alongside the native runtime. Use
+`--sanitize address` or `--sanitize thread` to instrument both with Clang.
 
 ## Measure worker reuse
 
@@ -149,7 +205,8 @@ current compiler. The runner discards one warmup per build and batch size,
 alternates execution order and reports median whole-process time including
 startup and shutdown. GC stress and statistics are disabled.
 
-One local macOS 26.6.2 arm64 run with Apple Clang 21.0.0 gave these results.
+These historical macOS 26.6.2 arm64 results with Apple Clang 21.0.0
+predate the continuation scheduler. Rerun the benchmark for the current build.
 
 | Jobs per batch | 0.8 median | 0.11 median | 0.8 workers | 0.11 workers |
 | --- | ---: | ---: | ---: | ---: |
@@ -163,8 +220,8 @@ application throughput or the latency of network requests.
 ## Cross-thread values and errors
 
 - A worker receives at most 64 arguments. It copies `bool`, `int`, `long`,
-  `float`, `double`, nullable strings and `CancellationToken` values. A string is copied by byte
-  length, including embedded NULs. Mutable objects, arrays, tasks, struct
+  `float`, `double`, enums, nullable strings and `CancellationToken` values.
+  A string is copied by byte length, including embedded NULs. Mutable objects, arrays, tasks, struct
   arguments, `ref`, `out` and pointers cannot be passed into a worker.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
   job finishes, the waiting thread takes ownership of the reachable graph.
@@ -173,14 +230,13 @@ application throughput or the latency of network requests.
 - Explicit exceptions travel with the task. Every wait rethrows the original
   exception on the waiting thread. Use `try`, `catch` and `finally` there.
   Failure to observe a discarded task leaves its exception unreported.
-- Unreachable handles are joined during collection or normal shutdown. A
-  collection can block on an abandoned worker. Keep the handles and explicitly
-  await tasks whose completion matters.
+- Keep the handles and explicitly await tasks whose completion matters.
+  Collection of a handle does not cancel its job.
 - Thread creation failure, waiting on a null task and a negative sleep
   duration are fatal runtime errors.
-- Closures, instance `async` methods, `async void`, shared mutable
-  managed objects and synchronization primitives for shared memory are
-  outside the subset. Files, consoles and native C libraries remain process
+- A worker cannot capture variables from the caller. Instance `async`
+  methods, `async void`, shared mutable managed objects and synchronization
+  primitives for shared memory are outside the subset. Files, consoles and native C libraries remain process
   resources. Only call thread-safe native code from concurrent workers.
 
 For example, `static async Task Edit(int[] items)` fails type checking
@@ -193,7 +249,7 @@ A `CancellationTokenSource` belongs to the caller. Pass only its `Token` to a
 worker. Calling `Cancel()` sets a one-way flag. Repeating the call is safe.
 The worker must read `IsCancellationRequested` or call
 `ThrowIfCancellationRequested()`. The two-argument `Task.Delay` checks the
-flag before and after sleeping and between slices of at most 5 ms. Operating
+flag before and after the delay and between timer slices of at most 5 ms. Operating
 system scheduling can add delay.
 
 ```csharp
@@ -221,7 +277,7 @@ tokens across heaps. Cancellation that throws follows normal exception and
 `finally` rules. A task that returns after reading the flag can still succeed.
 
 Keep handles live until requesting cancellation and waiting for completion.
-Abandoning a task does not signal it. A collector or shutdown may block
+Abandoning a task does not signal it. Shutdown may block
 indefinitely if a worker is waiting for a signal the caller never sends.
 Cancellation cannot interrupt a running HTTP request, `Thread.Sleep` or
 arbitrary synchronous code. There is no forced thread abort, callback
@@ -257,8 +313,18 @@ catch (Exception error)
 }
 ```
 
-The client snapshots the URL, method, body, media type and timeout. The
-worker runs a blocking native transport. Request shape and timeout checks
-can fail at the call site. Transport exceptions surface on wait. HTTP error
-statuses are readable responses until `EnsureSuccessStatusCode()` is called.
+The client snapshots the URL, method, body, media type and timeout.
+`GetAsync`, `PostAsync` and `SendAsync` use the separate transport pool.
+Each active request occupies one transport thread until its blocking
+native call finishes. Additional requests queue. Synchronous HTTP calls
+still block their caller. No transport threads start until the first
+asynchronous HTTP request.
+
+The one-worker loopback test in `tests/listener.rs` keeps the HTTP response
+pending while awaiting a timer, checks the request is still in flight and
+then sends the response. `tests/http.rs` also checks two simultaneous POSTs.
+
+Request shape and timeout checks can fail at the call site. Transport
+exceptions surface on wait. HTTP error statuses are readable responses
+until `EnsureSuccessStatusCode()` is called.
 See the [JSON guide](json.md) and [HTTP limits](language.md#http-client).

@@ -7,17 +7,51 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
+def verify_generated(args, sources, directory, flags, env):
+    """Exercise LLVM's generated resume functions with the same runtime checks."""
+    fixture = sources / "continuations.csxx"
+    ir = subprocess.check_output([args.compiler, "emit-ir", fixture], timeout=60,
+                                 encoding="utf-8")
+    if "call i8 @llvm.coro.suspend(" not in ir:
+        raise SystemExit("Missing LLVM continuation in generated test")
+    if args.sanitize:
+        # Clang does not add sanitizer attributes to pre-existing LLVM IR.
+        ir = "".join(
+            line.replace(" {", f" sanitize_{args.sanitize} {{")
+            if line.startswith("define ") else line
+            for line in ir.splitlines(keepends=True)
+        )
+    module = directory / "continuations.ll"
+    module.write_text(ir, encoding="utf-8")
+    runtime = directory / "runtime.c"
+    runtime.write_text('#define CSXX_TASKS 1\n#include "csxx.c"\n#include "tasks.c"\n',
+                       encoding="utf-8")
+    binary = directory / "continuations"
+    subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
+                    "-I", sources.parents[1] / "runtime", module, runtime, "-lm", "-o", binary],
+                   check=True, timeout=90)
+    for workers in ("1", "4"):
+        cwd = directory / f"generated-{workers}"
+        cwd.mkdir()
+        target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS="1")
+        out = subprocess.check_output([binary], cwd=cwd, env=target, timeout=30)
+        if out != b"canceled\npreserved\ncomplete\n":
+            raise SystemExit(f"Unexpected continuation output: {out!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sanitize", choices=["address", "thread"],
                         help="Run AddressSanitizer with UBSan, or run ThreadSanitizer")
+    parser.add_argument("--compiler", type=Path,
+                        help="Also compile and check the generated LLVM continuations")
     args = parser.parse_args()
     sources = Path(__file__).resolve().parents[1] / "tests" / "native"
     flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic", "-O1", "-g", "-pthread"]
     if args.sanitize:
         checks = "address,undefined" if args.sanitize == "address" else "thread"
         flags.extend([f"-fsanitize={checks}", "-fno-sanitize-recover=all"])
-    env = dict(os.environ, CSXX_GC_STATS="0")
+    env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
         for name in ("small_heap", "listener", "tasks"):
             binary = Path(directory) / name
@@ -31,17 +65,27 @@ def main():
                 if out != expected:
                     raise SystemExit(f"Unexpected {name} output: {out!r}")
         binary = Path(directory) / "tasks"
+        for workers in ("1", "4"):
+            for stress in ("0", "1"):
+                target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS=stress)
+                subprocess.run([binary, "continuations"], env=target, timeout=30, check=True)
         for case, reason in [
             ("fatal", "negative sleep duration"),
             ("overlap", "invalid task arguments"),
             ("range", "invalid task arguments"),
             ("forged", "expected a cancellation token"),
-            ("nested", "too many active tasks (limit 128)"),
+            ("timer", "negative sleep duration"),
+            ("null", "expected a task"),
+            ("workers", "CSXX_WORKERS must be between 1 and 128"),
         ]:
-            failed = subprocess.run([binary, case], env=env, capture_output=True, timeout=15)
+            target = dict(env, CSXX_WORKERS="0") if case == "workers" else env
+            command = [binary, "continuations" if case == "workers" else case]
+            failed = subprocess.run(command, env=target, capture_output=True, timeout=15)
             expected = f"CSharpX runtime error: {reason}\n".encode()
             if failed.returncode != 1 or failed.stderr != expected:
                 raise SystemExit(f"Unexpected worker failure: {failed!r}")
+        if args.compiler:
+            verify_generated(args, sources, Path(directory), flags, env)
     print("Native heap, listener and task checks passed")
 
 

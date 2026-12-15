@@ -4,6 +4,10 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const LINQ: &str = "System.Linq.Enumerable";
+pub const GROUPING: &str = "System.Linq.IGrouping";
+pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
+pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
 pub const TASK: &str = "System.Threading.Tasks.Task";
 pub const TOKEN: &str = "System.Threading.CancellationToken";
 pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
@@ -42,6 +46,27 @@ const HTTP_TYPES: &[&str] = &[
 
 pub fn types() -> HashSet<String> {
     [
+        LINQ,
+        GROUPING,
+        "System.Linq.Grouped",
+        SEQUENCE,
+        ITERATOR,
+        "System.Linq.RangeIterator",
+        "System.Linq.Source",
+        "System.Linq.Filter",
+        "System.Linq.Projection",
+        "System.Linq.Flatten",
+        "System.Linq.Window",
+        "System.Linq.Combined",
+        "System.Linq.Ordered",
+        "System.Linq.Unique",
+        "System.Linq.Generator",
+        "System.Linq.Reversed",
+        "System.InvalidOperationException",
+        "System.Func",
+        "System.Action",
+        "System.Predicate",
+        "System.Comparison",
         EXCEPTION,
         PAIR,
         LIST,
@@ -80,6 +105,15 @@ pub fn collection(name: &str) -> bool {
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
+    let linq = [
+        LINQ,
+        GROUPING,
+        SEQUENCE,
+        ITERATOR,
+        "System.InvalidOperationException",
+    ]
+    .iter()
+    .any(|name| required.contains(*name));
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let tasks = http
@@ -87,6 +121,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            LINQ,
+            "stdlib/Linq.csxx",
+            include_str!("../stdlib/Linq.csxx"),
+        ),
         (
             TOKEN,
             "stdlib/Cancellation.csxx",
@@ -139,6 +178,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
+            || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || listener && matches!(name, LISTENER | EXCEPTION)
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)

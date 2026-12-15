@@ -46,10 +46,10 @@ jobs:
         run: cargo test --locked
       - name: Check native heaps, listener and tasks under ASan and UBSan
         if: runner.os == 'Linux'
-        run: python3 tools/verify_tasks.py --sanitize address
+        run: python3 tools/verify_tasks.py --sanitize address --compiler target/debug/csxx
       - name: Check native heaps, listener and tasks under TSan
         if: runner.os == 'macOS'
-        run: python3 tools/verify_tasks.py --sanitize thread
+        run: python3 tools/verify_tasks.py --sanitize thread --compiler target/debug/csxx
       - name: Test editor integration and language server
         run: |
           export CSXX_TEST_COMPILER=target/debug/csxx

@@ -4,6 +4,14 @@ use crate::ast::{ExprKind, Struct, Type};
 use anyhow::{Result, bail};
 use tree_sitter::Node;
 
+// 'this' is anonymous in the C# grammar and can occur as an initializer
+// element. Retain it by skipping just the delimiters and separators.
+fn initializer_elements(node: Node) -> impl Iterator<Item = Node> {
+    parts(node)
+        .into_iter()
+        .filter(|n| !matches!(n.kind(), "{" | "}" | "[" | "]" | ","))
+}
+
 impl Reader<'_> {
     // Declarations and allocations both have an array_type node. Keep the
     // optional size so callers can validate where an expression is allowed.
@@ -59,7 +67,7 @@ impl Reader<'_> {
 
     pub(super) fn array_init(&self, ty: Option<Type>, init: Node) -> Result<ExprKind> {
         let mut elements = vec![];
-        for node in named(init) {
+        for node in initializer_elements(init) {
             let value = match init.kind() {
                 "initializer_expression" => node,
                 "collection_expression" => {
@@ -107,9 +115,9 @@ impl Reader<'_> {
     }
 
     pub(super) fn struct_decl(&self, node: Node) -> Result<Struct> {
-        let (name, type_params, body) = self.type_decl(node)?;
+        let header = self.type_decl(node)?;
         let mut fields = vec![];
-        for member in named(body) {
+        for member in named(header.body) {
             let children = parts(member);
             let [access, decl, _] = children.as_slice() else {
                 return Err(self.unsupported(member));
@@ -128,8 +136,8 @@ impl Reader<'_> {
         }
         Ok(Struct {
             loc: self.loc(self.field(node, "name")?),
-            name,
-            type_params,
+            name: header.name,
+            type_params: header.type_params,
             fields,
         })
     }
@@ -140,24 +148,18 @@ impl Reader<'_> {
         if !matches!(ty, Type::Struct(_) | Type::Generic(..)) {
             return Err(self.unsupported(node_type));
         }
-        let arguments = node.child_by_field_name("arguments");
         let initializer = node.child_by_field_name("initializer");
-        if let Some(args) = arguments {
-            if parts(args).len() != 2 {
-                bail!(
-                    "{}: error CSXX1002: struct constructor arguments are unsupported",
-                    self.loc(args)
-                );
-            }
-        } else if initializer.is_none() {
-            bail!(
-                "{}: error CSXX1003: expected '()' or a struct initializer",
+        let args = match node.child_by_field_name("arguments") {
+            Some(args) => self.arguments(args)?,
+            None if initializer.is_some() => vec![],
+            None => bail!(
+                "{}: error CSXX1003: expected '()' or an object initializer",
                 self.loc(node)
-            );
-        }
+            ),
+        };
         let mut fields = vec![];
         if let Some(init) = initializer {
-            for entry in named(init) {
+            for entry in initializer_elements(init) {
                 let children = parts(entry);
                 let [id, op, value] = children.as_slice() else {
                     return Err(self.unsupported(entry));
@@ -168,6 +170,6 @@ impl Reader<'_> {
                 fields.push((self.ident(*id)?, self.expr(*value)?));
             }
         }
-        Ok(ExprKind::NewStruct(ty, fields))
+        Ok(ExprKind::NewInstance(ty, args, fields))
     }
 }

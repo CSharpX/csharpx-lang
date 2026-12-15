@@ -12,7 +12,8 @@ function send(message) {
     process.stdout.write(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
 }
 
-const kinds = { Method: 2, Field: 5, Variable: 6, Class: 7, Module: 9, Property: 10, Keyword: 14, Struct: 22 };
+const kinds = { Method: 2, Constructor: 4, Field: 5, Variable: 6, Class: 7, Interface: 8,
+    Module: 9, Property: 10, Keyword: 14, Struct: 22 };
 const documents = new Map();
 const symbols = new ProjectSymbols();
 const checks = new ProjectChecks((file, diagnostics) =>

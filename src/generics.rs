@@ -1,6 +1,6 @@
-//! Specialize explicitly typed static methods and value structs before checking.
+//! Specialize explicitly typed methods, structs and classes before checking.
 use crate::{
-    ast::{File, Loc, Method, Struct, Type},
+    ast::{Class, File, Loc, Method, Struct, Type},
     sema,
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -17,6 +17,7 @@ use rewrite::Rewrite;
 enum Declaration {
     Method { class: usize, method: Box<Method> },
     Struct(Struct),
+    Class(Class),
 }
 
 struct Template {
@@ -28,6 +29,7 @@ impl Template {
     fn signature(&self) -> (&Loc, &str, &[String]) {
         match &self.declaration {
             Declaration::Struct(s) => (&s.loc, &s.name, &s.type_params),
+            Declaration::Class(c) => (&c.loc, &c.name, &c.type_params),
             Declaration::Method { method: m, .. } => (&m.loc, &m.name, &m.type_params),
         }
     }
@@ -37,9 +39,11 @@ impl Template {
 struct Expansion {
     templates: Vec<Template>,
     methods: HashMap<String, usize>,
-    struct_templates: HashMap<String, usize>,
-    // Concrete struct names and their type argument nesting depth.
-    structs: HashMap<String, usize>,
+    type_templates: HashMap<String, usize>,
+    classes: HashSet<String>,
+    static_classes: HashSet<String>,
+    // Concrete type names and their type argument nesting depth.
+    depths: HashMap<String, usize>,
     instances: HashMap<(usize, Vec<Type>), String>,
     pending: VecDeque<(usize, Vec<Type>, String)>,
 }
@@ -55,10 +59,8 @@ pub fn expand(files: &mut [File]) -> Result<()> {
             global.stmt(stmt)?;
         }
         for class in &mut file.classes {
-            let mut rewrite = Rewrite::new(&mut expansion, &class.name, &[], &[]);
-            for method in &mut class.methods {
-                rewrite.method(method)?;
-            }
+            Rewrite::new(&mut expansion, &class.name, &[], &[])
+                .members(&mut class.fields, &mut class.methods)?;
         }
     }
     if expansion.templates.is_empty() {
@@ -88,7 +90,7 @@ impl Expansion {
                     s.name
                 );
                 if s.type_params.is_empty() {
-                    this.structs.insert(s.name.clone(), 0);
+                    this.depths.insert(s.name.clone(), 0);
                     file.structs.push(s);
                     continue;
                 }
@@ -98,20 +100,69 @@ impl Expansion {
                         "{loc}: error CSXX2002: conflicting field '{name}'"
                     );
                 }
-                this.struct_templates
+                this.type_templates
                     .insert(s.name.clone(), this.templates.len());
                 this.templates.push(Template {
                     file: i,
                     declaration: Declaration::Struct(s),
                 });
             }
-            for (j, class) in file.classes.iter_mut().enumerate() {
+            for class in mem::take(&mut file.classes) {
                 ensure!(
                     declared.insert(class.name.clone()),
                     "{}: error CSXX2002: conflicting type '{}'",
                     class.loc,
                     class.name
                 );
+                ensure!(
+                    !matches!(class.name.as_str(), "System" | "Console" | "var"),
+                    "{}: error CSXX2002: conflicting type '{}'",
+                    class.loc,
+                    class.name
+                );
+                if !class.type_params.is_empty() {
+                    ensure!(
+                        !class.static_class
+                            && class
+                                .methods
+                                .iter()
+                                .all(|m| m.type_params.is_empty() && !m.external),
+                        "{}: error CSXX2014: generic classes require non-generic methods and cannot be static or contain extern methods",
+                        class.loc
+                    );
+                    for method in &class.methods {
+                        ensure!(
+                            !class.type_params.contains(&method.name),
+                            "{}: error CSXX2002: conflicting method '{}'",
+                            method.loc,
+                            method.name
+                        );
+                    }
+                    for field in &class.fields {
+                        ensure!(
+                            !class.type_params.contains(&field.name),
+                            "{}: error CSXX2002: conflicting field '{}'",
+                            field.loc,
+                            field.name
+                        );
+                    }
+                    this.type_templates
+                        .insert(class.name.clone(), this.templates.len());
+                    this.templates.push(Template {
+                        file: i,
+                        declaration: Declaration::Class(class),
+                    });
+                    continue;
+                }
+                if class.static_class {
+                    this.static_classes.insert(class.name.clone());
+                } else {
+                    this.depths.insert(class.name.clone(), 0);
+                    this.classes.insert(class.name.clone());
+                }
+                let j = file.classes.len();
+                file.classes.push(class);
+                let class = &mut file.classes[j];
                 if class.methods.iter().all(|m| m.type_params.is_empty()) {
                     continue;
                 }
@@ -127,6 +178,11 @@ impl Expansion {
                         class.methods.push(method);
                         continue;
                     }
+                    ensure!(
+                        !method.instance,
+                        "{}: error CSXX2014: generic instance methods are unsupported",
+                        method.loc
+                    );
                     this.methods
                         .insert(format!("{}.{name}", class.name), this.templates.len());
                     this.templates.push(Template {
@@ -179,8 +235,8 @@ impl Expansion {
                 name.push_str(", ");
             }
             match ty {
-                Type::Struct(s) => {
-                    let nested = self.structs.get(s).ok_or_else(|| {
+                Type::Struct(s) | Type::Class(s) => {
+                    let nested = self.depths.get(s).ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2014: unknown type argument '{s}'")
                     })?;
                     depth = depth.max(nested + 1);
@@ -201,8 +257,11 @@ impl Expansion {
             );
         }
         name.push('>');
-        if matches!(template.declaration, Declaration::Struct(_)) {
-            self.structs.insert(name.clone(), depth);
+        if !matches!(template.declaration, Declaration::Method { .. }) {
+            self.depths.insert(name.clone(), depth);
+        }
+        if matches!(template.declaration, Declaration::Class(_)) {
+            self.classes.insert(name.clone());
         }
         self.pending.push_back((id, key.1.clone(), name.clone()));
         self.instances.insert(key, name.clone());
@@ -220,6 +279,14 @@ impl Expansion {
                     let params = mem::take(&mut s.type_params);
                     Rewrite::new(self, "", &params, &types).fields(&mut s)?;
                     file.structs.push(s);
+                }
+                Declaration::Class(c) => {
+                    let mut class = c.clone();
+                    class.name = name;
+                    let params = mem::take(&mut class.type_params);
+                    Rewrite::new(self, &class.name, &params, &types)
+                        .members(&mut class.fields, &mut class.methods)?;
+                    file.classes.push(class);
                 }
                 Declaration::Method { class, method } => {
                     let class = &mut file.classes[*class];
@@ -245,7 +312,7 @@ impl Expansion {
             let mut types = vec![];
             for param in params {
                 let name = format!("<{param}>");
-                if self.structs.insert(name.clone(), 0).is_none() {
+                if self.depths.insert(name.clone(), 0).is_none() {
                     files[t.file].structs.push(Struct {
                         loc: loc.clone(),
                         name: name.clone(),

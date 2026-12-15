@@ -4,6 +4,7 @@ use crate::hir::Builtin;
 
 pub(super) const DECLARATIONS: &str = r#"
 %csxx.object = type { ptr, ptr, i64, i32, i32 }
+%csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
 %csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
 @csxx_gc_due = external global i32
 declare void @csxx_gc_collect(ptr)
@@ -19,6 +20,7 @@ declare double @csxx_parse_double(ptr)
 declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
 declare i32 @csxx_file_exists(ptr)
+declare ptr @csxx_object(i64, ptr, i64)
 declare ptr @csxx_array(i32, i64, ptr)
 declare ptr @csxx_at(ptr, i32, i64)
 declare i32 @csxx_length(ptr)

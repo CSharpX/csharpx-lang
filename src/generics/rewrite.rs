@@ -1,6 +1,6 @@
 //! Lower type references and generic calls throughout a declaration or body.
 use super::*;
-use crate::ast::{Expr, ExprKind as E, Stmt, StmtKind as S, call_parts};
+use crate::ast::{Expr, ExprKind as E, Qualifier, Stmt, StmtKind as S, call_parts};
 
 pub(super) struct Rewrite<'a> {
     expansion: &'a mut Expansion,
@@ -41,6 +41,20 @@ impl<'a> Rewrite<'a> {
         self.stmt(&mut method.body)
     }
 
+    pub(super) fn members(
+        &mut self,
+        fields: &mut [crate::ast::ClassField],
+        methods: &mut [Method],
+    ) -> Result<()> {
+        for field in fields {
+            self.ty(&field.loc, &mut field.ty)?;
+        }
+        for method in methods {
+            self.method(method)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn fields(&mut self, s: &mut Struct) -> Result<()> {
         for (loc, ty, _) in &mut s.fields {
             self.ty(loc, ty)?;
@@ -56,9 +70,15 @@ impl<'a> Rewrite<'a> {
             Type::Struct(name) => {
                 if let Some(i) = self.params.iter().position(|p| p == name) {
                     *ty = self.types[i].clone();
+                } else if self.expansion.classes.contains(name) {
+                    *ty = Type::Class(name.clone());
                 } else {
                     ensure!(
-                        !self.expansion.struct_templates.contains_key(name),
+                        !self.expansion.static_classes.contains(name),
+                        "{loc}: error CSXX2017: static class '{name}' cannot be used as a value type"
+                    );
+                    ensure!(
+                        !self.expansion.type_templates.contains_key(name),
                         "{loc}: error CSXX2014: '{name}' requires explicit type arguments"
                     );
                 }
@@ -67,16 +87,21 @@ impl<'a> Rewrite<'a> {
                 self.binding(loc, name)?;
                 let id = self
                     .expansion
-                    .struct_templates
+                    .type_templates
                     .get(name)
                     .copied()
                     .ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2014: unknown generic struct '{name}'")
+                        anyhow!("{loc}: error CSXX2014: unknown generic type '{name}'")
                     })?;
                 for arg in args.iter_mut() {
                     self.ty(loc, arg)?;
                 }
-                *ty = Type::Struct(self.expansion.request(id, mem::take(args), loc)?);
+                let concrete = self.expansion.request(id, mem::take(args), loc)?;
+                *ty = if self.expansion.classes.contains(&concrete) {
+                    Type::Class(concrete)
+                } else {
+                    Type::Struct(concrete)
+                };
             }
             _ => {}
         }
@@ -149,7 +174,16 @@ impl<'a> Rewrite<'a> {
                     self.expr(v)?;
                 }
             }
-            E::NewStruct(ty, fields) => {
+            E::Invoke(base, _, args) => {
+                self.expr(base)?;
+                for value in args {
+                    self.expr(value)?;
+                }
+            }
+            E::NewInstance(ty, args, fields) => {
+                for value in args {
+                    self.expr(value)?;
+                }
                 if let Type::Struct(name) = ty {
                     self.binding(loc, name)?; // new T() would require a constructor constraint.
                 }
@@ -164,7 +198,17 @@ impl<'a> Rewrite<'a> {
                 }
                 let qualified = call_parts(name);
                 let (owner, method) = qualified.unwrap_or((self.class, name));
-                let spelling = expr.qualifier.as_deref().unwrap_or(name);
+                let spelling = match &expr.qualifier {
+                    Some(Qualifier::Value | Qualifier::Predefined) => {
+                        ensure!(
+                            matches!(expr.kind, E::Call(..)),
+                            "{loc}: error CSXX2008: expected a static generic method"
+                        );
+                        return Ok(());
+                    }
+                    Some(Qualifier::Type(original)) => original.as_ref(),
+                    None => name.as_str(),
+                };
                 let first = spelling.split('.').next().unwrap_or(spelling);
                 self.binding(loc, first)?;
                 if qualified.is_some() {
@@ -200,7 +244,13 @@ impl<'a> Rewrite<'a> {
                     );
                 }
             }
-            E::Integer(_) | E::Float(_) | E::Null | E::Bool(_) | E::String(_) | E::Name(_) => {}
+            E::This
+            | E::Integer(_)
+            | E::Float(_)
+            | E::Null
+            | E::Bool(_)
+            | E::String(_)
+            | E::Name(_) => {}
         }
         Ok(())
     }

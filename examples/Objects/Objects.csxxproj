@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="Store/Store.csxxproj" />
+  </ItemGroup>
+</Project>

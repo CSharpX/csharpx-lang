@@ -1,0 +1,101 @@
+//! A class value is a reference. Its inline fields start after the managed
+//! instance header and use the target-specific layout of the class body.
+use super::{Emitter, Expr, Type, stride, ty};
+
+fn class_name(class: &Type) -> &str {
+    let Type::Class(name) = class else {
+        unreachable!("expected a class receiver")
+    };
+    name
+}
+
+impl Emitter {
+    pub(super) fn new_object(
+        &mut self,
+        class: &Type,
+        constructor: Option<usize>,
+        args: &[Expr],
+        fields: &[(usize, Expr)],
+    ) -> String {
+        let base = self.gc.temporaries.len();
+        let operands = self.arguments(args);
+        let name = class_name(class);
+        let body = Type::Struct(name.to_owned());
+        let tag = self.class_tags[name];
+        let size = stride(&body);
+        let layout = self.reference_layout(&body);
+        let object = self.value(format_args!(
+            "call ptr @csxx_object(i64 {size}, ptr {layout}, i64 {tag})"
+        ));
+
+        // Constructor arguments may hold the only reference to an object.
+        // Keep them and the unfinished instance alive until the call returns.
+        if let Some(id) = constructor {
+            self.gc.hold(class, &object);
+            self.invoke(id, &Type::Void, Some(&object), operands);
+            self.gc.temporaries.truncate(base);
+        }
+        if !fields.is_empty() {
+            self.gc.hold(class, &object);
+            let retained = self.gc.temporaries.len();
+            let data = self.instance_data(&object);
+            for (index, field) in fields {
+                let value = self.expr(field);
+                let address = self.field_address(&body, &data, *index);
+                self.line(format_args!(
+                    "store {} {value}, ptr {address}",
+                    ty(&field.ty)
+                ));
+                // Stored references are now reachable from the instance.
+                self.gc.temporaries.truncate(retained);
+            }
+        }
+        object
+    }
+
+    pub(super) fn check_receiver(&mut self, object: &str) {
+        let missing = self.value(format_args!("icmp eq ptr {object}, null"));
+        self.fail_if(&missing, "CSharpX runtime error: null object reference\n");
+    }
+
+    // An interface value is the instance pointer itself. Guard the load so
+    // that a null reference never matches a concrete class.
+    pub(super) fn is_instance(&mut self, object: &str, class: &str) -> String {
+        let expected = self.class_tags[class];
+        let start = self.open.unwrap();
+        let test = self.label("instance.test");
+        let done = self.label("instance.end");
+        let exists = self.value(format_args!("icmp ne ptr {object}, null"));
+        self.branch(&exists, test, done);
+        self.start(test);
+        let address = self.value(format_args!(
+            "getelementptr %csxx.instance, ptr {object}, i32 0, i32 2"
+        ));
+        let actual = self.value(format_args!("load i64, ptr {address}"));
+        let matched = self.value(format_args!("icmp eq i64 {actual}, {expected}"));
+        self.jump(done);
+        self.start(done);
+        self.value(format_args!(
+            "phi i1 [ false, %{start} ], [ {matched}, %{test} ]"
+        ))
+    }
+
+    fn instance_data(&mut self, object: &str) -> String {
+        self.value(format_args!(
+            "getelementptr %csxx.instance, ptr {object}, i32 0, i32 3"
+        ))
+    }
+
+    pub(super) fn object_field(&mut self, class: &Type, object: &str, field: usize) -> String {
+        self.check_receiver(object);
+        let data = self.instance_data(object);
+        self.field_address(&Type::Struct(class_name(class).to_owned()), &data, field)
+    }
+
+    pub(super) fn field_address(&mut self, body: &Type, data: &str, field: usize) -> String {
+        self.value(format_args!(
+            "getelementptr {}, ptr {data}, i32 0, i32 {field}",
+            ty(body)
+        ))
+    }
+}

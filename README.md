@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.3 preview implements a subset of C# 14. It supports namespaces, generic structs and static methods, C functions, source packages and a tracing collector for arrays and strings. The VS Code extension and language server use compiler declarations for project-wide completion and Go to Definition. The language, runtime ABI and SDK are still evolving.
+The 0.4 preview adds [classes and interfaces](docs/language.md#classes-and-interfaces) to the supported C# 14 subset. You can construct generic classes, share objects through references and call different implementations through one interface. The collector traces objects, arrays and strings. The VS Code extension and language server use compiler declarations for project-wide completion and Go to Definition. The language, runtime ABI and SDK are still evolving.
 
 ```csharp
 using System;
@@ -45,6 +45,8 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 
 ```sh
 csxx run examples/Hello
+csxx run examples/Objects --release
+csxx test examples/Objects/Store
 csxx run examples/Measure -- report.txt
 csxx test examples/Measure/Geometry
 csxx run examples/Catalog
@@ -53,6 +55,7 @@ csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
+- [Objects](examples/Objects) updates one counter through two references. The count goes from `3` to `5` to `8`. An `IDescription[]` holds a heading and the counter. Use Go to Definition on `line.Describe()` for the interface and on `box.Value.Describe()` for the implementation.
 - [Measure](examples/Measure) reads two coordinates. Enter `3` and `4` on separate lines to see `Distance from origin: 5`. It writes the result to a new UTF-8 file if a path is supplied. The [Geometry library](examples/Measure/Geometry) includes two tests.
 - [Catalog](examples/Catalog) imports `Demo.Collections`, stores inventory in an array of `Entry<string, int>` and prints a total of `8`. Try Go to Definition on `item.Value` to jump into the library.
 - [Memory](examples/Memory) swaps two array elements with `Swap<int>` and updates a local through a pointer. It prints `42`.

@@ -5,6 +5,7 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
 use tree_sitter::{Node, Parser};
 
 mod aggregates;
+mod declarations;
 mod units;
 
 #[cfg(test)]
@@ -201,210 +202,6 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn modifiers<'s, 't>(
-        &self,
-        node: Node,
-        mut decl: &'s [Node<'t>],
-    ) -> Result<(bool, bool, &'s [Node<'t>])> {
-        let method = node.kind() == "method_declaration";
-        let mut access = None;
-        let mut is_static = false;
-        let mut external = false;
-        while let [modifier, rest @ ..] = decl
-            && modifier.kind() == "modifier"
-        {
-            let word = self.text(*modifier);
-            match word {
-                "static" if !is_static && node.kind() != "struct_declaration" => is_static = true,
-                "extern" if method && !external => external = true,
-                "public" | "internal" if access.is_none() => access = Some(true),
-                "private" if method && access.is_none() => access = Some(false),
-                _ => bail!(
-                    "{}: error CSXX1003: invalid, repeated or unsupported modifier '{word}'",
-                    self.loc(*modifier)
-                ),
-            }
-            decl = rest;
-        }
-        if method && !is_static {
-            bail!(
-                "{}: error CSXX1002: only static methods are supported",
-                self.loc(node)
-            );
-        }
-        Ok((access.unwrap_or(false), external, decl))
-    }
-
-    fn type_decl<'t>(&self, node: Node<'t>) -> Result<(String, Vec<String>, Node<'t>)> {
-        let children = parts(node);
-        let (_, _, decl) = self.modifiers(node, &children)?;
-        let (kw, id, params, body) = match decl {
-            [kw, id, body] => (kw, id, vec![], body),
-            [kw, id, list, body]
-                if kw.kind() == "struct" && list.kind() == "type_parameter_list" =>
-            {
-                let params = named(*list)
-                    .map(|p| self.ident(self.only_child(p)?))
-                    .collect::<Result<_>>()?;
-                (kw, id, params, body)
-            }
-            _ => return Err(self.unsupported(node)),
-        };
-        if !matches!(kw.kind(), "class" | "struct") || body.kind() != "declaration_list" {
-            return Err(self.unsupported(node));
-        }
-        let name = self.ident(*id)?;
-        if matches!(
-            self.text(*id),
-            "file" | "required" | "scoped" | "extension" | "closed"
-        ) {
-            bail!(
-                "{}: error CSXX1002: unsupported type name '{name}'",
-                self.loc(*id)
-            );
-        }
-        Ok((name, params, *body))
-    }
-
-    fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
-        let (name, _, body) = self.type_decl(node)?;
-        let mut methods = vec![];
-        for member in named(body) {
-            if member.kind() != "method_declaration" {
-                return Err(self.unsupported(member));
-            }
-            methods.push(self.method(member, using_interop)?);
-        }
-        Ok(Class {
-            loc: self.loc(self.field(node, "name")?),
-            name,
-            methods,
-        })
-    }
-
-    fn dll_import(&self, list: Node, using_interop: bool) -> Result<()> {
-        let attr = match parts(list).as_slice() {
-            [_, attr, _] if attr.kind() == "attribute" => *attr,
-            _ => return Err(self.unsupported(list)),
-        };
-        let items = parts(attr);
-        let [name, args] = items.as_slice() else {
-            return Err(self.unsupported(attr));
-        };
-        match self.callee(*name)?.as_str() {
-            "System.Runtime.InteropServices.DllImport" => {}
-            "DllImport" if using_interop => {}
-            "DllImport" => bail!(
-                "{}: error CSXX1003: DllImport requires 'using System.Runtime.InteropServices;'",
-                self.loc(*name)
-            ),
-            _ => return Err(self.unsupported(attr)),
-        }
-        if let [_, arg, _] = parts(*args).as_slice()
-            && self.text(self.only_child(*arg)?) == r#""__Internal""#
-        {
-            return Ok(());
-        }
-        bail!(
-            r#"{}: error CSXX1002: only [DllImport("__Internal")] is supported"#,
-            self.loc(*args)
-        )
-    }
-
-    fn method(&self, node: Node, using_interop: bool) -> Result<Method> {
-        let children = parts(node);
-        let (import, declaration) = match children.as_slice() {
-            [list, rest @ ..] if list.kind() == "attribute_list" => {
-                self.dll_import(*list, using_interop)?;
-                (true, rest)
-            }
-            rest => (false, rest),
-        };
-        let (public, external, decl) = self.modifiers(node, declaration)?;
-        if external != import {
-            bail!(
-                r#"{}: error CSXX1003: use [DllImport("__Internal")] together with static extern"#,
-                self.loc(node)
-            );
-        }
-        let [ty, id, tail @ ..] = decl else {
-            return Err(self.unsupported(node));
-        };
-        let (type_params, tail) = match tail {
-            [list, rest @ ..] if !external && list.kind() == "type_parameter_list" => {
-                let params = named(*list)
-                    .map(|param| self.ident(self.only_child(param)?))
-                    .collect::<Result<Vec<_>>>()?;
-                (params, rest)
-            }
-            _ => (vec![], tail),
-        };
-        let [list, rest @ ..] = tail else {
-            return Err(self.unsupported(node));
-        };
-        if list.kind() != "parameter_list" {
-            return Err(self.unsupported(*list));
-        }
-        let ret = self.ty(*ty, true)?;
-        let name = self.ident(*id)?;
-        let mut params = vec![];
-        for p in named(*list) {
-            match parts(p).as_slice() {
-                [ty, id] if p.kind() == "parameter" => {
-                    params.push((self.loc(*id), self.ty(*ty, false)?, self.ident(*id)?))
-                }
-                _ => return Err(self.unsupported(p)),
-            }
-        }
-        let body = match (external, rest) {
-            (true, [semi]) if semi.kind() == ";" => {
-                let scalar =
-                    |ty: &Type| matches!(ty, Type::Int | Type::Long | Type::Float | Type::Double);
-                if !name.is_ascii()
-                    || !(ret == Type::Void || scalar(&ret))
-                    || !params.iter().all(|(_, ty, _)| scalar(ty))
-                {
-                    bail!(
-                        "{}: error CSXX1002: extern methods require ASCII names and int, long, float or double values, with void allowed as a return type",
-                        self.loc(node)
-                    );
-                }
-                Stmt {
-                    loc: self.loc(node),
-                    kind: StmtKind::Empty,
-                }
-            }
-            (false, [block]) if block.kind() == "block" => self.stmt(*block)?,
-            (false, [arrow, semi])
-                if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" =>
-            {
-                let value = named(*arrow)
-                    .next()
-                    .ok_or_else(|| self.unsupported(*arrow))?;
-                let kind = if ret == Type::Void {
-                    StmtKind::Expr(self.statement_expr(value)?)
-                } else {
-                    StmtKind::Return(Some(self.expr(value)?))
-                };
-                Stmt {
-                    loc: self.loc(value),
-                    kind,
-                }
-            }
-            _ => return Err(self.unsupported(node)),
-        };
-        Ok(Method {
-            loc: self.loc(*id),
-            name,
-            external,
-            public,
-            type_params,
-            ret,
-            params,
-            body,
-        })
-    }
-
     fn field<'t>(&self, node: Node<'t>, name: &str) -> Result<Node<'t>> {
         node.child_by_field_name(name)
             .ok_or_else(|| self.unsupported(node))
@@ -565,7 +362,11 @@ impl<'a> Reader<'a> {
                     self.embedded(self.field(node, "body")?)?,
                 )
             }
-            "return_statement" => S::Return(named(node).next().map(|v| self.expr(v)).transpose()?),
+            "return_statement" => match parts(node).as_slice() {
+                [_, _] => S::Return(None),
+                [_, value, _] => S::Return(Some(self.expr(*value)?)),
+                _ => return Err(self.unsupported(node)),
+            },
             "break_statement" => S::Break,
             "continue_statement" => S::Continue,
             "empty_statement" => S::Empty,
@@ -580,11 +381,13 @@ impl<'a> Reader<'a> {
             expr.kind,
             ExprKind::Call(..)
                 | ExprKind::GenericCall(..)
+                | ExprKind::Invoke(..)
+                | ExprKind::NewInstance(..)
                 | ExprKind::Assign(..)
                 | ExprKind::Increment(..)
         ) {
             bail!(
-                "{}: error CSXX1003: expected a call, assignment, increment or decrement",
+                "{}: error CSXX1003: expected a call, object creation, assignment, increment or decrement",
                 expr.loc
             );
         }
@@ -637,12 +440,45 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn arguments(&self, args: Node) -> Result<Vec<Expr>> {
+        named(args)
+            .map(|arg| self.expr(self.only_child(arg)?))
+            .collect()
+    }
+
+    // Plain dotted names still need semantic lookup to distinguish a type
+    // owner from a variable. A computed receiver is always an expression.
+    fn dotted_receiver(mut node: Node) -> bool {
+        while node.kind() == "member_access_expression" {
+            let [base, dot, _] = parts(node)[..] else {
+                return false;
+            };
+            if dot.kind() != "." {
+                return false;
+            }
+            node = base;
+        }
+        matches!(
+            node.kind(),
+            "identifier" | "predefined_type" | "qualified_name"
+        )
+    }
+
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
-        let args = named(self.field(node, "arguments")?)
-            .map(|arg| self.expr(self.only_child(arg)?))
-            .collect::<Result<_>>()?;
+        let args = self.arguments(self.field(node, "arguments")?)?;
         let (owner, generic) = match parts(function).as_slice() {
+            [base, dot, id]
+                if function.kind() == "member_access_expression"
+                    && dot.kind() == "."
+                    && !Self::dotted_receiver(*base) =>
+            {
+                return Ok(ExprKind::Invoke(
+                    Box::new(self.expr(*base)?),
+                    self.ident(*id)?,
+                    args,
+                ));
+            }
             [base, dot, id]
                 if function.kind() == "member_access_expression"
                     && dot.kind() == "."
@@ -688,6 +524,7 @@ impl<'a> Reader<'a> {
         let loc = self.loc(node);
         let kind = match node.kind() {
             "identifier" => E::Name(self.ident(node)?),
+            "this" => E::This,
             "integer_literal" => match self.grouped.get(&node.byte_range()) {
                 Some(name) => E::Name(name.clone()),
                 None => E::Integer(self.text(node).to_owned()),
@@ -918,8 +755,13 @@ mod tests {
         .unwrap();
         let methods = &file.classes[0].methods;
         assert_eq!(
-            methods.iter().map(|m| m.public).collect::<Vec<_>>(),
-            [false, false, true, true]
+            methods.iter().map(|m| m.access).collect::<Vec<_>>(),
+            [
+                Access::Private,
+                Access::Private,
+                Access::Public,
+                Access::Internal
+            ]
         );
         assert_eq!(methods[2].params.len(), 2);
         assert!(matches!(methods[0].body.kind, StmtKind::Return(Some(_))));
@@ -1009,7 +851,7 @@ mod tests {
         )
         .unwrap();
         let methods = &file.classes[0].methods;
-        assert!(methods[0].external && methods[0].public);
+        assert!(methods[0].external && methods[0].access.visible());
         assert!(matches!(methods[0].body.kind, StmtKind::Empty));
         assert_eq!(methods[1].ret, Type::Double);
         assert!(!methods[2].external);
@@ -1088,7 +930,7 @@ mod tests {
             panic!()
         };
         assert!(
-            matches!(&init.kind, ExprKind::NewStruct(Type::Struct(name), fields) if name == "Point" && fields.len() == 2)
+            matches!(&init.kind, ExprKind::NewInstance(Type::Struct(name), args, fields) if name == "Point" && args.is_empty() && fields.len() == 2)
         );
         let StmtKind::Expr(stmt) = &file.top_level[2].kind else {
             panic!()
@@ -1175,7 +1017,7 @@ mod tests {
             "struct S {} using System.IO;",
             "struct S {} return;",
             "var p = new S;",
-            "var p = new S(42);",
+            "var p = new S(ref value);",
             "var p = new S { X = {1, 2} };",
             "var p = new S { X += 1 };",
             "var x = 1.5m;",
@@ -1215,7 +1057,7 @@ mod tests {
             "private class C {}",
             "public internal class C {}",
             "class C { static static void F() {} }",
-            "class C { void F() {} }",
+            "class C { virtual void F() {} }",
             "class C { static void F(ref int n) {} }",
             "class C { static int x; }",
             "Console.WriteLine(ref x);",

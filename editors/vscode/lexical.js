@@ -8,11 +8,13 @@ const qualified = String.raw`${identifier}(?:\.${identifier})*`;
 const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
 const typeName = qualified + '(?:' + generic + ')?';
 const declarations = new RegExp(
-    '[{}]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
-    '(?<![.@\\p{L}\\p{N}_])(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' +
-    identifier + ')(' + generic + ')?\\s*(?=[=(;,){]|\\bin\\b)', 'gu');
+    '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
+    '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|static|extern|unsafe)\\s+)*)' +
+    '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
+    ')?\\s*(?=[=(;,){:]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const invocation = new RegExp('^=\\s*(' + typeName + ')\\s*\\(', 'u');
+const reference = new RegExp('^=\\s*(' + qualified + ')\\s*;', 'u');
 const reserved = new Set('using namespace new return if else for foreach while in break continue'.split(' '));
 
 function inferredType(source) {
@@ -35,10 +37,10 @@ function scan(source, offset) {
     let active = scopes[0];
     const rows = [];
     const locals = [];
-    let depth = 0, owner, enclosing;
+    let depth = 0, owner, enclosing, method, activeMethod;
     for (const match of code.matchAll(declarations)) {
         const scope = scopes.at(-1);
-        const [, directive, path, delimiter, raw, name, generic] = match;
+        const [, directive, path, delimiter, modifiers, raw, declared, generic, constructor] = match;
         if (directive === 'using') {
             scope.imports.add(path);
             continue;
@@ -53,49 +55,76 @@ function scan(source, offset) {
             continue;
         }
         if (match[0] === '{') { depth++; continue; }
-        if (match[0] === '}') {
-            if (owner?.depth === depth) owner = undefined;
-            if (scopes.length > 1 && scope.depth === depth) scopes.pop();
-            depth--;
+        if (match[0] === '}' || match[0] === ';') {
+            if (match[0] === '}') {
+                if (owner?.depth === depth) owner = undefined;
+                if (scopes.length > 1 && scope.depth === depth) scopes.pop();
+                depth--;
+            } else if (!method || owner?.depth !== depth) {
+                continue;
+            }
+            if (!owner || owner.depth === depth) method = undefined;
             if (match.index < offset) {
                 while (locals.length && locals.at(-1).depth > depth) locals.pop();
                 enclosing = owner;
                 active = scopes.at(-1);
+                activeMethod = method;
             }
             continue;
         }
         if (reserved.has(raw)) continue;
-        const type = raw.replace(/\s/g, '');
+        if (constructor && (owner?.name !== constructor || owner.depth !== depth || method)) continue;
+        const type = constructor || raw.replace(/\s/g, '');
+        const name = constructor || declared;
         const next = match.index + match[0].length;
-        const start = match.index + match[0].indexOf(name, raw.length);
+        const start = match.index + match[0].indexOf(name, modifiers.length + (raw?.length || 0));
         const typeParams = generic ? generic.slice(1, -1).split(',').map(s => s.trim()) : [];
         const symbol = { name, type, namespace: scope.namespace, typeParams, offset: start };
-        if (type === 'class' || type === 'struct') {
+        if (type === 'class' || type === 'struct' || type === 'interface') {
             owner = { name, kind: type, depth: depth + 1 };
             if (start <= offset) enclosing = owner;
-            rows.push({ ...symbol, kind: type });
-        } else if (owner?.depth === depth && code[next] === '(') {
-            rows.push({ ...symbol, kind: 'method', owner: owner.name });
-        } else if (owner?.depth === depth && (code[next] === ';' || (owner.kind === 'struct' && code[next] === ','))) {
-            rows.push({ ...symbol, kind: 'field', owner: owner.name });
-            const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)/uy;
-            following.lastIndex = next;
-            let field;
-            while ((field = following.exec(code))) {
-                rows.push({ ...symbol, name: field[1], kind: 'field', owner: owner.name,
-                    offset: following.lastIndex - field[1].length });
+            if (code[next] === ':') {
+                const list = /^[^{};]*/u.exec(code.slice(next + 1))[0];
+                symbol.interfaces = list.split(',').map(s => s.trim()).filter(Boolean);
             }
-        } else if (start <= offset) {
+            rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers) });
+        } else if (owner?.depth === depth && !method) {
+            symbol.owner = owner.name;
+            symbol.instance = !/\bstatic\b/.test(modifiers);
+            symbol.public = owner.kind === 'interface' || /\b(public|internal)\b/.test(modifiers);
+            if (code[next] === '(') {
+                method = { ...symbol, kind: constructor ? 'constructor' : 'method', params: [] };
+                if (start <= offset) activeMethod = method;
+                rows.push(method);
+            } else {
+                symbol.kind = code[next] === '{' ? 'property' : 'field';
+                rows.push(symbol);
+                const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)/uy;
+                following.lastIndex = next;
+                let field;
+                while ((field = following.exec(code))) {
+                    rows.push({ ...symbol, name: field[1], offset: following.lastIndex - field[1].length });
+                }
+            }
+        } else {
+            const parameter = method && owner.depth === depth;
+            if (parameter) method.params.push({ type, name });
+            if (start > offset) continue;
             if (type === 'var') {
                 symbol.type = inferredType(source.slice(next));
-                if (symbol.type === 'var') symbol.call = invocation.exec(code.slice(next))?.[1];
+                if (symbol.type === 'var') {
+                    const initializer = code.slice(next);
+                    symbol.call = invocation.exec(initializer)?.[1];
+                    symbol.reference = reference.exec(initializer)?.[1];
+                }
                 symbol.collection = /^in\s+(@?[\p{L}_][\p{L}\p{N}_]*)/u.exec(code.slice(next))?.[1];
             }
-            const parameter = owner?.depth === depth || symbol.collection;
-            locals.push({ ...symbol, depth: parameter ? depth + 1 : depth });
+            const iteration = code.startsWith('in', next);
+            locals.push({ ...symbol, depth: parameter || iteration ? depth + 1 : depth });
         }
     }
-    return { code, imports: active.imports, namespace: active.namespace, owner: enclosing?.name, rows, locals };
+    return { code, imports: active.imports, namespace: active.namespace,
+        owner: enclosing?.name, instance: activeMethod?.instance, rows, locals };
 }
 
 module.exports = { scan };

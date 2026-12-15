@@ -30,8 +30,33 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     use ExprKind::*;
     let mut effects = match &e.kind {
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
-        Unary(_, obj) | Field(obj, _) | Length(obj) | Deref(obj) | Widen(obj) => {
+        Unary(_, obj)
+        | Field(obj, _)
+        | ObjectField(obj, _)
+        | AsInterface(obj)
+        | IsInstance(obj, _)
+        | Length(obj)
+        | Deref(obj)
+        | Widen(obj) => {
             return expression(obj, calls);
+        }
+        NewObject {
+            constructor,
+            args,
+            fields,
+        } => {
+            let mut effects = expressions(args, calls);
+            if let Some(id) = constructor {
+                effects = effects.combine(calls[*id]);
+            }
+            fields.iter().fold(effects, |all, (_, value)| {
+                all.combine(expression(value, calls))
+            })
+        }
+        InstanceCall(id, receiver, args) => {
+            return calls[*id]
+                .combine(expression(receiver, calls))
+                .combine(expressions(args, calls));
         }
         Struct(fields) => {
             return fields.iter().fold(Effects::default(), |all, (_, value)| {
@@ -45,7 +70,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
     };
     effects.allocates |= match &e.kind {
-        Array(..) => true,
+        Array(..) | NewObject { .. } => true,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(Op::ReadLine | Op::ReadFile, _) => true,
@@ -84,14 +109,14 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
             init.as_ref()
                 .map_or(effects, |s| effects.combine(statement(s, calls)))
         }
-        Stmt::Return(None) | Stmt::Break | Stmt::Continue => Effects::default(),
+        Stmt::Return(None) | Stmt::Unreachable | Stmt::Break | Stmt::Continue => Effects::default(),
     }
 }
 
 #[derive(Default)]
 pub(super) struct Collector {
     effects: Vec<Effects>,
-    // A field path descends only into inline structs. Arrays are references,
+    // A field path descends only into inline structs. Classes and arrays are references,
     // even when their element type is a struct containing another array.
     fields: HashMap<String, Vec<Vec<usize>>>,
     layouts: HashMap<Type, String>,
@@ -145,7 +170,7 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Array(_) | Type::String => DIRECT,
+            Type::Array(_) | Type::String | Type::Class(_) => DIRECT,
             Type::Struct(name) => &self.fields[name],
             _ => &[],
         }
@@ -176,7 +201,7 @@ impl Collector {
 }
 
 impl Emitter {
-    pub(super) fn array_layout(&mut self, t: &Type) -> String {
+    pub(super) fn reference_layout(&mut self, t: &Type) -> String {
         if let Some(symbol) = self.gc.layouts.get(t) {
             return symbol.clone();
         }

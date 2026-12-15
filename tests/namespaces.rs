@@ -138,3 +138,73 @@ fn symbols_use_original_identifiers_and_utf8_columns_even_with_a_broken_consumer
         false
     );
 }
+
+#[test]
+fn value_receivers_shadow_imports_but_predefined_types_keep_their_meaning() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Receivers.csxx");
+    fs::write(
+        &source,
+        r#"
+using A;
+using B;
+var x = new Helper();
+var @int = x;
+System.Console.WriteLine(int.Parse("5"));
+System.Console.WriteLine(x.Read());
+System.Console.WriteLine(new Wrapper().Get());
+foreach (var y in new[] { x }) System.Console.WriteLine(y.Read());
+System.Console.WriteLine(y.Read<int>(19));
+System.Console.WriteLine(new Box<string>("abc").From(new Box<int>(23)));
+class Helper {
+    public int Read() => 7;
+    public int Parse(string s) => 42;
+}
+class Wrapper {
+    Helper x;
+    public Wrapper() => this.x = new Helper();
+    public int Get() => x.Read();
+}
+class Box<T> {
+    T item;
+    public Box(T value) => item = value;
+    public int From(Box<int> other) => other.item;
+}
+namespace A {
+    class @int { public static int Parse(string s) => 41; }
+    class x {}
+    static class y { public static T Read<T>(T n) => n; }
+}
+namespace B { class x {} }
+"#,
+    )
+    .unwrap();
+    let out = command().arg("run").arg(source).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"5\n7\n7\n7\n19\n23\n");
+}
+
+#[test]
+fn user_types_hide_imported_standard_types_even_without_methods() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Shadow.csxx");
+    for (source, code) in [
+        (
+            "using System; var x = Math.Abs(-1); class Math {}",
+            "CSXX2008",
+        ),
+        (
+            r#"using System.IO; var x = File.Exists("x"); class File { public bool Enabled; }"#,
+            "CSXX2008",
+        ),
+        ("return; class C<T> { public T T(T x) => x; }", "CSXX2002"),
+    ] {
+        fs::write(&src, source).unwrap();
+        let out = command().arg("check").arg(&src).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{source}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(code),
+            "{source}: {out:?}"
+        );
+    }
+}

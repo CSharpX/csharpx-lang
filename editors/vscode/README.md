@@ -8,20 +8,28 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.3.0.vsix
+code --install-extension target/sdk/csharpx-0.4.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
 
 ## Try the extension from source
 
-For development without installing the VSIX, start an Extension Development Host with the Catalog example from the repository root.
+For development without installing the VSIX, start an Extension Development Host with the Objects example from the repository root.
 
 ```sh
-code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Catalog"
+code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Objects"
 ```
 
-Open `Program.csxx` and place the cursor just after the dot in `item.Value`. Trigger suggestions to see `Key` as a string and `Value` as an integer. Press **F12** on `Value` or `Entries.Create` to open its declaration in the referenced `Collections/Entry.csxx` file. These features need a compiler with the `csxx symbols` command.
+Open `Program.csxx` with a matching CSharpX 0.4 compiler on your path. Try the following actions.
+
+- Trigger suggestions after `box.` to see the `Value` property and the `Read()` method. Both have the type `Counter` because the variable holds a `Box<Counter>`.
+- Press **F12** on `Add` in `box.Read().Add(3)` to open the method in the referenced `Store/Counter.csxx` file.
+- Press **F12** on `Box` in `new Box<Counter>(counter)` to open its constructor. On a type annotation, the same command opens the class declaration.
+- Inside the constructor, compare the targets of `this.Value` and the `value` parameter.
+- In the loop, **F12** on `line.Describe()` opens the method signature in `IDescription`. The same action on `box.Value.Describe()` opens the implementation in `Counter`.
+
+The `examples/Catalog` project also demonstrates generic struct fields. Place the cursor after `item.` inside the loop to see `Key` as a string and `Value` as an integer.
 
 Use the Command Palette to select **CSharpX: Check Project** or **CSharpX: Run Project**. Each command saves the active file first. Save other modified files before checking the entire project.
 
@@ -49,9 +57,9 @@ The server speaks JSON-RPC over standard input and output with LSP `Content-Leng
 
 ## Scope and verification
 
-Both adapters use `csxx symbols` to find declarations in saved sibling files and local `ProjectReference` dependencies. They recognize namespace imports, qualified names, public methods and generic fields. Results are cached for up to five seconds and cleared on save. Diagnostics report the compiler's first error in the saved project.
+Both adapters use `csxx symbols` to find declarations in saved sibling files and local `ProjectReference` dependencies. They recognize namespace imports, qualified names, generic types, interfaces, constructors, fields, auto-properties and methods. A class name offers static members. An object offers instance members based on its declared type. Private members appear within the declaring class. Results are cached for up to five seconds and cleared on save. Diagnostics report the compiler's first error in the saved project.
 
-The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers common declarations, constructors, simple generic calls and array iteration. Complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
+The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, explicit and implicit `this`, common variable declarations, constructors, simple calls, member chains and array iteration. Complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
 
 Run the dependency-free tests from the repository root.
 
@@ -59,6 +67,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover completion, definitions, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the real Catalog project reference.
+The tests cover completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Catalog and Objects project references.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

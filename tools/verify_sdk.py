@@ -35,6 +35,20 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    stock = "coffee = 5\n--- Stock ---\ncoffee = 8\nSame object: True\n"
+    run("run", "examples/Objects", expected=stock)
+    run("run", "examples/Objects", "--release", expected=stock)
+    run("test", "examples/Objects/Store",
+        expected="PASS Demo.Store.StoreTests.TestSharedReference\n"
+                 "PASS Demo.Store.StoreTests.TestDescriptions\n")
+    declarations = json.loads(run("symbols", "examples/Objects"))
+    store = {(s["owner"], s["name"]): s for s in declarations if s["namespace"] == "Demo.Store"}
+    if not (store["", "IDescription"]["kind"] == "interface"
+            and store["IDescription", "Describe"]["instance"]
+            and store["Counter", "Counter"]["kind"] == "constructor"
+            and store["Counter", "Count"]["setter"] == "private"
+            and store["Box", "Value"]["type"] == "T"):
+        raise SystemExit("Missing object declarations in compiler symbol table")
     inventory = "tea = 3\ncoffee = 5\nTotal = 8\n"
     run("run", "examples/Catalog", expected=inventory)
     run("test", "examples/Catalog/Collections",

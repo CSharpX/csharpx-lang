@@ -1,0 +1,16 @@
+using System;
+using Demo.Store;
+
+var counter = new Counter("coffee", 3);
+var box = new Box<Counter>(counter);
+
+counter.Add(2);
+Console.WriteLine(box.Value.Describe());
+
+box.Read().Add(3);
+IDescription[] report = [new Heading { Title = "Stock" }, counter];
+foreach (IDescription line in report)
+{
+    Console.WriteLine(line.Describe());
+}
+Console.WriteLine("Same object: " + (box.Value == counter));

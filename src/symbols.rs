@@ -56,11 +56,44 @@ pub fn print(project: &Project) -> Result<()> {
                 }
             }
             for class in unit.classes {
-                entries.push(symbol(&class.name, "class", "", &class.loc));
+                let kind = if class.interface {
+                    "interface"
+                } else {
+                    "class"
+                };
+                let mut item = symbol(&class.name, kind, "", &class.loc);
+                item["interfaces"] = json!(
+                    class
+                        .interfaces
+                        .iter()
+                        .map(|(_, name)| name)
+                        .collect::<Vec<_>>()
+                );
+                item["typeParams"] = json!(class.type_params);
+                item["static"] = Value::Bool(class.static_class);
+                entries.push(item);
+                for field in class.fields {
+                    let kind = if field.property { "property" } else { "field" };
+                    let mut item = symbol(&field.name, kind, &class.name, &field.loc);
+                    item["type"] = Value::String(field.ty.to_string());
+                    item["instance"] = Value::Bool(true);
+                    item["public"] = Value::Bool(field.access.visible());
+                    item["setter"] = json!(match field.setter {
+                        crate::ast::Setter::Constructor => "constructor",
+                        crate::ast::Setter::Private => "private",
+                        crate::ast::Setter::Public => "public",
+                    });
+                    entries.push(item);
+                }
                 for method in class.methods {
-                    let mut item = symbol(&method.name, "method", &class.name, &method.loc);
+                    let mut item = if method.name == "<ctor>" {
+                        symbol(&class.name, "constructor", &class.name, &method.loc)
+                    } else {
+                        symbol(&method.name, "method", &class.name, &method.loc)
+                    };
+                    item["instance"] = Value::Bool(method.instance);
                     item["type"] = Value::String(method.ret.to_string());
-                    item["public"] = Value::Bool(method.public);
+                    item["public"] = Value::Bool(method.access.visible());
                     item["typeParams"] = json!(method.type_params);
                     item["params"] = Value::Array(
                         method

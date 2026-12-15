@@ -27,7 +27,9 @@ pub(super) fn harness(defs: &[Definition], root_files: &[PathBuf]) -> Result<Fun
             || !m.name.starts_with("Test")
             || m.name.contains('<')
             || m.external
-            || !m.public
+            || m.instance
+            || def.class.contains('<')
+            || !m.access.visible()
         {
             continue;
         }

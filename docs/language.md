@@ -1,4 +1,4 @@
-# CSharpX 0.3 preview language guide
+# CSharpX 0.4 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -24,7 +24,7 @@ class Program
 }
 ```
 
-Classes contain static methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Overloads, class instances and asynchronous methods are outside the subset.
+Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Overloads and asynchronous methods are outside the subset.
 
 Declare one initialized local at a time. Use `var` when the initializer determines a concrete type. Blocks, `if`, `else`, `for`, `foreach` over arrays, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
 
@@ -37,11 +37,13 @@ Declare one initialized local at a time. Use `var` when the initializer determin
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
+| `class` | A reference to a managed object. Assignment copies the reference. |
+| `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
 
 Implicit numeric conversions widen in the order `int`, `long`, `float`, `double`. Integer-to-floating-point conversion can lose precision. Constant integer overflow is a diagnostic. Runtime integer addition, subtraction and multiplication wrap. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
 
-Strings and arrays can be `null`. Array equality compares identity. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
+Strings, arrays, classes and interfaces can be `null`. Arrays and class instances compare by identity. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
 
 ```csharp
 Point[] points = new Point[2];
@@ -57,6 +59,38 @@ struct Point
 ```
 
 This prints `3`. Other array initializers include `int[] values = { 1, 2 };`, `var values = new[] { 1, 2 };` and `int[] values = [1, 2];`. A `foreach` loop captures its source once and makes the iteration variable read-only.
+
+## Classes and interfaces
+
+```csharp
+var counter = new Counter(3);
+IIncrement alias = counter;
+alias.Add(2);
+System.Console.WriteLine(counter.Count);
+System.Console.WriteLine(alias == counter);
+
+interface IIncrement
+{
+    void Add(int amount);
+}
+
+class Counter : IIncrement
+{
+    public int Count { get; private set; }
+
+    public Counter(int start) => Count = start;
+    public void Add(int amount) => Count += amount;
+}
+```
+
+This prints `5` and `True`. Both variables refer to one object. Inside an instance member, `this` denotes the receiver. Local names and parameters take precedence over fields, so `this.count = count;` can copy a parameter into a field with the same name.
+
+- A class has one explicit instance constructor or an implicit parameterless constructor. Fields and auto-properties start at their zero values. The constructor runs before any object initializer assignments, which run in source order.
+- Instance fields and methods default to private. A `readonly` field or a getter-only auto-property can be assigned on `this` in its constructor. A `private set` accessor allows writes from the declaring class. A `get; set;` property allows writes wherever the property is accessible.
+- A struct-valued property returns a copy. To change one of its fields, copy the value to a local, update that local and assign it back through a writable property.
+- An interface declares public instance method signatures. A class lists the interfaces it implements and supplies a public instance method with matching parameter and return types for each signature. Calls through an interface select the implementation at runtime. The [Objects example](../examples/Objects) shows two implementations in one array.
+
+This preview supports method-only, non-generic interfaces. Class and interface inheritance, explicit interface implementations, custom accessors, static fields, declaration initializers and constructor chaining are outside the subset.
 
 ## Namespaces and generic types
 
@@ -74,9 +108,20 @@ public struct Entry<TKey, TValue>
 
 In another file, import the namespace with `using Demo.Collections;` or use a qualified type such as `Demo.Collections.Entry<string, int>`. Generic structs can nest, occur in arrays and appear in generic method signatures. The compiler generates a distinct native layout for each concrete combination. Fields follow the same value-copy rules as ordinary structs. A recursive reference through an array is valid. Direct recursive embedding and unbounded specialization are errors. Inline value layouts are limited to 64 levels and 4,096 leaf slots.
 
+Generic classes share the same specialization rules. Each instance still has reference identity. For example, `var box = new Box<int>(3); var other = box; other.Value++;` makes `box.Value` equal to `4` with this declaration.
+
+```csharp
+class Box<T>
+{
+    public T Value { get; set; }
+
+    public Box(T value) => Value = value;
+}
+```
+
 ## Generic methods
 
-Call a generic static method with explicit type arguments. Each used combination generates a native specialization. Numeric types, `bool`, `string` and named structs can serve as type arguments. Methods may use `T[]`. Array type arguments, constraints, generic classes and inferred type arguments are pending.
+Call a generic static method with explicit type arguments. Each used combination generates a native specialization. Numeric types, `bool`, `string`, structs, classes and interfaces can serve as type arguments. Methods may use `T[]`. The preview requires explicit type arguments. It does not support array type arguments, constraints, generic instance methods, generic methods inside generic classes or static calls qualified by a constructed type such as `Box<int>.Create()`.
 
 ```csharp
 int[] values = [42, 7];
@@ -108,7 +153,7 @@ The runtime reports failures such as invalid numeric input, invalid UTF-8, missi
 
 ## Storage and native calls
 
-Locals have function storage. A single-threaded, nonmoving mark-and-sweep collector manages dynamic strings and arrays, including cyclic graphs. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
+Locals have function storage. A single-threaded, nonmoving mark-and-sweep collector manages dynamic strings, arrays and class instances, including cyclic graphs. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
 
 ```csharp
 int count = 41;
@@ -144,7 +189,7 @@ The property and item groups are optional. A project defaults to an executable n
 
 `csxx new --lib MathKit` creates a source library. Use `csxx add MathKit/MathKit.csxxproj --project App` to insert a reference. The CLI resolves both arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 
-`csxx test` finds non-generic `public` or `internal` static parameterless `bool` methods named `Test...` in the selected project. For example, `public static bool TestAdd() => Add(19, 23) == 42;`. A separate `.tests` executable runs them without invoking the application's entry point or discovering tests in dependencies. Each test prints `PASS` or `FAIL`. A false result fails the suite after the remaining tests run. An empty suite or invalid test signature is a diagnostic. A runtime fault terminates the test process.
+`csxx test` finds non-generic `public` or `internal` static parameterless `bool` methods named `Test...` in non-generic classes in the selected project. For example, `public static bool TestAdd() => Add(19, 23) == 42;`. A separate `.tests` executable runs them without invoking the application's entry point or discovering tests in dependencies. Each test prints `PASS` or `FAIL`. A false result fails the suite after the remaining tests run. An empty suite or invalid test signature is a diagnostic. A runtime fault terminates the test process.
 
 ## Compatibility policy
 

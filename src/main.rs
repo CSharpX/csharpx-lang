@@ -121,7 +121,7 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
                     || file
                         .classes
                         .iter()
-                        .any(|c| c.methods.iter().any(|m| m.name == "Main")))
+                        .any(|c| c.methods.iter().any(|m| m.name == "Main" && !m.instance)))
             {
                 anyhow::bail!(
                     "{}: error CSXX2012: referenced libraries cannot define an entry point",

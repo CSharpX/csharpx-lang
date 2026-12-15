@@ -1,6 +1,8 @@
 //! Bind source spellings before generic expansion. A using directive belongs
 //! to its lexical scope, so sibling namespace blocks cannot leak imports.
-use crate::ast::{self, Expr, ExprKind as E, File, Import, Loc, Stmt, StmtKind as S, Type};
+use crate::ast::{
+    self, Expr, ExprKind as E, File, Import, Loc, Qualifier, Stmt, StmtKind as S, Type,
+};
 use anyhow::{Result, bail, ensure};
 use std::collections::HashSet;
 
@@ -74,10 +76,10 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
             namespace: &file.namespace,
             imports: &file.imports,
             parameters: &[],
+            values: vec![HashSet::from(["args".to_owned()])],
         };
-        for stmt in &mut file.top_level {
-            resolver.stmt(stmt)?;
-        }
+        resolver.block(&mut file.top_level)?;
+        resolver.values.clear();
         for s in &mut file.structs {
             resolver.parameters = &s.type_params;
             for (loc, ty, _) in &mut s.fields {
@@ -85,14 +87,42 @@ pub fn resolve(units: &mut [File]) -> Result<()> {
             }
         }
         for class in &mut file.classes {
+            resolver.parameters = &class.type_params;
+            for (loc, name) in &mut class.interfaces {
+                if let Some(resolved) = resolver.lookup(loc, name)? {
+                    *name = resolved;
+                } else {
+                    bail!("{loc}: error CSXX2018: unknown interface '{name}'");
+                }
+            }
+            for field in &mut class.fields {
+                resolver.ty(&field.loc, &mut field.ty)?;
+            }
+            resolver
+                .values
+                .push(class.fields.iter().map(|f| f.name.clone()).collect());
             for method in &mut class.methods {
-                resolver.parameters = &method.type_params;
+                ensure!(
+                    class.type_params.is_empty() || method.type_params.is_empty(),
+                    "{}: error CSXX2014: generic methods inside generic classes are unsupported",
+                    method.loc
+                );
+                resolver.parameters = if class.type_params.is_empty() {
+                    &method.type_params
+                } else {
+                    &class.type_params
+                };
                 resolver.ty(&method.loc, &mut method.ret)?;
                 for (loc, ty, _) in &mut method.params {
                     resolver.ty(loc, ty)?;
                 }
+                resolver
+                    .values
+                    .push(method.params.iter().map(|p| p.2.clone()).collect());
                 resolver.stmt(&mut method.body)?;
+                resolver.values.pop();
             }
+            resolver.values.pop();
         }
     }
     Ok(())
@@ -103,6 +133,7 @@ struct Resolver<'a> {
     namespace: &'a str,
     imports: &'a [Import],
     parameters: &'a [String],
+    values: Vec<HashSet<String>>,
 }
 
 impl Resolver<'_> {
@@ -157,20 +188,37 @@ impl Resolver<'_> {
         Ok(())
     }
 
-    fn stmt(&self, stmt: &mut Stmt) -> Result<()> {
+    // Value receivers take precedence over imported type names. Decide this
+    // before specialization can mistake an instance call for a static one.
+    fn block(&mut self, body: &mut [Stmt]) -> Result<()> {
+        self.values
+            .push(body.iter().filter_map(Self::local).collect());
+        for child in body {
+            self.stmt(child)?;
+        }
+        self.values.pop();
+        Ok(())
+    }
+
+    fn local(stmt: &Stmt) -> Option<String> {
+        match &stmt.kind {
+            S::Local(_, name, _) => Some(name.clone()),
+            _ => None,
+        }
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         match &mut stmt.kind {
-            S::Block(body) => {
-                for child in body {
-                    self.stmt(child)?;
-                }
-            }
+            S::Block(body) => self.block(body)?,
             S::Local(ty, _, value) | S::ForEach(ty, _, value, _) => {
                 if let Some(ty) = ty {
                     self.ty(&stmt.loc, ty)?;
                 }
                 self.expr(value)?;
-                if let S::ForEach(_, _, _, body) = &mut stmt.kind {
+                if let S::ForEach(_, name, _, body) = &mut stmt.kind {
+                    self.values.push(HashSet::from([name.clone()]));
                     self.stmt(body)?;
+                    self.values.pop();
                 }
             }
             S::Expr(value) | S::Return(Some(value)) => self.expr(value)?,
@@ -183,6 +231,8 @@ impl Resolver<'_> {
                 }
             }
             S::For(init, test, step, body) => {
+                self.values
+                    .push(init.as_deref().and_then(Self::local).into_iter().collect());
                 if let Some(s) = init {
                     self.stmt(s)?;
                 }
@@ -190,6 +240,7 @@ impl Resolver<'_> {
                     self.expr(e)?;
                 }
                 self.stmt(body)?;
+                self.values.pop();
             }
             S::Return(None) | S::Empty | S::Break | S::Continue => {}
         }
@@ -218,19 +269,32 @@ impl Resolver<'_> {
                     self.expr(v)?;
                 }
             }
-            E::NewStruct(ty, fields) => {
+            E::Invoke(receiver, _, args) => {
+                self.expr(receiver)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
+            }
+            E::NewInstance(ty, args, fields) => {
                 self.ty(loc, ty)?;
+                for arg in args {
+                    self.expr(arg)?;
+                }
                 for (_, v) in fields {
                     self.expr(v)?;
                 }
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
-                if let Some((owner, method)) = ast::call_parts(name)
-                    && let Some(resolved) = self.lookup(loc, owner)?
-                    && resolved != owner
-                {
-                    e.qualifier = Some(owner.into());
-                    *name = format!("{resolved}.{method}");
+                if let Some((owner, method)) = ast::call_parts(name) {
+                    let first = owner.split('.').next().unwrap();
+                    if matches!(first, "int" | "long" | "float" | "double" | "string") {
+                        e.qualifier = Some(Qualifier::Predefined);
+                    } else if self.values.iter().any(|scope| scope.contains(first)) {
+                        e.qualifier = Some(Qualifier::Value);
+                    } else if let Some(resolved) = self.lookup(loc, owner)? {
+                        e.qualifier = Some(Qualifier::Type(owner.into()));
+                        *name = format!("{resolved}.{method}");
+                    }
                 }
                 for arg in args {
                     self.expr(arg)?;
@@ -241,7 +305,13 @@ impl Resolver<'_> {
                     }
                 }
             }
-            E::Integer(_) | E::Float(_) | E::Null | E::Bool(_) | E::String(_) | E::Name(_) => {}
+            E::This
+            | E::Integer(_)
+            | E::Float(_)
+            | E::Null
+            | E::Bool(_)
+            | E::String(_)
+            | E::Name(_) => {}
         }
         Ok(())
     }

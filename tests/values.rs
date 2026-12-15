@@ -111,6 +111,47 @@ fn native_values_and_runtime_checks() {
 }
 
 #[test]
+fn plain_array_store_checks_after_the_rhs_but_compound_loads_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"using System;
+int[] items = new int[0];
+if (args[0] == "null") items = null;
+if (args[1] == "=") Probe.Target(items)[Probe.Index()] = Probe.Value();
+else Probe.Target(items)[Probe.Index()] += Probe.Value();
+
+static class Probe {
+    public static int[] Target(int[] items) { Console.Write("array "); return items; }
+    public static int Index() { Console.Write("index "); return 0; }
+    public static int Value() { Console.Write("value"); return 7; }
+}"#;
+    fs::write(dir.path().join("Order.csxx"), source).unwrap();
+    for profile in ["Debug", "Release"] {
+        let build = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["build", "Order.csxx"])
+            .args((profile == "Release").then_some("--release"))
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        let exe = dir.path().join(format!("bin/{profile}/Order{EXE_SUFFIX}"));
+        for (input, message) in [
+            ("null", "null array reference"),
+            ("empty", "array index out of bounds"),
+        ] {
+            for (op, expected) in [("=", "array index value"), ("+=", "array index ")] {
+                let result = Command::new(&exe).args([input, op]).output().unwrap();
+                assert_eq!(result.status.code(), Some(1), "{result:?}");
+                assert_eq!(result.stdout, expected.as_bytes(), "{profile} {input} {op}");
+                assert!(
+                    String::from_utf8_lossy(&result.stderr).contains(message),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn type_and_storage_errors_are_rejected_before_codegen() {
     let dir = tempfile::tempdir().unwrap();
     for (source, code) in [

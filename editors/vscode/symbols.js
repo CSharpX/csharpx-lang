@@ -11,7 +11,7 @@ async function query(target, compiler, signal) {
         maxBuffer: 8 * 1024 * 1024, signal
     });
     const rows = JSON.parse(stdout);
-    return rows.filter(row => ['class', 'struct', 'field', 'method'].includes(row.kind)
+    return rows.filter(row => ['class', 'interface', 'struct', 'field', 'property', 'method', 'constructor'].includes(row.kind)
         && path.isAbsolute(row.file) && row.file.endsWith('.csxx')
         && typeof row.name === 'string' && typeof row.namespace === 'string'
         && typeof row.type === 'string' && Array.isArray(row.typeParams) && Array.isArray(row.params));

@@ -116,6 +116,19 @@ It prints `Distance from origin: 5` and saves the same text in `distance.txt`
 in your working directory. Use a fresh filename each time, or leave out
 `-- distance.txt` to print the result without writing a file.
 
+## Explore objects and interfaces
+
+```
+{command} run examples/Objects --release
+{command} test examples/Objects/Store
+{command} symbols examples/Objects
+```
+
+The counter starts at 3. Two updates through different references bring it
+to 8. The report uses the same interface method to print a heading and the
+current count. Open `examples/Objects/Store/Counter.csxx` to try changing
+the implementation, then run the two library tests again.
+
 ## Try source packages
 
 ```

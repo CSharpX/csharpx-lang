@@ -10,8 +10,10 @@ use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
 mod aggregates;
+mod interfaces;
 mod library;
 mod numbers;
+mod objects;
 mod test_runner;
 
 impl Type {
@@ -25,7 +27,7 @@ impl Type {
         matches!(self, Float | Double)
     }
     fn reference(&self) -> bool {
-        matches!(self, Type::Array(_) | Type::String)
+        matches!(self, Type::Array(_) | Type::String | Type::Class(_))
     }
     fn printable(&self) -> bool {
         self.numeric() || matches!(self, Bool | Type::String | Null)
@@ -43,7 +45,7 @@ impl std::fmt::Display for Type {
             Float => "float",
             Double => "double",
             Null => "null",
-            Type::Struct(name) => name,
+            Type::Struct(name) | Type::Class(name) => name,
             Type::Generic(name, args) => {
                 return write!(
                     f,
@@ -77,6 +79,8 @@ pub enum Mode<'a> {
 pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
     let mut definitions = Vec::new();
     let mut classes = HashSet::new();
+    let mut objects = objects::Members::new();
+    let contracts = interfaces::Contracts::collect(&files)?;
     let mut structs = vec![];
     let mut entry = None;
     let mut top_level = false;
@@ -112,8 +116,9 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
                     loc: file.loc.clone(),
                     name: "<entry>".into(),
                     type_params: vec![],
+                    instance: false,
                     external: false,
-                    public: false,
+                    access: ast::Access::Private,
                     ret,
                     params: vec![(
                         file.loc.clone(),
@@ -128,6 +133,7 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
             });
         }
         for class in file.classes {
+            objects::register(&class, &mut objects, &mut structs)?;
             let name = class.name;
             ensure!(
                 !matches!(name.as_str(), "Console" | "System" | "var"),
@@ -141,11 +147,13 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
             );
             for method in class.methods {
                 ensure!(
-                    method.name != name.rsplit('.').next().unwrap(),
+                    method.name != name.split('<').next().unwrap().rsplit('.').next().unwrap(),
                     "{}: error CSXX2002: method cannot have the enclosing type's name",
                     method.loc
                 );
                 if method.name == "Main"
+                    && !method.instance
+                    && !name.contains('<')
                     && !method.external
                     && (method.params.is_empty()
                         || matches!(method.params.as_slice(),
@@ -205,7 +213,7 @@ pub fn check(files: Vec<ast::File>, mode: Mode) -> Result<Program> {
     }
     let mut functions: Vec<_> = definitions
         .iter()
-        .map(|def| Checker::check_function(def, &symbols, &layouts))
+        .map(|def| Checker::check_function(def, &symbols, &layouts, &objects, &contracts))
         .collect::<Result<_>>()?;
     match mode {
         Mode::Validation => {}
@@ -254,6 +262,8 @@ struct Checker<'a> {
     definition: &'a Definition,
     symbols: &'a Symbols<'a>,
     layouts: &'a aggregates::Layouts<'a>,
+    objects: &'a objects::Members,
+    contracts: &'a interfaces::Contracts,
     readonly: HashSet<usize>,
     locals: Vec<Type>,
     scopes: Vec<Scope>,
@@ -266,11 +276,15 @@ impl<'a> Checker<'a> {
         def: &'a Definition,
         symbols: &'a Symbols<'a>,
         layouts: &'a aggregates::Layouts<'a>,
+        objects: &'a objects::Members,
+        contracts: &'a interfaces::Contracts,
     ) -> Result<Function> {
         let mut checker = Self {
             definition: def,
             symbols,
             layouts,
+            objects,
+            contracts,
             readonly: HashSet::new(),
             locals: vec![],
             scopes: vec![Scope::default()],
@@ -278,11 +292,19 @@ impl<'a> Checker<'a> {
             unsafe_depth: 0,
         };
         let method = &def.method;
+        if method.instance {
+            // The receiver occupies slot zero, outside the namespace of user locals.
+            checker.locals.push(Type::Class(def.class.clone()));
+            checker.readonly.insert(0);
+        }
         if method.ret != Void {
             checker.validate_type(&method.loc, &method.ret)?;
         }
         for (loc, ty, name) in &method.params {
             checker.declare(loc, name, ty.clone())?;
+        }
+        if contracts.is_interface(&def.class) {
+            return checker.dispatcher();
         }
         let (body, terminated) = checker.stmt(&method.body)?;
         ensure!(
@@ -300,7 +322,7 @@ impl<'a> Checker<'a> {
             source: Some((name, method.loc.clone())),
             external: method.external.then(|| method.name.clone()),
             ret: method.ret.clone(),
-            param_count: method.params.len(),
+            param_count: method.params.len() + usize::from(method.instance),
             locals: checker.locals,
             body,
         })
@@ -346,11 +368,6 @@ impl<'a> Checker<'a> {
             .iter()
             .rev()
             .find_map(|s| s.slots.get(name).copied())
-    }
-
-    fn slot(&self, loc: &Loc, name: &str) -> Result<usize> {
-        self.find(name)
-            .ok_or_else(|| anyhow!("{loc}: error CSXX2005: unknown local '{name}'"))
     }
 
     fn embedded(&mut self, stmt: &ast::Stmt) -> Result<(Stmt, bool)> {
@@ -407,7 +424,7 @@ impl<'a> Checker<'a> {
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
                 let id = self.declare(loc, name, ty.clone())?;
-                Stmt::Expr(store(id, convert(loc, value, ty)?))
+                Stmt::Expr(store(id, self.convert(loc, value, ty)?))
             }
             S::Expr(expr) => Stmt::Expr(self.statement_expr(expr)?),
             S::If(cond, yes, no) => {
@@ -451,7 +468,7 @@ impl<'a> Checker<'a> {
                 Stmt::Return(
                     value
                         .as_ref()
-                        .map(|v| convert(loc, self.expr(v)?, ret))
+                        .map(|v| self.convert(loc, self.expr(v)?, ret))
                         .transpose()?,
                 )
             }
@@ -479,7 +496,10 @@ impl<'a> Checker<'a> {
 
     fn statement_expr(&self, expr: &ast::Expr) -> Result<Expr> {
         ensure!(
-            matches!(&expr.kind, A::Assign(..) | A::Increment(..) | A::Call(..)),
+            matches!(
+                &expr.kind,
+                A::Assign(..) | A::Increment(..) | A::Call(..) | A::Invoke(..) | A::NewInstance(..)
+            ),
             "{}: error CSXX2006: expected an assignment, increment, decrement or call",
             expr.loc
         );
@@ -487,7 +507,7 @@ impl<'a> Checker<'a> {
     }
 
     fn condition(&self, expr: &ast::Expr) -> Result<Expr> {
-        convert(&expr.loc, self.expr(expr)?, Bool)
+        self.convert(&expr.loc, self.expr(expr)?, Bool)
     }
 
     fn expr(&self, node: &ast::Expr) -> Result<Expr> {
@@ -505,20 +525,25 @@ impl<'a> Checker<'a> {
                 ty: Type::String,
                 kind: E::String(text.clone()),
             }),
-            A::Member(base, name) => self.member(loc, base, name),
+            A::Member(base, name) => self.member(loc, self.expr(base)?, name),
             A::Index(base, index) => self.index(loc, base, index),
             A::NewArray(element, length, values) => {
                 self.array(loc, element.as_ref(), length.as_deref(), values)
             }
-            A::NewStruct(Type::Struct(name), fields) => self.construct(loc, name, fields),
-            A::NewStruct(ty, _) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
-            A::Name(name) => {
-                let index = self.slot(loc, name)?;
-                Ok(Expr {
-                    ty: self.locals[index].clone(),
-                    kind: E::Load(index),
-                })
+            A::NewInstance(Type::Struct(name), args, fields) => {
+                ensure!(
+                    args.is_empty(),
+                    "{loc}: error CSXX2017: structure constructors do not take arguments"
+                );
+                self.construct(loc, name, fields)
             }
+            A::NewInstance(Type::Class(name), args, fields) => {
+                self.new_object(loc, name, args, fields)
+            }
+            A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
+            A::This => self.this(loc),
+            A::Name(name) => self.variable(loc, name),
+            A::Invoke(base, name, args) => self.invoke(loc, self.expr(base)?, name, args),
             A::Unary(op, arg) => {
                 if matches!(op.as_str(), "&" | "*") {
                     ensure!(
@@ -572,12 +597,12 @@ impl<'a> Checker<'a> {
                     kind: E::Unary(op.clone(), Box::new(value)),
                 })
             }
-            A::Binary(op, lhs, rhs) => binary(loc, op, self.expr(lhs)?, self.expr(rhs)?),
+            A::Binary(op, lhs, rhs) => self.binary(loc, op, self.expr(lhs)?, self.expr(rhs)?),
             A::Assign(target, op, rhs) => {
                 let target = self.target(target)?;
                 let value = self.expr(rhs)?;
                 if op == "=" {
-                    let value = convert(loc, value, target.ty.clone())?;
+                    let value = self.convert(loc, value, target.ty.clone())?;
                     Ok(assign(target, None, value, false))
                 } else {
                     update(loc, target, op.trim_end_matches('='), value, false)
@@ -598,7 +623,7 @@ impl<'a> Checker<'a> {
                 )
             }
             A::GenericCall(..) => bail!("{loc}: error CSXX2014: unresolved generic call"),
-            A::Call(name, args) => self.call(loc, name, args, node.qualifier.as_deref()),
+            A::Call(name, args) => self.call(loc, name, args, node.qualifier.as_ref()),
         }
     }
 
@@ -607,10 +632,34 @@ impl<'a> Checker<'a> {
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],
-        qualifier: Option<&str>,
+        qualifier: Option<&ast::Qualifier>,
     ) -> Result<Expr> {
-        let first = qualifier.unwrap_or(name).split(['.', '<']).next().unwrap();
+        let spelling = match qualifier {
+            Some(ast::Qualifier::Predefined) => {
+                return self
+                    .builtin(loc, name, args)?
+                    .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{name}'"));
+            }
+            Some(ast::Qualifier::Type(original)) => original.as_ref(),
+            _ => name,
+        };
+        let first = spelling.split(['.', '<']).next().unwrap();
         let class = self.definition.class.as_str();
+        let explicit = ast::call_parts(name);
+        if let Some((owner, method)) = explicit
+            && (self.find(first).is_some() || self.has_member(first))
+        {
+            let mut receiver = self.variable(loc, first)?;
+            for part in owner.split('.').skip(1) {
+                receiver = self.member(loc, receiver, part)?;
+            }
+            ensure!(
+                matches!(receiver.ty, Type::Class(_)),
+                "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
+                receiver.ty
+            );
+            return self.invoke(loc, receiver, method, args);
+        }
         ensure!(
             self.find(first).is_none()
                 && !self.scopes.iter().any(|s| s.declared.contains(first))
@@ -618,31 +667,27 @@ impl<'a> Checker<'a> {
             "{loc}: error CSXX2008: '{first}' refers to a local variable"
         );
         ensure!(
-            ast::call_parts(name).is_none() || !self.symbols.contains_key(&(class, first)),
+            explicit.is_none() || !self.symbols.contains_key(&(class, first)),
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
-        if let Some(result) = self.builtin(loc, name, args)? {
+        if qualifier.is_none()
+            && let Some(result) = self.builtin(loc, name, args)?
+        {
             return Ok(result);
         }
-        let key = ast::call_parts(name).unwrap_or((class, name));
+        let key = explicit.unwrap_or((class, name));
         let &(index, method) = self
             .symbols
             .get(&key)
             .ok_or_else(|| anyhow!("{loc}: error CSXX2008: unknown method '{name}'"))?;
-        ensure!(
-            key.0 == class || method.public,
-            "{loc}: error CSXX2008: '{name}' is private"
-        );
-        ensure!(
-            args.len() == method.params.len(),
-            "{loc}: error CSXX2008: '{name}' expects {} arguments",
-            method.params.len()
-        );
-        let args = args
-            .iter()
-            .zip(&method.params)
-            .map(|(arg, (_, ty, _))| convert(&arg.loc, self.expr(arg)?, ty.clone()))
-            .collect::<Result<_>>()?;
+        if method.instance {
+            ensure!(
+                explicit.is_none(),
+                "{loc}: error CSXX2017: instance method '{name}' requires an object"
+            );
+            return self.invoke(loc, self.this(loc)?, name, args);
+        }
+        let args = self.arguments(loc, key.0, method, args)?;
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::Call(index, args),

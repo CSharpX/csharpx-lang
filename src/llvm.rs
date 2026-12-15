@@ -6,11 +6,15 @@ use std::fmt::{self, Display, Write};
 mod debug;
 mod gc;
 mod library;
+mod objects;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
     ir.gc.analyze(program);
-    for s in &program.structs {
+    for (ordinal, s) in program.structs.iter().enumerate() {
+        // Identity is independent of field layout. Even empty classes and
+        // distinct concrete generic types need separate tags in this program.
+        ir.class_tags.insert(s.name.clone(), ordinal + 1);
         let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
         if fields.is_empty() {
             fields.push("i8".to_owned());
@@ -79,7 +83,7 @@ fn ty(t: &Type) -> String {
         Type::Double => "double",
         Type::Generic(..) => unreachable!("generic types must be specialized before lowering"),
         Type::Struct(name) => return format!("%\"struct.{name}\""),
-        Type::Array(_) | Type::Pointer(_) | Type::Null | Type::String => "ptr",
+        Type::Array(_) | Type::Pointer(_) | Type::Null | Type::String | Type::Class(_) => "ptr",
     }
     .into()
 }
@@ -116,6 +120,7 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     strings: HashMap<String, usize>,
+    class_tags: HashMap<String, usize>,
     externals: HashMap<usize, String>,
     globals: String,
     code: String,
@@ -290,6 +295,7 @@ impl Emitter {
                 self.end(format_args!("ret {} {value}", ty(&e.ty)));
             }
             Stmt::Return(None) => self.end("ret void"),
+            Stmt::Unreachable => self.fail("CSharpX runtime error: invalid interface dispatch\n"),
             Stmt::Break => self.jump(self.loops.last().unwrap().0),
             Stmt::Continue => self.jump(self.loops.last().unwrap().1),
         }
@@ -347,8 +353,16 @@ impl Emitter {
             ExprKind::Float(v) => format!("0x{:016X}", v.to_bits()),
             ExprKind::Null => "null".into(),
             ExprKind::String(s) => self.literal(s),
+            ExprKind::AsInterface(inner) => self.expr(inner),
+            ExprKind::IsInstance(inner, class) => {
+                let object = self.expr(inner);
+                self.is_instance(&object, class)
+            }
             ExprKind::Address(i) => format!("%slot{i}"),
-            ExprKind::Load(_) | ExprKind::Index(..) | ExprKind::Deref(_) => {
+            ExprKind::Load(_)
+            | ExprKind::Index(..)
+            | ExprKind::Deref(_)
+            | ExprKind::ObjectField(..) => {
                 let address = self.address(expr);
                 self.value(format_args!("load {t}, ptr {address}"))
             }
@@ -367,6 +381,11 @@ impl Emitter {
                 }
                 object
             }
+            ExprKind::NewObject {
+                constructor,
+                args,
+                fields,
+            } => self.new_object(&expr.ty, *constructor, args, fields),
             ExprKind::Length(base) => {
                 let v = self.expr(base);
                 let len = if base.ty == Type::String {
@@ -382,7 +401,7 @@ impl Emitter {
                 };
                 let n = self.expr(len);
                 let size = stride(item);
-                let layout = self.array_layout(item);
+                let layout = self.reference_layout(item);
                 let array = self.value(format_args!(
                     "call ptr @csxx_array(i32 {n}, i64 {size}, ptr {layout})"
                 ));
@@ -428,6 +447,27 @@ impl Emitter {
                 value,
                 postfix,
             } => {
+                // Direct stores check the receiver and bounds after evaluating
+                // the RHS. Compound assignments must load the old value first.
+                if op.is_none()
+                    && let ExprKind::Index(array, index) = &target.kind
+                {
+                    let base = self.expr(array);
+                    let ix = self.expr(index);
+                    let new = self.expr(value);
+                    let address = self.array_slot(&base, &ix, &target.ty);
+                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    return new;
+                }
+                if op.is_none()
+                    && let ExprKind::ObjectField(obj, field) = &target.kind
+                {
+                    let receiver = self.expr(obj);
+                    let new = self.expr(value);
+                    let address = self.object_field(&obj.ty, &receiver, *field);
+                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    return new;
+                }
                 let address = self.address(target);
                 let (new, old) = if let Some(op) = op {
                     let old = self.value(format_args!("load {t}, ptr {address}"));
@@ -440,28 +480,57 @@ impl Emitter {
                 if *postfix { old.unwrap() } else { new }
             }
             ExprKind::Call(id, args) => {
-                let mut operands = Vec::new();
-                for e in args {
-                    operands.push(format!("{} {}", ty(&e.ty), self.expr(e)));
-                }
-                if self.gc.polls(*id) {
-                    operands.push(format!("ptr {}", self.frame()));
-                }
-                let name = self
-                    .externals
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_else(|| format!("csxx.{id}"));
-                let call = format!("call {t} @{name}({})", operands.join(", "));
-                if expr.ty == Type::Void {
-                    self.line(call);
-                    String::new()
-                } else {
-                    self.value(call)
-                }
+                let operands = self.arguments(args);
+                self.invoke(*id, &expr.ty, None, operands)
+            }
+            ExprKind::InstanceCall(id, obj, args) => {
+                let receiver = self.expr(obj);
+                let operands = self.arguments(args);
+                self.check_receiver(&receiver);
+                self.invoke(*id, &expr.ty, Some(&receiver), operands)
             }
             ExprKind::Builtin(op, args) => self.builtin(*op, &expr.ty, args),
         }
+    }
+
+    fn arguments(&mut self, args: &[Expr]) -> Vec<String> {
+        args.iter()
+            .map(|e| format!("{} {}", ty(&e.ty), self.expr(e)))
+            .collect()
+    }
+
+    fn invoke(
+        &mut self,
+        id: usize,
+        ret: &Type,
+        receiver: Option<&str>,
+        mut operands: Vec<String>,
+    ) -> String {
+        if let Some(object) = receiver {
+            operands.insert(0, format!("ptr {object}"));
+        }
+        if self.gc.polls(id) {
+            operands.push(format!("ptr {}", self.frame()));
+        }
+        let name = self
+            .externals
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("csxx.{id}"));
+        let call = format!("call {} @{name}({})", ty(ret), operands.join(", "));
+        if *ret == Type::Void {
+            self.line(call);
+            String::new()
+        } else {
+            self.value(call)
+        }
+    }
+
+    fn array_slot(&mut self, base: &str, index: &str, element: &Type) -> String {
+        self.value(format_args!(
+            "call ptr @csxx_at(ptr {base}, i32 {index}, i64 {})",
+            stride(element)
+        ))
     }
 
     fn address(&mut self, target: &Expr) -> String {
@@ -470,18 +539,16 @@ impl Emitter {
             ExprKind::Deref(ptr) => self.expr(ptr),
             ExprKind::Field(obj, field) => {
                 let base = self.address(obj);
-                self.value(format_args!(
-                    "getelementptr {}, ptr {base}, i32 0, i32 {field}",
-                    ty(&obj.ty)
-                ))
+                self.field_address(&obj.ty, &base, *field)
+            }
+            ExprKind::ObjectField(obj, field) => {
+                let receiver = self.expr(obj);
+                self.object_field(&obj.ty, &receiver, *field)
             }
             ExprKind::Index(array, index) => {
                 let base = self.expr(array);
                 let ix = self.expr(index);
-                self.value(format_args!(
-                    "call ptr @csxx_at(ptr {base}, i32 {ix}, i64 {})",
-                    stride(&target.ty)
-                ))
+                self.array_slot(&base, &ix, &target.ty)
             }
             _ => unreachable!("assignment target checked during binding"),
         }
@@ -587,16 +654,20 @@ impl Emitter {
     }
 
     fn fail_if(&mut self, cond: &str, message: &str) {
-        let fail = self.label("div.error");
-        let ok = self.label("div.ok");
+        let fail = self.label("check.fail");
+        let ok = self.label("check.ok");
         self.branch(cond, fail, ok);
         self.start(fail);
+        self.fail(message);
+        self.start(ok);
+    }
+
+    fn fail(&mut self, message: &str) {
         let text = self.literal(message);
         // csxx_fail takes the NUL-terminated data after the object and lengths.
         self.line(format_args!(
             "call void @csxx_fail(ptr getelementptr (%csxx.text, ptr {text}, i32 0, i32 3))"
         ));
         self.end("unreachable");
-        self.start(ok);
     }
 }

@@ -110,7 +110,7 @@ impl Reader<'_> {
                     );
                     file.top_level.push(self.stmt(self.only_child(node)?)?);
                 }
-                "class_declaration" => {
+                "class_declaration" | "interface_declaration" => {
                     let interop = file
                         .imports
                         .iter()

@@ -24,6 +24,7 @@ pub enum Type {
     Double,
     String,
     Struct(String),
+    Class(String),
     Generic(String, Vec<Type>),
     Array(Box<Type>),
     Pointer(Box<Type>),
@@ -62,7 +63,44 @@ pub struct Struct {
 pub struct Class {
     pub loc: Loc,
     pub name: String,
+    pub type_params: Vec<String>,
+    pub static_class: bool,
+    pub interface: bool,
+    pub interfaces: Vec<(Loc, String)>,
+    pub fields: Vec<ClassField>,
     pub methods: Vec<Method>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setter {
+    Public,
+    Private,
+    Constructor,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    #[default]
+    Private,
+    Internal,
+    Public,
+}
+
+impl Access {
+    // All source projects participate in a single compilation.
+    pub fn visible(self) -> bool {
+        self != Self::Private
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ClassField {
+    pub loc: Loc,
+    pub name: String,
+    pub ty: Type,
+    pub access: Access,
+    pub property: bool,
+    pub setter: Setter,
 }
 
 #[derive(Clone, Debug)]
@@ -70,8 +108,9 @@ pub struct Method {
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
+    pub instance: bool,
     pub external: bool,
-    pub public: bool,
+    pub access: Access,
     pub ret: Type,
     pub params: Vec<(Loc, Type, String)>,
     pub body: Stmt,
@@ -99,11 +138,18 @@ pub enum StmtKind {
     Empty,
 }
 
+/// A dotted call is ambiguous until the lexical scopes have been collected.
+#[derive(Clone, Debug)]
+pub enum Qualifier {
+    Value,
+    Predefined,
+    Type(Box<str>), // Original spelling before namespace expansion.
+}
+
 #[derive(Clone, Debug)]
 pub struct Expr {
     pub loc: Loc,
-    // Keep the spelling used for local shadow checks after name resolution.
-    pub qualifier: Option<Box<str>>,
+    pub qualifier: Option<Qualifier>,
     pub kind: ExprKind,
 }
 
@@ -115,13 +161,15 @@ pub enum ExprKind {
     Bool(bool),
     String(String),
     Name(String),
+    This,
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
-    NewStruct(Type, Vec<(String, Expr)>),
+    NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
+    Invoke(Box<Expr>, String, Vec<Expr>),
     Assign(Box<Expr>, String, Box<Expr>),
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified

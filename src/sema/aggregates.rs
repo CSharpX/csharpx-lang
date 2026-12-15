@@ -9,7 +9,7 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
         Void | Null | Type::Generic(..) => {
             bail!("{loc}: error CSXX2003: invalid value type '{ty}'")
         }
-        Type::Struct(name) if !layouts.contains_key(name.as_str()) => {
+        Type::Struct(name) | Type::Class(name) if !layouts.contains_key(name.as_str()) => {
             bail!("{loc}: error CSXX2003: unknown type '{name}'")
         }
         Type::Array(element) => {
@@ -106,9 +106,15 @@ impl Checker<'_> {
         bail!("{loc}: error CSXX2010: '{ty}' has no field '{name}'")
     }
 
-    pub(super) fn member(&self, loc: &Loc, base: &ast::Expr, name: &str) -> Result<Expr> {
-        let base = self.expr(base)?;
-        if name == "Length" && base.ty.reference() {
+    pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if let Type::Class(class) = &base.ty {
+            let (index, field) = self.object_field(loc, class, name)?;
+            return Ok(Expr {
+                ty: field.ty.clone(),
+                kind: E::ObjectField(Box::new(base), index),
+            });
+        }
+        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_)) {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
@@ -138,7 +144,7 @@ impl Checker<'_> {
                 "{}: error CSXX2002: duplicate initialization of '{field}'",
                 e.loc
             );
-            values.push((i, convert(&e.loc, self.expr(e)?, t)?));
+            values.push((i, self.convert(&e.loc, self.expr(e)?, t)?));
         }
         Ok(Expr {
             ty,
@@ -155,7 +161,7 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let length = match length {
             Some(n) => {
-                let n = convert(&n.loc, self.expr(n)?, Int)?;
+                let n = self.convert(&n.loc, self.expr(n)?, Int)?;
                 ensure!(
                     !matches!(n.kind,E::Const(v) if v<0),
                     "{loc}: error CSXX2010: negative array length"
@@ -170,19 +176,7 @@ impl Checker<'_> {
             .collect::<Result<Vec<_>>>()?;
         let element = match element {
             Some(t) => t.clone(),
-            None => {
-                let first = values.first().ok_or_else(|| {
-                    anyhow!("{loc}: error CSXX2003: cannot infer an empty array type")
-                })?;
-                values.iter().skip(1).try_fold(first.ty.clone(), |t, v| {
-                    common_type(&t, &v.ty).ok_or_else(|| {
-                        anyhow!(
-                            "{loc}: error CSXX2003: incompatible array elements '{t}' and '{}'",
-                            v.ty
-                        )
-                    })
-                })?
-            }
+            None => self.infer_element(loc, &values)?,
         };
         ensure!(
             !matches!(element, Type::Pointer(_)),
@@ -191,11 +185,35 @@ impl Checker<'_> {
         self.validate_type(loc, &element)?;
         let values = values
             .into_iter()
-            .map(|v| convert(loc, v, element.clone()))
+            .map(|v| self.convert(loc, v, element.clone()))
             .collect::<Result<_>>()?;
         Ok(Expr {
             ty: Type::Array(Box::new(element)),
             kind: E::Array(Box::new(length), values),
+        })
+    }
+
+    fn infer_element(&self, loc: &Loc, values: &[Expr]) -> Result<Type> {
+        // Candidates come from the expressions themselves. Without interface
+        // inheritance, an interface in the list is the only possible common
+        // target, even if two unrelated concrete classes precede it. The
+        // ordinary conversion pass checks every element in source order.
+        if let Some(value) = values
+            .iter()
+            .find(|v| matches!(&v.ty, Type::Class(name) if self.contracts.is_interface(name)))
+        {
+            return Ok(value.ty.clone());
+        }
+        let (first, rest) = values
+            .split_first()
+            .ok_or_else(|| anyhow!("{loc}: error CSXX2003: cannot infer an empty array type"))?;
+        rest.iter().try_fold(first.ty.clone(), |t, v| {
+            common_type(&t, &v.ty).ok_or_else(|| {
+                anyhow!(
+                    "{loc}: error CSXX2003: incompatible array elements '{t}' and '{}'",
+                    v.ty
+                )
+            })
         })
     }
 
@@ -204,7 +222,7 @@ impl Checker<'_> {
         let Type::Array(elem) = &base.ty else {
             bail!("{loc}: error CSXX2010: cannot index '{}'", base.ty)
         };
-        let ix = convert(&index.loc, self.expr(index)?, Int)?;
+        let ix = self.convert(&index.loc, self.expr(index)?, Int)?;
         Ok(Expr {
             ty: *elem.clone(),
             kind: E::Index(Box::new(base), Box::new(ix)),
@@ -216,6 +234,15 @@ impl Checker<'_> {
         let mut base = &target;
         while let E::Field(object, _) = &base.kind {
             base = object;
+        }
+        if let E::ObjectField(owner, index) = &base.kind {
+            self.check_write(
+                &expr.loc,
+                owner,
+                *index,
+                matches!(target.kind, E::Field(..)),
+            )?;
+            return Ok(target);
         }
         match base.kind {
             E::Load(slot) if self.readonly.contains(&slot) => bail!(
@@ -266,7 +293,7 @@ impl Checker<'_> {
         let ty = ty.unwrap_or(elem).clone();
         let slot = self.declare(loc, name, ty.clone())?;
         self.readonly.insert(slot);
-        let init = Stmt::Expr(store(slot, convert(loc, item, ty)?));
+        let init = Stmt::Expr(store(slot, self.convert(loc, item, ty)?));
         let block = Stmt::Block(vec![init, *self.loop_body(body)?]);
         self.scopes.pop();
         Ok(Stmt::Block(vec![

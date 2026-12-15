@@ -38,7 +38,7 @@ _Noreturn void csxx_fail(const char *message) {
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -53,6 +53,15 @@ typedef struct {
     _Alignas(max_align_t) unsigned char data[];
 } Array;
 
+// Class fields have the same layout as the LLVM struct for the class body.
+// The supported scalar and reference types require at most 8-byte alignment.
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    _Alignas(int64_t) unsigned char data[];
+} Instance;
+
 typedef struct {
     Object object;
     int32_t bytes, units;
@@ -66,6 +75,8 @@ typedef struct Frame {
 } Frame;
 
 _Static_assert(offsetof(Text, data) == 40, "LLVM text literal ABI mismatch");
+_Static_assert(offsetof(Instance, class_tag) == 40, "LLVM class tag ABI mismatch");
+_Static_assert(offsetof(Instance, data) == 48, "LLVM instance ABI mismatch");
 _Static_assert(offsetof(Frame, roots) == 16, "LLVM root frame ABI mismatch");
 
 static Object *heap, *pending;
@@ -115,9 +126,18 @@ static void *allocate(size_t size, int32_t kind) {
 static void mark(Object *object) {
     if (!object || object->kind == GC_LITERAL || object->marked) return;
     object->marked = 1;
-    if (object->kind == GC_ARRAY && ((Array *)object)->layout) {
+    if ((object->kind == GC_ARRAY && ((Array *)object)->layout) ||
+        (object->kind == GC_INSTANCE && ((Instance *)object)->layout)) {
         object->pending = pending;
         pending = object;
+    }
+}
+
+static void mark_fields(const unsigned char *data, const int64_t *layout) {
+    for (int64_t field = 1; field <= layout[0]; ++field) {
+        Object *child;
+        memcpy(&child, data + layout[field], sizeof child);
+        mark(child);
     }
 }
 
@@ -128,16 +148,17 @@ void csxx_gc_collect(const Frame *frame) {
     // An intrusive worklist handles cycles, deep graphs and low-memory
     // collections without allocating or recursing on the native stack.
     while (pending) {
-        Array *array = (Array *)pending;
+        Object *object = pending;
         pending = pending->pending;
-        const int64_t *layout = array->layout;
+        if (object->kind == GC_INSTANCE) {
+            Instance *instance = (Instance *)object;
+            mark_fields(instance->data, instance->layout);
+            continue;
+        }
+        Array *array = (Array *)object;
         const unsigned char *row = array->data;
         for (int32_t i = 0; i < array->length; ++i, row += array->stride) {
-            for (int64_t field = 1; field <= layout[0]; ++field) {
-                Object *child;
-                memcpy(&child, row + layout[field], sizeof child);
-                mark(child);
-            }
+            mark_fields(row, array->layout);
         }
     }
     Object **link = &heap;
@@ -157,6 +178,14 @@ void csxx_gc_collect(const Frame *frame) {
     size_t interval = bytes > min_interval ? bytes : min_interval;
     threshold = interval > SIZE_MAX - bytes ? SIZE_MAX : bytes + interval;
     csxx_gc_due = 0;
+}
+
+void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
+    if (size <= 0 || (uint64_t)size > SIZE_MAX - sizeof(Instance)) FAIL("invalid object size");
+    Instance *instance = allocate(sizeof(Instance) + (size_t)size, GC_INSTANCE);
+    instance->layout = layout;
+    instance->class_tag = class_tag;
+    return instance;
 }
 
 void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {

@@ -29,6 +29,7 @@ pub enum Stmt {
     Return(Option<Expr>),
     Break,
     Continue,
+    Unreachable,
 }
 
 #[derive(Debug)]
@@ -54,6 +55,15 @@ pub enum ExprKind {
     Array(Box<Expr>, Vec<Expr>),
     Struct(Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
+    NewObject {
+        constructor: Option<usize>,
+        args: Vec<Expr>,
+        fields: Vec<(usize, Expr)>,
+    },
+    ObjectField(Box<Expr>, usize),
+    InstanceCall(usize, Box<Expr>, Vec<Expr>),
+    AsInterface(Box<Expr>),
+    IsInstance(Box<Expr>, String),
     Assign {
         target: Box<Expr>,
         op: Option<String>,

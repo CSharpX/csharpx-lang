@@ -26,6 +26,10 @@ namespace System.Net.Http
         public Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken);
         public Task<HttpResponseMessage> PostAsync(string url, StringContent content);
         public Task<HttpResponseMessage> PostAsync(string url, StringContent content, CancellationToken cancellationToken);
+        public Task<HttpResponseMessage> PutAsync(string url, StringContent content);
+        public Task<HttpResponseMessage> PutAsync(string url, StringContent content, CancellationToken cancellationToken);
+        public Task<HttpResponseMessage> DeleteAsync(string url);
+        public Task<HttpResponseMessage> DeleteAsync(string url, CancellationToken cancellationToken);
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request);
         public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken);
     }
@@ -43,6 +47,8 @@ namespace System.Net.Http
         public HttpMethod(string method);
         public static HttpMethod Get { get; }
         public static HttpMethod Post { get; }
+        public static HttpMethod Put { get; }
+        public static HttpMethod Delete { get; }
         public string Method { get; }
     }
 
@@ -78,6 +84,11 @@ namespace System.Net
         public int Port { get; private set; }
         public bool IsListening { get; private set; }
         public int TimeoutMilliseconds { get; set; }
+        public bool KeepAlive { get; set; }
+        public int MaxConnections { get; set; }
+        public int KeepAliveTimeoutMilliseconds { get; set; }
+        public int MaxRequestsPerConnection { get; set; }
+        public int MaxRequestBodyBytes { get; set; }
         public void Start(int port);
         public HttpListenerContext GetContext();
         public Task<HttpListenerContext> GetContextAsync();
@@ -101,13 +112,15 @@ namespace System.Net
         public string RawUrl { get; }
         public string Body { get; }
         public string ContentType { get; }
+        public bool KeepAlive { get; }
     }
 
     public sealed class HttpListenerResponse
     {
-        internal HttpListenerResponse(ListenerHandle server, ListenerHandle client);
+        internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive);
         public int StatusCode { get; set; }
         public string ContentType { get; set; }
+        public bool KeepAlive { get; set; }
         public void AddHeader(string name, string value);
         public void Close(string body);
         public Task CloseAsync(string body);

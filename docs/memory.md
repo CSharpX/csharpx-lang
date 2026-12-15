@@ -1,0 +1,27 @@
+# Memory management in CSharpX
+
+All CSharpX 0.19 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+
+| Profile | Audience | Status in 0.19 |
+| --- | --- | --- |
+| Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
+| Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |
+| Freestanding | Embedded and low-level systems | Design target. There is no GC-free mode, bare-metal startup or freestanding library yet. |
+
+These names describe a roadmap. There is no project switch to select a different collector or disable GC. A Release build still includes the runtime.
+
+## What to use today
+
+Use ordinary managed values for application code. Use `using` for deterministic cleanup of streams and database connections. The collector cannot guarantee when external resources will close. In a hot loop, reuse a `byte[]` buffer where possible. See [streams](streams.md) and [SQLite](sqlite.md).
+
+For a short-lived scalar pointer, see [Memory](../examples/Memory/Program.csxx). For a statically linked C function, see [Native](../examples/Native/Program.csxx). An `unsafe` block does not turn off collection. Native code owns the storage it allocates. Keep allocation and release paired inside C and never retain a borrowed pointer after its permitted lifetime.
+
+## Measuring collection
+
+Each active task has an isolated heap. Its roots follow its continuation, and the owner adopts completed results under the [task transfer rules](tasks.md). The collector does not scan another running worker's stack. Shared captures have separate storage and synchronization rules.
+
+Run `CSXX_GC_STATS=1 csxx run examples/Async --release` on Unix to print collection counts and peak managed bytes for the initial heap. Worker peaks, native allocations and process RSS are separate measurements. Use `CSXX_GC_STRESS=1` for correctness testing. It requests collection at the next safepoint after each allocation. See [performance](performance.md) for the task workload and [soak testing](soak.md) for long-running checks.
+
+## Conditions for new profiles
+
+Hybrid needs checked allocation sizes, a defined ownership and release protocol across exceptions and suspension, and diagnostics for unsafe escapes. Freestanding needs a target ABI, startup and allocation contracts, a restricted library and diagnostics for operations that require the collector. A test must inspect and run a linked program without hosted GC dependencies before such a profile is advertised.

@@ -1,0 +1,37 @@
+using System.Threading.Tasks;
+
+namespace CSharpX.Routing;
+
+public sealed class RouteResult
+{
+    public int StatusCode { get; }
+    public string Body { get; }
+    public string ContentType { get; }
+    public string Allow { get; private set; }
+
+    public RouteResult(int statusCode, string body)
+    {
+        StatusCode = statusCode;
+        Body = body;
+        ContentType = "application/json";
+    }
+
+    public RouteResult(int statusCode, string body, string contentType)
+    {
+        StatusCode = statusCode;
+        Body = body;
+        ContentType = contentType;
+    }
+
+    public static async Task<RouteResult> JsonAsync(int statusCode, string body)
+    {
+        return new RouteResult(statusCode, body);
+    }
+
+    internal static async Task<RouteResult> MethodNotAllowed(string allow)
+    {
+        var result = new RouteResult(405, "{\"error\":\"method not allowed\"}");
+        result.Allow = allow;
+        return result;
+    }
+}

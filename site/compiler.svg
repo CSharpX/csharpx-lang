@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 590 484" fill="none">
+  <defs>
+    <path id="face" d="M45 108 163 85 245 126 327 52 445 29 312 147 445 212 327 235 245 194 163 268 45 291 178 173Z"/>
+    <path id="sides" d="M45 108v24l108 53 25-12ZM445 29v24L330 156l-18-9ZM445 212v24l-118 23-82-41-82 74-118 23v-24l118-23 82-74 82 41Z"/>
+    <path id="edges" d="M163 268v24M245 194v24M327 235v24"/>
+    <path id="cross" d="M-5 0H5M0-5V5"/>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(34)">
+      <path d="M0 0V4" stroke="#273bb0" stroke-width="1.2"/>
+    </pattern>
+    <pattern id="points" width="12" height="12" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".85" fill="#444e94" opacity=".42"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".72" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="soft"><ellipse cx="260" cy="242" rx="305" ry="298" fill="url(#fade)"/></mask>
+  </defs>
+  <path d="M0 0H590V484H0Z" fill="url(#points)" mask="url(#soft)"/>
+  <g stroke="#7381bb" stroke-width="1" opacity=".65">
+    <path d="M45 108V445M445 29V366M327 52V389M163 85V422M45 291V469M445 212V390" stroke-dasharray="3 4"/>
+    <path d="M14 114 481 22M14 451 481 359M45 42V108M445 366V449" opacity=".55"/>
+    <use href="#cross" x="45" y="42"/>
+    <use href="#cross" x="445" y="449"/>
+    <use href="#cross" x="445" y="29"/>
+    <use href="#cross" x="45" y="445"/>
+  </g>
+  <g stroke-width="1.2" stroke-linejoin="round">
+    <g transform="translate(0 154)" stroke="#15192c">
+      <use href="#sides" fill="#101327"/>
+      <use href="#edges" stroke="#767c95"/>
+      <use href="#face" fill="#29304a"/>
+      <use href="#face" transform="translate(0 4)" stroke="#656d8d" stroke-width="1"/>
+      <use href="#face" fill="#29304a"/>
+    </g>
+    <g transform="translate(0 77)" stroke="#3048eb">
+      <use href="#sides" fill="#bbc6fd"/>
+      <use href="#sides" fill="url(#hatch)"/>
+      <use href="#edges"/>
+      <use href="#face" fill="#e0e5ff" fill-opacity=".94"/>
+      <use href="#face" fill="url(#hatch)" opacity=".55"/>
+    </g>
+    <g stroke="#152dac">
+      <use href="#sides" fill="#0e23af"/>
+      <path d="M45 291v24l118-23v-24ZM445 212v24l-118 23v-24Z" fill="#2034cd"/>
+      <use href="#edges"/>
+      <use href="#face" fill="#3048eb"/>
+      <path d="M46 291 163 268 245 194 327 235 444 212M46 108 178 173M444 29 312 147" stroke="#95adff"/>
+    </g>
+    <g stroke="#182038">
+      <path d="M413 46 459 68H490M413 123 459 145H490M413 374 459 396H490"/>
+      <g fill="#fbfbf7">
+        <circle cx="413" cy="46" r="4"/>
+        <circle cx="413" cy="123" r="4"/>
+        <circle cx="413" cy="374" r="4"/>
+      </g>
+    </g>
+  </g>
+  <g fill="#15192c" font-family="Menlo,Consolas,monospace" font-size="16" font-weight="600">
+    <text x="502" y="73">.csxx</text>
+    <text x="502" y="150">LLVM IR</text>
+    <text x="502" y="401">Native</text>
+  </g>
+</svg>

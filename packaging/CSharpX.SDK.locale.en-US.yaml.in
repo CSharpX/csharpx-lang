@@ -1,0 +1,26 @@
+# yaml-language-server: $$schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+
+PackageIdentifier: CSharpX.SDK
+PackageVersion: $version
+PackageLocale: en-US
+Publisher: CSharpX
+PublisherUrl: https://github.com/CSharpX
+PublisherSupportUrl: $repository/issues
+PackageName: CSharpX SDK
+PackageUrl: $repository
+License: MIT
+LicenseUrl: $repository/blob/v$version/LICENSE
+ShortDescription: Native compiler and project tools for the CSharpX language.
+Description: |-
+  CSharpX compiles C#-style source to LLVM IR and native applications.
+  Building a program requires Clang, the Visual Studio C++ Build Tools
+  and the Windows SDK. Run csxx doctor in a developer terminal.
+Moniker: csharpx
+Tags:
+- compiler
+- csharpx
+- llvm
+- sdk
+ReleaseNotesUrl: $repository/releases/tag/v$version
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

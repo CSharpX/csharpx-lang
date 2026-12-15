@@ -274,7 +274,8 @@ struct Job {
 #ifdef CSXX_CHANNELS
     struct ChannelWait *channel_watch;
 #endif
-    size_t threshold, peak, collections, reclaimed;
+    size_t threshold, peak, collections, reclaimed, task_pressure;
+    uint64_t seen_large_result;
     int due;
     TaskCondition done;
     TaskEntry entry;
@@ -312,6 +313,8 @@ static void resolve_group(Task *task);
 static int task_ready(const Job *job) {
     return !job || atomic_load_explicit(&job->ready, memory_order_acquire);
 }
+
+enum { TASK_CHARGE = 64 * 1024 };
 
 static void free_job(Job *job) {
     free(job);
@@ -459,6 +462,8 @@ static void restore_heap(Job *job) {
     threshold = job->threshold;
     stress = job->stress;
     csxx_gc_due = job->due;
+    task_pressure = job->task_pressure;
+    seen_large_result = job->seen_large_result;
     csxx_pending = job->error;
 }
 
@@ -474,10 +479,12 @@ static void detach_heap(Job *job) {
     job->threshold = threshold;
     job->stress = stress;
     job->due = csxx_gc_due;
+    job->task_pressure = task_pressure;
+    job->seen_large_result = seen_large_result;
     job->error = csxx_pending;
     running_job = NULL;
     heap = NULL;
-    bytes = peak = collections = reclaimed = threshold = 0;
+    bytes = peak = collections = reclaimed = threshold = task_pressure = 0;
     stress = stats = csxx_gc_due = 0;
     csxx_pending = NULL;
 }
@@ -494,8 +501,7 @@ static void run_task(Job *job) {
         if (state->complete) job->result = state->result;
         if (csxx_pending) job->result = 0;
         if (job->result_ref) mark((Object *)(uintptr_t)job->result);
-        csxx_gc_collect(NULL); // Also roots the pending exception.
-        for (Object *object = heap; object; object = object->next) job->tail = object;
+        job->tail = collect_heap(NULL); // Also roots the pending exception.
     }
     detach_heap(job);
 }
@@ -640,8 +646,14 @@ static void finish_job(Job *job) {
         dispose_objects(job->objects);
         free_job(job);
         lock_pool();
-    } else if (job->observers) publish_groups(job);
-    else publish_ready(job);
+    } else {
+        // One hint per completed large graph. A suspended owner must not
+        // force every other heap to collect repeatedly until it resumes.
+        if (job->bytes >= TASK_CHARGE)
+            atomic_fetch_add_explicit(&large_result_epoch, 1, memory_order_relaxed);
+        if (job->observers) publish_groups(job);
+        else publish_ready(job);
+    }
     if (pool.helpers) wake_all(&work);
     if (!--pool.outstanding) wake_all(&space);
 }
@@ -1064,15 +1076,21 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->peak = job->bytes;
     job->threshold = min_interval;
     job->due = stress || job->bytes >= min_interval;
+    // Charge at least 64 KiB per launch, plus copied inputs, before the
+    // job becomes visible to a worker. Batch small launches without delaying
+    // a normal allocation poll, stress GC or a large unobserved result.
+    job->seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
+    if (job->bytes >= min_interval - TASK_CHARGE ||
+        task_pressure >= min_interval - TASK_CHARGE - job->bytes ||
+        job->seen_large_result != seen_large_result) {
+        csxx_gc_due = 1;
+    } else task_pressure += TASK_CHARGE + job->bytes;
     // Deferred jobs stay private until the HTTP loop publishes completion.
     if (!io) {
         lock_pool();
         ready_job(job);
         unlock_pool();
     }
-    // The handle is small but an abandoned job may retain an entire heap.
-    // Ask for collection at the next compiler-inserted safepoint.
-    csxx_gc_due = 1;
     return task;
 }
 

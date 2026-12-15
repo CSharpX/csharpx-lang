@@ -9,11 +9,67 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.18 alpha adds [asynchronous HTTP serving](docs/http-server.md#asynchronous-requests), [channels](docs/channels.md) and [generic inference](docs/generic-inference.md) for more collection expressions, lambdas and method groups. [ConcurrentApi](examples/ConcurrentApi/README.md) uses asynchronous accepts and a bounded event channel to serve JSON requests while other clients wait for events.
+## Start in two commands
+
+Install the [0.19 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1) once, then run these commands in a writable folder.
+
+```sh
+csxx new HelloWorld
+csxx run HelloWorld
+```
+
+```text
+Hello, CSharpX!
+```
+
+### macOS · Homebrew
+
+```sh
+brew install csharpx/tap/csharpx
+```
+
+The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silicon and Intel. Homebrew uses the Xcode Command Line Tools. To use the short command `brew install csharpx`, run `brew tap csharpx/tap` first.
+
+### Windows x64 · PowerShell
+
+Download the [installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.ps1 -OutFile install.ps1
+.\install.ps1 -WithLLVM
+```
+
+Developers with LLVM, the Visual Studio C++ Build Tools and Windows SDK can omit `-WithLLVM` in Developer PowerShell. The [WinGet manifests](packaging/) are for local validation. `CSharpX.SDK` has no public WinGet listing yet.
+
+### Ubuntu 24.04 x64 · Shell
+
+Run in an empty directory. The optional `--with-tools` flag asks `sudo apt-get` to install Clang, build tools, unzip, libcurl and SQLite development headers.
+
+```sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.sh
+sh install.sh --with-tools
+export PATH="$HOME/.csharpx/bin:$PATH"
+```
+
+The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
+
+### Downloads and setup
+
+[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-0.19.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+
+Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
+
+## What's in the preview
+
+The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.
+
+The 0.19 alpha adds [persistent HTTP connections](docs/http-server.md#persistent-connections), a [routing library](docs/routing.md), [native SQLite](docs/sqlite.md) and more [generic inference](docs/generic-inference.md). [StoreApi](examples/StoreApi/README.md) serves concurrent requests with revision checks and durable storage. [NotesClient](examples/NotesClient/README.md) demonstrates conflicting edits and verifies the winning revision.
+
+The 0.18 alpha introduced [asynchronous HTTP serving](docs/http-server.md#asynchronous-requests), [channels](docs/channels.md) and [generic inference](docs/generic-inference.md) for more collection expressions, lambdas and method groups. [ConcurrentApi](examples/ConcurrentApi/README.md) uses asynchronous accepts and a bounded event channel to serve JSON requests while other clients wait for events.
 
 The 0.17 alpha introduced [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
 
-The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with up to 16 outstanding responses. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
+The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with 16 active slots by default and a configurable limit of 1,024. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
 
 Use [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and the [native scheduler](docs/performance.md) to process files concurrently. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
 
@@ -33,21 +89,28 @@ Console.WriteLine($"Distance: {Math.Sqrt(sum)}");
 
 Save this as `Distance.csxx` and run `csxx run Distance.csxx`. It prints `Distance: 5`.
 
-## Get the preview SDK
+## Try a persistent REST API
 
-Download a platform artifact from a successful [CI run](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml). Extract the artifact and the SDK ZIP inside it. Add the SDK's `bin` directory to your `PATH` or use `./bin/csxx` directly. Each archive contains a host compiler, examples and license notices. The Linux artifact also includes the platform-independent VS Code extension.
+In the first terminal, start the server in a writable directory with a fresh database.
 
-**Cargo is only needed to build the compiler from source.** Compiling CSharpX projects requires Clang 15+ with the system headers and linker. Formatting also needs `clang-format`.
+```sh
+csxx run examples/StoreApi --release -- notes.db 8090
+```
 
-| Host | Tools |
-| --- | --- |
-| macOS | Xcode Command Line Tools |
-| Linux | Clang and a C development environment, e.g. `clang build-essential` on Ubuntu |
-| Windows x64 | LLVM on `PATH` and the Visual Studio C++ Build Tools with the Windows SDK. Use a developer shell. |
+In a second terminal, create a note and submit eight edits against revision one.
 
-Programs that use `System.Net.Http` link libcurl on macOS and Linux or WinHTTP on Windows. On Ubuntu, install `libcurl4-openssl-dev` to build HTTP applications, including Taskbook.
+```sh
+csxx run examples/NotesClient --release -- 8090
+```
 
-Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to choose a tool by path. Run `csxx doctor` to check the installation.
+One edit commits and the other seven receive HTTP 409. Restart the server with the same file and read the note again. Use the printed ID if the database already contained notes.
+
+```sh
+csxx run examples/NotesClient --release -- 8090 1
+curl -sS http://127.0.0.1:8090/health
+```
+
+[StoreApi](examples/StoreApi/README.md) uses GET, POST, PUT and DELETE, a bounded set of asynchronous request handlers, HTTP/1.1 Keep-Alive and SQLite WAL. The service is a local preview. SQLite calls occupy workers, writes serialize and the server has no TLS, authentication or public binding. Use non-sensitive test data.
 
 ## Run the concurrent JSON service
 

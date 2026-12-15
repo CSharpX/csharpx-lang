@@ -22,7 +22,7 @@ struct HttpTransfer {
     Buffer body;
     const char *error;
     long status;
-    int canceled, done;
+    int canceled, done, put, delete_request;
 #ifdef _WIN32
     HINTERNET connection, request;
     wchar_t *header;
@@ -84,7 +84,9 @@ static const char *http_validate(HttpTransfer *t) {
     const Text *method = (Text *)(uintptr_t)t->job->args[0];
     const Text *type = t->type;
     if (!c_string(method)) return "Invalid HTTP method.";
-    if (!strcmp(method->data, "POST")) {
+    t->put = !strcmp(method->data, "PUT");
+    t->delete_request = !strcmp(method->data, "DELETE");
+    if (t->put || !strcmp(method->data, "POST")) {
         if (!t->payload) return "Expected HTTP request content.";
         if (!c_string(type) || !type->bytes || type->bytes > INT32_MAX - 14)
             return "Invalid HTTP content type.";
@@ -92,7 +94,7 @@ static const char *http_validate(HttpTransfer *t) {
             unsigned char byte = (unsigned char)type->data[i];
             if (byte < ' ' || byte > 126) return "Invalid HTTP content type.";
         }
-    } else if (strcmp(method->data, "GET") || t->payload || type) {
+    } else if ((!t->delete_request && strcmp(method->data, "GET")) || t->payload || type) {
         return "Invalid HTTP method.";
     }
     return NULL;
@@ -203,7 +205,9 @@ static void http_begin(HttpTransfer *t, int timeout) {
     t->connection = WinHttpConnect(http_loop.session, parts.lpszHostName, parts.nPort, 0);
     if (!t->connection) goto failed;
     DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
-    t->request = WinHttpOpenRequest(t->connection, t->payload ? L"POST" : L"GET", path, NULL,
+    const wchar_t *method = t->put ? L"PUT" : t->delete_request ? L"DELETE" :
+                            t->payload ? L"POST" : L"GET";
+    t->request = WinHttpOpenRequest(t->connection, method, path, NULL,
                                     WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!t->request || !WinHttpSetTimeouts(t->request, timeout, timeout, timeout, timeout))
         goto failed;
@@ -390,6 +394,8 @@ static void http_begin(HttpTransfer *t, int timeout) {
         HTTP_SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->payload->bytes);
         HTTP_SET(CURLOPT_POSTFIELDS, t->payload->data);
     }
+    if (t->put) HTTP_SET(CURLOPT_CUSTOMREQUEST, "PUT");
+    if (t->delete_request) HTTP_SET(CURLOPT_CUSTOMREQUEST, "DELETE");
 #undef HTTP_SET
     if (curl_multi_add_handle(http_loop.multi, t->easy) == CURLM_OK) t->attached = 1;
     else t->error = "Could not schedule HTTP request.";

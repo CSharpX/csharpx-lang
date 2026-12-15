@@ -35,6 +35,8 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
         "System.Linq".to_owned(),
+        "System.Data".to_owned(),
+        "System.Data.Sqlite".to_owned(),
         "System.Threading".to_owned(),
         "System.Threading.Tasks".to_owned(),
         "System.Threading.Channels".to_owned(),
@@ -424,7 +426,7 @@ impl Resolver<'_> {
     // Built-in read-only properties are immutable typed values. Respect
     // local variables and user types that shadow the imported short names.
     fn builtin_property(&mut self, loc: &Loc, owner: &Expr, name: &str) -> Result<Option<E>> {
-        if !matches!(name, "Get" | "Post" | "UTF8") {
+        if !matches!(name, "Get" | "Post" | "Put" | "Delete" | "UTF8") {
             return Ok(None);
         }
         let Some(path) = path(owner) else {
@@ -441,7 +443,7 @@ impl Resolver<'_> {
             return Ok(None);
         };
         let args = match (ty.as_str(), name) {
-            (stdlib::HTTP_METHOD, "Get" | "Post") => vec![Expr {
+            (stdlib::HTTP_METHOD, "Get" | "Post" | "Put" | "Delete") => vec![Expr {
                 loc: loc.clone(),
                 qualifier: None,
                 kind: E::String(name.to_ascii_uppercase()),

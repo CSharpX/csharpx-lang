@@ -1,0 +1,158 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+namespace CSharpX.Routing;
+
+internal sealed class Endpoint
+{
+    public string Method;
+    public Func<RouteRequest, Task<RouteResult>> Handler;
+    public int Priority;
+    public string[] Names;
+    private string[] literals;
+
+    public Endpoint(string method, string template, Func<RouteRequest, Task<RouteResult>> handler)
+    {
+        if (handler == null) throw new ArgumentNullException("handler");
+        if (template == null || template.Length == 0 || template.Substring(0, 1) != "/" ||
+            template.Contains("?") || template.Contains("#") || template.Contains(" "))
+            throw new ArgumentException("Expected an absolute path without query or fragment.");
+        Method = method;
+        Handler = handler;
+        literals = template.Split("/");
+        Names = new string[literals.Length];
+        if (literals.Length > 31) throw new ArgumentException("At most 30 route segments are allowed.");
+        for (int i = 1; i < literals.Length; i++)
+        {
+            string part = literals[i];
+            if (part == "" && template != "/")
+                throw new ArgumentException("Empty path segments are not allowed.");
+            Priority *= 2;
+            if (!part.Contains("{") && !part.Contains("}"))
+            {
+                Priority++;
+                continue;
+            }
+            if (part.Length < 3 || part.Substring(0, 1) != "{" || part.Substring(part.Length - 1) != "}")
+                throw new ArgumentException("A parameter must occupy an entire path segment.");
+            string name = part.Substring(1, part.Length - 2);
+            for (int j = 0; j < name.Length; j++)
+            {
+                var letter = name.Substring(j, 1);
+                if (!"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".Contains(letter) &&
+                    (j == 0 || !"0123456789".Contains(letter)))
+                    throw new ArgumentException("Invalid parameter name.");
+            }
+            for (int j = 1; j < i; j++)
+                if (Names[j] == name) throw new ArgumentException("Repeated parameter name.");
+            Names[i] = name;
+            literals[i] = null;
+        }
+    }
+
+    public bool SameRoute(Endpoint other)
+    {
+        if (Method != other.Method || literals.Length != other.literals.Length) return false;
+        for (int i = 1; i < literals.Length; i++)
+            if (literals[i] != other.literals[i]) return false;
+        return true;
+    }
+
+    public bool Matches(string[] segments)
+    {
+        if (segments.Length != literals.Length) return false;
+        for (int i = 1; i < segments.Length; i++)
+        {
+            if (literals[i] == null)
+            {
+                if (segments[i] == "") return false;
+            }
+            else if (literals[i] != segments[i]) return false;
+        }
+        return true;
+    }
+}
+
+public sealed class Router
+{
+    private List<Endpoint> endpoints;
+
+    public Router() { endpoints = new List<Endpoint>(); }
+
+    private void Map(string method, string template, Func<RouteRequest, Task<RouteResult>> handler)
+    {
+        var entry = new Endpoint(method, template, handler);
+        foreach (var other in endpoints)
+            if (entry.SameRoute(other)) throw new ArgumentException("Duplicate route for this method.");
+        endpoints.Add(entry);
+    }
+
+    public void MapGet(string template, Func<RouteRequest, Task<RouteResult>> handler)
+        => Map("GET", template, handler);
+
+    public void MapPost(string template, Func<RouteRequest, Task<RouteResult>> handler)
+        => Map("POST", template, handler);
+
+    public void MapPut(string template, Func<RouteRequest, Task<RouteResult>> handler)
+        => Map("PUT", template, handler);
+
+    public void MapDelete(string template, Func<RouteRequest, Task<RouteResult>> handler)
+        => Map("DELETE", template, handler);
+
+    private static Task<RouteResult> BadTarget()
+        => RouteResult.JsonAsync(400, "{\"error\":\"invalid request target\"}");
+
+    public Task<RouteResult> DispatchAsync(string method, string target, string body)
+    {
+        if (target == null || target.Length == 0 || target.Contains("#") || target.Contains(" "))
+            return BadTarget();
+        var parts = target.Split("?");
+        string path = parts[0];
+        var segments = path.Split("/");
+        if (parts.Length > 2 || segments.Length < 2 || segments[0] != "") return BadTarget();
+        var request = new RouteRequest(method, path, body);
+        if (parts.Length == 2 && !request.ParseQuery(parts[1])) return BadTarget();
+
+        // Paths take precedence over verbs. The earliest literal beats a
+        // parameter, even if only the less specific route supports the verb.
+        int priority = -1;
+        Endpoint match = null;
+        bool get = false;
+        bool post = false;
+        bool put = false;
+        bool delete = false;
+        foreach (var entry in endpoints)
+        {
+            if (entry.Priority < priority || !entry.Matches(segments)) continue;
+            if (entry.Priority > priority)
+            {
+                priority = entry.Priority;
+                match = null;
+                get = false;
+                post = false;
+                put = false;
+                delete = false;
+            }
+            if (entry.Method == "GET") get = true;
+            if (entry.Method == "POST") post = true;
+            if (entry.Method == "PUT") put = true;
+            if (entry.Method == "DELETE") delete = true;
+            if (entry.Method == method) match = entry;
+        }
+        if (priority < 0) return RouteResult.JsonAsync(404, "{\"error\":\"route not found\"}");
+        if (match == null)
+        {
+            var methods = new List<string>();
+            if (get) methods.Add("GET");
+            if (post) methods.Add("POST");
+            if (put) methods.Add("PUT");
+            if (delete) methods.Add("DELETE");
+            return RouteResult.MethodNotAllowed(string.Join(", ", methods.ToArray()));
+        }
+        for (int i = 1; i < segments.Length; i++)
+            if (match.Names[i] != null) request.Bind(match.Names[i], segments[i]);
+        var invoke = match.Handler;
+        return invoke(request);
+    }
+}

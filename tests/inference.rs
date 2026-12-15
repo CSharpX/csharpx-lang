@@ -22,6 +22,22 @@ fn profiles(source: &str, expected: &str) {
 }
 
 #[test]
+fn inherited_overloads_method_groups_and_nested_lambda_probes() {
+    profiles(
+        include_str!("compatibility/match/inherited_overloads.csxx"),
+        "9\n42\n5\n4\n7\n248\nitem\n37\n5\n10\nTrue\n5\n11\n1\n",
+    );
+}
+
+#[test]
+fn collection_overloads_preserve_direct_targets_before_sequence_adaptation() {
+    profiles(
+        include_str!("compatibility/match/sequence_targets.csxx"),
+        "5\n10\n4\n5\n16\n4\narray\n5\n5\n0\n3\n1\nbyte\nlong\nlong\nlong\nbyte\nconverted\n42\n",
+    );
+}
+
+#[test]
 fn collection_elements_supply_bounds_before_overload_selection() {
     profiles(
         include_str!("compatibility/match/collection_inference.csxx"),
@@ -248,6 +264,26 @@ static class C {
 fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declarations() {
     let dir = tempfile::tempdir().unwrap();
     for (code, source) in [
+        (
+            "CSXX2008",
+            include_str!("compatibility/reject/ambiguous_shape.csxx"),
+        ),
+        (
+            "CSXX2008",
+            include_str!("compatibility/reject/inherited_ambiguity.csxx"),
+        ),
+        (
+            "CSXX2025",
+            include_str!("compatibility/reject/method_group_widen.csxx"),
+        ),
+        (
+            "CSXX2025",
+            include_str!("compatibility/reject/method_result_widen.csxx"),
+        ),
+        (
+            "CSXX2003",
+            include_str!("compatibility/reject/sequence_values.csxx"),
+        ),
         (
             "CSXX2008",
             include_str!("compatibility/reject/ambiguous_lambda.csxx"),

@@ -21,7 +21,7 @@ struct ListenerOp {
     ListenerPhase phase;
     int64_t deadline;
     const char *error;
-    int slot, index, canceled, done;
+    int slot, index, canceled, done, requests;
     int used, end, received, sent;
     ListenerRequest request;
     char *headers, *body;
@@ -100,7 +100,7 @@ static void listener_progress(ListenerOp *op) {
         op->done = listener_send_some(op, op->body, op->request.length);
         return;
     }
-    if (op->phase == ACCEPTING) {
+    if (op->phase == ACCEPTING && op->fd == NO_SOCKET) {
         struct sockaddr_in address = {0};
         ListenerLength length = sizeof address;
         op->fd = accept(op->sockets->server, (struct sockaddr *)&address, &length);
@@ -113,6 +113,9 @@ static void listener_progress(ListenerOp *op) {
             op->error = "Expected a loopback HTTP connection.";
             return;
         }
+    }
+    if (op->phase == ACCEPTING) {
+        ++op->requests;
         op->headers = malloc(HEADER_LIMIT);
         if (!op->headers) {
             op->error = "Cannot allocate HTTP headers.";
@@ -132,6 +135,10 @@ static void listener_progress(ListenerOp *op) {
         ++op->end;
         op->error = listener_headers(op->headers, op->end, &op->request);
         if (op->error) return;
+        if (op->request.length > op->sockets->max_body) {
+            op->error = "HTTP body exceeds MaxRequestBodyBytes.";
+            return;
+        }
         op->received = op->used - op->end;
         if (op->received > op->request.length) {
             op->error = "Unexpected bytes after HTTP request.";
@@ -158,13 +165,115 @@ static void listener_progress(ListenerOp *op) {
         op->done = op->received == op->request.length;
 }
 
+// Only the reactor owns idle descriptors. Each entry holds a native table
+// reference, no job, worker, managed root or request/response buffer.
+struct IdleConnection {
+    IdleConnection *next, **link, *ready_next;
+    ListenerSockets *sockets;
+    ListenerSocket fd;
+    int64_t deadline;
+    int index, requests, readable;
+};
+
+static IdleConnection *parked;
+
+static void listener_unpark(IdleConnection *idle, ListenerOp *op) {
+    *idle->link = idle->next;
+    if (idle->next) idle->next->link = idle->link;
+    if (op) {
+        op->fd = idle->fd;
+        op->requests = idle->requests;
+    } else CLOSE_SOCKET(idle->fd);
+    --idle->sockets->parked;
+    listener_unref(idle->sockets);
+    free(idle);
+}
+
+static void listener_park(ListenerOp *op) {
+    ListenerSockets *s = op->sockets;
+    if (!op->requests || s->stopped || listener_exiting || s->parked >= s->capacity) return;
+    IdleConnection *idle = calloc(1, sizeof *idle);
+    if (!idle) return; // Reuse is optional even after a successful write.
+    idle->fd = op->fd;
+    op->fd = NO_SOCKET;
+    idle->sockets = s;
+    idle->requests = op->requests;
+    idle->deadline = task_now() + s->idle_ms;
+    idle->index = -1;
+    idle->link = &parked;
+    idle->next = parked;
+    if (parked) parked->link = &idle->next;
+    parked = idle;
+    ++s->parked;
+    ++s->references;
+}
+
+// Classify peers once per poll. The second list is oldest first. A readable
+// peer with no outstanding accept stays off the poll set until a submission
+// wakes us, so pending data cannot spin the loop.
+static void listener_idle_events(ListenerPoll *set, int failed) {
+    int64_t now = task_now();
+    for (IdleConnection *i = parked; i; i = i->next) i->sockets->readable = NULL;
+    for (IdleConnection *i = parked, *next; i; i = next) {
+        next = i->next;
+        ListenerSockets *s = i->sockets;
+        if (failed || listener_exiting || s->stopped || s->references == s->parked ||
+            now >= i->deadline) {
+            listener_unpark(i, NULL);
+            continue;
+        }
+        if (i->index >= 0 && set[i->index].revents) {
+            // EOF between requests is normal. Never deliver it as a failed
+            // GetContextAsync or consume an outstanding accept for it.
+            char byte;
+            int n = (int)recv(i->fd, &byte, 1, MSG_PEEK);
+            if (!n || (n < 0 && !listener_retry())) {
+                listener_unpark(i, NULL);
+                continue;
+            }
+            i->readable = n > 0;
+        }
+        if (i->readable) {
+            i->ready_next = s->readable;
+            s->readable = i;
+        }
+    }
+}
+
+// One failed nonblocking accept drains a listener for this turn. Alternate
+// between new clients and readable peers when both classes have work.
+static void listener_dispatch(ListenerOp *op, int ready) {
+    ListenerSockets *s = op->sockets;
+    if (op->phase == ACCEPTING) {
+        if (ready && !s->drained && (!s->readable || s->prefer_new)) {
+            unlock_pool();
+            listener_progress(op);
+            lock_pool();
+            s->prefer_new = 0;
+            if (op->error || op->phase != ACCEPTING) return;
+            s->drained = 1;
+        }
+        if (!s->readable || s->stopped) return;
+        IdleConnection *idle = s->readable;
+        s->readable = idle->ready_next;
+        listener_unpark(idle, op);
+        s->prefer_new = 1;
+    } else if (!ready) return;
+    unlock_pool();
+    listener_progress(op);
+    lock_pool();
+}
+
 // Publish the reserved job once. The completion worker owns all subsequent
 // managed allocation, exception construction and UTF-8 decoding.
 static void listener_publish(ListenerOp *op) {
     ListenerSockets *sockets = op->sockets;
     if (op->slot >= 0) {
         sockets->reserved[op->slot] = 0;
-        if (op->phase != REPLY) {
+        if (op->phase == REPLY) {
+            if (op->requests) --sockets->parking;
+            if (op->done && !op->error && !op->canceled) listener_park(op);
+        } else {
             if (!--sockets->readers && sockets->stopped) listener_stop_sockets(sockets);
             if (op->done && !op->error && !op->canceled) {
                 sockets->clients[op->slot] = op->fd;
@@ -207,23 +316,24 @@ static void *listener_reactor(void *context) {
             *tail = listener_loop.head;
             listener_loop.head = listener_loop.tail = NULL;
         }
+        listener_idle_events(set, failed);
         if (pool.stopping) {
             unlock_pool();
             break;
         }
+        for (ListenerOp *op = active; op; op = op->next)
+            if (op->phase == ACCEPTING) op->sockets->drained = 0;
         tail = &active;
         while (*tail) {
             ListenerOp *op = *tail;
             if (!op->error) {
                 if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
-                else if (op->sockets->stopped || (listener_exiting && op->phase != REPLY))
+                else if (op->sockets->stopped || listener_exiting)
                     op->error = "HTTP listener is stopped.";
                 else if (task_now() >= op->deadline) op->error = "HTTP listener timed out.";
                 else if (failed) op->error = "HTTP listener socket error.";
-                else if (op->index < 0 || set[op->index].revents) {
-                    unlock_pool();
-                    listener_progress(op);
-                    lock_pool();
+                else {
+                    listener_dispatch(op, op->index < 0 || set[op->index].revents);
                     if (op->sockets->stopped) op->error = "HTTP listener is stopped.";
                 }
             }
@@ -257,6 +367,15 @@ static void *listener_reactor(void *context) {
             listener_poll_reserve(&set, &capacity, count + 1);
             op->index = count;
             set[count++] = (ListenerPoll){fd, events, 0};
+        }
+        for (IdleConnection *i = parked; i; i = i->next) {
+            int64_t left = i->deadline - now;
+            if (timeout < 0 || left < timeout) timeout = left > 0 ? (int)left : 0;
+            i->index = -1;
+            if (i->readable) continue;
+            listener_poll_reserve(&set, &capacity, count + 1);
+            i->index = count;
+            set[count++] = (ListenerPoll){i->fd, LISTENER_IN, 0};
         }
 #ifdef _WIN32
         int n = WSAPoll(set, (ULONG)count, timeout);
@@ -349,7 +468,7 @@ void *csxx_listener_take(void *handle, void *data) {
     Listener *server = live_listener(handle);
     Array *result = data;
     if (!op || !server || op->sockets != server->sockets || !result ||
-        result->length != 5 || result->stride != sizeof(Text *)) FAIL("invalid HTTP completion");
+        result->length != 6 || result->stride != sizeof(Text *)) FAIL("invalid HTTP completion");
     running_job->external_result = NULL;
     Text **parts = (Text **)result->data;
     Listener *client = NULL;
@@ -370,6 +489,11 @@ void *csxx_listener_take(void *handle, void *data) {
             client->slot = op->slot;
             client->timeout = (int32_t)running_job->args[1];
             client->sockets = server->sockets;
+            if (client->sockets->idle_ms && !op->request.close &&
+                op->requests < client->sockets->max_requests) {
+                client->requests = op->requests;
+                parts[5] = parts[0]; // A non-null flag reuses the rooted method text.
+            }
             listener_lock();
             ++client->sockets->references;
             listener_unlock();
@@ -401,6 +525,8 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
     // the job heap. The caller's strings are still private at this point.
     char headers[MEDIA_LIMIT + 256];
     int size = 0;
+    if (!client || client->object.kind != GC_LISTENER || !client->requests)
+        allow &= ~REUSE_RESPONSE;
     const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &size);
     if (error || (token && csxx_cancelled(token))) body = NULL;
     uint64_t args[] = {(uintptr_t)body, (uintptr_t)token, fault, canceled};
@@ -427,6 +553,18 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
     } else {
         op->deadline = task_now() + client->timeout;
         op->sockets = client->sockets;
+        if ((allow & REUSE_RESPONSE) && !error) {
+            // Reserve an idle slot before the first byte reaches the wire.
+            // A full pool must advertise close even for concurrent writes.
+            ListenerSockets *s = op->sockets;
+            if (s->parked + s->parking < s->capacity) {
+                ++s->parking;
+                op->requests = client->requests;
+            } else {
+                op->error = response_headers(status, media, body, allow & ~REUSE_RESPONSE,
+                                              op->headers, (size_t)size, &op->used);
+            }
+        }
         op->slot = client->slot;
         op->fd = op->sockets->clients[op->slot];
         op->sockets->clients[op->slot] = NO_SOCKET;

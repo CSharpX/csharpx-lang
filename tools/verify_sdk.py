@@ -13,6 +13,8 @@ from zipfile import ZipFile
 
 from verify_apps import verify_apps
 from verify_concurrent_api import verify_concurrent_api
+from verify_store_api import verify_store_api, verify_native_client
+from verify_connections import exercise as verify_connections
 
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
@@ -137,8 +139,16 @@ def verify(root):
     verify_payments(root, run)
     verify_apps(root, run)
     run("run", "examples/Channels", "--release", expected="Processed 1000 items, sum 500500\n")
+    for visit in (1, 2):
+        run("run", "examples/Sqlite", "--", "people ★.db", expected=f"sample = {visit}\n")
+    run("build", "examples/StoreApi", "--release")
     run("build", "examples/ConcurrentApi", "--release")
     suffix = ".exe" if os.name == "nt" else ""
+    run("build", "examples/NotesClient", "--release")
+    service = root / "examples/StoreApi/bin/Release" / ("StoreApi" + suffix)
+    verify_store_api(service)
+    verify_native_client(service, root / "examples/NotesClient/bin/Release" / ("NotesClient" + suffix))
+    print("Verified persistent sockets", verify_connections(service, 64, 3, 1, True))
     verify_concurrent_api(root / "examples/ConcurrentApi/bin/Release" / ("ConcurrentApi" + suffix))
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
     run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",

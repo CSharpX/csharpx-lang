@@ -1112,7 +1112,7 @@ fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Resu
     Ok(assign(*target, Some(op), *value, postfix))
 }
 
-fn widens(source: &Type, target: &Type) -> bool {
+pub(crate) fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
         (Byte, Int | Long | Float | Double)
@@ -1187,6 +1187,14 @@ fn common_type(a: &Type, b: &Type) -> Option<Type> {
         return Some(a.clone());
     }
     None
+}
+
+// Contextual inference can inspect primitive operators before generic classes
+// have layouts. Placeholder locals carry only types and never enter the IR.
+pub(crate) fn primitive_binary(loc: &Loc, op: &str, a: &Type, b: &Type) -> Option<Result<Type>> {
+    let primitive = |ty: &Type| ty.printable() && !matches!(ty, Type::Enum(_));
+    (primitive(a) && primitive(b))
+        .then(|| binary(loc, op, local(0, a.clone()), local(1, b.clone())).map(|e| e.ty))
 }
 
 fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {

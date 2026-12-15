@@ -1,0 +1,74 @@
+using System;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+long id = 0;
+if (args.Length < 1 || args.Length > 3 || !int.TryParse(args[0], out var port) ||
+    port < 1 || port > 65535 ||
+    (args.Length > 1 && (!long.TryParse(args[1], out id) || id < 1)) ||
+    (args.Length == 3 && args[2] != "--delete"))
+{
+    Console.Error.WriteLine("Usage: NotesClient PORT [note-id [--delete]]");
+    return 2;
+}
+
+try
+{
+    var client = new HttpClient();
+    string url = $"http://127.0.0.1:{port}/notes";
+    string winner = null;
+    if (id == 0)
+    {
+        var content = new StringContent("{\"text\":\"first draft\"}", Encoding.UTF8, "application/json");
+        var created = await client.PostAsync(url, content);
+        if (created.StatusCode != 201) throw new Exception("Could not create a note.");
+        var note = JsonElement.Parse(created.Body);
+        id = note["id"].GetInt64();
+        long version = note["revision"].GetInt64();
+        if (id < 1 || version != 1) throw new Exception("Unexpected initial note.");
+
+        // All editors start with the same revision. SQLite serializes the
+        // conditional writes. Only the winner can advance that revision.
+        var edits = new Task<HttpResponseMessage>[8];
+        for (int i = 0; i < edits.Length; i++)
+        {
+            string json = $"{{\"text\":\"edit {i}\",\"revision\":{version}}}";
+            edits[i] = client.PutAsync($"{url}/{id}", new StringContent(json, Encoding.UTF8, "application/json"));
+        }
+        var replies = await Task.WhenAll(edits);
+        int conflicts = 0;
+        for (int i = 0; i < replies.Length; i++)
+        {
+            var reply = replies[i];
+            if (reply.StatusCode == 409) conflicts++;
+            else if (reply.StatusCode == 200) winner = $"edit {i}";
+            else throw new Exception($"Unexpected HTTP status {reply.StatusCode}.");
+        }
+        if (winner == null || conflicts != 7) throw new Exception("Expected exactly one successful edit.");
+        Console.WriteLine("8 concurrent edits, 1 committed, 7 conflicts.");
+    }
+
+    var read = await client.GetAsync($"{url}/{id}");
+    var stored = JsonElement.Parse(read.EnsureSuccessStatusCode().Body);
+    long revision = stored["revision"].GetInt64();
+    if (stored["id"].GetInt64() != id ||
+        (winner != null && (revision != 2 || winner != stored["text"].GetString())))
+        throw new Exception("The stored note does not match the committed edit.");
+    Console.WriteLine(read.Body);
+
+    if (args.Length == 3)
+    {
+        var deleted = await client.DeleteAsync($"{url}/{id}?revision={revision}");
+        if (deleted.StatusCode != 204 || (await client.GetAsync($"{url}/{id}")).StatusCode != 404)
+            throw new Exception("Delete failed or the note is still visible.");
+        Console.WriteLine($"Deleted note {id} at revision {revision}.");
+    }
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

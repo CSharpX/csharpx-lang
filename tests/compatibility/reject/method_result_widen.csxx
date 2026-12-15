@@ -1,0 +1,9 @@
+using System;
+
+Func<long> next = Read.Next;
+Console.WriteLine(next());
+
+static class Read
+{
+    public static int Next() => 42;
+}

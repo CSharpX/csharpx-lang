@@ -1,0 +1,296 @@
+// SQLite is optional. Unix builds use the platform header and library.
+// Resolve the Windows system DLL once without searching the working directory
+// or requiring an extra SDK import library. The table is immutable thereafter.
+#ifndef _WIN32
+#include <sqlite3.h>
+#else
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+enum {
+    SQLITE_OK = 0, SQLITE_NOMEM = 7, SQLITE_CANTOPEN = 14, SQLITE_TOOBIG = 18,
+    SQLITE_MISMATCH = 20, SQLITE_MISUSE = 21, SQLITE_RANGE = 25,
+    SQLITE_ROW = 100, SQLITE_DONE = 101, SQLITE_BLOB = 4, SQLITE_NULL = 5,
+    SQLITE_OPEN_READWRITE = 2, SQLITE_OPEN_CREATE = 4, SQLITE_OPEN_FULLMUTEX = 0x10000,
+    SQLITE_LIMIT_LENGTH = 0, SQLITE_LIMIT_SQL_LENGTH = 1
+};
+#define SQLITE_STATIC ((void (*)(void *))0)
+
+#define CSXX_SQLITE_API(F) \
+    F(int, threadsafe, (void)) \
+    F(int, open_v2, (const char *, sqlite3 **, int, const char *)) \
+    F(int, close_v2, (sqlite3 *)) \
+    F(int, busy_timeout, (sqlite3 *, int)) \
+    F(int, limit, (sqlite3 *, int, int)) \
+    F(int, exec, (sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **)) \
+    F(int, prepare_v2, (sqlite3 *, const char *, int, sqlite3_stmt **, const char **)) \
+    F(int, finalize, (sqlite3_stmt *)) \
+    F(int, bind_parameter_count, (sqlite3_stmt *)) \
+    F(const char *, bind_parameter_name, (sqlite3_stmt *, int)) \
+    F(int, bind_null, (sqlite3_stmt *, int)) \
+    F(int, bind_text, (sqlite3_stmt *, int, const char *, int, void (*)(void *))) \
+    F(int, step, (sqlite3_stmt *)) \
+    F(int, column_count, (sqlite3_stmt *)) \
+    F(int, column_type, (sqlite3_stmt *, int)) \
+    F(const unsigned char *, column_text, (sqlite3_stmt *, int)) \
+    F(int, column_bytes, (sqlite3_stmt *, int)) \
+    F(int, stmt_readonly, (sqlite3_stmt *)) \
+    F(int, changes, (sqlite3 *)) \
+    F(int, total_changes, (sqlite3 *)) \
+    F(int64_t, last_insert_rowid, (sqlite3 *)) \
+    F(const char *, errmsg, (sqlite3 *))
+
+#define SQL_SLOT(ret, name, args) static ret (*sqlite3_##name) args;
+CSXX_SQLITE_API(SQL_SLOT)
+#undef SQL_SLOT
+
+static INIT_ONCE sql_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK load_sqlite(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+    (void)once;
+    (void)parameter;
+    (void)context;
+    HMODULE module = LoadLibraryExW(L"winsqlite3.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) return FALSE;
+#define SQL_LOAD(ret, name, args) { \
+        FARPROC address = GetProcAddress(module, "sqlite3_" #name); \
+        if (!address) { FreeLibrary(module); return FALSE; } \
+        memcpy(&sqlite3_##name, &address, sizeof address); \
+    }
+    CSXX_SQLITE_API(SQL_LOAD)
+#undef SQL_LOAD
+    return TRUE;
+}
+#undef CSXX_SQLITE_API
+#endif
+
+enum { SQL_TEXT_LIMIT = 8 * 1024 * 1024, SQL_QUERY_LIMIT = 1024 * 1024, SQL_CELLS = 65536 };
+enum { SQL_EXECUTE, SQL_SCALAR, SQL_QUERY };
+
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    sqlite3 *db;
+} SqliteHandle;
+
+_Static_assert(offsetof(SqliteHandle, db) == offsetof(Instance, data), "SQLite handle ABI mismatch");
+
+typedef struct {
+    int32_t *status;
+    Text **output;
+} SqliteCall;
+
+static SqliteCall sql_call(Array *status, Array *output) {
+    if (!status || status->length != 2 || status->stride != sizeof(int32_t) ||
+        !output || output->length != 1 || output->stride != sizeof(Text *))
+        FAIL("invalid SQLite result slots");
+    SqliteCall call = {(int32_t *)status->data, (Text **)output->data};
+    call.status[0] = call.status[1] = 0;
+    call.output[0] = NULL;
+    return call;
+}
+
+static void sql_error(SqliteCall call, int code, const char *reason) {
+    call.status[0] = code & 255;
+    Text *message = reason ? decode_utf8(reason, (int64_t)strlen(reason), 0) : NULL;
+    call.output[0] = message ? message : csxx_string("SQLite error.", 13);
+}
+
+void *csxx_sqlite_open(void *path, int32_t timeout, void *status, void *output, uint64_t tag) {
+    SqliteCall call = sql_call(status, output);
+    Text *file = path;
+    if (!file || !file->bytes || memchr(file->data, 0, (size_t)file->bytes) ||
+        !strncmp(file->data, "file:", 5)) {
+        sql_error(call, SQLITE_CANTOPEN, "Expected a database file path or :memory:.");
+        return NULL;
+    }
+#ifdef _WIN32
+    if (!InitOnceExecuteOnce(&sql_once, load_sqlite, NULL, NULL)) {
+        sql_error(call, SQLITE_CANTOPEN, "System winsqlite3.dll is unavailable.");
+        return NULL;
+    }
+#endif
+    if (!sqlite3_threadsafe()) {
+        sql_error(call, SQLITE_MISUSE, "SQLite must be built with thread support.");
+        return NULL;
+    }
+    sqlite3 *db = NULL;
+    int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+    int rc = sqlite3_open_v2(file->data, &db, flags, NULL);
+    if (rc == SQLITE_OK) rc = sqlite3_busy_timeout(db, timeout);
+    if (rc == SQLITE_OK) {
+        sqlite3_limit(db, SQLITE_LIMIT_LENGTH, SQL_TEXT_LIMIT);
+        sqlite3_limit(db, SQLITE_LIMIT_SQL_LENGTH, SQL_QUERY_LIMIT);
+        rc = sqlite3_exec(db, "PRAGMA foreign_keys=ON", NULL, NULL, NULL);
+    }
+    if (rc != SQLITE_OK) {
+        sql_error(call, rc, db ? sqlite3_errmsg(db) : "Cannot allocate a SQLite connection.");
+        if (db) sqlite3_close_v2(db);
+        return NULL;
+    }
+    SqliteHandle *handle = allocate(sizeof *handle, GC_SQLITE);
+    handle->class_tag = tag;
+    handle->db = db;
+    return handle;
+}
+
+void csxx_sqlite_close(void *value) {
+    SqliteHandle *handle = value;
+    if (handle && handle->object.kind == GC_SQLITE && handle->db) {
+        sqlite3_close_v2(handle->db);
+        handle->db = NULL;
+    }
+}
+
+static sqlite3 *sql_connection(SqliteHandle *handle) {
+    if (!handle || handle->object.kind != GC_SQLITE || !handle->db)
+        FAIL("invalid SQLite handle");
+    return handle->db;
+}
+
+int64_t csxx_sqlite_last_id(void *value) {
+    return sqlite3_last_insert_rowid(sql_connection(value));
+}
+
+// Statements live entirely inside one native call. Input text is immutable
+// and remains rooted until sqlite3_finalize, so SQLite may borrow its bytes.
+static int sql_bind(SqliteCall call, sqlite3_stmt *stmt, Array *args) {
+    if (sqlite3_bind_parameter_count(stmt) != args->length) {
+        sql_error(call, SQLITE_RANGE, "Expected one parameter per '?' placeholder.");
+        return SQLITE_RANGE;
+    }
+    Text **values = (Text **)args->data;
+    for (int i = 0; i < args->length; ++i) {
+        if (sqlite3_bind_parameter_name(stmt, i + 1)) {
+            sql_error(call, SQLITE_RANGE, "Only anonymous '?' placeholders are supported.");
+            return SQLITE_RANGE;
+        }
+        Text *value = values[i];
+        int rc = value ? sqlite3_bind_text(stmt, i + 1, value->data, value->bytes, SQLITE_STATIC)
+                       : sqlite3_bind_null(stmt, i + 1);
+        if (rc != SQLITE_OK) return rc;
+    }
+    return SQLITE_OK;
+}
+
+static int sql_cell(SqliteCall call, sqlite3_stmt *stmt, int column, Text **slot, int *remaining) {
+    int type = sqlite3_column_type(stmt, column);
+    if (type == SQLITE_NULL) {
+        *slot = NULL;
+        return SQLITE_OK;
+    }
+    if (type == SQLITE_BLOB) {
+        sql_error(call, SQLITE_MISMATCH, "BLOB results require explicit conversion in SQL.");
+        return SQLITE_MISMATCH;
+    }
+    const unsigned char *data = sqlite3_column_text(stmt, column);
+    if (!data) return SQLITE_NOMEM;
+    int count = sqlite3_column_bytes(stmt, column);
+    if (count > *remaining) {
+        sql_error(call, SQLITE_TOOBIG, "SQLite results exceed 8 MiB.");
+        return SQLITE_TOOBIG;
+    }
+    *remaining -= count;
+    *slot = decode_utf8((const char *)data, count, 0);
+    if (!*slot) {
+        sql_error(call, SQLITE_MISMATCH, "Invalid UTF-8 in SQLite result.");
+        return SQLITE_MISMATCH;
+    }
+    return SQLITE_OK;
+}
+
+// Only compiler safepoints can collect. Temporary cell references are copied
+// into an ordinary, traced string matrix before returning to generated code.
+static int sql_query(SqliteCall call, sqlite3_stmt *stmt, Array **result) {
+    Text **cells = NULL;
+    int count = 0, capacity = 0, remaining = SQL_TEXT_LIMIT;
+    // Read the shape after the first step in case a concurrent schema
+    // change required SQLite to recompile the statement.
+    int rc = sqlite3_step(stmt);
+    int columns = sqlite3_column_count(stmt);
+    if ((rc == SQLITE_ROW || rc == SQLITE_DONE) && columns <= 0) {
+        sql_error(call, SQLITE_MISUSE, "Query requires a result set.");
+        return SQLITE_MISUSE;
+    }
+    while (rc == SQLITE_ROW) {
+        if (columns > SQL_CELLS - count) {
+            sql_error(call, SQLITE_TOOBIG, "SQLite results exceed 65536 cells.");
+            rc = SQLITE_TOOBIG;
+            break;
+        }
+        if (count + columns > capacity) {
+            capacity = (count + columns) * 2;
+            if (capacity > SQL_CELLS) capacity = SQL_CELLS;
+            Text **grown = realloc(cells, (size_t)capacity * sizeof *cells);
+            if (!grown) {
+                rc = SQLITE_NOMEM;
+                break;
+            }
+            cells = grown;
+        }
+        for (int i = 0; i < columns; ++i) {
+            rc = sql_cell(call, stmt, i, &cells[count++], &remaining);
+            if (rc != SQLITE_OK) break;
+        }
+        if (rc != SQLITE_OK) break;
+        rc = sqlite3_step(stmt);
+    }
+    if (rc == SQLITE_DONE) {
+        static const int64_t layout[] = {1, 0};
+        *result = csxx_matrix(count / columns, columns, sizeof(Text *), layout);
+        if (count) memcpy((*result)->data, cells, (size_t)count * sizeof *cells);
+        rc = SQLITE_OK;
+    }
+    free(cells);
+    return rc;
+}
+
+void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode,
+                      void *status, void *output) {
+    sqlite3 *db = sql_connection(value);
+    SqliteCall call = sql_call(status, output);
+    Text *sql = command;
+    Array *args = parameters;
+    if (!sql || !args || args->stride != sizeof(Text *) || mode < SQL_EXECUTE || mode > SQL_QUERY)
+        FAIL("invalid SQLite command");
+    if (sql->bytes > SQL_QUERY_LIMIT || memchr(sql->data, 0, (size_t)sql->bytes)) {
+        sql_error(call, SQLITE_MISUSE, "SQL must be at most 1 MiB and contain no NUL.");
+        return NULL;
+    }
+
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    Array *result = NULL;
+    int rc = sqlite3_prepare_v2(db, sql->data, sql->bytes + 1, &stmt, &tail);
+    if (rc == SQLITE_OK) {
+        while (*tail && isspace((unsigned char)*tail)) ++tail;
+        if (!stmt || *tail) {
+            sql_error(call, SQLITE_MISUSE, "Expected a single SQL statement.");
+        } else if ((mode == SQL_EXECUTE) != (sqlite3_column_count(stmt) == 0)) {
+            sql_error(call, SQLITE_MISUSE, "Use Execute for commands and ExecuteScalar or Query for rows.");
+        } else if (mode == SQL_QUERY && !sqlite3_stmt_readonly(stmt)) {
+            sql_error(call, SQLITE_MISUSE, "Query requires a read-only statement.");
+        } else {
+            rc = sql_bind(call, stmt, args);
+        }
+    }
+    if (rc == SQLITE_OK && !call.status[0]) {
+        if (mode == SQL_QUERY) {
+            rc = sql_query(call, stmt, &result);
+        } else {
+            int before = sqlite3_total_changes(db);
+            rc = sqlite3_step(stmt);
+            if (rc == SQLITE_DONE) {
+                if (sqlite3_total_changes(db) != before) call.status[1] = sqlite3_changes(db);
+                rc = SQLITE_OK;
+            } else if (rc == SQLITE_ROW && mode == SQL_SCALAR) {
+                int remaining = SQL_TEXT_LIMIT;
+                rc = sql_cell(call, stmt, 0, call.output, &remaining);
+            }
+        }
+    }
+    // Preserve the first failure before finalize resets the connection error.
+    if (rc != SQLITE_OK && !call.status[0]) sql_error(call, rc, sqlite3_errmsg(db));
+    rc = sqlite3_finalize(stmt);
+    if (rc != SQLITE_OK && !call.status[0]) sql_error(call, rc, sqlite3_errmsg(db));
+    return result;
+}

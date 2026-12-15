@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Threading.Tasks;
+
+namespace CSharpX.Routing;
+
+// All socket handles, the route table and this state machine stay on the
+// caller's heap. Only the handler inputs selected by the app cross to workers.
+internal sealed class RequestSlot
+{
+    public Task<HttpListenerContext> Accept;
+    private HttpListenerResponse response;
+    private Task<RouteResult> handler;
+
+    public Task Begin(HttpListener listener)
+    {
+        Accept = listener.GetContextAsync();
+        return Accept;
+    }
+
+    private Task Send(RouteResult result)
+    {
+        if (result == null) result = Failure();
+        response.StatusCode = result.StatusCode;
+        response.ContentType = result.ContentType;
+        if (result.Allow != null) response.AddHeader("Allow", result.Allow);
+        var writing = response.CloseAsync(result.Body);
+        response = null;
+        return writing;
+    }
+
+    private static RouteResult Failure() => new RouteResult(500, "{\"error\":\"handler failed\"}");
+
+    public Task Dispatch(Router router, HttpListenerContext context, bool last)
+    {
+        Accept = null;
+        response = context.Response;
+        if (last) response.KeepAlive = false;
+        var request = context.Request;
+        try
+        {
+            handler = router.DispatchAsync(request.HttpMethod, request.RawUrl, request.Body);
+            if (handler != null) return handler;
+        }
+        catch (Exception error) {}
+        return Send(Failure());
+    }
+
+    public Task Finish(Task operation)
+    {
+        if (handler == null)
+        {
+            operation.Wait();
+            return null;
+        }
+        RouteResult result;
+        try { result = handler.Result; }
+        catch (Exception error) { result = Failure(); }
+        handler = null;
+        return Send(result);
+    }
+}
+
+public sealed class RouteServer
+{
+    private Router router;
+    private HttpListener listener;
+    private List<RequestSlot> active;
+    private List<Task> pending;
+    private bool limited;
+    private int remaining;
+    private int accepting;
+    private int cursor;
+
+    public RouteServer(HttpListener listener, Router router, int slots, int requestLimit)
+    {
+        if (listener == null || router == null) throw new ArgumentNullException();
+        if (!listener.IsListening) throw new InvalidOperationException("Start the listener first.");
+        if (slots < 1 || slots > listener.MaxConnections || requestLimit < 0)
+            throw new ArgumentOutOfRangeException("Invalid request budget or slot count.");
+        this.listener = listener;
+        this.router = router;
+        limited = requestLimit > 0;
+        remaining = requestLimit;
+        active = new List<RequestSlot>(slots);
+        pending = new List<Task>(slots);
+        while (active.Count < slots && (!limited || remaining > accepting))
+        {
+            var slot = new RequestSlot();
+            pending.Add(slot.Begin(listener));
+            active.Add(slot);
+            accepting++;
+        }
+    }
+
+    // Drain ready stages in circular order. Only the caller awaits a pending
+    // task. Accessing Result or Wait below observes an already completed job.
+    public bool Advance(out Task wait)
+    {
+        wait = null;
+        while (pending.Count > 0)
+        {
+            int scanned = 0;
+            while (scanned < pending.Count && !pending[cursor].IsCompleted)
+            {
+                cursor = (cursor + 1) % pending.Count;
+                scanned++;
+            }
+            if (scanned == pending.Count)
+            {
+                wait = Task.WhenAny(pending);
+                return true;
+            }
+
+            var slot = active[cursor];
+            Task next = null;
+            try
+            {
+                if (slot.Accept != null)
+                {
+                    accepting--;
+                    var context = slot.Accept.Result;
+                    if (limited) remaining--;
+                    next = slot.Dispatch(router, context, limited && remaining == 0);
+                }
+                else next = slot.Finish(pending[cursor]);
+            }
+            catch (HttpListenerException error)
+            {
+                // Only fully decoded requests count toward the budget.
+                // A lost write can follow a committed change. Never retry it.
+            }
+            if (next == null && (!limited || remaining > accepting))
+            {
+                next = slot.Begin(listener);
+                accepting++;
+            }
+            if (next == null)
+            {
+                int last = pending.Count - 1;
+                active[cursor] = active[last];
+                pending[cursor] = pending[last];
+                active.RemoveAt(last);
+                pending.RemoveAt(last);
+                if (cursor == last) cursor = 0;
+            }
+            else
+            {
+                pending[cursor] = next;
+                cursor = (cursor + 1) % pending.Count;
+            }
+        }
+        return false;
+    }
+}

@@ -1,7 +1,9 @@
 # Native loopback HTTP services
 
-[ConcurrentApi](../examples/ConcurrentApi/README.md) runs a concurrent JSON
-service on the 0.18 listener. It accepts multiple requests, computes summaries
+[StoreApi](../examples/StoreApi/README.md) combines [persistent connections](#persistent-connections),
+[route handlers](routing.md) and [native SQLite](sqlite.md) in a local notes service.
+[ConcurrentApi](../examples/ConcurrentApi/README.md) runs an in-memory JSON
+service. It accepts multiple requests, computes summaries
 on workers and publishes events over a bounded [channel](channels.md).
 See [asynchronous requests](#asynchronous-requests) for the programming model.
 
@@ -50,7 +52,7 @@ raw path including any query. No URL decoding takes place.
    Read `context.Request.HttpMethod`, `RawUrl`, `ContentType` and `Body`.
 3. Set `context.Response.StatusCode` and `ContentType`. Defaults are 200
    and `text/plain; charset=utf-8`. Call `Close(string body)` once to send
-   the response and close that connection. Each response uses the timeout
+   the response. By default the connection closes after the reply. Each response uses the timeout
    captured by its own `GetContext()`. The write deadline starts on close.
 4. Declare the listener with `using var server = new HttpListener();` or
    call `Stop()` in a `finally` block. In this preview `Dispose()`, `Close()`
@@ -82,8 +84,8 @@ GET /first
 POST /second
 ```
 
-One listener can retain up to 16 accepted connections with pending
-responses. At capacity, `GetContext()` throws `HttpListenerException`
+By default one listener can retain up to 16 accepted connections with pending
+responses. Configure `MaxConnections` before `Start` to change the limit. At capacity, `GetContext()` throws `HttpListenerException`
 before accepting another connection. Finish a response and try again.
 The OS controls how many additional clients can wait in its listen queue.
 Collection closes an unreachable response socket, but a local reference
@@ -130,8 +132,9 @@ await Task.WhenAll(sending, b.Response.CloseAsync(b.Request.RawUrl));
 - `CloseAsync(string body)` returns `Task`. It captures status, content
   type, optional `Allow` and body at submission. A successful await means
   that the transport accepted the reply. The peer may still disconnect.
-  `AddHeader("Allow", "GET")`, `"POST"` and `"GET, POST"` are supported
-  for method diagnostics. A repeated call replaces this field. Other names
+  For method diagnostics use `AddHeader("Allow", "GET, PUT, DELETE")`.
+  List any nonempty subset of GET, POST, PUT and DELETE in that order,
+  separated by comma and space. A repeated call replaces this field. Other names
   raise `NotSupportedException`. Invalid values raise `HttpListenerException`.
 - Both async methods accept a trailing `CancellationToken`. Cancellation
   wakes the socket loop. Await the canceled task to observe
@@ -147,8 +150,10 @@ await Task.WhenAll(sending, b.Response.CloseAsync(b.Request.RawUrl));
   stopping if their results matter. Pending accepts retain the listening
   socket until the loop has removed it from polling. Await their terminal
   states before trying to bind the same explicit port again. The OS may
-  impose further restrictions. A synchronous accept is rejected
-  while an asynchronous read is pending.
+  impose further restrictions. With reuse disabled a synchronous accept
+  is rejected while an asynchronous read is pending. With reuse enabled
+  both entry points use the same asynchronous queue. Synchronous calls
+  wait on their corresponding operations.
 - One native thread multiplexes listener sockets with `poll` on Unix and
   `WSAPoll` on Windows. No compute thread is needed while waiting for
   socket readiness. Completed requests are decoded on a compute worker.
@@ -164,11 +169,76 @@ body open after the interim 100 response. With only one compute worker,
 other requests can wait for an event, check service health and submit
 a report before that first body arrives.
 
+## Persistent connections
+
+Set the following options before `Start`. Their values are captured at startup.
+Changing them on a running listener only affects its next start.
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `KeepAlive` | `false` | Allow sequential requests on an HTTP/1.1 connection. |
+| `MaxConnections` | 16 | Active slots, from 1 to 1,024. A separate pool holds at most this many idle peers. |
+| `KeepAliveTimeoutMilliseconds` | 15,000 | Positive idle timeout measured from a successful write. |
+| `MaxRequestsPerConnection` | 100 | Positive request budget for a socket, including the initial request. |
+| `MaxRequestBodyBytes` | 8,388,608 | Reject larger declared lengths before the interim 100 response or a separate body allocation. Zero permits only empty bodies. |
+
+```csharp
+using System;
+using System.Net;
+
+using var server = new HttpListener();
+server.KeepAlive = true;
+server.MaxConnections = 32;
+server.MaxRequestBodyBytes = 65536;
+server.Start(0);
+Console.WriteLine($"Listening on http://127.0.0.1:{server.Port}");
+for (int i = 0; i < 2; i++)
+{
+    var ctx = await server.GetContextAsync();
+    if (i == 1) ctx.Response.KeepAlive = false;
+    await ctx.Response.CloseAsync(ctx.Request.RawUrl);
+}
+```
+
+This short example handles two requests in sequence. Use the
+[route server](routing.md) to process several in parallel.
+`Request.KeepAlive` reports eligibility at request completion. This includes
+the listener policy, the request budget and every `Connection: close` token.
+`Response.KeepAlive` starts with that value. A handler can force closure by
+setting it to false. It cannot override a client close or a request limit.
+A full idle pool also causes `Connection: close`. A disconnect after a
+successful write still remains possible.
+
+Idle sockets hold no task, worker, request buffer or managed reference.
+A single reactor watches for data, EOF and idle expiry. It alternates
+between ready peers and fresh connections when both have work. No
+request bytes are parsed for the next operation until a handler reserves
+an accept. A partially received request occupies its slot until completion,
+cancellation or timeout. Budget descriptors for up to twice `MaxConnections`
+plus the listener and process overhead. Check OS descriptor limits, worker
+capacity, memory per body, scheduler limits and actual load before raising
+the cap. The reactor scans its poll set each turn. More slots alone do not
+guarantee higher throughput.
+
+`Stop()` wakes the reactor and retires idle connections. Normal process
+exit cancels outstanding accepts and writes, including abandoned writes
+to non-reading clients. Await response writes before ending the program.
+Use the [connection checks](../tools/verify_connections.py) from a source
+checkout after building StoreApi to exercise both pools.
+
+```sh
+python3 tools/verify_connections.py examples/StoreApi/bin/Release/StoreApi --slots 128 --workers 1 --stress
+```
+
+The test reuses every TCP connection, fills the idle pool, then holds
+all but one upload open after `100 Continue`. It requires the final socket
+to answer a health check before any sender supplies its body.
+
 ## Protocol boundaries
 
-- One request and one response per connection. Only HTTP/1.1 GET
-  and POST, an ASCII request target starting with `/` and one Host header
-  are accepted. A POST needs one decimal Content-Length. A valid POST can
+- One request in progress per connection. Only HTTP/1.1 GET, POST, PUT
+  and DELETE, an ASCII request target starting with `/` and one Host header
+  are accepted. POST and PUT need one decimal Content-Length and can
   request `100-continue`. Chunked bodies and pipelining are unsupported.
 - Headers are limited to 16 KiB, the media type to 1,024 bytes and each
   UTF-8 body to 8 MiB. The transport rejects invalid UTF-8. Lengths on
@@ -176,6 +246,6 @@ a report before that first body arrives.
   be 200 through 599. Codes 204, 205 and 304 require empty bodies.
 - This preview is for local tools and tests. Other local processes may
   connect. It provides no authentication, TLS, general header API, streaming,
-  WebSockets, keep-alive or public network binding. Avoid serving
+  WebSockets or public network binding. Avoid serving
   sensitive data or privileged operations. The API differs from the .NET
   `HttpListener` prefix, stream and asynchronous APIs.

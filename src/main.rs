@@ -152,6 +152,7 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
     let program = analyze(&project, mode)?;
     let used = |name: &str| program.structs.iter().any(|s| s.name == name);
     let features = tools::Runtime {
+        sqlite: used(stdlib::SQLITE_HANDLE),
         streams: used(stdlib::STREAM_HANDLE),
         listener: used(stdlib::LISTENER),
         http: used(stdlib::HTTP_CLIENT),
@@ -161,9 +162,7 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
     };
     let ir = llvm::emit(&program, !options.release && !cfg!(windows));
-    let path = tools::build(&project, &ir, options.release, features)?;
-    eprintln!("Built {}", path.display());
-    Ok(path)
+    tools::build(&project, &ir, options.release, features)
 }
 
 fn execute() -> Result<ExitCode> {
@@ -230,7 +229,8 @@ fn execute() -> Result<ExitCode> {
             );
         }
         Action::Build(options) => {
-            compile(options, false)?;
+            let path = compile(options, false)?;
+            eprintln!("Built {}", path.display());
         }
         Action::Test(build) => {
             let status = Command::new(compile(build, true)?)

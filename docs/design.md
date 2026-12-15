@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.18 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.19 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -79,7 +79,7 @@ A [by-reference argument](../src/sema/references.rs) can point into an object or
 
 [Explicit exceptions](../src/llvm/exceptions.rs) use a thread-local pending object pointer. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. An exception escaping a worker is saved for its waiter. Unhandled exceptions on the main thread terminate at the native entry point. The [fault emitter](../src/llvm/faults.rs) routes selected [native faults](runtime-faults.md) through the same handlers. Native array operations signal failure with a null result so successful accesses skip the pending-pointer load. A caught fault can allocate even if the successful loop body would never allocate. The analysis marks those loops for collection.
 
-The first collection is requested at 1 MiB of managed allocations. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
+The initial allocation threshold is 1 MiB. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
 
 The entry wrapper converts host arguments to a CSharpX string array. Windows uses wide-character argument and file APIs and distinguishes console handles from redirected byte streams. Static C calls use the host ABI and a restricted set of numeric types. The internal layout and function numbering can change between builds. CSharpX source projects rebuild together.
 
@@ -96,6 +96,8 @@ The [native scanner](../runtime/json.c) validates a complete UTF-8 value and cou
 The [type checker](../src/sema/tasks.rs) checks the body of `async Task<T>` as returning `T` while callers receive an opaque task handle. The [LLVM backend](../src/llvm/tasks.rs) generates a launcher and worker entry per target. The launcher evaluates arguments once and passes 64-bit slots plus string, cancellation and shared capture masks to the [native task runtime](../runtime/tasks.c). The runtime copies string bytes before starting the worker. Its initial GC parent frame is null.
 
 The [coroutine emitter](../src/llvm/coroutines.rs) marks methods containing `await` or a library timer for LLVM coroutine splitting. A heap frame retains live values and GC roots across a suspension. The running job records its dependency or deadline before yielding. After the native invocation returns, the scheduler checks completion again under the queue lock. It attaches the waiter to a pending child, adds a timer to a min-heap or queues an already-ready continuation. The executable boundary waits and resumes the entry frame on the initial thread.
+
+Each task launch adds a 64 KiB charge plus its copied argument size to a private pressure counter. At 1 MiB of charges, or after a large completed job graph changes the process-wide generation, the next eligible launch requests a collection. A collection resets this pressure and records the observed generation. This bounds small launch batches at 16 between requests for a poll. Stress mode and normal heap thresholds still trigger independently. The generation is a hint and carries no pointers. A thread reserves 64 object identity hashes at a time. The sweep records its last survivor so returning a graph needs no second walk.
 
 A running job uses thread-local heap pointers, allocation counters, a collection flag and a pending exception. A suspension detaches that state, and the next worker restores it. A collector runs synchronously to completion and cannot suspend with a nonempty mark worklist. A worker collects its heap with its result or pending exception rooted before publishing completion. The worker detaches the surviving graph from its thread-local state before publication. The owner waits for completion before attaching that graph to its own heap. Pool threads can then run unrelated jobs without inheriting managed state. Reachable task handles trace cached references and exceptions. A GC poll can adopt completed results or detach a job whose handle is unreachable. The scheduler disposes of a detached job’s graph after completion. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
 
@@ -127,7 +129,7 @@ The [HTTP library](../stdlib/Http.csxx) validates requests and translates native
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
-The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 16 slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop, which closes it before publishing completion. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
+The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 1–1,024 active slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop. The loop either closes it or retains just an idle descriptor, native table reference, request count and deadline. Only readable connections compete with fresh accepts. A rotating cursor selects active slots. The reactor polls each listening descriptor once per turn and stops attempting accepts on it after the first would-block result. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
 
 The [channel implementation](../runtime/channels.c) shares native data between private endpoint wrappers. Waiting readers and writers use scheduler promises. The same lock serializes delivery, cancellation and completion. Pending operations do not occupy compute workers. A zero-capacity channel pairs a reader and a writer directly. See the [channel guide](channels.md) for restrictions.
 
@@ -158,23 +160,26 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 [Query translation](../src/functional/linq.rs) resolves the element and selector types before requesting a concrete operation in the [sequence library](../stdlib/Linq.csxx). Captured predicates and selectors stay reachable through the sequence. Each enumeration constructs a new cursor. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
 
+The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) gives each handler its own [SQLite connection](sqlite.md) and binds user values to SQL parameters. SQLite calls are synchronous. A conditional write and its conflict check share one transaction.
+
 ## Roadmap
 
-The 0.18 preview is an implementation milestone. The last column records work that remains open.
+The 0.19 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, unsigned bytes, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a concurrent loopback JSON server | Non-seekable streams, additional encodings and kernel completion APIs |
+| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
+| Databases | Native SQLite, transactions, positional parameters and revision checks in StoreApi | Async commands, migrations and pooling |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
 | Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
-| Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
-| Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
+| Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |
+| Memory and C interoperability | [Tracing GC](memory.md), scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
 | Reuse and libraries | Namespaces, generic method inference, constraints, variance, generic virtual dispatch and source libraries | More contextual overloads and additional constraint forms |
 | Functions and queries | Named and multicast delegates, closures, worker lambdas, deferred LINQ, hash grouping, joins and multi-key sorting | Events, general async delegates and asynchronous streams |
 | Dependencies and testing | Local and HTTPS packages, exact pins, source references and native tests | Version resolution, registry and test filtering |
 | Debugging and performance | DWARF lines on Unix hosts, optimization, native regression tests and a comparison benchmark | Local variable inspection, Windows debug metadata and differential tests |
-| Distribution and stability | Host SDK ZIPs, VSIX, language guide and third-party notices | A reviewed specification, compatibility commitments and signed releases |
+| Distribution and stability | Host SDKs, installers, package manifests, VSIX and third-party notices | A reviewed specification, compatibility commitments and signed releases |

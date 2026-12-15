@@ -1,0 +1,55 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+var texts = new List<string> { "three" };
+var numbers = new int[] { 8, 5 };
+Console.WriteLine(Read.Vector(texts, s => s.Length));
+Console.WriteLine(Read.Vector(numbers, n => n * 2));
+Console.WriteLine(Read.Vector(["a", "abcd"], s => s.Length));
+Console.WriteLine(Read.List(texts, s => s.Length));
+Console.WriteLine(Read.List(numbers, n => n * 2));
+Console.WriteLine(Read.List(["a", "abcd"], s => s.Length));
+Console.WriteLine(Read.Empty([]));
+var dogs = new List<Dog> { new Dog() };
+Console.WriteLine(Read.Wide(dogs));
+Console.WriteLine(Read.Mixed(dogs));
+Console.WriteLine(Read.Mixed(new int[0]));
+int calls = 0;
+Console.WriteLine(Read.Vector(Read.Next(ref calls), value => value * 3));
+Console.WriteLine(calls);
+int input = 2;
+Console.WriteLine(Read.Narrow([255]));
+Console.WriteLine(Read.Narrow([1, 300]));
+Console.WriteLine(Read.Narrow([input]));
+Console.WriteLine(Read.Narrow([255 + 1]));
+Console.WriteLine(Read.Narrow([256 - 1]));
+Func<int, string> wrapped = n => Read.Format(n);
+Console.WriteLine(wrapped(3));
+Func<long> next = () => Read.NextValue();
+Console.WriteLine(next());
+
+class Animal { public virtual int Code() => 0; }
+class Dog : Animal { public override int Code() => 5; }
+
+static class Read
+{
+    public static U Vector<T, U>(T[] items, Func<T, U> map) => map(items[items.Length - 1]);
+    public static U Vector<T, U>(IEnumerable<T> items, Func<T, U> map) => map(items.First());
+    public static U List<T, U>(List<T> items, Func<T, U> map) => map(items[items.Count - 1]);
+    public static U List<T, U>(IEnumerable<T> items, Func<T, U> map) => map(items.First());
+    public static string Empty(int[] items) => "array";
+    public static string Empty(IEnumerable<int> items) => "sequence";
+    public static int Wide(IEnumerable<Animal> pets) => pets.First().Code();
+    public static int Mixed(IEnumerable<Animal> pets) => pets.First().Code();
+    public static int Mixed(int[] values) => values.Length;
+    public static string Narrow(List<byte> values) => "byte";
+    public static string Narrow(List<long> values) => "long";
+    public static string Format(long n) => n == 3 ? "converted" : "other";
+    public static int NextValue() => 42;
+    public static List<int> Next(ref int calls)
+    {
+        calls++;
+        return new List<int> { calls, 12 };
+    }
+}

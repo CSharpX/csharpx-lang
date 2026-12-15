@@ -1,0 +1,9 @@
+using System;
+
+Func<int, string> format = Read.Format;
+Console.WriteLine(format(3));
+
+static class Read
+{
+    public static string Format(long n) => n == 3 ? "converted" : "other";
+}

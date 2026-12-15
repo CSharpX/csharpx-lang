@@ -80,10 +80,9 @@ fn check_method(addr: SocketAddr, method: &str, allow: &str) -> String {
     body.to_owned()
 }
 
-#[test]
-fn stalled_response_does_not_block_other_clients_or_prevent_shutdown() {
+fn exercise(source: &str, run: impl FnOnce(SocketAddr)) {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Pressure.csxx"), SERVER).unwrap();
+    fs::write(dir.path().join("Pressure.csxx"), source).unwrap();
     let build = Command::new(env!("CARGO_BIN_EXE_csxx"))
         .current_dir(dir.path())
         .args(["build", "Pressure.csxx", "--release"])
@@ -108,33 +107,198 @@ fn stalled_response_does_not_block_other_clients_or_prevent_shutdown() {
     });
     let port = rx.recv_timeout(TIMEOUT).unwrap().parse().unwrap();
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut held = send(addr, "GET");
-    let mut headers = Vec::new();
-    while !headers.ends_with(b"\r\n\r\n") {
-        assert!(headers.len() < 4096);
-        let mut byte = [0];
-        held.read_exact(&mut byte).unwrap();
-        headers.push(byte[0]);
-    }
-    let headers = String::from_utf8(headers).unwrap();
-    assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert!(headers.contains("Content-Length: 8388608\r\n"));
-
-    assert_eq!(check_method(addr, "GET", "POST"), "use POST");
-    let outcome = check_method(addr, "POST", "GET");
-    if outcome == "buffered" {
-        // The OS accepted every byte before cancellation arrived.
-        let mut body = Vec::new();
-        held.read_to_end(&mut body).unwrap();
-        assert_eq!(body.len(), 1 << 23);
-        assert!(body.iter().all(|&b| b == b'x'));
-    } else {
-        assert_eq!(outcome, "canceled");
-    }
+    run(addr);
     let deadline = Instant::now() + TIMEOUT;
     while child.0.try_wait().unwrap().is_none() {
         assert!(Instant::now() < deadline, "listener did not exit");
         thread::sleep(Duration::from_millis(10));
     }
     assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn stalled_response_does_not_block_other_clients_or_prevent_shutdown() {
+    exercise(SERVER, |addr| {
+        let mut held = send(addr, "GET");
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            assert!(headers.len() < 4096);
+            let mut byte = [0];
+            held.read_exact(&mut byte).unwrap();
+            headers.push(byte[0]);
+        }
+        let headers = String::from_utf8(headers).unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200 "));
+        assert!(headers.contains("Content-Length: 8388608\r\n"));
+
+        assert_eq!(check_method(addr, "GET", "POST"), "use POST");
+        let outcome = check_method(addr, "POST", "GET");
+        if outcome == "buffered" {
+            // The OS accepted every byte before cancellation arrived.
+            let mut body = Vec::new();
+            held.read_to_end(&mut body).unwrap();
+            assert_eq!(body.len(), 1 << 23);
+            assert!(body.iter().all(|&b| b == b'x'));
+        } else {
+            assert_eq!(outcome, "canceled");
+        }
+    });
+}
+
+#[test]
+fn exit_cancels_an_unobserved_write_with_no_explicit_stop() {
+    let mut held = None;
+    exercise(
+        r#"using System;
+using System.Net;
+
+var listener = new HttpListener();
+listener.TimeoutMilliseconds = 60000;
+listener.KeepAlive = true;
+listener.Start(0);
+Console.WriteLine(listener.Port);
+string payload = "x";
+for (int i = 0; i < 23; i++) payload += payload;
+var first = await listener.GetContextAsync();
+first.Response.CloseAsync(payload);
+return 0;
+"#,
+        |addr| held = Some(send(addr, "GET")),
+    );
+    drop(held);
+}
+
+fn check_reply(socket: &mut TcpStream, path: &str, connection: &str, reuse: bool) {
+    write!(
+        socket,
+        "GET /{path} HTTP/1.1\r\nHost: local\r\n{connection}\r\n"
+    )
+    .unwrap();
+    let mut reply = BufReader::new(socket);
+    let mut headers = String::new();
+    loop {
+        assert!(headers.len() < 4096);
+        assert!(reply.read_line(&mut headers).unwrap() > 0);
+        if headers.ends_with("\r\n\r\n") {
+            break;
+        }
+    }
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    let policy = if reuse { "keep-alive" } else { "close" };
+    assert!(
+        headers.contains(&format!("Connection: {policy}\r\n")),
+        "{headers}"
+    );
+    let mut body = vec![0; path.len() + 1];
+    reply.read_exact(&mut body).unwrap();
+    assert_eq!(body, format!("/{path}").as_bytes());
+    if !reuse {
+        assert_eq!(reply.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
+fn parked_sockets_yield_to_new_clients_and_expire_independently() {
+    exercise(
+        r#"using System;
+using System.Net;
+
+using var server = new HttpListener();
+server.MaxConnections = 1;
+server.KeepAlive = true;
+server.KeepAliveTimeoutMilliseconds = 2000;
+server.MaxRequestsPerConnection = 3;
+server.TimeoutMilliseconds = 20000;
+server.Start(0);
+Console.WriteLine(server.Port);
+for (int n = 0; n < 9; n++) {
+    var ctx = await server.GetContextAsync();
+    // A user cannot override the peer's close token or the server's limit.
+    ctx.Response.KeepAlive = ctx.Request.RawUrl != "/decline";
+    await ctx.Response.CloseAsync(ctx.Request.RawUrl);
+}
+return 0;
+"#,
+        |addr| {
+            let open = || {
+                let s = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+                s.set_read_timeout(Some(TIMEOUT)).unwrap();
+                s.set_write_timeout(Some(TIMEOUT)).unwrap();
+                s
+            };
+            let mut first = open();
+            check_reply(&mut first, "first", "", true);
+            // The only handler stays free while this socket is parked. A
+            // full idle pool advertises close before sending the response.
+            check_reply(&mut open(), "second", "", false);
+            check_reply(&mut first, "again", "Connection: Keep-Alive\r\n", true);
+            check_reply(&mut first, "limit", "", false);
+            check_reply(
+                &mut open(),
+                "peer",
+                "Connection: Keep-Alive, \tClOsE\r\n",
+                false,
+            );
+            check_reply(
+                &mut open(),
+                "repeat",
+                "Connection: Close\r\nConnection: keep-alive\r\n",
+                false,
+            );
+            check_reply(&mut open(), "decline", "", false);
+            let mut idle = open();
+            check_reply(&mut idle, "expire", "", true);
+            assert_eq!(idle.read(&mut [0]).unwrap(), 0);
+            check_reply(&mut open(), "after", "Connection: close\r\n", false);
+        },
+    );
+}
+
+#[test]
+fn many_slow_uploads_leave_capacity_for_a_ready_client() {
+    exercise(
+        r#"using System;
+using System.Net;
+using System.Threading.Tasks;
+
+using var server = new HttpListener();
+server.MaxConnections = 1024;
+try { server.MaxConnections = 1025; server.Start(0); return 2; }
+catch (HttpListenerException error) {}
+server.MaxConnections = 128;
+server.KeepAlive = true;
+server.TimeoutMilliseconds = 30000;
+server.Start(0);
+var accepts = new Task<HttpListenerContext>[128];
+for (int i = 0; i < accepts.Length; i++) accepts[i] = server.GetContextAsync();
+Console.WriteLine(server.Port);
+var next = await Task.WhenAny(accepts);
+var ctx = await next;
+if (ctx.Request.RawUrl != "/ready") return 3;
+await ctx.Response.CloseAsync(ctx.Request.RawUrl);
+server.Stop();
+int closed = 0;
+foreach (var operation in accepts) {
+    try { await operation; }
+    catch (HttpListenerException error) { closed++; }
+}
+return closed == 127 ? 0 : 4;
+"#,
+        |addr| {
+            let mut blocked = Vec::new();
+            for _ in 0..96 {
+                let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+                socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+                write!(socket, "PUT /slow HTTP/1.1\r\nHost: local\r\nContent-Length: 10\r\nExpect: 100-continue\r\n\r\n").unwrap();
+                let mut interim = [0; 25];
+                socket.read_exact(&mut interim).unwrap();
+                assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+                blocked.push(socket);
+            }
+            let mut fast = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+            fast.set_read_timeout(Some(TIMEOUT)).unwrap();
+            check_reply(&mut fast, "ready", "Connection: close\r\n", false);
+        },
+    );
 }

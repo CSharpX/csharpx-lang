@@ -1,0 +1,51 @@
+using System;
+
+var reader = new Reader();
+Console.WriteLine(reader.Read("from base", text => text.Length));
+Console.WriteLine(reader.Read(14, n => n * 3));
+Console.WriteLine(reader.Read("three", "third", text => text.Length));
+Console.WriteLine(reader.FromBase());
+Console.WriteLine(Inspect.Map(Inspect.Map("word", reader.Format), s => s.Length));
+Console.WriteLine(Inspect.Map(Inspect.Map(123, reader.Format), n => n * 2));
+Console.WriteLine(Inspect.Map("item", Writer<string>.Echo));
+Func<int, int> identity = Writer<int>.Echo;
+Console.WriteLine(identity(37));
+Console.WriteLine(Inspect.Measure(Inspect.Length));
+Console.WriteLine(Inspect.Measure(x => x.Length + Inspect.Measure(y => y.Length)));
+Console.WriteLine(Inspect.Check(x => x > 3));
+Console.WriteLine(Inspect.Read(x => Inspect.Measure(y => y.Length)));
+int calls = 0;
+Console.WriteLine(Inspect.Measure(x => x.Length + Inspect.Measure(y => y.Length + ++calls)));
+Console.WriteLine(calls);
+
+class ReaderBase<T>
+{
+    public R Read<R>(T value, Func<T, R> map) => map(value);
+    public R Read<R>(T first, T second, Func<T, R> map) => map(second);
+    public virtual string Format(T item) => "base";
+}
+
+class Reader : ReaderBase<string>
+{
+    public int Read(int value, Func<int, int> map) => map(value);
+    public int FromBase() => base.Read("base", text => text.Length);
+    public override string Format(string item) => "derived";
+    public int Format(int item) => item + 1;
+}
+
+static class Writer<T>
+{
+    public static T Echo(T item) => item;
+}
+
+static class Inspect
+{
+    public static R Map<T, R>(T item, Func<T, R> map) => map(item);
+    public static int Length(string value) => value.Length;
+    public static int Measure(Func<string, int> measure) => measure("value");
+    public static int Measure(Func<int, int> measure) => measure(7);
+    public static bool Check(Func<int, bool> predicate) => predicate(4);
+    public static bool Check(Func<string, bool> predicate) => predicate("four");
+    public static int Read(Func<int, int> f) => f(1);
+    public static string Read(Func<string, string> f) => f("two");
+}

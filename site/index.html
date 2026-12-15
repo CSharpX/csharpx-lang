@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>CSharpX — A native systems language with C# syntax</title>
+    <meta name="description" content="Get the CSharpX preview SDK for macOS, Linux or Windows. Write a subset of C# 14 and build native executables with LLVM.">
+    <link rel="icon" href="mark.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="style.css">
+    <script src="site.js" defer></script>
+</head>
+<body id="top">
+    <a class="skip" href="#install">Skip to installation</a>
+    <header class="wrap">
+        <a class="brand" href="#top"><img alt="" src="mark.svg" width="30" height="27"> CSharpX</a>
+        <nav aria-label="Main">
+            <a href="#install">Install</a>
+            <a href="#examples">Examples</a>
+            <a href="#docs">Docs</a>
+            <a class="external" href="https://github.com/CSharpX/csharpx-lang">GitHub</a>
+        </nav>
+    </header>
+    <main>
+        <section class="wrap hero" aria-labelledby="title">
+            <div>
+                <a class="version external" href="https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1">v0.19.0-alpha.1</a>
+                <h1 id="title">CSharp<span>X</span></h1>
+                <p>The familiarity of C#, <span>the control of a systems language.</span></p>
+                <div class="actions">
+                    <a href="#install" class="cta">Install CSharpX <span aria-hidden="true">↓</span></a>
+                    <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/language.md" class="external">Language guide</a>
+                </div>
+            </div>
+            <img src="compiler.svg" width="590" height="484" alt="CSharpX compiles .csxx source through LLVM IR to native code.">
+        </section>
+
+        <section class="pane" id="install" aria-labelledby="start">
+            <div class="wrap">
+                <div class="heading">
+                    <h2 id="start">Get started</h2>
+                    <div class="switch" role="group" aria-label="Choose your platform" hidden>
+                        <button aria-controls="macos">macOS</button>
+                        <button aria-controls="linux">Linux</button>
+                        <button aria-controls="windows">Windows</button>
+                    </div>
+                </div>
+
+                <div class="steps">
+                    <div>
+                        <h3><span>01</span> Install the SDK</h3>
+                        <article id="macos">
+                            <h4>macOS</h4>
+                            <pre><code>brew install csharpx/tap/csharpx</code></pre>
+                            <p>Use Homebrew on Apple Silicon or Intel with Xcode Command Line Tools. A <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/install.md">shell installer</a> is also available.</p>
+                        </article>
+                        <article id="linux">
+                            <h4>Linux</h4>
+                            <pre><code>curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.sh &amp;&amp;
+sh install.sh --with-tools &amp;&amp;
+export PATH="$HOME/.csharpx/bin:$PATH"</code></pre>
+                            <p>On Ubuntu 24.04 x64, run in an empty folder with <code>curl</code> installed. The <code>--with-tools</code> option uses sudo to install build dependencies. <a href="https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.sh">Inspect the script</a>.</p>
+                        </article>
+                        <article id="windows">
+                            <h4>Windows</h4>
+                            <pre><code>Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.ps1 -OutFile install.ps1
+.\install.ps1 -WithLLVM</code></pre>
+                            <p>Run in an empty folder in PowerShell on Windows x64. The installer adds a private copy of LLVM-MinGW (191 MB). <a href="https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.ps1">Inspect the script</a>.</p>
+                        </article>
+                    </div>
+
+                    <div>
+                        <h3><span>02</span> Run your first program</h3>
+                        <pre><code>csxx new HelloWorld
+csxx run HelloWorld</code></pre>
+                        <p>You should see <samp>Hello, CSharpX!</samp> Edit <code>HelloWorld/Program.csxx</code> to change the greeting.</p>
+                    </div>
+                </div>
+
+                <details>
+                    <summary>Download a precompiled SDK instead</summary>
+                    <p>Extract the ZIP, add its <code>bin</code> directory to your PATH and run <code>csxx doctor</code>. For manual installs, check the <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/install.md">Clang and linker requirements</a>.</p>
+                    <div class="downloads">
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-sdk-0.19.0-alpha.1-aarch64-apple-darwin.zip">macOS Apple Silicon</a>
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-sdk-0.19.0-alpha.1-x86_64-apple-darwin.zip">macOS Intel</a>
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-sdk-0.19.0-alpha.1-x86_64-unknown-linux-gnu.zip">Linux x64</a>
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-sdk-0.19.0-alpha.1-x86_64-pc-windows-msvc.zip">Windows x64</a>
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-0.19.0.vsix">VS Code extension</a>
+                        <a href="https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/SHA256SUMS">SHA-256 checksums</a>
+                    </div>
+                </details>
+            </div>
+        </section>
+
+        <section class="wrap examples" id="examples" aria-labelledby="samples">
+            <div>
+                <h2 id="samples">Three ways<br> to make <span>42</span></h2>
+                <p>Replace the contents of <code>HelloWorld/Program.csxx</code> with any sample. Run <code>csxx run HelloWorld</code> again.</p>
+                <div class="switch" role="group" aria-label="Choose a sample" hidden>
+                    <button aria-controls="linq">LINQ</button>
+                    <button aria-controls="tasks">Tasks</button>
+                    <button aria-controls="pointers">Pointers</button>
+                </div>
+            </div>
+            <div>
+                <article id="linq">
+                    <h3>LINQ</h3>
+                    <pre><code><b>using</b> System;
+<b>using</b> System.Linq;
+
+<b>int</b>[] values = [<i>7</i>, <i>12</i>, <i>3</i>, <i>30</i>];
+<b>var</b> even = values.Where(n =&gt; n % <i>2</i> == <i>0</i>);
+
+Console.WriteLine(even.Sum());</code></pre>
+                    <p>Filter an array with a lambda, then <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/functions.md#linq-to-objects">sum the even numbers</a>.</p>
+                </article>
+                <article id="tasks">
+                    <h3>Tasks</h3>
+                    <pre><code><b>using</b> System;
+<b>using</b> System.Threading.Tasks;
+
+<b>var</b> a = Task.Run(() =&gt; <i>19</i>);
+<b>var</b> b = Task.Run(() =&gt; <i>23</i>);
+<b>var</b> pair = <b>await</b> Task.WhenAll(a, b);
+
+Console.WriteLine(pair[<i>0</i>] + pair[<i>1</i>]);</code></pre>
+                    <p>Start two jobs and <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/task-composition.md">await both results</a> in their original order.</p>
+                </article>
+                <article id="pointers">
+                    <h3>Pointers</h3>
+                    <pre><code><b>using</b> System;
+
+<b>int</b> total = <i>7</i>;
+<b>unsafe</b>
+{
+    <b>int</b>* slot = &amp;total;
+    *slot += <i>35</i>;
+}
+Console.WriteLine(total);</code></pre>
+                    <p>Update a local integer through a <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/language.md#storage-and-native-calls">scoped pointer</a>. The runtime still uses garbage collection.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="wrap docs" id="docs" aria-labelledby="learn">
+            <div>
+                <h2 id="learn">Explore CSharpX</h2>
+                <p>CSharpX supports a subset of C# 14 syntax. Its compiler emits LLVM IR directly. Clang links a native executable with a small C runtime. No .NET SDK, CLR or IL is required.</p>
+                <p>The language and runtime are in alpha. Check the <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/compatibility.md">compatibility guide</a> before porting an application.</p>
+            </div>
+            <div class="guides">
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/language.md">Language guide</a>
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/design.md">Compiler design</a>
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/memory.md">Memory management and GC</a>
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/tree/main/editors/vscode">VS Code and language server</a>
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/tree/main/examples/StoreApi">Build a local REST API with SQLite</a>
+                <a class="external" href="https://github.com/CSharpX/csharpx-lang/tree/main/examples">Browse all examples</a>
+            </div>
+        </section>
+    </main>
+    <footer class="wrap">
+        <a class="brand" href="#top"><img alt="" src="mark.svg" width="26" height="23"> CSharpX</a>
+        <a href="https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE">MIT License</a>
+        <a href="https://github.com/CSharpX/csharpx-lang/blob/main/docs/CONTRIBUTING.md">Contribute</a>
+        <a href="https://github.com/CSharpX/csharpx-lang/issues">Issues</a>
+    </footer>
+</body>
+</html>

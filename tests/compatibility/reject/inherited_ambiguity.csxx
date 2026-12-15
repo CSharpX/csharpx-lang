@@ -1,0 +1,13 @@
+using System;
+
+new Derived().Read(x => 1);
+
+class Base
+{
+    public int Read(Func<string, int> f) => f("one");
+    public int Read(Func<int, int> f) => f(1);
+}
+class Derived : Base
+{
+    public int Read(int n, int m) => n + m;
+}

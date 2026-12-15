@@ -14,9 +14,9 @@ public sealed class HttpMethod
 
     public HttpMethod(string method)
     {
-        if (method != "GET" && method != "POST")
+        if (method != "GET" && method != "POST" && method != "PUT" && method != "DELETE")
         {
-            throw new HttpRequestException("Expected GET or POST.");
+            throw new HttpRequestException("Expected GET, POST, PUT or DELETE.");
         }
         Method = method;
     }
@@ -129,6 +129,28 @@ public sealed class HttpClient
         return SendAsync(request, cancellationToken);
     }
 
+    public Task<HttpResponseMessage> PutAsync(string url, StringContent content)
+    {
+        return PutAsync(url, content, null);
+    }
+
+    public Task<HttpResponseMessage> PutAsync(string url, StringContent content, CancellationToken cancellationToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, url);
+        request.Content = content;
+        return SendAsync(request, cancellationToken);
+    }
+
+    public Task<HttpResponseMessage> DeleteAsync(string url)
+    {
+        return DeleteAsync(url, null);
+    }
+
+    public Task<HttpResponseMessage> DeleteAsync(string url, CancellationToken cancellationToken)
+    {
+        return SendAsync(new HttpRequestMessage(HttpMethod.Delete, url), cancellationToken);
+    }
+
     public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
     {
         return SendAsync(request, null);
@@ -160,18 +182,18 @@ public sealed class HttpClient
 
         payload = null;
         media = null;
-        if (request.Method.Method == "POST")
+        if (request.Method.Method == "POST" || request.Method.Method == "PUT")
         {
             if (request.Content == null || request.Content.Body == null)
             {
-                throw new HttpRequestException("POST requires string content.");
+                throw new HttpRequestException(request.Method.Method + " requires string content.");
             }
             payload = request.Content.Body;
             media = request.Content.MediaType + "; charset=utf-8";
         }
         else if (request.Content != null)
         {
-            throw new HttpRequestException("GET does not accept a request body.");
+            throw new HttpRequestException(request.Method.Method + " does not accept a request body.");
         }
     }
 

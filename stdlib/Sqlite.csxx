@@ -1,0 +1,120 @@
+namespace System.Data.Sqlite;
+
+public sealed class SqliteException : System.SystemException
+{
+    public int SqliteErrorCode { get; }
+
+    public SqliteException(string message, int errorCode) : base(message)
+    {
+        SqliteErrorCode = errorCode;
+    }
+}
+
+internal sealed class SqliteHandle
+{
+    private SqliteHandle() {}
+}
+
+public sealed class SqliteConnection : System.IDisposable
+{
+    private string path;
+    private SqliteHandle handle;
+    private bool disposed;
+    // Reuse the native call's result slots on this heap. The runtime
+    // retains neither the arrays nor any pointer to managed text.
+    private int[] status;
+    private string[] output;
+    private string[] empty;
+
+    public int BusyTimeoutMilliseconds { get; set; }
+    public bool IsOpen { get; private set; }
+    public long LastInsertRowId { get; private set; }
+
+    public SqliteConnection(string path)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Length == 0) throw new System.ArgumentException("Expected a database path.");
+        this.path = path;
+        BusyTimeoutMilliseconds = 5000;
+        status = new int[2];
+        output = new string[1];
+        empty = new string[0];
+    }
+
+    private void CheckResult()
+    {
+        if (status[0] != 0)
+        {
+            string error = output[0];
+            output[0] = null;
+            throw new SqliteException(error, status[0]);
+        }
+    }
+
+    private void RequireOpen()
+    {
+        if (disposed) throw new System.ObjectDisposedException("SqliteConnection");
+        if (handle == null) throw new System.InvalidOperationException("Open the database first.");
+    }
+
+    public void Open()
+    {
+        if (disposed) throw new System.ObjectDisposedException("SqliteConnection");
+        if (handle != null) throw new System.InvalidOperationException("Database already open.");
+        if (BusyTimeoutMilliseconds < 0)
+            throw new System.ArgumentOutOfRangeException("BusyTimeoutMilliseconds");
+        handle = Intrinsic.Open(path, BusyTimeoutMilliseconds, status, output);
+        CheckResult();
+        IsOpen = true;
+    }
+
+    public void Close()
+    {
+        if (handle != null)
+        {
+            Intrinsic.Close(handle);
+            handle = null;
+            IsOpen = false;
+            LastInsertRowId = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        Close();
+        disposed = true;
+    }
+
+    private string[,] Run(string sql, string[] parameters, int mode)
+    {
+        RequireOpen();
+        if (sql == null) throw new System.ArgumentNullException("sql");
+        if (parameters == null) throw new System.ArgumentNullException("parameters");
+        string[,] result = Intrinsic.Run(handle, sql, parameters, mode, status, output);
+        CheckResult();
+        LastInsertRowId = Intrinsic.LastInsertRowId(handle);
+        return result;
+    }
+
+    public int Execute(string sql) => Execute(sql, empty);
+
+    public int Execute(string sql, string[] parameters)
+    {
+        Run(sql, parameters, 0);
+        return status[1];
+    }
+
+    public string ExecuteScalar(string sql) => ExecuteScalar(sql, empty);
+
+    public string ExecuteScalar(string sql, string[] parameters)
+    {
+        Run(sql, parameters, 1);
+        string value = output[0];
+        output[0] = null;
+        return value;
+    }
+
+    public string[,] Query(string sql) => Query(sql, empty);
+
+    public string[,] Query(string sql, string[] parameters) => Run(sql, parameters, 2);
+}

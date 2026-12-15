@@ -1,0 +1,40 @@
+class Csharpx < Formula
+  desc "Native compiler and SDK for the CSharpX language"
+  homepage "$repository"
+  version "$version"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "$download/$mac_arm"
+      sha256 "$mac_arm_sha256"
+    end
+    on_intel do
+      url "$download/$mac_intel"
+      sha256 "$mac_intel_sha256"
+    end
+  end
+
+  on_linux do
+    url "$download/$linux"
+    sha256 "$linux_sha256"
+    depends_on arch: :x86_64
+    depends_on "llvm"
+  end
+
+  def install
+    libexec.install Dir["*"]
+    if OS.linux?
+      llvm = Formula["llvm"].opt_bin
+      (bin/"csxx").write_env_script libexec/"bin/csxx", PATH: "#{llvm}:$$PATH"
+    else
+      bin.install_symlink libexec/"bin/csxx"
+    end
+  end
+
+  test do
+    assert_equal "csxx #{version}", shell_output("#{bin}/csxx --version").strip
+    system bin/"csxx", "new", "HelloWorld"
+    assert_equal "Hello, CSharpX!", shell_output("#{bin}/csxx run HelloWorld").strip
+  end
+end

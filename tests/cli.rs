@@ -24,7 +24,8 @@ fn new_check_emit_build_and_run() -> std::io::Result<()> {
     assert!(String::from_utf8_lossy(&ir.stdout).contains("@main("));
     assert!(!app.join("bin").exists());
 
-    success(temp.path(), &["build", "Hello World"]);
+    let build = success(temp.path(), &["build", "Hello World"]);
+    assert!(String::from_utf8_lossy(&build.stderr).contains("Built "));
     assert!(app.join("obj/Debug/Hello World.ll").is_file());
     let binary = app
         .join("bin/Debug/Hello World")
@@ -33,6 +34,7 @@ fn new_check_emit_build_and_run() -> std::io::Result<()> {
     assert_eq!(Command::new(binary).output()?.stdout, hello);
     let release = success(&app, &["run", "--release"]);
     assert_eq!(release.stdout, hello);
+    assert!(!String::from_utf8_lossy(&release.stderr).contains("Built "));
     assert_eq!(fs::read(app.join("obj/Release/Hello World.ll"))?, ir.stdout);
     Ok(())
 }

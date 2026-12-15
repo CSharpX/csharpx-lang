@@ -133,6 +133,8 @@ pub(super) struct Signature {
     pub generics: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub instance: bool,
+    pub depth: usize,
+    pub access: Access,
 }
 
 #[derive(Default)]
@@ -213,6 +215,11 @@ impl Catalog {
                     ..Shape::default()
                 };
                 for m in &c.methods {
+                    // The original slot participates in overload resolution.
+                    // Dispatch to the override happens after selecting it.
+                    if matches!(m.dispatch, Dispatch::Override | Dispatch::SealedOverride) {
+                        continue;
+                    }
                     shape
                         .methods
                         .entry(m.name.clone())
@@ -223,6 +230,8 @@ impl Catalog {
                             generics: m.type_params.clone(),
                             rules: m.rules.clone(),
                             instance: m.instance,
+                            depth: 0,
+                            access: m.access,
                         });
                 }
                 catalog.classes.insert(c.name.clone(), shape);
@@ -236,13 +245,13 @@ impl Catalog {
     fn hierarchy<'a>(
         &'a self,
         owner: &Type,
-    ) -> impl Iterator<Item = (&'a Shape, HashMap<String, Type>)> {
+    ) -> impl Iterator<Item = (&'a str, &'a Shape, HashMap<String, Type>)> {
         let mut next = Some(owner.clone());
         let mut seen = HashSet::new();
         std::iter::from_fn(move || {
             let ty = next.take()?;
             let (id, args) = parts(&ty)?;
-            let shape = self.classes.get(id)?;
+            let (decl, shape) = self.classes.get_key_value(id)?;
             if seen.len() >= 128 || !seen.insert(id.to_owned()) {
                 return None;
             }
@@ -263,13 +272,13 @@ impl Catalog {
                     next = Some(base);
                 }
             }
-            Some((shape, map))
+            Some((decl.as_str(), shape, map))
         })
     }
 
     fn projection(&self, ty: &Type, target: &str) -> Option<Type> {
         let mut found = None;
-        for (shape, map) in self.hierarchy(ty) {
+        for (_, shape, map) in self.hierarchy(ty) {
             for parent in &shape.bases {
                 if parts(parent).is_some_and(|(n, _)| n == target) {
                     let concrete = substitute(parent, &map);
@@ -307,6 +316,14 @@ impl Catalog {
         }
         if depth >= 128 {
             return false;
+        }
+        if let Some((stdlib::SEQUENCE, [item])) = parts(to)
+            && let Some(source) = arguments::adapted_item(from)
+        {
+            return source == item
+                || self.reference(source)
+                    && self.reference(item)
+                    && self.implicit(source, item, depth + 1);
         }
         let Some((source, original)) = parts(from) else {
             return common(Some(from.clone()), Some(to.clone())).as_ref() == Some(to);
@@ -486,30 +503,58 @@ impl Catalog {
             return Some(*t.clone());
         }
         self.hierarchy(owner)
-            .find_map(|(shape, map)| Some(substitute(shape.fields.get(id)?, &map)))
+            .find_map(|(_, shape, map)| Some(substitute(shape.fields.get(id)?, &map)))
+    }
+
+    pub fn base(&self, owner: &Type) -> Option<Type> {
+        let (_, shape, map) = self.hierarchy(owner).next()?;
+        let base = shape.bases.first()?;
+        let (name, _) = parts(base)?;
+        (!self.classes.get(name)?.interface).then(|| substitute(base, &map))
     }
 
     pub fn methods(&self, owner: &Type, id: &str) -> Vec<Signature> {
-        let Some((methods, map)) = self
-            .hierarchy(owner)
-            .find_map(|(shape, map)| Some((shape.methods.get(id)?, map)))
-        else {
-            return vec![];
-        };
-        let mut result = methods.clone();
-        if !map.is_empty() {
-            for sig in &mut result {
-                let mut map = map.clone();
-                map.retain(|k, _| !sig.generics.contains(k));
-                for param in &mut sig.params {
-                    *param = substitute(param, &map);
+        self.overloads(owner, id, None)
+    }
+
+    // A derived declaration only hides applicable base overloads once
+    // arity, constraints, argument conversions and lambda bodies are known.
+    pub fn overloads(&self, owner: &Type, id: &str, caller: Option<&str>) -> Vec<Signature> {
+        let mut result = vec![];
+        for (depth, (decl, shape, map)) in self.hierarchy(owner).enumerate() {
+            if depth > 0 && id == "<ctor>" {
+                break;
+            }
+            let Some(methods) = shape.methods.get(id) else {
+                continue;
+            };
+            for method in methods {
+                if let Some(caller) = caller
+                    && !method.access.visible()
+                    && decl != caller
+                    && !(method.access == Access::Protected
+                        && self
+                            .hierarchy(&Type::Struct(caller.into()))
+                            .any(|(name, _, _)| name == decl))
+                {
+                    continue;
                 }
-                sig.result = substitute(&sig.result, &map);
-                for rule in &mut sig.rules {
-                    for bound in &mut rule.bounds {
-                        *bound = substitute(bound, &map);
+                let mut sig = method.clone();
+                sig.depth = depth;
+                if !map.is_empty() {
+                    let mut map = map.clone();
+                    map.retain(|k, _| !sig.generics.contains(k));
+                    for param in &mut sig.params {
+                        *param = substitute(param, &map);
+                    }
+                    sig.result = substitute(&sig.result, &map);
+                    for rule in &mut sig.rules {
+                        for bound in &mut rule.bounds {
+                            *bound = substitute(bound, &map);
+                        }
                     }
                 }
+                result.push(sig);
             }
         }
         result

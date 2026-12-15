@@ -170,6 +170,7 @@ impl Context<'_> {
             lambda,
             Some(&named("System.Comparison#1", vec![ty.clone()])),
             None,
+            false,
         )?;
         Ok(out)
     }
@@ -327,7 +328,7 @@ impl Context<'_> {
             is_static: true,
         };
         let mut lambda = expr(at, E::Null);
-        self.lambda(&mut lambda, identity, None, None)?;
+        self.lambda(&mut lambda, identity, None, None, false)?;
         Ok(lambda)
     }
 

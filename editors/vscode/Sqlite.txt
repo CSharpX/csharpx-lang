@@ -1,0 +1,26 @@
+// SQLite subset for CSharpX editor navigation.
+namespace System.Data.Sqlite
+{
+    public sealed class SqliteConnection : System.IDisposable
+    {
+        public SqliteConnection(string path);
+        public int BusyTimeoutMilliseconds { get; set; }
+        public bool IsOpen { get; private set; }
+        public long LastInsertRowId { get; private set; }
+        public void Open();
+        public void Close();
+        public void Dispose();
+        public int Execute(string sql);
+        public int Execute(string sql, string[] parameters);
+        public string ExecuteScalar(string sql);
+        public string ExecuteScalar(string sql, string[] parameters);
+        public string[,] Query(string sql);
+        public string[,] Query(string sql, string[] parameters);
+    }
+
+    public sealed class SqliteException : System.SystemException
+    {
+        public SqliteException(string message, int errorCode);
+        public int SqliteErrorCode { get; }
+    }
+}

@@ -1,4 +1,4 @@
-# CSharpX 0.18 preview language guide
+# CSharpX 0.19 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -449,25 +449,32 @@ catch (HttpRequestException error)
 }
 ```
 
-- `Send(request)` follows the synchronous [HttpClient.Send](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.send?view=net-10.0) calling style. CSharpX adds `client.Get(url)` and `client.Post(url, content)` as shortcuts. The supported methods are `HttpMethod.Get` and `HttpMethod.Post`.
-- `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET has no body and POST requires a non-null string.
+- `Send(request)` follows the synchronous [HttpClient.Send](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.send?view=net-10.0) calling style. CSharpX adds `client.Get(url)` and `client.Post(url, content)` as shortcuts. The supported methods are `HttpMethod.Get`, `HttpMethod.Post`, `HttpMethod.Put` and `HttpMethod.Delete`.
+- `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET and DELETE take no body. POST and PUT require a non-null string.
 - `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
 - Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
 - `TimeoutMilliseconds` must be positive and defaults to 30000. The request deadline starts at submission and covers reading the response. The preview has no streaming, custom headers or automatic retries by CSharpX.
-- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. Each also accepts a trailing `CancellationToken`. One completion loop drives libcurl multi or asynchronous WinHTTP. Outstanding transfers require no compute worker. A synchronous system resolver can still block a libcurl loop. See the [concurrent HTTP example](tasks.md#http-and-json).
+- `GetAsync(url)`, `PostAsync(url, content)`, `PutAsync(url, content)`, `DeleteAsync(url)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. Each also accepts a trailing `CancellationToken`. One completion loop drives libcurl multi or asynchronous WinHTTP. Outstanding transfers require no compute worker. A synchronous system resolver can still block a libcurl loop. See the [concurrent HTTP example](tasks.md#http-and-json).
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 
 ## Local HTTP server
 
-`System.Net.HttpListener` handles HTTP/1.1 GET and POST on `127.0.0.1`.
-Use `Start(0)` to select a free port and `Stop()` to release it. Up to
-16 slots can be accepting, waiting for a reply or writing at once.
+`System.Net.HttpListener` handles HTTP/1.1 GET, POST, PUT and DELETE on `127.0.0.1`.
+Use `Start(0)` to select a free port and `Stop()` to release it. Set
+`MaxConnections` (1–1,024 active slots, default 16) and `KeepAlive`
+(default false) before starting. Idle reusable sockets have a separate
+pool with the same capacity.
 `await server.GetContextAsync()` returns a complete request.
 `await context.Response.CloseAsync(body)` sends a response. Both also
 accept a final cancellation token. Use multiple pending accepts to handle
 slow clients independently. `GetContext()` and `Close(body)` are synchronous. The [API guide](http-server.md) describes framing, timeouts,
 error handling and differences from the .NET surface.
+
+The [routing library](routing.md) binds path templates and query parameters to
+delegates. The [notes service](../examples/StoreApi/README.md) stores revisions using
+`System.Data.Sqlite`. See the [database guide](sqlite.md) for parameter binding,
+connections, transaction handling and result limits.
 
 ## Storage and native calls
 

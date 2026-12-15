@@ -1,6 +1,7 @@
 # Asynchronous HTTP
 
-`HttpClient.GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)`
+`HttpClient.GetAsync(url)`, `PostAsync(url, content)`, `PutAsync(url, content)`,
+`DeleteAsync(url)` and `SendAsync(request)`
 return `Task<HttpResponseMessage>`. Each also accepts a trailing
 `CancellationToken`. Start several requests before awaiting them to let
 them overlap. This example starts two GETs and cancels the second if it
@@ -65,7 +66,7 @@ failed under that emulator. Run them on Windows to check native behavior.
 - A token canceled before submission prevents a valid request from being
   sent. During a transfer the loop checks the flag between transport events
   and limits its polling wait to 10 ms. Closing the local request cannot
-  undo a POST already received by the server. Awaiting a canceled request
+  undo a change already committed by the server. Awaiting a canceled request
   throws `OperationCanceledException`. Cancellation after completion has no
   effect on the published outcome.
 - `TimeoutMilliseconds` defaults to 30,000. The deadline starts at submission
@@ -79,9 +80,11 @@ failed under that emulator. Run them on Windows to check native behavior.
   collection of URLs. Each request needs memory for its snapshot, response
   and native transport state, and OS connection limits still apply.
 - `Get`, `Post`, `Send`, `.Result` and `.Wait()` wait synchronously.
-  The [local listener](http-server.md) remains synchronous. The client
-  supports [buffered text GET and POST](language.md#http-client) without
-  streaming or automatic redirects.
+  The [local listener](http-server.md) also has asynchronous entry points.
+  [Send](language.md#http-client) accepts `HttpMethod.Get`, `Post`, `Put`
+  and `Delete`. Supply a text body for POST and PUT. GET and DELETE
+  require no content. The client has no streaming or automatic redirects.
+  The [notes client](../examples/NotesClient/README.md) uses all four verbs.
 
 ## Regression checks
 

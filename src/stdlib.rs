@@ -33,6 +33,10 @@ pub const STREAM_HANDLE: &str = "System.IO.StreamHandle";
 pub const MEMORY_STREAM: &str = "System.IO.MemoryStream";
 const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREAM];
 
+pub const SQLITE: &str = "System.Data.Sqlite.SqliteConnection";
+pub const SQLITE_HANDLE: &str = "System.Data.Sqlite.SqliteHandle";
+const SQLITE_TYPES: &[&str] = &[SQLITE, SQLITE_HANDLE, "System.Data.Sqlite.SqliteException"];
+
 pub const LISTENER: &str = "System.Net.HttpListener";
 pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
 pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
@@ -141,6 +145,7 @@ pub fn types() -> HashSet<String> {
             .chain(JSON_TYPES)
             .chain(LISTENER_TYPES)
             .chain(STREAM_TYPES)
+            .chain(SQLITE_TYPES)
             .chain(FAULT_TYPES)
             .copied(),
     )
@@ -227,6 +232,7 @@ pub fn file_mode() -> Result<&'static crate::ast::Type> {
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
+    let sqlite = SQLITE_TYPES.iter().any(|name| required.contains(*name));
     let streams = STREAM_TYPES.iter().any(|name| required.contains(*name));
     let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
@@ -255,6 +261,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             DISPOSABLE,
             "stdlib/Disposable.csxx",
             include_str!("../stdlib/Disposable.csxx"),
+        ),
+        (
+            SQLITE,
+            "stdlib/Sqlite.csxx",
+            include_str!("../stdlib/Sqlite.csxx"),
         ),
         (
             STREAM,
@@ -336,6 +347,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || name == EXCEPTION && FAULT_TYPES.iter().any(|ty| required.contains(*ty))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
+            || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
             || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
             || channels && name == CHANNEL
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)

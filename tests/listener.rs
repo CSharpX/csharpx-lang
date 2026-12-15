@@ -207,6 +207,9 @@ fn listener_ownership_is_private() {
     for body in [
         "var handle = new ListenerHandle();",
         "var server = new HttpListener(); server.Port = 9000;",
+        "new HttpListener().GetContext().Request.KeepAlive = true;",
+        "var listener = new HttpListener(); listener.KeepAlive = 1;",
+        "var listener = new HttpListener(); listener.MaxConnections = false;",
         "var server = new HttpListener(); server.IsListening = true;",
         "var server = new HttpListener(); var owned = server.handle;",
         "var server = new HttpListener(); var handle = server.GetContext().Response.connection;",

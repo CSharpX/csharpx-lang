@@ -9,12 +9,40 @@ use std::{
 };
 use tempfile::{NamedTempFile, tempdir, tempdir_in};
 
+const MINGW_CLANG: &str = "x86_64-w64-mingw32-clang.exe";
+
+// The Windows installer can place a private LLVM-MinGW next to the SDK's
+// bin directory. Only look relative to the installed compiler, never the project.
+fn sdk_tool(exe: &Path, name: &str) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    let path = bin.parent()?.join("toolchain/bin").join(match name {
+        "clang" => MINGW_CLANG,
+        "clang-format" => "clang-format.exe",
+        _ => return None,
+    });
+    path.is_file().then_some(path)
+}
+
 fn tool(variable: &str, default: &str) -> Command {
-    Command::new(env::var_os(variable).unwrap_or_else(|| default.into()))
+    if let Some(path) = env::var_os(variable) {
+        return Command::new(path);
+    }
+    if cfg!(all(windows, target_arch = "x86_64"))
+        && let Some(path) = env::current_exe()
+            .ok()
+            .and_then(|exe| sdk_tool(&exe, default))
+    {
+        return Command::new(path);
+    }
+    Command::new(default)
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct Runtime {
+    pub sqlite: bool,
     pub streams: bool,
     pub listener: bool,
     pub http: bool,
@@ -52,7 +80,14 @@ fn link(
     if features.streams {
         runtime.write_all(b"#define CSXX_STREAMS 1\n")?;
     }
+    if features.sqlite {
+        runtime.write_all(b"#define CSXX_SQLITE 1\n")?;
+    }
     runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
+    if features.sqlite {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/sqlite.c"))?;
+    }
     if features.streams {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/streams.c"))?;
@@ -94,6 +129,12 @@ fn link(
         runtime.write_all(include_bytes!("../runtime/http.c"))?;
     }
     let mut clang = tool("CSXX_CLANG", "clang");
+    // csxx can be built with MSVC while the generated program targets MinGW.
+    let mingw = cfg!(windows)
+        && (cfg!(target_env = "gnu")
+            || Path::new(clang.get_program())
+                .file_name()
+                .is_some_and(|n| n == MINGW_CLANG));
     if (features.tasks || features.queue) && cfg!(unix) {
         clang.arg("-pthread");
     }
@@ -112,14 +153,14 @@ fn link(
         .arg(runtime.path())
         .args(sources);
     if features.listener && cfg!(windows) {
-        if cfg!(target_env = "msvc") {
+        if !mingw {
             clang.args(["-Xlinker", "ws2_32.lib"]);
         } else {
             clang.arg("-lws2_32");
         }
     }
     if features.http {
-        if cfg!(all(windows, target_env = "msvc")) {
+        if cfg!(windows) && !mingw {
             clang.args(["-Xlinker", "winhttp.lib"]);
         } else if cfg!(windows) {
             clang.arg("-lwinhttp");
@@ -130,7 +171,10 @@ fn link(
     if cfg!(target_os = "linux") {
         clang.arg("-lm");
     }
-    if cfg!(all(windows, target_env = "gnu")) {
+    if features.sqlite && cfg!(unix) {
+        clang.arg("-lsqlite3");
+    }
+    if mingw {
         clang.arg("-lshell32");
     }
     let status = clang
@@ -203,7 +247,12 @@ pub fn doctor() -> Result<()> {
         ("CSXX_CLANG", "clang"),
         ("CSXX_CLANG_FORMAT", "clang-format"),
     ] {
-        match tool(variable, name).arg("--version").output() {
+        let mut command = tool(variable, name);
+        println!(
+            "{name} path: {}",
+            Path::new(command.get_program()).display()
+        );
+        match command.arg("--version").output() {
             Ok(info) if info.status.success() => println!(
                 "{}",
                 String::from_utf8_lossy(&info.stdout)
@@ -286,4 +335,26 @@ pub fn format(project: &Project, check: bool) -> Result<()> {
         eprintln!("Formatted {}", path.display());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_toolchain_requires_the_sdk_layout_and_exact_tools() -> Result<()> {
+        let root = tempdir()?;
+        let exe = root.path().join("bin/csxx.exe");
+        let tools = root.path().join("toolchain/bin");
+        fs::create_dir_all(&tools)?;
+        assert_eq!(sdk_tool(&exe, "clang"), None);
+        for (name, file) in [("clang", MINGW_CLANG), ("clang-format", "clang-format.exe")] {
+            let expected = tools.join(file);
+            fs::write(&expected, b"")?;
+            assert_eq!(sdk_tool(&exe, name), Some(expected));
+            assert_eq!(sdk_tool(&root.path().join("other/csxx.exe"), name), None);
+        }
+        assert_eq!(sdk_tool(&exe, "unrelated"), None);
+        Ok(())
+    }
 }

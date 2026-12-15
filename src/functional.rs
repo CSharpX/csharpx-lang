@@ -148,6 +148,18 @@ impl Binding {
     }
 }
 
+// Divide the speculative work available to a nested call across competing
+// targets. A deep chain of ambiguous lambdas must not multiply indefinitely.
+const PROBE_BUDGET: usize = 64;
+
+fn check_group_conversion(at: &Loc, actual: &Type, target: &Type) -> Result<()> {
+    ensure!(
+        !crate::sema::widens(plain(actual), plain(target)),
+        "{at}: error CSXX2025: numeric conversion from '{actual}' to '{target}' in a method group requires an explicit lambda"
+    );
+    Ok(())
+}
+
 struct Context<'a> {
     catalog: &'a Catalog,
     generated: &'a mut Vec<Class>,
@@ -156,7 +168,8 @@ struct Context<'a> {
     type_params: &'a [String],
     linq: bool,
     in_lambda: bool,
-    probing: bool,
+    forwarding: bool,
+    probe_budget: usize,
     result: Option<Type>,
     observed: Option<Type>,
     vars: HashMap<String, Binding>,
@@ -186,7 +199,8 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 type_params: &[],
                 linq,
                 in_lambda: false,
-                probing: false,
+                forwarding: false,
+                probe_budget: PROBE_BUDGET,
                 observed: None,
                 result: None,
                 vars: HashMap::new(),
@@ -231,7 +245,8 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     type_params: &params,
                     linq,
                     in_lambda: false,
-                    probing: false,
+                    forwarding: false,
+                    probe_budget: PROBE_BUDGET,
                     observed: None,
                     result: Some(method.result().clone()),
                     vars: HashMap::new(),

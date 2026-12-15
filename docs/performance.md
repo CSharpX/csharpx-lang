@@ -5,6 +5,40 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## SQLite, connection reuse and task GC in 0.19
+
+Build a Release compiler or use its absolute path from an extracted SDK.
+The task comparison also needs a 0.18 compiler. On Windows, append `.exe`
+to the paths of native executables.
+
+```sh
+python3 benchmarks/task_gc.py --baseline /path/to/0.18/bin/csxx --compiler target/release/csxx --output target/gc.json
+python3 benchmarks/store_api.py --compiler target/release/csxx --clients 64 --slots 128 --records 256 --output target/store.json
+target/release/csxx build examples/StoreApi --release
+python3 tools/verify_connections.py examples/StoreApi/bin/Release/StoreApi --slots 128 --workers 1 --stress
+python3 tools/verify_connections.py examples/StoreApi/bin/Release/StoreApi --slots 1024 --rounds 8
+```
+
+- [Task GC](../benchmarks/task_gc.py) retains 8,192 objects across 4,096
+  sequential awaits and checks every result and retained field. It runs
+  the same Release program with one worker, one warm-up and six alternating
+  measured rounds per compiler. The reported GC counters cover the managed
+  main heap only. The timing includes startup, validation and exit.
+  Use this workload to assess the cost of repeatedly scanning live objects.
+- [StoreApi](../benchmarks/store_api.py) alternates explicit close and
+  Keep-Alive in one Release build. The command above runs six rounds
+  with 64 clients, 128 slots and four workers. Each round per mode starts
+  with a fresh database, warms up with 256 requests and measures 1,024
+  operations. Each record requires POST, PUT, GET and DELETE. The script
+  checks every response, socket reuse and SQLite integrity. It includes
+  the time to read each generated ID. Local storage and client scheduling
+  can dominate this workload. Compare both latency and socket counts.
+- [Connection checks](../tools/verify_connections.py) exercise concurrent
+  open sockets, idle pool capacity and blocked senders. They verify behavior
+  independently of timing. The largest run needs enough descriptor capacity
+  in both processes. It uses the health endpoint for the repeated requests.
+  See the [listener guide](http-server.md#persistent-connections) for limits.
+
 ## Concurrent services and task groups in 0.18
 
 Build a Release compiler or pass a path to an extracted SDK. Use a quiet

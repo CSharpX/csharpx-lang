@@ -39,7 +39,9 @@ impl Context<'_> {
                 E::Call(id.clone(), args)
             }
             E::Member(base, id) => {
-                if let Some(s) = dotted(base)
+                if matches!(base.kind, E::TypeName(_)) {
+                    E::Invoke(base.clone(), id.clone(), args)
+                } else if let Some(s) = dotted(base)
                     && !self.vars.contains_key(s.split('.').next().unwrap())
                     && (self.catalog.known(&s)
                         || matches!(
@@ -87,14 +89,18 @@ impl Context<'_> {
         };
         let (key, target_expr) = match &lambda.body.kind {
             S::Return(Some(Expr {
-                kind: E::Invoke(_, id, _),
+                kind: E::Invoke(base, id, _),
                 ..
             })) => {
-                let ty = &receiver.as_ref().unwrap().0;
-                (
-                    format!("{ty}.{id}"),
-                    Some(member(expr(&at, E::This), "#receiver")),
-                )
+                if let E::TypeName(ty) = &base.kind {
+                    (format!("{ty}.{id}"), None)
+                } else {
+                    let ty = &receiver.as_ref().unwrap().0;
+                    (
+                        format!("{ty}.{id}"),
+                        Some(member(expr(&at, E::This), "#receiver")),
+                    )
+                }
             }
             S::Return(Some(Expr {
                 kind: E::Call(id, _),
@@ -113,7 +119,7 @@ impl Context<'_> {
             })) => (id.clone(), None),
             _ => unreachable!(),
         };
-        let ty = self.lambda(e, lambda, Some(target), receiver)?;
+        let ty = self.lambda(e, lambda, Some(target), receiver, true)?;
         let c = self.generated.last_mut().unwrap();
         c.methods.truncate(1);
         super::multicast::metadata(c, &ty, key, target_expr, false);
@@ -126,6 +132,7 @@ impl Context<'_> {
         mut l: Lambda,
         expected: Option<&Type>,
         receiver: Option<(Type, Expr)>,
+        forwarding: bool,
     ) -> Result<Type> {
         let at = &e.loc;
         let signature = expected.and_then(|ty| self.catalog.signature(ty));
@@ -260,13 +267,19 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: true,
-            probing: self.probing,
+            forwarding: forwarding && self.probe_budget == PROBE_BUDGET,
+            probe_budget: self.probe_budget,
             result: ret.clone(),
             observed: None,
             vars,
             captures: Captures::default(),
         };
         child.body(&mut l.body, &params)?;
+        if child.forwarding
+            && let (Some(actual), Some(target)) = (&child.observed, &ret)
+        {
+            check_group_conversion(at, actual, target)?;
+        }
         if ret == Some(Type::Void)
             && let S::Return(Some(_)) = &l.body.kind
         {

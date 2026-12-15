@@ -210,6 +210,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::JsonScan
             | Op::JsonText
             | Op::JsonQuote
+            | Op::SqliteOpen
+            | Op::SqliteRun
             | Op::Listen
             | Op::ListenAccept
             | Op::ListenReply

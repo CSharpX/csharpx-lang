@@ -1,0 +1,8 @@
+using System.Collections.Generic;
+
+Read.All([1, 2]);
+static class Read
+{
+    public static void All<T>(T[] items) {}
+    public static void All<T>(List<T> items) {}
+}

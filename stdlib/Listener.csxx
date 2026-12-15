@@ -24,10 +24,20 @@ public sealed class HttpListener : System.IDisposable
     public int Port { get; private set; }
     public bool IsListening { get; private set; }
     public int TimeoutMilliseconds { get; set; }
+    public bool KeepAlive { get; set; }
+    public int MaxConnections { get; set; }
+    public int KeepAliveTimeoutMilliseconds { get; set; }
+    public int MaxRequestsPerConnection { get; set; }
+    public int MaxRequestBodyBytes { get; set; }
+    private bool reuseConnections;
 
     public HttpListener()
     {
         TimeoutMilliseconds = 5000;
+        MaxConnections = 16;
+        KeepAliveTimeoutMilliseconds = 15000;
+        MaxRequestsPerConnection = 100;
+        MaxRequestBodyBytes = 8388608;
     }
 
     public void Start(int port)
@@ -40,7 +50,15 @@ public sealed class HttpListener : System.IDisposable
         {
             throw new HttpListenerException("Port must be between 0 and 65535.");
         }
-        handle = Intrinsic.Listen(port);
+        if (MaxConnections < 1 || MaxConnections > 1024)
+            throw new HttpListenerException("MaxConnections must be between 1 and 1024.");
+        if (KeepAliveTimeoutMilliseconds < 1 || MaxRequestsPerConnection < 1)
+            throw new HttpListenerException("Expected a positive idle timeout and request limit.");
+        if (MaxRequestBodyBytes < 0 || MaxRequestBodyBytes > 8388608)
+            throw new HttpListenerException("MaxRequestBodyBytes must be between 0 and 8388608.");
+        reuseConnections = KeepAlive;
+        handle = Intrinsic.Listen(port, MaxConnections,
+            reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection, MaxRequestBodyBytes);
         if (handle == null)
         {
             throw new HttpListenerException("Could not listen on the requested loopback port.");
@@ -55,6 +73,8 @@ public sealed class HttpListener : System.IDisposable
         {
             throw new HttpListenerException("Start the listener and use a positive timeout.");
         }
+        // Both entry points use one readiness queue when reuse is enabled.
+        if (reuseConnections) return GetContextAsync().Result;
         string[] data = new string[5];
         ListenerHandle connection = Intrinsic.Accept(handle, TimeoutMilliseconds, data);
         if (connection == null)
@@ -81,7 +101,7 @@ public sealed class HttpListener : System.IDisposable
     private static async Task<HttpListenerContext> AcceptCoreAsync(
         ListenerHandle server, int timeout, CancellationToken token)
     {
-        string[] data = new string[5];
+        string[] data = new string[6];
         ListenerHandle connection = Intrinsic.TakeRequest(server, data);
         if (connection == null)
         {
@@ -121,7 +141,7 @@ public sealed class HttpListenerContext
     internal HttpListenerContext(ListenerHandle owner, ListenerHandle connection, string[] data)
     {
         Request = new HttpListenerRequest(data);
-        Response = new HttpListenerResponse(owner, connection);
+        Response = new HttpListenerResponse(owner, connection, Request.KeepAlive);
     }
 }
 
@@ -130,6 +150,7 @@ public sealed class HttpListenerRequest
     public string HttpMethod { get; }
     public string RawUrl { get; }
     public string Body { get; }
+    public bool KeepAlive { get; }
     public string ContentType { get; }
 
     internal HttpListenerRequest(string[] data)
@@ -138,6 +159,7 @@ public sealed class HttpListenerRequest
         RawUrl = data[1];
         Body = data[2];
         ContentType = data[3];
+        KeepAlive = data.Length > 5 && data[5] != null;
     }
 }
 
@@ -150,8 +172,11 @@ public sealed class HttpListenerResponse
     public int StatusCode { get; set; }
     public string ContentType { get; set; }
 
-    internal HttpListenerResponse(ListenerHandle server, ListenerHandle client)
+    public bool KeepAlive { get; set; }
+
+    internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive)
     {
+        KeepAlive = keepAlive;
         owner = server;
         connection = client;
         StatusCode = 200;
@@ -166,7 +191,19 @@ public sealed class HttpListenerResponse
         if (value == "GET") allow = 1;
         else if (value == "POST") allow = 2;
         else if (value == "GET, POST") allow = 3;
-        else throw new HttpListenerException("Expected GET, POST or GET, POST together.");
+        else if (value == "PUT") allow = 4;
+        else if (value == "GET, PUT") allow = 5;
+        else if (value == "POST, PUT") allow = 6;
+        else if (value == "GET, POST, PUT") allow = 7;
+        else if (value == "DELETE") allow = 8;
+        else if (value == "GET, DELETE") allow = 9;
+        else if (value == "POST, DELETE") allow = 10;
+        else if (value == "GET, POST, DELETE") allow = 11;
+        else if (value == "PUT, DELETE") allow = 12;
+        else if (value == "GET, PUT, DELETE") allow = 13;
+        else if (value == "POST, PUT, DELETE") allow = 14;
+        else if (value == "GET, POST, PUT, DELETE") allow = 15;
+        else throw new HttpListenerException("Use allowed methods in GET, POST, PUT, DELETE order.");
     }
 
     public Task CloseAsync(string body)
@@ -177,7 +214,9 @@ public sealed class HttpListenerResponse
     public Task CloseAsync(string body, CancellationToken cancellationToken)
     {
         if (connection == null) throw new HttpListenerException("Response already closed.");
-        Task task = Intrinsic.ReplyAsync(owner, connection, StatusCode, ContentType, body, allow, cancellationToken);
+        // Bits 0..3 hold the validated Allow methods. Bit 4 requests reuse.
+        int options = KeepAlive ? allow + 16 : allow;
+        Task task = Intrinsic.ReplyAsync(owner, connection, StatusCode, ContentType, body, options, cancellationToken);
         connection = null;
         owner = null;
         return task;
@@ -188,6 +227,11 @@ public sealed class HttpListenerResponse
         if (connection == null)
         {
             throw new HttpListenerException("Response already closed.");
+        }
+        if (KeepAlive)
+        {
+            CloseAsync(body).Wait();
+            return;
         }
         string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body, allow);
         connection = null;

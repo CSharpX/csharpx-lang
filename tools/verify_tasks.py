@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 
 def verify_generated(args, sources, directory, flags, env, name, expected):
     """Exercise LLVM's generated resume functions with the same runtime checks."""
-    fixture = sources / f"{name}.csxx"
+    store = name == "StoreApi"
+    fixture = sources.parents[1] / "examples/StoreApi" if store else sources / f"{name}.csxx"
     ir = subprocess.check_output([args.compiler, "emit-ir", fixture], timeout=60,
                                  encoding="utf-8")
     if "call i8 @llvm.coro.suspend(" not in ir:
@@ -25,15 +26,21 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     module.write_text(ir, encoding="utf-8")
     runtime = directory / "runtime.c"
     # Keep optional transports out of unrelated sanitizer fixtures.
-    listener = name == "listener_async"
+    listener = store or name == "listener_async"
     channels = name == "channels"
+    sqlite = store or name == "sqlite"
     extras = ("#define CSXX_LISTENER 1\n" if listener else "") + (
         "#define CSXX_CHANNELS 1\n" if channels else "")
+    if sqlite:
+        extras += "#define CSXX_SQLITE 1\n"
     runtime.write_text(extras + """#define CSXX_TASKS 1
 #define CSXX_FILES 1
 #define CSXX_QUEUE 1
 #define CSXX_STREAMS 1
 #include "csxx.c"
+#ifdef CSXX_SQLITE
+#include "sqlite.c"
+#endif
 #include "streams.c"
 #ifdef CSXX_LISTENER
 #include "listener.c"
@@ -48,14 +55,24 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
 #endif
 #ifdef CSXX_LISTENER
 #include "listener_async.c"
+#ifdef CSXX_SQLITE
+#include "json.c"
+#else
 #include "http.c"
 #endif
+#endif
 """, encoding="utf-8")
-    libraries = ["-lcurl"] if listener else []
+    libraries = ["-lcurl"] if listener and not store else []
+    if sqlite:
+        libraries.append("-lsqlite3")
     binary = directory / name
     subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
                     "-I", sources.parents[1] / "runtime", module, runtime, *libraries, "-lm", "-o", binary],
                    check=True, timeout=90)
+    if store:
+        from verify_store_api import verify_store_api
+        verify_store_api(binary)
+        return
     for workers in ("1", "4"):
         cwd = directory / f"{name}-{workers}"
         cwd.mkdir()
@@ -123,6 +140,8 @@ def main():
                 ("queue", b"queues OK\n"),
                 ("listener_async", b"recovered\n"),
                 ("channels", b"channels OK\n"),
+                ("sqlite", b"sqlite OK\n"),
+                ("StoreApi", None),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
             ]:

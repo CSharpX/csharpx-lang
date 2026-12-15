@@ -1,0 +1,35 @@
+using System;
+using System.Data.Sqlite;
+
+if (args.Length > 2)
+{
+    Console.Error.WriteLine("Usage: Sqlite [database-path [label]]");
+    return 2;
+}
+
+string path = args.Length == 0 ? ":memory:" : args[0];
+string label = args.Length < 2 ? "sample" : args[1];
+
+try
+{
+    using var db = new SqliteConnection(path);
+    db.Open();
+    db.Execute("CREATE TABLE IF NOT EXISTS visits(label TEXT PRIMARY KEY, count INTEGER NOT NULL)");
+
+    // Serialize the read and both possible writes. Disposal rolls back
+    // the transaction if a statement fails before COMMIT.
+    db.Execute("BEGIN IMMEDIATE");
+    string[] key = [label];
+    if (db.Execute("UPDATE visits SET count = count + 1 WHERE label = ?", key) == 0)
+        db.Execute("INSERT INTO visits(label, count) VALUES (?, 1)", key);
+    string count = db.ExecuteScalar("SELECT count FROM visits WHERE label = ?", key);
+    db.Execute("COMMIT");
+
+    Console.WriteLine($"{label} = {count}");
+    return 0;
+}
+catch (SqliteException error)
+{
+    Console.Error.WriteLine($"SQLite error {error.SqliteErrorCode} - {error.Message}");
+    return 1;
+}

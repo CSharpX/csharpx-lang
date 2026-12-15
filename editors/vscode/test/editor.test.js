@@ -237,9 +237,9 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     assert.deepEqual(labels('System.Net.'), ['Http', 'HttpListener', 'HttpListenerContext', 'HttpListenerRequest',
         'HttpListenerResponse', 'HttpListenerException']);
     assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
-    assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post']);
+    assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post', 'Put', 'Delete']);
     assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
-    assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send', 'GetAsync', 'PostAsync', 'SendAsync']);
+    assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send', 'GetAsync', 'PostAsync', 'PutAsync', 'DeleteAsync', 'SendAsync']);
     assert.deepEqual(labels(source + 'HttpClient.'), []);
     assert.deepEqual(labels(source + 'request.'), ['Method', 'RequestUri', 'Content']);
     assert.deepEqual(labels(source + 'request.Content.'), ['Body', 'MediaType']);
@@ -255,7 +255,8 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     }
     for (const expression of ['client.GetAsync(url)', 'client.PostAsync(url, new StringContent(text))',
         'client.SendAsync(request)', 'new HttpClient().GetAsync(url)', 'client.GetAsync(url, token)',
-        'client.PostAsync(url, new StringContent(text), token)', 'client.SendAsync(request, token)']) {
+        'client.PostAsync(url, new StringContent(text), token)', 'client.SendAsync(request, token)',
+        'client.PutAsync(url, content, token)', 'client.DeleteAsync(url)']) {
         assert.deepEqual(labels(source + expression + '.'), ['IsCompleted', 'Result', 'Wait'], expression);
         assert.deepEqual(labels(source + 'var message = await ' + expression + '; message.'), response, expression);
         assert.deepEqual(labels(source + expression + '.Result.'), response, expression);
@@ -278,6 +279,8 @@ test('HTTP signatures and definitions cover StringContent overloads and chained 
         ['client.GetAsync(url, token)', 'GetAsync', 'Task<HttpResponseMessage> GetAsync(string url, CancellationToken cancellationToken)'],
         ['client.PostAsync(url, content)', 'PostAsync', 'Task<HttpResponseMessage> PostAsync(string url, StringContent content)'],
         ['client.PostAsync(url, content, token)', 'PostAsync', 'Task<HttpResponseMessage> PostAsync(string url, StringContent content, CancellationToken cancellationToken)'],
+        ['client.PutAsync(url, content)', 'PutAsync', 'Task<HttpResponseMessage> PutAsync(string url, StringContent content)'],
+        ['client.DeleteAsync(url, token)', 'DeleteAsync', 'Task<HttpResponseMessage> DeleteAsync(string url, CancellationToken cancellationToken)'],
         ['client.SendAsync(request)', 'SendAsync', 'Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)'],
         ['client.SendAsync(request, token)', 'SendAsync', 'Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)'],
         ['client.Get(url).EnsureSuccessStatusCode()', 'EnsureSuccessStatusCode', 'HttpResponseMessage EnsureSuccessStatusCode()']
@@ -313,10 +316,11 @@ test('listener completion and navigation follow request and response types witho
         assert.equal(signatureHelp(call, call.length), null);
     }
     assert.deepEqual(labels(prefix + 'listener.'),
-        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
+        ['Port', 'IsListening', 'TimeoutMilliseconds', 'KeepAlive', 'MaxConnections',
+            'KeepAliveTimeoutMilliseconds', 'MaxRequestsPerConnection', 'MaxRequestBodyBytes', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
     assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
-    assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType']);
-    assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'AddHeader', 'Close', 'CloseAsync']);
+    assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType', 'KeepAlive']);
+    assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'KeepAlive', 'AddHeader', 'Close', 'CloseAsync']);
     assert.deepEqual(labels('new System.Net.HttpListener().GetContext().Request.RawUrl.'), stringMembers);
     assert.deepEqual(labels(prefix + 'try {} catch (HttpListenerException error) { error.'), ['Message']);
     for (const [expr, expected] of [
@@ -1760,7 +1764,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
 test('async listener and channel completion follow awaited and constructed types', async () => {
     const listener = 'using System.Net; var server = new HttpListener(); ';
     assert.deepEqual(labels(listener + '(await server.GetContextAsync()).Response.'),
-        ['StatusCode', 'ContentType', 'AddHeader', 'Close', 'CloseAsync']);
+        ['StatusCode', 'ContentType', 'KeepAlive', 'AddHeader', 'Close', 'CloseAsync']);
     const prefix = 'using System.Threading.Channels; var messages = Channel.CreateBounded<string>(4); ';
     assert.deepEqual(labels(prefix + 'Channel.'), ['CreateBounded', 'CreateUnbounded']);
     assert.deepEqual(labels(prefix + 'messages.'), ['Reader', 'Writer']);
@@ -1782,4 +1786,19 @@ test('async listener and channel completion follow awaited and constructed types
         const target = await location(symbol, code, 'Program.csxx');
         assert.equal(path.basename(target.file), 'Tasks.txt');
     }
+});
+
+test('SQLite member types, signatures and definition targets', async () => {
+    const prefix = 'using System.Data.Sqlite; using var db = new SqliteConnection("test.db"); ';
+    assert.deepEqual(labels('System.Data.Sqlite.'), ['SqliteConnection', 'SqliteException']);
+    assert.deepEqual(labels(prefix + 'db.'), ['BusyTimeoutMilliseconds', 'IsOpen', 'LastInsertRowId',
+        'Open', 'Close', 'Dispose', 'Execute', 'ExecuteScalar', 'Query']);
+    assert.deepEqual(labels(prefix + 'db.ExecuteScalar(sql).'), stringMembers);
+    assert.deepEqual(labels(prefix + 'db.Query(sql).'), arrayMembers);
+    const code = prefix + 'db.Execute(sql, values)';
+    const info = signatureHelp(code, code.length - 1);
+    assert.equal(info.signatures[info.activeSignature].label, 'int Execute(string sql, string[] parameters)');
+    const symbol = definition(code, code.indexOf('Execute'));
+    const target = await location(symbol, code, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'Sqlite.txt');
 });

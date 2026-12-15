@@ -1,0 +1,92 @@
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+string prefix = "selected:";
+var routes = new Router();
+routes.MapGet("/teams/{team}/jobs/{job}", r =>
+    Jobs.Lookup(prefix, r.Param("team"), r.Param("job"), r.Query("token")));
+routes.MapPost("/teams/{name}/jobs/{id}", r => RouteResult.JsonAsync(201, r.Param("id")));
+routes.MapDelete("/teams/{name}/jobs/{id}", r => RouteResult.JsonAsync(204, ""));
+routes.MapGet("/teams/{team}/jobs/new", Jobs.New);
+routes.MapGet("/", r => RouteResult.JsonAsync(200, "true"));
+routes.MapGet("/sync", Jobs.Fail);
+routes.MapGet("/async", r => Jobs.FailAsync());
+
+string resource = "/teams/a/jobs/42";
+var result = await routes.DispatchAsync("GET", resource + "?token=abc=def&unused", "");
+if (result.Body != "selected:a/42?abc=def" || result.ContentType != "text/plain") return 1;
+if ((await routes.DispatchAsync("GET", "/", "")).Body != "true") return 2;
+if ((await routes.DispatchAsync("POST", resource, "")).Body != "42") return 3;
+if ((await routes.DispatchAsync("DELETE", resource, "")).StatusCode != 204) return 4;
+if ((await routes.DispatchAsync("GET", resource + "/", "")).StatusCode != 404) return 5;
+if ((await routes.DispatchAsync("GET", "/teams//jobs/42", "")).StatusCode != 404) return 6;
+var mismatch = await routes.DispatchAsync("PUT", resource, "");
+if (mismatch.StatusCode != 405 || mismatch.Allow != "GET, POST, DELETE") return 7;
+// Select the more specific path even when its verb differs.
+string reserved = "/teams/a/jobs/new";
+if ((await routes.DispatchAsync("GET", reserved, "")).Body != "new") return 8;
+if ((await routes.DispatchAsync("DELETE", reserved, "")).Allow != "GET") return 9;
+
+string[] badTargets = [null, "relative", "/#fragment", "/?=v", "/?token=a&token=b", "/?x?y"];
+foreach (string target in badTargets)
+    if ((await routes.DispatchAsync("GET", target, "")).StatusCode != 400) return 10;
+
+string[] badTemplates = [null, "", "relative", "/a//b", "/a/", "/{x}/{x}", "/x{a}", "/{1bad}",
+    "/{}", "/{incomplete", "/jobs?type", "/teams/{x}/jobs/{y}"];
+foreach (string template in badTemplates)
+{
+    try { routes.MapGet(template, Jobs.New); return 11; }
+    catch (ArgumentException error) {}
+}
+try { routes.MapGet("/null", null); return 12; }
+catch (ArgumentNullException error) {}
+Console.WriteLine("dispatch");
+
+using var listener = new HttpListener();
+listener.KeepAlive = true;
+listener.TimeoutMilliseconds = 15000;
+listener.MaxConnections = 4;
+listener.Start(0);
+try { new RouteServer(listener, routes, 5, 0); return 13; }
+catch (ArgumentOutOfRangeException error) {}
+var server = new RouteServer(listener, routes, 4, 4);
+var client = new HttpClient();
+client.TimeoutMilliseconds = 15000;
+string url = $"http://127.0.0.1:{listener.Port}";
+var first = client.GetAsync(url + "/sync");
+var second = client.GetAsync(url + "/async");
+var third = client.GetAsync(url + reserved);
+var fourth = client.GetAsync(url + resource + "?token=xyz");
+while (server.Advance(out var pending)) await pending;
+var replies = await Task.WhenAll(first, second, third, fourth);
+for (int i = 0; i < 2; i++)
+    if (replies[i].StatusCode != 500 || replies[i].Body != "{\"error\":\"handler failed\"}") return 14;
+if (replies[2].Body != "new" || replies[3].Body != "selected:a/42?xyz") return 15;
+Console.WriteLine("isolated");
+return 0;
+
+static class Jobs
+{
+    public static async Task<RouteResult> Lookup(string prefix, string team, string job, string token)
+    {
+        await Task.Delay(1);
+        return new RouteResult(200, $"{prefix}{team}/{job}?{token}", "text/plain");
+    }
+
+    public static Task<RouteResult> New(RouteRequest request)
+        => RouteResult.JsonAsync(200, "new");
+
+    public static Task<RouteResult> Fail(RouteRequest request)
+    {
+        throw new Exception("synchronous detail");
+    }
+
+    public static async Task<RouteResult> FailAsync()
+    {
+        await Task.Delay(1);
+        throw new Exception("asynchronous detail");
+    }
+}

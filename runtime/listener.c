@@ -18,7 +18,7 @@ typedef socklen_t ListenerLength;
 #define CLOSE_SOCKET close
 #endif
 
-enum { LISTENER_CAPACITY = 16, LISTENER_SERVER = -1 };
+enum { LISTENER_CAPACITY = 1024, LISTENER_SERVER = -1, REUSE_RESPONSE = 16 };
 enum { HEADER_LIMIT = 16 * 1024, MEDIA_LIMIT = 1024, PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 static const uint32_t listener_address = UINT32_C(0x7f000001); // 127.0.0.1
 
@@ -37,15 +37,20 @@ static int listener_exiting;
 static void listener_lock(void) {}
 static void listener_unlock(void) {}
 #endif
+typedef struct IdleConnection IdleConnection;
 typedef struct {
-    ListenerSocket server, clients[LISTENER_CAPACITY];
+    ListenerSocket server;
     int references, stopped, readers;
-    unsigned char reserved[LISTENER_CAPACITY];
+    int capacity, cursor, idle_ms, max_requests, max_body;
+    unsigned char *reserved;
 #ifdef CSXX_TASKS
-    // Only the listener thread reads or writes these two fields.
+    int parked, parking;
+    // Only the reactor reads or writes these fields.
     uint64_t poll_turn;
-    int poll_index;
+    int poll_index, drained, prefer_new;
+    IdleConnection *readable;
 #endif
+    ListenerSocket clients[];
 } ListenerSockets;
 
 typedef struct {
@@ -53,7 +58,7 @@ typedef struct {
     const int64_t *layout;
     uint64_t class_tag;
     ListenerSockets *sockets;
-    int32_t slot, port, timeout;
+    int32_t slot, port, timeout, requests;
 } Listener;
 
 _Static_assert(offsetof(Listener, class_tag) == offsetof(Instance, class_tag) &&
@@ -67,16 +72,23 @@ static Listener *live_listener(void *handle) {
     return listener->sockets && listener->slot == LISTENER_SERVER ? listener : NULL;
 }
 
-static Listener *listener_new(ListenerSocket server, int32_t port, uint64_t tag) {
+static Listener *listener_new(ListenerSocket server, int32_t port, uint64_t tag,
+                              int capacity, int idle_ms, int max_requests, int max_body) {
     Listener *owner = allocate(sizeof(Listener), GC_LISTENER);
     owner->class_tag = tag;
     owner->port = port;
     owner->slot = LISTENER_SERVER;
-    owner->sockets = calloc(1, sizeof(ListenerSockets));
+    owner->sockets = calloc(1, sizeof(ListenerSockets) +
+                            (size_t)capacity * (sizeof(ListenerSocket) + 1));
     if (!owner->sockets) FAIL("out of memory");
     owner->sockets->server = server;
     owner->sockets->references = 1;
-    for (int i = 0; i < LISTENER_CAPACITY; ++i) owner->sockets->clients[i] = NO_SOCKET;
+    owner->sockets->capacity = capacity;
+    owner->sockets->max_body = max_body;
+    owner->sockets->idle_ms = idle_ms;
+    owner->sockets->max_requests = max_requests;
+    owner->sockets->reserved = (unsigned char *)(owner->sockets->clients + capacity);
+    for (int i = 0; i < capacity; ++i) owner->sockets->clients[i] = NO_SOCKET;
     return owner;
 }
 
@@ -105,8 +117,10 @@ static int listener_configure(ListenerSocket fd) {
 #endif
 }
 
-void *csxx_listen(int32_t port, int64_t handle_class_tag) {
-    if (port < 0 || port > 65535) return NULL;
+void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
+                  int32_t max_body, int64_t handle_class_tag) {
+    if (port < 0 || port > 65535 || capacity < 1 || capacity > LISTENER_CAPACITY ||
+        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_body > PAYLOAD_LIMIT) return NULL;
 #ifdef _WIN32
     WSADATA data;
     if (WSAStartup(MAKEWORD(2, 2), &data)) return NULL;
@@ -123,9 +137,10 @@ void *csxx_listen(int32_t port, int64_t handle_class_tag) {
     if (setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive,
                    sizeof exclusive)) goto fail;
 #endif
-    if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, LISTENER_CAPACITY) ||
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, capacity < 16 ? 16 : capacity) ||
         getsockname(fd, (struct sockaddr *)&address, &length)) goto fail;
-    return listener_new(fd, ntohs(address.sin_port), (uint64_t)handle_class_tag);
+    return listener_new(fd, ntohs(address.sin_port), (uint64_t)handle_class_tag,
+                        capacity, idle_ms, max_requests, max_body);
 
 fail:
     if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
@@ -154,11 +169,16 @@ static void listener_stop_sockets(ListenerSockets *sockets) {
         CLOSE_SOCKET(sockets->server);
         sockets->server = NO_SOCKET;
     }
-    for (int i = 0; i < LISTENER_CAPACITY; ++i) listener_close_client(sockets, i);
+    for (int i = 0; i < sockets->capacity; ++i) listener_close_client(sockets, i);
 }
 
 static void listener_unref(ListenerSockets *sockets) {
-    if (!--sockets->references) {
+    --sockets->references;
+#ifdef CSXX_TASKS
+    // Idle entries cannot outlive the last real handle indefinitely.
+    if (sockets->parked && sockets->references == sockets->parked) listener_wake();
+#endif
+    if (!sockets->references) {
         listener_stop_sockets(sockets);
 #ifdef _WIN32
         WSACleanup();
@@ -193,9 +213,13 @@ void csxx_listener_stop(void *handle) {
     listener_drop(handle, 1);
 }
 
-static int listener_slot(const ListenerSockets *sockets) {
-    for (int i = 0; i < LISTENER_CAPACITY; ++i)
-        if (!sockets->reserved[i] && sockets->clients[i] == NO_SOCKET) return i;
+static int listener_slot(ListenerSockets *sockets) {
+    // A rolling cursor avoids a quadratic scan when admitting a large batch.
+    for (int i = 0; i < sockets->capacity; ++i) {
+        int slot = sockets->cursor++;
+        if (sockets->cursor == sockets->capacity) sockets->cursor = 0;
+        if (!sockets->reserved[slot] && sockets->clients[slot] == NO_SOCKET) return slot;
+    }
     return -1;
 }
 
@@ -273,7 +297,7 @@ static const char *listener_write(ListenerSocket fd, const char *src, int size, 
 // range so an embedded NUL there is valid and survives UTF-8 conversion.
 typedef struct {
     const char *method, *target, *media;
-    int length, expect_continue;
+    int length, expect_continue, close;
 } ListenerRequest;
 
 static int listener_visible(const char *value, int allow_space) {
@@ -293,8 +317,9 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
     char *target = strchr(buffer, ' ');
     if (!target) return invalid;
     *target++ = 0;
-    int post = !strcmp(buffer, "POST");
-    if (!post && strcmp(buffer, "GET")) return "Expected HTTP GET or POST.";
+    int upload = !strcmp(buffer, "POST") || !strcmp(buffer, "PUT");
+    if (!upload && strcmp(buffer, "GET") && strcmp(buffer, "DELETE"))
+        return "Expected HTTP GET, POST, PUT or DELETE.";
     char *version = strchr(target, ' ');
     if (!version || strcmp(version, " HTTP/1.1")) return invalid;
     *version = 0;
@@ -319,6 +344,25 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
         char *tail = next;
         while (tail > value && (tail[-1] == ' ' || tail[-1] == '\t')) --tail;
         *tail = 0;
+        if (!strcmp(line, "connection")) {
+            // A close token on any line wins, including in a mixed-case list.
+            for (char *p = value; *p; ++p) {
+                if (*p == '\t') *p = ' ';
+                else if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+            }
+            char *p = value;
+            do {
+                while (*p == ' ') ++p;
+                size_t n = strcspn(p, " ,");
+                if (!n || strspn(p, "abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~") != n)
+                    return invalid;
+                if (n == 5 && !memcmp(p, "close", n)) request->close = 1;
+                p += n;
+                while (*p == ' ') ++p;
+                if (!*p) break;
+                if (*p++ != ',' || !*p) return invalid;
+            } while (*p);
+        }
         if (!listener_visible(value, 1)) return invalid;
         if (!strcmp(line, "host")) {
             if (host || !*value || strpbrk(value, " ,/\\@#")) return invalid;
@@ -341,14 +385,14 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
         } else if (!strcmp(line, "expect")) {
             for (char *p = value; *p; ++p)
                 if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
-            if (!post || request->expect_continue || strcmp(value, "100-continue"))
+            if (!upload || request->expect_continue || strcmp(value, "100-continue"))
                 return "Unsupported HTTP expectation.";
             request->expect_continue = 1;
         }
         line = next + 2;
     }
     if (!host) return "HTTP Host header required.";
-    if (post && !has_length) return "HTTP POST requires Content-Length.";
+    if (upload && !has_length) return "HTTP POST and PUT require Content-Length.";
     if (!request->media) request->media = "";
     return NULL;
 }
@@ -357,7 +401,7 @@ static Text *listener_text(const char *s) {
     return csxx_string(s, (int64_t)strlen(s));
 }
 
-static const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline) {
+static const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline, int max_body) {
     char buffer[HEADER_LIMIT];
     int used = 0, end = 3;
     // Continue at the last possible delimiter across partial reads.
@@ -372,6 +416,7 @@ static const char *listener_request(ListenerSocket fd, Text **parts, int64_t dea
     ListenerRequest request = {0};
     const char *error = listener_headers(buffer, end, &request);
     if (error) return error;
+    if (request.length > max_body) return "HTTP body exceeds MaxRequestBodyBytes.";
     int received = used - end;
     if (received > request.length) return "Unexpected bytes after HTTP request.";
     char *body = NULL;
@@ -430,7 +475,7 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
             CLOSE_SOCKET(fd);
             return "Expected a loopback HTTP connection.";
         }
-        error = listener_request(fd, parts, deadline);
+        error = listener_request(fd, parts, deadline, sockets->max_body);
         if (error) {
             CLOSE_SOCKET(fd);
             return error;
@@ -482,11 +527,21 @@ static const char *response_headers(int32_t status, Text *media, Text *body, int
     char length[48] = {0};
     if (status != 204 && status != 304)
         snprintf(length, sizeof length, "Content-Length: %d\r\n", bytes);
-    const char *methods = allow == 1 ? "Allow: GET\r\n" : allow == 2 ? "Allow: POST\r\n" :
-                          allow == 3 ? "Allow: GET, POST\r\n" : "";
+    char methods[64] = {0};
+    if (allow & 15) {
+        static const char *const names[] = {"GET", "POST", "PUT", "DELETE"};
+        strcpy(methods, "Allow: ");
+        for (int i = 0; i < 4; ++i) {
+            if (!(allow & (1 << i))) continue;
+            if (allow & ((1 << i) - 1)) strcat(methods, ", ");
+            strcat(methods, names[i]);
+        }
+        strcat(methods, "\r\n");
+    }
     int n = snprintf(headers, size,
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%sConnection: close\r\n\r\n",
-                     status, listener_reason(status), media->data, length, methods);
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%sConnection: %s\r\n\r\n",
+                     status, listener_reason(status), media->data, length, methods,
+                     allow & REUSE_RESPONSE ? "keep-alive" : "close");
     if (n < 0 || (size_t)n >= size) return "Cannot format HTTP response.";
     *length_out = n;
     return NULL;

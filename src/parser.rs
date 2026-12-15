@@ -585,6 +585,12 @@ impl<'a> Reader<'a> {
         })
     }
 
+    fn constructed_receiver(&self, node: Node) -> Result<bool> {
+        Ok(node.kind() == "generic_name"
+            || (node.kind() == "member_access_expression"
+                && self.field(node, "name")?.kind() == "generic_name"))
+    }
+
     // The grammar allows bare base expressions. C# only permits base here
     // as the immediate receiver of a member access or invocation.
     fn receiver(&self, node: Node) -> Result<Box<Expr>> {
@@ -593,6 +599,13 @@ impl<'a> Reader<'a> {
                 loc: self.loc(node),
                 qualifier: None,
                 kind: ExprKind::Base,
+            }
+        } else if self.constructed_receiver(node)? {
+            // A closed type can qualify a static call or a method group.
+            Expr {
+                loc: self.loc(node),
+                qualifier: None,
+                kind: ExprKind::TypeName(self.named_type(node)?),
             }
         } else {
             self.expr(node)?
@@ -666,18 +679,7 @@ impl<'a> Reader<'a> {
             [base, dot, id]
                 if function.kind() == "member_access_expression" && dot.kind() == "." =>
             {
-                let constructed = base.kind() == "generic_name"
-                    || (base.kind() == "member_access_expression"
-                        && self.field(*base, "name")?.kind() == "generic_name");
-                if constructed {
-                    let receiver = Box::new(Expr {
-                        loc: self.loc(*base),
-                        qualifier: None,
-                        kind: ExprKind::TypeName(self.named_type(*base)?),
-                    });
-                    return self.call_member(receiver, *id, args);
-                }
-                if !Self::dotted_receiver(*base) {
+                if !Self::dotted_receiver(*base) || self.constructed_receiver(*base)? {
                     return self.call_member(self.receiver(*base)?, *id, args);
                 }
                 if id.kind() != "generic_name" {

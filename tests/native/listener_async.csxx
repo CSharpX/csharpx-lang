@@ -58,5 +58,39 @@ try { response.AddHeader("Other", "value"); return 16; } catch (NotSupportedExce
 try { await response.CloseAsync(tooLarge + "!"); return 17; }
 catch (HttpListenerException error) { if (!error.Message.Contains("8 MiB")) return 18; }
 try { await excess; return 19; } catch (HttpRequestException error) {}
+server.Stop();
+server.KeepAlive = true;
+server.MaxConnections = 64;
+server.MaxRequestsPerConnection = 5;
+server.Start(0);
+string resource = $"http://127.0.0.1:{server.Port}/item";
+for (int i = 0; i < 32; i++)
+{
+    var put = client.PutAsync(resource, new StringContent("item" + i));
+    var update = await server.GetContextAsync();
+    if (update.Request.HttpMethod != "PUT" || update.Request.Body != "item" + i) return 19;
+    await update.Response.CloseAsync(update.Request.Body);
+    if ((await put).Body != "item" + i) return 20;
+    var remove = client.DeleteAsync(resource);
+    var deletion = server.GetContext();
+    if (deletion.Request.HttpMethod != "DELETE" || deletion.Request.Body != "") return 21;
+    deletion.Response.StatusCode = 204;
+    deletion.Response.Close("");
+    if ((await remove).StatusCode != 204) return 22;
+}
+var reads = new Task<HttpListenerContext>[64];
+var cancelAll = new CancellationTokenSource();
+for (int i = 0; i < reads.Length; i++) reads[i] = server.GetContextAsync(cancelAll.Token);
+try { await server.GetContextAsync(); return 23; } catch (HttpListenerException error) {}
+cancelAll.Cancel();
+foreach (var read in reads)
+{
+    try { await read; return 24; } catch (OperationCanceledException error) {}
+}
+var live = client.GetAsync(resource);
+var latest = await server.GetContextAsync();
+await latest.Response.CloseAsync("after cancellation");
+if ((await live).Body != "after cancellation") return 25;
+server.Stop();
 Console.WriteLine("recovered");
 return 0;

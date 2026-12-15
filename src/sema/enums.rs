@@ -62,7 +62,7 @@ impl Constants<'_> {
         );
         self.visiting[i] = true;
         let n = if let Some(expr) = expr {
-            let result = self.eval(expr, depth + 1)?;
+            let result = Self::eval(Some(self), expr, depth + 1)?;
             ensure!(
                 self.decl.wide || matches!(result.ty, Byte | Int),
                 "{}: error CSXX2003: cannot convert '{}' to 'int' in enum member '{name}'",
@@ -88,7 +88,7 @@ impl Constants<'_> {
         Ok(n)
     }
 
-    fn eval(&mut self, node: &ast::Expr, depth: usize) -> Result<Expr> {
+    fn eval(mut scope: Option<&mut Self>, node: &ast::Expr, depth: usize) -> Result<Expr> {
         let loc = &node.loc;
         ensure!(
             depth < 128,
@@ -96,28 +96,30 @@ impl Constants<'_> {
         );
         match &node.kind {
             A::Integer(text) => numbers::literal(loc, text, false),
-            A::Group(inner) => self.eval(inner, depth + 1),
+            A::Group(inner) => Self::eval(scope, inner, depth + 1),
             A::Name(name) | A::Member(_, name) => {
+                let context =
+                    scope.ok_or_else(|| anyhow!("{loc}: expected an integral constant"))?;
                 if let A::Member(owner, _) = &node.kind {
                     ensure!(
-                        matches!(&owner.kind,A::Name(ty) if self.decl.name.rsplit('.').next()==Some(ty.as_str())),
+                        matches!(&owner.kind,A::Name(ty) if context.decl.name.rsplit('.').next()==Some(ty.as_str())),
                         "{loc}: error CSXX1002: use a member of the current enum in an initializer"
                     );
                 }
-                let i = self.names.get(name.as_str()).copied().ok_or_else(|| {
+                let i = context.names.get(name.as_str()).copied().ok_or_else(|| {
                     anyhow!("{loc}: error CSXX2005: unknown enum constant '{name}'")
                 })?;
-                let n = self.member(i, depth + 1)?;
-                Ok(constant(if self.decl.wide { Long } else { Int }, n))
+                let n = context.member(i, depth + 1)?;
+                Ok(constant(if context.decl.wide { Long } else { Int }, n))
             }
-            A::Unary(op, inner) if op == "+" => self.eval(inner, depth + 1),
+            A::Unary(op, inner) if op == "+" => Self::eval(scope, inner, depth + 1),
             A::Unary(op, inner) if matches!(op.as_str(), "-" | "~") => {
                 if op == "-"
                     && let A::Integer(text) = &inner.kind
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = promote_byte(loc, self.eval(inner, depth + 1)?)?;
+                let value = promote_byte(loc, Self::eval(scope, inner, depth + 1)?)?;
                 numbers::unary(loc, value.ty.clone(), op, scalar(value))
             }
             A::Binary(op, a, b)
@@ -126,16 +128,23 @@ impl Constants<'_> {
                     "+" | "-" | "*" | "/" | "%" | "<<" | ">>" | ">>>" | "|" | "&" | "^"
                 ) =>
             {
-                let a = self.eval(a, depth + 1)?;
-                let b = self.eval(b, depth + 1)?;
+                let a = Self::eval(scope.as_deref_mut(), a, depth + 1)?;
+                let b = Self::eval(scope, b, depth + 1)?;
                 super::binary(loc, op, a, b)
             }
             A::Cast(ty @ (Byte | Int | Long), value) => {
-                cast(loc, self.eval(value, depth + 1)?, ty.clone())
+                cast(loc, Self::eval(scope, value, depth + 1)?, ty.clone())
             }
             _ => bail!("{loc}: error CSXX2009: expected an integral constant enum initializer"),
         }
     }
+}
+
+// Collection overloads need the binder's folding and overflow rules before
+// choosing a byte target. Names here have no enclosing enum to resolve.
+pub(crate) fn fits_byte(expr: &ast::Expr) -> bool {
+    matches!(expr.kind, A::Default(_))
+        || Constants::eval(None, expr, 0).is_ok_and(|value| byte_constant(&value))
 }
 
 fn scalar(value: Expr) -> i64 {

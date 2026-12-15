@@ -1,0 +1,23 @@
+# yaml-language-server: $$schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+
+PackageIdentifier: CSharpX.SDK
+PackageVersion: $version
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+- RelativeFilePath: $windows_stem\bin\csxx.exe
+  PortableCommandAlias: csxx
+Commands:
+- csxx
+Dependencies:
+  PackageDependencies:
+  - PackageIdentifier: LLVM.LLVM
+    MinimumVersion: 15.0.0
+  ExternalDependencies:
+  - Visual Studio C++ Build Tools with the Windows SDK
+Installers:
+- Architecture: x64
+  InstallerUrl: $download/$windows
+  InstallerSha256: $windows_sha256
+ManifestType: installer
+ManifestVersion: 1.10.0

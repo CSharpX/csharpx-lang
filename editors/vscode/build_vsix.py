@@ -19,6 +19,7 @@ FILES = (
     "System.txt",
     "IO.txt",
     "Http.txt",
+    "Sqlite.txt",
     "Json.txt",
     "Tasks.txt",
     "Functional.txt",

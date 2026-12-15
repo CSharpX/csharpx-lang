@@ -1,0 +1,7 @@
+using System.Collections.Generic;
+
+Check.Read(new int[] { 1, 2 });
+static class Check
+{
+    public static void Read(IEnumerable<long> values) {}
+}

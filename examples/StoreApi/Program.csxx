@@ -1,0 +1,51 @@
+using System;
+using System.Data.Sqlite;
+using System.Net;
+using CSharpX.Routing;
+
+int port = 0;
+int limit = 0;
+int slots = 32;
+if (args.Length < 1 || args.Length > 4 || args[0].Trim() == "" || args[0] == ":memory:" ||
+    (args.Length > 1 && (!int.TryParse(args[1], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 2 && (!int.TryParse(args[2], out limit) || limit < 0)) ||
+    (args.Length > 3 && (!int.TryParse(args[3], out slots) || slots is < 1 or > 1024)))
+{
+    Console.Error.WriteLine("Usage: StoreApi DATABASE [port [request-count [slots-from-1-to-1024]]]");
+    return 2;
+}
+
+try
+{
+    string path = args[0];
+    // Keep the database open until all requests have drained. Each worker
+    // uses its own short-lived connection to this same file.
+    using var anchor = new SqliteConnection(path);
+    Notes.Initialize(anchor);
+
+    var routes = new Router();
+    routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
+    routes.MapPost("/notes", request => Notes.CreateAsync(path, request.Body));
+    routes.MapGet("/notes/{id}", request => Notes.ReadAsync(path, request.Param("id")));
+    routes.MapPut("/notes/{id}", request => Notes.UpdateAsync(path, request.Param("id"), request.Body));
+    routes.MapDelete("/notes/{id}", request =>
+        Notes.DeleteAsync(path, request.Param("id"), request.Query("revision")));
+
+    using var listener = new HttpListener();
+    listener.MaxConnections = slots;
+    listener.MaxRequestBodyBytes = 65536;
+    listener.TimeoutMilliseconds = 15000;
+    listener.KeepAlive = true;
+    listener.KeepAliveTimeoutMilliseconds = 15000;
+    listener.MaxRequestsPerConnection = 1000;
+    listener.Start(port);
+    var server = new RouteServer(listener, routes, slots, limit);
+    Console.WriteLine($"Listening on http://127.0.0.1:{listener.Port}");
+    while (server.Advance(out var pending)) await pending;
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

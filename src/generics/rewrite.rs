@@ -352,6 +352,7 @@ impl<'a> Rewrite<'a> {
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
+                            | crate::stdlib::SQLITE
                             | crate::stdlib::LINQ
                             | crate::stdlib::TASK
                             | crate::stdlib::HTTP_CLIENT

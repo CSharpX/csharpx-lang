@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../CSharpX.Routing/CSharpX.Routing.csxxproj" />
+  </ItemGroup>
+</Project>

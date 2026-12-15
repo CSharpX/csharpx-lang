@@ -30,7 +30,7 @@ The program prints 42, 5000000000 and ready on separate lines. `Last(xs)` infers
 
 * A value parameter of type `T` contributes a lower bound. Its argument must convert implicitly to the inferred type. The compiler considers types from the bounds and picks a viable candidate that accepts every other viable candidate. A derived class and its base can infer that base. Two sibling classes alone do not introduce their parent as a candidate.
 * An array, rectangular array, task or constructed parameter supplies its component types recursively. CSharpX uses exact bounds for arrays, tasks and invariant type arguments. A covariant reference parameter preserves the direction of a bound. A contravariant parameter reverses it, so an upper bound requires an implicit conversion from the inferred type to the argument type. For `Read<T>(ISource<T> source)`, a class that implements `ISource<int>` contributes `int`. A class implementing multiple different constructions of that interface supplies no unique bound through it.
-* A vector or `List<T>` argument supplies an element bound for an `IEnumerable<T>` parameter when every remaining candidate expects a sequence at that position. This can determine the input type of a second argument such as `Func<T, int>`. Overloads that mix a collection type and a sequence may require explicit arguments.
+* A vector or `List<T>` argument supplies an element bound for an `IEnumerable<T>` parameter. This can determine the input type of a second argument such as `Func<T, int>`. The compiler keeps the original argument available to overloads with different collection types.
 * `ref` and typed `out` arguments require the exact storage type. A bare `default`, `null` or `out var` supplies no bound. A second argument can still determine the type. An assignment target or return type alone cannot.
 * Each overload is considered separately. An ordinary method wins over a generic method with identical applicable parameter types. Among generic overloads with the same substituted parameter types, a more specific parameter such as `T[]` can win over `T`. A call with explicit type arguments only considers generic methods of the requested arity.
 * A typed delegate parameter can supply its input and result types. The compiler uses already known arguments and explicitly typed lambda parameters to establish inputs, then infers outputs from lambda bodies and method groups. In `Map(5, x => x + 1)` with parameters `T input, Func<T, U> transform`, both `T` and `U` become `int`. The output of one lambda can supply the input of another in the same call. When several `Func` candidates have the same inputs and distinct results, the compiler can use the lambda or method group result to choose an overload.
@@ -86,6 +86,51 @@ it checks a local copy of the body for each candidate. These checks emit
 no executable code. The compiler ranks applicable targets by their
 conversions and closed parameter shapes. If no unique delegate target
 emerges, use an explicitly typed lambda or assign a typed delegate first.
+
+## Inherited overloads and collection targets in 0.19
+
+The compiler considers methods declared on the receiver and its base
+classes. It substitutes the type arguments of each base class separately.
+An applicable method on a more derived class wins before conversions are
+compared within a class. For an override, the original virtual declaration
+participates in overload selection and the receiver determines the
+implementation at run time.
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+var reader = new Reader();
+var words = new List<string> { "one", "second" };
+Console.WriteLine(reader.Read(words, word => word.Length));
+Console.WriteLine(reader.Read(["one", "second"], word => word.Length));
+
+class Source<T>
+{
+    public R Read<R>(IEnumerable<T> values, Func<T, R> map) => map(values.First());
+}
+class Reader : Source<string>
+{
+    public R Read<R>(string[] values, Func<string, R> map) => map(values[1]);
+}
+```
+
+The list selects the inherited sequence overload and prints `3`. The
+collection expression can become an array and selects the method on
+`Reader`, which prints `6`. If the overloads are declared on the same
+class, a direct conversion to `T[]` or `List<T>` can beat adaptation to
+`IEnumerable<T>` with the same element type. A tie between `T[]` and
+`List<T>` needs a typed argument. An adapter wraps the original source
+once. It can widen the resulting sequence for reference elements.
+
+Method groups can use an inherited overload or a closed static receiver
+such as `Writer<int>.Echo`. Nested calls inside an overloaded lambda can
+themselves select a delegate. For example, given `Measure(Func<int, int>)`
+and `Measure(Func<string, int>)`, the expression
+`Measure(x => x.Length + Measure(y => y.Length))` selects the string
+overload twice. The compiler checks the candidate bodies on temporary
+copies. Captured side effects run only in the chosen delegate at invocation.
 
 ## Constraints and dispatch
 
@@ -151,10 +196,23 @@ The same rules apply to user-defined delegates. `Func` takes contravariant input
 | `Example.Last([])` | CSXX2014. An empty collection supplies no element bounds. |
 | `Read(x => x)` with `Func<int, int>` and `Func<string, string>` overloads | CSXX2008. Both bodies match exactly. |
 | `Count([])` with `int[]` and `byte[]` overloads | CSXX2008. Neither array element type is preferred. |
+| `All([1, 2])` with `T[]` and `List<T>` overloads | CSXX2008. Use `new[] { 1, 2 }` or `new List<int> { 1, 2 }`. |
+| Passing `int[]` to `IEnumerable<long>` | CSXX2003. Sequence covariance requires reference element types. |
 
 Array covariance, interface inheritance, interface implementations on structs, generic methods on variant interfaces and multiple competing variant implementations on one receiver remain outside this preview. The compiler rejects unsupported constraints such as `unmanaged`, `notnull`, `class?` and special framework bounds such as `System.Enum` or `System.Delegate`. A type parameter constructor call must use empty parentheses without an object initializer.
 
-Contextual lambda conversion runs before the ordinary binder. Overloads with multiple plausible delegate targets can require explicit parameter or delegate types. A lambda with no input bound, such as `x => x + 1` passed to a sole `Func<T, U>` parameter, needs an explicit type for `x`. The contextual pass avoids recursively trying every candidate inside a speculative lambda body. Nested competing lambdas, overloaded methods on inherited receivers and method groups can still require explicit types. Competing collection shapes can also require an explicitly constructed argument. Spread elements and target-free collection literals remain unsupported. This subset does not claim complete C# overload resolution.
+Contextual lambda conversion runs before the ordinary binder. A lambda with no input bound, such as `x => x + 1` passed to a sole `Func<T, U>` parameter, needs an explicit type for `x`. To bound compile time, the contextual pass divides a limited budget among competing targets when inspecting nested lambda bodies. Deep overload chains, complex method groups, or calls whose source types are unavailable before specialization can still need explicit types. Spread elements and target-free collection literals remain unsupported. This subset does not claim complete C# overload resolution.
+
+When `List<byte>` and `List<long>` compete, a collection of `int` values
+can use the byte overload only if each is a constant in the range 0 to
+255. For example, `[256 - 1]` selects the byte overload. Both `[300]` and
+`[n]` where `n` is an `int` variable select the long overload.
+
+CSXX2025 rejects implicit numeric widening in the [parameters](../tests/compatibility/reject/method_group_widen.csxx)
+or [result](../tests/compatibility/reject/method_result_widen.csxx) of a
+resolved method group. Use an explicit lambda to request the conversion.
+For example, `Func<int, string> f = n => Format(n);` accepts a method
+declared as `string Format(long n)`.
 
 ## Native implementation
 
@@ -163,3 +221,5 @@ The binder checks argument expressions and uses their types to request concrete 
 The compiler bounds specialization depth, type spelling size and instance count. Recursive calls with the same type arguments share one specialization. Expanding recursion such as `F<T>() => F<T[]>()` produces CSXX2014.
 
 Run `cargo test --locked --test inference --test generics --test generic_structs --test overloads` in a compiler checkout. The inference tests run native programs in debug and release modes under GC stress. The C# compatibility suite includes [collection arguments](../tests/compatibility/match/collection_inference.csxx), [overloaded lambda inputs and shared results](../tests/compatibility/match/overload_inference.csxx), [generic contracts](../tests/compatibility/match/generic_contracts.csxx), [recursive and dependent bounds](../tests/compatibility/match/generic_bounds.csxx) and [a rejected type argument](../tests/compatibility/reject/generic_constraint.csxx).
+
+The 0.19 fixtures compare [inherited methods and nested calls](../tests/compatibility/match/inherited_overloads.csxx) and [competing sequence targets](../tests/compatibility/match/sequence_targets.csxx) with Roslyn. They also check that both compilers reject [ambiguous collection shapes](../tests/compatibility/reject/ambiguous_shape.csxx), [ambiguous inherited methods](../tests/compatibility/reject/inherited_ambiguity.csxx) and [value-type sequence widening](../tests/compatibility/reject/sequence_values.csxx).

@@ -1,5 +1,7 @@
 {
   "match": {
+    "inherited_overloads": { "stdout": "9\n42\n5\n4\n7\n248\nitem\n37\n5\n10\nTrue\n5\n11\n1\n" },
+    "sequence_targets": { "stdout": "5\n10\n4\n5\n16\n4\narray\n5\n5\n0\n3\n1\nbyte\nlong\nlong\nlong\nbyte\nconverted\n42\n" },
     "collection_inference": { "stdout": "1\n1\n5000000000\n2\n0\ngeneric\nbyte\n4\n5\n7\n3\n35\n5\n0\n4\n10\n2\n" },
     "overload_inference": { "stdout": "5\n22\n4\n17\n20\n4\n4\n3\n5000000000\n3\n5000000000\nlong\n5\n8\n4\n5\ntwo\n42\n" },
     "channels": { "stdout": "range\nTrue\nTrue\nTrue\nFalse\nfirst\n1\nFalse\nfirst\nTrue\nFalse\nFalse\nFalse\nnext\nTrue\nFalse\nclosed\n0\n11\n11\n22\ncancel\n5000000000\n" },
@@ -58,6 +60,11 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "ambiguous_shape": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "inherited_ambiguity": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "method_group_widen": { "roslyn": "CS0123", "csxx": "CSXX2025" },
+    "method_result_widen": { "roslyn": "CS0407", "csxx": "CSXX2025" },
+    "sequence_values": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "ambiguous_collection": { "roslyn": "CS0121", "csxx": "CSXX2008" },
     "ambiguous_lambda": { "roslyn": "CS0121", "csxx": "CSXX2008" },
     "empty_bounds": { "roslyn": "CS0411", "csxx": "CSXX2014" },

@@ -30,6 +30,9 @@ def build():
         (ROOT, "/csharpx"),
     ]:
         flags.append(f"--remap-path-prefix={path}={label}")
+    if os.name == "nt" and "pc-windows-msvc" in capture("rustc", "-vV"):
+        # The compiler itself must run on machines without the VS redistributable.
+        flags.extend(["-C", "target-feature=+crt-static"])
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     subprocess.run(["cargo", "build", "--release", "--locked", "--offline"],
                    cwd=ROOT, env=env, check=True)
@@ -86,22 +89,24 @@ archive and open a terminal in the extracted directory.
 
 Compiling programs requires Clang 15+ and a system linker with the host C
 headers and libraries. Install Xcode Command Line Tools on macOS or Clang
-and build-essential on Ubuntu. On Windows, install LLVM and the Visual
-Studio C++ Build Tools with the Windows SDK, then use a developer shell.
+and build-essential on Ubuntu. On Windows x64, use the release installer with `-WithLLVM` for a private
+LLVM-MinGW toolchain. Alternatively, install LLVM and the Visual Studio C++
+Build Tools with the Windows SDK, then use a developer shell.
 Formatting also needs clang-format. Set CSXX_CLANG or CSXX_CLANG_FORMAT to
 select a specific executable. Rust, Cargo and .NET are unnecessary to use
 this SDK. For applications using `System.Net.Http`, install the libcurl
 development files on Linux (`libcurl4-openssl-dev` on Ubuntu). macOS uses
 system libcurl and Windows uses WinHTTP from the Windows SDK.
+[SQLite](docs/sqlite.md) applications use system SQLite on macOS and
+Windows. On Ubuntu install `libsqlite3-dev`.
 
 ## Try it
 
 ```
 {command} doctor
-{command} run examples/Hello
+{command} new HelloWorld
+{command} run HelloWorld
 {command} run examples/Primes --release
-{command} new MyApp
-{command} run MyApp
 ```
 
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
@@ -148,6 +153,24 @@ HTTP responses on loopback. These examples use [streams](docs/streams.md),
 [bytes](docs/byte.md) and [concurrent queues](docs/concurrent-queue.md).
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
+
+## Run a persistent REST service
+
+Run `{command} run examples/StoreApi --release -- notes.db 8090`.
+In another terminal, post a note and load it by ID. Stop with Ctrl+C
+and start the same command again to read the committed row.
+
+```sh
+curl -H 'Content-Type: application/json' -d '{{"text":"first note"}}' http://127.0.0.1:8090/notes
+curl http://127.0.0.1:8090/notes/1
+```
+
+[StoreApi](examples/StoreApi/README.md) uses HTTP/1.1 persistent connections,
+[route templates](docs/routing.md), SQLite WAL and conditional updates.
+It listens on IPv4 loopback without authentication. Use disposable test data.
+Run `{command} run examples/NotesClient --release -- 8090` against the running
+service to create a new note and race eight edits against its initial revision.
+Run `{command} run examples/Sqlite -- sample.db` twice to test persistent storage alone.
 
 ## Host a concurrent local JSON API
 
@@ -245,9 +268,9 @@ the implementation, then run the two library tests again.
 {command} run examples/Catalog
 {command} test examples/Catalog/Collections
 {command} pack examples/Catalog/Collections --version 1.0.0
-{command} add examples/Packages/Demo.Collections.1.0.0.csxxpkg --project MyApp
-{command} restore MyApp
-{command} symbols MyApp
+{command} add examples/Packages/Demo.Collections.1.0.0.csxxpkg --project HelloWorld
+{command} restore HelloWorld
+{command} symbols HelloWorld
 ```
 
 Catalog prints two inventory entries and a total of 8. The package is a
@@ -297,8 +320,8 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "bounded-queue", "byte", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "generic-inference", "http-async", "http-server", "json", "language",
-        "packages", "performance", "runtime-faults", "soak", "streams", "task-composition", "tasks",
+        "functions", "generic-inference", "http-async", "http-server", "json", "language", "memory",
+        "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"
         files[name] = sdk_document(name)

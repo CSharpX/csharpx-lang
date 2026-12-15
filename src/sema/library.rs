@@ -95,7 +95,26 @@ impl Checker<'_> {
         let bytes = || Type::Array(Box::new(Type::Byte));
         let stream = || Type::Class(crate::stdlib::STREAM_HANDLE.into());
         let cursor = || Type::Array(Box::new(Long));
+        let database = || Type::Class(crate::stdlib::SQLITE_HANDLE.into());
+        let strings = || Type::Array(Box::new(Type::String));
+        let status = || Type::Array(Box::new(Int));
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::SQLITE, "Intrinsic.Open") => Some((
+                B::SqliteOpen,
+                database(),
+                vec![string, Int, status(), strings()],
+            )),
+            (crate::stdlib::SQLITE, "Intrinsic.Close") => {
+                Some((B::SqliteClose, Void, vec![database()]))
+            }
+            (crate::stdlib::SQLITE, "Intrinsic.LastInsertRowId") => {
+                Some((B::SqliteLastId, Long, vec![database()]))
+            }
+            (crate::stdlib::SQLITE, "Intrinsic.Run") => Some((
+                B::SqliteRun,
+                Type::Matrix(Box::new(Type::String)),
+                vec![database(), string, strings(), Int, status(), strings()],
+            )),
             (crate::stdlib::STREAM, "Intrinsic.Busy") => {
                 Some((B::StreamBusy, Bool, vec![cursor()]))
             }
@@ -153,7 +172,9 @@ impl Checker<'_> {
             (TOKEN_SOURCE, "Intrinsic.Cancel") => {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
-            (LISTENER, "Intrinsic.Listen") => Some((B::Listen, handle(), vec![Int])),
+            (LISTENER, "Intrinsic.Listen") => {
+                Some((B::Listen, handle(), vec![Int, Int, Int, Int, Int]))
+            }
             (LISTENER, "Intrinsic.Port") => Some((B::ListenPort, Int, vec![handle()])),
             (LISTENER, "Intrinsic.Stop") => Some((B::ListenStop, Void, vec![handle()])),
             (LISTENER, "Intrinsic.Accept") => Some((

@@ -71,7 +71,7 @@ _Noreturn void csxx_fail(const char *message) {
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
 enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER,
-       GC_STREAM, GC_SHARED, GC_QUEUE };
+       GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -128,8 +128,24 @@ _Thread_local int32_t csxx_gc_due;
 _Thread_local void *csxx_pending;
 
 #ifdef CSXX_TASKS
-// Identity hashes must be stable when a returned graph changes owners.
+// Account for work held outside the allocating heap. A suspended job
+// carries this counter with its other private collector state.
+static _Thread_local size_t task_pressure;
+static _Thread_local uint64_t seen_large_result;
+static _Atomic uint64_t large_result_epoch;
+
+// Identity hashes move with their objects. Reserve small blocks per OS
+// thread so unrelated workers do not serialize every object allocation.
 static _Atomic uint32_t next_identity;
+static uint32_t identity_hash(void) {
+    static _Thread_local uint32_t current, remaining;
+    if (!remaining) {
+        remaining = 64;
+        current = atomic_fetch_add_explicit(&next_identity, remaining, memory_order_relaxed);
+    }
+    --remaining;
+    return ++current;
+}
 static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
 static void release_token(Object *object);
@@ -143,12 +159,16 @@ int32_t csxx_array_equal(void *a, void *b) {
 static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
+static uint32_t identity_hash(void) { return ++next_identity; }
 #endif
 #ifdef CSXX_LISTENER
 static void listener_release(void *handle);
 #endif
 #ifdef CSXX_STREAMS
 static void release_stream(Object *object);
+#endif
+#ifdef CSXX_SQLITE
+void csxx_sqlite_close(void *handle);
 #endif
 #ifdef CSXX_QUEUE
 static void release_queue(Object *object);
@@ -160,6 +180,9 @@ static void dispose_objects(Object *list) {
         list = list->next;
 #ifdef CSXX_QUEUE
         if (object->kind == GC_QUEUE) release_queue(object);
+#endif
+#ifdef CSXX_SQLITE
+        if (object->kind == GC_SQLITE) csxx_sqlite_close(object);
 #endif
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
@@ -269,7 +292,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
     object->next = heap;
     object->size = size;
     object->kind = kind;
-    if (kind != GC_STRING && kind != GC_LITERAL) object->identity = ++next_identity;
+    if (kind != GC_STRING && kind != GC_LITERAL) object->identity = identity_hash();
     heap = object;
     bytes += size;
     if (bytes > peak) peak = bytes;
@@ -309,7 +332,12 @@ static void mark_fields(const unsigned char *data, const int64_t *layout) {
     }
 }
 
-void csxx_gc_collect(const Frame *frame) {
+// Return the last survivor for O(1) attachment to a caller's heap.
+static Object *collect_heap(const Frame *frame) {
+    Object *last = NULL;
+#ifdef CSXX_TASKS
+    seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
+#endif
     mark(csxx_pending);
     for (; frame; frame = frame->parent) {
         for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);
@@ -332,6 +360,15 @@ void csxx_gc_collect(const Frame *frame) {
         }
         Array *array = (Array *)object;
         const unsigned char *row = array->data;
+        if (array->stride == sizeof(Object *) && array->layout[0] == 1 && !array->layout[1]) {
+            // Task, string and object vectors all have this layout.
+            for (int32_t i = 0; i < array->length; ++i, row += sizeof(Object *)) {
+                Object *element;
+                memcpy(&element, row, sizeof element);
+                mark(element);
+            }
+            continue;
+        }
         for (int32_t i = 0; i < array->length; ++i, row += array->stride) {
             mark_fields(row, array->layout);
         }
@@ -341,6 +378,7 @@ void csxx_gc_collect(const Frame *frame) {
         Object *object = *link;
         if (object->marked) {
             object->marked = 0;
+            last = object;
             link = &object->next;
         } else {
             *link = object->next;
@@ -353,6 +391,14 @@ void csxx_gc_collect(const Frame *frame) {
     size_t interval = bytes > min_interval ? bytes : min_interval;
     threshold = interval > SIZE_MAX - bytes ? SIZE_MAX : bytes + interval;
     csxx_gc_due = 0;
+#ifdef CSXX_TASKS
+    task_pressure = 0;
+#endif
+    return last;
+}
+
+void csxx_gc_collect(const Frame *frame) {
+    collect_heap(frame);
 }
 
 void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {

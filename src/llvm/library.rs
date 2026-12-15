@@ -55,7 +55,11 @@ declare void @csxx_sleep(i32)
 declare ptr @csxx_json_scan(ptr)
 declare ptr @csxx_json_text(ptr, i32, i32, i32)
 declare ptr @csxx_json_quote(ptr)
-declare ptr @csxx_listen(i32, i64)
+declare ptr @csxx_sqlite_open(ptr, i32, ptr, ptr, i64)
+declare void @csxx_sqlite_close(ptr)
+declare i64 @csxx_sqlite_last_id(ptr)
+declare ptr @csxx_sqlite_run(ptr, ptr, ptr, i32, ptr, ptr)
+declare ptr @csxx_listen(i32, i32, i32, i32, i32, i64)
 declare i32 @csxx_listener_port(ptr)
 declare void @csxx_listener_stop(ptr)
 declare ptr @csxx_listener_accept(ptr, i32, ptr)
@@ -557,6 +561,28 @@ impl Emitter {
                 String::new()
             }
             ReadLine => self.value("call ptr @csxx_read_line()"),
+            SqliteOpen => {
+                let tag = self.class_tags[crate::stdlib::SQLITE_HANDLE];
+                self.value(format_args!(
+                    "call ptr @csxx_sqlite_open(ptr {}, i32 {}, ptr {}, ptr {}, i64 {tag})",
+                    values[0], values[1], values[2], values[3]
+                ))
+            }
+            SqliteClose => {
+                self.line(format_args!(
+                    "call void @csxx_sqlite_close(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            SqliteLastId => self.value(format_args!(
+                "call i64 @csxx_sqlite_last_id(ptr {})",
+                values[0]
+            )),
+            SqliteRun => self.value(format_args!(
+                "call ptr @csxx_sqlite_run(ptr {}, ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5]
+            )),
             ReadBytes => self.value(format_args!("call ptr @csxx_read_bytes(ptr {})", values[0])),
             StreamBusy => {
                 let busy = self.value(format_args!(
@@ -647,8 +673,8 @@ impl Emitter {
             Listen => {
                 let tag = self.class_tags[crate::stdlib::LISTENER_HANDLE];
                 self.value(format_args!(
-                    "call ptr @csxx_listen(i32 {}, i64 {tag})",
-                    values[0]
+                    "call ptr @csxx_listen(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {tag})",
+                    values[0], values[1], values[2], values[3], values[4]
                 ))
             }
             ListenPort => self.value(format_args!(

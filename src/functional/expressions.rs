@@ -1,6 +1,6 @@
 //! Propagate source types only where an anonymous function or an extension
 //! method needs a target before generic specialization.
-use super::arguments::{collection_item, finish_collection};
+use super::arguments::{adapted_item, collection_item, finish_collection};
 use super::*;
 use crate::generics::Evidence;
 
@@ -32,7 +32,7 @@ impl Context<'_> {
             let E::Lambda(lambda) = std::mem::replace(&mut e.kind, E::Null) else {
                 unreachable!()
             };
-            return self.lambda(e, *lambda, expected, None).map(Some);
+            return self.lambda(e, *lambda, expected, None, false).map(Some);
         }
         if let Some(ty) = expected
             && matches!(e.kind, E::Name(_) | E::Member(..))
@@ -124,7 +124,7 @@ impl Context<'_> {
                     *e = value;
                     Some(ty)
                 } else {
-                    let signatures = self.catalog.methods(ty, "<ctor>");
+                    let signatures = self.catalog.overloads(ty, "<ctor>", Some(self.owner));
                     self.arguments(args, signatures, &[])?;
                     for (id, init) in fields {
                         self.expr(init, self.catalog.field(ty, id).as_ref())?;
@@ -236,6 +236,18 @@ impl Context<'_> {
                     *e = self.delegate_op(&at, ty, op, *a.clone(), *b.clone())?;
                     return Ok(Some(result));
                 }
+                // A predicate such as x => x > 1 only fits numeric inputs.
+                // An unknown operand cannot establish the other overload's
+                // return type merely because the operator returns bool.
+                if self.probe_budget < PROBE_BUDGET {
+                    let (Some(a), Some(b)) = (&lhs, &rhs) else {
+                        return Ok(None);
+                    };
+                    if let Some(result) = crate::sema::primitive_binary(&at, op, plain(a), plain(b))
+                    {
+                        return Ok(result.ok());
+                    }
+                }
                 match (op.as_str(), &lhs, &rhs) {
                     ("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||", _, _) => Some(Bool),
                     ("+", Some(Type::String), _) | ("+", _, Some(Type::String)) => {
@@ -251,7 +263,11 @@ impl Context<'_> {
             E::Call(..) | E::GenericCall(..) | E::Invoke(..) | E::GenericInvoke(..) => {
                 self.call(e)?
             }
-            E::Base => None,
+            E::Base => self
+                .vars
+                .get("this")
+                .and_then(|b| b.ty.as_ref())
+                .and_then(|ty| self.catalog.base(ty)),
             E::Lambda(_) => unreachable!(),
         };
         if let (Some(Type::Generic(id, args)), Some(actual)) =
@@ -262,7 +278,10 @@ impl Context<'_> {
             && parts(actual).is_none_or(|(id, _)| id != stdlib::SEQUENCE)
         {
             let old = std::mem::replace(e, expr(&at, E::Null));
-            *e = super::linq::source(&at, old, actual, &args[0])?;
+            // Adapt the concrete element type first. The binder may then
+            // widen the resulting sequence through a covariant conversion.
+            let item = adapted_item(actual).unwrap_or(&args[0]);
+            *e = super::linq::source(&at, old, actual, item)?;
             return Ok(expected.cloned());
         }
         Ok(result)
@@ -402,14 +421,33 @@ impl Context<'_> {
             {
                 let expected = target.as_ref().and_then(collection_item);
                 let mut elements = vec![];
+                let check_byte = candidates.len() > 1
+                    && candidates.iter().any(|(sig, map)| {
+                        collection_item(&sig.params[i])
+                            .is_some_and(|t| substitute(t, map) == Type::Byte)
+                    });
+                let mut fits_byte = true;
                 for item in items {
                     if matches!(item.kind, E::Default(None)) {
                         continue;
                     }
-                    if let Some(actual) = self.expr(item, expected)?
-                        && !elements.contains(&actual)
-                    {
-                        elements.push(actual);
+                    if let Some(actual) = self.expr(item, expected)? {
+                        if check_byte && actual == Type::Int && !crate::sema::enums::fits_byte(item)
+                        {
+                            fits_byte = false;
+                        }
+                        if !elements.contains(&actual) {
+                            elements.push(actual);
+                        }
+                    }
+                }
+                if !fits_byte {
+                    let other_target = |(sig, map): &(Signature, SourceBounds)| {
+                        collection_item(&sig.params[i])
+                            .is_none_or(|t| substitute(t, map) != Type::Byte)
+                    };
+                    if candidates.iter().any(other_target) {
+                        candidates.retain(other_target);
                     }
                 }
                 if explicit.is_empty() {
@@ -425,29 +463,22 @@ impl Context<'_> {
                 values[i] = Evidence::Elements(elements);
                 continue;
             }
-            let mut actual = self.expr(arg, target.as_ref())?;
-            // Even before T is fixed, a vector or list supplies the element
-            // type of IEnumerable<T>. Keep the original shape if another
-            // candidate can accept the collection directly.
-            if target.is_none()
-                && !candidates.is_empty()
-                && candidates
-                    .iter()
-                    .all(|(s, _)| matches!(parts(&s.params[i]), Some((stdlib::SEQUENCE, _))))
-                && let Some(t) = &actual
-                && (matches!(plain(t), Type::Array(_))
-                    || matches!(parts(t), Some((stdlib::LIST, _))))
-                && let Some(item) = element(t)
-            {
-                let at = arg.loc.clone();
-                let value = std::mem::replace(arg, expr(&at, E::Null));
-                *arg = super::linq::source(&at, value, t, &item)?;
-                actual = Some(named(stdlib::SEQUENCE, vec![item]));
-            }
+            let actual = self.expr(arg, target.as_ref())?;
             if explicit.is_empty()
                 && let Some(actual) = &actual
             {
                 for (s, map) in &mut candidates {
+                    // Preserve the original argument until all competing
+                    // targets have contributed their own bounds.
+                    let sequence;
+                    let actual = if matches!(parts(&s.params[i]), Some((stdlib::SEQUENCE, _)))
+                        && let Some(item) = adapted_item(actual)
+                    {
+                        sequence = named(stdlib::SEQUENCE, vec![item.clone()]);
+                        &sequence
+                    } else {
+                        actual
+                    };
                     self.catalog
                         .bind(&s.params[i], actual, &s.generics, map, Variance::Out);
                 }
@@ -461,6 +492,17 @@ impl Context<'_> {
             explicit.is_empty(),
             &mut candidates,
         )?;
+        // A generated method group call may use numeric widening to select
+        // an overload, but the chosen signature must fit the delegate directly.
+        if self.forwarding
+            && let [(sig, map)] = candidates.as_slice()
+        {
+            for (i, param) in sig.params.iter().enumerate() {
+                if let Evidence::Value(actual) = &values[i] {
+                    check_group_conversion(&args[i].loc, actual, &substitute(param, map))?;
+                }
+            }
+        }
         while !deferred.is_empty() {
             // A ready lambda's output may supply the input type of another
             // lambda, even when that second lambda appears first in source.
@@ -507,8 +549,10 @@ impl Context<'_> {
         // Feed an inferred out variable into later lambdas. The binder
         // still owns its declaration and definite-assignment checks.
         for (i, arg) in args.iter_mut().enumerate() {
-            if matches!(values[i], Evidence::Elements(_)) {
-                finish_collection(arg, i, &candidates)?;
+            if matches!(values[i], Evidence::Elements(_))
+                || matches!(&values[i], Evidence::Value(t) if adapted_item(t).is_some())
+            {
+                finish_collection(arg, i, &values[i], &candidates)?;
             }
             if let E::OutVar(None, id) = &arg.kind {
                 let mut targets = candidates
@@ -649,7 +693,7 @@ impl Context<'_> {
                 return Ok(Some(Type::Bool));
             }
         }
-        let mut methods = self.catalog.methods(&owner, &method);
+        let mut methods = self.catalog.overloads(&owner, &method, Some(self.owner));
         if method == "Invoke"
             && let Some((inputs, ret)) = self.catalog.signature(&owner)
         {
@@ -659,6 +703,8 @@ impl Context<'_> {
                 generics: vec![],
                 rules: vec![],
                 instance: true,
+                depth: 0,
+                access: Access::Public,
             }];
         }
         // These compiler-recognized calls have no generic declaration in

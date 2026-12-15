@@ -246,6 +246,21 @@ private graph after the job finishes. Normal shutdown waits for every
 outstanding job, including abandoned jobs and their descendants, then
 joins all workers. A job that never finishes can prevent process exit.
 
+## Task allocation pressure
+
+Each heap accumulates charges for new jobs. The runtime charges 64 KiB
+per launch plus copied argument allocations toward a 1 MiB threshold.
+Small calls can therefore share one collection across at most 16 launches.
+A job returning a graph of at least 64 KiB advances a shared generation.
+A heap that has not seen that generation requests a collection on its next
+launch. No worker reads a live peer's object list. Normal allocation
+thresholds and `CSXX_GC_STRESS=1` still apply, and actual collection
+remains at compiler safepoints. The charge is a scheduling hint. It
+neither reserves that much memory nor limits a job's native allocations.
+
+The [task GC benchmark](performance.md#sqlite-connection-reuse-and-task-gc-in-019)
+compares this policy with the 0.18 behavior on a retained object graph.
+
 ## Regression checks
 
 `tests/continuations.rs` runs Debug and Release programs with one and four

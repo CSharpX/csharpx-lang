@@ -25,9 +25,22 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
     }
 }
 
-// A single selected sequence or list target has to be materialized before
-// specialization. For arrays the binder can retain every candidate.
-pub(super) fn finish_collection(arg: &mut Expr, i: usize, candidates: &[Candidate]) -> Result<()> {
+pub(super) fn adapted_item(source: &Type) -> Option<&Type> {
+    match plain(source) {
+        Type::Array(item) => Some(item),
+        Type::Generic(name, items) if name == stdlib::LIST => items.first(),
+        _ => None,
+    }
+}
+
+// Delay materializing a list or sequence until the contextual pass selects
+// its target. In particular, a vector can be both a T[] and an IEnumerable<T>.
+pub(super) fn finish_collection(
+    arg: &mut Expr,
+    i: usize,
+    evidence: &Evidence,
+    candidates: &[Candidate],
+) -> Result<()> {
     let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
     let Some(Some(target)) = targets.next() else {
         return Ok(());
@@ -40,10 +53,24 @@ pub(super) fn finish_collection(arg: &mut Expr, i: usize, candidates: &[Candidat
     };
     let at = arg.loc.clone();
     if name == stdlib::SEQUENCE {
+        let vector;
+        let (ty, item) = match evidence {
+            Evidence::Elements(_) => {
+                vector = Type::Array(Box::new(item.clone()));
+                (&vector, item)
+            }
+            Evidence::Value(ty) => {
+                let Some(element) = adapted_item(ty) else {
+                    return Ok(());
+                };
+                (ty, element)
+            }
+            _ => return Ok(()),
+        };
         let source = std::mem::replace(arg, expr(&at, E::Null));
-        let vector = Type::Array(Box::new(item.clone()));
-        *arg = super::linq::source(&at, source, &vector, item)?;
+        *arg = super::linq::source(&at, source, ty, item)?;
     } else if name == stdlib::LIST
+        && matches!(evidence, Evidence::Elements(_))
         && let E::NewArray(_, _, items) = &mut arg.kind
     {
         let count = expr(&at, E::Integer(items.len().to_string()));
@@ -69,8 +96,8 @@ pub(super) fn finish_collection(arg: &mut Expr, i: usize, candidates: &[Candidat
 impl Context<'_> {
     // Ask the existing expression typer for a natural delegate output using
     // only its input types. Generated classes and rewritten captures remain
-    // private. Probes cannot start more probes in a nested call.
-    fn probe_output(&self, arg: &Expr, inputs: Vec<Type>) -> Option<Type> {
+    // private. Nested overloads can use a share of the parent's budget.
+    fn probe_output(&self, arg: &Expr, inputs: Vec<Type>, probe_budget: usize) -> Option<Type> {
         let target = delegate(inputs, Type::Null);
         let mut serial = *self.serial;
         let mut probe = Context {
@@ -81,7 +108,8 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: self.in_lambda,
-            probing: true,
+            forwarding: false,
+            probe_budget,
             result: None,
             observed: None,
             vars: self.vars.clone(),
@@ -99,6 +127,7 @@ impl Context<'_> {
         args: &[Expr],
         deferred: &[usize],
         infer: bool,
+        budget: usize,
         (sig, map): &mut Candidate,
     ) -> Vec<Option<Type>> {
         let mut observed = vec![None; args.len()];
@@ -131,7 +160,7 @@ impl Context<'_> {
             let Some(index) = index else { break };
             let (i, inputs, output) = pending.remove(index);
             let fixed_inputs = inputs.iter().map(|p| substitute(p, map)).collect();
-            let Some(actual) = self.probe_output(&args[i], fixed_inputs) else {
+            let Some(actual) = self.probe_output(&args[i], fixed_inputs, budget) else {
                 continue;
             };
             if infer && actual != Type::Void {
@@ -165,9 +194,15 @@ impl Context<'_> {
         // A simple unbound result is supplied by normal lambda lowering.
         // Probe only when inputs compete or several sources can affect
         // the chosen delegate type.
+        if self.probe_budget < PROBE_BUDGET && deferred.is_empty() {
+            // A call inside a probe must accept its arguments. In particular,
+            // the generated call for a method group cannot use a declared
+            // return type as evidence when its only overload rejects the input.
+            candidates.retain(|c| self.catalog.possible(c, args, values, &[]));
+        }
         if candidates.len() == 1
             && (deferred.is_empty()
-                || self.probing
+                || self.probe_budget == 0
                 || !infer
                 || candidates[0].0.generics.is_empty()
                 || (deferred.len() == 1 && {
@@ -180,11 +215,12 @@ impl Context<'_> {
             return Ok(());
         }
         let mut outputs = Vec::with_capacity(candidates.len());
+        let child_budget = self.probe_budget / candidates.len().max(2);
         for candidate in &mut *candidates {
-            outputs.push(if deferred.is_empty() || self.probing {
+            outputs.push(if deferred.is_empty() || self.probe_budget == 0 {
                 vec![]
             } else {
-                self.outputs(args, deferred, infer, candidate)
+                self.outputs(args, deferred, infer, child_budget, candidate)
             });
         }
         if candidates.len() == 1 {
@@ -211,6 +247,10 @@ impl Context<'_> {
         if viable.iter().any(complete) {
             viable.retain(complete);
         }
+        // C# searches each declaration level in turn. Conversion quality
+        // only breaks ties within the closest level with applicable methods.
+        let depth = candidates[viable[0]].0.depth;
+        viable.retain(|&index| candidates[index].0.depth == depth);
         let best = viable.iter().copied().find(|&a| {
             viable.iter().all(|&b| {
                 a == b
@@ -230,7 +270,27 @@ impl Context<'_> {
         } else {
             let mut indices = 0..;
             candidates.retain(|_| viable.contains(&indices.next().unwrap()));
-            if !self.probing {
+            for (i, value) in values.iter().enumerate() {
+                if !matches!(value, Evidence::Elements(_))
+                    && !matches!(value, Evidence::Value(t) if adapted_item(t).is_some())
+                {
+                    continue;
+                }
+                let mut targets = candidates.iter().filter_map(|c| ready(&c.0.params[i], c));
+                if let Some(first) = targets.next()
+                    && targets.any(|t| {
+                        first != t
+                            && (matches!(parts(&first), Some((stdlib::LIST | stdlib::SEQUENCE, _)))
+                                || matches!(parts(&t), Some((stdlib::LIST | stdlib::SEQUENCE, _))))
+                    })
+                {
+                    bail!(
+                        "{}: error CSXX2008: ambiguous collection targets. Supply an explicitly typed array, list or sequence",
+                        args[i].loc
+                    );
+                }
+            }
+            if self.probe_budget > 0 {
                 for &i in deferred {
                     let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
                     if let Some(Some(first)) = targets.next()
@@ -320,6 +380,13 @@ impl Catalog {
             identical = false;
             match (&values[i], plain(&x), plain(&y)) {
                 (Evidence::Elements(items), x, y) => {
+                    if self.implicit(y, x, 0) {
+                        return false;
+                    }
+                    if self.implicit(x, y, 0) {
+                        better = true;
+                        continue;
+                    }
                     let (Some(x), Some(y)) = (collection_item(x), collection_item(y)) else {
                         continue;
                     };

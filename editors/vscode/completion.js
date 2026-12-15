@@ -9,7 +9,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Sqlite.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {

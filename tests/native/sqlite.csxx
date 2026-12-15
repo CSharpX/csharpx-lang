@@ -1,0 +1,86 @@
+using System;
+using System.Data.Sqlite;
+using System.Threading.Tasks;
+
+// Keep one connection open throughout the WAL lifetime. No live
+// connection or result buffer is shared between worker heaps.
+string path = "parallel ★.db";
+using var owner = new SqliteConnection(path);
+owner.Open();
+if (owner.ExecuteScalar("PRAGMA journal_mode=WAL") != "wal") return 1;
+owner.Execute("CREATE TABLE notes(id INTEGER PRIMARY KEY, label TEXT UNIQUE)");
+owner.Execute("CREATE TABLE audit(note INTEGER NOT NULL REFERENCES notes(id))");
+
+// A second writer with no retry budget reports SQLITE_BUSY. Closing the
+// competitor and rolling back must release the lock for the next batch.
+using (var other = new SqliteConnection(path))
+{
+    other.BusyTimeoutMilliseconds = 0;
+    other.Open();
+    owner.Execute("BEGIN IMMEDIATE");
+    try { other.Execute("BEGIN IMMEDIATE"); return 9; }
+    catch (SqliteException error) { if (error.SqliteErrorCode != 5) return 10; }
+    owner.Execute("ROLLBACK");
+}
+
+var tasks = new Task<long>[32];
+for (int i = 0; i < tasks.Length; i++)
+    tasks[i] = Writer.Save(path, $"note {i} 🚀");
+
+var ids = await Task.WhenAll(tasks);
+string[,] entries = owner.Query("SELECT notes.id, label FROM notes JOIN audit ON notes.id = audit.note ORDER BY notes.id");
+if (entries.GetLength(0) != ids.Length || entries.GetLength(1) != 2) return 2;
+for (int i = 0; i < ids.Length; i++)
+{
+    int at = (int)ids[i] - 1;
+    if (entries[at, 0] != $"{ids[i]}" || entries[at, 1] != $"note {i} 🚀") return 3;
+}
+
+// A discarded transaction must release the write lock. The next write
+// checks both rollback and foreign-key enforcement on a new connection.
+try { await Writer.Failed(path); return 4; }
+catch (SqliteException error) { if (error.SqliteErrorCode != 19) return 5; }
+if (owner.ExecuteScalar("SELECT count(*) FROM notes") != "32") return 6;
+if (owner.Execute("DELETE FROM audit") != 32) return 7;
+if (owner.Execute("DELETE FROM notes") != 32) return 8;
+await Writer.Abandon(path);
+owner.Execute("BEGIN IMMEDIATE");
+if (owner.ExecuteScalar("SELECT count(*) FROM notes") != "0") return 11;
+owner.Execute("COMMIT");
+owner.Close();
+Console.WriteLine("sqlite OK");
+return 0;
+
+static class Writer
+{
+    public static async Task<long> Save(string path, string label)
+    {
+        using var db = new SqliteConnection(path);
+        db.Open();
+        await Task.Delay(1);
+        db.Execute("BEGIN IMMEDIATE");
+        db.Execute("INSERT INTO notes(label) VALUES (?)", new string[] { label });
+        long id = db.LastInsertRowId;
+        db.Execute("INSERT INTO audit(note) VALUES (?)", new string[] { $"{id}" });
+        db.Execute("COMMIT");
+        return id;
+    }
+
+    public static async Task Failed(string path)
+    {
+        using var db = new SqliteConnection(path);
+        db.Open();
+        db.Execute("BEGIN IMMEDIATE");
+        db.Execute("INSERT INTO notes(label) VALUES ('uncommitted')");
+        db.Execute("INSERT INTO audit(note) VALUES (-1)");
+    }
+
+    // Test the GC backstop. Production code should always use disposal.
+    public static async Task Abandon(string path)
+    {
+        var db = new SqliteConnection(path);
+        db.Open();
+        db.Execute("BEGIN IMMEDIATE");
+        db.Execute("INSERT INTO notes(label) VALUES ('abandoned')");
+    }
+}

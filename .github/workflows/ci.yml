@@ -20,10 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep macOS tests running when hosted Apple Silicon capacity is limited.
-        os: [ubuntu-24.04, macos-26-intel, windows-2025]
+        os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 90 || 20 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 90 || 35 }}
     defaults:
       run:
         shell: bash
@@ -37,12 +36,12 @@ jobs:
           rustup default stable
           rustc -Vv
           clang --version
-      - name: Ensure libcurl development files are available
+      - name: Ensure libcurl and SQLite development files are available
         if: runner.os == 'Linux'
         run: |
-          if ! pkg-config --exists libcurl; then
+          if ! pkg-config --exists libcurl sqlite3; then
             sudo apt-get update
-            sudo apt-get install -y libcurl4-openssl-dev
+            sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev
           fi
       - name: Check Rust formatting and lints
         run: |
@@ -75,16 +74,20 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
-      - name: Verify the Apple Silicon build
-        if: runner.os == 'macOS'
+      - name: Verify installers and first run with a clean user profile
         run: |
-          target/release/csxx build examples/Primes --release
-          clang -target arm64-apple-macos15.0 -O2 -Wno-override-module -x ir \
-            examples/Primes/obj/Release/Primes.ll -x c runtime/csxx.c -o "$RUNNER_TEMP/Primes-arm64"
-          lipo "$RUNNER_TEMP/Primes-arm64" -verify_arch arm64
-      - name: Package the VS Code extension
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python tools/verify_install.py target/sdk/csharpx-sdk-*.zip --with-llvm
+            python tools/verify_packages.py --winget-sdk target/sdk/csharpx-sdk-*.zip
+          else
+            python3 tools/verify_install.py target/sdk/csharpx-sdk-*.zip
+          fi
+      - name: Package the VS Code extension and routing library
         if: runner.os == 'Linux'
-        run: python3 editors/vscode/build_vsix.py
+        run: |
+          python3 editors/vscode/build_vsix.py
+          target/release/csxx pack examples/CSharpX.Routing --version "$(target/release/csxx --version | cut -d ' ' -f2)" --output target/sdk
+          python3 tools/verify_packages.py
       - uses: actions/upload-artifact@v7
         with:
           name: csharpx-${{ matrix.os }}
@@ -119,3 +122,22 @@ jobs:
         run: |
           test "$NATIVE" = success
           test "$ORACLE" = success
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: csharpx-*
+          merge-multiple: true
+          path: target/downloads
+      - name: Check host binaries, stage direct downloads and validate package metadata
+        run: |
+          python3 tools/prepare_release.py target/downloads target/release-assets
+          python3 tools/verify_packages.py --assets target/release-assets
+          (cd target/release-assets && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: preview-release
+          path: target/release-assets/*
+          if-no-files-found: error
+          compression-level: 0

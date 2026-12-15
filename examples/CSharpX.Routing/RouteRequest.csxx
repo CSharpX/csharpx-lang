@@ -1,0 +1,53 @@
+using System.Collections.Generic;
+
+namespace CSharpX.Routing;
+
+public sealed class RouteRequest
+{
+    public string Method { get; }
+    public string Path { get; }
+    public string Body { get; }
+
+    private Dictionary<string, string> parameters;
+    private Dictionary<string, string> query;
+
+    internal RouteRequest(string method, string path, string body)
+    {
+        Method = method;
+        Path = path;
+        Body = body;
+    }
+
+    public string Param(string name)
+    {
+        if (parameters == null) return null;
+        return parameters.TryGetValue(name, out var value) ? value : null;
+    }
+
+    public string Query(string name)
+    {
+        if (query == null) return null;
+        return query.TryGetValue(name, out var value) ? value : null;
+    }
+
+    internal void Bind(string name, string value)
+    {
+        if (parameters == null) parameters = new Dictionary<string, string>();
+        parameters.Add(name, value);
+    }
+
+    // The transport gives us the raw target. Do not silently choose between
+    // conflicting parameter values or turn encoded separators into new paths.
+    internal bool ParseQuery(string text)
+    {
+        if (text.Length == 0) return true;
+        query = new Dictionary<string, string>();
+        foreach (var field in text.Split("&"))
+        {
+            var name = field.Split("=")[0];
+            if (name.Length == 0 || query.ContainsKey(name)) return false;
+            query.Add(name, field.Length == name.Length ? "" : field.Substring(name.Length + 1));
+        }
+        return true;
+    }
+}

@@ -735,6 +735,36 @@ static void cancellation_round_trip(void) {
     assert_empty();
 }
 
+static uint64_t big_graph(const uint64_t *args) {
+    (void)args;
+    return (uintptr_t)csxx_array(TASK_CHARGE, 1, NULL);
+}
+
+static void collection_pressure(void) {
+    csxx_gc_collect(NULL);
+    uint64_t arg = 42;
+    for (int n = 1; n <= 16; ++n) {
+        Task *t = csxx_task_start(child, 1, &arg, 0, 0);
+        assert(csxx_task_wait(t) == arg);
+        assert(csxx_gc_due == (stress || n == 16));
+    }
+    csxx_gc_collect(NULL);
+    assert(!task_pressure && !csxx_gc_due);
+    Task *big = csxx_task_start(big_graph, 0, NULL, 0, 1);
+    drain();
+    assert(atomic_load(&large_result_epoch) != seen_large_result && csxx_task_ready(big));
+    Task *next = csxx_task_start(child, 1, &arg, 0, 0);
+    assert(csxx_gc_due && csxx_task_wait(next) == arg);
+    csxx_gc_collect(NULL); // Reap the unobserved graph.
+    assert(atomic_load(&large_result_epoch) == seen_large_result && !task_pressure);
+    big = csxx_task_start(big_graph, 0, NULL, 0, 1);
+    Array *owned = (Array *)(uintptr_t)csxx_task_wait(big);
+    assert(owned->length == TASK_CHARGE);
+    csxx_gc_collect(NULL);
+    drain();
+    assert_empty();
+}
+
 static uint64_t on_exit_worker(const uint64_t *args) {
     csxx_sleep((int32_t)args[0]);
     assert(csxx_cancelled((void *)(uintptr_t)args[1]));
@@ -771,6 +801,7 @@ int main(int argc, char **argv) {
     serial_reuse();
     failed_expansion();
     reject_at_capacity();
+    collection_pressure();
     shared_round_trip();
     for (int i = 0; i < 10; ++i) round_trip();
     for (int i = 0; i < 5; ++i) cancellation_round_trip();

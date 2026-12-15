@@ -1,0 +1,120 @@
+# StoreApi
+
+StoreApi is a persistent JSON notes service on IPv4 loopback. It uses
+[CSharpX.Routing](../../docs/routing.md), an asynchronous
+[HTTP listener](../../docs/http-server.md) with HTTP/1.1 Keep-Alive and a
+[SQLite database](../../docs/sqlite.md) in write-ahead logging mode.
+
+## Try it
+
+From the repository or an extracted SDK, start the service with a fresh
+local database file in a writable directory. The following command serves
+exactly two requests on port 8090 and drains the replies before exit.
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8090 2
+```
+
+In a second terminal, create and read the first note.
+
+```sh
+curl -sS -H "Content-Type: application/json" -d '{"text":"Review"}' http://127.0.0.1:8090/notes
+curl -sS http://127.0.0.1:8090/notes/1
+```
+
+Both responses contain the stored record.
+
+```json
+{"id":1,"text":"Review","revision":1}
+```
+
+Restart the application with the same database and a new port. Omit the
+request limit to serve until interrupted.
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8091
+```
+
+Read the note again, update it, then delete revision two. The final
+request returns HTTP 204 with an empty body.
+
+```sh
+curl -sS http://127.0.0.1:8091/notes/1
+curl -sS -X PUT -H "Content-Type: application/json" -d '{"text":"Done","revision":1}' http://127.0.0.1:8091/notes/1
+curl -i -X DELETE "http://127.0.0.1:8091/notes/1?revision=2"
+```
+
+## Contract
+
+| Endpoint | Successful response |
+| --- | --- |
+| `GET /health` | 200 with `{"ok":true}`. This is a process liveness check. |
+| `POST /notes` | 201 with the created note. Supply a JSON object containing only `text`. |
+| `GET /notes/{id}` | 200 with the current note. |
+| `PUT /notes/{id}` | 200 with the updated note. Supply `text` and the current integer `revision`. |
+| `DELETE /notes/{id}?revision=N` | 204 after deleting the matching revision. |
+
+IDs are positive, canonical decimal integers. The database assigns them
+and never reuses a deleted ID. Each new note starts at revision one.
+Updates increment the revision. A stale update or deletion returns 409.
+Read the current note before deciding how to retry. A missing record
+returns 404. An unsupported route method returns 405 with an `Allow` header.
+
+The listener closes a request over 65,536 bytes before reading the full
+body. For a request within the transport limit, a create or update body
+over 16,384 UTF-16 code units returns 413 after decoding. The service
+accepts JSON regardless of media type. A note
+must contain 1–2,048 UTF-16 code units with at least one non-whitespace
+character. Invalid JSON, unexpected or duplicate object keys and invalid
+revisions return 400. Database errors return 503 without exposing SQL or
+local paths. The response to a dropped connection can be lost after commit.
+Creating a note again can create a duplicate.
+
+## Scheduling and storage
+
+`StoreApi DATABASE [port [request-count [slots]]]` chooses a free port by
+default. Zero requests means unlimited service. The default is 32 active
+slots, configurable from 1 to 1,024. Read the bound URL at startup.
+The listener uses 15-second read, write and idle timeouts and accepts up to
+1,000 requests per persistent connection.
+
+The [entry point](Program.csxx) holds an open anchor connection. Each
+[handler](Notes.csxx) opens a separate connection on a worker and binds
+data through `?` parameters. A conditional update or deletion and the
+missing-record check share a short `BEGIN IMMEDIATE` transaction.
+Connections close on success or exception. SQLite permits a single writer.
+Each worker uses a 1,000 ms SQLite busy timeout. A contended call can
+occupy a worker, and increasing the slot count alone cannot increase
+write concurrency. The SQLite calls are synchronous.
+
+Keep the database and its SQLite side files on a writable local filesystem.
+Use a new database dedicated to this example. The service has no schema
+migration, access control, TLS, rate limiting, backups or public binding.
+Other local processes can connect. Use non-sensitive test data only.
+
+## Reproduce the checks
+
+From a source checkout, run the following commands. Append `.exe` to the
+application and compiler names on Windows.
+
+```sh
+csxx build examples/StoreApi --release
+python3 tools/verify_store_api.py examples/StoreApi/bin/Release/StoreApi
+python3 benchmarks/store_api.py --compiler target/release/csxx --output target/store.json
+```
+
+The verifier uses private test databases. It checks repeated requests over
+one socket, recovery after forcibly stopping its own test process, stale
+revisions, lock contention and recovery, a race between 32 updates to the
+same revision, persistence across restarts and SQLite integrity.
+
+The benchmark compares explicit connection close with Keep-Alive on the
+same Release binary. It alternates modes over six rounds with fresh
+databases, four workers, 32 slots and eight Python clients. Each mode warms
+up with 32 requests, then creates, updates, reads and deletes 128 notes
+for 512 measured requests. The client checks that reused sockets stay open
+and that every close ends a connection. It verifies record contents and
+database integrity after timing. Throughput includes connection setup,
+SQLite transactions, parsing each generated ID and client scheduling.
+Individual latency samples span request submission through reading the
+response. Results depend on local filesystem, networking and CPU load.

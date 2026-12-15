@@ -1,0 +1,129 @@
+using System;
+using System.Data.Sqlite;
+using System.Text.Json;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+static class Notes
+{
+    public static void Initialize(SqliteConnection anchor)
+    {
+        anchor.Open();
+        if (anchor.ExecuteScalar("PRAGMA journal_mode=WAL") != "wal")
+            throw new InvalidOperationException("This service requires a file database with WAL support.");
+        anchor.Execute("CREATE TABLE IF NOT EXISTS notes (" +
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, " +
+            "revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0))");
+    }
+
+    private static RouteResult Note(int status, string id, string text, long revision)
+    {
+        string quoted = JsonSerializer.Serialize(text);
+        return new RouteResult(status, $"{{\"id\":{id},\"text\":{quoted},\"revision\":{revision}}}");
+    }
+
+    private static RouteResult Missing() => new RouteResult(404, "{\"error\":\"note not found\"}");
+
+    private static RouteResult Invalid() => new RouteResult(400, "{\"error\":\"invalid note or revision\"}");
+
+    private static RouteResult Unavailable() => new RouteResult(503, "{\"error\":\"database unavailable\"}");
+
+    private static bool Positive(string value)
+        => long.TryParse(value, out var n) && n > 0 && value == $"{n}";
+
+    // Reject misspelled or duplicate fields.
+    private static string Parse(string body, bool update, out long revision)
+    {
+        revision = 0;
+        var json = JsonElement.Parse(body);
+        if (json.GetPropertyNames().Length != (update ? 2 : 1)) return null;
+        if (update)
+        {
+            revision = json["revision"].GetInt64();
+            if (revision < 1 || revision == 9223372036854775807L) return null;
+        }
+        string text = json["text"].GetString();
+        if (text == null || text.Length > 2048 || text.Trim() == "") return null;
+        return text;
+    }
+
+    public static async Task<RouteResult> CreateAsync(string path, string body)
+    {
+        if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
+        try
+        {
+            string text = Parse(body, false, out var unused);
+            if (text == null) return Invalid();
+            using var db = new SqliteConnection(path);
+            db.BusyTimeoutMilliseconds = 1000;
+            db.Open();
+            db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
+            return Note(201, $"{db.LastInsertRowId}", text, 1);
+        }
+        catch (JsonException error) { return Invalid(); }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> ReadAsync(string path, string id)
+    {
+        if (!Positive(id)) return Missing();
+        try
+        {
+            using var db = new SqliteConnection(path);
+            db.BusyTimeoutMilliseconds = 1000;
+            db.Open();
+            var row = db.Query("SELECT text, revision FROM notes WHERE id = ?", new string[] { id });
+            if (row.GetLength(0) == 0) return Missing();
+            return Note(200, id, row[0, 0], long.Parse(row[0, 1]));
+        }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> UpdateAsync(string path, string id, string body)
+    {
+        if (!Positive(id)) return Missing();
+        if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
+        try
+        {
+            string text = Parse(body, true, out var revision);
+            if (text == null) return Invalid();
+            return Change(path, id, text, revision);
+        }
+        catch (JsonException error) { return Invalid(); }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> DeleteAsync(string path, string id, string version)
+    {
+        if (!Positive(id)) return Missing();
+        if (!Positive(version)) return Invalid();
+        try { return Change(path, id, null, long.Parse(version)); }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    private static RouteResult Change(string path, string id, string text, long revision)
+    {
+        using var db = new SqliteConnection(path);
+        db.BusyTimeoutMilliseconds = 1000;
+        db.Open();
+        // The existence check and conditional mutation share one transaction.
+        // Closing the connection rolls back a failure before COMMIT.
+        db.Execute("BEGIN IMMEDIATE");
+        int changed;
+        if (text == null)
+            changed = db.Execute("DELETE FROM notes WHERE id = ? AND revision = ?",
+                new string[] { id, $"{revision}" });
+        else
+            changed = db.Execute("UPDATE notes SET text = ?, revision = revision + 1 WHERE id = ? AND revision = ?",
+                new string[] { text, id, $"{revision}" });
+        RouteResult result;
+        if (changed == 0)
+        {
+            string found = db.ExecuteScalar("SELECT id FROM notes WHERE id = ?", new string[] { id });
+            result = found == null ? Missing() : new RouteResult(409, "{\"error\":\"stale revision\"}");
+        }
+        else result = text == null ? new RouteResult(204, "") : Note(200, id, text, revision + 1);
+        db.Execute("COMMIT");
+        return result;
+    }
+}

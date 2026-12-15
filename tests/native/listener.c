@@ -18,7 +18,7 @@ static const char *parse(const char *input, int size, Text **parts) {
     int64_t deadline = listener_now() + 5000;
     assert(!listener_write(sockets[0], input, size, deadline));
     assert(!shutdown(sockets[0], SHUT_WR));
-    const char *error = listener_request(sockets[1], parts, deadline);
+    const char *error = listener_request(sockets[1], parts, deadline, PAYLOAD_LIMIT);
     close(sockets[0]);
     close(sockets[1]);
     return error;
@@ -73,7 +73,7 @@ static void large_body(void) {
     pthread_t client;
     assert(!pthread_create(&client, NULL, post, sockets));
     Text *parts[6] = {0};
-    assert(!listener_request(sockets[1], parts, listener_now() + 5000));
+    assert(!listener_request(sockets[1], parts, listener_now() + 5000, PAYLOAD_LIMIT));
     assert(!pthread_join(client, NULL));
     assert(parts[2]->bytes == 65536);
     for (int i = 0; i < parts[2]->bytes; ++i) assert(parts[2]->data[i] == 'a' + i / 4096);
@@ -85,7 +85,7 @@ static void ownership(void) {
     int server[2], client[2];
     pair(server);
     pair(client);
-    Listener *owner = listener_new(server[0], 1, 42);
+    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT);
     Listener *first = listener_attach(owner, 0, client[0], 5000);
     Text *type = listener_text("text/plain");
     assert(csxx_listener_reply(owner, owner, 200, type, NULL, 0));
@@ -119,7 +119,7 @@ static void pending_responses(void) {
     pair(discarded);
     pair(blocked);
     pair(healthy);
-    Listener *owner = listener_new(server[0], 1, 42);
+    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT);
     listener_attach(owner, 0, discarded[0], 5000);
     Listener *slow = listener_attach(owner, 1, blocked[0], 10);
     Listener *ready = listener_attach(owner, 2, healthy[0], 5000);

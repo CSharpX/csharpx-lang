@@ -17,8 +17,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef CSXX_STREAMS
+#include <fcntl.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+#endif
 
-#ifdef CSXX_TASKS
+#if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
 #include <stdatomic.h>
 #ifndef _WIN32
 #include <pthread.h>
@@ -64,7 +70,8 @@ _Noreturn void csxx_fail(const char *message) {
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER, GC_SHARED };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER,
+       GC_STREAM, GC_SHARED, GC_QUEUE };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -140,11 +147,20 @@ static uint32_t next_identity;
 #ifdef CSXX_LISTENER
 void csxx_listener_stop(void *handle);
 #endif
+#ifdef CSXX_STREAMS
+static void release_stream(Object *object);
+#endif
+#ifdef CSXX_QUEUE
+static void release_queue(Object *object);
+#endif
 
 static void dispose_objects(Object *list) {
     while (list) {
         Object *object = list;
         list = list->next;
+#ifdef CSXX_QUEUE
+        if (object->kind == GC_QUEUE) release_queue(object);
+#endif
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
         if (object->kind == GC_TOKEN) release_token(object);
@@ -159,6 +175,9 @@ static void dispose_objects(Object *list) {
 #endif
 #ifdef CSXX_LISTENER
         if (object->kind == GC_LISTENER) csxx_listener_stop(object);
+#endif
+#ifdef CSXX_STREAMS
+        if (object->kind == GC_STREAM) release_stream(object);
 #endif
         free(object);
     }
@@ -384,6 +403,21 @@ void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
 #endif
     return array;
 }
+
+#if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
+static void copy_result(unsigned char *slot, int64_t stride, uint64_t bits) {
+    // Task groups and queue snapshots use the packing in src/llvm/tasks.rs.
+    // Preserve float bits and truncate narrow values before copying.
+    if (stride == 1) {
+        *slot = (unsigned char)bits;
+    } else if (stride == 4) {
+        uint32_t narrow = (uint32_t)bits;
+        memcpy(slot, &narrow, sizeof narrow);
+    } else if (stride == 8) {
+        memcpy(slot, &bits, sizeof bits);
+    } else FAIL("unsupported result width");
+}
+#endif
 
 // Rectangular arrays share the same contiguous element storage and GC
 // descriptor. Preserve both extents even when one of them is zero.
@@ -884,10 +918,10 @@ static int number_space(unsigned char c) {
 
 static int parse_integer(Text *text, int32_t bits, int64_t *result) {
     *result = 0;
-    if (!text || (bits != 32 && bits != 64)) return INTEGER_INVALID;
+    if (!text || (bits != 8 && bits != 32 && bits != 64)) return INTEGER_INVALID;
     const unsigned char *p = (const unsigned char *)text->data;
     const unsigned char *end = p + text->bytes;
-    // Up to nine unsigned decimal digits always fit both target widths.
+    // Up to nine unsigned decimal digits fit the signed target widths.
     // Only accept a complete field, preserving all sign and suffix checks.
     if (text->bytes > 0 && text->bytes <= 9) {
         uint32_t value = 0;
@@ -895,6 +929,7 @@ static int parse_integer(Text *text, int32_t bits, int64_t *result) {
         while (cursor < end && (unsigned)(*cursor - '0') < 10)
             value = value * 10 + (*cursor++ - '0');
         if (cursor == end) {
+            if (bits == 8 && value > UINT8_MAX) return INTEGER_OVERFLOW;
             *result = value;
             return INTEGER_OK;
         }
@@ -915,7 +950,9 @@ static int parse_integer(Text *text, int32_t bits, int64_t *result) {
     while (p < end && number_space(*p)) ++p;
     if (p != end) return INTEGER_INVALID; // Includes embedded NULs.
     uint64_t limit = bits == 32 ? INT32_MAX : INT64_MAX;
-    if (overflow || magnitude > limit + negative)
+    // A leading minus is valid for byte only when the magnitude is zero.
+    if (overflow || (bits == 8 ? magnitude > (negative ? 0u : UINT8_MAX)
+                               : magnitude > limit + negative))
         return INTEGER_OVERFLOW;
     if (magnitude > INT64_MAX) *result = INT64_MIN;
     else *result = negative ? -(int64_t)magnitude : (int64_t)magnitude;
@@ -939,7 +976,14 @@ int64_t csxx_parse_i64(void *value, int32_t bits) {
 int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
     int64_t number;
     int status = parse_integer(value, bits, &number);
-    if (bits == 32) {
+    if (bits == 8) {
+        uint8_t narrow = (uint8_t)number;
+#ifdef CSXX_TASKS
+        atomic_store_explicit((_Atomic uint8_t *)out_storage, narrow, memory_order_relaxed);
+#else
+        memcpy(out_storage, &narrow, sizeof narrow);
+#endif
+    } else if (bits == 32) {
         int32_t narrow = (int32_t)number;
 #ifdef CSXX_TASKS
         atomic_store_explicit((_Atomic int32_t *)out_storage, narrow, memory_order_relaxed);
@@ -1299,25 +1343,51 @@ int32_t csxx_file_exists(void *name) {
 #endif
 }
 
-static FILE *open_file(const Text *path, char mode) {
+static FILE *open_binary(const Text *path, char mode, int update) {
     if (!c_string(path) || !path->bytes) {
         runtime_fault(path ? FAULT_ARGUMENT : FAULT_NULL_ARGUMENT, "invalid file path");
         return NULL;
     }
 #ifdef _WIN32
     wchar_t *wide = to_wide(path);
-    wchar_t options[] = {(wchar_t)mode, L'b', 0};
-    FILE *file = _wfopen(wide, options);
+    wchar_t options[] = {(wchar_t)mode, L'b', update ? L'+' : 0, 0};
+    FILE *file;
+#ifdef CSXX_STREAMS
+    if (mode == 'o') {
+        int fd = _wopen(wide, _O_BINARY | _O_WRONLY | _O_CREAT | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+        file = fd < 0 ? NULL : _fdopen(fd, "wb");
+        if (!file && fd >= 0) _close(fd);
+    } else
+#endif
+    file = _wfopen(wide, options);
     int code = errno;
     free(wide);
 #else
-    char options[] = {mode, 'b', 0};
-    FILE *file = fopen(path->data, options);
+    char options[] = {mode, 'b', update ? '+' : 0, 0};
+    FILE *file;
+#ifdef CSXX_STREAMS
+    if (mode == 'o') {
+        // fdopen does not truncate the existing file, unlike fopen("wb").
+        int fd = open(path->data, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+        file = fd < 0 ? NULL : fdopen(fd, "wb");
+        if (!file && fd >= 0) close(fd);
+    } else
+#endif
+    file = fopen(path->data, options);
     int code = errno;
+    // POSIX can open a directory for reading. Inspect the opened descriptor
+    // so a path replacement cannot change which object is validated.
+    struct stat info;
+    if (file && mode == 'r' && !fstat(fileno(file), &info) && S_ISDIR(info.st_mode)) {
+        fclose(file);
+        file = NULL;
+        code = EISDIR;
+    }
 #endif
     if (!file && fault_tags) {
         if (code == ENOENT && mode == 'r') runtime_fault(FAULT_NOT_FOUND, "File not found.");
-        else if (code == EACCES || code == EPERM) runtime_fault(FAULT_ACCESS, "File access denied.");
+        else if (code == EACCES || code == EPERM || code == EISDIR)
+            runtime_fault(FAULT_ACCESS, "File access denied.");
         else runtime_fault(FAULT_IO, "Cannot open file.");
     } else if (!file) {
         fprintf(stderr, "CSharpX runtime error: cannot open '%s' (errno %d)\n", path->data, code);
@@ -1326,24 +1396,161 @@ static FILE *open_file(const Text *path, char mode) {
     return file;
 }
 
-void *csxx_read_file(void *path) {
-    FILE *file = open_file(path, 'r');
-    if (!file) return NULL;
-    Buffer buf = {0};
-    char chunk[8192];
-    size_t n;
-    while ((n = fread(chunk, 1, sizeof chunk, file))) append_bytes(&buf, chunk, n);
-    int failed = ferror(file);
-    if (fclose(file) || failed) {
-        free(buf.data);
-        runtime_fault(FAULT_IO, "file read failed");
+static FILE *open_file(const Text *path, char mode) {
+    return open_binary(path, mode, 0);
+}
+
+// Scalar arrays may be proxies on a different private heap. Bulk I/O
+// bypasses LLVM element loads so it must honor the same atomicity contract.
+static Array *byte_storage(Array *array) {
+    if (!array || array->rank != 1 || array->stride != 1 || array->layout)
+        FAIL("expected a byte array");
+#ifdef CSXX_TASKS
+    return array_storage(array);
+#else
+    return array;
+#endif
+}
+
+static int bytes_shared(Array *array) {
+#ifdef CSXX_TASKS
+    return atomic_load_explicit(&array->owners, memory_order_acquire) != 1;
+#else
+    (void)array;
+    return 0;
+#endif
+}
+
+static void load_bytes(unsigned char *dest, Array *src, size_t offset, size_t n) {
+    if (!bytes_shared(src)) {
+        memcpy(dest, src->data + offset, n);
+        return;
+    }
+    for (size_t i = 0; i < n; ++i)
+        dest[i] = __atomic_load_n(src->data + offset + i, __ATOMIC_RELAXED);
+}
+
+#ifdef CSXX_TASKS
+int32_t csxx_cancelled(void *value);
+static int file_cancelled(void *token) { return token && csxx_cancelled(token); }
+#else
+static int file_cancelled(void *token) { (void)token; return 0; }
+#endif
+
+enum { FILE_CHUNK = 16384 };
+
+// A positive regular file size lets the worker fill the final managed
+// array directly. Pipes and virtual files may report zero and still yield
+// data, so they keep the incremental path.
+static int64_t binary_size(FILE *file) {
+#ifdef _WIN32
+    struct _stat64 info;
+    if (_fstat64(_fileno(file), &info) || (info.st_mode & _S_IFMT) != _S_IFREG) return 0;
+#else
+    struct stat info;
+    if (fstat(fileno(file), &info) || !S_ISREG(info.st_mode)) return 0;
+#endif
+    return info.st_size;
+}
+
+static Array *read_sized_bytes(FILE *file, int64_t size, void *token) {
+    if (size > INT32_MAX) {
+        fclose(file);
+        runtime_fault(FAULT_IO, "file too large");
         return NULL;
     }
-    size_t bom = buf.size >= 3 && !memcmp(buf.data, "\xEF\xBB\xBF", 3) ? 3 : 0;
-    Text *text = decode_utf8(bom ? buf.data + bom : buf.data, (int64_t)(buf.size - bom), !fault_tags);
+    Array *result = csxx_array((int32_t)size, 1, NULL);
+    size_t offset = 0;
+    while (offset < (size_t)size && !file_cancelled(token)) {
+        size_t left = (size_t)size - offset;
+        size_t n = fread(result->data + offset, 1, left < FILE_CHUNK ? left : FILE_CHUNK, file);
+        if (!n) break;
+        offset += n;
+    }
+    int failed = ferror(file);
+    failed |= fclose(file) != 0;
+    if (failed || (offset != (size_t)size && !file_cancelled(token))) {
+        runtime_fault(FAULT_IO, "incomplete file read");
+        return NULL;
+    }
+    return file_cancelled(token) ? NULL : result;
+}
+
+// The text and binary overloads share all size and cancellation checks.
+// Read the original bytes before deciding whether to validate or strip a BOM.
+static void *read_contents(FILE *file, void *token, int binary) {
+    if (binary) {
+        int64_t size = binary_size(file);
+        if (size > 0) return read_sized_bytes(file, size, token);
+    }
+    Buffer buf = {0};
+    char chunk[FILE_CHUNK];
+    int too_large = 0;
+    while (!file_cancelled(token)) {
+        size_t n = fread(chunk, 1, sizeof chunk, file);
+        if (!n) break;
+        if (n > INT32_MAX - buf.size) {
+            too_large = 1;
+            break;
+        }
+        append_bytes(&buf, chunk, n);
+    }
+    int failed = ferror(file);
+    failed |= fclose(file) != 0;
+    void *result = NULL;
+    if (failed || too_large) {
+        runtime_fault(FAULT_IO, too_large ? "file too large" : "file read failed");
+    } else if (!file_cancelled(token)) {
+        if (binary) {
+            Array *array = csxx_array((int32_t)buf.size, 1, NULL);
+            if (buf.size) memcpy(array->data, buf.data, buf.size);
+            result = array;
+        } else {
+            size_t bom = buf.size >= 3 && !memcmp(buf.data, "\xEF\xBB\xBF", 3) ? 3 : 0;
+            result = decode_utf8(bom ? buf.data + bom : buf.data, (int64_t)(buf.size - bom), !fault_tags);
+            if (!result) runtime_fault(FAULT_IO, "invalid UTF-8 file contents");
+        }
+    }
     free(buf.data);
-    if (!text) runtime_fault(FAULT_IO, "invalid UTF-8 file contents");
-    return text;
+    return result;
+}
+
+void *csxx_read_file(void *path) {
+    FILE *file = open_file(path, 'r');
+    return file ? read_contents(file, NULL, 0) : NULL;
+}
+
+void *csxx_read_bytes(void *path) {
+    FILE *file = open_file(path, 'r');
+    return file ? read_contents(file, NULL, 1) : NULL;
+}
+
+static int write_bytes(FILE *file, Array *src, size_t offset, size_t count, void *token) {
+    unsigned char block[FILE_CHUNK];
+    while (count && !file_cancelled(token)) {
+        size_t n = count < sizeof block ? count : sizeof block;
+        const unsigned char *part = src->data + offset;
+        if (bytes_shared(src)) {
+            load_bytes(block, src, offset, n);
+            part = block;
+        }
+        if (fwrite(part, 1, n, file) != n) return 0;
+        offset += n;
+        count -= n;
+    }
+    return 1;
+}
+
+void csxx_write_bytes(void *path, void *contents) {
+    if (!contents) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null byte array");
+        return;
+    }
+    FILE *file = open_file(path, 'w');
+    if (!file) return;
+    Array *data = byte_storage(contents);
+    int ok = write_bytes(file, data, 0, (size_t)data->length, NULL);
+    if (fclose(file) || !ok) runtime_fault(FAULT_IO, "file write failed");
 }
 
 void csxx_write_file(void *path, void *contents, int32_t append) {

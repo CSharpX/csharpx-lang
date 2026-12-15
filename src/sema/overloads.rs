@@ -324,7 +324,11 @@ impl<'a> Checker<'a> {
                     .zip(args)
                     .zip(&c.method.params)
                     .all(|((value, arg), p)| match (value, &arg.kind, &p.1) {
-                        (Some(v), _, ty) => self.implicit(&v.ty, ty) || enums::zero(v, ty),
+                        (Some(v), _, ty) => {
+                            self.implicit(&v.ty, ty)
+                                || enums::zero(v, ty)
+                                || (*ty == Byte && byte_constant(v))
+                        }
                         (None, A::OutVar(t, _), Type::ByRef(element, true)) => {
                             t.as_ref().is_none_or(|ty| ty == element.as_ref())
                         }

@@ -43,6 +43,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Text.Json".to_owned(),
         "System.Collections".to_owned(),
         "System.Collections.Generic".to_owned(),
+        "System.Collections.Concurrent".to_owned(),
     ]);
     for file in units.iter_mut() {
         ensure!(
@@ -250,6 +251,14 @@ impl Resolver<'_> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if let Some(resolved) = self.lookup(loc, name)? {
+                    if resolved == "System.Byte" {
+                        ensure!(
+                            !matches!(ty, Type::Generic(..)),
+                            "{loc}: error CSXX2014: byte has no type parameters"
+                        );
+                        *ty = Type::Byte;
+                        return Ok(());
+                    }
                     if resolved.starts_with("System.") {
                         self.required.insert(resolved.clone());
                     }
@@ -325,12 +334,17 @@ impl Resolver<'_> {
 
     fn local(stmt: &Stmt) -> Option<String> {
         match &stmt.kind {
-            S::Local(_, name, _) | S::Uninitialized(_, name) => Some(name.clone()),
+            S::Local(_, name, _) | S::Using(_, name, _) | S::Uninitialized(_, name) => {
+                Some(name.clone())
+            }
             _ => None,
         }
     }
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
+        if matches!(stmt.kind, S::Using(..)) {
+            self.required.insert(stdlib::DISPOSABLE.into());
+        }
         match &mut stmt.kind {
             S::Block(body) => self.block(body)?,
             S::Uninitialized(ty, _) => self.ty(&stmt.loc, ty)?,
@@ -359,7 +373,7 @@ impl Resolver<'_> {
                     self.stmt(cleanup)?;
                 }
             }
-            S::Local(ty, _, value) | S::ForEach(ty, _, value, _) => {
+            S::Local(ty, _, value) | S::Using(ty, _, value) | S::ForEach(ty, _, value, _) => {
                 if let Some(ty) = ty {
                     self.ty(&stmt.loc, ty)?;
                 }
@@ -428,20 +442,24 @@ impl Resolver<'_> {
         Ok(Some(E::NewInstance(Type::Struct(ty), args, vec![])))
     }
 
-    fn enum_constant(&self, loc: &Loc, owner: &str, member: &str) -> Result<Option<E>> {
-        if self.enums.is_empty()
-            || self
-                .values
-                .iter()
-                .any(|scope| scope.contains(owner.split('.').next().unwrap()))
+    fn scalar_constant(&self, loc: &Loc, owner: &str, member: &str) -> Result<Option<E>> {
+        if owner == "byte" {
+            return Ok(E::byte_bound(loc, member));
+        }
+        if self
+            .values
+            .iter()
+            .any(|scope| scope.contains(owner.split('.').next().unwrap()))
         {
             return Ok(None);
         }
-        let Some(ty @ Type::Enum(def)) = self
-            .lookup(loc, owner)?
-            .as_ref()
-            .and_then(|name| self.enums.get(name))
-        else {
+        let Some(name) = self.lookup(loc, owner)? else {
+            return Ok(None);
+        };
+        if name == "System.Byte" {
+            return Ok(E::byte_bound(loc, member));
+        }
+        let Some(ty @ Type::Enum(def)) = self.enums.get(&name) else {
             return Ok(None);
         };
         let Some((_, value)) = def.members.iter().find(|(name, _)| name == member) else {
@@ -512,9 +530,9 @@ impl Resolver<'_> {
                 self.expr(inner)?
             }
             E::Member(owner, member) => {
-                if !self.enums.is_empty()
+                if (!self.enums.is_empty() || matches!(member.as_str(), "MinValue" | "MaxValue"))
                     && let Some(ty) = path(owner)
-                    && let Some(value) = self.enum_constant(loc, &ty, member)?
+                    && let Some(value) = self.scalar_constant(loc, &ty, member)?
                 {
                     e.kind = value;
                 } else if let Some(value) = self.builtin_property(loc, owner, member)? {
@@ -578,13 +596,13 @@ impl Resolver<'_> {
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 if let Some((owner, method)) = ast::call_parts(name) {
-                    if !self.enums.is_empty()
-                        && let Some((ty, member)) = owner.rsplit_once('.')
-                        && let Some(kind) = self.enum_constant(loc, ty, member)?
+                    if let Some((ty, member)) = owner.rsplit_once('.')
+                        && (!self.enums.is_empty() || matches!(member, "MinValue" | "MaxValue"))
+                        && let Some(kind) = self.scalar_constant(loc, ty, member)?
                     {
                         ensure!(
                             !generic,
-                            "{loc}: error CSXX2008: enum methods take no type arguments"
+                            "{loc}: error CSXX2008: scalar methods take no type arguments"
                         );
                         for arg in args.iter_mut() {
                             self.expr(arg)?;
@@ -598,7 +616,10 @@ impl Resolver<'_> {
                         return Ok(());
                     }
                     let first = owner.split('.').next().unwrap();
-                    if matches!(first, "int" | "long" | "float" | "double" | "string") {
+                    if matches!(
+                        first,
+                        "byte" | "int" | "long" | "float" | "double" | "string"
+                    ) {
                         e.qualifier = Some(Qualifier::Predefined);
                     } else if self.values.iter().any(|scope| scope.contains(first)) {
                         e.qualifier = Some(Qualifier::Value);
@@ -609,6 +630,19 @@ impl Resolver<'_> {
                         e.qualifier = Some(Qualifier::Type(owner.into()));
                         *name = format!("{resolved}.{method}");
                     }
+                }
+                // Load the stream factories only for resolved System.IO calls.
+                // A user-defined File or a local receiver retains precedence.
+                if e.qualifier.is_none()
+                    && let Some((owner, method @ ("OpenRead" | "OpenWrite" | "Create"))) =
+                        ast::call_parts(name)
+                    && (owner == "System.IO.File"
+                        || (owner == "File"
+                            && self.imports.iter().any(|import| import.path == "System.IO")))
+                {
+                    self.required.insert(stdlib::FILE_STREAM.into());
+                    e.qualifier = Some(Qualifier::Type(owner.into()));
+                    *name = format!("System.IO.File.{method}");
                 }
                 // File helpers are intrinsics. They can be the sole source of
                 // Task types in a program with no explicit task declaration.

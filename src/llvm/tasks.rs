@@ -8,7 +8,9 @@ impl Emitter {
             Type::Void => "0".into(),
             Type::Enum(def) => self.pack(&def.underlying(), value),
             Type::Long => value,
-            Type::Bool | Type::Int => self.value(format_args!("zext {} {value} to i64", ty(t))),
+            Type::Bool | Type::Byte | Type::Int => {
+                self.value(format_args!("zext {} {value} to i64", ty(t)))
+            }
             Type::Float => {
                 let bits = self.value(format_args!("bitcast float {value} to i32"));
                 self.pack(&Type::Int, bits)
@@ -24,7 +26,9 @@ impl Emitter {
             Type::Void => String::new(),
             Type::Enum(def) => self.unpack(&def.underlying(), bits),
             Type::Long => bits,
-            Type::Bool | Type::Int => self.value(format_args!("trunc i64 {bits} to {}", ty(t))),
+            Type::Bool | Type::Byte | Type::Int => {
+                self.value(format_args!("trunc i64 {bits} to {}", ty(t)))
+            }
             Type::Float => {
                 let value = self.unpack(&Type::Int, bits);
                 self.value(format_args!("bitcast i32 {value} to float"))
@@ -69,6 +73,7 @@ impl Emitter {
                     tokens |= 1u64 << i;
                 } else if matches!(t, Type::Array(_) | Type::Matrix(_))
                     || t.shared_cell()
+                    || matches!(t, Type::Class(name) if crate::stdlib::is_queue(name))
                     || matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN_SOURCE)
                 {
                     shared |= 1u64 << i;

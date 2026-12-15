@@ -159,7 +159,7 @@ impl Context<'_> {
             }
             E::OutVar(t, id) => {
                 ensure!(
-                    !self.cells.contains(id),
+                    !self.captures.get(&at, id).captured,
                     "{at}: error CSXX2025: declare and initialize '{id}' before passing it as out to capture it"
                 );
                 self.vars
@@ -178,6 +178,7 @@ impl Context<'_> {
                 match (op.as_str(), inner) {
                     ("await", Some(Type::Task(t))) => Some(*t),
                     ("!", _) => Some(Bool),
+                    ("+" | "-" | "~", Some(Type::Byte)) => Some(Int),
                     (_, other) => other,
                 }
             }
@@ -241,6 +242,7 @@ impl Context<'_> {
                     ("-", Some(Type::Enum(def)), _) if lhs == rhs => Some(def.underlying()),
                     ("+" | "-", Some(Type::Enum(_)), _) => lhs,
                     ("+", _, Some(Type::Enum(_))) => rhs,
+                    (_, Some(Type::Byte), Some(Type::Byte)) => Some(Int),
                     _ => common(lhs, rhs),
                 }
             }
@@ -272,7 +274,7 @@ impl Context<'_> {
             && self.vars.get(id).is_some_and(|b| b.shared && !b.cell)
         {
             bail!(
-                "{}: error CSXX2027: cannot reassign a captured array or cancellation token",
+                "{}: error CSXX2027: cannot reassign a captured array, cancellation token or concurrent queue",
                 e.loc
             )
         }
@@ -281,7 +283,7 @@ impl Context<'_> {
             && self.vars.get(id).is_some_and(|b| b.readonly)
         {
             bail!(
-                "{}: error CSXX2010: cannot modify a captured iteration variable",
+                "{}: error CSXX2010: cannot modify read-only variable '{id}' in a lambda",
                 e.loc
             )
         }
@@ -676,6 +678,12 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
             "ToUpper" | "ToLower" | "Trim" | "Substring" | "Replace" | "TrimStart" | "TrimEnd",
         ) => Some(String),
         (String, "Split") => Some(Array(Box::new(String))),
+        (Struct(n), "ReadAllBytes") if matches!(n.as_str(), "File" | "System.IO.File") => {
+            Some(Array(Box::new(Byte)))
+        }
+        (Struct(n), "ReadAllBytesAsync") if matches!(n.as_str(), "File" | "System.IO.File") => {
+            Some(Task(Box::new(Array(Box::new(Byte)))))
+        }
         (Struct(n), "ReadAllTextAsync") if matches!(n.as_str(), "File" | "System.IO.File") => {
             Some(Task(Box::new(String)))
         }
@@ -685,6 +693,7 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (
             Struct(n),
             "WriteAllTextAsync"
+            | "WriteAllBytesAsync"
             | "AppendAllTextAsync"
             | "WriteAllLinesAsync"
             | "AppendAllLinesAsync",
@@ -692,6 +701,7 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (Struct(n), "Sleep") if n == stdlib::THREAD => Some(Void),
         (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
         (Struct(n), "Parse") => match n.as_str() {
+            "byte" | "System.Byte" => Some(Byte),
             "int" => Some(Int),
             "long" => Some(Long),
             "float" => Some(Float),

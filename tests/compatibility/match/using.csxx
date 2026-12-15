@@ -1,0 +1,36 @@
+using System;
+using System.Threading.Tasks;
+
+using var end = new Log("end");
+using (var a = new Log("outer"))
+{
+    using var b = new Log("inner");
+    using (new Log("expression")) Console.WriteLine("start");
+    await Task.Delay(1);
+    using IDisposable empty = null;
+}
+try
+{
+    using var a = new Log("failure");
+    throw new Exception("caught");
+}
+catch (Exception error) { Console.WriteLine(error.Message); }
+for (int i = 0; i < 3; i++)
+{
+    using var value = new Log("loop" + i);
+    if (i == 0) continue;
+    break;
+}
+Console.WriteLine(Log.Run());
+
+sealed class Log : IDisposable
+{
+    private string text;
+    public Log(string value) { text = value; }
+    public void Dispose() { Console.WriteLine(text); }
+    public static int Run()
+    {
+        using var value = new Log("return");
+        return 42;
+    }
+}

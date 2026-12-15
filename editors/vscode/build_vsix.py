@@ -15,6 +15,7 @@ FILES = (
     "calls.js",
     "functional.js",
     "Collections.txt",
+    "Concurrent.txt",
     "System.txt",
     "IO.txt",
     "Http.txt",

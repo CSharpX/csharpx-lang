@@ -28,6 +28,13 @@ declare ptr @csxx_shared_slot(ptr)
 declare ptr @csxx_shared_read_text(ptr)
 declare void @csxx_shared_write_text(ptr, ptr)
 declare i32 @csxx_array_equal(ptr, ptr)
+declare ptr @csxx_queue_new(i64)
+declare i32 @csxx_queue_equal(ptr, ptr)
+declare i32 @csxx_queue_count(ptr)
+declare ptr @csxx_queue_snapshot(ptr, i64, ptr)
+declare void @csxx_queue_push(ptr, i64, i32)
+declare i32 @csxx_queue_read(ptr, i32, ptr)
+declare void @csxx_queue_clear(ptr)
 declare ptr @csxx_task_start_shared(ptr, i32, ptr, i64, i64, i64, i32)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
@@ -43,7 +50,7 @@ declare ptr @csxx_json_quote(ptr)
 declare ptr @csxx_listen(i32, i64)
 declare i32 @csxx_listener_port(ptr)
 declare void @csxx_listener_stop(ptr)
-declare ptr @csxx_listener_accept(ptr, i32)
+declare ptr @csxx_listener_accept(ptr, i32, ptr)
 declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
@@ -56,6 +63,15 @@ declare ptr @csxx_replace(ptr, ptr, ptr)
 declare ptr @csxx_join(ptr, ptr)
 declare ptr @csxx_substring(ptr, i32, i32, i32)
 declare double @csxx_parse_double(ptr)
+declare ptr @csxx_read_bytes(ptr)
+declare void @csxx_write_bytes(ptr, ptr)
+declare ptr @csxx_stream_open(ptr, i32, i64)
+declare i64 @csxx_stream_length(ptr)
+declare i32 @csxx_stream_read(ptr, ptr, i32, i32, i64)
+declare void @csxx_stream_write(ptr, ptr, i32, i32, i64)
+declare void @csxx_stream_flush(ptr)
+declare void @csxx_stream_close(ptr)
+declare void @csxx_copy_bytes(ptr, i32, ptr, i32, i32)
 declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
 declare i32 @csxx_file_exists(ptr)
@@ -88,8 +104,10 @@ impl Emitter {
                 let no = self.literal("False");
                 self.value(format_args!("select i1 {v}, ptr {yes}, ptr {no}"))
             }
-            Type::Int | Type::Long => {
-                let value = if t == &Type::Int {
+            Type::Byte | Type::Int | Type::Long => {
+                let value = if t == &Type::Byte {
+                    self.value(format_args!("zext i8 {v} to i64"))
+                } else if t == &Type::Int {
                     self.value(format_args!("sext i32 {v} to i64"))
                 } else {
                     v
@@ -186,10 +204,16 @@ impl Emitter {
                 if from == t {
                     return values[0].clone();
                 }
-                let op = if t == "i64" { "sext" } else { "trunc" };
+                let op = if from == "i8" {
+                    "zext"
+                } else if t == "i64" {
+                    "sext"
+                } else {
+                    "trunc"
+                };
                 self.value(format_args!("{op} {from} {} to {t}", values[0]))
             }
-            EnumText => self.stringify(&args[0].ty, values[0].clone()),
+            ScalarText => self.stringify(&args[0].ty, values[0].clone()),
             HasFlag => {
                 let source = ty(&args[0].ty);
                 let bits = self.value(format_args!("and {source} {}, {}", values[0], values[1]));
@@ -240,11 +264,15 @@ impl Emitter {
                 let (contents, last) = if operation.read() {
                     ("null", 1)
                 } else {
-                    if operation.lines() {
+                    if operation.lines() || operation.bytes() {
                         self.check_null(
                             &values[1],
                             "System.ArgumentNullException",
-                            "null line array",
+                            if operation.bytes() {
+                                "null byte array"
+                            } else {
+                                "null line array"
+                            },
                         );
                     }
                     (values[1].as_str(), 2)
@@ -302,6 +330,70 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
             }
             Interlocked(op) => self.interlocked(op, &t, &values),
+            QueueCount => {
+                self.check_receiver(&values[0]);
+                let count = self.value(format_args!(
+                    "call i32 @csxx_queue_count(ptr {})",
+                    values[0]
+                ));
+                if *result == Type::Bool {
+                    self.value(format_args!("icmp eq i32 {count}, 0"))
+                } else {
+                    count
+                }
+            }
+            QueueSnapshot => {
+                let Type::Array(item) = result else {
+                    unreachable!("expected array snapshot")
+                };
+                let stride = super::stride(item);
+                let layout = self.reference_layout(item);
+                self.value(format_args!(
+                    "call ptr @csxx_queue_snapshot(ptr {}, i64 {stride}, ptr {layout})",
+                    values[0]
+                ))
+            }
+            QueuePush => {
+                let bits = self.pack(&args[1].ty, values[1].clone());
+                let text = i32::from(args[1].ty == Type::String);
+                self.line(format_args!(
+                    "call void @csxx_queue_push(ptr {}, i64 {bits}, i32 {text})",
+                    values[0]
+                ));
+                String::new()
+            }
+            QueueClear => {
+                self.line(format_args!(
+                    "call void @csxx_queue_clear(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            QueueRead { remove } => {
+                let Type::ByRef(item, true) = &args[1].ty else {
+                    unreachable!("missing queue output")
+                };
+                // This operation appears once in a small library method.
+                // Keep the native ABI independent of the element's width.
+                let slot = self.value("alloca i64");
+                let take = i32::from(remove);
+                let flag = self.value(format_args!(
+                    "call i32 @csxx_queue_read(ptr {}, i32 {take}, ptr {slot})",
+                    values[0]
+                ));
+                let bits = self.value(format_args!("load i64, ptr {slot}"));
+                let item_value = self.unpack(item, bits);
+                if self.shared_references && item.shareable_element() {
+                    self.atomic_store(item, &item_value, &values[1]);
+                } else {
+                    self.line(format_args!(
+                        "store {} {item_value}, ptr {}",
+                        ty(item),
+                        values[1]
+                    ));
+                }
+                self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
             Sleep => {
                 self.line(format_args!("call void @csxx_sleep(i32 {})", values[0]));
                 String::new()
@@ -333,6 +425,40 @@ impl Emitter {
                 String::new()
             }
             ReadLine => self.value("call ptr @csxx_read_line()"),
+            ReadBytes => self.value(format_args!("call ptr @csxx_read_bytes(ptr {})", values[0])),
+            StreamOpen => {
+                let tag = self.class_tags[crate::stdlib::STREAM_HANDLE];
+                self.value(format_args!(
+                    "call ptr @csxx_stream_open(ptr {}, i32 {}, i64 {tag})",
+                    values[0], values[1]
+                ))
+            }
+            StreamLength => self.value(format_args!(
+                "call i64 @csxx_stream_length(ptr {})",
+                values[0]
+            )),
+            StreamRead => self.value(format_args!(
+                "call i32 @csxx_stream_read(ptr {}, ptr {}, i32 {}, i32 {}, i64 {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            StreamWrite | StreamFlush | StreamClose | CopyBytes | WriteBytes => {
+                let function = match op {
+                    StreamWrite => "csxx_stream_write",
+                    StreamFlush => "csxx_stream_flush",
+                    StreamClose => "csxx_stream_close",
+                    CopyBytes => "csxx_copy_bytes",
+                    WriteBytes => "csxx_write_bytes",
+                    _ => unreachable!(),
+                };
+                let params = args
+                    .iter()
+                    .zip(&values)
+                    .map(|(a, v)| format!("{} {v}", ty(&a.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.line(format_args!("call void @{function}({params})"));
+                String::new()
+            }
             ReadFile => self.value(format_args!("call ptr @csxx_read_file(ptr {})", values[0])),
             WriteFile { append } => {
                 self.line(format_args!(
@@ -375,8 +501,8 @@ impl Emitter {
                 String::new()
             }
             ListenAccept => self.value(format_args!(
-                "call ptr @csxx_listener_accept(ptr {}, i32 {})",
-                values[0], values[1]
+                "call ptr @csxx_listener_accept(ptr {}, i32 {}, ptr {})",
+                values[0], values[1], values[2]
             )),
             ListenReply => self.value(format_args!(
                 "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
@@ -435,13 +561,18 @@ impl Emitter {
                 }
             }
             Parse => {
-                let bits = if *result == Type::Int { 32 } else { 64 };
+                let bits = match result {
+                    Type::Byte => 8,
+                    Type::Int => 32,
+                    Type::Long => 64,
+                    _ => unreachable!("integral parse type"),
+                };
                 let n = self.value(format_args!(
                     "call i64 @csxx_parse_i64(ptr {}, i32 {bits})",
                     values[0]
                 ));
-                if bits == 32 {
-                    self.value(format_args!("trunc i64 {n} to i32"))
+                if bits != 64 {
+                    self.value(format_args!("trunc i64 {n} to {t}"))
                 } else {
                     n
                 }
@@ -482,7 +613,12 @@ impl Emitter {
                 self.value(format_args!("select i1 {neg}, {t} {abs}, {t} {v}"))
             }
             Min | Max => {
-                let pred = if matches!(op, Min) { "slt" } else { "sgt" };
+                let pred = match (result, op) {
+                    (Type::Byte, Min) => "ult",
+                    (Type::Byte, _) => "ugt",
+                    (_, Min) => "slt",
+                    _ => "sgt",
+                };
                 let cmp = self.value(format_args!("icmp {pred} {t} {}, {}", values[0], values[1]));
                 self.value(format_args!(
                     "select i1 {cmp}, {t} {}, {t} {}",
@@ -493,7 +629,20 @@ impl Emitter {
         if self.gc.recover
             && matches!(
                 op,
-                Dimension | Substring | Parse | ReadFile | WriteFile { .. }
+                Dimension
+                    | Substring
+                    | Parse
+                    | ReadFile
+                    | WriteFile { .. }
+                    | ReadBytes
+                    | WriteBytes
+                    | StreamOpen
+                    | StreamLength
+                    | StreamRead
+                    | StreamWrite
+                    | StreamFlush
+                    | StreamClose
+                    | CopyBytes
             )
         {
             self.check_exception();

@@ -9,7 +9,9 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.15 alpha adds [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and [scheduler improvements](docs/performance.md). Try [BatchReport](examples/BatchReport/README.md) to read files concurrently and produce a JSON report. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
+The 0.16 alpha adds [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with up to 16 outstanding responses. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
+
+Use [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and the [native scheduler](docs/performance.md) to process files concurrently. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
 
 The preview also supports [constrained generic inference and dispatch](docs/generic-inference.md), [cross-thread closures and atomic updates](docs/tasks.md#worker-closures), [asynchronous HTTP with cancellation](docs/http-async.md) and [LINQ joins, hash grouping and multi-key sorting](docs/functions.md). Try [Probe](examples/Probe/README.md) to run concurrent GETs and summarize their status codes. A pending [`await`](docs/tasks.md#what-can-suspend) releases its worker through native LLVM continuations. The supported C# 14 subset, runtime ABI and SDK are experimental.
 
@@ -78,6 +80,9 @@ csxx run examples/Json
 csxx run examples/Async --release
 csxx run examples/ResilientBatch --release
 csxx run examples/BatchReport --release
+csxx run examples/FileHash --release
+csxx run examples/WorkQueue --release
+csxx run examples/PairedRequests --release
 csxx run examples/Continuations --release
 csxx run examples/Analytics --release
 csxx test examples/Taskbook
@@ -98,6 +103,9 @@ csxx run examples/Primes --release
 
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
+- [FileHash](examples/FileHash/README.md) computes Adler-32 checksums. Pass one or more file paths after `--`.
+- [WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers and totals accepted orders.
+- [PairedRequests](examples/PairedRequests/README.md) opens two HTTP requests on loopback and replies to the second first.
 - [BatchReport](examples/BatchReport/README.md) races concurrent file reads against a shared timer, skips invalid measurements and prints a JSON summary.
 - [ResilientBatch](examples/ResilientBatch/README.md) skips malformed and out-of-range readings, keeps diagnostics in input order and reports a total of 42.
 - [Analytics](examples/Analytics/Program.csxx) processes a JSON array of request timings. Its two queries print totals of 155 ms and 100 ms with the default data. Try `-- '[1,40,39,50]'` for custom input.

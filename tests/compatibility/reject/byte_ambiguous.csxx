@@ -1,0 +1,4 @@
+using System;
+
+byte sample = 128;
+Console.WriteLine(Math.Max(sample, 42));

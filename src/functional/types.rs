@@ -429,6 +429,13 @@ impl Catalog {
     }
 
     pub fn field(&self, owner: &Type, id: &str) -> Option<Type> {
+        if matches!(parts(owner), Some((stdlib::QUEUE, _))) {
+            return match id {
+                "Count" => Some(Type::Int),
+                "IsEmpty" => Some(Type::Bool),
+                _ => None,
+            };
+        }
         if id == "Length"
             && matches!(
                 plain(owner),
@@ -483,7 +490,7 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
             {
                 return Some(Task(Box::new(Void)));
             }
-            let order = [Int, Long, Float, Double];
+            let order = [Byte, Int, Long, Float, Double];
             let rank = |ty: &Type| order.iter().position(|t| t == ty);
             Some(order[rank(&a)?.max(rank(&b)?)].clone())
         }

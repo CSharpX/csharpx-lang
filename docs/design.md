@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.15 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.16 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -52,6 +52,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | Value | LLVM representation | Invariant |
 | --- | --- | --- |
 | `bool` | `i1` | C runtime flags use `i32` at the call boundary |
+| [`byte`](byte.md) | `i8` | Unsigned extension and a one-byte array stride |
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
 | `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
@@ -108,6 +109,10 @@ Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-w
 
 [Group signals](../runtime/groups.c) observe native jobs under the same scheduler lock. Each observer records a position and a native notification target. The owner's managed group keeps the corresponding input handles alive. A single completion can publish several groups or a chain of groups. An iterative queue processes these notifications before a waiter consumes its signal. Releasing the final completion flag is the last access to that job. Only the owner adopts input graphs and materializes ordered results. An abandoned group unlinks its subscriptions during GC.
 
+A [concurrent queue](concurrent-queue.md) shares a native FIFO through reference-counted wrappers on each heap. A queue-specific lock protects its blocks. Copying strings into native storage avoids carrying a managed pointer across heaps.
+
+[Binary streams](streams.md) provide synchronous, bounded transfers. File streams own a collector-managed handle. The compiler lowers `using` to exception-safe cleanup. Whole-file binary reads of ordinary nonempty files use the reported size to fill a single managed array. A shared byte array uses atomic element accesses. Async writes copy input before submission.
+
 [File workers](../runtime/files.c) have their own bounded queue consumers. The launcher copies text, paths and cancellation state into a private job heap. For line writes, it flattens a snapshot with host line endings before queueing the job. A file worker performs blocking I/O, closes the stream and uses the same completion path as a compute job. No extra compute job waits on the file. [File semantics](file-async.md) describe error and cancellation boundaries.
 
 ## Text and HTTP
@@ -118,7 +123,7 @@ The [HTTP library](../stdlib/Http.csxx) validates requests and translates native
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
-The [loopback listener](http-server.md) has a separate [socket transport](../runtime/listener.c) linked on demand. A managed handle owns the server and at most one accepted connection. Its finalizer closes any remaining sockets. A response must match the active request identifier. The [native API example](../examples/Api/Program.csxx) exercises JSON requests and routes in the clean SDK verification.
+The [loopback listener](http-server.md) has a separate [socket transport](../runtime/listener.c) linked on demand. A managed handle owns the server and up to 16 pending responses. Each response has an independent identifier and can finish in any order. Stopping or disposing the listener closes remaining sockets. Collection provides fallback cleanup. Accept, read and response writes remain synchronous. The [native API example](../examples/Api/Program.csxx) exercises JSON requests and routes in the clean SDK verification.
 
 ## Collections and overloads
 
@@ -149,16 +154,16 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 ## Roadmap
 
-The 0.15 preview is an implementation milestone. The last column records work that remains open.
+The 0.16 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, unsigned bytes, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | Asynchronous text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Streaming, binary buffers and additional encodings |
+| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
+| I/O | Synchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Asynchronous stream transfers, non-seekable streams and additional encodings |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures and atomic updates | Managed graph sharing, general synchronization and task inspection |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, concurrent queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

@@ -24,8 +24,17 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     module = directory / f"{name}.ll"
     module.write_text(ir, encoding="utf-8")
     runtime = directory / "runtime.c"
-    runtime.write_text('#define CSXX_TASKS 1\n#define CSXX_FILES 1\n#include "csxx.c"\n#include "tasks.c"\n#include "groups.c"\n#include "files.c"\n',
-                       encoding="utf-8")
+    runtime.write_text("""#define CSXX_TASKS 1
+#define CSXX_FILES 1
+#define CSXX_QUEUE 1
+#define CSXX_STREAMS 1
+#include "csxx.c"
+#include "streams.c"
+#include "tasks.c"
+#include "groups.c"
+#include "files.c"
+#include "queue.c"
+""", encoding="utf-8")
     binary = directory / name
     subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
                     "-I", sources.parents[1] / "runtime", module, runtime, "-lm", "-o", binary],
@@ -90,6 +99,8 @@ def main():
                 ("continuations", b"canceled\npreserved\ncomplete\n"),
                 ("groups", b"groups OK\n"),
                 ("file_async", b"files OK\n"),
+                ("streams", b"streams OK\n"),
+                ("queue", b"queues OK\n"),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
             ]:

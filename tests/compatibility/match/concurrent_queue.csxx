@@ -1,0 +1,27 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading.Tasks;
+
+var values = new ConcurrentQueue<long>();
+Console.WriteLine(values.IsEmpty);
+values.Enqueue(5000000000L);
+await Task.Run(() => values.Enqueue(-7));
+if (values.TryPeek(out var first)) Console.WriteLine(first);
+Console.WriteLine(values.Count);
+var saved = values.ToArray();
+saved[0] = 0;
+while (values.TryDequeue(out long item)) Console.WriteLine(item);
+Console.WriteLine(values.TryDequeue(out first));
+Console.WriteLine(first);
+
+var words = new ConcurrentQueue<string>();
+words.Enqueue(null);
+words.Enqueue("item\0🚀");
+var transferred = await Task.Run(() => words);
+Console.WriteLine(transferred == words);
+Console.WriteLine(words.TryDequeue(out var line) && line == null);
+if (transferred.TryPeek(out line)) Console.WriteLine(line);
+string[] copy = transferred.ToArray();
+words.Clear();
+Console.WriteLine(copy[0] == line);
+Console.WriteLine(transferred.IsEmpty);

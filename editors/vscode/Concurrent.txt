@@ -1,0 +1,14 @@
+// CSharpX concurrent collection declarations for editor navigation.
+namespace System.Collections.Concurrent;
+
+public sealed class ConcurrentQueue<T>
+{
+    public ConcurrentQueue();
+    public int Count { get; }
+    public bool IsEmpty { get; }
+    public void Enqueue(T item);
+    public bool TryPeek(out T result);
+    public bool TryDequeue(out T result);
+    public T[] ToArray();
+    public void Clear();
+}

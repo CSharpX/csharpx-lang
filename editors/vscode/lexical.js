@@ -93,7 +93,7 @@ function maskSource(source, offset = -1, allowLiteral = false) {
 
 // Preserve nested calls and subscripts when inferring a local's type.
 // Strings and comments have already been masked at this point.
-function initializer(code, start, iteration) {
+function initializer(code, start, parenthesized) {
     let depth = 0;
     for (let i = start; i < code.length; i++) {
         // Keep inline array initializers inside calls such as WhenAny(new Task[] {...}).
@@ -102,7 +102,7 @@ function initializer(code, start, iteration) {
         }
         if (code[i] === '(') depth++;
         if (code[i] === ')') {
-            if (iteration && !depth) return code.slice(start, i).trim();
+            if (parenthesized && !depth) return code.slice(start, i).trim();
             depth--;
         }
     }
@@ -153,6 +153,10 @@ function scan(source, offset, allowLiteral = false) {
                 if (scopes.length > 1 && scope.depth === depth) scopes.pop();
                 depth--;
             } else if (!method || owner?.depth !== depth) {
+                // A using statement without braces ends at this semicolon.
+                if (match.index < offset) {
+                    while (locals.at(-1)?.resource && locals.at(-1).depth > depth) locals.pop();
+                }
                 continue;
             }
             if (!owner || owner.depth === depth) method = undefined;
@@ -222,11 +226,12 @@ function scan(source, offset, allowLiteral = false) {
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
             if (start > offset) continue;
             const iteration = code.startsWith('in', next);
+            const resource = /\busing\s*\(\s*$/u.test(code.slice(0, match.index));
             if (type === 'var') {
                 if (mode === 'out') symbol.out = match.index;
                 else if (code[next] === '=' || iteration) {
                     symbol.iteration = iteration;
-                    symbol.initializer = initializer(code, next + (iteration ? 2 : 1), iteration);
+                    symbol.initializer = initializer(code, next + (iteration ? 2 : 1), iteration || resource);
                     const created = creation.exec(code.slice(next));
                     if (created) {
                         symbol.type = created[1] || '';
@@ -239,7 +244,7 @@ function scan(source, offset, allowLiteral = false) {
                 }
             }
             const caught = code[next] === ')' && /\bcatch\s*\(\s*$/u.test(code.slice(0, match.index));
-            locals.push({ ...symbol, depth: parameter || iteration || caught ? depth + 1 : depth });
+            locals.push({ ...symbol, resource, depth: parameter || iteration || caught || resource ? depth + 1 : depth });
         }
     }
     return { code, source, offset, imports: active.imports, namespace: active.namespace,

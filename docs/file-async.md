@@ -1,11 +1,13 @@
-# Asynchronous text files
+# Asynchronous file operations
 
-The 0.15 preview implements whole-file text operations in `System.IO.File`.
+The 0.16 preview implements whole-file text and binary operations in `System.IO.File`.
 Each signature below also has an overload with a final
 `System.Threading.CancellationToken` argument.
 
 | Call | Task | Behavior |
 | --- | --- | --- |
+| `File.ReadAllBytesAsync(string path)` | `Task<byte[]>` | Reads raw bytes without decoding or removing a BOM. |
+| `File.WriteAllBytesAsync(string path, byte[] bytes)` | `Task` | Takes a synchronous snapshot and creates or truncates the destination on a file worker. Null arrays are invalid. |
 | `File.ReadAllTextAsync(string path)` | `Task<string>` | Reads UTF-8, strips one leading UTF-8 BOM and preserves embedded NULs and line breaks. |
 | `File.WriteAllTextAsync(string path, string contents)` | `Task` | Creates or truncates the file and writes UTF-8 without adding a BOM or newline. |
 | `File.AppendAllTextAsync(string path, string contents)` | `Task` | Opens the file for appending, creating it if needed. |
@@ -21,7 +23,8 @@ array of individual strings during the operation. See [BatchReport](../examples/
 for an example with bounded concurrency.
 
 `null` text contents mean an empty string. Overloads for other encodings,
-streaming APIs and automatic directory creation are outside this preview.
+asynchronous stream transfers and automatic directory creation are outside
+this preview. Use [synchronous streams](streams.md) to bound buffer memory.
 
 ```csharp
 using System;
@@ -93,5 +96,5 @@ shutdown. Keep the handles and await operations whose results matter.
   write or close. A canceled write may have created or truncated a file or
   left partial output. Cancellation does not restore the previous contents.
 
-Run `cargo test --locked --test file_async` from a source checkout to verify
+Run `cargo test --locked --test file_async --test streams` from a source checkout to verify
 progress, failure recovery, cancellation, worker limits and GC behavior.

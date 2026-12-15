@@ -18,6 +18,7 @@ impl fmt::Display for Loc {
 pub enum Type {
     Void,
     Bool,
+    Byte,
     Int,
     Long,
     Float,
@@ -227,6 +228,7 @@ pub enum StmtKind {
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
     Local(Option<Type>, String, Expr),
+    Using(Option<Type>, String, Expr),
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
@@ -311,6 +313,26 @@ pub enum ExprKind {
     GenericCall(String, Vec<Type>, Vec<Expr>),
 }
 
+impl ExprKind {
+    // Expand the keyword form before enum initializers are folded. The
+    // System.Byte spelling is resolved separately during namespace lookup.
+    pub fn byte_bound(loc: &Loc, name: &str) -> Option<Self> {
+        let n = match name {
+            "MinValue" => u8::MIN,
+            "MaxValue" => u8::MAX,
+            _ => return None,
+        };
+        Some(Self::Cast(
+            Type::Byte,
+            Box::new(Expr {
+                loc: loc.clone(),
+                qualifier: None,
+                kind: Self::Integer(n.to_string()),
+            }),
+        ))
+    }
+}
+
 // Only dots outside the specialized method's type arguments qualify the call.
 pub fn call_parts(name: &str) -> Option<(&str, &str)> {
     let base = name.split('<').next()?;
@@ -337,7 +359,13 @@ impl Type {
     pub fn shareable_element(&self) -> bool {
         matches!(
             self,
-            Type::Int | Type::Long | Type::Float | Type::Double | Type::Bool | Type::Enum(_)
+            Type::Byte
+                | Type::Int
+                | Type::Long
+                | Type::Float
+                | Type::Double
+                | Type::Bool
+                | Type::Enum(_)
         )
     }
 }

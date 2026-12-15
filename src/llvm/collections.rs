@@ -94,6 +94,10 @@ impl Emitter {
                 }
                 result
             }
+            Type::Class(name) if crate::stdlib::is_queue(name) => {
+                let same = self.value(format_args!("call i32 @csxx_queue_equal(ptr {a}, ptr {b})"));
+                self.value(format_args!("icmp ne i32 {same}, 0"))
+            }
             Type::Array(_) | Type::Matrix(_) if self.shared_arrays => {
                 let same = self.value(format_args!("call i32 @csxx_array_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))
@@ -121,6 +125,7 @@ impl Emitter {
     pub(super) fn hash_code(&mut self, t: &Type, v: &str, nested: bool) -> String {
         match t {
             Type::Bool => self.value(format_args!("zext i1 {v} to i32")),
+            Type::Byte => self.value(format_args!("zext i8 {v} to i32")),
             Type::Int => v.to_owned(),
             Type::Long => self.fold_word(v),
             Type::Enum(def) => {

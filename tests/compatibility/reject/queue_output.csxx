@@ -1,0 +1,3 @@
+using System.Collections.Concurrent;
+var numbers = new ConcurrentQueue<int>();
+numbers.TryDequeue(out long value);

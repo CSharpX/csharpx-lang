@@ -249,6 +249,12 @@ impl Checker<'_> {
                 ),
             });
         }
+        if receiver.ty == Byte && name == "ToString" && args.is_empty() {
+            return Ok(Expr {
+                ty: Type::String,
+                kind: E::Builtin(crate::hir::Builtin::ScalarText, vec![receiver]),
+            });
+        }
         if matches!(receiver.ty, Type::Enum(_)) {
             return self.enum_method(loc, receiver, name, args);
         }
@@ -290,6 +296,11 @@ impl Checker<'_> {
                 && !self.contracts.is_interface(class)
                 && !self.contracts.abstracts.contains(class),
             "{loc}: error CSXX2017: cannot instantiate '{class}'"
+        );
+        // The built-in File factories alone can pass the runtime's mode numbers.
+        ensure!(
+            class != crate::stdlib::FILE_STREAM || self.definition.class == "System.IO.File",
+            "{loc}: error CSXX2017: use File.OpenRead, File.OpenWrite or File.Create to construct a FileStream"
         );
         let key = (class, "<ctor>");
         let (constructor, args) = if self.symbols.contains_key(&key) {

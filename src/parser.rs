@@ -12,6 +12,7 @@ mod exceptions;
 mod functional;
 mod strings;
 mod units;
+mod using;
 mod workers;
 
 #[cfg(test)]
@@ -104,9 +105,9 @@ impl<'a> Reader<'a> {
                 if self.text(node).starts_with("using")
                     || self.text(node).starts_with("await using") =>
             {
-                "using declarations and automatic disposal are unsupported"
+                "asynchronous automatic disposal is unsupported"
             }
-            "using_statement" => "using statements and automatic disposal are unsupported",
+            "using_statement" => "expected one disposable resource. await using is unsupported",
             "array_rank_specifier" => "only rank one and two arrays are supported",
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
@@ -228,6 +229,7 @@ impl<'a> Reader<'a> {
         match self.text(node) {
             "void" if allow_void => Ok(Type::Void),
             "bool" => Ok(Type::Bool),
+            "byte" => Ok(Type::Byte),
             "int" => Ok(Type::Int),
             "long" => Ok(Type::Long),
             "float" => Ok(Type::Float),
@@ -310,7 +312,7 @@ impl<'a> Reader<'a> {
             let element = self.ty(self.field(*ty, "type")?, false)?;
             if !matches!(
                 element,
-                Type::Bool | Type::Int | Type::Long | Type::Float | Type::Double
+                Type::Bool | Type::Byte | Type::Int | Type::Long | Type::Float | Type::Double
             ) {
                 return Err(self.unsupported(*ty));
             }
@@ -372,13 +374,17 @@ impl<'a> Reader<'a> {
         use StmtKind as S;
         let loc = self.loc(node);
         let kind = match node.kind() {
-            "block" => S::Block(named(node).map(|n| self.stmt(n)).collect::<Result<_>>()?),
+            "block" => S::Block(using::scope(
+                named(node).map(|n| self.stmt(n)).collect::<Result<_>>()?,
+            )?),
+            "using_statement" => self.using_statement(node)?,
             "unsafe_statement" => match parts(node).as_slice() {
                 [_, body] if body.kind() == "block" => S::Unsafe(Box::new(self.stmt(*body)?)),
                 _ => return Err(self.unsupported(node)),
             },
             "local_declaration_statement" => match parts(node).as_slice() {
                 [decl, _] if decl.kind() == "variable_declaration" => self.local(*decl)?,
+                [kw, decl, _] if kw.kind() == "using" => self.using_local(*decl)?,
                 _ => return Err(self.unsupported(node)),
             },
             "expression_statement" => match parts(node).as_slice() {
@@ -506,7 +512,7 @@ impl<'a> Reader<'a> {
             "identifier"
                 if matches!(
                     self.text(node),
-                    "@int" | "@long" | "@float" | "@double" | "@string"
+                    "@byte" | "@int" | "@long" | "@float" | "@double" | "@string"
                 ) =>
             {
                 Err(self.unsupported(node))
@@ -514,7 +520,7 @@ impl<'a> Reader<'a> {
             "predefined_type"
                 if matches!(
                     self.text(node),
-                    "int" | "long" | "float" | "double" | "string"
+                    "byte" | "int" | "long" | "float" | "double" | "string"
                 ) =>
             {
                 Ok(self.text(node).to_owned())
@@ -739,6 +745,12 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(node)),
             },
             "member_access_expression" => match parts(node).as_slice() {
+                [base, dot, id] if dot.kind() == "." && self.text(*base) == "byte" => {
+                    let name = self.ident(*id)?;
+                    E::byte_bound(&loc, &name).ok_or_else(|| {
+                        anyhow!("{loc}: error CSXX2005: 'byte' has no field '{name}'")
+                    })?
+                }
                 [base, dot, id] if dot.kind() == "." => {
                     E::Member(self.receiver(*base)?, self.ident(*id)?)
                 }
@@ -1196,7 +1208,7 @@ mod tests {
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:X}";"#, "interpolation format"),
-            ("using var a = new File();", "automatic disposal"),
+            ("await using var a = new File();", "automatic disposal"),
             ("int Sum() => 1;", "local functions"),
             ("await foreach (var n in xs) {}", "await foreach"),
         ] {

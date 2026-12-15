@@ -117,6 +117,9 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/Probe --release
 {command} run examples/ResilientBatch --release
 {command} run examples/BatchReport --release
+{command} run examples/FileHash --release
+{command} run examples/WorkQueue --release
+{command} run examples/PairedRequests --release
 ```
 
 The first program summarizes a JSON task list. The second starts two tasks
@@ -130,6 +133,11 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 [runtime faults](docs/runtime-faults.md) in worker tasks and totals the valid readings.
 [BatchReport](examples/BatchReport/README.md) uses [task groups](docs/task-composition.md)
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
+[FileHash](examples/FileHash/README.md) reads binary files with a reusable buffer.
+[WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers.
+[PairedRequests](examples/PairedRequests/README.md) demonstrates two outstanding
+HTTP responses on loopback. These examples use [streams](docs/streams.md),
+[bytes](docs/byte.md) and [concurrent queues](docs/concurrent-queue.md).
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
@@ -260,6 +268,9 @@ def main():
         "docs/soak.md": (ROOT / "docs/soak.md").read_bytes().replace(
             b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
         "docs/task-composition.md": ROOT / "docs/task-composition.md",
+        "docs/streams.md": ROOT / "docs/streams.md",
+        "docs/byte.md": ROOT / "docs/byte.md",
+        "docs/concurrent-queue.md": ROOT / "docs/concurrent-queue.md",
         "docs/file-async.md": ROOT / "docs/file-async.md",
         "docs/json.md": ROOT / "docs/json.md",
         "docs/http-async.md": ROOT / "docs/http-async.md",

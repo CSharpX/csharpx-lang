@@ -82,7 +82,13 @@ impl Expansion {
                 name.push_str(&def.name);
                 Ok(0)
             }
-            Type::Int | Type::Long | Type::Float | Type::Double | Type::Bool | Type::String => {
+            Type::Byte
+            | Type::Int
+            | Type::Long
+            | Type::Float
+            | Type::Double
+            | Type::Bool
+            | Type::String => {
                 name.push_str(&ty.to_string());
                 Ok(0)
             }

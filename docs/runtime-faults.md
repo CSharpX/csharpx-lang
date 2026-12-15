@@ -57,7 +57,7 @@ the supported operations. CSharpX implements a subset of the .NET APIs.
 | Null file path | `ArgumentNullException` |
 | Empty path or one containing an embedded NUL | `ArgumentException` |
 | Opening a file for reading returns `ENOENT` | `System.IO.FileNotFoundException` |
-| Opening a file returns `EACCES` or `EPERM` | `UnauthorizedAccessException` |
+| Opening a directory as a file or receiving `EACCES` or `EPERM` | `UnauthorizedAccessException` |
 | Other file open, read, write or close errors, or invalid UTF-8 file contents | `System.IO.IOException` |
 | Negative `Thread.Sleep` duration, or negative duration in the body of `Task.Delay` | `ArgumentOutOfRangeException` |
 | [Scheduler rejection](tasks.md#pool-capacity-and-shutdown), including HTTP and file submission | `InvalidOperationException` |

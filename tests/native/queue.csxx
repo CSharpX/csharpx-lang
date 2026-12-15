@@ -1,0 +1,132 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+// With one worker, all jobs must be able to make progress independently.
+// With many workers, each integer must be consumed exactly once.
+var queue = new ConcurrentQueue<int>();
+int[] seen = new int[4096];
+var producers = new Task[16];
+for (int i = 0; i < producers.Length; i++)
+{
+    int first = i * 256;
+    producers[i] = Task.Run(async () => {
+        for (int n = 0; n < 256; n++)
+        {
+            queue.Enqueue(first + n);
+            if (n % 64 == 0) await Task.Delay(1);
+            if (n % 2 == 0)
+            {
+                if (!queue.TryDequeue(out int value))
+                    throw new Exception("Missing item");
+                Interlocked.Increment(ref seen[value]);
+            }
+        }
+    });
+}
+await Task.WhenAll(producers);
+if (queue.Count != 2048) return 1;
+var snapshot = queue.ToArray();
+if (snapshot.Length != 2048) return 10;
+snapshot[0] = -1;
+var consumers = new Task[8];
+for (int worker = 0; worker < consumers.Length; worker++)
+{
+    consumers[worker] = Task.Run(() => {
+        while (queue.TryDequeue(out var value)) Interlocked.Increment(ref seen[value]);
+    });
+}
+await Task.WhenAll(consumers);
+foreach (var count in seen) if (count != 1) return 2;
+if (!queue.IsEmpty) return 3;
+
+// Out destinations can themselves refer to live shared scalar storage.
+int shared = 0;
+int[] values = new int[1];
+for (int n = 1; n <= 32; n++) queue.Enqueue(n);
+for (int worker = 0; worker < consumers.Length; worker++)
+{
+    consumers[worker] = Task.Run(() => {
+        queue.TryDequeue(out shared);
+        queue.TryDequeue(out values[0]);
+    });
+}
+await Task.WhenAll(consumers);
+if (shared < 1 || shared > 16 || values[0] < 1 || values[0] > 16 ||
+    shared == values[0] || queue.Count != 16) return 11;
+
+// Transfer a queue through a child whose roots disappear before it resumes.
+var adopted = await Work.Start();
+if (!adopted.TryDequeue(out var text) || text != "from parent") return 4;
+if (!adopted.TryPeek(out text) || text != "from worker") return 5;
+var map = new Dictionary<ConcurrentQueue<string>, int>();
+map.Add(adopted, 42);
+var alias = await Work.RoundTrip(adopted);
+if (alias != adopted || map[alias] != 42) return 6;
+
+// A peek must copy text before either a concurrent dequeue or clear
+// releases the native storage. Exercise null, empty and embedded NUL.
+var writers = new Task[8];
+for (int i = 0; i < writers.Length; i++)
+{
+    writers[i] = Task.Run(() => {
+        for (int n = 0; n < 160; n++)
+        {
+            if (n % 41 == 0) alias.Clear();
+            else if (n % 5 == 0) alias.Enqueue(null);
+            else if (n % 3 == 0) alias.Enqueue("");
+            else alias.Enqueue("item\0🚀" + n);
+            if (alias.TryPeek(out var peek) && peek != null && peek != "" &&
+                peek != "from worker" && !peek.Contains("item\0🚀"))
+                throw new Exception("Invalid peek");
+            if (n % 2 == 0) alias.TryDequeue(out string removed);
+            if (n % 20 == 0)
+            {
+                foreach (string entry in alias.ToArray())
+                {
+                    if (entry != null && entry != "" && entry != "from worker" &&
+                        !entry.Contains("item\0🚀")) throw new Exception("Invalid snapshot");
+                }
+            }
+        }
+    });
+}
+await Task.WhenAll(writers);
+alias.Clear();
+if (adopted.TryDequeue(out text) || text != null) return 7;
+
+var source = new CancellationTokenSource();
+var job = Task.Run(async () => {
+    try { await Task.Delay(60000, source.Token); }
+    finally { adopted.Enqueue("cleanup"); }
+});
+source.Cancel();
+try { await job; return 8; }
+catch (OperationCanceledException canceled) {}
+if (!alias.TryDequeue(out text) || text != "cleanup") return 9;
+// Abandoned handles leave native strings in a returned queue.
+for (int i = 0; i < 24; i++) Work.Start();
+Console.WriteLine("queues OK");
+return 0;
+
+static class Work
+{
+    public static Task<ConcurrentQueue<string>> Start()
+    {
+        var messages = new ConcurrentQueue<string>();
+        messages.Enqueue("from " + "parent");
+        return Task.Run(async () => {
+            await Task.Delay(1);
+            messages.Enqueue("from " + "worker");
+            return messages;
+        });
+    }
+
+    public static async Task<ConcurrentQueue<string>> RoundTrip(ConcurrentQueue<string> value)
+    {
+        await Task.Delay(1);
+        return value;
+    }
+}

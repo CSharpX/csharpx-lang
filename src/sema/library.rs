@@ -87,7 +87,37 @@ impl Checker<'_> {
             };
             return super::binary(loc, "==", key, null).map(Some);
         }
+        if crate::stdlib::is_queue(&self.definition.class)
+            && let Some(op) = name.strip_prefix("Intrinsic.")
+        {
+            return self.queue_operation(loc, op, args).map(Some);
+        }
+        let bytes = || Type::Array(Box::new(Type::Byte));
+        let stream = || Type::Class(crate::stdlib::STREAM_HANDLE.into());
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Open") => {
+                Some((B::StreamOpen, stream(), vec![string, Int]))
+            }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Length") => {
+                Some((B::StreamLength, Long, vec![stream()]))
+            }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Read") => {
+                Some((B::StreamRead, Int, vec![stream(), bytes(), Int, Int, Long]))
+            }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Write") => Some((
+                B::StreamWrite,
+                Void,
+                vec![stream(), bytes(), Int, Int, Long],
+            )),
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Flush") => {
+                Some((B::StreamFlush, Void, vec![stream()]))
+            }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Close") => {
+                Some((B::StreamClose, Void, vec![stream()]))
+            }
+            (crate::stdlib::MEMORY_STREAM, "Intrinsic.Copy") => {
+                Some((B::CopyBytes, Void, vec![bytes(), Int, bytes(), Int, Int]))
+            }
             (crate::stdlib::TASK, "Intrinsic.Delay") if args.len() == 2 => {
                 Some((B::Delay, Void, vec![Int, Type::Class(TOKEN.into())]))
             }
@@ -103,13 +133,13 @@ impl Checker<'_> {
             (LISTENER, "Intrinsic.Stop") => Some((B::ListenStop, Void, vec![handle()])),
             (LISTENER, "Intrinsic.Accept") => Some((
                 B::ListenAccept,
-                Type::Array(Box::new(string)),
-                vec![handle(), Int],
+                handle(),
+                vec![handle(), Int, Type::Array(Box::new(string))],
             )),
             (LISTENER_RESPONSE, "Intrinsic.Reply") => Some((
                 B::ListenReply,
                 string.clone(),
-                vec![handle(), string.clone(), Int, string.clone(), string],
+                vec![handle(), handle(), Int, string.clone(), string],
             )),
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
@@ -161,7 +191,9 @@ impl Checker<'_> {
                 .any(|(owner, _)| *owner == name.split('.').next().unwrap()))
             || matches!(
                 name,
-                "int.Parse"
+                "byte.Parse"
+                    | "byte.TryParse"
+                    | "int.Parse"
                     | "long.Parse"
                     | "float.Parse"
                     | "double.Parse"
@@ -212,6 +244,11 @@ impl Checker<'_> {
                 string.clone(),
                 vec![string.clone(), Type::Array(Box::new(string))],
             ),
+            "byte.TryParse" | "Byte.TryParse" => (
+                B::TryParse { bits: 8 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Byte), true)],
+            ),
             "int.TryParse" | "Int32.TryParse" => (
                 B::TryParse { bits: 32 },
                 Bool,
@@ -222,6 +259,7 @@ impl Checker<'_> {
                 Bool,
                 vec![string, Type::ByRef(Box::new(Long), true)],
             ),
+            "byte.Parse" | "Byte.Parse" => (B::Parse, Byte, vec![string]),
             "int.Parse" | "Int32.Parse" => (B::Parse, Int, vec![string]),
             "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
             "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string]),
@@ -231,7 +269,9 @@ impl Checker<'_> {
                 else {
                     return Ok(None);
                 };
-                let data = if operation.lines() {
+                let data = if operation.bytes() {
+                    Type::Array(Box::new(Type::Byte))
+                } else if operation.lines() {
                     Type::Array(Box::new(string.clone()))
                 } else {
                     string.clone()
@@ -261,6 +301,16 @@ impl Checker<'_> {
                     params,
                 )
             }
+            "IO.File.ReadAllBytes" => (
+                B::ReadBytes,
+                Type::Array(Box::new(Type::Byte)),
+                vec![string],
+            ),
+            "IO.File.WriteAllBytes" => (
+                B::WriteBytes,
+                Void,
+                vec![string, Type::Array(Box::new(Type::Byte))],
+            ),
             "IO.File.ReadAllText" => (B::ReadFile, string.clone(), vec![string]),
             "IO.File.WriteAllText" | "IO.File.AppendAllText" => (
                 B::WriteFile {
@@ -285,11 +335,20 @@ impl Checker<'_> {
                     .iter()
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
-                let ty = common_type(&values[0].ty, &values[n - 1].ty)
+                if n == 2 && values.iter().any(|v| v.ty == Byte) && values.iter().any(byte_constant)
+                {
+                    bail!(
+                        "{loc}: error CSXX2008: ambiguous call between '{name}(byte, byte)' and '{name}(int, int)'. Cast one argument explicitly"
+                    );
+                }
+                let mut ty = common_type(&values[0].ty, &values[n - 1].ty)
                     .filter(Type::numeric)
                     .ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2003: '{name}' requires numeric arguments")
                     })?;
+                if ty == Byte && matches!(op, B::Abs) {
+                    ty = Int;
+                }
                 values = values
                     .into_iter()
                     .map(|v| convert(loc, v, ty.clone()))

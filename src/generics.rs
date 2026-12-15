@@ -334,6 +334,17 @@ impl Expansion {
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }
+        if base == crate::stdlib::QUEUE {
+            // Unused open bodies are checked against compiler-only witness
+            // types. The actual element is rechecked at specialization.
+            let item = &key.1[0];
+            ensure!(
+                item.shareable_element()
+                    || *item == Type::String
+                    || matches!(item, Type::Struct(n) | Type::Class(n) if n.starts_with('<')),
+                "{loc}: error CSXX2027: ConcurrentQueue<{item}> requires a scalar, enum or string element"
+            );
+        }
         // Nested types can grow even if the number of templates is small.
         // Bound depth (Box<T>), spelling size (Pair<T,T>) and permutations.
         ensure!(

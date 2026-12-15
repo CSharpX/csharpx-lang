@@ -1,0 +1,45 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+System.Byte high = byte.MaxValue;
+Byte low = byte.MinValue;
+byte[] data = [high, 0x80, 127, 0b11, 2 + 3, low];
+int sum = 0;
+foreach (int x in data) sum += x;
+Console.WriteLine(sum);
+Console.WriteLine($"{high + high} {~high} {high > low} {high >> 1}");
+Console.WriteLine($"{(long)high} {(float)high} {(double)high} {high.ToString()}");
+int next = 0;
+Console.WriteLine(data[next++]++);
+Console.WriteLine($"{next} {data[0]} {data[next]}");
+data[next] <<= 1;
+Console.WriteLine(data[next]);
+int wide = -257;
+data[3] = (byte)wide;
+Console.WriteLine(Math.Max(data[3], data[2]));
+Console.WriteLine(byte.Parse(" +255 "));
+Console.WriteLine(System.Byte.TryParse("256", out byte invalid));
+Console.WriteLine(invalid);
+Console.WriteLine(Byte.TryParse("-0", out var zero));
+Console.WriteLine(zero);
+try { byte.Parse("-1"); }
+catch (OverflowException error) { Console.WriteLine("overflow"); }
+try { byte.Parse("1.5"); }
+catch (FormatException error) { Console.WriteLine("format"); }
+
+var counts = new Dictionary<byte, int>();
+counts[high] = 9;
+counts[low] = 4;
+Console.WriteLine(counts[high] + counts[low]);
+var job = Task.Run(() => high);
+var values = await Task.WhenAll(job, Task.Run(() => data[2]), job);
+Console.WriteLine(values[0] + values[1] + values[2]);
+Console.WriteLine(Bytes.Tag(high));
+Console.WriteLine(Bytes.Tag(255));
+
+static class Bytes
+{
+    public static string Tag(byte n) => "byte";
+    public static string Tag(int n) => "int";
+}

@@ -22,6 +22,10 @@ impl Emitter {
         let name = class_name(class);
         let body = Type::Struct(name.to_owned());
         let tag = self.class_tags[name];
+        if crate::stdlib::is_queue(name) {
+            debug_assert!(constructor.is_none() && args.is_empty() && fields.is_empty());
+            return self.value(format_args!("call ptr @csxx_queue_new(i64 {tag})"));
+        }
         if class.shared_cell() {
             let [(0, field)] = fields else {
                 unreachable!("generated cell needs an initial value")

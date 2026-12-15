@@ -932,9 +932,16 @@ void csxx_shared_write_text(void *value, void *text) {
     free(old);
 }
 
+#ifdef CSXX_QUEUE
+static uint64_t copy_queue(Job *job, void *value);
+#endif
+
 static uint64_t copy_shared(Job *job, void *value) {
     if (!value) return 0;
     Object *object = value;
+#ifdef CSXX_QUEUE
+    if (object->kind == GC_QUEUE) return copy_queue(job, value);
+#endif
     if (object->kind == GC_INSTANCE) {
         // The only managed class accepted here is the sealed source with
         // one read-only Token field. Rebuild its entire graph locally.

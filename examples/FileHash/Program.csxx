@@ -1,0 +1,62 @@
+using System;
+using System.IO;
+
+// Compute Adler-32 over the original bytes. Keep one buffer for all paths.
+var buffer = new byte[65536];
+if (args.Length == 0)
+{
+    byte[] sample = [87, 105, 107, 105, 112, 101, 100, 105, 97];
+    using var input = new MemoryStream(sample);
+    Console.WriteLine(Checksum.Adler32(input, buffer));
+    return 0;
+}
+
+int errors = 0;
+foreach (string path in args)
+{
+    try
+    {
+        using var input = File.OpenRead(path);
+        long checksum = Checksum.Adler32(input, buffer);
+        Console.WriteLine($"{checksum}  {path}");
+    }
+    catch (IOException error)
+    {
+        Console.Error.WriteLine(path + " " + error.Message);
+        errors++;
+    }
+    catch (UnauthorizedAccessException error)
+    {
+        Console.Error.WriteLine(path + " " + error.Message);
+        errors++;
+    }
+    catch (ArgumentException error)
+    {
+        Console.Error.WriteLine(path + " " + error.Message);
+        errors++;
+    }
+}
+return errors == 0 ? 0 : 1;
+
+static class Checksum
+{
+    public static long Adler32(Stream input, byte[] buffer)
+    {
+        long a = 1;
+        long b = 0;
+        int count = input.Read(buffer, 0, buffer.Length);
+        while (count != 0)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                a += buffer[i];
+                b += a;
+            }
+            // The 64-bit sums fit a 64 KiB block before reduction.
+            a %= 65521;
+            b %= 65521;
+            count = input.Read(buffer, 0, buffer.Length);
+        }
+        return b * 65536 + a;
+    }
+}

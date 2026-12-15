@@ -9,7 +9,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -30,7 +30,7 @@ const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public protected private internal static extern abstract virtual override sealed ' +
     'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
-    'continue new var int long float double bool string true false null async await ' +
+    'continue new var byte int long float double bool string true false null async await ' +
     'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
 const arrayMembers = [
     ...['Length', 'Rank'].map(name => ({ ...property(name, 'int'), type: 'int' })),
@@ -39,7 +39,7 @@ const arrayMembers = [
 ];
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct'],
     ['enum', 'Enum'], ['delegate', 'Function']]);
-const aliases = new Map([['string', 'System.String'], ['int', 'System.Int32'], ['long', 'System.Int64']]);
+const aliases = new Map([['string', 'System.String'], ['byte', 'System.Byte'], ['int', 'System.Int32'], ['long', 'System.Int64']]);
 const primitiveTypes = new Set(aliases.values());
 const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
@@ -154,7 +154,7 @@ function chain(text, depth = 0) {
     return parts.reverse();
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception } = {}) {
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using } = {}) {
     const types = new Map();
     const namespaces = new Map();
     const visible = new Map(globals.map(entry => [entry.label, entry]));
@@ -285,8 +285,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     function constructor(owner, args, throughBase = false) {
         const [first, ...overloads] = owner.constructors
-            // Only the listener runtime supplies the native handle and request data.
-            .filter(row => !(row.namespace === 'System.Net' && row.access === 'internal'))
+            // Runtime factories own native handles and internal modes.
+            .filter(row => !(row.access === 'internal' && ['System.Net', 'System.IO'].includes(row.namespace)))
             .filter(row => accessible(row, owner, [], throughBase))
             .map(row => {
                 const { name, typeParams } = owner.row;
@@ -302,15 +302,20 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     // with arguments or return the result of an async operation.
     function workerMethod(entry, values = []) {
         if (entry?.kind !== 'Method') return;
-        const numeric = ['int', 'long', 'float', 'double'];
+        const numeric = ['byte', 'int', 'long', 'float', 'double'];
         const matches = [entry, ...(entry.overloads || [])].filter(({ type, symbol, params = [] }) => {
             if (!symbol || symbol.instance || symbol.external || symbol.typeParams?.length) return false;
             if (params.length > 64 || (values && params.length !== values.length)) return false;
             const owner = resolve(splitType(type)[0], symbol.namespace)?.row;
-            if (type.endsWith('*') || owner?.kind === 'struct' || (isTask(owner) && !symbol.async)) return false;
+            if (type.endsWith('*') || (owner?.kind === 'struct' && !primitiveTypes.has(qualify(owner.namespace, owner.name)))
+                || (isTask(owner) && !symbol.async)) return false;
             return params.every((param, index) => {
                 if (!values) return numeric.includes(param.type) || ['string', 'bool'].includes(param.type);
                 const actual = literalType(values[index]) || visible.get(values[index])?.type;
+                if (param.type === 'byte' && actual === 'int') {
+                    const n = Number(values[index].replace(/_/g, ''));
+                    return n >= 0 && n <= 255;
+                }
                 return actual === param.type ||
                     (numeric.includes(actual) && numeric.indexOf(actual) <= numeric.indexOf(param.type));
             });
@@ -574,6 +579,16 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     const parts = receiver ? chain(receiver) : [];
     if (receiver && !parts.length) return [];
     let result = [...follow(parts, indexer).entries.values()];
+    if (using) {
+        // At the start of a using directive the user can also declare a resource.
+        return result.filter(entry => {
+            if (entry.kind === 'Module') return true;
+            if (receiver) return false;
+            if (entry.label === 'var' || entry.type === 'System.IDisposable') return true;
+            return entry.kind === 'Class' && entry.type && lineage(entry.type, '').some(({ owner }) =>
+                owner.row.interfaces?.some(type => /^(?:System\.)?IDisposable$/.test(type)));
+        });
+    }
     if (exception) {
         result = result.filter(entry => entry.kind === 'Module' || (entry.kind === 'Class' && entry.type &&
             lineage(entry.type, '').some(base => base.type === 'System.Exception')));
@@ -597,7 +612,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
     return result.flatMap(entry => {
         if (entry.kind === 'Module') return entry;
-        if (entry.kind === 'Keyword' && /^(int|long|float|double|string|bool)$/.test(entry.label)) return entry;
+        if (entry.kind === 'Keyword' && /^(byte|int|long|float|double|string|bool)$/.test(entry.label)) return entry;
         if (!['Class', 'Struct', 'Enum'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
         if (primitiveTypes.has(entry.type)) return [];
         const owner = types.get(entry.type);
@@ -615,10 +630,8 @@ function lookup(buffer, offset, project, exact) {
     const runCall = /\bRun\s*\((?:\s*(?:static\s*)?\(\s*\)\s*=>)?[@\p{L}\p{N}_.\s]*$/u.test(left)
         && activeCall(buffer.code, offset);
     const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
-    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall, exception });
-    if (!exact && /\busing(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left)) {
-        entries = entries.filter(entry => entry.kind === 'Module');
-    }
+    const using = !exact && /\busing(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left);
+    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
             (e.kind === 'Class' && e.symbol && e.label !== buffer.owner && !e.symbol.sealed && !e.symbol.static));

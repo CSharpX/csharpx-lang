@@ -7,7 +7,7 @@ public class HttpListenerException : System.SystemException
     }
 }
 
-// Only the native listener factory can construct a socket owner.
+// Only the native listener and accept calls can construct socket owners.
 internal sealed class ListenerHandle
 {
     private ListenerHandle()
@@ -15,7 +15,7 @@ internal sealed class ListenerHandle
     }
 }
 
-public sealed class HttpListener
+public sealed class HttpListener : System.IDisposable
 {
     private ListenerHandle handle;
     public int Port { get; private set; }
@@ -52,12 +52,13 @@ public sealed class HttpListener
         {
             throw new HttpListenerException("Start the listener and use a positive timeout.");
         }
-        string[] data = Intrinsic.Accept(handle, TimeoutMilliseconds);
-        if (data[5] != null)
+        string[] data = new string[5];
+        ListenerHandle connection = Intrinsic.Accept(handle, TimeoutMilliseconds, data);
+        if (connection == null)
         {
-            throw new HttpListenerException(data[5]);
+            throw new HttpListenerException(data[4]);
         }
-        return new HttpListenerContext(handle, data);
+        return new HttpListenerContext(handle, connection, data);
     }
 
     public void Stop()
@@ -75,6 +76,11 @@ public sealed class HttpListener
     {
         Stop();
     }
+
+    public void Dispose()
+    {
+        Stop();
+    }
 }
 
 public sealed class HttpListenerContext
@@ -82,10 +88,10 @@ public sealed class HttpListenerContext
     public HttpListenerRequest Request { get; }
     public HttpListenerResponse Response { get; }
 
-    internal HttpListenerContext(ListenerHandle handle, string[] data)
+    internal HttpListenerContext(ListenerHandle owner, ListenerHandle connection, string[] data)
     {
         Request = new HttpListenerRequest(data);
-        Response = new HttpListenerResponse(handle, data[4]);
+        Response = new HttpListenerResponse(owner, connection);
     }
 }
 
@@ -107,27 +113,29 @@ public sealed class HttpListenerRequest
 
 public sealed class HttpListenerResponse
 {
-    private ListenerHandle handle;
-    private string requestId;
+    // Keep the listener alive if the caller retains only the response.
+    private ListenerHandle owner;
+    private ListenerHandle connection;
     public int StatusCode { get; set; }
     public string ContentType { get; set; }
 
-    internal HttpListenerResponse(ListenerHandle owner, string id)
+    internal HttpListenerResponse(ListenerHandle server, ListenerHandle client)
     {
-        handle = owner;
-        requestId = id;
+        owner = server;
+        connection = client;
         StatusCode = 200;
         ContentType = "text/plain; charset=utf-8";
     }
 
     public void Close(string body)
     {
-        if (handle == null)
+        if (connection == null)
         {
             throw new HttpListenerException("Response already closed.");
         }
-        string error = Intrinsic.Reply(handle, requestId, StatusCode, ContentType, body);
-        handle = null;
+        string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body);
+        connection = null;
+        owner = null;
         if (error != null)
         {
             throw new HttpListenerException(error);

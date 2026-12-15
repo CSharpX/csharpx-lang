@@ -64,7 +64,7 @@ impl Constants<'_> {
         let n = if let Some(expr) = expr {
             let result = self.eval(expr, depth + 1)?;
             ensure!(
-                self.decl.wide || result.ty == Int,
+                self.decl.wide || matches!(result.ty, Byte | Int),
                 "{}: error CSXX2003: cannot convert '{}' to 'int' in enum member '{name}'",
                 expr.loc,
                 result.ty
@@ -117,7 +117,7 @@ impl Constants<'_> {
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = self.eval(inner, depth + 1)?;
+                let value = promote_byte(loc, self.eval(inner, depth + 1)?)?;
                 numbers::unary(loc, value.ty.clone(), op, scalar(value))
             }
             A::Binary(op, a, b)
@@ -130,7 +130,7 @@ impl Constants<'_> {
                 let b = self.eval(b, depth + 1)?;
                 super::binary(loc, op, a, b)
             }
-            A::Cast(ty @ (Int | Long), value) => {
+            A::Cast(ty @ (Byte | Int | Long), value) => {
                 cast(loc, self.eval(value, depth + 1)?, ty.clone())
             }
             _ => bail!("{loc}: error CSXX2009: expected an integral constant enum initializer"),
@@ -151,7 +151,7 @@ pub(super) fn zero(value: &Expr, target: &Type) -> bool {
 
 fn underlying(ty: &Type) -> Option<Type> {
     match ty {
-        Int | Long => Some(ty.clone()),
+        Byte | Int | Long => Some(ty.clone()),
         Type::Enum(def) => Some(def.underlying()),
         _ => None,
     }
@@ -169,13 +169,15 @@ pub(super) fn cast(loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
     }
     let (Some(_), Some(target)) = (underlying(&value.ty), underlying(&ty)) else {
         bail!(
-            "{loc}: error CSXX1002: casts support int, long and enums, or numeric values to float and double, found '{}' to '{ty}'",
+            "{loc}: error CSXX1002: casts support byte, int, long and enums, or numeric values to float and double, found '{}' to '{ty}'",
             value.ty
         )
     };
     if let E::Const(n) = value.kind {
         ensure!(
-            target == Long || i32::try_from(n).is_ok(),
+            target == Long
+                || (target == Int && i32::try_from(n).is_ok())
+                || (target == Byte && u8::try_from(n).is_ok()),
             "{loc}: error CSXX2009: constant '{n}' overflows '{ty}'"
         );
         return Ok(constant(ty, n));
@@ -241,7 +243,7 @@ impl Checker<'_> {
         match (name, args) {
             ("ToString", []) => Ok(Expr {
                 ty: Type::String,
-                kind: E::Builtin(Builtin::EnumText, vec![receiver]),
+                kind: E::Builtin(Builtin::ScalarText, vec![receiver]),
             }),
             ("HasFlag", [arg]) => {
                 let mask = self.value_as(arg, receiver.ty.clone())?;

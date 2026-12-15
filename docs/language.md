@@ -1,4 +1,4 @@
-# CSharpX 0.15 preview language guide
+# CSharpX 0.16 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -92,6 +92,7 @@ or collection local can supply the type to `new`, for example
 | Type | Behavior |
 | --- | --- |
 | `bool` | Boolean values and logical operations |
+| [`byte`](byte.md) | Unsigned integer from 0 to 255, one byte per array element |
 | `int`, `long` | Signed 32-bit and 64-bit integers |
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
@@ -101,7 +102,7 @@ or collection local can supply the type to `new`, for example
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
 
-Implicit numeric conversions widen in the order `int`, `long`, `float`, `double`. Integer-to-floating-point conversion can lose precision. Constant integer overflow is a diagnostic. Runtime integer addition, subtraction and multiplication wrap. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
+Implicit numeric conversions widen in the order `byte`, `int`, `long`, `float`, `double`. Integer-to-floating-point conversion can lose precision. Constant integer overflow is a diagnostic. Runtime integer addition, subtraction and multiplication wrap. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
 
 Use `int[,] grid = {{1, 2}, {3, 4}};` or `new int[rows, columns]` for
 two-dimensional storage. Initializer rows must have equal lengths. Access
@@ -214,6 +215,15 @@ static class Counter
 ```
 
 This prints `10 -> 13`. Use `out int previous` to specify the type or `out previous` to reuse an existing variable. The modifier and storage type must match the parameter exactly. Mutable locals, parameters, fields and array elements can supply storage. Properties, collection indexers and read-only fields cannot. The caller evaluates each argument once, from left to right. Two arguments can refer to the same storage. Methods may overload by value versus by reference. Changing only `ref` to `out` does not distinguish two declarations. Reference returns, `ref` locals, `in` parameters and discards are outside the preview.
+
+## Resource lifetimes
+
+Use `using var input = File.OpenRead(path);` to close a resource at the end of
+its block, or `using (var input = File.OpenRead(path)) { ... }` for a shorter
+lifetime. A [using resource](streams.md#using-resources) must be a reference
+implementing `System.IDisposable`. Cleanup runs in reverse order, including
+after exceptions and early returns. A resource binding is read-only. Cleanup
+is synchronous even in an async method.
 
 ## Exceptions
 
@@ -350,6 +360,9 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `Console.ReadLine()` | Read a line, excluding its terminator. Return `null` at end of input. |
 | `Console.Write(value)`, `Console.WriteLine(value)` | Write text or a scalar to standard output. `WriteLine()` also works. |
 | `Console.Error.Write`, `Console.Error.WriteLine` | Send the same forms to standard error. |
+| [`File.OpenRead`, `File.Create`, `File.OpenWrite`, `MemoryStream`](streams.md) | Synchronous, seekable streams with bounded reads and writes. |
+| [`File.ReadAllBytes`, `File.WriteAllBytes`](streams.md) | Read or write a complete `byte[]`. The `Async` variants accept an optional cancellation token. |
+| [`ConcurrentQueue<T>`](concurrent-queue.md) | Share a FIFO queue of scalars, enums or strings with workers using `System.Collections.Concurrent`. |
 | [`File.ReadAllTextAsync`, `File.ReadAllLinesAsync`](file-async.md) | Read UTF-8 text or a string array with an optional cancellation token. |
 | `File.WriteAllTextAsync`, `File.AppendAllTextAsync`, `File.WriteAllLinesAsync`, `File.AppendAllLinesAsync` | Queue a UTF-8 write or append. Line operations take a `string[]` and use the host newline. |
 | `File.Exists`, `File.ReadAllText` | Query a file or read UTF-8 text. Reading strips an initial UTF-8 BOM. |
@@ -442,8 +455,9 @@ macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-
 
 ## Local HTTP server
 
-`System.Net.HttpListener` serves one HTTP/1.1 GET or POST at a time on
-`127.0.0.1`. Use `Start(0)` to select a free port, `GetContext()` to read
+`System.Net.HttpListener` handles HTTP/1.1 GET and POST on `127.0.0.1`.
+Up to 16 responses can remain open and finish in any order. Accepting a
+request and sending a response both block the calling thread. Use `Start(0)` to select a free port, `GetContext()` to read
 a request, `context.Response.Close(body)` to reply and `Stop()` to release
 the listener. The [API guide](http-server.md) describes framing, timeouts,
 error handling and differences from the .NET surface.

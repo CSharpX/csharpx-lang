@@ -117,6 +117,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if matches!(&base.ty, Type::Class(class) if stdlib::is_queue(class))
+            && matches!(name, "Count" | "IsEmpty")
+        {
+            return Ok(Expr {
+                ty: if name == "Count" { Int } else { Bool },
+                kind: E::Builtin(crate::hir::Builtin::QueueCount, vec![base]),
+            });
+        }
         if name == "IsCancellationRequested"
             && let Type::Class(class) = &base.ty
         {
@@ -320,6 +328,7 @@ impl Checker<'_> {
                 });
             }
             if matches!(&base.ty, Type::Class(class) if class == stdlib::JSON_ELEMENT) {
+                let index = promote_byte(loc, index)?;
                 let method = match index.ty {
                     Int => "GetElement",
                     Type::String => "GetProperty",
@@ -372,9 +381,10 @@ impl Checker<'_> {
             return Ok(target);
         }
         match base.kind {
-            E::Load(slot) if self.readonly.contains(&slot) => bail!(
-                "{}: error CSXX2010: foreach iteration variable is read-only",
-                expr.loc
+            E::Load(slot) if self.readonly.contains_key(&slot) => bail!(
+                "{}: error CSXX2010: {} is read-only",
+                expr.loc,
+                self.readonly[&slot]
             ),
             E::Load(_) if matches!(target.ty, Type::Pointer(_)) => bail!(
                 "{}: error CSXX2015: pointer locals cannot be reassigned",
@@ -456,7 +466,7 @@ impl Checker<'_> {
         self.scopes.push(Scope::default());
         let ty = ty.unwrap_or(&item.ty).clone();
         let slot = self.declare(loc, name, ty.clone())?;
-        self.readonly.insert(slot);
+        self.readonly.insert(slot, "foreach iteration variable");
         let init = Stmt::Expr(store(slot, self.convert(loc, item, ty)?));
         let block = Stmt::Block(vec![init, *self.loop_body(body)?]);
         self.scopes.pop();

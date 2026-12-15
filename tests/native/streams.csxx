@@ -1,0 +1,80 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Data spans multiple file-worker chunks and contains every possible byte.
+var bytes = new byte[65539];
+for (int i = 0; i < bytes.Length; i++) bytes[i] = (byte)i;
+var snapshot = File.WriteAllBytesAsync("raw.bin", bytes);
+bytes[1] = 99;
+await snapshot;
+
+using (FileStream source = await Transfers.Open("raw.bin"))
+{
+    if (source.Length != bytes.Length || source.CanWrite) return 1;
+    try { source.WriteByte(42); return 2; }
+    catch (NotSupportedException error) {}
+    using var memory = new MemoryStream(3);
+    await Task.Delay(1);
+    source.CopyTo(memory, 1019);
+    if (memory.Length != bytes.Length || source.ReadByte() != -1) return 3;
+    memory.Position = 1;
+    if (memory.ReadByte() != 1) return 4;
+    memory.Position = 65541;
+    memory.WriteByte(255);
+    var copy = memory.ToArray();
+    if (copy.Length != 65542 || copy[65540] != 0 || copy[65541] != 255) return 5;
+}
+
+var shared = new byte[64];
+var worker = Task.Run(async () => {
+    using var stream = File.OpenRead("raw.bin");
+    if (stream.Read(shared, 0, 64) != 64) return false;
+    // Use a remote array proxy directly, including overlapping ranges.
+    using (var alias = new MemoryStream(shared))
+    {
+        alias.Position = 4;
+        alias.Write(shared, 0, 60);
+    }
+    File.WriteAllBytes("shared.bin", shared);
+    await File.WriteAllBytesAsync("second.bin", shared);
+    return true;
+});
+if (!await worker) return 6;
+if (shared[5] != 1 || shared[63] != 59) return 7;
+var results = await Task.WhenAll(File.ReadAllBytesAsync("shared.bin"), File.ReadAllBytesAsync("second.bin"));
+for (int i = 0; i < 64; i++)
+{
+    if (results[0][i] != shared[i] || results[1][i] != shared[i]) return 8;
+}
+
+var stop = new CancellationTokenSource();
+stop.Cancel();
+var canceled = File.WriteAllBytesAsync("raw.bin", new byte[0], stop.Token);
+try { await canceled; return 9; }
+catch (OperationCanceledException error) {}
+if (File.ReadAllBytes("raw.bin").Length != 65539) return 10;
+
+// Closing early or twice is safe. Pending faults must not retain buffers.
+for (int n = 0; n < 32; n++)
+{
+    using var input = File.OpenRead("raw.bin");
+    try { input.Read(shared, 4, 62); return 11; }
+    catch (ArgumentException error) {}
+    input.Close();
+    try { input.ReadByte(); return 12; }
+    catch (ObjectDisposedException error) {}
+}
+Console.WriteLine("streams OK");
+return 0;
+
+static class Transfers
+{
+    public static async Task<FileStream> Open(string path)
+    {
+        var file = File.OpenRead(path);
+        await Task.Delay(1);
+        return file;
+    }
+}

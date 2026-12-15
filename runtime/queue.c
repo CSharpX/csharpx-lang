@@ -1,0 +1,214 @@
+// A queue has one GC wrapper per owning heap. All shared storage is native.
+// Segments hold scalar bits or owned UTF-8 copies, never managed pointers.
+enum { QUEUE_SLOTS = 64 };
+typedef struct QueueBlock {
+    struct QueueBlock *next;
+    int first, end;
+    uint64_t items[QUEUE_SLOTS];
+} QueueBlock;
+
+typedef struct {
+    int32_t bytes, units;
+    char data[];
+} QueueText;
+
+typedef struct {
+    atomic_size_t owners;
+#ifdef _WIN32
+    SRWLOCK lock;
+#else
+    pthread_mutex_t lock;
+#endif
+    QueueBlock *head, *tail;
+    int32_t count, text;
+} QueueState;
+
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    QueueState *state;
+} QueueHandle;
+
+_Static_assert(offsetof(QueueHandle, class_tag) == offsetof(Instance, class_tag),
+               "queue wrapper ABI mismatch");
+
+static QueueState *queue_state(void *value) {
+    QueueHandle *handle = value;
+    if (!handle || handle->object.kind != GC_QUEUE) FAIL("expected a concurrent queue");
+    return handle->state;
+}
+
+static void lock_queue(QueueState *q) {
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&q->lock);
+#else
+    if (pthread_mutex_lock(&q->lock)) FAIL("cannot lock queue");
+#endif
+}
+
+static void unlock_queue(QueueState *q) {
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&q->lock);
+#else
+    if (pthread_mutex_unlock(&q->lock)) FAIL("cannot unlock queue");
+#endif
+}
+
+void *csxx_queue_new(uint64_t tag) {
+    QueueHandle *handle = allocate(sizeof(QueueHandle), GC_QUEUE);
+    QueueState *q = calloc(1, sizeof *q);
+    if (!q) FAIL("out of memory");
+    atomic_init(&q->owners, 1);
+#ifdef _WIN32
+    InitializeSRWLock(&q->lock);
+#else
+    if (pthread_mutex_init(&q->lock, NULL)) FAIL("cannot initialize queue");
+#endif
+    handle->class_tag = tag;
+    handle->state = q;
+    return handle;
+}
+
+#ifdef CSXX_TASKS
+static uint64_t copy_queue(Job *job, void *value) {
+    QueueHandle *source = value;
+    QueueState *q = queue_state(value);
+    QueueHandle *copy = job_allocate(job, sizeof(QueueHandle), GC_QUEUE);
+    copy->object.identity = source->object.identity;
+    copy->class_tag = source->class_tag;
+    copy->state = q;
+    atomic_fetch_add_explicit(&q->owners, 1, memory_order_relaxed);
+    return (uint64_t)(uintptr_t)copy;
+}
+#endif
+
+// Two wrappers can reach the same heap if a worker returns its queue.
+int32_t csxx_queue_equal(void *a, void *b) {
+    return a == b || (a && b && queue_state(a) == queue_state(b));
+}
+
+static void free_blocks(QueueBlock *block, int text) {
+    while (block) {
+        QueueBlock *next = block->next;
+        if (text) {
+            for (int i = block->first; i < block->end; ++i)
+                free((void *)(uintptr_t)block->items[i]);
+        }
+        free(block);
+        block = next;
+    }
+}
+
+static void release_queue(Object *object) {
+    QueueState *q = queue_state(object);
+    if (atomic_fetch_sub_explicit(&q->owners, 1, memory_order_acq_rel) != 1) return;
+    free_blocks(q->head, q->text);
+#ifndef _WIN32
+    if (pthread_mutex_destroy(&q->lock)) FAIL("cannot destroy queue");
+#endif
+    free(q);
+}
+
+int32_t csxx_queue_count(void *value) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    int32_t count = q->count;
+    unlock_queue(q);
+    return count;
+}
+
+void csxx_queue_clear(void *value) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    QueueBlock *head = q->head;
+    int text = q->text;
+    q->head = q->tail = NULL;
+    q->count = 0;
+    unlock_queue(q);
+    free_blocks(head, text);
+}
+
+void csxx_queue_push(void *value, uint64_t bits, int32_t text) {
+    QueueState *q = queue_state(value);
+    if (text && bits) {
+        const Text *source = (const Text *)(uintptr_t)bits;
+        QueueText *copy = malloc(sizeof *copy + (size_t)source->bytes);
+        if (!copy) FAIL("out of memory");
+        copy->bytes = source->bytes;
+        copy->units = source->units;
+        if (copy->bytes) memcpy(copy->data, source->data, (size_t)copy->bytes);
+        bits = (uintptr_t)copy;
+    }
+    lock_queue(q);
+    if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
+    if (q->count && q->text != text) FAIL("inconsistent queue payload type");
+    q->text = text;
+    if (!q->tail || q->tail->end == QUEUE_SLOTS) {
+        QueueBlock *block = calloc(1, sizeof *block);
+        if (!block) FAIL("out of memory");
+        if (q->tail) q->tail->next = block;
+        else q->head = block;
+        q->tail = block;
+    }
+    q->tail->items[q->tail->end++] = bits;
+    ++q->count;
+    unlock_queue(q);
+}
+
+int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    if (!q->count) {
+        unlock_queue(q);
+        *result = 0;
+        return 0;
+    }
+    QueueBlock *head = q->head;
+    uint64_t bits = head->items[head->first];
+    QueueText *text = q->text ? (QueueText *)(uintptr_t)bits : NULL;
+    if (remove) {
+        --q->count;
+        if (++head->first == head->end) {
+            if (head->next) {
+                q->head = head->next;
+                free(head);
+            } else {
+                // Keep one empty block for alternating enqueue/dequeue.
+                head->first = head->end = 0;
+            }
+        }
+        unlock_queue(q);
+    }
+    // A dequeue owns the removed bytes. A peek must keep the lock until
+    // the local copy is complete. copy_text never invokes a GC safepoint.
+    if (text) {
+        bits = (uintptr_t)copy_text(text->data, text->bytes, text->units);
+        if (remove) free(text);
+    }
+    if (!remove) unlock_queue(q);
+    *result = bits;
+    return 1;
+}
+
+// A snapshot is one operation, including the count and the text copies.
+// The new array belongs entirely to the caller and needs no synchronization.
+void *csxx_queue_snapshot(void *value, int64_t stride, const int64_t *layout) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    Array *copy = csxx_array(q->count, stride, layout);
+    unsigned char *slot = copy->data;
+    for (QueueBlock *block = q->head; block; block = block->next) {
+        for (int i = block->first; i < block->end; ++i) {
+            uint64_t bits = block->items[i];
+            if (q->text && bits) {
+                const QueueText *text = (const QueueText *)(uintptr_t)bits;
+                bits = (uintptr_t)copy_text(text->data, text->bytes, text->units);
+            }
+            copy_result(slot, stride, bits);
+            slot += stride;
+        }
+    }
+    unlock_queue(q);
+    return copy;
+}

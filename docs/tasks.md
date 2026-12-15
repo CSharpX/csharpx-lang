@@ -84,7 +84,7 @@ would run the calls sequentially.
 | `await task` | Suspends if needed and yields a value for `Task<T>`. Valid at top level or in an `async` method. |
 | [`Task.WhenAll(tasks)`](task-composition.md) | Complete after every input and retain the original order of typed results. |
 | [`Task.WhenAny(tasks)`](task-composition.md) | Complete with the first finished handle. Other jobs continue independently. |
-| [`File.ReadAllTextAsync(path)`](file-async.md) | Read a file on a separate pool. The same pool supports line reads, writes and appends. |
+| [`File.ReadAllTextAsync(path)`](file-async.md) | Read a file on a separate pool. The same pool supports binary operations, line reads, writes and text appends. |
 | `task.Wait()` | Waits synchronously for completion and discards any return value. |
 | `task.Result` | Waits synchronously for the result of a `Task<T>`. |
 | `task.IsCompleted` | Reads a completion flag without waiting. A failed task is also complete. |
@@ -126,10 +126,11 @@ example](../examples/Probe/Program.csxx) uses the same pattern with real GETs.
 
 | Capture | Semantics |
 | --- | --- |
-| `int`, `long`, `bool`, `float`, `double` and enums | Reads and writes of each shared scalar are indivisible. Changes remain visible to the caller, sibling tasks and ordinary closures. |
+| `byte`, `int`, `long`, `bool`, `float`, `double` and enums | Reads and writes of each shared scalar are indivisible. Changes remain visible to the caller, sibling tasks and ordinary closures. |
 | `string` | A mutable binding holds synchronized UTF-8 bytes. A read builds a string on the reader's heap. Null, empty and embedded NULs are distinct. |
 | Vectors and rectangular arrays of those scalars | Element updates share one backing allocation. The binding cannot be reassigned or passed by reference. |
 | `CancellationToken` and `CancellationTokenSource` | Each job has a local wrapper. Capturing the source also grants the worker permission to call `Cancel()`. The binding cannot be reassigned. |
+| [`ConcurrentQueue<T>`](concurrent-queue.md) | Each worker receives a wrapper over the same native queue. The binding cannot be reassigned. |
 | Local `Action` or `Func<TResult>` passed directly to `Task.Run` | Initialize it with a single parameterless lambda in the same method and leave it unchanged. The compiler generates a worker entry using those same bindings. |
 
 Immutable scalar and string inputs can be copied at launch. Mutable captures
@@ -296,9 +297,10 @@ application throughput or the latency of network requests.
 
 ## Cross-thread values and errors
 
-- A named async method receives at most 64 arguments. It copies `bool`, `int`, `long`,
+- A named async method receives at most 64 arguments. It copies `bool`, `byte`, `int`, `long`,
   `float`, `double`, enums, nullable strings and `CancellationToken` values.
-  A string is copied by byte length, including embedded NULs. Mutable objects, arrays, tasks, struct
+  A string is copied by byte length, including embedded NULs. An explicit
+  `ConcurrentQueue<T>` argument shares the queue. Other mutable objects, arrays, tasks, struct
   arguments, `ref`, `out` and pointers are invalid as explicit async inputs.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
   job finishes, the waiting thread takes ownership of the reachable graph.

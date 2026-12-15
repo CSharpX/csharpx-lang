@@ -16,7 +16,7 @@ mod uses;
 mod workers;
 pub(crate) use types::substitute;
 use types::*;
-use uses::Uses;
+use uses::{Captures, Uses};
 
 fn expr(at: &Loc, kind: E) -> Expr {
     Expr {
@@ -158,10 +158,7 @@ struct Context<'a> {
     result: Option<Type>,
     observed: Option<Type>,
     vars: HashMap<String, Binding>,
-    cells: HashSet<String>,
-    shared: HashSet<String>,
-    worker_targets: HashSet<String>,
-    written: HashSet<String>,
+    captures: Captures,
 }
 
 pub fn lower(files: &mut [File]) -> Result<()> {
@@ -190,10 +187,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 observed: None,
                 result: None,
                 vars: HashMap::new(),
-                cells: HashSet::new(),
-                shared: HashSet::new(),
-                worker_targets: HashSet::new(),
-                written: HashSet::new(),
+                captures: Captures::default(),
             };
             context.body(
                 &mut body,
@@ -237,10 +231,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     observed: None,
                     result: Some(method.result().clone()),
                     vars: HashMap::new(),
-                    cells: HashSet::new(),
-                    shared: HashSet::new(),
-                    worker_targets: HashSet::new(),
-                    written: HashSet::new(),
+                    captures: Captures::default(),
                 };
                 if method.instance {
                     let ty = named(
@@ -308,22 +299,7 @@ impl Context<'_> {
     }
 
     fn body(&mut self, body: &mut Stmt, params: &[(Loc, Type, String)]) -> Result<()> {
-        let mut uses = Uses::default();
-        uses.stmt(body);
-        if !uses.worker_targets.is_empty() {
-            // Revisit local initializers after finding all Task.Run(f) sites.
-            // Only a single immutable lambda target is statically known.
-            uses.worker_targets.retain(|id| !uses.written.contains(id));
-            uses.stmt(body);
-            self.worker_targets = uses
-                .worker_targets
-                .difference(&uses.written)
-                .cloned()
-                .collect();
-        }
-        self.cells = uses.captured;
-        self.shared = uses.shared;
-        self.written = uses.written;
+        self.captures = Captures::analyze(body, params);
         let mut prefix = vec![];
         for (loc, ty, id) in params {
             let mut binding = Binding::plain(loc, id, Some(ty.clone()));
@@ -357,6 +333,7 @@ impl Context<'_> {
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         let loc = &stmt.loc;
+        let using = matches!(stmt.kind, S::Using(..));
         match &mut stmt.kind {
             S::Block(body) => {
                 let saved = self.vars.clone();
@@ -366,23 +343,28 @@ impl Context<'_> {
                 self.vars = saved;
             }
             S::Unsafe(body) => self.stmt(body)?,
-            S::Local(ty, id, rhs) => {
+            S::Local(ty, id, rhs) | S::Using(ty, id, rhs) => {
                 let callable = matches!(rhs.kind, E::Lambda(_))
                     || matches!(&rhs.kind, E::NewInstance(t, ..) if self.catalog.signature(t).is_some());
-                let worker = (self.worker_targets.contains(id) && matches!(rhs.kind, E::Lambda(_)))
-                    .then(|| rhs.clone());
+                let worker = (matches!(rhs.kind, E::Lambda(_))
+                    && self.captures.get(loc, id).worker())
+                .then(|| rhs.clone());
                 let inferred = self.expr(rhs, ty.as_ref())?;
                 if ty.is_none() && callable {
                     *ty = inferred.clone();
                 }
                 let actual = ty.clone().or(inferred);
                 let mut binding = Binding::plain(loc, id, actual.clone());
+                // A using binding cannot be reassigned. Local delegates can
+                // retain the reference directly. The cleanup still needs the
+                // original IDisposable type and the worker rules still apply.
+                binding.readonly = using;
                 if let Some(worker) = worker
                     && let Some(t) = &actual
                 {
                     binding.launch = Some(Box::new(self.local_worker(loc, worker, t)?));
                 }
-                if self.should_box(loc, id, &mut binding)? {
+                if !using && self.should_box(loc, id, &mut binding)? {
                     let inner = actual.ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2025: specify the type of captured local '{id}'")
                     })?;

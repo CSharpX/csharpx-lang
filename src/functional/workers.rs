@@ -15,7 +15,10 @@ impl Binding {
 
 fn handle(ty: &Type) -> bool {
     matches!(plain(ty), Type::Array(t) | Type::Matrix(t) if t.shareable_element())
-        || matches!(parts(ty), Some((stdlib::TOKEN | stdlib::TOKEN_SOURCE, _)))
+        || matches!(
+            parts(ty),
+            Some((stdlib::TOKEN | stdlib::TOKEN_SOURCE | stdlib::QUEUE, _))
+        )
 }
 
 impl Context<'_> {
@@ -93,10 +96,11 @@ impl Context<'_> {
     }
 
     pub(super) fn should_box(&self, at: &Loc, id: &str, b: &mut Binding) -> Result<bool> {
-        if !self.cells.contains(id) {
+        let usage = self.captures.get(at, id);
+        if !usage.captured {
             return Ok(false);
         }
-        if !self.shared.contains(id) {
+        if !usage.shared {
             return Ok(true);
         }
         let t = b.ty.as_ref().map(plain).ok_or_else(|| {
@@ -106,7 +110,7 @@ impl Context<'_> {
         // A binding with no writes or address escapes has a stable value.
         // Put it in the ordinary packet, avoiding an allocation for scalars
         // and a lock plus a fresh byte copy on every string access.
-        if !self.written.contains(id) && (t.shareable_element() || *t == Type::String) {
+        if !usage.written && (t.shareable_element() || *t == Type::String) {
             return Ok(false);
         }
         let parameter = |ty: &Type| matches!(ty,Type::Struct(n) if self.type_params.contains(n));
@@ -115,7 +119,7 @@ impl Context<'_> {
         }
         ensure!(
             t.shareable_element() || *t == Type::String || parameter(t),
-            "{at}: error CSXX2027: cannot capture '{id}' of type '{t}' across tasks. Capture a scalar, string, scalar array or cancellation handle"
+            "{at}: error CSXX2027: cannot capture '{id}' of type '{t}' across tasks. Capture a scalar, string, scalar array, cancellation handle or concurrent queue"
         );
         Ok(true)
     }
@@ -230,10 +234,7 @@ impl Context<'_> {
             result: target.clone(),
             observed: None,
             vars,
-            cells: HashSet::new(),
-            shared: HashSet::new(),
-            worker_targets: HashSet::new(),
-            written: HashSet::new(),
+            captures: Captures::default(),
         };
         child.body(&mut l.body, &[])?;
         let mut result = declared.or(child.observed).or(target).unwrap_or(Type::Void);

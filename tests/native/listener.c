@@ -85,28 +85,27 @@ static void ownership(void) {
     int server[2], client[2];
     pair(server);
     pair(client);
-    Listener *owner = allocate(sizeof(Listener), GC_LISTENER);
-    owner->server = server[0];
-    owner->client = client[0];
-    owner->timeout = 5000;
-    strcpy(owner->id, "active");
-    Text *id = listener_text("active");
+    Listener *owner = listener_new(server[0], 1, 42);
+    Listener *first = listener_attach(owner, 0, client[0], 5000);
     Text *type = listener_text("text/plain");
-    assert(csxx_listener_reply(owner, listener_text("old"), 200, type, NULL));
-    assert(owner->client == client[0]);
-    assert(csxx_listener_reply(owner, id, 200, listener_text("text/plain\r\nx: y"), NULL));
-    assert(owner->client == NO_SOCKET);
+    assert(csxx_listener_reply(owner, owner, 200, type, NULL));
+    assert(owner->sockets->clients[0] == client[0]);
+    assert(csxx_listener_reply(owner, first, 200, listener_text("text/plain\r\nx: y"), NULL));
+    assert(owner->sockets->clients[0] == NO_SOCKET);
     close(client[1]);
 
-    // A peer disconnect must produce a recoverable write failure.
+    // A stale handle cannot affect a reused slot. A peer disconnect
+    // produces a recoverable write failure and releases only its own slot.
     pair(client);
-    owner->client = client[0];
+    Listener *second = listener_attach(owner, 0, client[0], 5000);
+    assert(csxx_listener_reply(owner, first, 200, type, NULL));
+    assert(owner->sockets->clients[0] == client[0]);
     close(client[1]);
-    assert(csxx_listener_reply(owner, id, 200, type, NULL));
-    assert(owner->client == NO_SOCKET);
+    assert(csxx_listener_reply(owner, second, 200, type, NULL));
+    assert(owner->sockets->clients[0] == NO_SOCKET);
 
     pair(client);
-    owner->client = client[0];
+    listener_attach(owner, 0, client[0], 5000);
     csxx_gc_collect(NULL);
     assert(fcntl(server[0], F_GETFD) < 0 && errno == EBADF);
     assert(fcntl(client[0], F_GETFD) < 0 && errno == EBADF);
@@ -114,9 +113,58 @@ static void ownership(void) {
     close(server[1]);
 }
 
+static void pending_responses(void) {
+    int server[2], discarded[2], blocked[2], healthy[2];
+    pair(server);
+    pair(discarded);
+    pair(blocked);
+    pair(healthy);
+    Listener *owner = listener_new(server[0], 1, 42);
+    listener_attach(owner, 0, discarded[0], 5000);
+    Listener *slow = listener_attach(owner, 1, blocked[0], 10);
+    Listener *ready = listener_attach(owner, 2, healthy[0], 5000);
+    Frame *roots = calloc(1, sizeof(Frame) + 3 * sizeof(void *));
+    assert(roots);
+    roots->count = 3;
+    roots->roots[0] = owner;
+    roots->roots[1] = slow;
+    roots->roots[2] = ready;
+    csxx_gc_collect(roots);
+    free(roots);
+    assert(fcntl(discarded[0], F_GETFD) < 0 && errno == EBADF);
+    assert(owner->sockets->clients[0] == NO_SOCKET && owner->sockets->references == 3);
+    close(discarded[1]);
+
+    // Fill a nonblocking socket to force a write timeout. The next response
+    // must still succeed, including when the shorter deadline expires.
+    char block[4096] = {0};
+    while (send(blocked[0], block, sizeof block, MSG_NOSIGNAL) > 0) {}
+    assert(listener_retry());
+    Text *type = listener_text("text/plain");
+    Text *error = csxx_listener_reply(owner, slow, 200, type, NULL);
+    assert(error && strstr(error->data, "timed out"));
+    assert(owner->sockets->clients[1] == NO_SOCKET);
+    close(blocked[1]);
+    assert(!csxx_listener_reply(owner, ready, 204, type, NULL));
+    close(healthy[1]);
+
+    // Stop may precede the collector and makes all retained contexts stale.
+    pair(healthy);
+    ready = listener_attach(owner, 0, healthy[0], 5000);
+    csxx_listener_stop(owner);
+    csxx_listener_stop(owner);
+    assert(fcntl(server[0], F_GETFD) < 0 && errno == EBADF);
+    assert(fcntl(healthy[0], F_GETFD) < 0 && errno == EBADF);
+    assert(csxx_listener_reply(owner, ready, 200, type, NULL));
+    csxx_gc_collect(NULL);
+    close(healthy[1]);
+    close(server[1]);
+}
+
 int main(void) {
     framing();
     large_body();
     ownership();
+    pending_responses();
     return 0;
 }

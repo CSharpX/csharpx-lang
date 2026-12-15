@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.15.0.vsix
+code --install-extension target/sdk/csharpx-0.16.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.15 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.16 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -57,6 +57,25 @@ catch (IOException error)
 - Try `throw new FormatException(` for both constructor signatures. For a missing dictionary key, import `System.Collections.Generic` or type `catch (System.Collections.Generic.KeyNotFoundException error)`.
 
 The suggestions in a catch clause or after `throw new` include namespaces and classes that the editor can trace to `System.Exception`. **Check Project** verifies the catch order and type relationships.
+
+### Explore byte buffers and shared queues
+
+```csharp
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+
+using var buffer = new MemoryStream();
+buffer.WriteByte(byte.MaxValue);
+var queue = new ConcurrentQueue<byte>();
+queue.Enqueue(buffer.ToArray()[0]);
+if (queue.TryDequeue(out var item))
+    Console.WriteLine(item.ToString());
+```
+
+- Type `byte.` to find the value bounds and decimal parsing methods. Completion after `item.` uses the output type of `TryDequeue`. Press **F12** on the method to see its generic declaration in `Concurrent.txt`.
+- Trigger suggestions after `buffer.` for `ToArray` and inherited stream operations. Signature Help inside `buffer.CopyTo(` shows overloads with and without a buffer size. Try `using (var input = File.OpenRead("data.bin")) { input.ReadByte(); }` to see a scoped resource.
+- Use `File.ReadAllBytes` or `await File.ReadAllBytesAsync` to load a byte array. Press **F12** on a file or stream method to open `IO.txt`. The editor also resolves `Dispose` on `IDisposable` and `HttpListener`.
 
 ### Explore enums, delegates and LINQ
 
@@ -211,6 +230,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover strings, integer parsing, JSON, HTTP, task groups, asynchronous files, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, bytes, streams, using statements, concurrent queues, integer parsing, JSON, HTTP, task groups, asynchronous files, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

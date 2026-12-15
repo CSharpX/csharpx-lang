@@ -152,10 +152,12 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
     let program = analyze(&project, mode)?;
     let used = |name: &str| program.structs.iter().any(|s| s.name == name);
     let features = tools::Runtime {
+        streams: used(stdlib::STREAM_HANDLE),
         listener: used(stdlib::LISTENER),
         http: used(stdlib::HTTP_CLIENT),
         json: used(stdlib::JSON_ELEMENT),
         tasks: program.tasks,
+        queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
     };
     let ir = llvm::emit(&program, !options.release && !cfg!(windows));
     let path = tools::build(&project, &ir, options.release, features)?;

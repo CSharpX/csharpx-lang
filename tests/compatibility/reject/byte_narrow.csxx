@@ -1,0 +1,3 @@
+int value = 200;
+byte narrow = value;
+System.Console.WriteLine(narrow);

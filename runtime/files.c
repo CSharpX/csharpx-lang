@@ -1,7 +1,7 @@
 // Appended after tasks.c. Blocking stdio is confined to dedicated threads.
 // The task owns a private heap just as it would on a compute worker. Only the
 // queue, completion notifications and global admission budget use pool_lock.
-enum { MAX_FILE_WORKERS = 32, FILE_CHUNK = 16384 };
+enum { MAX_FILE_WORKERS = 32 };
 
 static struct {
     TaskThread threads[MAX_FILE_WORKERS];
@@ -13,34 +13,6 @@ static struct {
 static void file_cancel(uint64_t tag) {
     static const char message[] = "The operation was canceled.";
     csxx_raise(tag, csxx_string(message, sizeof message - 1));
-}
-
-static Text *file_read(FILE *file, CancelToken *token) {
-    Buffer buf = {0};
-    char chunk[FILE_CHUNK];
-    int too_large = 0;
-    while (!token || !csxx_cancelled(token)) {
-        size_t n = fread(chunk, 1, sizeof chunk, file);
-        if (!n) break;
-        if (n > INT32_MAX - buf.size) {
-            too_large = 1;
-            break;
-        }
-        append_bytes(&buf, chunk, n);
-    }
-    int failed = ferror(file);
-    failed |= fclose(file) != 0;
-    Text *text = NULL;
-    if (failed || too_large) {
-        runtime_fault(FAULT_IO, too_large ? "file too large" : "file read failed");
-    } else if (!token || !csxx_cancelled(token)) {
-        // Validate once after all chunks, including a split UTF-8 scalar.
-        size_t bom = buf.size >= 3 && !memcmp(buf.data, "\xEF\xBB\xBF", 3) ? 3 : 0;
-        text = decode_utf8(bom ? buf.data + bom : buf.data, (int64_t)(buf.size - bom), 0);
-        if (!text) runtime_fault(FAULT_IO, "invalid UTF-8 file contents");
-    }
-    free(buf.data);
-    return text;
 }
 
 // Split on CR, LF or CRLF, omitting an extra element after a final terminator.
@@ -123,7 +95,7 @@ static void file_write(FILE *file, const Text *text, CancelToken *token) {
 
 static uint64_t file_operation(const uint64_t *args) {
     const Text *path = (const Text *)(uintptr_t)args[0];
-    const Text *contents = (const Text *)(uintptr_t)args[1];
+    void *contents = (void *)(uintptr_t)args[1];
     CancelToken *token = (CancelToken *)(uintptr_t)args[2];
     char mode = (char)args[3];
     void *result = NULL;
@@ -135,10 +107,13 @@ static uint64_t file_operation(const uint64_t *args) {
         FILE *file = open_file(path, mode);
         if (!file) return 0;
         if (mode == 'r') {
-            Text *text = file_read(file, token);
-            result = args[5] ? (void *)file_lines(text, token) : (void *)text;
-        }
-        else file_write(file, contents, token);
+            result = read_contents(file, token, args[5] == 2);
+            if (args[5] == 1) result = file_lines(result, token);
+        } else if (args[5] == 2) {
+            Array *data = contents;
+            int ok = write_bytes(file, data, 0, (size_t)data->length, token);
+            if (fclose(file) || !ok) runtime_fault(FAULT_IO, "file write failed");
+        } else file_write(file, contents, token);
     }
     // The worker cannot interrupt a blocking system call. Always close the
     // stream before publishing a cancellation, success or failure.
@@ -205,10 +180,10 @@ static void shutdown_files(void) {
     drop_condition(&file_pool.available);
 }
 
-// Operations 0..2 read, write or append text. Operations 3..5 handle lines.
+// The same queue accepts text (0..2), lines (3..5) and binary data (6..7).
 // Caller validates path and explicitly supplied tokens before admission.
 void *csxx_file_async(int32_t op, void *path, void *contents, void *token, uint64_t cancelled_tag) {
-    if (op < 0 || op > 5) FAIL("invalid file operation");
+    if (op < 0 || op > 7) FAIL("invalid file operation");
     if (token && csxx_cancelled(token)) {
         // Like a joined task, this handle is immediately ready and owns its
         // cached exception. It needs no scheduler slot or retained arguments.
@@ -219,14 +194,28 @@ void *csxx_file_async(int32_t op, void *path, void *contents, void *token, uint6
         csxx_pending = saved;
         return task;
     }
-    int lines = op >= 3;
+    int kind = op / 3;
     int action = op % 3;
-    uint64_t args[] = {(uintptr_t)path, lines ? 0 : (uintptr_t)contents, (uintptr_t)token,
-                       (uint64_t)"rwa"[action], cancelled_tag, (uint64_t)lines};
+    uint64_t args[] = {(uintptr_t)path, kind ? 0 : (uintptr_t)contents, (uintptr_t)token,
+                       (uint64_t)"rwa"[action], cancelled_tag, (uint64_t)kind};
     Task *task = start_job(file_operation, 6, args, 3, 4, 0, action == 0, 1);
     if (!task) return NULL;
     Job *job = task->job;
-    if (lines && action != 0) snapshot_lines(job, contents);
+    if (kind == 1 && action != 0) snapshot_lines(job, contents);
+    if (kind == 2 && action != 0) {
+        // Copy mutable bytes before returning to the submitter. The worker
+        // owns a normal array in its private heap, never a live user buffer.
+        Array *src = byte_storage(contents);
+        Array *copy = job_allocate(job, sizeof(Array) + (size_t)src->length, GC_ARRAY);
+        copy->rank = 1;
+        copy->stride = 1;
+        copy->length = src->length;
+        atomic_init(&copy->owners, 1);
+        load_bytes(copy->data, src, 0, (size_t)src->length);
+        job->args[1] = (uintptr_t)copy;
+        job->peak = job->bytes;
+        job->due |= job->bytes >= job->threshold;
+    }
     lock_pool();
     if (!file_pool.limit) {
         file_pool.limit = pool_setting("CSXX_FILE_WORKERS", 4, 1, MAX_FILE_WORKERS);

@@ -1,0 +1,12 @@
+namespace System.Collections.Concurrent;
+
+// Count and IsEmpty read the same native queue as these operations.
+// No mutable fields or managed references are shared between task heaps.
+public sealed class ConcurrentQueue<T>
+{
+    public void Enqueue(T item) => Intrinsic.QueuePush(item);
+    public bool TryDequeue(out T result) => Intrinsic.QueuePop(out result);
+    public bool TryPeek(out T result) => Intrinsic.QueuePeek(out result);
+    public T[] ToArray() => Intrinsic.QueueSnapshot();
+    public void Clear() => Intrinsic.QueueClear();
+}

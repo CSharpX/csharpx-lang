@@ -2,7 +2,7 @@
 use crate::{
     ast::{
         self, ExprKind as A, Loc, Method, StmtKind as S, Type,
-        Type::{Bool, Double, Float, Int, Long, Null, Void},
+        Type::{Bool, Byte, Double, Float, Int, Long, Null, Void},
     },
     hir::{Expr, ExprKind as E, Function, Program, Stmt},
 };
@@ -31,7 +31,7 @@ impl Type {
         self.integral() || self.floating()
     }
     fn integral(&self) -> bool {
-        matches!(self, Int | Long)
+        matches!(self, Byte | Int | Long)
     }
     pub fn floating(&self) -> bool {
         matches!(self, Float | Double)
@@ -54,6 +54,7 @@ impl std::fmt::Display for Type {
             Type::Task(result) => return write!(f, "Task<{result}>"),
             Void => "void",
             Bool => "bool",
+            Byte => "byte",
             Int => "int",
             Long => "long",
             Type::String => "string",
@@ -322,7 +323,7 @@ struct Checker<'a> {
     layouts: &'a aggregates::Layouts<'a>,
     objects: &'a objects::Members,
     contracts: &'a interfaces::Contracts,
-    readonly: HashSet<usize>,
+    readonly: HashMap<usize, &'static str>,
     locals: Vec<Type>,
     scopes: Vec<Scope>,
     loop_depth: usize,
@@ -349,7 +350,7 @@ impl<'a> Checker<'a> {
             layouts,
             objects,
             contracts,
-            readonly: HashSet::new(),
+            readonly: HashMap::new(),
             locals: vec![],
             scopes: vec![Scope::default()],
             loop_depth: 0,
@@ -363,7 +364,7 @@ impl<'a> Checker<'a> {
         if method.instance {
             // The receiver occupies slot zero, outside the namespace of user locals.
             checker.locals.push(Type::Class(def.class.clone()));
-            checker.readonly.insert(0);
+            checker.readonly.insert(0, "this");
         }
         if method.ret != Void {
             checker.validate_type(&method.loc, &method.ret)?;
@@ -432,7 +433,9 @@ impl<'a> Checker<'a> {
     fn enter_scope<'s>(&mut self, statements: impl Iterator<Item = &'s ast::Stmt>) {
         let declared = statements
             .filter_map(|s| match &s.kind {
-                S::Local(_, name, _) | S::Uninitialized(_, name) => Some(name.clone()),
+                S::Local(_, name, _) | S::Using(_, name, _) | S::Uninitialized(_, name) => {
+                    Some(name.clone())
+                }
                 _ => None,
             })
             .collect();
@@ -451,7 +454,10 @@ impl<'a> Checker<'a> {
 
     fn embedded(&mut self, stmt: &ast::Stmt) -> Result<(Stmt, bool)> {
         ensure!(
-            !matches!(stmt.kind, S::Local(..) | S::Uninitialized(..)),
+            !matches!(
+                stmt.kind,
+                S::Local(..) | S::Using(..) | S::Uninitialized(..)
+            ),
             "{}: error CSXX2006: local declarations require a block here",
             stmt.loc
         );
@@ -510,7 +516,7 @@ impl<'a> Checker<'a> {
                 terminated = exits;
                 block
             }
-            S::Local(ty, name, value) => {
+            S::Local(ty, name, value) | S::Using(ty, name, value) => {
                 let value = match ty {
                     Some(ty) if matches!(value.kind, A::Default(None)) => {
                         self.value_as(value, ty.clone())?
@@ -529,6 +535,13 @@ impl<'a> Checker<'a> {
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
                 let id = self.declare(loc, name, ty.clone())?;
+                if matches!(node.kind, S::Using(..)) {
+                    ensure!(
+                        matches!(&ty, Type::Class(class) if self.contracts.derives(class, crate::stdlib::DISPOSABLE)),
+                        "{loc}: error CSXX2003: using requires a reference type implementing System.IDisposable, got '{ty}'"
+                    );
+                    self.readonly.insert(id, "using resource");
+                }
                 Stmt::Expr(store(id, self.convert(loc, value, ty)?))
             }
             S::Expr(expr) => Stmt::Expr(self.statement_expr(expr)?),
@@ -820,7 +833,7 @@ impl<'a> Checker<'a> {
                         };
                         ensure!(
                             (value.ty.numeric() || value.ty == Bool)
-                                && !self.readonly.contains(&slot),
+                                && !self.readonly.contains_key(&slot),
                             "{loc}: error CSXX2015: expected a mutable scalar local"
                         );
                         return Ok(Expr {
@@ -841,7 +854,7 @@ impl<'a> Checker<'a> {
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = self.expr(arg)?;
+                let value = promote_byte(loc, self.expr(arg)?)?;
                 let ty = value.ty.clone();
                 ensure!(
                     matches!(op.as_str(), "-" | "+") && ty.numeric()
@@ -935,7 +948,7 @@ impl<'a> Checker<'a> {
             ensure!(
                 matches!(
                     receiver.ty,
-                    Type::Class(_)
+                    Byte | Type::Class(_)
                         | Type::Enum(_)
                         | Type::String
                         | Type::Task(_)
@@ -958,7 +971,7 @@ impl<'a> Checker<'a> {
             "{loc}: error CSXX2008: '{first}' refers to a method"
         );
         if type_args.is_none()
-            && qualifier.is_none()
+            && (qualifier.is_none() || matches!(explicit, Some(("System.Byte", _))))
             && let Some(result) = self.builtin(loc, name, args)?
         {
             return Ok(result);
@@ -1052,6 +1065,26 @@ fn assign(target: Expr, op: Option<String>, value: Expr, postfix: bool) -> Expr 
 // In particular, a[i++] += f() must evaluate the index only once and before f().
 fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Result<Expr> {
     let ty = target.ty.clone();
+    // Compound byte updates use promoted int arithmetic. Keep the lvalue
+    // intact for a single address evaluation and narrow only at the store.
+    if ty == Byte {
+        let shift = matches!(op, "<<" | ">>" | ">>>");
+        ensure!(
+            shift || matches!(op, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^"),
+            "{loc}: error CSXX2007: invalid byte operator '{op}'"
+        );
+        let value = if shift {
+            value
+        } else {
+            convert(loc, value, Byte)?
+        };
+        return Ok(assign(
+            target,
+            Some(op.into()),
+            convert(loc, value, Int)?,
+            postfix,
+        ));
+    }
     let result = binary(loc, op, target, value)?;
     ensure!(
         result.ty == ty,
@@ -1067,8 +1100,23 @@ fn update(loc: &Loc, target: Expr, op: &str, value: Expr, postfix: bool) -> Resu
 fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
-        (Int, Long | Float | Double) | (Long, Float | Double) | (Float, Double)
+        (Byte, Int | Long | Float | Double)
+            | (Int, Long | Float | Double)
+            | (Long, Float | Double)
+            | (Float, Double)
     )
+}
+
+fn byte_constant(value: &Expr) -> bool {
+    value.ty == Int && matches!(value.kind, E::Const(0..=255))
+}
+
+fn promote_byte(loc: &Loc, value: Expr) -> Result<Expr> {
+    if value.ty == Byte {
+        convert(loc, value, Int)
+    } else {
+        Ok(value)
+    }
 }
 
 fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
@@ -1077,6 +1125,16 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     }
     if enums::zero(&value, &ty) {
         return Ok(constant(ty, 0));
+    }
+    if ty == Byte
+        && value.ty == Int
+        && let E::Const(n) = value.kind
+    {
+        ensure!(
+            byte_constant(&value),
+            "{loc}: error CSXX2009: constant '{n}' is outside the byte range 0..255"
+        );
+        return Ok(constant(Byte, n));
     }
     if value.ty == Null && ty.reference() {
         value.ty = ty;
@@ -1087,10 +1145,10 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
         "{loc}: error CSXX2003: cannot convert '{}' to '{ty}'",
         value.ty
     );
-    if ty == Long
+    if ty.integral()
         && let E::Const(n) = value.kind
     {
-        return Ok(constant(Long, n));
+        return Ok(constant(ty, n));
     }
     Ok(Expr {
         ty,
@@ -1103,7 +1161,9 @@ fn common_type(a: &Type, b: &Type) -> Option<Type> {
         return Some(a.clone());
     }
     if a.numeric() && b.numeric() {
-        return [Double, Float, Long].into_iter().find(|t| t == a || t == b);
+        return [Double, Float, Long, Int]
+            .into_iter()
+            .find(|t| t == a || t == b);
     }
     if a == &Null && b.reference() {
         return Some(b.clone());
@@ -1122,6 +1182,8 @@ fn binary(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
         return enums::binary(loc, op, lhs, rhs);
     }
     let ty = if lhs.ty.numeric() && rhs.ty.numeric() {
+        lhs = promote_byte(loc, lhs)?;
+        rhs = promote_byte(loc, rhs)?;
         if matches!(op, "<<" | ">>" | ">>>") {
             ensure!(
                 lhs.ty.integral() && rhs.ty == Int,

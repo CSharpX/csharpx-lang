@@ -15,10 +15,12 @@ fn tool(variable: &str, default: &str) -> Command {
 
 #[derive(Clone, Copy, Default)]
 pub struct Runtime {
+    pub streams: bool,
     pub listener: bool,
     pub http: bool,
     pub json: bool,
     pub tasks: bool,
+    pub queue: bool,
 }
 
 fn link(
@@ -40,7 +42,17 @@ fn link(
     if features.listener {
         runtime.write_all(b"#define CSXX_LISTENER 1\n")?;
     }
+    if features.queue {
+        runtime.write_all(b"#define CSXX_QUEUE 1\n")?;
+    }
+    if features.streams {
+        runtime.write_all(b"#define CSXX_STREAMS 1\n")?;
+    }
     runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
+    if features.streams {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/streams.c"))?;
+    }
     if features.listener {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/listener.c"))?;
@@ -53,6 +65,10 @@ fn link(
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/files.c"))?;
     }
+    if features.queue {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/queue.c"))?;
+    }
     if features.json {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/json.c"))?;
@@ -62,7 +78,7 @@ fn link(
         runtime.write_all(include_bytes!("../runtime/http.c"))?;
     }
     let mut clang = tool("CSXX_CLANG", "clang");
-    if features.tasks && cfg!(unix) {
+    if (features.tasks || features.queue) && cfg!(unix) {
         clang.arg("-pthread");
     }
     if !release && !cfg!(windows) {

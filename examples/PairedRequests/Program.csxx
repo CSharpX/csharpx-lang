@@ -1,0 +1,26 @@
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+using var server = new HttpListener();
+server.Start(0);
+string url = $"http://127.0.0.1:{server.Port}";
+var client = new HttpClient();
+
+// Keep the first response open until the second client sends its signal.
+var first = client.GetAsync(url + "/first");
+var waiting = server.GetContext();
+var second = client.PostAsync(url + "/second", new StringContent("ready"));
+var signal = server.GetContext();
+if (signal.Request.Body != "ready") return 1;
+
+signal.Response.Close(signal.Request.HttpMethod + " " + signal.Request.RawUrl);
+if (await Task.WhenAny(first, second) != second) return 2;
+waiting.Response.Close(waiting.Request.HttpMethod + " " + waiting.Request.RawUrl);
+
+// The first reply arrived last. WhenAll still preserves input order.
+var replies = await Task.WhenAll(first, second);
+foreach (var reply in replies)
+    Console.WriteLine(reply.EnsureSuccessStatusCode().Body);
+return 0;

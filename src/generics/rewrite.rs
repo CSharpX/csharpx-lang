@@ -188,7 +188,7 @@ impl<'a> Rewrite<'a> {
                     self.stmt(item)?;
                 }
             }
-            S::Local(ty, name, init) | S::ForEach(ty, name, init, _) => {
+            S::Local(ty, name, init) | S::Using(ty, name, init) | S::ForEach(ty, name, init, _) => {
                 self.binding(&stmt.loc, name)?;
                 if let Some(t) = ty {
                     self.ty(&stmt.loc, t)?;
@@ -346,6 +346,7 @@ impl<'a> Rewrite<'a> {
                     self.expr(arg)?;
                 }
                 if (crate::stdlib::collection(self.class)
+                    || crate::stdlib::is_queue(self.class)
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE

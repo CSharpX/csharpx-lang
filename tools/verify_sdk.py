@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import zlib
 import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
@@ -84,6 +85,15 @@ def verify(root):
         expected="Row 2: invalid integer\nRow 3: out of range\nAccepted 2, rejected 2, total 42\n")
     run("run", "examples/ResilientBatch", "--", "1", "2", "3", "4", "5", "6", "bad", "8", "9", "10", "11",
         expected="Row 7: invalid integer\nAccepted 10, rejected 1, total 59\n")
+    run("run", "examples/FileHash", "--release", expected="300286872\n")
+    payload = root / "binary ★.dat"
+    raw = bytes(range(256)) * 257 + b"\x00\xff"
+    payload.write_bytes(raw)
+    run("run", "examples/FileHash", "--release", "--", payload.name,
+        expected=f"{zlib.adler32(raw)}  {payload.name}\n")
+    run("run", "examples/WorkQueue", "--release",
+        expected="Accepted 3, rejected 2, total 3000 cents\n")
+    run("run", "examples/PairedRequests", "--release", expected="GET /first\nPOST /second\n")
     run("run", "examples/BatchReport", "--release",
         expected='{"files":2,"accepted":4,"rejected":2,"total":42}\n')
     readings = root / "sample ★.txt"

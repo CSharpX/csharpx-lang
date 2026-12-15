@@ -1,6 +1,20 @@
 // CSharpX built-in declarations for editor navigation.
 namespace System;
 
+public interface IDisposable
+{
+    void Dispose();
+}
+
+public struct Byte
+{
+    public static byte MinValue;
+    public static byte MaxValue;
+    public static byte Parse(string s);
+    public static bool TryParse(string s, out byte result);
+    public string ToString();
+}
+
 public sealed class String
 {
     public int Length { get; }
@@ -72,6 +86,16 @@ public class InvalidOperationException : SystemException
 {
     public InvalidOperationException();
     public InvalidOperationException(string message);
+}
+
+public class ObjectDisposedException : InvalidOperationException
+{
+    public ObjectDisposedException(string name);
+}
+
+public class NotSupportedException : SystemException
+{
+    public NotSupportedException(string message);
 }
 
 public class FormatException : SystemException

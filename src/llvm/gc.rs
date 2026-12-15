@@ -155,11 +155,21 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::Delay
                 | Op::Sleep
                 | Op::Cancelled
+                | Op::QueueCount
                 | Op::Require(_)
                 | Op::Rank
                 | Op::Dimension
                 | Op::Abs
                 | Op::Parse
+                | Op::ReadBytes
+                | Op::WriteBytes
+                | Op::StreamOpen
+                | Op::StreamLength
+                | Op::StreamRead
+                | Op::StreamWrite
+                | Op::StreamFlush
+                | Op::StreamClose
+                | Op::CopyBytes
                 | Op::ReadFile
                 | Op::WriteFile { .. }
                 | Op::Trim
@@ -178,8 +188,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
-            Op::EnumText
+            Op::ScalarText
             | Op::NewToken
+            | Op::QueueSnapshot
             | Op::Spawn(_)
             | Op::WhenAll
             | Op::WhenAny
@@ -194,6 +205,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::ListenReply
             | Op::HttpReceive
             | Op::ReadLine
+            | Op::ReadBytes
+            | Op::StreamOpen
             | Op::ReadFile
             | Op::Trim
             | Op::Split
@@ -202,10 +215,13 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::Substring,
             _,
         ) => true,
+        Builtin(Op::QueueRead { .. }, args) => {
+            matches!(&args[1].ty, Type::ByRef(item, _) if **item == Type::String)
+        }
         Builtin(Op::Print { .. }, args) => args.first().is_some_and(|a| {
             matches!(
                 a.ty,
-                Type::Enum(_) | Type::Int | Type::Long | Type::Float | Type::Double
+                Type::Enum(_) | Type::Byte | Type::Int | Type::Long | Type::Float | Type::Double
             )
         }),
         _ => false,

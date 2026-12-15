@@ -334,7 +334,13 @@ impl Reader<'_> {
                         self.loc(bad)
                     );
                 }
-                stmts.push(self.stmt(*stmt)?);
+                let statement = self.stmt(*stmt)?;
+                ensure!(
+                    !matches!(statement.kind, S::Using(..)),
+                    "{}: error CSXX1003: wrap a using declaration in a block inside a switch",
+                    statement.loc
+                );
+                stmts.push(statement);
             }
             let branch = Stmt {
                 loc: loc.clone(),

@@ -1,0 +1,41 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Each order line contains quantity and unit price in cents.
+string[] lines = args;
+if (lines.Length == 0)
+    lines = new string[] { "2,499", "invalid", "3,250", "1,1252", "1,-1" };
+
+// Finish producing before starting consumers. An empty queue then means
+// there will be no more input, even if another task is still processing.
+var orders = new ConcurrentQueue<string>();
+foreach (string line in lines) orders.Enqueue(line);
+
+int rejected = 0;
+var jobs = new Task<long>[4];
+for (int i = 0; i < jobs.Length; i++)
+{
+    jobs[i] = Task.Run(() => {
+        long subtotal = 0;
+        while (orders.TryDequeue(out var row))
+        {
+            var columns = row.Split(",");
+            if (columns.Length == 2 &&
+                int.TryParse(columns[0], out var units) && units >= 1 && units <= 1000 &&
+                int.TryParse(columns[1], out var cents) && cents >= 0 && cents <= 1000000)
+                subtotal += units * cents;
+            else
+                Interlocked.Increment(ref rejected);
+        }
+        return subtotal;
+    });
+}
+
+long total = 0;
+var subtotals = await Task.WhenAll(jobs);
+foreach (long amount in subtotals) total += amount;
+int accepted = lines.Length - rejected;
+Console.WriteLine($"Accepted {accepted}, rejected {rejected}, total {total} cents");
+return accepted == 0 ? 1 : 0;

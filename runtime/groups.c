@@ -173,19 +173,6 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
     return group;
 }
 
-static void copy_result(unsigned char *slot, int64_t stride, uint64_t bits) {
-    // Match the scalar packing in src/llvm/tasks.rs, including float bit
-    // patterns and narrow enums. References and long values use all 64 bits.
-    if (stride == 1) {
-        *slot = (unsigned char)bits;
-    } else if (stride == 4) {
-        uint32_t narrow = (uint32_t)bits;
-        memcpy(slot, &narrow, sizeof narrow);
-    } else if (stride == 8) {
-        memcpy(slot, &bits, sizeof bits);
-    } else FAIL("unsupported task result width");
-}
-
 static void cache_all(Group *group) {
     int32_t count = group->signal->count;
     Instance *error = NULL;

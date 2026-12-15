@@ -61,6 +61,16 @@ namespace System
         public InvalidOperationException(string message) : base(message) {}
     }
 
+    public class ObjectDisposedException : InvalidOperationException
+    {
+        public ObjectDisposedException(string name) : base("Cannot access a disposed object. " + name) {}
+    }
+
+    public class NotSupportedException : SystemException
+    {
+        public NotSupportedException(string message) : base(message) {}
+    }
+
     public class FormatException : SystemException
     {
         public FormatException() : base("Invalid input format.") {}

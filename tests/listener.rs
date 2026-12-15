@@ -3,8 +3,8 @@ use std::{fs, process::Command};
 
 #[test]
 fn round_trip_and_disposal_in_both_profiles() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("Loop.csxx"), r#"using System;
+    loopback(
+        r#"using System;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -36,8 +36,20 @@ var context = server.GetContext();
 await Task.Delay(5);
 if (first.IsCompleted) return 13;
 Console.WriteLine(context.Request.HttpMethod + " " + context.Request.RawUrl);
+server.TimeoutMilliseconds = 10;
 try { server.GetContext(); return 7; }
-catch (HttpListenerException e) { Console.WriteLine("active"); }
+catch (HttpListenerException e) {
+    if (!e.Message.Contains("timed out")) return 14;
+}
+// An accept timeout must leave the first connection untouched. A new
+// connection can complete before the earlier response is sent.
+server.TimeoutMilliseconds = 10000;
+var second = client.GetAsync(url + "/second");
+var following = server.GetContext();
+following.Response.Close(following.Request.RawUrl);
+if (await Task.WhenAny(first, second) != second || (await second).Body != "/second") return 15;
+if (first.IsCompleted) return 16;
+Console.WriteLine("second");
 context.Response.Close("ready");
 Console.WriteLine((await first).Body);
 for (int i = 0; i < 4; i++) {
@@ -65,7 +77,114 @@ catch (HttpListenerException e) { Console.WriteLine("stopped"); }
 server.Start(0);
 server.Close();
 return 0;
-"#).unwrap();
+"#,
+        "invalid\nstarted\noccupied\ntimeout\nGET /health?v=2\nsecond\nready\necho\nstopped\n",
+    );
+}
+
+#[test]
+fn bounded_connections_reuse_slots_and_reject_stale_responses() {
+    loopback(
+        r#"using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+
+var listener = new HttpListener();
+var client = new HttpClient();
+listener.TimeoutMilliseconds = 10000;
+client.TimeoutMilliseconds = 15000;
+listener.Start(0);
+string url = $"http://127.0.0.1:{listener.Port}";
+var requests = new Task<HttpResponseMessage>[17];
+var pending = new HttpListenerContext[16];
+for (int i = 0; i < pending.Length; i++) {
+    requests[i] = client.GetAsync(url + "/item/" + i);
+    pending[i] = listener.GetContext();
+}
+requests[16] = client.GetAsync(url + "/last");
+try { listener.GetContext(); return 1; }
+catch (HttpListenerException e) {
+    if (!e.Message.Contains("pending HTTP response")) return 2;
+}
+// The seventeenth request is still waiting. Free one non-terminal slot,
+// accept the next client and reject a second close on the retired context.
+pending[6].Response.Close(pending[6].Request.RawUrl);
+var last = listener.GetContext();
+try { pending[6].Response.Close("stale"); return 3; }
+catch (HttpListenerException e) {}
+last.Response.Close(last.Request.RawUrl);
+for (int i = 15; i >= 0; i--) {
+    if (i != 6) pending[i].Response.Close(pending[i].Request.RawUrl);
+}
+var replies = await Task.WhenAll(requests);
+for (int i = 0; i < 16; i++) {
+    if (replies[i].Body != "/item/" + i) return 4;
+}
+if (replies[16].Body != "/last") return 5;
+Console.WriteLine("reused");
+
+var unfinished = client.GetAsync(url + "/held");
+var stale = listener.GetContext().Response;
+var other = client.GetAsync(url + "/other");
+var staleOther = listener.GetContext().Response;
+listener.Stop();
+try { await Task.WhenAll(unfinished, other); return 6; }
+catch (HttpRequestException error) {}
+listener.Start(0);
+var fresh = client.GetAsync($"http://127.0.0.1:{listener.Port}/fresh");
+var current = listener.GetContext();
+try { stale.Close("old"); return 7; }
+catch (HttpListenerException error) {}
+try { staleOther.Close("old"); return 8; }
+catch (HttpListenerException error) {}
+current.Response.Close("fresh");
+if ((await fresh).Body != "fresh") return 9;
+listener.Close();
+Console.WriteLine("restarted");
+return 0;
+"#,
+        "reused\nrestarted\n",
+    );
+}
+
+#[test]
+fn using_releases_the_listener_on_exception_and_after_await() {
+    loopback(
+        r#"using System;
+using System.Net;
+using System.Threading.Tasks;
+
+var listener = new HttpListener();
+try {
+    using (listener) {
+        listener.Start(0);
+        await Task.Delay(1);
+        throw new Exception("done");
+    }
+} catch (Exception error) {
+    if (error.Message != "done") return 1;
+}
+if (listener.IsListening || listener.Port != 0) return 2;
+listener.Dispose();
+{
+    using var second = new HttpListener();
+    listener = second;
+    second.Start(0);
+    await Task.Delay(1);
+    if (!listener.IsListening) return 3;
+}
+if (listener.IsListening || listener.Port != 0) return 4;
+Console.WriteLine("disposed");
+return 0;
+"#,
+        "disposed\n",
+    );
+}
+
+fn loopback(source: &str, expected: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Loop.csxx"), source).unwrap();
     for release in [false, true] {
         let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
             .current_dir(dir.path())
@@ -78,10 +197,7 @@ return 0;
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
-        assert_eq!(
-            String::from_utf8_lossy(&result.stdout),
-            "invalid\nstarted\noccupied\ntimeout\nGET /health?v=2\nactive\nready\necho\nstopped\n"
-        );
+        assert_eq!(String::from_utf8_lossy(&result.stdout), expected);
     }
 }
 
@@ -93,6 +209,9 @@ fn listener_ownership_is_private() {
         "var server = new HttpListener(); server.Port = 9000;",
         "var server = new HttpListener(); server.IsListening = true;",
         "var server = new HttpListener(); var owned = server.handle;",
+        "var server = new HttpListener(); var handle = server.GetContext().Response.connection;",
+        "var server = new HttpListener(); var handle = server.GetContext().Response.owner;",
+        "var server = new HttpListener(); var job = System.Threading.Tasks.Task.Run(() => server.GetContext());",
         "var handle = Intrinsic.Listen(8080);",
     ] {
         fs::write(

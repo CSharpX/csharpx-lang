@@ -43,21 +43,55 @@ raw path including any query. No URL decoding takes place.
    Read `context.Request.HttpMethod`, `RawUrl`, `ContentType` and `Body`.
 3. Set `context.Response.StatusCode` and `ContentType`. Defaults are 200
    and `text/plain; charset=utf-8`. Call `Close(string body)` once to send
-   the response under a fresh deadline and close the connection. An active
-   response must be closed before the next `GetContext()`.
-4. Use `Stop()` in a `finally` block. `Stop()` and `Close()` release the
-   listener and any active connection. They can be repeated. The listener
-   can be started again. Collection also closes unreachable native handles.
+   the response and close that connection. Each response uses the timeout
+   captured by its own `GetContext()`. The write deadline starts on close.
+4. Declare the listener with `using var server = new HttpListener();` or
+   call `Stop()` in a `finally` block. In this preview `Dispose()`, `Close()`
+   and `Stop()` release the listener and all pending connections. They are
+   idempotent. After restarting the listener, an old response cannot write
+   to a new connection.
 
 Transport failures, timeouts, invalid HTTP framing, invalid responses and
-out-of-order operations raise `HttpListenerException`. A malformed request
-closes that client connection before returning a context. The sample exits
-on transport errors. A service that wants to continue can handle these
-errors inside its accept loop.
+repeated response closes raise `HttpListenerException`. A malformed request
+or an expired read closes the affected client connection. A failed write
+also releases its slot. Other pending responses remain usable. The Api
+sample exits on transport errors. A service that wants to continue can
+handle these errors inside its accept loop.
+
+## Responding out of order
+
+The [PairedRequests example](../examples/PairedRequests/Program.csxx)
+starts both ends on the same machine. The listener holds a GET open, takes
+a second request, replies to the POST first and then finishes the GET.
+`Task.WhenAny` checks which client completed first. `Task.WhenAll` lets the
+program print the replies in input order.
+
+```sh
+csxx run examples/PairedRequests --release
+```
+
+```text
+GET /first
+POST /second
+```
+
+One listener can retain up to 16 accepted connections with pending
+responses. At capacity, `GetContext()` throws `HttpListenerException`
+before accepting another connection. Finish a response and try again.
+The OS controls how many additional clients can wait in its listen queue.
+Collection closes an unreachable response socket, but a local reference
+can survive until its method returns. Close responses explicitly to
+release slots promptly.
+
+Both `GetContext()` and `Response.Close(body)` block their caller.
+Waiting for the next request can therefore delay earlier replies.
+Keep listener and response handles on the owning heap. To process work
+on a worker, copy the request data into supported arguments and send the
+response from the owner after awaiting the result.
 
 ## Protocol boundaries
 
-- One active request and one response per connection. Only HTTP/1.1 GET
+- One request and one response per connection. Only HTTP/1.1 GET
   and POST, an ASCII request target starting with `/` and one Host header
   are accepted. A POST needs one decimal Content-Length. A valid POST can
   request `100-continue`. Chunked bodies and pipelining are unsupported.

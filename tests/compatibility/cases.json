@@ -1,5 +1,9 @@
 {
   "match": {
+    "using": { "stdout": "start\nexpression\ninner\nouter\nfailure\ncaught\nloop0\nloop1\nreturn\n42\nend\n" },
+    "streams": { "stdout": "8\n-1\n8\n0\n255\n3\n42\n239\n0\n255\n4\ncanceled\n4\n" },
+    "concurrent_queue": { "stdout": "True\n5000000000\n2\n5000000000\n-7\nFalse\n0\nTrue\nTrue\nitem\u0000🚀\nTrue\nTrue\n" },
+    "bytes": { "stdout": "518\n510 -256 True 127\n255 255 255 255\n255\n1 0 128\n0\n255\n255\nFalse\n0\nTrue\n0\noverflow\nformat\n13\n637\nbyte\nint\n" },
     "task_groups": { "stdout": "42\n23\nTrue\nTrue\n0\nTrue\nTrue\nFalse\nTrue\nTrue\nnull array\nempty\nelement\n" },
     "async_files": { "stdout": "42\nalpha||🚀|beta\n19,x,y,,z\ncanceled\n23\nmissing\n" },
     "parse_faults": { "stdout": "invalid\ninvalid\ninvalid\ninvalid\ninvalid\ninvalid\n125\nNaN\nInfinity\n" },
@@ -48,6 +52,12 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "using_assignment": { "roslyn": "CS1656", "csxx": "CSXX2010" },
+    "using_type": { "roslyn": "CS1674", "csxx": "CSXX2003" },
+    "queue_output": { "roslyn": "CS1503", "csxx": "CSXX2021" },
+    "byte_range": { "roslyn": "CS0031", "csxx": "CSXX2009" },
+    "byte_ambiguous": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "byte_narrow": { "roslyn": "CS0266", "csxx": "CSXX2003" },
     "when_argument": { "roslyn": "CS1503", "csxx": "CSXX2024" },
     "file_arguments": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "listener_catch_order": { "roslyn": "CS0160", "csxx": "CSXX2022" },

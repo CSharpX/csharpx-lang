@@ -6,6 +6,7 @@ fn input(ty: &Type) -> bool {
     ty.numeric()
         || matches!(ty, Bool | Type::String | Type::Enum(_))
         || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
+        || matches!(ty, Type::Class(name) if crate::stdlib::is_queue(name))
         // Only generic body validation uses these unspellable placeholders.
         // Recheck the concrete specialization before generating any native code.
         || matches!(ty, Type::Struct(name) if name.starts_with('<') && name.ends_with('>'))
@@ -63,7 +64,7 @@ pub(super) fn validate_method(method: &Method) -> Result<()> {
                         .params
                         .iter()
                         .all(|(_, ty, _)| allowed(ty, method.name == "#run"))),
-            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string or CancellationToken parameters"
+            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken or ConcurrentQueue<T> parameters"
         );
     }
     Ok(())
@@ -79,7 +80,7 @@ pub(super) fn spawn(
     validate_result(loc, &result)?;
     ensure!(
         args.len() <= 64 && args.iter().all(|arg| allowed(&arg.ty, worker)),
-        "{loc}: error CSXX2024: tasks can only copy scalar, string or CancellationToken arguments"
+        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken or ConcurrentQueue<T> arguments"
     );
     Ok(Expr {
         ty: Type::Task(Box::new(result)),

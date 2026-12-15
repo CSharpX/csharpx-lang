@@ -1,0 +1,2 @@
+byte value = 256;
+System.Console.WriteLine(value);

@@ -22,7 +22,8 @@ const arrayMembers = ['Length', 'Rank', 'GetLength'];
 
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
-    assert.deepEqual(labels('System.IO.File.Re'), ['ReadAllText', 'ReadAllTextAsync', 'ReadAllLinesAsync']);
+    assert.deepEqual(labels('System.IO.File.Re'),
+        ['ReadAllText', 'ReadAllBytes', 'ReadAllTextAsync', 'ReadAllLinesAsync', 'ReadAllBytesAsync']);
     assert.deepEqual(labels('Math.Sq'), ['Sqrt']);
     assert.deepEqual(labels('args.L'), ['Length']);
     assert.deepEqual(labels('double.P'), ['Parse']);
@@ -312,7 +313,7 @@ test('listener completion and navigation follow request and response types witho
         assert.equal(signatureHelp(call, call.length), null);
     }
     assert.deepEqual(labels(prefix + 'listener.'),
-        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'Stop', 'Close']);
+        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'Stop', 'Close', 'Dispose']);
     assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
     assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType']);
     assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'Close']);
@@ -324,7 +325,8 @@ test('listener completion and navigation follow request and response types witho
         ['listener.GetContext()', 'HttpListenerContext GetContext()'],
         ['context.Response.Close("ok")', 'void Close(string body)'],
         ['listener.Stop()', 'void Stop()'],
-        ['listener.Close()', 'void Close()']
+        ['listener.Close()', 'void Close()'],
+        ['listener.Dispose()', 'void Dispose()']
     ]) {
         const code = prefix + expr;
         const hints = signatureHelp(code, code.length - 1);
@@ -506,12 +508,13 @@ test('async file operations resolve the result type and cancellation overload wi
     const source = 'using System.IO; using System.Threading; var stop = new CancellationTokenSource(); ';
     assert.deepEqual(labels(source + 'var text = await File.ReadAllTextAsync("x"); text.'), stringMembers);
     assert.deepEqual(labels(source + '(await File.ReadAllLinesAsync("x", stop.Token))[0].'), stringMembers);
+    assert.deepEqual(labels(source + '(await File.ReadAllBytesAsync("x", stop.Token))[0].'), ['ToString']);
     for (const op of ['Read', 'Write', 'Append']) {
-        for (const data of ['Text', 'Lines']) {
+        for (const data of op === 'Append' ? ['Text', 'Lines'] : ['Text', 'Lines', 'Bytes']) {
             const method = op + 'All' + data + 'Async';
             const read = op === 'Read';
             const args = read ? '"x"' : '"x", contents';
-            const type = data === 'Text' ? 'string' : 'string[]';
+            const type = { Text: 'string', Lines: 'string[]', Bytes: 'byte[]' }[data];
             const start = source + 'File.' + method + '(' + args;
             const plain = start + ')';
             const token = start + ', stop.Token)';
@@ -526,6 +529,75 @@ test('async file operations resolve the result type and cancellation overload wi
             assert.equal(path.basename(definition(token, token.indexOf(method)).file), 'IO.txt');
             assert.deepEqual(labels(token + '.'), read ? ['IsCompleted', 'Result', 'Wait'] : ['IsCompleted', 'Wait']);
         }
+    }
+});
+
+test('byte aliases, queue snapshots and out parameters retain their element types', () => {
+    for (const name of ['byte', 'Byte', 'System.Byte']) {
+        const prefix = 'using System; ' + name;
+        assert.deepEqual(labels(prefix + '.'), ['MinValue', 'MaxValue', 'Parse', 'TryParse']);
+        assert.deepEqual(labels(prefix + '.TryParse("4", out var b); b.'), ['ToString']);
+        assert.deepEqual(labels(prefix + '.Parse("4").'), ['ToString']);
+        assert.deepEqual(labels(prefix + '.MaxValue.'), ['ToString']);
+    }
+    const worker = 'using System.Threading.Tasks; static class Worker { public static byte Read(byte n) => n; } ';
+    assert.deepEqual(labels(worker + 'Task.Run(() => Worker.Read(42)).Result.'), ['ToString']);
+    assert.deepEqual(labels(worker + 'Task.Run(() => Worker.Read(2_55)).Result.'), ['ToString']);
+    assert.deepEqual(labels(worker + 'Task.Run(() => Worker.Read(256)).Result.'), []);
+    const source = 'using System.Collections.Concurrent; var q = new ConcurrentQueue<byte>(); ';
+    assert.deepEqual(labels(source + 'q.'),
+        ['Count', 'IsEmpty', 'Enqueue', 'TryPeek', 'TryDequeue', 'ToArray', 'Clear']);
+    assert.deepEqual(labels(source + 'q.ToArray().'), arrayMembers);
+    assert.deepEqual(labels(source + 'q.ToArray()[0].'), ['ToString']);
+    assert.deepEqual(labels(source + 'q.TryDequeue(out var value); value.'), ['ToString']);
+    for (const [call, expected] of [
+        ['Enqueue(32)', 'void Enqueue(byte item)'],
+        ['TryPeek(out var b)', 'bool TryPeek(out byte result)'],
+        ['TryDequeue(out var b)', 'bool TryDequeue(out byte result)'],
+        ['ToArray()', 'byte[] ToArray()'],
+        ['Clear()', 'void Clear()']
+    ]) {
+        const code = source + 'q.' + call;
+        assert.equal(signatureHelp(code, code.length - 1).signatures[0].label, expected);
+        assert.equal(path.basename(definition(code, source.length + 2).file), 'Concurrent.txt');
+    }
+});
+
+test('stream operations and using statements resolve inherited members within scope', () => {
+    const source = 'using System.IO; ';
+    const stream = ['Length', 'Position', 'CanRead', 'CanWrite', 'CanSeek', 'Read', 'Write',
+        'ReadByte', 'WriteByte', 'Flush', 'CopyTo', 'Close', 'Dispose'];
+    assert.deepEqual(labels('System.IDisposable value; value.'), ['Dispose']);
+    assert.deepEqual(labels(source + 'using va'), ['var']);
+    assert.deepEqual(labels(source + 'using Me'), ['MemoryStream']);
+    assert.deepEqual(labels(source + 'using System; using ID'), ['IDisposable']);
+    assert.deepEqual(labels(source + 'new FileSt'), []);
+    assert.deepEqual(labels(source + 'File.ReadAllBytes("x").'), arrayMembers);
+    for (const method of ['OpenRead', 'OpenWrite', 'Create']) {
+        assert.deepEqual(labels(source + 'using var file = File.' + method + '("x"); file.'), stream);
+    }
+    const resource = source + 'using (var file = File.OpenRead("x")) ';
+    assert.deepEqual(labels(resource + '{ file.'), stream);
+    assert.deepEqual(labels(resource + '{ file.ReadByte(); } file.'), []);
+    assert.deepEqual(labels(resource + 'file.ReadByte(); file.'), []);
+    const memory = source + 'using var buffer = new MemoryStream(42); ';
+    assert.deepEqual(labels(memory + 'buffer.'), ['ToArray', ...stream]);
+    assert.deepEqual(labels(memory + 'buffer.ToArray()[0].'), ['ToString']);
+    for (const [expr, expected] of [
+        ['new MemoryStream(42)', 'MemoryStream(int capacity)'],
+        ['new MemoryStream(new byte[42])', 'MemoryStream(byte[] buffer)'],
+        ['buffer.Read(data, 0, 2)', 'int Read(byte[] buffer, int offset, int count)'],
+        ['buffer.WriteByte(4)', 'void WriteByte(byte value)'],
+        ['buffer.CopyTo(file)', 'void CopyTo(Stream destination)'],
+        ['buffer.CopyTo(file, 4096)', 'void CopyTo(Stream destination, int bufferSize)'],
+        ['buffer.ToArray()', 'byte[] ToArray()'],
+        ['File.WriteAllBytes("x", data)', 'void WriteAllBytes(string path, byte[] contents)']
+    ]) {
+        const code = memory + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, expected);
+        const index = expr.startsWith('new ') ? 4 : expr.indexOf('.') + 1;
+        assert.equal(path.basename(definition(code, memory.length + index).file), 'IO.txt');
     }
 });
 
@@ -911,7 +983,8 @@ test('namespace and exception completions distinguish File, fault types and cust
     assert.deepEqual(labels('using System; IO.'), []);
     assert.deepEqual(labels('using System; FileNot'), []);
     assert.deepEqual(labels('namespace A { using System.IO; } namespace B { FileNot'), []);
-    assert.deepEqual(labels('System.IO.'), ['File', 'IOException', 'FileNotFoundException']);
+    assert.deepEqual(labels('System.IO.'),
+        ['File', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('try {} catch (System.IO.'), ['IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('throw new System.Collections.Generic.'), ['KeyNotFoundException']);
     const prefix = 'using System.IO; class MyFault : IOException {} class MyData {} ';
@@ -1504,6 +1577,15 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../IO.txt')).href);
     server.stdin.write(frame(31, 'textDocument/hover', at(3)));
     assert.equal((await receive()).result, null);
+
+    const bytes = 'using System.Collections.Concurrent; var q = new ConcurrentQueue<byte>(); q.ToArray()[0].';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 11 }, contentChanges: [{ text: bytes }] }),
+        frame(32, 'textDocument/completion', at(bytes.length))
+    ]));
+    assert.deepEqual((await receive()).result.map(item => item.label), ['ToString']);
+    server.stdin.write(frame(33, 'textDocument/definition', at(bytes.indexOf('ToArray'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Concurrent.txt')).href);
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));

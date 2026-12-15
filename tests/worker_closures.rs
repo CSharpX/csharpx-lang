@@ -84,6 +84,160 @@ enum Status : long { Pending, Done = 5000000000L }
 }
 
 #[test]
+fn worker_locals_shadow_expired_names_and_keep_their_own_captures() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+using (var s = new MemoryStream()) { s.WriteByte(7); }
+{ var counter = new MemoryStream(); counter.Close(); }
+int seed = 39;
+var worker = Task.Run(async () => {
+    using var s = new MemoryStream();
+    s.WriteByte(42);
+    int counter = seed;
+    Func<int> next = () => ++counter;
+    if (next() != 40) return -1;
+    await Task.Run(() => ++counter);
+    s.Position = 0;
+    return next() == s.ReadByte() ? counter : -2;
+});
+Console.WriteLine(await worker);
+Console.WriteLine(await new Reader().Read());
+
+class Reader {
+    int index;
+    public Task<int> Read() {
+        return Task.Run(() => {
+            int sum = 0;
+            for (int index = 1; index <= 3; ++index) sum += index;
+            foreach (int index in new int[] { 10, 20 }) sum += index;
+            return sum;
+        });
+    }
+}
+"#,
+        "42\n36\n",
+    );
+}
+
+#[test]
+fn sibling_blocks_have_independent_capture_write_and_launch_sites() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+{ var s = new MemoryStream(); s.Close(); } { int s = 42; Console.WriteLine(await Task.Run(() => s)); }
+{ int.TryParse("7", out var value); Console.WriteLine(value); }
+{
+    int value = 40;
+    Func<int> run = () => ++value;
+    Console.WriteLine(await Task.Run(run));
+    Console.WriteLine(value);
+}
+{
+    var value = new MemoryStream();
+    Func<long> run = () => value.Length;
+    value.WriteByte(42);
+    Console.WriteLine(run());
+    run = () => -1L;
+    Console.WriteLine(run());
+    value.Close();
+}
+{
+    int value = 19;
+    Func<Task<int>> outer = () => {
+        Func<int> run = () => ++value;
+        return Task.Run(run);
+    };
+    Console.WriteLine(await outer());
+    Console.WriteLine(value);
+}
+"#,
+        "42\n7\n41\n41\n1\n-1\n20\n20\n",
+    );
+}
+
+#[test]
+fn local_delegates_keep_the_resource_reference_without_extending_its_scope() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+Func<bool> check;
+{
+    using var stream = new MemoryStream();
+    check = () => stream.CanWrite;
+    Func<Func<long>> bind = () => () => stream.Length;
+    var length = bind();
+    Action append = () => stream.WriteByte(222);
+    append();
+    await Task.Delay(1);
+    append();
+    Console.WriteLine(check());
+    Console.WriteLine(length());
+}
+Console.WriteLine(check());
+"#,
+        "True\n2\nFalse\n",
+    );
+}
+
+#[test]
+fn local_capture_analysis_preserves_using_and_shadowing_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, diagnostic) in [
+        (
+            "using var s = new MemoryStream(); Action f = () => s = new MemoryStream();",
+            "CSXX2010",
+        ),
+        (
+            "using var s = new MemoryStream(); Action f = () => C.Replace(ref s); class C { public static void Replace(ref MemoryStream stream) {} }",
+            "CSXX2010",
+        ),
+        (
+            "Task.Run(() => { int x = 1; { int x = 2; } return x; });",
+            "CSXX2002",
+        ),
+        (
+            "using var s = new MemoryStream(); Func<long> read = () => s.Length; Task.Run(read);",
+            "CSXX2027",
+        ),
+        (
+            "{ int s = 42; } { var s = new MemoryStream(); Task.Run(() => s.Length); }",
+            "CSXX2027",
+        ),
+        (
+            "{ Func<int> f = () => 1; Task.Run(f); } { Func<int> f = () => 2; f = () => 3; Task.Run(f); }",
+            "CSXX2027",
+        ),
+        (
+            "{ int n = 42; } { int.TryParse(\"1\", out var n); Func<int> f = () => n; }",
+            "CSXX2025",
+        ),
+    ] {
+        fs::write(
+            dir.path().join("Job.csxx"),
+            format!("using System; using System.IO; using System.Threading.Tasks; {body}"),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Job.csxx"])
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && message.contains(diagnostic),
+            "{body}: {message}"
+        );
+    }
+}
+
+#[test]
 fn invalid_worker_inputs_have_a_specific_diagnostic() {
     let dir = tempfile::tempdir().unwrap();
     for code in [
@@ -95,6 +249,9 @@ fn invalid_worker_inputs_have_a_specific_diagnostic() {
         "var x = new string[2]; Task.Run(() => x.Length);",
         "var a = new int[2]; Task.Run(() => a = new int[3]);",
         "var a = new int[2]; Task.Run(() => a.Length); a = null;",
+        "using var s = new System.IO.MemoryStream(); Task.Run(() => s.Length);",
+        "Task.Run(async () => { int[] x = new int[1]; await Task.Run(() => x = new int[2]); });",
+        "class C { int n; Task<int> Run() => Task.Run(() => { { int n = 0; } return n; }); }",
         "class C { int Value; Task<int> Run() => Task.Run(() => Value); }",
         "class C { Task<C> Run() => Task.Run(() => this); }",
         "class C { Task<int> Run(ref int n) => Task.Run(() => n); }",
@@ -131,9 +288,12 @@ fn immutable_inputs_skip_shared_allocations() {
     fs::write(
         dir.path().join("Job.csxx"),
         r#"using System.Threading.Tasks;
-int offset = 20;
-string input = "abcdefghijklmnopqrstuv";
-return await Task.Run(() => input.Length + offset);"#,
+{ int offset = 0; ++offset; }
+{
+    int offset = 20;
+    string input = "abcdefghijklmnopqrstuv";
+    return await Task.Run(() => input.Length + offset);
+}"#,
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_csxx"))

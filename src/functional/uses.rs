@@ -2,39 +2,104 @@
 //! A capture stores the binding, so sibling and nested lambdas see updates.
 use super::*;
 
+// A body belongs to a single source file. Keep the name as part of the
+// declaration key because generated query parameters can share a location.
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct Local(usize, usize, String);
+
+impl Local {
+    fn new(at: &Loc, id: &str) -> Self {
+        Self(at.line, at.column, id.into())
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Usage {
+    pub captured: bool,
+    pub shared: bool,
+    pub written: bool,
+    launched: bool,
+}
+
+impl Usage {
+    pub fn worker(self) -> bool {
+        self.launched && !self.written
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Captures(HashMap<Local, Usage>);
+
+impl Captures {
+    pub fn analyze(body: &Stmt, params: &[(Loc, Type, String)]) -> Self {
+        let mut uses = Uses::default();
+        uses.scopes.push(HashMap::new());
+        for (at, _, id) in params {
+            uses.declare(at, id);
+        }
+        uses.stmt(body);
+        // Revisit immutable delegate initializers after finding Task.Run(f)
+        // sites, including those inside a nested lambda.
+        if uses.captures.0.values().any(|u| u.worker()) {
+            uses.stmt(body);
+        }
+        uses.captures
+    }
+
+    pub fn get(&self, at: &Loc, id: &str) -> Usage {
+        self.0.get(&Local::new(at, id)).copied().unwrap_or_default()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Uses {
     pub names: std::collections::BTreeSet<String>,
-    pub captured: HashSet<String>,
-    pub shared: HashSet<String>,
     pub awaits: bool,
-    pub worker_targets: HashSet<String>,
-    pub written: HashSet<String>,
+    captures: Captures,
     workers: usize,
-    parameters: Vec<HashSet<String>>,
+    scopes: Vec<HashMap<String, Local>>,
+    // The first nested lambda separates bindings owned by the current
+    // method from locals that will be analyzed in the lambda's own pass.
+    boundary: Option<usize>,
 }
 
 impl Uses {
+    fn declare(&mut self, at: &Loc, id: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(id.to_owned(), Local::new(at, id));
+        }
+    }
+
+    fn resolve(&self, id: &str) -> Option<(usize, &Local)> {
+        self.scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, scope)| scope.get(id).map(|local| (i, local)))
+    }
+
     fn name(&mut self, name: &str) {
         let first = name.split('.').next().unwrap();
-        if self.parameters.iter().any(|params| params.contains(first)) {
+        let Some((scope, local)) = self.resolve(first) else {
+            // Only free names need an argument or field in a generated lambda.
+            self.names.insert(first.to_owned());
             return;
-        }
-        self.names.insert(first.to_owned());
-        if !self.parameters.is_empty() {
-            self.captured.insert(first.to_owned());
-            if self.workers > 0 {
-                self.shared.insert(first.to_owned());
-            }
+        };
+        if self.boundary.is_some_and(|start| scope < start) {
+            let usage = self.captures.0.entry(local.clone()).or_default();
+            usage.captured = true;
+            usage.shared |= self.workers > 0;
         }
     }
 
     pub fn stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             S::Block(body) => {
+                self.scopes.push(HashMap::new());
                 for s in body {
                     self.stmt(s);
                 }
+                self.scopes.pop();
             }
             S::Try {
                 body,
@@ -43,13 +108,19 @@ impl Uses {
             } => {
                 self.stmt(body);
                 for c in catches {
+                    self.scopes.push(HashMap::new());
+                    if let Some(id) = &c.name {
+                        self.declare(&c.loc, id);
+                    }
                     self.stmt(&c.body);
+                    self.scopes.pop();
                 }
                 if let Some(s) = finally {
                     self.stmt(s);
                 }
             }
             S::For(init, cond, step, body) => {
+                self.scopes.push(HashMap::new());
                 if let Some(s) = init {
                     self.stmt(s);
                 }
@@ -60,6 +131,7 @@ impl Uses {
                     self.expr(e);
                 }
                 self.stmt(body);
+                self.scopes.pop();
             }
             S::If(e, yes, no) => {
                 self.expr(e);
@@ -68,19 +140,29 @@ impl Uses {
                     self.stmt(s);
                 }
             }
-            S::ForEach(_, _, e, body) | S::While(e, body) | S::Do(e, body) => {
+            S::ForEach(_, id, e, body) => {
+                self.expr(e);
+                self.scopes.push(HashMap::new());
+                self.declare(&stmt.loc, id);
+                self.stmt(body);
+                self.scopes.pop();
+            }
+            S::While(e, body) | S::Do(e, body) => {
                 self.expr(e);
                 self.stmt(body);
             }
             S::Unsafe(s) => self.stmt(s),
-            S::Local(_, id, e)
-                if self.worker_targets.contains(id) && matches!(e.kind, E::Lambda(_)) =>
-            {
-                self.workers += 1;
+            S::Local(_, id, e) | S::Using(_, id, e) => {
+                self.declare(&stmt.loc, id);
+                let worker = usize::from(
+                    matches!(e.kind, E::Lambda(_)) && self.captures.get(&stmt.loc, id).worker(),
+                );
+                self.workers += worker;
                 self.expr(e);
-                self.workers -= 1;
+                self.workers -= worker;
             }
-            S::Expr(e) | S::Local(_, _, e) | S::Return(Some(e)) | S::Throw(Some(e)) => self.expr(e),
+            S::Uninitialized(_, id) => self.declare(&stmt.loc, id),
+            S::Expr(e) | S::Return(Some(e)) | S::Throw(Some(e)) => self.expr(e),
             _ => {}
         }
     }
@@ -96,21 +178,29 @@ impl Uses {
             while let E::Group(inner) = &left.kind {
                 left = inner;
             }
-            if let E::Name(id) = &left.kind {
-                self.written.insert(id.clone());
+            if let E::Name(id) = &left.kind
+                && let Some((_, local)) = self.resolve(id)
+            {
+                self.captures.0.entry(local.clone()).or_default().written = true;
             }
         }
         match &expr.kind {
             E::Lambda(l) => {
-                self.parameters
-                    .push(l.params.iter().map(|p| p.2.clone()).collect());
+                let previous = self.boundary;
+                self.boundary.get_or_insert(self.scopes.len());
+                self.scopes.push(HashMap::new());
+                for (at, _, id) in &l.params {
+                    self.declare(at, id);
+                }
                 self.stmt(&l.body);
-                self.parameters.pop();
+                self.scopes.pop();
+                self.boundary = previous;
             }
+            E::OutVar(_, id) => self.declare(&expr.loc, id),
             E::Name(n) => self.name(n),
             E::This => self.name("this"),
             E::Unary(op, v) if op == "await" => {
-                self.awaits |= self.parameters.is_empty();
+                self.awaits |= self.boundary.is_none();
                 self.expr(v);
             }
             E::Group(v)
@@ -179,8 +269,9 @@ impl Uses {
                         ..
                     },
                 ] = args.as_slice()
+                    && let Some((_, local)) = self.resolve(local)
                 {
-                    self.worker_targets.insert(local.clone());
+                    self.captures.0.entry(local.clone()).or_default().launched = true;
                 }
                 self.workers += 1;
                 for e in args {

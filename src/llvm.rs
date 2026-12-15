@@ -127,6 +127,7 @@ fn ty(t: &Type) -> String {
     match t {
         Type::Void => "void",
         Type::Bool => "i1",
+        Type::Byte => "i8",
         Type::Int => "i32",
         Type::Long => "i64",
         Type::Enum(def) => {
@@ -573,7 +574,9 @@ impl Emitter {
             }
             ExprKind::Widen(e) => {
                 let arg = self.expr(e);
-                let op = if expr.ty == Type::Long {
+                let op = if e.ty == Type::Byte {
+                    if expr.ty.floating() { "uitofp" } else { "zext" }
+                } else if expr.ty == Type::Long {
                     "sext"
                 } else if e.ty == Type::Float {
                     "fpext"
@@ -776,6 +779,12 @@ impl Emitter {
     }
 
     fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
+        if *lhs == Type::Byte && b.ty == Type::Int {
+            // Only compound updates retain a byte lvalue in HIR.
+            let wide = self.value(format_args!("zext i8 {left} to i32"));
+            let result = self.binary(op, &Type::Int, wide, b);
+            return self.value(format_args!("trunc i32 {result} to i8"));
+        }
         let t = ty(lhs);
         if op == "??" {
             let flag = self.value(format_args!("icmp eq ptr {left}, null"));
@@ -802,6 +811,14 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if matches!(lhs, Type::Class(n) if crate::stdlib::is_queue(n)) && matches!(op, "==" | "!=")
+        {
+            let eq = self.value(format_args!(
+                "call i32 @csxx_queue_equal(ptr {left}, ptr {right})"
+            ));
+            let pred = if op == "==" { "ne" } else { "eq" };
+            return self.value(format_args!("icmp {pred} i32 {eq}, 0"));
+        }
         if self.shared_arrays
             && matches!(lhs, Type::Array(_) | Type::Matrix(_))
             && matches!(op, "==" | "!=")

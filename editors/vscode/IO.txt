@@ -10,6 +10,11 @@ public static class File
     public static void WriteAllText(string path, string contents);
     public static void AppendAllText(string path, string contents);
     public static bool Exists(string path);
+    public static byte[] ReadAllBytes(string path);
+    public static void WriteAllBytes(string path, byte[] contents);
+    public static FileStream OpenRead(string path);
+    public static FileStream OpenWrite(string path);
+    public static FileStream Create(string path);
 
     public static Task<string> ReadAllTextAsync(string path);
     public static Task<string> ReadAllTextAsync(string path, CancellationToken cancellationToken);
@@ -23,6 +28,41 @@ public static class File
     public static Task WriteAllLinesAsync(string path, string[] contents, CancellationToken cancellationToken);
     public static Task AppendAllLinesAsync(string path, string[] contents);
     public static Task AppendAllLinesAsync(string path, string[] contents, CancellationToken cancellationToken);
+    public static Task<byte[]> ReadAllBytesAsync(string path);
+    public static Task<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken);
+    public static Task WriteAllBytesAsync(string path, byte[] contents);
+    public static Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken);
+}
+
+public abstract class Stream : System.IDisposable
+{
+    public long Length { get; }
+    public long Position { get; set; }
+    public bool CanRead { get; }
+    public bool CanWrite { get; }
+    public bool CanSeek { get; }
+    public int Read(byte[] buffer, int offset, int count);
+    public void Write(byte[] buffer, int offset, int count);
+    public int ReadByte();
+    public void WriteByte(byte value);
+    public void Flush();
+    public void CopyTo(Stream destination);
+    public void CopyTo(Stream destination, int bufferSize);
+    public void Close();
+    public void Dispose();
+}
+
+public sealed class FileStream : Stream
+{
+    internal FileStream(string path, int mode);
+}
+
+public sealed class MemoryStream : Stream
+{
+    public MemoryStream();
+    public MemoryStream(int capacity);
+    public MemoryStream(byte[] buffer);
+    public byte[] ToArray();
 }
 
 public class IOException : System.SystemException

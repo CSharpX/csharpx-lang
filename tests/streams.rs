@@ -1,0 +1,145 @@
+//! Verify disposal and transfers through the generated native ABI.
+use std::{env::consts::EXE_SUFFIX, fs, process::Command};
+
+fn run(source: &str, expected: &str) {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("IO.csxx"), source).unwrap();
+    for (profile, flags) in [("Debug", vec![]), ("Release", vec!["--release"])] {
+        let build = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(root.path())
+            .args(["build", "IO.csxx"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for workers in ["1", "4"] {
+            let cwd = tempfile::tempdir().unwrap();
+            let result = Command::new(root.path().join(format!("bin/{profile}/IO{EXE_SUFFIX}")))
+                .current_dir(cwd.path())
+                .env("CSXX_WORKERS", workers)
+                .env("CSXX_FILE_WORKERS", "1")
+                .env("CSXX_GC_STRESS", "1")
+                .env_remove("CSXX_GC_STATS")
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{profile}/{workers} {result:?}");
+            assert!(result.stderr.is_empty(), "{result:?}");
+            assert_eq!(result.stdout, expected.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn file_and_memory_streams_preserve_binary_data_and_positions() {
+    run(
+        include_str!("compatibility/match/streams.csxx"),
+        "8\n-1\n8\n0\n255\n3\n42\n239\n0\n255\n4\ncanceled\n4\n",
+    );
+}
+
+#[test]
+fn worker_results_shared_arrays_and_submission_snapshots() {
+    run(include_str!("native/streams.csxx"), "streams OK\n");
+}
+
+#[test]
+fn using_resources_unwind_in_reverse_order_across_await_and_control_flow() {
+    run(
+        include_str!("compatibility/match/using.csxx"),
+        "start\nexpression\ninner\nouter\nfailure\ncaught\nloop0\nloop1\nreturn\n42\nend\n",
+    );
+}
+
+#[test]
+fn open_failures_and_invalid_ranges_do_not_corrupt_existing_data() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+try { using var f = File.OpenRead("missing"); return 1; }
+catch (FileNotFoundException e) {}
+File.WriteAllBytes("a", [1, 2, 3]);
+try { File.WriteAllBytes("a", null); return 2; }
+catch (ArgumentNullException e) {}
+try { File.WriteAllBytesAsync("a", null); return 3; }
+catch (ArgumentNullException e) {}
+try { var job = File.ReadAllBytesAsync(""); return 4; }
+catch (ArgumentException e) {}
+try { await File.ReadAllBytesAsync("missing"); return 5; }
+catch (FileNotFoundException e) {}
+if (File.ReadAllBytes("a").Length != 3) return 6;
+using (var original = File.OpenRead("a"))
+{
+    try { original.Read(new byte[1], 1, 2147483647); return 7; }
+    catch (ArgumentException e) {}
+    try { original.Read(new byte[1], -1, 1); return 8; }
+    catch (ArgumentOutOfRangeException e) {}
+    try { original.CopyTo(null); return 9; }
+    catch (ArgumentNullException e) {}
+    if (original.Position != 0) return 10;
+}
+var data = new byte[] { 7, 8 };
+using (var fixedSize = new MemoryStream(data))
+{
+    fixedSize.WriteByte(255);
+    try { fixedSize.Write(new byte[2], 0, 2); return 11; }
+    catch (NotSupportedException e) {}
+    if (fixedSize.Position != 1 || data[0] != 255 || data[1] != 8) return 12;
+    byte[] copy = fixedSize.ToArray();
+    copy[1] = 9;
+    if (data[1] != 8) return 13;
+}
+await File.WriteAllBytesAsync("a", []);
+if ((await File.ReadAllBytesAsync("a")).Length != 0) return 14;
+Console.WriteLine("OK");
+return 0;"#,
+        "OK\n",
+    );
+}
+
+#[test]
+fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
+    let root = tempfile::tempdir().unwrap();
+    for (program, expected) in [
+        (
+            include_str!("compatibility/reject/using_assignment.csxx"),
+            "CSXX2010",
+        ),
+        (
+            include_str!("compatibility/reject/using_type.csxx"),
+            "CSXX2003",
+        ),
+        ("using var x = 1;", "CSXX2003"),
+        (
+            "using System.IO; await using var x = new MemoryStream();",
+            "automatic disposal",
+        ),
+        (
+            "using System.IO; File.WriteAllBytes(\"x\", new int[1]);",
+            "CSXX2003",
+        ),
+        ("using System.IO; File.OpenRead().Close();", "CSXX2008"),
+        (
+            "using System.IO; var f = new FileStream(\"x\", 1);",
+            "use File.OpenRead",
+        ),
+        (
+            "using System.IO; new MemoryStream().Read(new int[1], 0, 1);",
+            "CSXX2003",
+        ),
+        (
+            "using System.IO; using var f = new MemoryStream(); f.WriteByte(256);",
+            "CSXX2009",
+        ),
+    ] {
+        fs::write(root.path().join("Bad.csxx"), program).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(root.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{program}");
+        let err = String::from_utf8_lossy(&result.stderr);
+        assert!(err.contains(expected), "{program}\n{err}");
+    }
+}

@@ -12,6 +12,47 @@ fn collection_type<'a>(loc: &Loc, ty: &'a Type) -> Result<&'a str> {
 }
 
 impl<'a> Checker<'a> {
+    pub(super) fn queue_operation(
+        &mut self,
+        loc: &Loc,
+        name: &str,
+        args: &[ast::Expr],
+    ) -> Result<Expr> {
+        // The generic method signature has already checked the caller's
+        // argument type. Forward the enclosing method's out parameter so
+        // definite assignment sees the write even when the queue is empty.
+        let mut values = vec![self.this(loc)?];
+        let (op, ty) = match (name, args) {
+            ("QueuePush", [value]) => {
+                values.push(self.expr(value)?);
+                (Builtin::QueuePush, Void)
+            }
+            ("QueuePop" | "QueuePeek", [arg]) => {
+                let Some(output) = self.argument(arg)? else {
+                    bail!("{loc}: missing queue output parameter");
+                };
+                ensure!(
+                    matches!(output.ty, Type::ByRef(_, true)),
+                    "{loc}: expected queue output parameter"
+                );
+                values.push(output);
+                (
+                    Builtin::QueueRead {
+                        remove: name == "QueuePop",
+                    },
+                    Bool,
+                )
+            }
+            ("QueueClear", []) => (Builtin::QueueClear, Void),
+            ("QueueSnapshot", []) => (Builtin::QueueSnapshot, self.definition.method.ret.clone()),
+            _ => bail!("{loc}: invalid queue intrinsic '{name}'"),
+        };
+        Ok(Expr {
+            ty,
+            kind: E::Builtin(op, values),
+        })
+    }
+
     // The only callers of these primitives are compiler-supplied templates
     // in the reserved System namespace. They never enter user name lookup.
     pub(super) fn intrinsic(&mut self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {

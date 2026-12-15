@@ -1,0 +1,215 @@
+namespace System.IO;
+
+public static class File
+{
+    public static FileStream OpenRead(string path) => new FileStream(path, 0);
+    public static FileStream Create(string path) => new FileStream(path, 1);
+    public static FileStream OpenWrite(string path) => new FileStream(path, 2);
+}
+
+internal sealed class StreamHandle
+{
+    private StreamHandle() {}
+}
+
+public abstract class Stream : System.IDisposable
+{
+    public long Position { get; set; }
+    public long Length { get; protected set; }
+    public bool CanRead { get; protected set; }
+    public bool CanWrite { get; protected set; }
+    public bool CanSeek { get; protected set; }
+
+    // Reuse the one-byte buffer across calls on a single stream.
+    private byte[] scratch;
+    protected Stream() {}
+
+    protected void CheckOpen()
+    {
+        if (!CanSeek) throw new System.ObjectDisposedException("Stream");
+    }
+
+    protected void CheckBuffer(byte[] buffer, int offset, int count, bool writing)
+    {
+        if (buffer == null) throw new System.ArgumentNullException("buffer");
+        if (offset < 0 || count < 0)
+            throw new System.ArgumentOutOfRangeException("Negative offset or count.");
+        if (offset > buffer.Length - count)
+            throw new System.ArgumentException("Invalid buffer range.");
+        CheckOpen();
+        if (writing && !CanWrite) throw new System.NotSupportedException("Stream is not writable.");
+        if (!writing && !CanRead) throw new System.NotSupportedException("Stream is not readable.");
+        if (Position < 0 || Position > 9223372036854775807L - count)
+            throw new System.ArgumentOutOfRangeException("Invalid stream position.");
+    }
+
+    public abstract int Read(byte[] buffer, int offset, int count);
+    public abstract void Write(byte[] buffer, int offset, int count);
+    public abstract void Flush();
+
+    public int ReadByte()
+    {
+        if (scratch == null) scratch = new byte[1];
+        if (Read(scratch, 0, 1) == 0) return -1;
+        return scratch[0];
+    }
+
+    public void WriteByte(byte value)
+    {
+        if (scratch == null) scratch = new byte[1];
+        scratch[0] = value;
+        Write(scratch, 0, 1);
+    }
+
+    public void CopyTo(Stream destination)
+    {
+        CopyTo(destination, 81920);
+    }
+
+    public void CopyTo(Stream destination, int bufferSize)
+    {
+        if (destination == null) throw new System.ArgumentNullException("destination");
+        if (bufferSize < 1) throw new System.ArgumentOutOfRangeException("bufferSize");
+        CheckOpen();
+        if (!CanRead) throw new System.NotSupportedException("Stream is not readable.");
+        if (!destination.CanWrite) throw new System.NotSupportedException("Destination is not writable.");
+        var buffer = new byte[bufferSize];
+        int count = Read(buffer, 0, buffer.Length);
+        while (count > 0)
+        {
+            destination.Write(buffer, 0, count);
+            count = Read(buffer, 0, buffer.Length);
+        }
+    }
+
+    public virtual void Close()
+    {
+        CanRead = false;
+        CanWrite = false;
+        CanSeek = false;
+    }
+
+    public void Dispose()
+    {
+        Close();
+    }
+}
+
+public sealed class FileStream : Stream
+{
+    private StreamHandle handle;
+
+    internal FileStream(string path, int mode)
+    {
+        handle = Intrinsic.Open(path, mode);
+        Length = Intrinsic.Length(handle);
+        CanRead = mode != 2;
+        CanWrite = mode != 0;
+        CanSeek = true;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        CheckBuffer(buffer, offset, count, false);
+        int n = Intrinsic.Read(handle, buffer, offset, count, Position);
+        Position += n;
+        return n;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        CheckBuffer(buffer, offset, count, true);
+        Intrinsic.Write(handle, buffer, offset, count, Position);
+        Position += count;
+        if (count > 0 && Position > Length) Length = Position;
+    }
+
+    public override void Flush()
+    {
+        CheckOpen();
+        Intrinsic.Flush(handle);
+    }
+
+    public override void Close()
+    {
+        if (!CanSeek) return;
+        base.Close();
+        Intrinsic.Close(handle);
+    }
+}
+
+public sealed class MemoryStream : Stream
+{
+    private byte[] data;
+    private bool expandable;
+
+    public MemoryStream()
+    {
+        data = new byte[0];
+        expandable = true;
+        CanRead = true;
+        CanWrite = true;
+        CanSeek = true;
+    }
+
+    public MemoryStream(int capacity)
+    {
+        if (capacity < 0) throw new System.ArgumentOutOfRangeException("capacity");
+        data = new byte[capacity];
+        expandable = true;
+        CanRead = true;
+        CanWrite = true;
+        CanSeek = true;
+    }
+
+    public MemoryStream(byte[] buffer)
+    {
+        if (buffer == null) throw new System.ArgumentNullException("buffer");
+        data = buffer;
+        Length = buffer.Length;
+        CanRead = true;
+        CanWrite = true;
+        CanSeek = true;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        CheckBuffer(buffer, offset, count, false);
+        if (Position >= Length) return 0;
+        int n = System.Math.Min(count, (int)(Length - Position));
+        Intrinsic.Copy(data, (int)Position, buffer, offset, n);
+        Position += n;
+        return n;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        CheckBuffer(buffer, offset, count, true);
+        if (Position + count > 2147483647) throw new IOException("Stream too long.");
+        int end = (int)Position + count;
+        if (end > data.Length)
+        {
+            if (!expandable) throw new System.NotSupportedException("Buffer cannot grow.");
+            int capacity = System.Math.Max(256, end);
+            if (data.Length < 1073741824) capacity = System.Math.Max(capacity, data.Length * 2);
+            byte[] larger = new byte[capacity];
+            Intrinsic.Copy(data, 0, larger, 0, (int)Length);
+            data = larger;
+        }
+        Intrinsic.Copy(buffer, offset, data, (int)Position, count);
+        Position = end;
+        if (end > Length) Length = end;
+    }
+
+    public override void Flush()
+    {
+        CheckOpen();
+    }
+
+    public byte[] ToArray()
+    {
+        byte[] copy = new byte[(int)Length];
+        Intrinsic.Copy(data, 0, copy, 0, copy.Length);
+        return copy;
+    }
+}

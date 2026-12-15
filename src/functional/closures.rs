@@ -263,10 +263,7 @@ impl Context<'_> {
             result: ret.clone(),
             observed: None,
             vars,
-            cells: HashSet::new(),
-            shared: HashSet::new(),
-            worker_targets: HashSet::new(),
-            written: HashSet::new(),
+            captures: Captures::default(),
         };
         child.body(&mut l.body, &params)?;
         if ret == Some(Type::Void)

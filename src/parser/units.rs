@@ -137,6 +137,7 @@ impl Reader<'_> {
                 _ => bail!("{}", self.unsupported(node)),
             }
         }
+        file.top_level = super::using::scope(file.top_level)?;
         file.using_system = file.imports.iter().any(|i| i.path == "System");
         file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
         units.push(file);

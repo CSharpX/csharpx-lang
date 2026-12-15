@@ -5,6 +5,37 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## Binary file memory use in 0.16
+
+The [stream benchmark](../benchmarks/streams.py) builds the
+[FileHash CLI](../examples/FileHash/README.md) twice in Release mode.
+One build reads from `File.OpenRead`. The other wraps `File.ReadAllBytes`
+in a `MemoryStream`. Both use the same 64 KiB working buffer and checksum
+loop. The driver writes a repeating sequence of byte values 0 through 255,
+then checks every result against Python's `zlib.adler32`.
+
+Run on macOS or Linux from a source checkout.
+
+```sh
+cargo build --locked --release
+python3 benchmarks/streams.py --compiler target/release/csxx --output target/streams.json
+```
+
+Each size gets one warm-up per binary. Six measured pairs alternate the
+launch order. The driver records wall time from spawn through exit and
+per-process peak RSS from `wait4`. These are medians from one 0.16
+development build on macOS 26.6.2 arm64 with Apple Clang 21.0.0.
+
+| Input | Stream peak RSS | Whole-file peak RSS | Stream elapsed | Whole-file elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| 1 MiB | 1.55 MiB | 2.58 MiB | 3.06 ms | 3.11 ms |
+| 64 MiB | 1.55 MiB | 65.59 MiB | 74.93 ms | 81.62 ms |
+
+Peak RSS stayed flat in this streaming example. A whole-file read retains
+the entire result array. The input is likely in the host file cache, and
+other tests were running on the machine. The elapsed times include startup
+and checksum work and cannot predict cold disk throughput.
+
 ## Runtime changes
 
 - `Console.ReadLine()` holds the stream lock for one complete call. When

@@ -24,6 +24,13 @@ const JSON_TYPES: &[&str] = &[
     "System.Text.Json.JsonDocument",
     "System.Text.Json.JsonException",
 ];
+pub const DISPOSABLE: &str = "System.IDisposable";
+pub const STREAM: &str = "System.IO.Stream";
+pub const FILE_STREAM: &str = "System.IO.FileStream";
+pub const STREAM_HANDLE: &str = "System.IO.StreamHandle";
+pub const MEMORY_STREAM: &str = "System.IO.MemoryStream";
+const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREAM];
+
 pub const LISTENER: &str = "System.Net.HttpListener";
 pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
 pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
@@ -55,6 +62,8 @@ const FAULT_TYPES: &[&str] = &[
     "System.IndexOutOfRangeException",
     "System.NullReferenceException",
     "System.InvalidOperationException",
+    "System.ObjectDisposedException",
+    "System.NotSupportedException",
     "System.FormatException",
     "System.ArgumentException",
     "System.ArgumentNullException",
@@ -67,6 +76,8 @@ const FAULT_TYPES: &[&str] = &[
 
 pub fn types() -> HashSet<String> {
     [
+        "System.Byte",
+        DISPOSABLE,
         LINQ,
         GROUPING,
         ORDERED,
@@ -105,6 +116,7 @@ pub fn types() -> HashSet<String> {
         PAIR,
         LIST,
         DICTIONARY,
+        QUEUE,
         ENCODING,
         TASK,
         THREAD,
@@ -119,6 +131,7 @@ pub fn types() -> HashSet<String> {
             .iter()
             .chain(JSON_TYPES)
             .chain(LISTENER_TYPES)
+            .chain(STREAM_TYPES)
             .chain(FAULT_TYPES)
             .copied(),
     )
@@ -130,6 +143,11 @@ pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
 pub const LIST: &str = "System.Collections.Generic.List";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
+pub const QUEUE: &str = "System.Collections.Concurrent.ConcurrentQueue";
+
+pub fn is_queue(name: &str) -> bool {
+    name.split('<').next() == Some(QUEUE)
+}
 
 pub fn is_pair(name: &str) -> bool {
     name.split('<').next() == Some(PAIR)
@@ -140,6 +158,7 @@ pub fn collection(name: &str) -> bool {
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
+    let streams = STREAM_TYPES.iter().any(|name| required.contains(*name));
     let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
@@ -151,6 +170,16 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            DISPOSABLE,
+            "stdlib/Disposable.csxx",
+            include_str!("../stdlib/Disposable.csxx"),
+        ),
+        (
+            STREAM,
+            "stdlib/Stream.csxx",
+            include_str!("../stdlib/Stream.csxx"),
+        ),
         (
             LINQ,
             "stdlib/Linq.csxx",
@@ -206,11 +235,17 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             "stdlib/Dictionary.csxx",
             include_str!("../stdlib/Dictionary.csxx"),
         ),
+        (
+            QUEUE,
+            "stdlib/ConcurrentQueue.csxx",
+            include_str!("../stdlib/ConcurrentQueue.csxx"),
+        ),
     ] {
         if !(required.contains(name)
             || name == EXCEPTION && FAULT_TYPES.iter().any(|ty| required.contains(*ty))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
-            || listener && matches!(name, LISTENER | EXCEPTION)
+            || streams && matches!(name, STREAM | DISPOSABLE | EXCEPTION)
+            || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
             || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
@@ -244,11 +279,15 @@ pub enum FileOp {
     ReadLines,
     WriteLines,
     AppendLines,
+    ReadBytes,
+    WriteBytes,
 }
 
 impl FileOp {
     pub fn parse(method: &str) -> Option<Self> {
         Some(match method {
+            "ReadAllBytesAsync" => Self::ReadBytes,
+            "WriteAllBytesAsync" => Self::WriteBytes,
             "ReadAllTextAsync" => Self::ReadText,
             "WriteAllTextAsync" => Self::WriteText,
             "AppendAllTextAsync" => Self::AppendText,
@@ -260,7 +299,11 @@ impl FileOp {
     }
 
     pub fn read(self) -> bool {
-        matches!(self, Self::ReadText | Self::ReadLines)
+        matches!(self, Self::ReadText | Self::ReadLines | Self::ReadBytes)
+    }
+
+    pub fn bytes(self) -> bool {
+        matches!(self, Self::ReadBytes | Self::WriteBytes)
     }
 
     pub fn lines(self) -> bool {

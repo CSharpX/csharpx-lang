@@ -51,11 +51,14 @@ host that stays awake.
    delay and an unobserved worker whose handle is dropped before completion.
 2. The workers parse JSON and retain deferred LINQ queries across a timer
    suspension. They compute a sum, update separate slots of a shared array,
-   add to one atomic total and read and write a shared string.
+   add to one atomic total, enqueue their IDs in a shared
+   [`ConcurrentQueue<int>`](concurrent-queue.md) and read and write a shared string.
 3. After publishing updates, one worker accesses an invalid array index,
    one divides by zero and two explicitly throw. The round registers overlapping `WhenAll` and `WhenAny` groups, checks that
    the winner has completed, observes the failed group and checks that
-   every input has finished. The round also awaits every
+   every input has finished. Four consumers then drain the queue. Atomic
+   counts must show each producer ID exactly once, including IDs from
+   failed jobs, and the queue must be empty. The round also awaits every
    job twice in reverse order and checks the results, typed runtime faults
    and explicit exception messages both times. It cancels the outstanding timers,
    observes the cancellation twice and checks the `finally` counters,
@@ -63,7 +66,12 @@ host that stays awake.
 4. Once per window, the child writes its seed and checksum with
    `WriteAllLinesAsync`, then observes one `ReadAllLinesAsync` handle twice
    in a group. It checks the identity and contents of the result arrays.
-   All I/O happens in the temporary directory.
+   It also writes and reads a six-byte record containing the seed, checksum,
+   a zero byte and high-bit bytes with `WriteAllBytesAsync` and
+   `ReadAllBytesAsync`. A second read with `File.OpenRead` copies the file
+   to a growing `MemoryStream` in two-byte chunks. Both reads must match
+   the original record. The `using` scopes dispose both streams before the
+   child replies. All I/O happens in the temporary directory.
 5. The driver checks the returned seed and checksum against an independent
    Python calculation. It cycles through 31 seeds and reports progress every
    30 seconds. Throughput varies with timer resolution and host load.

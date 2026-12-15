@@ -75,9 +75,10 @@ impl<'a> Rewrite<'a> {
     // its final identity before the containing signature is interned.
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
-            Type::Array(element) | Type::Pointer(element) | Type::ByRef(element, _) => {
-                self.ty(loc, element)?
-            }
+            Type::Task(element)
+            | Type::Array(element)
+            | Type::Pointer(element)
+            | Type::ByRef(element, _) => self.ty(loc, element)?,
             Type::Struct(name) => {
                 if let Some(i) = self.params.iter().position(|p| p == name) {
                     *ty = self.types[i].clone();
@@ -256,7 +257,12 @@ impl<'a> Rewrite<'a> {
                     self.expr(arg)?;
                 }
                 if (crate::stdlib::collection(self.class)
-                    || self.class == crate::stdlib::HTTP_CLIENT)
+                    || matches!(
+                        self.class,
+                        crate::stdlib::HTTP_CLIENT
+                            | crate::stdlib::JSON_ELEMENT
+                            | crate::stdlib::JSON_SERIALIZER
+                    ))
                     && name.starts_with("Intrinsic.")
                 {
                     return Ok(());
@@ -286,6 +292,14 @@ impl<'a> Rewrite<'a> {
                 }
                 let id = self.expansion.generic_method(loc, owner, method, arity)?;
                 if let E::GenericCall(name, types, args) = &mut expr.kind {
+                    if name == "System.Text.Json.JsonSerializer.Deserialize" {
+                        for ty in types.iter_mut() {
+                            self.ty(loc, ty)?;
+                        }
+                        let suffix = json_target(loc, types, self.expansion)?;
+                        expr.kind = E::Call(format!("{name}{suffix}"), mem::take(args));
+                        return Ok(());
+                    }
                     let id = id.ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2014: unknown generic method '{name}'")
                     })?;
@@ -317,4 +331,42 @@ impl<'a> Rewrite<'a> {
         }
         Ok(())
     }
+}
+
+// Specialize just the supported JSON contracts. Guessing a layout for an
+// arbitrary class here would bypass its constructors and access checks.
+fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String> {
+    let [ty] = args else {
+        bail!("{loc}: error CSXX2023: Deserialize requires one type argument");
+    };
+    let (value, suffix) = match ty {
+        Type::Array(item) => (item.as_ref(), "Array"),
+        _ => (ty, ""),
+    };
+    let dictionary = |name: &str, item: Type| {
+        suffix.is_empty()
+            && expansion
+                .type_templates
+                .get(crate::stdlib::DICTIONARY)
+                .is_some_and(|&id| {
+                    expansion
+                        .instances
+                        .get(&(id, vec![Type::String, item]))
+                        .is_some_and(|resolved| resolved == name)
+                })
+    };
+    let name = match value {
+        Type::Bool => "Boolean",
+        Type::Int => "Int32",
+        Type::Long => "Int64",
+        Type::Double => "Double",
+        Type::String => "String",
+        Type::Class(name) if name == crate::stdlib::JSON_ELEMENT => "Element",
+        Type::Class(name) if dictionary(name, Type::String) => "StringDictionary",
+        Type::Class(name) if dictionary(name, Type::Class(crate::stdlib::JSON_ELEMENT.into())) => {
+            "ElementDictionary"
+        }
+        _ => bail!("{loc}: error CSXX2023: unsupported JSON type '{ty}'"),
+    };
+    Ok(format!("{name}{suffix}"))
 }

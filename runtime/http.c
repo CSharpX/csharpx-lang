@@ -146,6 +146,16 @@ done:
 #else
 #include <curl/curl.h>
 
+// This translation unit is only linked into HTTP programs. Initialize curl
+// before main can start workers. Register cleanup before the heap's exit
+// handler so all outstanding requests have joined by the time cleanup runs.
+static CURLcode http_init_status;
+__attribute__((constructor)) static void http_init(void) {
+    http_init_status = curl_global_init(CURL_GLOBAL_DEFAULT);
+    if (http_init_status == CURLE_OK && atexit(curl_global_cleanup) != 0)
+        FAIL("cannot register HTTP cleanup");
+}
+
 static size_t http_write(char *data, size_t width, size_t count, void *context) {
     if (width && count > SIZE_MAX / width) return 0;
     size_t size = width * count;
@@ -153,7 +163,7 @@ static size_t http_write(char *data, size_t width, size_t count, void *context) 
 }
 
 static void http_send(Text *url, Text *payload, Text *header, int timeout, HttpResponse *result) {
-    CURLcode code = curl_global_init(CURL_GLOBAL_DEFAULT);
+    CURLcode code = http_init_status;
     if (code != CURLE_OK) {
         result->error = "Could not initialize libcurl.";
         return;
@@ -208,7 +218,6 @@ done:
     if (code != CURLE_OK && !result->error) result->error = curl_easy_strerror(code);
     if (client) curl_easy_cleanup(client);
     curl_slist_free_all(headers);
-    curl_global_cleanup();
 }
 #endif
 

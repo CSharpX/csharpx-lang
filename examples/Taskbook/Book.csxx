@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 
 public class CommandError : Exception
 {
@@ -144,5 +145,12 @@ public sealed class Summary
     public string Display() => Open + " open, " + Done + " done, " + Archived + " archived";
 
     // Only counts leave the machine, even if a title contains sensitive text.
-    public string Json() => "{\"open\":" + Open + ",\"done\":" + Done + ",\"archived\":" + Archived + "}";
+    public string Json()
+    {
+        var counts = new Dictionary<string, JsonElement>();
+        counts["open"] = JsonSerializer.SerializeToElement(Open);
+        counts["done"] = JsonSerializer.SerializeToElement(Done);
+        counts["archived"] = JsonSerializer.SerializeToElement(Archived);
+        return JsonSerializer.Serialize(counts);
+    }
 }

@@ -7,6 +7,14 @@ use crate::stdlib;
 use anyhow::{Result, bail, ensure};
 use std::collections::HashSet;
 
+fn path(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        E::Name(n) => Some(n.clone()),
+        E::Member(base, member) => Some(format!("{}.{}", path(base)?, member)),
+        _ => None,
+    }
+}
+
 fn qualify(scope: &str, name: &str) -> String {
     if scope.is_empty() {
         name.to_owned()
@@ -26,9 +34,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let builtin_types = stdlib::types();
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
+        "System.Threading".to_owned(),
+        "System.Threading.Tasks".to_owned(),
         "System.Net".to_owned(),
         "System.Net.Http".to_owned(),
         "System.Text".to_owned(),
+        "System.Text.Json".to_owned(),
         "System.Collections".to_owned(),
         "System.Collections.Generic".to_owned(),
     ]);
@@ -207,10 +218,20 @@ impl Resolver<'_> {
                     }
                     *name = resolved;
                 }
+                let task = name == stdlib::TASK;
                 if let Type::Generic(_, args) = ty {
-                    for arg in args {
+                    for arg in args.iter_mut() {
                         self.ty(loc, arg)?;
                     }
+                    if task {
+                        ensure!(
+                            args.len() == 1,
+                            "{loc}: error CSXX2024: Task<T> requires one type argument"
+                        );
+                        *ty = Type::Task(Box::new(args.pop().unwrap()));
+                    }
+                } else if task {
+                    *ty = Type::Task(Box::new(Type::Void));
                 }
             }
             Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => self.ty(loc, item)?,
@@ -307,13 +328,6 @@ impl Resolver<'_> {
     // Built-in read-only properties are immutable typed values. Respect
     // local variables and user types that shadow the imported short names.
     fn builtin_property(&mut self, loc: &Loc, owner: &Expr, name: &str) -> Result<Option<E>> {
-        fn path(expr: &Expr) -> Option<String> {
-            match &expr.kind {
-                E::Name(n) => Some(n.clone()),
-                E::Member(base, member) => Some(format!("{}.{}", path(base)?, member)),
-                _ => None,
-            }
-        }
         if !matches!(name, "Get" | "Post" | "UTF8") {
             return Ok(None);
         }
@@ -408,9 +422,27 @@ impl Resolver<'_> {
                     } else if self.values.iter().any(|scope| scope.contains(first)) {
                         e.qualifier = Some(Qualifier::Value);
                     } else if let Some(resolved) = self.lookup(loc, owner)? {
+                        if resolved.starts_with("System.") {
+                            self.required.insert(resolved.clone());
+                        }
                         e.qualifier = Some(Qualifier::Type(owner.into()));
                         *name = format!("{resolved}.{method}");
                     }
+                }
+                // Resolve a named method group through ordinary overload and access
+                // checks. Only its worker wrapper will invoke the selected method.
+                if name == "System.Threading.Tasks.Task.Run"
+                    && matches!(e.qualifier, Some(Qualifier::Type(_)))
+                {
+                    let [target] = args.as_mut_slice() else {
+                        bail!("{loc}: error CSXX2024: Task.Run expects one method group");
+                    };
+                    let Some(method) = path(target) else {
+                        bail!(
+                            "{loc}: error CSXX2024: Task.Run expects a named static method, without parentheses"
+                        );
+                    };
+                    target.kind = E::Call(method, vec![]);
                 }
                 for arg in args {
                     self.expr(arg)?;

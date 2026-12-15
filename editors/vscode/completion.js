@@ -8,7 +8,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const library = ['Collections.txt', 'System.txt', 'Http.txt'].flatMap(filename => {
+const library = ['Collections.txt', 'System.txt', 'Http.txt', 'Json.txt', 'Tasks.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -29,10 +29,12 @@ const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe public protected private internal static extern abstract virtual override sealed ' +
     'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
-    'continue new var int long float double bool string true false null';
+    'continue new var int long float double bool string true false null async await';
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct']]);
 const aliases = new Map([['string', 'System.String'], ['int', 'System.Int32'], ['long', 'System.Int64']]);
 const primitiveTypes = new Set(aliases.values());
+const taskNamespace = 'System.Threading.Tasks';
+const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
 const globals = [
     ...keywords.split(' ').map(word => item(word, 'Keyword', 'CSharpX keyword')),
     item('System', 'Module', 'Namespace'),
@@ -54,27 +56,43 @@ function member(row, parametersOfOwner, args) {
     if (row.kind === 'field' || row.kind === 'property') {
         return { ...item(row.name, row.kind === 'field' ? 'Field' : 'Property', type), symbol: row, type };
     }
-    const params = row.params?.map(p => ({ name: p.name, type: specialize(p.type, parametersOfOwner, args) }));
+    const params = row.params?.map(p => ({
+        name: p.name, type: specialize(p.type, parametersOfOwner, args).replace(/,\s*/g, ', ')
+    }));
     const signature = params?.map(p => p.type + ' ' + p.name).join(', ') ?? '...';
     const indexer = row.kind === 'indexer';
     const dispatch = row.dispatch && row.dispatch !== 'normal' ? row.dispatch + ' ' : '';
-    const detail = dispatch + type + ' ' + row.name + parameters(row) +
+    const detail = dispatch + (row.async ? 'async ' : '') + type + ' ' + row.name + parameters(row) +
         (indexer ? '[' + signature + ']' : '(' + signature + ')');
     return { ...item(row.name, indexer ? 'Indexer' : 'Method', detail), symbol: row, type, params };
 }
 
 function insert(entries, entry) {
     const prior = entries.get(entry.label);
-    if (prior?.kind === 'Method' && entry.kind === 'Method') {
+    if (prior?.kind === entry.kind && (entry.kind === 'Method' || entry.kind === 'Indexer')) {
         (prior.overloads ||= []).push(entry);
     } else {
         entries.set(entry.label, entry);
     }
 }
 
+// Deserialize<T>(json) and Deserialize(json) have identical parameter lists.
+// Resolve explicit method type arguments before ranking the value arguments.
+function overloads(entry, generic, args = []) {
+    const options = [entry, ...(entry.overloads || [])];
+    if (entry.workerType && args.length === 1) {
+        const result = entry.workerType(args[0]);
+        if (result) return options.filter(option => Boolean(option.symbol.typeParams.length) === (result !== 'void'));
+    }
+    if (!generic || entry.kind !== 'Method') return options;
+    const arity = splitType(generic)[1].length;
+    const matching = options.filter(option => option.symbol?.typeParams?.length === arity);
+    return matching.length ? matching : options;
+}
+
 // Read a receiver backwards. Skip balanced argument lists without evaluating
 // them so that box.Read().Value and new Box<string>(value).Value both work.
-function chain(text) {
+function chain(text, depth = 0) {
     let end = text.length;
     const parts = [];
     function skipSpace() {
@@ -96,14 +114,23 @@ function chain(text) {
     while (end > 0) {
         let indexed = 0;
         while (group('[', ']')) indexed++;
-        const called = Boolean(group('(', ')'));
+        const call = group('(', ')');
         const generic = group('<', '>');
         skipSpace();
         const name = text[end - 1] === '"' ? '"' :
             /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]+$/u.exec(text.slice(0, end))?.[0];
+        // An awaited result can itself be indexed or used as a receiver.
+        // A method call accepting "await ..." as an argument keeps its own type.
+        if ((!name || name === 'return') && depth < 16 && /^\(\s*await\s+/.test(call)) {
+            const inner = chain(call.slice(1, -1).replace(/^\s*await\s+/, ''), depth + 1);
+            if (!inner.length || inner[0].start) return [];
+            inner[0].start = end;
+            inner.at(-1).indicesAfterAwait = indexed;
+            return inner.concat(parts.reverse());
+        }
         if (!name) break;
         end -= name.length;
-        parts.push({ name, indexed, called, generic, start: end });
+        parts.push({ name, indexed, called: Boolean(call), argument: call.slice(1, -1), generic, start: end });
         skipSpace();
         if (text[end - 1] !== '.') break;
         end--;
@@ -111,7 +138,7 @@ function chain(text) {
     return parts.reverse();
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding } = {}) {
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall } = {}) {
     const types = new Map();
     const namespaces = new Map();
     const visible = new Map(globals.map(entry => [entry.label, entry]));
@@ -158,7 +185,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             return pair + '<' + args.join(', ') + '>';
         }
         const index = owner.members.find(row => row.kind === 'indexer');
-        return index && specialize(index.type, owner.row.typeParams, args);
+        return index && resultType(specialize(index.type, owner.row.typeParams, args), index);
+    }
+
+    function indexedType(type, count, namespace) {
+        for (let i = 0; type && i < count; i++) type = elementType(type, namespace);
+        return type;
     }
 
     function entriesFor(type, namespace, instance, index = false, throughBase = false) {
@@ -170,8 +202,10 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             for (const row of owner.members) {
                 if ((row.kind === 'indexer') !== index) continue;
                 if (instance !== undefined && (row.instance ?? row.kind !== 'method') !== instance) continue;
+                if (isTask(owner.row) && row.name === 'Result' && !args.length) continue;
                 if (!accessible(row, owner, family, throughBase)) continue;
                 const entry = member(row, owner.row.typeParams, args);
+                if (isTask(owner.row) && row.name === 'Run') entry.workerType = workerType;
                 // The nearest override wins, while distinct overloads remain visible.
                 const key = JSON.stringify([entry.label, row.typeParams?.length || 0, entry.params?.map(p => p.type)]);
                 if (seen.has(key)) continue;
@@ -196,6 +230,24 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         return first && { ...first, overloads };
     }
 
+    function workerMethod(entry) {
+        if (entry?.kind !== 'Method') return;
+        return [entry, ...(entry.overloads || [])].find(({ type, symbol, params }) => {
+            if (!symbol || symbol.instance || symbol.async || symbol.external || symbol.typeParams?.length || params?.length) return false;
+            const owner = resolve(splitType(type)[0], symbol.namespace)?.row;
+            return !type.endsWith('*') && owner?.kind !== 'struct' && !isTask(owner);
+        });
+    }
+
+    // Task.Run accepts a named static method, without an invocation or capture.
+    function workerType(argument) {
+        if (!/^\s*[@\p{L}_][\p{L}\p{N}_]*(?:\s*\.\s*[@\p{L}_][\p{L}\p{N}_]*)*\s*$/u.test(argument)) return;
+        const parts = chain(argument);
+        const name = parts.pop().name;
+        const method = workerMethod(follow(parts).entries.get(name));
+        if (method) return resultType(method.type, method.symbol);
+    }
+
     function follow(parts, index = false) {
         let entries = visible;
         let type, path = '';
@@ -204,7 +256,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             const { name, indexed, called, generic } = part;
             path = qualify(path, name);
             const builtin = members.get(path.replace(/^System\.(?:IO\.)?/, ''));
-            const current = name === '"' ? { type: 'string' } : entries.get(name);
+            let current = name === '"' ? { type: 'string' } : entries.get(name);
             if (builtin && !current?.symbol) {
                 entries = new Map(builtin.map(entry => [entry.label, entry]));
                 if (path === 'System') {
@@ -220,15 +272,24 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             const alias = current.kind === 'Keyword' && aliases.get(name);
             const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct';
             if (current.kind === 'Method' && !called) return missing;
+            if (generic && current.overloads) current = overloads(current, generic)[0];
             if (!alias && !current.type && current.kind !== 'Variable') return missing;
             type = alias || current.type || current.detail;
             if (generic && isType) type += generic;
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
             }
-            type = resultType(type, current.symbol);
-            for (let i = 0; i < indexed; i++) {
-                type = elementType(type, current.symbol?.namespace);
+            if (current.workerType) {
+                const result = current.workerType(part.argument);
+                if (!result) return missing;
+                type = result === 'void' ? 'Task' : 'Task<' + result + '>';
+            }
+            type = indexedType(resultType(type, current.symbol), indexed, current.symbol?.namespace);
+            if (!type) return missing;
+            if (part.indicesAfterAwait !== undefined) {
+                const [task, args] = splitType(type);
+                if (!isTask(resolve(task, current.symbol?.namespace)?.row) || args.length !== 1) return missing;
+                type = indexedType(args[0], part.indicesAfterAwait, current.symbol?.namespace);
                 if (!type) return missing;
             }
             const items = entriesFor(type, current.symbol?.namespace, !isType || called,
@@ -266,27 +327,40 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 const method = follow(parts).entries.get(name);
                 if (method?.params) {
                     const values = argumentsAt(buffer.source, buffer.code, call.open);
-                    const options = [method, ...(method.overloads || [])];
+                    const options = overloads(method, call.generic);
                     const selected = options[bestOverload(options, values, buffer.locals)];
                     const index = argumentsAt(buffer.source, buffer.code, call.open, row.offset).length - 1;
                     const param = selected.params[index]?.type;
                     if (param?.startsWith('out ')) {
-                        type = specialize(param.slice(4), selected.symbol.typeParams, splitType(call.generic)[1]);
+                        const value = specialize(param.slice(4), selected.symbol.typeParams, splitType(call.generic)[1]);
+                        type = resultType(value, selected.symbol);
                     }
                 }
             }
         } else if (row.initializer) {
             const parts = chain(row.initializer);
             const prefix = row.initializer.slice(0, parts[0]?.start).trim();
-            if (parts.length && (!prefix || (prefix === 'new' && parts.some(part => part.called)))) {
+            const awaited = /^await\b/.test(prefix);
+            const rest = awaited ? prefix.slice('await'.length).trim() : prefix;
+            if (parts.length && (!rest || (rest === 'new' && parts.some(part => part.called)))) {
+                if (awaited) parts.at(-1).indicesAfterAwait = 0;
                 const result = follow(parts).type;
                 if (result) type = row.iteration ? elementType(result, buffer.namespace, true) || type : result;
             }
         }
+        // The same inferred local type participates in overload ranking.
+        row.type = type;
         visible.set(row.name, { ...item(row.name, 'Variable', type), type, symbol: row });
     }
     const parts = receiver ? chain(receiver) : [];
+    if (receiver && !parts.length) return [];
     const result = [...follow(parts, indexer).entries.values()];
+    if (runCall) {
+        const target = chain(buffer.code.slice(0, runCall.end));
+        if (target.pop()?.name === 'Run' && follow(target).entries.get('Run')?.workerType) {
+            return result.flatMap(entry => ['Module', 'Class', 'Struct'].includes(entry.kind) ? entry : workerMethod(entry) || []);
+        }
+    }
     if (!constructing) return result;
     return result.flatMap(entry => {
         if (entry.kind === 'Module') return entry;
@@ -305,7 +379,8 @@ function lookup(buffer, offset, project, exact) {
     const receiver = left.endsWith('.') ? left.slice(0, -1).trimEnd() : undefined;
     const constructing = /\bnew(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left);
     const overriding = !exact && !receiver && /\boverride(?:\s+[\p{L}\p{N}_@.<>[\],]+)?$/u.test(left);
-    let entries = candidates(buffer, project, receiver, { constructing, overriding });
+    const runCall = /\bRun\s*\([@\p{L}\p{N}_.\s]*$/u.test(left) && activeCall(buffer.code, offset);
+    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
             (e.kind === 'Class' && e.symbol && e.label !== buffer.owner && !e.symbol.sealed && !e.symbol.static));
@@ -338,14 +413,18 @@ function definition(source, offset, project = []) {
     if (!buffer) return;
     if (buffer.code[offset] === '[') {
         const target = indexer(buffer, offset, project);
-        if (target) return target.symbol;
+        if (target) {
+            const options = overloads(target);
+            const args = argumentsAt(source, buffer.code, offset);
+            return options[bestOverload(options, args, buffer.locals)].symbol;
+        }
     }
     const [entry] = lookup(buffer, offset, project, true);
     if (!entry?.overloads?.length) return entry?.symbol;
-    const suffix = /^[@\p{L}\p{N}_]*\s*(?:<[^;()]+>\s*)?\(/u.exec(buffer.code.slice(offset));
+    const suffix = /^[@\p{L}\p{N}_]*\s*(?:(<[^;()]+>)\s*)?\(/u.exec(buffer.code.slice(offset));
     if (!suffix) return entry.symbol;
     const args = argumentsAt(source, buffer.code, offset + suffix[0].length - 1);
-    const options = [entry, ...entry.overloads];
+    const options = overloads(entry, suffix[1], args);
     return options[bestOverload(options, args, buffer.locals)].symbol;
 }
 
@@ -359,7 +438,7 @@ function signatureHelp(source, offset, project = []) {
     if (!entry?.params) return null;
     const values = argumentsAt(source, buffer.code, call.open, offset);
     const types = splitType(call.generic)[1];
-    const options = [entry, ...(entry.overloads || [])];
+    const options = overloads(entry, call.generic, values);
     const signatures = options.map(option => {
         const names = option.typeParams || option.symbol?.typeParams;
         const label = specialize(option.detail, names, types);

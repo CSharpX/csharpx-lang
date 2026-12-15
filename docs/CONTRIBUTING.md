@@ -69,6 +69,17 @@ Windows source debugging remain open.
 
 ## Verify your change
 
+The native task harness can also run separately on Linux and macOS.
+It exercises discarded jobs, nested workers, roots, exception ownership
+and runtime shutdown. Run the two instrumentation modes separately.
+
+```sh
+python3 tools/verify_tasks.py --sanitize address
+python3 tools/verify_tasks.py --sanitize thread
+```
+
+Run the project checks with the development compiler.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings

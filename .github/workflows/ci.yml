@@ -44,6 +44,12 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Run unit and native integration tests
         run: cargo test --locked
+      - name: Check native task ownership under ASan and UBSan
+        if: runner.os == 'Linux'
+        run: python3 tools/verify_tasks.py --sanitize address
+      - name: Check native task synchronization under TSan
+        if: runner.os == 'macOS'
+        run: python3 tools/verify_tasks.py --sanitize thread
       - name: Test editor integration and language server
         run: |
           export CSXX_TEST_COMPILER=target/debug/csxx

@@ -1,10 +1,10 @@
-# CSharpX 0.7 preview language guide
+# CSharpX 0.8 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
 ## Programs
 
-An executable has one entry point. Put top-level statements in one source file or define a static `Main` that returns `void` or `int`. A named entry point takes zero parameters or one `string[]`. Top-level statements see an implicit `string[] args`. Both forms exclude the executable name.
+An executable has one entry point. Put top-level statements in one source file or define a static `Main` that returns `void` or `int`. An `async` entry point returns `Task` or `Task<int>`. A named entry point takes zero parameters or one `string[]`. Top-level statements see an implicit `string[] args`. Both forms exclude the executable name.
 
 ```csharp
 using System;
@@ -24,7 +24,7 @@ class Program
 }
 ```
 
-Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Asynchronous methods are outside the subset.
+Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Static `async` methods can start [native tasks](tasks.md).
 
 Declare one local at a time. Use `var` when the initializer determines a concrete type. An explicitly typed local can start without an initializer, as in `int count;`. Assign it on every reachable path before reading it. The checker tracks whole locals, so assign an entire struct before using its fields.
 
@@ -306,9 +306,17 @@ This prints `#12 Publish release`. The operations below preserve embedded NUL by
 
 `int.TryParse(text, out value)` and `long.TryParse(text, out value)` accept signed decimal integers with optional surrounding ASCII whitespace. They return `false` and assign zero on null, malformed input, embedded NUL or overflow. They support the same `out` declarations and storage checks as user methods.
 
+## JSON
+
+Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigate a document, `JsonSerializer.Deserialize<int[]>(text)` to read a typed array or `JsonSerializer.Serialize(value)` to produce JSON. Catch `JsonException` for malformed input and invalid element access. The [JSON guide](json.md) lists supported types, read-only indexers, duplicate key behavior and limits.
+
+## Native tasks
+
+Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments. `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
+
 ## HTTP client
 
-Import `System.Net.Http` to make synchronous requests. The [Http example](../examples/Http/Program.csxx) accepts a URL and an optional JSON string. This example expects the destination in `args[0]`.
+Import `System.Net.Http` to make synchronous or worker-backed requests. The [Http example](../examples/Http/Program.csxx) accepts a URL and an optional JSON string. This example expects the destination in `args[0]`.
 
 ```csharp
 using System;
@@ -339,13 +347,14 @@ catch (HttpRequestException error)
 - `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET has no body and POST requires a non-null string.
 - `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
 - Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
-- `TimeoutMilliseconds` must be positive and defaults to 30000. libcurl uses a whole-request timeout. WinHTTP applies timeouts by phase and limits response reads by a deadline. The preview has no asynchronous requests, streaming, custom headers or automatic retries by CSharpX.
+- `TimeoutMilliseconds` must be positive and defaults to 30000. libcurl uses a whole-request timeout. WinHTTP applies timeouts by phase and limits response reads by a deadline. The preview has no streaming, custom headers or automatic retries by CSharpX.
+- `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. They copy the request data and run the blocking transport on a worker. See the [concurrent HTTP example](tasks.md#http-and-json).
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 
 ## Storage and native calls
 
-Locals have function storage. A single-threaded, nonmoving mark-and-sweep collector manages dynamic strings, arrays and class instances, including cyclic graphs. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
+Locals have function storage. Each thread owns a nonmoving mark-and-sweep heap for dynamic strings, arrays, task handles and class instances, including cyclic graphs. The runtime transfers reachable results and exceptions after a worker finishes. String literals reside in read-only storage. Allocation requests a collection once the heap crosses its threshold. The runtime handles pending requests at the next loop header that can allocate, including through callees. Local reference slots can keep objects live until the function returns. Straight-line code and recursion without such a loop may grow the heap until a later collection or process exit.
 
 ```csharp
 int count = 41;

@@ -105,6 +105,18 @@ The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
+## Process JSON and launch concurrent tasks
+
+```
+{command} run examples/Json
+{command} run examples/Async --release
+```
+
+The first program summarizes a JSON task list. The second starts two workers,
+then waits for their results and prints a combined stock change of 18.
+See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
+file inputs and the concurrency limits in this preview.
+
 ## Use Taskbook and the HTTP client
 
 ```
@@ -220,6 +232,8 @@ def main():
         files[f"stdlib/{path.name}"] = path
     files.update({
         "LICENSE": ROOT / "LICENSE",
+        "docs/json.md": ROOT / "docs/json.md",
+        "docs/tasks.md": ROOT / "docs/tasks.md",
         "docs/language.md": ROOT / "docs/language.md",
         "docs/packages.md": ROOT / "docs/packages.md",
         "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(

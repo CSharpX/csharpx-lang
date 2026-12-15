@@ -20,6 +20,7 @@ mod numbers;
 mod objects;
 mod overloads;
 mod references;
+mod tasks;
 mod test_runner;
 use overloads::Receiver;
 
@@ -33,8 +34,11 @@ impl Type {
     pub fn floating(&self) -> bool {
         matches!(self, Float | Double)
     }
-    fn reference(&self) -> bool {
-        matches!(self, Type::Array(_) | Type::String | Type::Class(_))
+    pub fn reference(&self) -> bool {
+        matches!(
+            self,
+            Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
+        )
     }
     fn printable(&self) -> bool {
         self.numeric() || matches!(self, Bool | Type::String | Null)
@@ -44,6 +48,8 @@ impl Type {
 impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Type::Task(result) if **result == Void => "Task",
+            Type::Task(result) => return write!(f, "Task<{result}>"),
             Void => "void",
             Bool => "bool",
             Int => "int",
@@ -123,6 +129,7 @@ pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
                 using_system: file.using_system,
                 using_io: file.using_io,
                 method: Method {
+                    is_async: false,
                     loc: file.loc.clone(),
                     name: "<entry>".into(),
                     dispatch: ast::Dispatch::Normal,
@@ -182,6 +189,7 @@ pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
     let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
         let m = &def.method;
+        tasks::validate_method(m)?;
         let key = (def.class.as_str(), m.name.as_str());
         let params = m
             .params
@@ -238,7 +246,7 @@ pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
         }
         Mode::Application => ensure!(
             entry.is_some(),
-            "error CSXX2001: expected top-level statements or a static void/int Main with zero arguments or string[]"
+            "error CSXX2001: expected top-level statements or a static void/int Main or async Task/Task<int> Main with zero arguments or string[]"
         ),
         Mode::Library => ensure!(
             entry.is_none(),
@@ -246,6 +254,7 @@ pub fn check(mut files: Vec<ast::File>, mode: Mode) -> Result<Program> {
         ),
     }
     Ok(Program {
+        tasks: classes.contains(crate::stdlib::TASK),
         entry,
         functions,
         structs,
@@ -346,7 +355,7 @@ impl<'a> Checker<'a> {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
         ensure!(
-            method.external || method.ret == Void || terminated,
+            method.external || method.result() == &Void || terminated,
             "{}: error CSXX2004: not all paths in '{}' return a value",
             method.loc,
             method.name
@@ -359,7 +368,7 @@ impl<'a> Checker<'a> {
         let function = Function {
             source: Some((name, method.loc.clone())),
             external: method.external.then(|| method.name.clone()),
-            ret: method.ret.clone(),
+            ret: method.result().clone(),
             param_count: method.params.len() + usize::from(method.instance),
             locals: checker.locals,
             body,
@@ -527,7 +536,7 @@ impl<'a> Checker<'a> {
                     "{loc}: error CSXX2022: control cannot leave a finally block"
                 );
                 terminated = true;
-                let ret = self.definition.method.ret.clone();
+                let ret = self.definition.method.result().clone();
                 ensure!(
                     value.is_some() == (ret != Void),
                     "{loc}: error CSXX2004: return does not match '{ret}'"
@@ -563,15 +572,16 @@ impl<'a> Checker<'a> {
 
     fn statement_expr(&mut self, expr: &ast::Expr) -> Result<Expr> {
         ensure!(
-            matches!(
-                &expr.kind,
-                A::Assign(..)
-                    | A::Increment(..)
-                    | A::Call(..)
-                    | A::Invoke(..)
-                    | A::NewInstance(..)
-                    | A::CollectionInit(..)
-            ),
+            matches!(&expr.kind, A::Unary(op, _) if op == "await")
+                || matches!(
+                    &expr.kind,
+                    A::Assign(..)
+                        | A::Increment(..)
+                        | A::Call(..)
+                        | A::Invoke(..)
+                        | A::NewInstance(..)
+                        | A::CollectionInit(..)
+                ),
             "{}: error CSXX2006: expected an assignment, increment, decrement or call",
             expr.loc
         );
@@ -622,6 +632,13 @@ impl<'a> Checker<'a> {
             A::Invoke(base, name, args) => {
                 let receiver = self.expr(base)?;
                 self.invoke(loc, receiver, name, args, matches!(base.kind, A::Base))
+            }
+            A::Unary(op, arg) if op == "await" => {
+                ensure!(
+                    self.definition.method.is_async || self.definition.class.is_empty(),
+                    "{loc}: error CSXX2024: await requires an async method or top-level statements"
+                );
+                tasks::wait(loc, self.expr(arg)?, false)
             }
             A::Unary(op, arg) => {
                 if matches!(op.as_str(), "&" | "*") {
@@ -737,7 +754,7 @@ impl<'a> Checker<'a> {
                 receiver = self.member(loc, receiver, part)?;
             }
             ensure!(
-                matches!(receiver.ty, Type::Class(_) | Type::String),
+                matches!(receiver.ty, Type::Class(_) | Type::String | Type::Task(_)),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );
@@ -758,6 +775,13 @@ impl<'a> Checker<'a> {
         {
             return Ok(result);
         }
+        if matches!(qualifier, Some(ast::Qualifier::Type(_))) {
+            match name {
+                "System.Threading.Tasks.Task.Run" => return self.task_run(loc, args),
+                "System.Threading.Thread.Sleep" => return self.sleep(loc, args),
+                _ => {}
+            }
+        }
         let key = explicit.unwrap_or((class, name));
         let receiver = if explicit.is_none() && self.definition.method.instance {
             Receiver::Either
@@ -765,6 +789,9 @@ impl<'a> Checker<'a> {
             Receiver::Static
         };
         let (index, method, args) = self.resolve_call(loc, key, receiver, args)?;
+        if method.is_async {
+            return tasks::spawn(loc, index, method.result().clone(), args);
+        }
         let kind = if method.instance {
             E::InstanceCall(index, Box::new(self.this(loc)?), args)
         } else {

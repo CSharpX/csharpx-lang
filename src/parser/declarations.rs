@@ -6,6 +6,7 @@ use tree_sitter::Node;
 
 #[derive(Default)]
 struct Modifiers {
+    is_async: bool,
     access: Access,
     is_static: bool,
     abstract_class: bool,
@@ -59,6 +60,7 @@ impl Reader<'_> {
                 {
                     flags.is_static = true
                 }
+                "async" if kind == "method_declaration" && !flags.is_async => flags.is_async = true,
                 "extern" if kind == "method_declaration" && !flags.external => {
                     flags.external = true
                 }
@@ -348,7 +350,7 @@ impl Reader<'_> {
         for p in named(list) {
             match parts(p).as_slice() {
                 [ty, id] if p.kind() == "parameter" => {
-                    params.push((self.loc(*id), self.ty(*ty, false)?, self.ident(*id)?))
+                    params.push((self.loc(*id), self.ty(*ty, false)?, self.local_name(*id)?))
                 }
                 [modifier, ty, id]
                     if p.kind() == "parameter"
@@ -359,7 +361,7 @@ impl Reader<'_> {
                         Box::new(self.ty(*ty, false)?),
                         self.text(*modifier) == "out",
                     );
-                    params.push((self.loc(*id), ty, self.ident(*id)?))
+                    params.push((self.loc(*id), ty, self.local_name(*id)?))
                 }
                 _ => return Err(self.unsupported(p)),
             }
@@ -384,6 +386,7 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         }
         Ok(Method {
+            is_async: false,
             dispatch: Dispatch::Normal,
             base_args: None,
             loc: self.loc(*id),
@@ -413,6 +416,11 @@ impl Reader<'_> {
         };
         let (flags, decl) = self.modifiers(node, declaration)?;
         let external = flags.external;
+        ensure!(
+            !flags.is_async || (flags.is_static && !external && flags.dispatch == Dispatch::Normal),
+            "{}: error CSXX2024: async requires a static method with a body",
+            self.loc(node)
+        );
         if external != import || external && !flags.is_static {
             bail!(
                 r#"{}: error CSXX1003: use [DllImport("__Internal")] together with static extern"#,
@@ -488,7 +496,7 @@ impl Reader<'_> {
                 };
                 let kind = if value.kind() == "throw_expression" {
                     self.throw_stmt(value)?
-                } else if ret == Type::Void {
+                } else if ret == Type::Void || (flags.is_async && matches!(ret, Type::Struct(_))) {
                     StmtKind::Expr(self.statement_expr(value)?)
                 } else {
                     StmtKind::Return(Some(self.expr(value)?))
@@ -501,6 +509,7 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(Method {
+            is_async: flags.is_async,
             dispatch: flags.dispatch,
             base_args,
             loc: self.loc(*id),

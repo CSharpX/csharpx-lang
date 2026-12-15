@@ -5,6 +5,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
+    path::Path,
     process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -134,7 +135,7 @@ fn respond(
 ) -> io::Result<()> {
     let (status, headers, body): (_, _, &[u8]) = match request.path.as_str() {
         "/in%20box?a=A%2BB&n=1" => ("201 Created", "", "saved \u{1f680}".as_bytes()),
-        "/echo" => ("200 OK", "", &request.body),
+        "/echo" | "/parallel" => ("200 OK", "", &request.body),
         "/redirect" => (
             "307 Temporary Redirect",
             "Location: /followed\r\n",
@@ -167,6 +168,7 @@ fn monitor(child: &mut Child, server: Option<TcpListener>) -> io::Result<Vec<Req
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut requests = Vec::new();
     let mut stalled = Vec::new();
+    let mut held = None;
     while child.try_wait()?.is_none() {
         if Instant::now() > deadline {
             return Err(io::Error::other("HTTP test exceeded its deadline"));
@@ -175,6 +177,17 @@ fn monitor(child: &mut Child, server: Option<TcpListener>) -> io::Result<Vec<Req
             match listener.accept() {
                 Ok((mut socket, _)) => {
                     let request = read_request(&mut socket)?;
+                    // Neither parallel POST gets a response until both bodies
+                    // have arrived. A sequential implementation would time out.
+                    if request.path == "/parallel" {
+                        if let Some((peer, previous)) = held.take() {
+                            respond(peer, &previous, &mut stalled)?;
+                            requests.push(previous);
+                        } else {
+                            held = Some((socket, request));
+                            continue;
+                        }
+                    }
                     respond(socket, &request, &mut stalled)?;
                     requests.push(request);
                     continue;
@@ -205,30 +218,34 @@ fn run(command: &mut Command, server: Option<TcpListener>) -> (Output, Vec<Reque
     (output, requests)
 }
 
+fn run_client(dir: &Path, profile: &str) -> (Output, Vec<Request>) {
+    run(
+        Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir)
+            .args(["build", "Client.csxx"])
+            .args((profile == "Release").then_some("--release")),
+        None,
+    );
+    let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    server.set_nonblocking(true).unwrap();
+    let binary = dir.join(format!("bin/{profile}/Client{EXE_SUFFIX}"));
+    run(
+        Command::new(binary)
+            .current_dir(dir)
+            .arg(server.local_addr().unwrap().to_string())
+            .env("CSXX_GC_STRESS", "1")
+            .env("NO_PROXY", "*")
+            .env("no_proxy", "*"),
+        Some(server),
+    )
+}
+
 #[test]
 fn post_get_status_and_catchable_failures_over_loopback() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("Client.csxx"), CLIENT).unwrap();
     for profile in ["Debug", "Release"] {
-        run(
-            Command::new(env!("CARGO_BIN_EXE_csxx"))
-                .current_dir(dir.path())
-                .args(["build", "Client.csxx"])
-                .args((profile == "Release").then_some("--release")),
-            None,
-        );
-        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        server.set_nonblocking(true).unwrap();
-        let binary = dir.path().join(format!("bin/{profile}/Client{EXE_SUFFIX}"));
-        let (output, requests) = run(
-            Command::new(binary)
-                .current_dir(dir.path())
-                .arg(server.local_addr().unwrap().to_string())
-                .env("CSXX_GC_STRESS", "1")
-                .env("NO_PROXY", "*")
-                .env("no_proxy", "*"),
-            Some(server),
-        );
+        let (output, requests) = run_client(dir.path(), profile);
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             concat!(
@@ -268,6 +285,107 @@ fn post_get_status_and_catchable_failures_over_loopback() {
                 "/empty"
             ]
         );
+    }
+}
+
+#[test]
+fn concurrent_json_posts_and_async_http_snapshot_the_request() {
+    let source = r#"using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+string root = "http://" + args[0];
+var first = Worker.Post(root, "one\"");
+var second = Worker.Post(root, "two\U0001F680");
+var right = await second;
+var left = await first;
+for (int i = 0; i < 20; i++) { var garbage = new string[64]; }
+Console.WriteLine(left.GetProperty("id").GetString());
+Console.WriteLine(right.GetProperty("id").GetString());
+Console.WriteLine((await second) == right);
+
+var client = new HttpClient();
+client.TimeoutMilliseconds = 5000;
+var request = new HttpRequestMessage(HttpMethod.Post, root + "/echo");
+request.Content = new StringContent("before");
+var sending = client.SendAsync(request);
+request.Content = new StringContent("after");
+client.TimeoutMilliseconds = 0;
+var response = await sending;
+Console.WriteLine(response.EnsureSuccessStatusCode().Body);
+try {
+    client.GetAsync(root);
+    return 1;
+} catch (HttpRequestException ex) { Console.WriteLine("timeout"); }
+client.TimeoutMilliseconds = 5000;
+try {
+    client.PostAsync(root, null);
+    return 2;
+} catch (HttpRequestException ex) { Console.WriteLine("content"); }
+try {
+    client.SendAsync(null);
+    return 3;
+} catch (HttpRequestException ex) { Console.WriteLine("request"); }
+var missing = await client.GetAsync(root + "/missing");
+Console.WriteLine(missing.StatusCode + ":" + missing.Body);
+try {
+    missing.EnsureSuccessStatusCode();
+    return 4;
+} catch (HttpRequestException ex) { Console.WriteLine("status"); }
+var invalid = client.GetAsync(root + "/invalid");
+HttpRequestException saved = null;
+try {
+    await invalid;
+    return 5;
+} catch (HttpRequestException ex) { saved = ex; }
+for (int i = 0; i < 20; i++) { var garbage = new string[64]; }
+try {
+    await invalid;
+    return 6;
+} catch (HttpRequestException ex) { Console.WriteLine(saved == ex); }
+return 0;
+
+static class Worker {
+    public static async Task<JsonElement> Post(string root, string id) {
+        var data = new Dictionary<string, string>();
+        data["id"] = id;
+        var content = new StringContent(JsonSerializer.Serialize(data), Encoding.UTF8, "application/json");
+        var client = new HttpClient();
+        client.TimeoutMilliseconds = 5000;
+        var response = await client.PostAsync(root + "/parallel", content);
+        return JsonDocument.Parse(response.EnsureSuccessStatusCode().Body).RootElement;
+    }
+}
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Client.csxx"), source).unwrap();
+    for profile in ["Debug", "Release"] {
+        let (output, requests) = run_client(dir.path(), profile);
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "one\"\ntwo\u{1f680}\nTrue\nbefore\ntimeout\ncontent\nrequest\n404:missing\nstatus\nTrue\n",
+            "{profile}: {requests:?}"
+        );
+        assert_eq!(requests.len(), 5, "{profile}: {requests:?}");
+        let mut bodies = Vec::new();
+        for request in &requests[..2] {
+            assert_eq!(request.method, "POST");
+            assert_eq!(request.path, "/parallel");
+            assert_eq!(request.content_type, "application/json;charset=utf-8");
+            bodies.push(std::str::from_utf8(&request.body).unwrap());
+        }
+        bodies.sort_unstable();
+        assert_eq!(bodies, [r#"{"id":"one\""}"#, "{\"id\":\"two\u{1f680}\"}"]);
+        assert_eq!(requests[2].method, "POST");
+        assert_eq!(requests[2].path, "/echo");
+        assert_eq!(requests[2].body, b"before");
+        assert_eq!(requests[3].method, "GET");
+        assert_eq!(requests[3].path, "/missing");
+        assert_eq!(requests[4].method, "GET");
+        assert_eq!(requests[4].path, "/invalid");
     }
 }
 

@@ -218,11 +218,16 @@ impl<'a> Reader<'a> {
 
     fn local_name(&self, id: Node) -> Result<String> {
         if self.text(id) == "await"
-            && std::iter::successors(id.parent(), |p| p.parent())
-                .any(|p| p.kind() == "global_statement")
+            && std::iter::successors(id.parent(), |p| p.parent()).any(|p| {
+                p.kind() == "global_statement"
+                    || (p.kind() == "method_declaration"
+                        && parts(p)
+                            .iter()
+                            .any(|n| n.kind() == "modifier" && self.text(*n) == "async"))
+            })
         {
             bail!(
-                "{}: error CSXX1003: use '@await' as a variable name in top-level statements",
+                "{}: error CSXX1003: use '@await' as a variable name in an async context",
                 self.loc(id)
             );
         }
@@ -383,16 +388,18 @@ impl<'a> Reader<'a> {
 
     fn statement_expr(&self, node: Node) -> Result<Expr> {
         let expr = self.expr(node)?;
-        if !matches!(
-            expr.kind,
-            ExprKind::Call(..)
-                | ExprKind::GenericCall(..)
-                | ExprKind::Invoke(..)
-                | ExprKind::NewInstance(..)
-                | ExprKind::CollectionInit(..)
-                | ExprKind::Assign(..)
-                | ExprKind::Increment(..)
-        ) {
+        if !matches!(&expr.kind, ExprKind::Unary(op, _) if op == "await")
+            && !matches!(
+                expr.kind,
+                ExprKind::Call(..)
+                    | ExprKind::GenericCall(..)
+                    | ExprKind::Invoke(..)
+                    | ExprKind::NewInstance(..)
+                    | ExprKind::CollectionInit(..)
+                    | ExprKind::Assign(..)
+                    | ExprKind::Increment(..)
+            )
+        {
             bail!(
                 "{}: error CSXX1003: expected a call, object creation, assignment, increment or decrement",
                 expr.loc
@@ -617,6 +624,12 @@ impl<'a> Reader<'a> {
                 self.new_array(node)?
             }
             "object_creation_expression" => self.new_struct(node)?,
+            "await_expression" => {
+                let [_, value] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                E::Unary("await".into(), self.operand(value)?)
+            }
             "prefix_unary_expression" | "postfix_unary_expression" => {
                 let prefix = node.kind() == "prefix_unary_expression";
                 let children = parts(node);

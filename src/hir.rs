@@ -3,6 +3,7 @@ pub use crate::ast::Type;
 
 #[derive(Debug)]
 pub struct Program {
+    pub tasks: bool,
     pub entry: Option<usize>,
     pub functions: Vec<Function>,
     pub structs: Vec<crate::ast::Struct>,
@@ -97,6 +98,10 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    Spawn(usize),
+    Wait,
+    Ready,
+    Sleep,
     Hash,
     Equal,
     DefaultValue,
@@ -105,6 +110,9 @@ pub enum Builtin {
     ReadLine,
     Parse,
     TryParse { bits: u8 },
+    JsonScan,
+    JsonText,
+    JsonQuote,
     HttpSend,
     Trim,
     Contains,

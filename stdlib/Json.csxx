@@ -1,0 +1,457 @@
+using System.Collections.Generic;
+
+namespace System.Text.Json;
+
+public sealed class JsonException : System.Exception
+{
+    public JsonException(string message) : base(message)
+    {
+    }
+}
+
+public sealed class JsonDocument
+{
+    public JsonElement RootElement { get; }
+
+    private JsonDocument(JsonElement root)
+    {
+        RootElement = root;
+    }
+
+    public static JsonDocument Parse(string json) => new JsonDocument(JsonElement.Parse(json));
+}
+
+public sealed class JsonElement
+{
+    // Slots are [kind, first byte, end byte, next sibling, child count].
+    // An element keeps both managed buffers alive independently of its parent.
+    private readonly string source;
+    private readonly int[] slots;
+    private readonly int offset;
+    public string ValueKind { get; }
+
+    private JsonElement(string source, int[] slots, int offset)
+    {
+        this.source = source;
+        this.slots = slots;
+        this.offset = offset;
+        int kind = slots[offset];
+        if (kind == 1)
+            ValueKind = "Object";
+        else if (kind == 2)
+            ValueKind = "Array";
+        else if (kind == 3)
+            ValueKind = "String";
+        else if (kind == 4)
+            ValueKind = "Number";
+        else if (kind == 5)
+            ValueKind = "True";
+        else if (kind == 6)
+            ValueKind = "False";
+        else
+            ValueKind = "Null";
+    }
+
+    public static JsonElement Parse(string json)
+    {
+        int[] table = Intrinsic.JsonScan(json);
+        if (table[0] <= 0)
+        {
+            string reason = "Invalid JSON";
+            if (table[0] == -1)
+                reason = "JSON nesting exceeds 64 levels";
+            if (table[0] == -2)
+                reason = "JSON index too large";
+            throw new JsonException(reason + " at byte " + table[1] + ".");
+        }
+        return new JsonElement(json, table, 0);
+    }
+
+    private void Require(string kind)
+    {
+        if (ValueKind != kind)
+        {
+            throw new JsonException("Expected " + kind + ", found " + ValueKind + ".");
+        }
+    }
+
+    private string Decode(int at) => Intrinsic.JsonText(source, slots[at + 1], slots[at + 2], 1);
+
+    public string GetRawText() => Intrinsic.JsonText(source, slots[offset + 1], slots[offset + 2], 0);
+
+    public bool TryGetProperty(string name, out JsonElement value)
+    {
+        Require("Object");
+        if (name == null)
+            throw new JsonException("Expected a property name.");
+
+        // Preserve every pair during enumeration. A lookup selects the last
+        // occurrence if several decoded names compare equal.
+        int match = -1;
+        int at = offset + 5;
+        while (at < slots[offset + 3])
+        {
+            int child = at + 5;
+            if (Decode(at) == name)
+                match = child;
+            at = slots[child + 3];
+        }
+        if (match < 0)
+        {
+            value = null;
+            return false;
+        }
+        value = new JsonElement(source, slots, match);
+        return true;
+    }
+
+    public JsonElement GetProperty(string name)
+    {
+        if (!TryGetProperty(name, out var item))
+        {
+            throw new JsonException("Missing property '" + name + "'.");
+        }
+        return item;
+    }
+
+    public string[] GetPropertyNames()
+    {
+        Require("Object");
+        string[] names = new string[slots[offset + 4]];
+        int at = offset + 5;
+        for (int i = 0; i < names.Length; i++)
+        {
+            names[i] = Decode(at);
+            at = slots[at + 5 + 3];
+        }
+        return names;
+    }
+
+    public KeyValuePair<string, JsonElement>[] EnumerateObject()
+    {
+        Require("Object");
+        var pairs = new KeyValuePair<string, JsonElement>[slots[offset + 4]];
+        int at = offset + 5;
+        for (int i = 0; i < pairs.Length; i++)
+        {
+            var item = new JsonElement(source, slots, at + 5);
+            pairs[i] = new KeyValuePair<string, JsonElement>(Decode(at), item);
+            at = slots[at + 5 + 3];
+        }
+        return pairs;
+    }
+
+    public int GetArrayLength()
+    {
+        Require("Array");
+        return slots[offset + 4];
+    }
+
+    public JsonElement GetElement(int index)
+    {
+        int length = GetArrayLength();
+        if (index < 0 || index >= length)
+            throw new JsonException("JSON array index out of range.");
+        int at = offset + 5;
+        for (int i = 0; i < index; i++)
+            at = slots[at + 3];
+        return new JsonElement(source, slots, at);
+    }
+
+    public JsonElement[] EnumerateArray()
+    {
+        var items = new JsonElement[GetArrayLength()];
+        int at = offset + 5;
+        for (int i = 0; i < items.Length; i++)
+        {
+            items[i] = new JsonElement(source, slots, at);
+            at = slots[at + 3];
+        }
+        return items;
+    }
+
+    public string GetString()
+    {
+        if (ValueKind == "Null")
+            return null;
+        Require("String");
+        return Decode(offset);
+    }
+
+    public bool GetBoolean()
+    {
+        if (ValueKind == "True")
+            return true;
+        if (ValueKind == "False")
+            return false;
+        throw new JsonException("Expected a boolean.");
+    }
+
+    public int GetInt32()
+    {
+        Require("Number");
+        if (!int.TryParse(GetRawText(), out int number))
+            throw new JsonException("Expected a 32-bit integer.");
+        return number;
+    }
+
+    public long GetInt64()
+    {
+        Require("Number");
+        if (!long.TryParse(GetRawText(), out long number))
+            throw new JsonException("Expected a 64-bit integer.");
+        return number;
+    }
+
+    public double GetDouble()
+    {
+        Require("Number");
+        double number = double.Parse(GetRawText());
+        if (number < -1.7976931348623157e308 || number > 1.7976931348623157e308)
+        {
+            throw new JsonException("JSON number exceeds the range of double.");
+        }
+        return number;
+    }
+}
+
+public static class JsonSerializer
+{
+    // Convert a primitive to a validated value for mixed arrays and objects.
+    public static JsonElement SerializeToElement(bool value) => JsonElement.Parse(Serialize(value));
+    public static JsonElement SerializeToElement(int value) => JsonElement.Parse(Serialize(value));
+    public static JsonElement SerializeToElement(long value) => JsonElement.Parse(Serialize(value));
+    public static JsonElement SerializeToElement(float value) => JsonElement.Parse(Serialize(value));
+    public static JsonElement SerializeToElement(double value) => JsonElement.Parse(Serialize(value));
+    public static JsonElement SerializeToElement(string value) => JsonElement.Parse(Serialize(value));
+
+    public static JsonElement Deserialize(string json) => JsonElement.Parse(json);
+    public static JsonElement DeserializeElement(string json) => Deserialize(json);
+    public static string DeserializeString(string json) => Deserialize(json).GetString();
+    public static bool DeserializeBoolean(string json) => Deserialize(json).GetBoolean();
+    public static int DeserializeInt32(string json) => Deserialize(json).GetInt32();
+    public static long DeserializeInt64(string json) => Deserialize(json).GetInt64();
+    public static double DeserializeDouble(string json) => Deserialize(json).GetDouble();
+
+    public static JsonElement[] DeserializeElementArray(string json)
+    {
+        var root = Deserialize(json);
+        if (root.ValueKind == "Null")
+            return null;
+        return root.EnumerateArray();
+    }
+
+    public static string Serialize(JsonElement value)
+    {
+        if (value == null)
+            return "null";
+        return value.GetRawText();
+    }
+
+    public static string Serialize(string value)
+    {
+        string quoted = Intrinsic.JsonQuote(value);
+        if (quoted == null)
+            throw new JsonException("JSON string too large.");
+        return quoted;
+    }
+
+    public static string Serialize(bool value)
+    {
+        if (value)
+            return "true";
+        return "false";
+    }
+
+    public static string Serialize(int value) => "" + value;
+    public static string Serialize(long value) => "" + value;
+
+    private static string Finite(string number)
+    {
+        if (number == "NaN" || number == "Infinity" || number == "-Infinity")
+        {
+            throw new JsonException("JSON requires a finite number.");
+        }
+        return number;
+    }
+
+    public static string Serialize(float value) => Finite("" + value);
+    public static string Serialize(double value) => Finite("" + value);
+
+    // Parts are private temporary strings. Attach the delimiters to the
+    // boundary entries so Join allocates the complete payload just once.
+    private static string Join(string open, string[] parts, string close)
+    {
+        if (parts.Length == 0)
+            return open + close;
+        if (parts.Length == 1)
+            return open + parts[0] + close;
+        parts[0] = open + parts[0];
+        int last = parts.Length - 1;
+        parts[last] = parts[last] + close;
+        return string.Join(",", parts);
+    }
+
+    public static bool[] DeserializeBooleanArray(string json)
+    {
+        var items = DeserializeElementArray(json);
+        if (items == null)
+            return null;
+        var result = new bool[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            result[i] = items[i].GetBoolean();
+        return result;
+    }
+
+    public static string Serialize(bool[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static int[] DeserializeInt32Array(string json)
+    {
+        var items = DeserializeElementArray(json);
+        if (items == null)
+            return null;
+        var result = new int[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            result[i] = items[i].GetInt32();
+        return result;
+    }
+
+    public static string Serialize(int[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static long[] DeserializeInt64Array(string json)
+    {
+        var items = DeserializeElementArray(json);
+        if (items == null)
+            return null;
+        var result = new long[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            result[i] = items[i].GetInt64();
+        return result;
+    }
+
+    public static string Serialize(long[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static double[] DeserializeDoubleArray(string json)
+    {
+        var items = DeserializeElementArray(json);
+        if (items == null)
+            return null;
+        var result = new double[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            result[i] = items[i].GetDouble();
+        return result;
+    }
+
+    public static string Serialize(double[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static string[] DeserializeStringArray(string json)
+    {
+        var items = DeserializeElementArray(json);
+        if (items == null)
+            return null;
+        var result = new string[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            result[i] = items[i].GetString();
+        return result;
+    }
+
+    public static string Serialize(string[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static string Serialize(JsonElement[] values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Length];
+        for (int i = 0; i < values.Length; i++)
+            parts[i] = Serialize(values[i]);
+        return Join("[", parts, "]");
+    }
+
+    public static Dictionary<string, string> DeserializeStringDictionary(string json)
+    {
+        var root = Deserialize(json);
+        if (root.ValueKind == "Null")
+            return null;
+        var result = new Dictionary<string, string>();
+        foreach (var pair in root.EnumerateObject())
+            result[pair.Key] = pair.Value.GetString();
+        return result;
+    }
+
+    public static string Serialize(Dictionary<string, string> values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Count];
+        int i = 0;
+        foreach (var pair in values)
+        {
+            parts[i++] = Serialize(pair.Key) + ":" + Serialize(pair.Value);
+        }
+        return Join("{", parts, "}");
+    }
+
+    public static Dictionary<string, JsonElement> DeserializeElementDictionary(string json)
+    {
+        var root = Deserialize(json);
+        if (root.ValueKind == "Null")
+            return null;
+        var result = new Dictionary<string, JsonElement>();
+        foreach (var pair in root.EnumerateObject())
+            result[pair.Key] = pair.Value;
+        return result;
+    }
+
+    public static string Serialize(Dictionary<string, JsonElement> values)
+    {
+        if (values == null)
+            return "null";
+        var parts = new string[values.Count];
+        int i = 0;
+        foreach (var pair in values)
+        {
+            parts[i++] = Serialize(pair.Key) + ":" + Serialize(pair.Value);
+        }
+        return Join("{", parts, "}");
+    }
+}

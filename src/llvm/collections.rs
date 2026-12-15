@@ -115,9 +115,11 @@ impl Emitter {
                 let hi = self.value(format_args!("lshr i32 {product}, 16"));
                 self.value(format_args!("xor i32 {product}, {hi}"))
             }
-            Type::String | Type::Class(_) | Type::Array(_) | Type::Null => self.value(
-                format_args!("call i32 @csxx_hash(ptr {v}, i32 {})", i32::from(nested)),
-            ),
+            Type::Task(_) | Type::String | Type::Class(_) | Type::Array(_) | Type::Null => self
+                .value(format_args!(
+                    "call i32 @csxx_hash(ptr {v}, i32 {})",
+                    i32::from(nested)
+                )),
             Type::Struct(name) => {
                 let mut hash = "2166136261".to_owned();
                 for (index, field) in self.field_types[name].clone().iter().enumerate() {

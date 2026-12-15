@@ -13,15 +13,42 @@ fn tool(variable: &str, default: &str) -> Command {
     Command::new(env::var_os(variable).unwrap_or_else(|| default.into()))
 }
 
-fn link(ir: &Path, output: &Path, release: bool, sources: &[PathBuf], http: bool) -> Result<()> {
+#[derive(Clone, Copy, Default)]
+pub struct Runtime {
+    pub http: bool,
+    pub json: bool,
+    pub tasks: bool,
+}
+
+fn link(
+    ir: &Path,
+    output: &Path,
+    release: bool,
+    sources: &[PathBuf],
+    features: Runtime,
+) -> Result<()> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = NamedTempFile::new_in(output.parent().unwrap())?;
+    if features.tasks {
+        runtime.write_all(b"#define CSXX_TASKS 1\n")?;
+    }
     runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
-    if http {
+    if features.tasks {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/tasks.c"))?;
+    }
+    if features.json {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/json.c"))?;
+    }
+    if features.http {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/http.c"))?;
     }
     let mut clang = tool("CSXX_CLANG", "clang");
+    if features.tasks && cfg!(unix) {
+        clang.arg("-pthread");
+    }
     if !release && !cfg!(windows) {
         clang.arg("-gline-tables-only");
     }
@@ -36,7 +63,7 @@ fn link(ir: &Path, output: &Path, release: bool, sources: &[PathBuf], http: bool
         .args(["-x", "c"])
         .arg(runtime.path())
         .args(sources);
-    if http {
+    if features.http {
         if cfg!(all(windows, target_env = "msvc")) {
             clang.args(["-Xlinker", "winhttp.lib"]);
         } else if cfg!(windows) {
@@ -60,7 +87,7 @@ fn link(ir: &Path, output: &Path, release: bool, sources: &[PathBuf], http: bool
     Ok(())
 }
 
-pub fn build(project: &Project, ir: &str, release: bool, http: bool) -> Result<PathBuf> {
+pub fn build(project: &Project, ir: &str, release: bool, features: Runtime) -> Result<PathBuf> {
     let profile = if release { "Release" } else { "Debug" };
     let obj = project.directory.join("obj").join(profile);
     let bin = project.directory.join("bin").join(profile);
@@ -74,7 +101,13 @@ pub fn build(project: &Project, ir: &str, release: bool, http: bool) -> Result<P
     let name = format!("{}{}", project.name, env::consts::EXE_SUFFIX);
     let executable = bin.join(&name);
     let staged = work.path().join(name);
-    link(ll.path(), &staged, release, &project.native_sources, http)?;
+    link(
+        ll.path(),
+        &staged,
+        release,
+        &project.native_sources,
+        features,
+    )?;
     if cfg!(target_os = "macos") && !release {
         // Clang runs dsymutil before discarding its temporary object files.
         // Keep the line tables next to the final binary. Only replace files
@@ -139,7 +172,7 @@ pub fn doctor() -> Result<()> {
             .join(format!("probe{}", env::consts::EXE_SUFFIX)),
         true,
         &[],
-        false,
+        Runtime::default(),
     )?;
     println!("LLVM IR compilation and native linking passed.");
     Ok(())

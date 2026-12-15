@@ -96,6 +96,8 @@ pub fn print(project: &Project) -> Result<()> {
                         symbol(&method.name, "method", &class.name, &method.loc)
                     };
                     item["instance"] = Value::Bool(method.instance);
+                    item["async"] = Value::Bool(method.is_async);
+                    item["external"] = Value::Bool(method.external);
                     item["access"] = json!(format!("{:?}", method.access).to_ascii_lowercase());
                     item["dispatch"] = json!(match method.dispatch {
                         crate::ast::Dispatch::Normal => "normal",

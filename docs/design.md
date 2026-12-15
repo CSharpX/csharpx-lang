@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.7 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.8 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -61,7 +61,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `ref` and `out` | `ptr` | Address of caller storage, valid through the call |
 | Local pointers | `ptr` | Non-escaping address of mutable scalar storage in an unsafe block |
 
-The emitter asks LLVM for the target stride of array elements. The runtime checks this stride and the index before returning a slot. Compound assignments evaluate a slot address once, then load, compute and store. Strings use byte counts for I/O and UTF-16 code unit counts for `Length`. Repeated use of a literal shares one read-only object. Dynamic strings, arrays and class instances share a nonmoving, single-threaded mark-and-sweep heap.
+The emitter asks LLVM for the target stride of array elements. The runtime checks this stride and the index before returning a slot. Compound assignments evaluate a slot address once, then load, compute and store. Strings use byte counts for I/O and UTF-16 code unit counts for `Length`. Repeated use of a literal shares one read-only object. Each native thread uses a private nonmoving mark-and-sweep heap for dynamic strings, arrays, task handles and class instances.
 
 [Object creation](../src/llvm/objects.rs) evaluates arguments in order, allocates a zero-filled instance, passes the receiver to its constructor and applies any object initializer. The receiver occupies the first parameter slot of every instance method. The emitter retains the receiver and any live arguments across calls that may collect. Auto-properties use field storage. The [checker](../src/sema/objects.rs) enforces access and assignment rules before emission.
 
@@ -71,7 +71,7 @@ The emitter asks LLVM for the target stride of array elements. The runtime check
 
 A [by-reference argument](../src/sema/references.rs) can point into an object or array. The emitter keeps the original owner alive even if a later argument replaces the caller's last reference to that owner. The collector reads the current contents of managed reference parameters at safepoints. Managed local slots start zeroed so an `out` destination is safe to trace before the first assignment.
 
-[Explicit exceptions](../src/llvm/exceptions.rs) use a pending object pointer in the single-threaded runtime. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. Unhandled exceptions terminate at the native entry point. Fatal runtime checks still exit immediately.
+[Explicit exceptions](../src/llvm/exceptions.rs) use a thread-local pending object pointer. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. An exception escaping a worker is saved for its waiter. Unhandled exceptions on the main thread terminate at the native entry point. Fatal runtime checks still exit immediately.
 
 The first collection is requested at 1 MiB of managed allocations. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
 
@@ -80,6 +80,18 @@ The entry wrapper converts host arguments to a CSharpX string array. Windows use
 Debug builds on macOS and Linux attach DWARF line tables to the IR. A statement carries its original source line through HIR lowering, including in generic specializations. The generated test harness and dispatchers have no source locations. Release builds and `emit-ir` omit debug paths.
 
 Compiler diagnostics in the `CSXX1xxx` range cover unsupported syntax and parse errors. The `CSXX2xxx` range covers names, storage, types and control flow. The driver reports manifest and toolchain errors separately.
+
+## JSON
+
+The [native scanner](../runtime/json.c) validates a complete UTF-8 value and counts tokens in a first pass. A second pass builds a managed integer array. Each record carries a kind, source byte range, next-sibling offset and child count. The [library](../stdlib/Json.csxx) implements read-only views, checked conversions and serialization. The compiler resolves supported `Deserialize<T>` calls to concrete methods during generic expansion. Unsupported contracts are compile-time errors. The [JSON guide](json.md) defines the public subset.
+
+## Async calls and heap ownership
+
+The [type checker](../src/sema/tasks.rs) checks the body of `async Task<T>` as returning `T` while callers receive an opaque task handle. The [LLVM backend](../src/llvm/tasks.rs) generates a launcher and worker entry per target. The launcher evaluates arguments once and passes 64-bit slots plus a string mask to the [native task runtime](../runtime/tasks.c). The runtime copies string bytes before starting the worker. Its initial GC parent frame is null.
+
+The heap list, mark worklist, allocation counters, collection flag and pending exception are thread-local. A worker collects its heap with its result or pending exception rooted before publishing completion. The owner joins the OS thread before attaching the surviving graph to its own heap. Reachable task handles trace cached references and exceptions. A GC poll may join finished workers and must join unreachable workers before disposing of their heaps. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
+
+Native threads use pthreads on Unix and `_beginthreadex` on Windows. The process-wide active count and object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers cleanup after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
 ## Text and HTTP
 
@@ -107,14 +119,16 @@ This workload exercises integer loops, branches and remainders. Future measureme
 
 ## Roadmap
 
-The 0.7 preview is an implementation milestone. The last column records work that remains open.
+The 0.8 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Strings, arrays, structs, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Explicit exceptions, typed handlers, rethrow, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
-| I/O | UTF-8 files, arguments, standard streams, synchronous GET and POST | Streaming, asynchronous requests and recoverable file errors |
+| I/O | UTF-8 files, arguments, standard streams, synchronous and worker-backed GET and POST | Streaming, nonblocking transport and recoverable file errors |
+| JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
+| Concurrency | Static async methods, blocking await, isolated workers, task results and exceptions | Continuations, pooling, cancellation and shared-state synchronization |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

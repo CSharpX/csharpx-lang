@@ -1,0 +1,53 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: Json [tasks.json]");
+    return 2;
+}
+
+string input = "{\"project\":\"CSharpX\",\"tasks\":[{\"done\":true},{\"done\":false},{\"done\":true}]}";
+if (args.Length == 1)
+{
+    if (!File.Exists(args[0]))
+    {
+        Console.Error.WriteLine("File not found: " + args[0]);
+        return 1;
+    }
+    input = File.ReadAllText(args[0]);
+}
+
+try
+{
+    var root = JsonDocument.Parse(input).RootElement;
+    string project = root.GetProperty("project").GetString();
+    if (project == null || project.Trim() == "")
+    {
+        throw new JsonException("Expected a project name.");
+    }
+
+    var tasks = root.GetProperty("tasks").EnumerateArray();
+    int completed = 0;
+    foreach (var task in tasks)
+    {
+        if (task.GetProperty("done").GetBoolean())
+        {
+            completed++;
+        }
+    }
+
+    var report = new Dictionary<string, JsonElement>();
+    report["project"] = JsonSerializer.SerializeToElement(project);
+    report["completed"] = JsonSerializer.SerializeToElement(completed);
+    report["total"] = JsonSerializer.SerializeToElement(tasks.Length);
+    Console.WriteLine(JsonSerializer.Serialize(report));
+    return 0;
+}
+catch (JsonException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

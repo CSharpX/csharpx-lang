@@ -26,6 +26,7 @@ pub enum Type {
     Struct(String),
     Class(String),
     Generic(String, Vec<Type>),
+    Task(Box<Type>),
     Array(Box<Type>),
     Pointer(Box<Type>),
     ByRef(Box<Type>, bool), // true for out parameters
@@ -120,6 +121,7 @@ pub enum Dispatch {
 
 #[derive(Clone, Debug)]
 pub struct Method {
+    pub is_async: bool,
     pub dispatch: Dispatch,
     pub base_args: Option<Vec<Expr>>,
     pub loc: Loc,
@@ -134,6 +136,17 @@ pub struct Method {
 }
 
 impl Method {
+    /// Async signatures expose Task<T>, but the worker body itself returns T.
+    pub fn result(&self) -> &Type {
+        if self.is_async
+            && let Type::Task(inner) = &self.ret
+        {
+            inner
+        } else {
+            &self.ret
+        }
+    }
+
     pub fn entry_point(&self) -> bool {
         self.name == "Main"
             && self.type_params.is_empty()
@@ -142,7 +155,7 @@ impl Method {
             && (self.params.is_empty()
                 || matches!(self.params.as_slice(),
                 [(_, Type::Array(inner), _)] if **inner == Type::String))
-            && matches!(self.ret, Type::Int | Type::Void)
+            && matches!(self.result(), Type::Int | Type::Void)
     }
 }
 

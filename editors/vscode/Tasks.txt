@@ -1,0 +1,26 @@
+// CSharpX task and thread declarations for editor navigation.
+namespace System.Threading
+{
+    public static class Thread
+    {
+        public static void Sleep(int milliseconds);
+    }
+}
+
+namespace System.Threading.Tasks
+{
+    // Task and Task<T> share Wait and IsCompleted. Only Task<T> has Result.
+    public sealed class Task<T>
+    {
+        private Task();
+        public static async Task Delay(int milliseconds);
+
+        // Action and Func<TResult> indicate a parameterless static method group.
+        // Pass its name, for example Task.Run(Worker.Calculate).
+        public static Task Run(Action action);
+        public static Task<TResult> Run<TResult>(Func<TResult> function);
+        public bool IsCompleted { get; }
+        public T Result { get; }
+        public void Wait();
+    }
+}

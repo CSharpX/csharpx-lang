@@ -124,7 +124,7 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
     assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post']);
     assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
-    assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send']);
+    assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send', 'GetAsync', 'PostAsync', 'SendAsync']);
     assert.deepEqual(labels(source + 'HttpClient.'), []);
     assert.deepEqual(labels(source + 'request.'), ['Method', 'RequestUri', 'Content']);
     assert.deepEqual(labels(source + 'request.Content.'), ['Body', 'MediaType']);
@@ -138,6 +138,13 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
         'client.Send(request).EnsureSuccessStatusCode()']) {
         assert.deepEqual(labels(source + expression + '.'), response, expression);
     }
+    for (const expression of ['client.GetAsync(url)', 'client.PostAsync(url, new StringContent(text))',
+        'client.SendAsync(request)', 'new HttpClient().GetAsync(url)']) {
+        assert.deepEqual(labels(source + expression + '.'), ['IsCompleted', 'Result', 'Wait'], expression);
+        assert.deepEqual(labels(source + 'var message = await ' + expression + '; message.'), response, expression);
+        assert.deepEqual(labels(source + expression + '.Result.'), response, expression);
+    }
+    assert.deepEqual(labels(source + '(await client.SendAsync(request)).Body.'), stringMembers);
 });
 
 test('HTTP signatures and definitions cover StringContent overloads and chained calls', async () => {
@@ -151,6 +158,9 @@ test('HTTP signatures and definitions cover StringContent overloads and chained 
         ['new StringContent(body, Encoding.UTF8, "application/json")', 'StringContent', 'StringContent(string content, Encoding encoding, string mediaType)'],
         ['client.Send(request)', 'Send', 'HttpResponseMessage Send(HttpRequestMessage request)'],
         ['client.Post(url, new StringContent(text))', 'Post', 'HttpResponseMessage Post(string url, StringContent content)'],
+        ['client.GetAsync(url)', 'GetAsync', 'Task<HttpResponseMessage> GetAsync(string url)'],
+        ['client.PostAsync(url, content)', 'PostAsync', 'Task<HttpResponseMessage> PostAsync(string url, StringContent content)'],
+        ['client.SendAsync(request)', 'SendAsync', 'Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)'],
         ['client.Get(url).EnsureSuccessStatusCode()', 'EnsureSuccessStatusCode', 'HttpResponseMessage EnsureSuccessStatusCode()']
     ]) {
         const code = source + call;
@@ -172,6 +182,140 @@ test('HTTP signatures and definitions cover StringContent overloads and chained 
         assert.equal(symbol.kind, 'property');
         assert.equal(symbol.owner, owner);
     }
+});
+
+test('JSON chains infer object entries, array elements, out variables and typed deserialization', () => {
+    const source = 'using System.Text.Json; var root = JsonDocument.Parse(text).RootElement; ';
+    const getters = ['GetString', 'GetInt32', 'GetInt64', 'GetDouble', 'GetBoolean', 'GetRawText'];
+    const elements = ['ValueKind', 'GetProperty', 'TryGetProperty', 'GetArrayLength', 'GetElement',
+        ...getters, 'EnumerateArray', 'EnumerateObject', 'GetPropertyNames'];
+    assert.deepEqual(labels('JsonDoc'), []);
+    assert.deepEqual(labels('System.Text.Json.JsonDocument.'), ['Parse']);
+    assert.deepEqual(labels('var el = System.Text.Json.JsonElement.Parse(text); el.'), elements);
+    assert.deepEqual(labels(source + 'JsonElement.'), ['Parse']);
+    assert.deepEqual(labels(source + 'JsonSerializer.'), ['SerializeToElement', 'Serialize', 'Deserialize']);
+    assert.deepEqual(labels(source + 'new Json'), ['JsonException']);
+    for (const expr of [
+        'root.', 'root.GetProperty("names")[0].', 'root["names"][0].', 'root.GetElement(0).', 'root.EnumerateArray()[1].',
+        'if (root.TryGetProperty("key", out var field)) { field.',
+        'foreach (var item in root.EnumerateArray()) { item.',
+        'foreach (var pair in root.EnumerateObject()) { pair.Value.',
+        'var item = JsonSerializer.Deserialize(text); item.', 'JsonSerializer.SerializeToElement(1).',
+        'JsonSerializer.Deserialize<System.Collections.Generic.Dictionary<string, JsonElement>>(text)["key"].',
+        'var items = JsonSerializer.Deserialize<JsonElement[]>(text); items[0].'
+    ]) assert.deepEqual(labels(source + expr), elements, expr);
+    for (const expr of [
+        'root.GetString().', 'root.ValueKind.', 'root.GetPropertyNames()[0].', 'root.GetRawText().',
+        'root.EnumerateObject()[0].Key.', 'JsonSerializer.Serialize(root).',
+        'JsonSerializer.Deserialize<string[]>(text)[0].', 'try {} catch (JsonException ex) { ex.Message.'
+    ]) assert.deepEqual(labels(source + expr), stringMembers, expr);
+    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), []);
+    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), ['Length']);
+    assert.deepEqual(labels(source + 'root.GetBoolean().'), []);
+});
+
+test('JSON signature help and navigation select overloads and the read-only indexer', async () => {
+    const source = 'using System.Text.Json; var root = JsonElement.Parse(text); ';
+    for (const [expr, signature, declaration = signature] of [
+        ['root[0]', 'JsonElement this[int index]'],
+        ['root["name"]', 'JsonElement this[string name]'],
+        ['root.TryGetProperty("key", out var item)', 'bool TryGetProperty(string name, out JsonElement value)'],
+        ['JsonSerializer.SerializeToElement(5L)', 'JsonElement SerializeToElement(long value)'],
+        ['JsonSerializer.Serialize(root)', 'string Serialize(JsonElement value)'],
+        ['JsonSerializer.Serialize(1.0f)', 'string Serialize(float value)'],
+        ['JsonSerializer.Serialize(new long[] {1L, 2L})', 'string Serialize(long[] values)'],
+        ['JsonSerializer.Serialize(new System.Collections.Generic.Dictionary<string, JsonElement>())',
+            'string Serialize(Dictionary<string, JsonElement> values)'],
+        ['JsonSerializer.Deserialize(text)', 'JsonElement Deserialize(string json)'],
+        ['JsonSerializer.Deserialize<string[]>(text)', 'string[] Deserialize<string[]>(string json)', 'T Deserialize<T>(string json)']
+    ]) {
+        const code = source + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, signature, expr);
+        const offset = expr.startsWith('root[') ? expr.indexOf('[') : expr.indexOf('.') + 1;
+        const symbol = definition(code, source.length + offset);
+        const target = await location(symbol, code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Json.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(declaration), line);
+        assert.equal(line.slice(target.range.start.character, target.range.end.character), symbol.name);
+    }
+});
+
+const workers = [
+    'using System.Text.Json;',
+    'using System.Threading;',
+    'using System.Threading.Tasks;',
+    'class Worker {',
+    '    public static JsonElement Read() => JsonElement.Parse("1");',
+    '    public static void Log() { Thread.Sleep(1); }',
+    '    public static int WithInput(int n) => n;',
+    '    public static extern int Native();',
+    '    public int Instance() => 1;',
+    '    private static int Hidden() => 2;',
+    '    public async static Task Pause() { await Task.Delay(1); }',
+    '    public static async Task<string[]> Words(int count) { await Pause(); return new string[count]; }',
+    '}',
+    'class Program { static async Task Main() {',
+    ''
+].join('\n');
+
+test('task completion infers awaited values, separates plain tasks and limits method groups', () => {
+    assert.deepEqual(labels('asyn'), ['async']);
+    assert.deepEqual(labels('awa'), ['await']);
+    assert.deepEqual(labels('Task.'), []);
+    assert.deepEqual(labels('System.Threading.Tasks.Task.'), ['Delay', 'Run']);
+    assert.deepEqual(labels(workers + 'Thread.'), ['Sleep']);
+    assert.ok(!labels(workers + 'new Task').includes('Task'));
+    assert.deepEqual(labels(workers + 'Task.Run(Worker.'), ['Read', 'Log']);
+    for (const expr of ['Task.Delay(1).', 'var t = Worker.Pause(); t.', 'Task.Run(Worker.Log).']) {
+        assert.deepEqual(labels(workers + expr), ['IsCompleted', 'Wait'], expr);
+    }
+    for (const expr of ['Worker.Words(3).', 'var job = Task.Run(Worker.Read); job.', 'Task<int> job = null; job.']) {
+        assert.deepEqual(labels(workers + expr), ['IsCompleted', 'Result', 'Wait'], expr);
+    }
+    for (const expr of [
+        'var names = await Worker.Words(3); names[0].',
+        'var job = Worker.Words(3); var names = await job; names[0].',
+        'Worker.Words(3).Result[0].', '(await Worker.Words(3))[0].',
+        'var element = await Task.Run(Worker.Read); element.GetRawText().',
+        'Task.Run(Worker.Read).Result.ValueKind.', '(await Task.Run(Worker.Read)).GetRawText().'
+    ]) assert.deepEqual(labels(workers + expr), stringMembers, expr);
+    for (const expr of [
+        'Task.Run(Worker.Read()).', 'Task.Run(() => Worker.Read()).', 'Task.Run(Worker.Hidden).',
+        'Task.Run(Worker.WithInput).', 'Task.Run(Worker.Native).', 'Task.Run(Worker.Instance).', 'Task.Run(Worker.Pause).',
+        'Task.Delay(1).Result.', 'var value = await Worker.Read(); value.'
+    ]) assert.deepEqual(labels(workers + expr), [], expr);
+    assert.deepEqual(labels('class Task<T> { public T Data; } Task<string> t = null; var v = await t; v.'), []);
+    const local = 'using System.Threading.Tasks; class W { static string Get() => ""; static async Task Main() { ';
+    assert.deepEqual(labels(local + 'var text = await Task.Run(Get); text.'), stringMembers);
+});
+
+test('task signatures and definitions retain async metadata and distinguish worker results', async () => {
+    for (const [call, signature] of [
+        ['Thread.Sleep(1)', 'void Sleep(int milliseconds)'],
+        ['Task.Delay(1)', 'async Task Delay(int milliseconds)'],
+        ['Task.Run(Worker.Read)', 'Task<TResult> Run<TResult>(Func<TResult> function)'],
+        ['Task.Run(Worker.Log)', 'Task Run(Action action)'],
+        ['Worker.Words(1).Wait()', 'void Wait()']
+    ]) {
+        const code = workers + call;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, signature);
+        const symbol = definition(code, workers.length + call.lastIndexOf('.', call.lastIndexOf('(')) + 1);
+        const target = await location(symbol, code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Tasks.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(signature), line);
+    }
+    const group = workers + 'Task.Run(Worker.Read)';
+    assert.equal(definition(group, group.lastIndexOf('Read')).offset, workers.indexOf('Read()'));
+    const call = workers + 'var result = await Worker.Words(';
+    assert.equal(signatureHelp(call, call.length).signatures[0].label, 'async Task<string[]> Words(int count)');
+    assert.equal(definition(call, call.lastIndexOf('Words')).offset, workers.indexOf('Words('));
+    const typed = workers + 'Worker.Words(1).Result';
+    assert.equal(complete(typed, typed.length)[0].detail, 'string[]');
+    assert.equal(path.basename(definition(typed, typed.lastIndexOf('Result')).file), 'Tasks.txt');
 });
 
 test('namespaces, generic fields and declarations in the unsaved buffer', async () => {
@@ -476,6 +620,52 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('compiler symbols retain async return types and resolve JSON from another file', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const worker = path.join(root, 'Worker.csxx');
+        const source = [
+            'using Demo;',
+            'using System.Threading.Tasks;',
+            'var pending = Worker.Load(1);',
+            'var first = await pending;',
+            'var second = await Task.Run(Worker.Read);',
+            'System.Console.WriteLine(first[0].GetInt32() + second[0].GetInt32());',
+            ''
+        ].join('\n');
+        const implementation = [
+            'using System.Text.Json;',
+            'using System.Threading.Tasks;',
+            'namespace Demo;',
+            'public static class Worker {',
+            '    public static JsonElement Read() => JsonElement.Parse("[7]");',
+            '    public static async Task<JsonElement> Load(int ms) { await Task.Delay(ms); return Read(); }',
+            '}'
+        ].join('\n');
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, source);
+        await fs.writeFile(worker, implementation);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const rows = await symbols.read(file, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+        const load = definition(source, source.indexOf('Load'), rows);
+        assert.equal(load?.async, true);
+        assert.equal(load.type, 'Task<JsonElement>');
+        const hints = signatureHelp(source, source.indexOf('Load(') + 5, rows);
+        assert.equal(hints.signatures[0].label, 'async Task<JsonElement> Load(int ms)');
+        const read = definition(source, source.indexOf('Read'), rows);
+        const target = await location(read, source, file);
+        assert.equal(path.basename(target.file), 'Worker.csxx');
+        assert.equal(target.range.start.line, 4);
+        for (const variable of ['first', 'second']) {
+            const start = source.indexOf(variable + '[0].') + variable.length + 4;
+            const getter = definition(source, start, rows);
+            assert.equal(path.basename(getter.file), 'Json.txt');
+            assert.equal(getter.name, 'GetInt32');
+            assert.ok(complete(source, start, rows).some(item => item.label === 'GetInt32'));
+        }
+    });
+
     test('Taskbook resolves text operations and follows entries across source files', async t => {
         const root = path.resolve(__dirname, '../../../examples/Taskbook');
         const symbols = new ProjectSymbols();
@@ -909,6 +1099,20 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     assert.equal(post.signatures[0].parameters[1].label, 'StringContent content');
     server.stdin.write(frame(24, 'textDocument/definition', at(http.indexOf('Post'))));
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Http.txt')).href);
+
+    const tasks = workers.replace(/\n/g, ' ') + 'var item = await Task.Run(Worker.Read); item.GetProp';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 9 }, contentChanges: [{ text: tasks }] }),
+        frame(25, 'textDocument/completion', at(tasks.length))
+    ]));
+    assert.deepEqual((await receive()).result.map(item => item.label), ['GetProperty', 'GetPropertyNames']);
+    server.stdin.write(frame(26, 'textDocument/definition', at(tasks.indexOf('Run('))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Tasks.txt')).href);
+    server.stdin.write(frame(27, 'textDocument/definition', at(tasks.indexOf('Parse('))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Json.txt')).href);
+    server.stdin.write(frame(28, 'textDocument/signatureHelp', at(tasks.lastIndexOf('Read') + 4)));
+    const run = (await receive()).result;
+    assert.equal(run.signatures[run.activeSignature].label, 'Task<TResult> Run<TResult>(Func<TResult> function)');
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));

@@ -222,6 +222,9 @@ impl Checker<'_> {
         args: &[ast::Expr],
         base: bool,
     ) -> Result<Expr> {
+        if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
+            return tasks::wait(loc, receiver, true);
+        }
         if receiver.ty == Type::String {
             return self.string_method(loc, receiver, name, args);
         }

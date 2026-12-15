@@ -110,12 +110,18 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(_, args) => expressions(args, calls),
         String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
     };
+    effects.throws |= matches!(&e.kind, Builtin(Op::Wait, _));
     effects.allocates |= match &e.kind {
         Array(..) | NewObject { .. } => true,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
-            Op::HttpSend
+            Op::Spawn(_)
+            | Op::Wait
+            | Op::JsonScan
+            | Op::JsonText
+            | Op::JsonQuote
+            | Op::HttpSend
             | Op::ReadLine
             | Op::ReadFile
             | Op::Trim
@@ -239,7 +245,7 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Array(_) | Type::String | Type::Class(_) => DIRECT,
+            Type::Task(_) | Type::Array(_) | Type::String | Type::Class(_) => DIRECT,
             Type::Struct(name) => &self.fields[name],
             _ => &[],
         }

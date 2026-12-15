@@ -1,0 +1,69 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+// Each file contains a JSON array of changes in stock, one integer per event.
+if (args.Length != 0 && args.Length != 2)
+{
+    Console.Error.WriteLine("Usage: Async [first.json second.json]");
+    return 2;
+}
+
+try
+{
+    Task<long> first;
+    Task<long> second;
+    if (args.Length == 0)
+    {
+        first = Batch.SumAsync(null, "[10,-2,4]");
+        second = Batch.SumAsync(null, "[9,-3]");
+    }
+    else
+    {
+        first = Batch.SumAsync(args[0], null);
+        second = Batch.SumAsync(args[1], null);
+    }
+
+    // Both batches have started. Only the caller writes to the report.
+    long left = await first;
+    long right = await second;
+    var report = new Dictionary<string, JsonElement>();
+    report["first"] = JsonSerializer.SerializeToElement(left);
+    report["second"] = JsonSerializer.SerializeToElement(right);
+    report["total"] = JsonSerializer.SerializeToElement(left + right);
+    Console.WriteLine(JsonSerializer.Serialize(report));
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+static class Batch
+{
+    public static async Task<long> SumAsync(string path, string input)
+    {
+        if (path != null)
+        {
+            if (!File.Exists(path))
+            {
+                throw new Exception("File not found: " + path);
+            }
+            input = File.ReadAllText(path);
+        }
+        int[] changes = JsonSerializer.Deserialize<int[]>(input);
+        if (changes == null)
+        {
+            throw new JsonException("Expected an array of stock changes.");
+        }
+        long sum = 0;
+        foreach (int change in changes)
+        {
+            sum += change;
+        }
+        return sum;
+    }
+}

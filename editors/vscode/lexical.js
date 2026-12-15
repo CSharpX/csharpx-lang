@@ -10,11 +10,11 @@ const typeName = qualified + '(?:' + generic + ')?';
 const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
-    'abstract|virtual|override|sealed|ref|out)\\s+)*)' +
+    'abstract|virtual|override|sealed|async|ref|out)\\s+)*)' +
     '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
-const reserved = new Set('using namespace new return if else for foreach while in break continue ref out try catch finally throw'.split(' '));
+const reserved = new Set('using namespace new return if else for foreach while in break continue ref out try catch finally throw await'.split(' '));
 
 // Preserve nested calls and subscripts when inferring a local's type.
 // Strings and comments have already been masked at this point.
@@ -110,7 +110,8 @@ function scan(source, offset, allowLiteral = false) {
             if (code[next] === '(') {
                 const dispatch = /\bsealed\b/.test(modifiers) ? 'sealed override'
                     : /\b(abstract|virtual|override)\b/.exec(modifiers)?.[0] || 'normal';
-                method = { ...symbol, kind: constructor ? 'constructor' : 'method', dispatch, params: [] };
+                method = { ...symbol, kind: constructor ? 'constructor' : 'method', dispatch,
+                    async: /\basync\b/.test(modifiers), external: /\bextern\b/.test(modifiers), params: [] };
                 if (start <= offset) activeMethod = method;
                 rows.push(method);
             } else if (name === 'this' && code[next] === '[') {

@@ -4,6 +4,16 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const TASK: &str = "System.Threading.Tasks.Task";
+pub const THREAD: &str = "System.Threading.Thread";
+pub const JSON_ELEMENT: &str = "System.Text.Json.JsonElement";
+pub const JSON_SERIALIZER: &str = "System.Text.Json.JsonSerializer";
+const JSON_TYPES: &[&str] = &[
+    JSON_ELEMENT,
+    JSON_SERIALIZER,
+    "System.Text.Json.JsonDocument",
+    "System.Text.Json.JsonException",
+];
 pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
 pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
 pub const ENCODING: &str = "System.Text.Encoding";
@@ -17,9 +27,9 @@ const HTTP_TYPES: &[&str] = &[
 ];
 
 pub fn types() -> HashSet<String> {
-    [EXCEPTION, PAIR, LIST, DICTIONARY, ENCODING]
+    [EXCEPTION, PAIR, LIST, DICTIONARY, ENCODING, TASK, THREAD]
         .into_iter()
-        .chain(HTTP_TYPES.iter().copied())
+        .chain(HTTP_TYPES.iter().chain(JSON_TYPES).copied())
         .map(str::to_owned)
         .collect()
 }
@@ -38,8 +48,19 @@ pub fn collection(name: &str) -> bool {
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
+    let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     for (name, path, source) in [
+        (
+            TASK,
+            "stdlib/Task.csxx",
+            include_str!("../stdlib/Task.csxx"),
+        ),
+        (
+            JSON_ELEMENT,
+            "stdlib/Json.csxx",
+            include_str!("../stdlib/Json.csxx"),
+        ),
         (
             ENCODING,
             "stdlib/Encoding.csxx",
@@ -72,8 +93,10 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
+            || name == TASK && required.contains(THREAD)
             || name == PAIR && required.contains(DICTIONARY)
-            || http && matches!(name, HTTP_CLIENT | EXCEPTION | ENCODING))
+            || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
+            || http && matches!(name, HTTP_CLIENT | EXCEPTION | ENCODING | TASK))
         {
             continue;
         }

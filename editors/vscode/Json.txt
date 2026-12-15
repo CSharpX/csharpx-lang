@@ -1,0 +1,66 @@
+// CSharpX JSON declarations for editor navigation.
+using System.Collections.Generic;
+namespace System.Text.Json;
+
+public sealed class JsonDocument
+{
+    private JsonDocument(JsonElement root);
+    public static JsonDocument Parse(string json);
+    public JsonElement RootElement { get; }
+}
+
+public sealed class JsonElement
+{
+    private JsonElement(string source, int[] slots, int offset);
+    public static JsonElement Parse(string json);
+    public string ValueKind { get; }
+    public JsonElement this[int index] { get; }
+    public JsonElement this[string name] { get; }
+    public JsonElement GetProperty(string name);
+    public bool TryGetProperty(string name, out JsonElement value);
+    public int GetArrayLength();
+    public JsonElement GetElement(int index);
+    public string GetString();
+    public int GetInt32();
+    public long GetInt64();
+    public double GetDouble();
+    public bool GetBoolean();
+    public string GetRawText();
+    public JsonElement[] EnumerateArray();
+    public KeyValuePair<string, JsonElement>[] EnumerateObject();
+    public string[] GetPropertyNames();
+}
+
+public sealed class JsonException : System.Exception
+{
+    public JsonException(string message);
+}
+
+public static class JsonSerializer
+{
+    public static JsonElement SerializeToElement(bool value);
+    public static JsonElement SerializeToElement(int value);
+    public static JsonElement SerializeToElement(long value);
+    public static JsonElement SerializeToElement(float value);
+    public static JsonElement SerializeToElement(double value);
+    public static JsonElement SerializeToElement(string value);
+    public static string Serialize(string value);
+    public static string Serialize(bool value);
+    public static string Serialize(int value);
+    public static string Serialize(long value);
+    public static string Serialize(float value);
+    public static string Serialize(double value);
+    public static string Serialize(JsonElement value);
+    public static string Serialize(string[] values);
+    public static string Serialize(bool[] values);
+    public static string Serialize(int[] values);
+    public static string Serialize(long[] values);
+    public static string Serialize(double[] values);
+    public static string Serialize(JsonElement[] values);
+    public static string Serialize(Dictionary<string, string> values);
+    public static string Serialize(Dictionary<string, JsonElement> values);
+    public static JsonElement Deserialize(string json);
+    // T can be string, bool, int, long, double, JsonElement or an array of these types.
+    // Dictionary<string, string> and Dictionary<string, JsonElement> also work.
+    public static T Deserialize<T>(string json);
+}

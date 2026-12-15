@@ -6,9 +6,9 @@ function activeCall(code, offset) {
     let depth = 0;
     for (let i = offset - 1; i >= 0; i--) {
         const c = code[i];
-        if (c === ';' || c === '{') return null;
-        if (c === ')' || c === ']') depth++;
-        if (c !== '(' && c !== '[') continue;
+        if (c === ';' || (c === '{' && !depth)) return null;
+        if (c === ')' || c === ']' || c === '}') depth++;
+        if (c !== '(' && c !== '[' && c !== '{') continue;
         if (depth) { depth--; continue; }
         let end = i;
         while (end && /\s/.test(code[end - 1])) end--;
@@ -54,7 +54,13 @@ function argumentType(value, locals) {
     if (/^[+-]?\d+[lL]$/.test(value)) return 'long';
     if (/^[+-]?\d+(?:\.\d+)?[fF]$/.test(value)) return 'float';
     if (/^[+-]?\d+\.\d+[dD]?$/.test(value)) return 'double';
-    return /^new\s+([\w.]+)/.exec(value)?.[1] || locals.find(row => row.name === value)?.type;
+    const created = /^new\s+([\w.]+(?:<[^(){}]+>)?)\s*(\[)?/.exec(value);
+    if (created) return created[1] + (created[2] ? '[]' : '');
+    return locals.find(row => row.name === value)?.type;
+}
+
+function normalized(type) {
+    return type.replace(/\bSystem\.(?:Text\.Json|Collections\.Generic)\./g, '').replace(/\s/g, '');
 }
 
 // Prefer the right arity, then exact types when the arguments are simple.
@@ -69,7 +75,7 @@ function bestOverload(options, args, locals) {
             if (!type || !params[index]) return;
             const actual = params[index].type;
             if (type === 'out var' && actual.startsWith('out ')) return;
-            if (actual !== type) distance++;
+            if (normalized(actual) !== normalized(type)) distance++;
         });
         if (distance < score) { best = i; score = distance; }
     }

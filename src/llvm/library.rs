@@ -6,8 +6,8 @@ pub(super) const DECLARATIONS: &str = r#"
 %csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
 %csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
 %csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
-@csxx_gc_due = external global i32
-@csxx_pending = external global ptr
+@csxx_gc_due = external thread_local global i32
+@csxx_pending = external thread_local global ptr
 declare void @csxx_unhandled(ptr) noreturn
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_concat(ptr, ptr)
@@ -18,6 +18,13 @@ declare ptr @csxx_read_line()
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
 declare ptr @csxx_from_double(double, i32)
+declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
+declare i64 @csxx_task_wait(ptr)
+declare i32 @csxx_task_ready(ptr)
+declare void @csxx_sleep(i32)
+declare ptr @csxx_json_scan(ptr)
+declare ptr @csxx_json_text(ptr, i32, i32, i32)
+declare ptr @csxx_json_quote(ptr)
 declare ptr @csxx_http(ptr, ptr, ptr, ptr, i32)
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
@@ -84,6 +91,29 @@ impl Emitter {
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
         match op {
+            Spawn(id) => {
+                self.workers.insert(id);
+                let params = args
+                    .iter()
+                    .zip(values)
+                    .map(|(arg, value)| format!("{} {value}", ty(&arg.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.value(format_args!("call ptr @csxx.spawn.{id}({params})"))
+            }
+            Wait => {
+                let bits = self.value(format_args!("call i64 @csxx_task_wait(ptr {})", values[0]));
+                self.check_exception();
+                self.unpack(result, bits)
+            }
+            Ready => {
+                let flag = self.value(format_args!("call i32 @csxx_task_ready(ptr {})", values[0]));
+                self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
+            Sleep => {
+                self.line(format_args!("call void @csxx_sleep(i32 {})", values[0]));
+                String::new()
+            }
             Hash => self.hash_code(&args[0].ty, &values[0], false),
             Equal => self.equals(&args[0].ty, &values[0], &values[1]),
             DefaultValue => "zeroinitializer".to_owned(),
@@ -128,6 +158,12 @@ impl Emitter {
                 ));
                 self.value(format_args!("icmp ne i32 {exists}, 0"))
             }
+            JsonScan => self.value(format_args!("call ptr @csxx_json_scan(ptr {})", values[0])),
+            JsonQuote => self.value(format_args!("call ptr @csxx_json_quote(ptr {})", values[0])),
+            JsonText => self.value(format_args!(
+                "call ptr @csxx_json_text(ptr {}, i32 {}, i32 {}, i32 {})",
+                values[0], values[1], values[2], values[3]
+            )),
             HttpSend => self.value(format_args!(
                 "call ptr @csxx_http(ptr {}, ptr {}, ptr {}, ptr {}, i32 {})",
                 values[0], values[1], values[2], values[3], values[4]

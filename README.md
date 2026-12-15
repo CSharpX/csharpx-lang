@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.7 preview adds [string operations and integer parsing](docs/language.md#text-processing) and a [synchronous HTTP client](docs/language.md#http-client). Try [Taskbook](examples/Taskbook), a local task manager that persists edits, exports Markdown and can send JSON counts to a webhook. The compiler embeds the [CSharpX standard library](stdlib) and specializes it for the types used by your program. The supported C# 14 syntax, runtime ABI and SDK are still evolving.
+The 0.8 preview adds [JSON parsing and serialization](docs/json.md), [native tasks](docs/tasks.md) and concurrent HTTP GET and POST. Calls to static `async` methods start isolated workers. `await` blocks the caller until the worker finishes. The supported C# 14 subset, runtime ABI and SDK are still evolving.
 
 ```csharp
 using System;
@@ -61,6 +61,8 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 
 ```sh
 csxx run examples/Hello
+csxx run examples/Json
+csxx run examples/Async --release
 csxx test examples/Taskbook
 csxx build examples/Http --release
 csxx run examples/Payments --release
@@ -77,6 +79,8 @@ csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
+- [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
+- [Async](examples/Async/Program.csxx) launches two workers to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
 - [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
 - [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).
 - [Collections](examples/Collections) counts orders with `List<string>` and `Dictionary<string, int>`. The command above prints `tea = 2`, `iced coffee = 1`, `milk = 1` and `Total = 4`. In VS Code, try Signature Help on either `Report.Print` call.

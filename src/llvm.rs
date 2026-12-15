@@ -9,6 +9,7 @@ mod exceptions;
 mod gc;
 mod library;
 mod objects;
+mod tasks;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
@@ -45,6 +46,7 @@ pub fn emit(program: &Program, debug: bool) -> String {
             ir.function(id, f, debug);
         }
     }
+    ir.emit_workers(program);
     let entry = program.entry.expect("only executable programs are emitted");
     let f = &program.functions[entry];
     let mut args = Vec::new();
@@ -105,7 +107,8 @@ fn ty(t: &Type) -> String {
         Type::Double => "double",
         Type::Generic(..) => unreachable!("generic types must be specialized before lowering"),
         Type::Struct(name) => return format!("%\"struct.{name}\""),
-        Type::Array(_)
+        Type::Task(_)
+        | Type::Array(_)
         | Type::Pointer(_)
         | Type::ByRef(..)
         | Type::Null
@@ -146,6 +149,7 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    workers: std::collections::BTreeSet<usize>,
     strings: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
     field_types: HashMap<String, Vec<Type>>,

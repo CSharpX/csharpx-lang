@@ -13,6 +13,10 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
         Type::Struct(name) | Type::Class(name) if !layouts.contains_key(name.as_str()) => {
             bail!("{loc}: error CSXX2003: unknown type '{name}'")
         }
+        Type::Task(result) if **result != Void => {
+            tasks::validate_result(loc, result)?;
+            validate(loc, result, layouts)?;
+        }
         Type::ByRef(element, _) => validate(loc, element, layouts)?,
         Type::Array(element) => {
             ensure!(
@@ -109,6 +113,19 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if let Type::Task(result) = &base.ty {
+            return match name {
+                "IsCompleted" => Ok(Expr {
+                    ty: Bool,
+                    kind: E::Builtin(crate::hir::Builtin::Ready, vec![base]),
+                }),
+                "Result" if **result != Void => tasks::wait(loc, base, false),
+                _ => bail!(
+                    "{loc}: error CSXX2024: '{}' has no property '{name}'",
+                    base.ty
+                ),
+            };
+        }
         if let Type::Class(class) = &base.ty {
             let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
             return Ok(Expr {
@@ -252,6 +269,24 @@ impl Checker<'_> {
         let base = self.expr(base)?;
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
+            if matches!(&base.ty, Type::Class(class) if class == stdlib::JSON_ELEMENT) {
+                let method = match index.ty {
+                    Int => "GetElement",
+                    Type::String => "GetProperty",
+                    _ => bail!("{loc}: error CSXX2023: a JSON index must be int or string"),
+                };
+                let Some([(id, method)]) = self
+                    .symbols
+                    .get(&(stdlib::JSON_ELEMENT, method))
+                    .map(Vec::as_slice)
+                else {
+                    bail!("{loc}: missing JSON indexer");
+                };
+                return Ok(Expr {
+                    ty: method.ret.clone(),
+                    kind: E::InstanceCall(*id, Box::new(base), vec![index]),
+                });
+            }
             return self.item(loc, base, index);
         };
         let ix = self.value_as(index, Int)?;

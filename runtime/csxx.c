@@ -1,5 +1,8 @@
 // CSharpX native runtime. Generated LLVM uses opaque pointers and i32 flags.
-// The CLI runtime is single-threaded. Managed objects do not move.
+// Each native thread owns a non-moving heap and its own exception state.
+#if defined(CSXX_TASKS) && !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
@@ -15,6 +18,14 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef CSXX_TASKS
+#include <stdatomic.h>
+#ifndef _WIN32
+#include <pthread.h>
+#include <time.h>
+#endif
+#endif
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -27,18 +38,29 @@
 #endif
 #endif
 
+static _Noreturn void terminate_runtime(void) {
+#ifdef CSXX_TASKS
+    // A fatal error can occur on a worker, even while the main thread is
+    // joining it at exit. Never run the main heap's exit handler from here.
+    fflush(stderr);
+    _Exit(1);
+#else
+    exit(1);
+#endif
+}
+
 _Noreturn void csxx_fail(const char *message) {
     size_t length = strlen(message);
     fputs(message, stderr);
     if (!length || message[length - 1] != '\n') fputc('\n', stderr);
-    exit(1);
+    terminate_runtime();
 }
 
 #define FAIL(reason) csxx_fail("CSharpX runtime error: " reason)
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -80,26 +102,39 @@ _Static_assert(offsetof(Instance, class_tag) == 40, "LLVM class tag ABI mismatch
 _Static_assert(offsetof(Instance, data) == 48, "LLVM instance ABI mismatch");
 _Static_assert(offsetof(Frame, roots) == 16, "LLVM root frame ABI mismatch");
 
-static Object *heap, *pending;
+static _Thread_local Object *heap, *pending;
 static const size_t min_interval = 1024 * 1024;
-static size_t threshold, bytes, peak, collections, reclaimed;
-static int stress, stats;
+static _Thread_local size_t threshold, bytes, peak, collections, reclaimed;
+static _Thread_local int stress, stats;
+_Thread_local int32_t csxx_gc_due;
+_Thread_local void *csxx_pending;
+
+#ifdef CSXX_TASKS
+// Identity hashes must be stable when a returned graph changes owners.
+static _Atomic uint32_t next_identity;
+static void mark_task(Object *object);
+static Object *discard_task(Object *object, Object *next);
+#else
 static uint32_t next_identity;
-int32_t csxx_gc_due;
-// Explicit throws propagate through checked native calls. The single-threaded
-// runtime has at most one pending exception outside a finally block.
-void *csxx_pending;
+#endif
+
+static void dispose_objects(Object *list) {
+    while (list) {
+        Object *object = list;
+        list = list->next;
+#ifdef CSXX_TASKS
+        if (object->kind == GC_TASK) list = discard_task(object, list);
+#endif
+        free(object);
+    }
+}
 
 static void release_heap(void) {
     if (stats) {
         fprintf(stderr, "CSharpX GC: collections=%zu reclaimed_bytes=%zu peak_bytes=%zu heap_bytes=%zu\n",
                 collections, reclaimed, peak, bytes);
     }
-    while (heap) {
-        Object *object = heap;
-        heap = object->next;
-        free(object);
-    }
+    dispose_objects(heap);
 }
 
 static int enabled(const char *name) {
@@ -121,7 +156,8 @@ static void *allocate(size_t size, uint16_t kind) {
     object->next = heap;
     object->size = size;
     object->kind = kind;
-    if (kind == GC_INSTANCE || kind == GC_ARRAY) object->identity = ++next_identity;
+    if (kind == GC_INSTANCE || kind == GC_ARRAY || kind == GC_TASK)
+        object->identity = ++next_identity;
     heap = object;
     bytes += size;
     if (bytes > peak) peak = bytes;
@@ -132,7 +168,8 @@ static void *allocate(size_t size, uint16_t kind) {
 static void mark(Object *object) {
     if (!object || object->kind == GC_LITERAL || object->marked) return;
     object->marked = 1;
-    if ((object->kind == GC_ARRAY && ((Array *)object)->layout) ||
+    if (object->kind == GC_TASK ||
+        (object->kind == GC_ARRAY && ((Array *)object)->layout) ||
         (object->kind == GC_INSTANCE && ((Instance *)object)->layout)) {
         object->pending = pending;
         pending = object;
@@ -157,6 +194,12 @@ void csxx_gc_collect(const Frame *frame) {
     while (pending) {
         Object *object = pending;
         pending = pending->pending;
+#ifdef CSXX_TASKS
+        if (object->kind == GC_TASK) {
+            mark_task(object);
+            continue;
+        }
+#endif
         if (object->kind == GC_INSTANCE) {
             Instance *instance = (Instance *)object;
             mark_fields(instance->data, instance->layout);
@@ -178,7 +221,8 @@ void csxx_gc_collect(const Frame *frame) {
             *link = object->next;
             bytes -= object->size;
             reclaimed += object->size;
-            free(object);
+            object->next = NULL;
+            dispose_objects(object);
         }
     }
     ++collections;
@@ -522,7 +566,8 @@ uint32_t csxx_hash(void *value, int32_t nested) {
         if (!nested) FAIL("null dictionary key");
         return 0;
     }
-    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY) return object->identity;
+    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY || object->kind == GC_TASK)
+        return object->identity;
     Text *text = value;
     uint32_t hash = UINT32_C(2166136261);
     for (int32_t i = 0; i < text->bytes; ++i) {
@@ -637,6 +682,8 @@ static void set_mode(FILE *stream, int mode) {
 }
 
 static void init_streams(void) {
+    // The main thread also calls this before starting the first worker.
+    // Once a worker exists, all accesses to these flags are read-only.
     static int ready;
     if (ready) return;
     wide_input = console(STD_INPUT_HANDLE) != NULL;
@@ -710,11 +757,23 @@ static int write_text(FILE *out, const Text *text) {
     return !text || fwrite(text->data, 1, (size_t)text->bytes, out) == (size_t)text->bytes;
 }
 
-void csxx_print(void *value, int32_t newline, int32_t err) {
-    Text *text = value;
+// Serialize entire calls, including the CR/LF state across consecutive reads.
+// Keep input independent so a blocked ReadLine does not prevent writes.
+#if !defined(CSXX_TASKS)
+#define CSXX_LOCK(stream) ((void)0)
+#define CSXX_UNLOCK(stream) ((void)0)
+#elif defined(_WIN32)
+#define CSXX_LOCK(stream) _lock_file(stream)
+#define CSXX_UNLOCK(stream) _unlock_file(stream)
+#else
+#define CSXX_LOCK(stream) flockfile(stream)
+#define CSXX_UNLOCK(stream) funlockfile(stream)
+#endif
+
+static void print_text(FILE *out, Text *text, int32_t newline) {
 #ifdef _WIN32
     init_streams();
-    HANDLE handle = console(err ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
+    HANDLE handle = console(out == stderr ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE);
     if (handle) {
         if (text && text->units) {
             wchar_t *data = to_wide(text);
@@ -725,9 +784,15 @@ void csxx_print(void *value, int32_t newline, int32_t err) {
         return;
     }
 #endif
-    FILE *out = err ? stderr : stdout;
     if (!write_text(out, text) || (newline && fputc('\n', out) == EOF) || fflush(out))
         FAIL("console write failed");
+}
+
+void csxx_print(void *value, int32_t newline, int32_t err) {
+    FILE *out = err ? stderr : stdout;
+    CSXX_LOCK(out);
+    print_text(out, value, newline);
+    CSXX_UNLOCK(out);
 }
 
 _Noreturn void csxx_unhandled(void *value) {
@@ -735,10 +800,12 @@ _Noreturn void csxx_unhandled(void *value) {
     // Every derived exception preserves System.Exception.Message at offset 0.
     Text *message;
     memcpy(&message, exception->data, sizeof message);
+    CSXX_LOCK(stderr);
     fputs(message ? "Unhandled exception: " : "Unhandled exception", stderr);
     fflush(stderr);
-    csxx_print(message, 1, 1);
-    exit(1);
+    print_text(stderr, message, 1);
+    CSXX_UNLOCK(stderr);
+    terminate_runtime();
 }
 
 // Read into a reusable temporary buffer so non-seekable streams work too.
@@ -771,7 +838,7 @@ static int next_input(void) {
     return fgetc(stdin);
 }
 
-void *csxx_read_line(void) {
+static void *read_line(void) {
 #ifdef _WIN32
     init_streams();
 #endif
@@ -808,6 +875,13 @@ void *csxx_read_line(void) {
     return result;
 }
 
+void *csxx_read_line(void) {
+    CSXX_LOCK(stdin);
+    void *result = read_line();
+    CSXX_UNLOCK(stdin);
+    return result;
+}
+
 int32_t csxx_file_exists(void *name) {
     Text *path = name;
     if (!c_string(path) || !path->bytes) return 0;
@@ -834,8 +908,8 @@ static FILE *open_file(const Text *path, char mode) {
     FILE *file = fopen(path->data, options);
 #endif
     if (!file) {
-        fprintf(stderr, "CSharpX runtime error: cannot open '%s': %s\n", path->data, strerror(errno));
-        exit(1);
+        fprintf(stderr, "CSharpX runtime error: cannot open '%s' (errno %d)\n", path->data, errno);
+        terminate_runtime();
     }
     return file;
 }

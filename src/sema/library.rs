@@ -52,11 +52,29 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Option<Expr>> {
-        if self.definition.class == crate::stdlib::HTTP_CLIENT && name == "Intrinsic.Send" {
-            let params = [Type::String, Type::String, Type::String, Type::String, Int];
+        use crate::stdlib::{HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER};
+        let string = Type::String;
+        let native = match (self.definition.class.as_str(), name) {
+            (HTTP_CLIENT, "Intrinsic.Send") => Some((
+                B::HttpSend,
+                Type::Array(Box::new(string.clone())),
+                vec![string.clone(), string.clone(), string.clone(), string, Int],
+            )),
+            (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
+                Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
+            }
+            (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonText") => {
+                Some((B::JsonText, string.clone(), vec![string, Int, Int, Int]))
+            }
+            (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonQuote") => {
+                Some((B::JsonQuote, string.clone(), vec![string]))
+            }
+            _ => None,
+        };
+        if let Some((op, ty, params)) = native {
             ensure!(
                 args.len() == params.len(),
-                "{loc}: invalid HTTP transport arguments"
+                "{loc}: invalid arguments for '{name}'"
             );
             let values = args
                 .iter()
@@ -64,8 +82,8 @@ impl Checker<'_> {
                 .map(|(arg, ty)| self.value_as(arg, ty))
                 .collect::<Result<_>>()?;
             return Ok(Some(Expr {
-                ty: Type::Array(Box::new(Type::String)),
-                kind: E::Builtin(B::HttpSend, values),
+                ty,
+                kind: E::Builtin(op, values),
             }));
         }
         if crate::stdlib::collection(&self.definition.class)

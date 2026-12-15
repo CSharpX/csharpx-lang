@@ -67,6 +67,12 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/Json", expected='{"project":"CSharpX","completed":2,"total":3}\n')
+    run("run", "examples/Async", expected='{"first":12,"second":6,"total":18}\n')
+    (root / "in.json").write_text("[1,2147483647]", encoding="utf-8")
+    (root / "out.json").write_text("[-7,-8]", encoding="utf-8")
+    run("run", "examples/Async", "--release", "--", "in.json", "out.json",
+        expected='{"first":2147483648,"second":-15,"total":2147483633}\n')
     verify_payments(root, run)
     verify_apps(root, run)
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")

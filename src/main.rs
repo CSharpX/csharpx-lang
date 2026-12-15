@@ -149,12 +149,14 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
         sema::Mode::Application
     };
     let program = analyze(&project, mode)?;
-    let http = program
-        .structs
-        .iter()
-        .any(|s| s.name == stdlib::HTTP_CLIENT);
+    let used = |name: &str| program.structs.iter().any(|s| s.name == name);
+    let features = tools::Runtime {
+        http: used(stdlib::HTTP_CLIENT),
+        json: used(stdlib::JSON_ELEMENT),
+        tasks: program.tasks,
+    };
     let ir = llvm::emit(&program, !options.release && !cfg!(windows));
-    let path = tools::build(&project, &ir, options.release, http)?;
+    let path = tools::build(&project, &ir, options.release, features)?;
     eprintln!("Built {}", path.display());
     Ok(path)
 }

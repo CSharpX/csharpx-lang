@@ -1,3 +1,5 @@
+using System.Threading.Tasks;
+
 namespace System.Net.Http;
 
 public class HttpRequestException : System.Exception
@@ -104,7 +106,33 @@ public sealed class HttpClient
         return Send(request);
     }
 
+    public Task<HttpResponseMessage> GetAsync(string url)
+    {
+        return SendAsync(new HttpRequestMessage(HttpMethod.Get, url));
+    }
+
+    public Task<HttpResponseMessage> PostAsync(string url, StringContent content)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Content = content;
+        return SendAsync(request);
+    }
+
+    public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request)
+    {
+        GetContent(request, out string payload, out string media);
+        // Snapshot the request and timeout before starting the worker. Neither
+        // the client nor the message is visible from the worker's heap.
+        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds);
+    }
+
     public HttpResponseMessage Send(HttpRequestMessage request)
+    {
+        GetContent(request, out string payload, out string media);
+        return SendCore(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds);
+    }
+
+    private void GetContent(HttpRequestMessage request, out string payload, out string media)
     {
         if (request == null || request.Method == null || request.RequestUri == null)
         {
@@ -115,10 +143,9 @@ public sealed class HttpClient
             throw new HttpRequestException("TimeoutMilliseconds must be positive.");
         }
 
-        string method = request.Method.Method;
-        string payload = null;
-        string media = null;
-        if (method == "POST")
+        payload = null;
+        media = null;
+        if (request.Method.Method == "POST")
         {
             if (request.Content == null || request.Content.Body == null)
             {
@@ -131,10 +158,20 @@ public sealed class HttpClient
         {
             throw new HttpRequestException("GET does not accept a request body.");
         }
+    }
 
+    private static async Task<HttpResponseMessage> SendCoreAsync(
+        string method, string url, string payload, string media, int timeout)
+    {
+        return SendCore(method, url, payload, media, timeout);
+    }
+
+    private static HttpResponseMessage SendCore(
+        string method, string url, string payload, string media, int timeout)
+    {
         // The native transport returns either a status/body pair or an error.
         // HTTP error responses remain readable until the caller opts to throw.
-        string[] result = Intrinsic.Send(method, request.RequestUri, payload, media, TimeoutMilliseconds);
+        string[] result = Intrinsic.Send(method, url, payload, media, timeout);
         if (result[2] != null)
         {
             throw new HttpRequestException(result[2]);

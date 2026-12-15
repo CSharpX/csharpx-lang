@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.7.0.vsix
+code --install-extension target/sdk/csharpx-0.8.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,18 +21,52 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.7 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.8 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
 - Use Signature Help inside `int.TryParse`. The second argument accepts `out int`. If you change the declaration to `out var id`, the editor still infers `int`.
 - In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
 
+### Explore JSON and tasks
+
+Save this example as `Program.csxx` in an empty folder. It reads JSON on a worker and prints `7`. You can explore the declarations offline.
+
+```csharp
+using System.Text.Json;
+using System.Threading.Tasks;
+
+class Worker
+{
+    public static JsonElement Read() => JsonElement.Parse("{\"count\":7}");
+}
+
+class Program
+{
+    static async Task Main()
+    {
+        var job = Task.Run(Worker.Read);
+        var data = await job;
+        System.Console.WriteLine(data["count"].GetInt32());
+    }
+}
+```
+
+- Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name. The preview does not support delegate variables, lambdas or captures.
+- Trigger suggestions after `job.` to see `IsCompleted`, `Result` and `Wait`. The editor infers `Task<JsonElement>` from the return type of `Read`. A plain `Task`, such as `Task.Delay(1)`, has no `Result`.
+- Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.
+- In a scratch buffer with `using System.Text.Json;`, type `JsonSerializer.Deserialize<string[]>("[\"x\"]")[0].` to see string members. The declaration in `Json.txt` lists the supported result types. The compiler checks those constraints when you save.
+
+The preview runs work on native threads. Waiting with `await`, `Wait()` or `Result` blocks the caller until the task finishes. Use **Check Project** to verify argument and result types before running the example.
+
+In `examples/Json/Program.csxx`, trigger Signature Help inside `JsonSerializer.Serialize(report)` to see the dictionary overload. In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
+
 ### Explore the HTTP API
 
-The preview supports synchronous GET and POST only. Async methods and `await` are outside this version. The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
+The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
 
-- In `examples/Http/Program.csxx`, press **F12** on `HttpMethod.Post`, `Encoding.UTF8` or `client.Send` to open its declaration. Use Signature Help inside `StringContent` to compare the three constructors.
+- After `var reply = await client.PostAsync(url, payload);`, type `reply.` to see response members. The editor also follows `GetAsync` and `SendAsync` through `await` or `Result`.
+- In `examples/Http/Program.csxx`, press **F12** on `HttpMethod.Post`, `Encoding.UTF8` or `client.SendAsync` to open its declaration. Use Signature Help inside `StringContent` to compare the three constructors.
 - In `examples/Taskbook/Commands.csxx`, find `client.Post(text, payload)`. The `post` command sends task counts as JSON when you run it with a URL. Trigger suggestions after `response.` to see the status, body and success check.
 
 ### Explore other examples
@@ -99,6 +133,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover strings, integer parsing, HTTP and collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, integer parsing, JSON, HTTP, tasks, collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

@@ -17,11 +17,11 @@ try
     {
         var request = new HttpRequestMessage(HttpMethod.Post, args[0]);
         request.Content = new StringContent(args[1], Encoding.UTF8, "application/json");
-        response = client.Send(request);
+        response = await client.SendAsync(request);
     }
     else
     {
-        response = client.Get(args[0]);
+        response = await client.GetAsync(args[0]);
     }
     Console.WriteLine("HTTP " + response.StatusCode);
     Console.WriteLine(response.Body);

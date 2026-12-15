@@ -1,0 +1,20 @@
+namespace System;
+
+public class Exception
+{
+    public string Message { get; }
+
+    public Exception()
+    {
+        Message = "An exception was thrown.";
+    }
+
+    public Exception(string message)
+    {
+        if (message == null)
+        {
+            message = "An exception was thrown.";
+        }
+        Message = message;
+    }
+}

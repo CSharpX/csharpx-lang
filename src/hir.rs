@@ -19,7 +19,20 @@ pub struct Function {
 }
 
 #[derive(Debug)]
+pub struct Catch {
+    pub slot: usize,
+    pub classes: Vec<String>,
+    pub body: Stmt,
+}
+
+#[derive(Debug)]
 pub enum Stmt {
+    Throw(Expr),
+    Try {
+        body: Box<Stmt>,
+        catches: Vec<Catch>,
+        finally: Option<Box<Stmt>>,
+    },
     Located(usize, Box<Stmt>),
     Block(Vec<Stmt>),
     Expr(Expr),
@@ -46,6 +59,7 @@ pub enum ExprKind {
     Null,
     Load(usize),
     Address(usize),
+    Borrow(Box<Expr>),
     Deref(Box<Expr>),
     Widen(Box<Expr>),
     Unary(String, Box<Expr>),

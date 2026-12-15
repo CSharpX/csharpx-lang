@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.5 preview adds [generic collections](docs/language.md#collections), method and constructor overloads, generic interfaces and editor signature help. The compiler embeds the [CSharpX standard library](stdlib) and specializes it for the types used by your program. The supported C# 14 syntax, runtime ABI and SDK are still evolving.
+The 0.6 preview adds [class inheritance and virtual methods](docs/language.md#inheritance), [exceptions](docs/language.md#exceptions) and [`ref` and `out` parameters](docs/language.md#passing-arguments-by-reference). The compiler embeds the [CSharpX standard library](stdlib) and specializes it for the types used by your program. The supported C# 14 syntax, runtime ABI and SDK are still evolving.
 
 ```csharp
 using System;
@@ -45,6 +45,8 @@ Run these commands in the extracted SDK or the repository root with `csxx` on `P
 
 ```sh
 csxx run examples/Hello
+csxx run examples/Payments --release
+csxx test examples/Payments
 csxx run examples/Collections -- tea "iced coffee" tea milk
 csxx test examples/Collections
 csxx run examples/Objects --release
@@ -57,6 +59,7 @@ csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
+- [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).
 - [Collections](examples/Collections) counts orders with `List<string>` and `Dictionary<string, int>`. The command above prints `tea = 2`, `iced coffee = 1`, `milk = 1` and `Total = 4`. In VS Code, try Signature Help on either `Report.Print` call.
 - [Objects](examples/Objects) updates one counter through two references. The count goes from `3` to `5` to `8`. An `IDescription[]` holds a heading and the counter. Use Go to Definition on `line.Describe()` for the interface and on `box.Value.Describe()` for the implementation.
 - [Measure](examples/Measure) reads two coordinates. Enter `3` and `4` on separate lines to see `Distance from origin: 5`. It writes the result to a new UTF-8 file if a path is supplied. The [Geometry library](examples/Measure/Geometry) includes two tests.

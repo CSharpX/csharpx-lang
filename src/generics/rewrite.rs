@@ -38,6 +38,11 @@ impl<'a> Rewrite<'a> {
             self.binding(loc, param)?;
             self.ty(loc, ty)?;
         }
+        if let Some(args) = &mut method.base_args {
+            for arg in args {
+                self.expr(arg)?;
+            }
+        }
         self.stmt(&mut method.body)
     }
 
@@ -70,7 +75,9 @@ impl<'a> Rewrite<'a> {
     // its final identity before the containing signature is interned.
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
-            Type::Array(element) | Type::Pointer(element) => self.ty(loc, element)?,
+            Type::Array(element) | Type::Pointer(element) | Type::ByRef(element, _) => {
+                self.ty(loc, element)?
+            }
             Type::Struct(name) => {
                 if let Some(i) = self.params.iter().position(|p| p == name) {
                     *ty = self.types[i].clone();
@@ -114,6 +121,34 @@ impl<'a> Rewrite<'a> {
 
     pub(super) fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         match &mut stmt.kind {
+            S::Uninitialized(ty, name) => {
+                self.binding(&stmt.loc, name)?;
+                self.ty(&stmt.loc, ty)?;
+            }
+            S::Throw(value) => {
+                if let Some(value) = value {
+                    self.expr(value)?;
+                }
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.stmt(body)?;
+                for catch in catches {
+                    if let Some(ty) = &mut catch.ty {
+                        self.ty(&catch.loc, ty)?;
+                    }
+                    if let Some(name) = &catch.name {
+                        self.binding(&catch.loc, name)?;
+                    }
+                    self.stmt(&mut catch.body)?;
+                }
+                if let Some(cleanup) = finally {
+                    self.stmt(cleanup)?;
+                }
+            }
             S::Block(items) => {
                 for item in items {
                     self.stmt(item)?;
@@ -161,8 +196,22 @@ impl<'a> Rewrite<'a> {
 
     fn expr(&mut self, expr: &mut Expr) -> Result<()> {
         let loc = &expr.loc;
+        let arity = match &expr.kind {
+            E::GenericCall(_, types, _) => Some(types.len()),
+            _ => None,
+        };
         match &mut expr.kind {
-            E::Group(e) | E::Unary(_, e) | E::Member(e, _) | E::Increment(e, ..) => self.expr(e)?,
+            E::OutVar(ty, name) => {
+                self.binding(loc, name)?;
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+            }
+            E::ByRef(e, _)
+            | E::Group(e)
+            | E::Unary(_, e)
+            | E::Member(e, _)
+            | E::Increment(e, ..) => self.expr(e)?,
             E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
                 self.expr(a)?;
                 self.expr(b)?;
@@ -226,18 +275,13 @@ impl<'a> Rewrite<'a> {
                 self.binding(loc, first)?;
                 if qualified.is_some() {
                     ensure!(
-                        !self
-                            .expansion
-                            .methods
-                            .contains_key(&format!("{}.{first}", self.class)),
+                        self.expansion
+                            .generic_method(loc, self.class, first, None)?
+                            .is_none(),
                         "{loc}: error CSXX2008: '{first}' refers to a method"
                     );
                 }
-                let id = self
-                    .expansion
-                    .methods
-                    .get(&format!("{owner}.{method}"))
-                    .copied();
+                let id = self.expansion.generic_method(loc, owner, method, arity)?;
                 if let E::GenericCall(name, types, args) = &mut expr.kind {
                     let id = id.ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2014: unknown generic method '{name}'")
@@ -247,6 +291,8 @@ impl<'a> Rewrite<'a> {
                     }
                     let mut target = self.expansion.request(id, mem::take(types), loc)?;
                     if let Some((class, _)) = call_parts(name) {
+                        // Keep the receiver as written. Semantic lookup checks
+                        // access to the specialization in its declaring class.
                         target = format!("{class}.{target}");
                     }
                     expr.kind = E::Call(target, mem::take(args));
@@ -258,6 +304,7 @@ impl<'a> Rewrite<'a> {
                 }
             }
             E::This
+            | E::Base
             | E::Integer(_)
             | E::Float(_)
             | E::Null

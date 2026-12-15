@@ -12,6 +12,10 @@ fn run_both(source: &str, expected: &str) {
             .output()
             .unwrap();
         assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("invalid debug info"),
+            "{output:?}"
+        );
         assert_eq!(
             output.stdout,
             expected.as_bytes(),
@@ -227,7 +231,7 @@ fn construction_visibility_and_value_storage_are_checked_before_codegen() {
 #[test]
 fn interface_contracts_are_nominal_and_require_exact_signatures() {
     reject(&[
-        ("return; class A {} class C : A {}", "CSXX2018"),
+        ("return; sealed class A {} class C : A {}", "CSXX2020"),
         ("return; class C : Missing {}", "CSXX2018"),
         ("return; interface I {} class C : I, I {}", "CSXX2018"),
         ("return; interface I {} static class C : I {}", "CSXX1002"),
@@ -306,4 +310,321 @@ class B : I { public int Read() => 2; }
             "CSXX2003",
         ),
     ]);
+}
+
+#[test]
+fn inherited_layouts_virtual_slots_and_base_calls_share_the_receiver() {
+    run_both(
+        r#"using System;
+var leaf = new Leaf();
+Root root = leaf;
+IScore score = leaf;
+Console.WriteLine(root == leaf && score == root);
+Console.WriteLine(score.Score());
+Console.WriteLine(root.Describe());
+Console.WriteLine(Leaf.Offset());
+var items = new[] { leaf, new Other(), root };
+foreach (var item in items) Console.WriteLine(item.Score());
+
+interface IScore { int Score(); }
+abstract class Root : IScore {
+    private int seed;
+    public int Count { get; protected set; }
+    protected Root(int n) { seed = n; Count = 1; }
+    public static int Offset() => 5;
+    protected int Value() => seed + Count;
+    public abstract int Score();
+    public virtual string Describe() => "score " + Score();
+}
+class Mid : Root {
+    protected int factor;
+    public Mid() : base(Offset()) { factor = 3; base.Count++; }
+    public sealed override int Score() => factor * Value();
+    public override string Describe() => base.Describe() + " mid";
+}
+sealed class Leaf : Mid {
+    public override string Describe() => base.Describe() + " leaf";
+}
+class Other : Root {
+    public Other() : base(8) {}
+    public override int Score() => Value();
+}"#,
+        "True\n21\nscore 21 mid leaf\n5\n21\n9\n21\n",
+    );
+}
+
+#[test]
+fn generic_bases_forward_reference_arguments_through_abstract_methods() {
+    run_both(
+        r#"using System;
+Cell<string> cell = new Storage<string>("first");
+var next = "second";
+cell.Exchange(ref next, out var stored);
+Console.WriteLine(next + ":" + stored + ":" + cell.Read());
+abstract class Cell<T> {
+    protected T value;
+    protected Cell(T first) { value = first; }
+    public abstract void Exchange(ref T next, out T result);
+    public T Read() => value;
+}
+class Storage<T> : Cell<T> {
+    public Storage(T first) : base(first) {}
+    public override void Exchange(ref T next, out T result) {
+        Ops.Swap<T>(ref next, ref value);
+        result = value;
+    }
+}
+static class Ops {
+    public static void Swap<T>(ref T a, ref T b) {
+        T tmp = a; a = b; b = tmp;
+    }
+}"#,
+        "first:second:second\n",
+    );
+}
+
+#[test]
+fn invalid_hierarchies_and_inherited_access_are_diagnostics() {
+    reject(&[
+        ("return; class C : D {} class D : C {}", "CSXX2020"),
+        (
+            "return; class C : A, B {} class A {} class B {}",
+            "CSXX2020",
+        ),
+        (
+            "return; class C : I, B {} interface I {} class B {}",
+            "CSXX2020",
+        ),
+        (
+            "return; class C : B {} class B { private B() {} }",
+            "CSXX2008",
+        ),
+        (
+            "return; class C : B {} class B { public B(int n) {} }",
+            "CSXX2008",
+        ),
+        ("new A(); abstract class A {}", "CSXX2017"),
+        (
+            "return; abstract class A { public abstract void F(); } class C : A {}",
+            "CSXX2020",
+        ),
+        (
+            "return; class A { public void F() {} } class C : A { public override void F() {} }",
+            "CSXX2020",
+        ),
+        (
+            "return; class A { public virtual int F() => 1; } class C : A { public override long F() => 2; }",
+            "CSXX2020",
+        ),
+        (
+            "return; class A { public virtual void F() {} } class B : A { public sealed override void F() {} } class C : B { public override void F() {} }",
+            "CSXX2020",
+        ),
+        (
+            "return; abstract class A { public abstract void F(); } class C : A { public override void F() { base.F(); } }",
+            "CSXX2020",
+        ),
+        (
+            "new C().X = 1; class A { public int X { get; protected set; } } class C : A {}",
+            "CSXX2017",
+        ),
+        (
+            "return; class A { private int n; } class C : A { public int Get() => n; }",
+            "CSXX2017",
+        ),
+        (
+            "return; class A { protected int n; } class C : A { public int Get(A other) => other.n; }",
+            "CSXX2017",
+        ),
+        (
+            "return; class A { public readonly int n; } class C : A { public C() { n = 1; } }",
+            "CSXX2017",
+        ),
+        (
+            "return; class A { private void F() {} } class C : A { public void G() { base.F(); } }",
+            "CSXX2008",
+        ),
+    ]);
+}
+
+#[test]
+fn ref_aliases_preserve_evaluation_order_and_dictionary_misses_clear_out_storage() {
+    run_both(
+        r#"using System;
+using System.Collections.Generic;
+var data = new[] { 10, 0 };
+int index = 0;
+Ops.Move(ref data[index++], out data[index++]);
+Console.WriteLine(index + ":" + data[0] + ":" + data[1]);
+Ops.Move(ref data[0], out data[0]);
+Console.WriteLine(data[0]);
+var map = new Dictionary<string, string> { ["id"] = "found" };
+string value;
+Console.WriteLine(map.TryGetValue("id", out value));
+Console.WriteLine(value);
+Console.WriteLine(map.TryGetValue("absent", out value));
+Console.WriteLine(value == null);
+var empty = new Dictionary<int, int>();
+Console.WriteLine(empty.TryGetValue(0, out int missing));
+Console.WriteLine(missing);
+static class Ops {
+    public static void Move(ref int a, out int b) { a++; b = a + 5; a++; }
+}"#,
+        "2:12:16\n19\nTrue\nfound\nFalse\nTrue\nFalse\n0\n",
+    );
+}
+
+#[test]
+fn by_reference_parameters_require_matching_modifiers_and_mutable_storage() {
+    reject(&[
+        (
+            "return; class A { void F(ref int n) {} void F(out int n) { n = 1; } }",
+            "CSXX2002",
+        ),
+        (
+            "int n = 2; A.F(n); class A { public static void F(ref int n) {} }",
+            "CSXX2003",
+        ),
+        (
+            "int n = 2; A.F(out n); class A { public static void F(ref int n) {} }",
+            "CSXX2003",
+        ),
+        (
+            "int n = 2; A.F(ref n); class A { public static void F(ref long n) {} }",
+            "CSXX2003",
+        ),
+        (
+            "A.F(out long n); class A { public static void F(out int n) { n = 1; } }",
+            "CSXX2021",
+        ),
+        (
+            "A.F(ref new A().P); class A { public int P { get; set; } public static void F(ref int n) {} }",
+            "CSXX2021",
+        ),
+        (
+            "A.F(ref new A().P); class A { public readonly int P; public static void F(ref int n) {} }",
+            "CSXX2017",
+        ),
+        (
+            "using System.Collections.Generic; var a = new List<int>(); A.F(out a[0]); class A { public static void F(out int n) { n = 1; } }",
+            "CSXX2021",
+        ),
+    ]);
+}
+
+#[test]
+fn cleanup_can_replace_a_pending_exception_before_the_outer_catch() {
+    run_both(
+        r#"using System;
+try {
+    try { throw new Failure("original"); }
+    finally { throw new Specific("replacement"); }
+}
+catch (Other) { Console.WriteLine("wrong"); }
+catch (Failure e) { Console.WriteLine(e.Message); }
+catch { Console.WriteLine("wrong"); }
+finally { Console.WriteLine("done"); }
+class Failure : Exception { public Failure(string s) : base(s) {} }
+class Specific : Failure { public Specific(string s) : base(s) {} }
+class Other : Exception {}"#,
+        "replacement\ndone\n",
+    );
+}
+
+#[test]
+fn unhandled_exceptions_exit_after_cleanup_with_the_original_message() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Throw.csxx"),
+        r#"using System;
+try { throw new Exception("unhandled"); }
+finally { Console.WriteLine("clean"); }"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Throw.csxx"])
+            .args(profile)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stdout, b"clean\n");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Unhandled exception: unhandled"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn reject_invalid_catches_rethrows_and_control_transfers() {
+    reject(&[
+        ("throw 1;", "CSXX2003"),
+        ("throw;", "CSXX2022"),
+        ("try {} catch (A e) {} class A {}", "CSXX2022"),
+        (
+            "using System; try {} catch (Exception) {} catch (Failure) {} class Failure : Exception {}",
+            "CSXX2022",
+        ),
+        ("try {} catch {} catch (System.Exception) {}", "CSXX1003"),
+        ("try {} finally { return; }", "CSXX2022"),
+        ("while (true) { try {} finally { break; } }", "CSXX2022"),
+        ("try {} catch { try {} finally { throw; } }", "CSXX2022"),
+    ]);
+}
+
+#[test]
+fn overload_selection_precedes_virtual_dispatch() {
+    run_both(
+        r#"using System;
+var leaf = new Leaf();
+Parent<int> parent = leaf;
+Console.WriteLine(leaf.F(1));
+Console.WriteLine(parent.F(1));
+Console.WriteLine(leaf.CallBase());
+Console.WriteLine(leaf.Read());
+class Parent<T> {
+    public virtual int F(T n) => 1;
+    protected static int Number() => 4;
+}
+class Middle : Parent<int> { public override int F(int n) => 3; }
+sealed class Leaf : Middle {
+    public int F(long n) => 2;
+    public int CallBase() => base.F(1);
+    public int Read() => Middle.Number();
+}"#,
+        "2\n3\n3\n4\n",
+    );
+    reject(&[
+        (
+            "return; sealed class C { public virtual int F() => 1; }",
+            "CSXX2020",
+        ),
+        (
+            "return; interface I { int F(); } abstract class A : I {}",
+            "CSXX2018",
+        ),
+    ]);
+}
+
+#[test]
+fn only_accessible_ancestral_members_shadow_type_names() {
+    run_both(
+        r#"using System;
+Console.WriteLine(new Child<string>().Read(new Child<int>()));
+class Parent {
+    private int Utility;
+    protected int Value() => 20;
+}
+class Child<T> : Parent {
+    public int Read(Child<int> peer) => Utility.Get() + peer.Value();
+}
+static class Utility { public static int Get() => 22; }"#,
+        "42\n",
+    );
+    reject(&[(
+        "return; class A { public int Util() => 0; } class B : A { public int Read() => Util.Get(); } class Util { public static int Get() => 42; }",
+        "CSXX2008",
+    )]);
 }

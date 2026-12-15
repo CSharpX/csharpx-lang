@@ -4,7 +4,7 @@ use crate::hir::Builtin as B;
 
 impl Checker<'_> {
     pub(super) fn builtin(
-        &self,
+        &mut self,
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],

@@ -1,4 +1,4 @@
-# CSharpX 0.5 preview language guide
+# CSharpX 0.6 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -26,7 +26,9 @@ class Program
 
 Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Asynchronous methods are outside the subset.
 
-Declare one initialized local at a time. Use `var` when the initializer determines a concrete type. Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
+Declare one local at a time. Use `var` when the initializer determines a concrete type. An explicitly typed local can start without an initializer, as in `int count;`. Assign it on every reachable path before reading it. The checker tracks whole locals, so assign an entire struct before using its fields.
+
+Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
 
 ## Values
 
@@ -92,11 +94,88 @@ This prints `5` and `True`. Both variables refer to one object. Inside an instan
 
 Interfaces can have type parameters. For example, `class Box<T> : IReader<T>` can implement `interface IReader<T> { T Read(); }`. Each closed interface has its own identity. A class implementing `IReader<int>` cannot implicitly convert to `IReader<long>`. The compiler checks unused generic declarations too.
 
-Interfaces in this preview contain only method signatures. Class and interface inheritance, explicit interface implementations, custom accessors, static fields, declaration initializers and constructor chaining are outside the subset.
+## Inheritance
+
+A class can extend one base class, followed by zero or more interfaces. A derived instance converts implicitly to its base classes and implemented interfaces. Each reference identifies the same object. The base constructor runs first. Use `: base(arguments)` to select it, or omit the initializer to call the parameterless base constructor.
+
+```csharp
+using System;
+
+Animal pet = new Dog("Pip");
+Console.WriteLine(pet.Speak());
+
+abstract class Animal
+{
+    protected string Name { get; }
+    protected Animal(string name) { Name = name; }
+    public abstract string Sound();
+    public virtual string Speak() => Name + " says " + Sound();
+}
+
+sealed class Dog : Animal
+{
+    public Dog(string name) : base(name) {}
+    public override string Sound() => "woof";
+    public override string Speak() => base.Speak() + "!";
+}
+```
+
+This prints `Pip says woof!`. Calling `base.Speak()` selects the base implementation directly. Its call to `Sound()` still dispatches to `Dog`.
+
+- An `abstract` class cannot be instantiated. A concrete subclass must implement every inherited abstract method.
+- An `override` must match a virtual or abstract slot in name, parameters, accessibility and return type. Use `sealed override` to prevent further overrides or `sealed class` to disallow subclasses.
+- A `protected` member is accessible in its declaring class and derived classes. In a derived class, access a protected instance member through `this`, `base` or a receiver of that derived type or a subtype. A `protected set` accessor restricts writes while keeping the getter accessible.
+- Interface inheritance, explicit interface implementations, method hiding with `new`, virtual properties, custom accessors, static fields, declaration initializers and `this(...)` constructor chaining remain outside the subset.
+
+## Passing arguments by reference
+
+A `ref` argument must already have a value. An `out` argument can start unassigned. The callee must assign every `out` parameter on all normal returns, including a return through `finally`. An exception can leave the call before it assigns the output.
+
+```csharp
+int total = 10;
+Counter.Add(3, ref total, out var previous);
+System.Console.WriteLine(previous + " -> " + total);
+
+static class Counter
+{
+    public static void Add(int amount, ref int total, out int previous)
+    {
+        previous = total;
+        total += amount;
+    }
+}
+```
+
+This prints `10 -> 13`. Use `out int previous` to specify the type or `out previous` to reuse an existing variable. The modifier and storage type must match the parameter exactly. Mutable locals, parameters, fields and array elements can supply storage. Properties, collection indexers and read-only fields cannot. The caller evaluates each argument once, from left to right. Two arguments can refer to the same storage. Methods may overload by value versus by reference. Changing only `ref` to `out` does not distinguish two declarations. Reference returns, `ref` locals, `in` parameters and discards are outside the preview.
+
+## Exceptions
+
+Throw a `System.Exception` or a subclass. Its `Message` property contains the text supplied to the constructor. The first compatible `catch` runs. Put derived exceptions before their base types and an untyped `catch` last.
+
+```csharp
+using System;
+
+try
+{
+    throw new Exception("declined");
+}
+catch (Exception error)
+{
+    Console.WriteLine(error.Message);
+}
+finally
+{
+    Console.WriteLine("complete");
+}
+```
+
+Use `throw;` inside a handler to rethrow the original exception. A `finally` block runs on normal completion, on an exception and on a `return`, `break` or `continue` that exits the protected region. These control transfers cannot leave the `finally` block itself. Throwing a new exception during cleanup replaces a pending exception or return.
+
+An unhandled exception prints its message to standard error and exits with code 1. This mechanism covers explicit throws of exception objects. Runtime faults such as bounds violations and `throw null` terminate the process directly and bypass cleanup. Exception filters and stack traces are outside this preview. The [Payments project](../examples/Payments) combines a custom exception with virtual calls, dictionary lookup and reference parameters.
 
 ## Overloads
 
-Methods and constructors can share a name when their parameter types or parameter counts differ. The return type, visibility, parameter names and `static` modifier do not distinguish signatures. The compiler checks the receiver and the conversions for every argument. It prefers an exact match, then a more specific applicable type. If no candidate wins, `CSXX2008` reports an ambiguous call.
+Methods and constructors can share a name when their parameter types or parameter counts differ. The return type, visibility, parameter names and `static` modifier do not distinguish signatures. The compiler checks the receiver and the conversions for every argument. It searches from the receiver type toward the base classes and ranks applicable methods at the first matching level. An override belongs to the level where its virtual method was first declared. At a given level the compiler prefers an exact match, then a more specific applicable type. If no candidate wins, `CSXX2008` reports an ambiguous call.
 
 ```csharp
 Printer.Print(42);
@@ -177,7 +256,7 @@ This prints `2`. Run the [Collections example](../examples/Collections) to count
 | Type | Supported operations |
 | --- | --- |
 | `List<T>` | Empty or capacity constructor, `Count`, indexer, `Add`, `Insert`, `Remove`, `RemoveAt`, `Contains`, `IndexOf`, `Clear` and `ToArray` |
-| `Dictionary<TKey, TValue>` | Empty or capacity constructor, `Count`, indexer, `Add`, `TryAdd`, `Remove`, `ContainsKey` and `Clear` |
+| `Dictionary<TKey, TValue>` | Empty or capacity constructor, `Count`, indexer, `Add`, `TryAdd`, `TryGetValue`, `Remove`, `ContainsKey` and `Clear` |
 | `KeyValuePair<TKey, TValue>` | Default or two-argument constructor and read-only `Key` and `Value` members |
 
 - Lists preserve insertion order. `Remove` deletes the first equal item and returns whether it found one. `IndexOf` returns `-1` on a miss. `ToArray` makes a new array with a shallow copy of each item.
@@ -185,7 +264,7 @@ This prints `2`. Run the [Collections example](../examples/Collections) to count
 - An indexer evaluates its receiver and key once. A struct-valued item is a copy. To change its fields, update a local copy and write it back.
 - `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration causes a runtime error at the next iteration check. Replacing an existing dictionary value is supported.
 - Strings compare by contents. Classes and arrays compare by identity. Structs compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
-- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `ContainsKey` or `TryAdd` when a miss or duplicate is expected. Custom comparers, `TryGetValue` with `out` parameters and LINQ are outside this preview.
+- Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads terminate the program with a diagnostic. Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers and LINQ are outside this preview.
 
 ## Standard library
 
@@ -201,7 +280,7 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `int.Parse`, `long.Parse`, `float.Parse`, `double.Parse` | Parse numeric text using the runtime's locale-independent default. |
 | `Math.Sqrt`, `Math.Abs`, `Math.Min`, `Math.Max` | Compute a square root, magnitude or numeric extremum. |
 
-The runtime reports failures such as invalid numeric input, invalid UTF-8, missing files, null dereferences and out-of-bounds access to standard error, then exits with code 1. There are no managed exceptions. Formatting and parsing do not implement .NET culture settings.
+The runtime reports failures such as invalid numeric input, invalid UTF-8, missing files, null dereferences and out-of-bounds access to standard error, then exits with code 1. These faults cannot be caught by an [exception handler](#exceptions). Formatting and parsing do not implement .NET culture settings.
 
 ## Storage and native calls
 

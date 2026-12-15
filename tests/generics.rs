@@ -82,3 +82,97 @@ fn concrete_numeric_calls_do_not_enable_unconstrained_arithmetic() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Bad.csxx:2:"));
     assert!(String::from_utf8_lossy(&output.stderr).contains("CSXX2007"));
 }
+
+#[test]
+fn inherited_static_generic_methods_preserve_receivers_and_type_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Inheritance.csxx"),
+        r#"using System;
+using Demo;
+Console.WriteLine(B.Identity<int>(1));
+Console.WriteLine(B.Identity(1));
+Console.WriteLine(Demo.B.Identity<string>("one"));
+Console.WriteLine(B.FromBase(42));
+Console.WriteLine(new B().Repeat(2));
+Console.WriteLine(new Middle<string>().Repeat("two"));
+Console.WriteLine(B.Wrapped<long>(77L));
+namespace Demo {
+    class B : Middle<int>, I {
+        public static int FromBase(int input) => Protected<int>(input);
+        public static int Identity(int input) => input + 1;
+        public static U Wrapped<U>(U input) => Identity<U>(input);
+    }
+    interface I {}
+    class Middle<V> : Root {
+        public V Repeat(V value) => Identity<V>(value);
+    }
+    class Root {
+        public static T Identity<T>(T input) => input;
+        protected static T Protected<T>(T input) => Identity<T>(input);
+    }
+}
+"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Inheritance.csxx"])
+            .args(profile)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert_eq!(output.stdout, b"1\n2\none\n42\n2\ntwo\n77\n");
+    }
+}
+
+#[test]
+fn inherited_generic_lookup_checks_access_shadowing_arity_and_cycles() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, code) in [
+        (
+            "B.Id<int>(1); class A { private static T Id<T>(T x) => x; } class B : A {}",
+            "CSXX2008",
+        ),
+        (
+            "B.Id<int>(1); class A { protected static T Id<T>(T x) => x; } class B : A {}",
+            "CSXX2008",
+        ),
+        (
+            "B.Id(1); class A { public static T Id<T>(T x) => x; } class B : A {}",
+            "CSXX2014",
+        ),
+        (
+            "B.Id<int, int>(1); class A { public static T Id<T>(T x) => x; } class B : A {}",
+            "CSXX2014",
+        ),
+        (
+            "int B = 1; B.Id<int>(1); class A { public static T Id<T>(T x) => x; } class B : A {}",
+            "CSXX2008",
+        ),
+        (
+            "return; class A { public static T Util<T>(T x) => x; }
+             class B : A { int F() => Util.Read(); }
+             class Util { public static int Read() => 42; }",
+            "CSXX2008",
+        ),
+        ("B.Id<int>(1); class B : A {} class A : B {}", "CSXX2020"),
+        (
+            "B.Id<int>(1); interface I {} class B : I {} class A { public static T Id<T>(T x) => x; }",
+            "CSXX2014",
+        ),
+    ] {
+        fs::write(dir.path().join("Bad.csxx"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(code),
+            "{source}: {output:?}"
+        );
+    }
+}

@@ -1,6 +1,6 @@
 //! Specialize explicitly typed methods, structs and classes before checking.
 use crate::{
-    ast::{Class, File, Loc, Method, Struct, Type},
+    ast::{Access, Class, File, Loc, Method, Struct, Type},
     sema,
 };
 use anyhow::{Result, anyhow, bail, ensure};
@@ -35,10 +35,18 @@ impl Template {
     }
 }
 
+// Keep declaration names even when a generic class is removed for expansion.
+// The closed forms share a base declaration and cannot add generic methods.
+struct MethodScope {
+    parent: Option<String>,
+    ordinary: HashSet<String>,
+    generic: HashMap<String, usize>,
+}
+
 #[derive(Default)]
 struct Expansion {
     templates: Vec<Template>,
-    methods: HashMap<String, usize>,
+    scopes: HashMap<String, MethodScope>,
     type_templates: HashMap<String, usize>,
     classes: HashSet<String>,
     static_classes: HashSet<String>,
@@ -78,11 +86,62 @@ fn simple_name(name: &str) -> &str {
 }
 
 impl Expansion {
+    // A method with explicit type arguments skips ordinary overloads. A call
+    // without them can select an ordinary method declared by a derived type.
+    fn generic_method(
+        &self,
+        loc: &Loc,
+        class: &str,
+        name: &str,
+        arity: Option<usize>,
+    ) -> Result<Option<usize>> {
+        let owner = class.split_once('<').map_or(class, |(base, _)| base);
+        let chain = std::iter::successors(Some(owner), |owner| {
+            self.scopes.get(*owner)?.parent.as_deref()
+        });
+        let mut fallback = None;
+        for (depth, owner) in chain.enumerate() {
+            // The full hierarchy is validated after expansion. Enforce its
+            // depth limit here too so lookup cannot loop on a malformed base.
+            ensure!(
+                depth < 128,
+                "{loc}: error CSXX2020: cyclic or excessively deep inheritance at '{owner}'"
+            );
+            let Some(scope) = self.scopes.get(owner) else {
+                break;
+            };
+            if arity.is_none() && scope.ordinary.contains(name) {
+                return Ok(None);
+            }
+            let Some(&id) = scope.generic.get(name) else {
+                continue;
+            };
+            let Declaration::Method { method, .. } = &self.templates[id].declaration else {
+                unreachable!("a generic method scope only contains method templates")
+            };
+            if depth > 0 && method.access == Access::Private && arity.is_none() {
+                continue;
+            }
+            if arity.is_none_or(|n| n == method.type_params.len()) {
+                return Ok(Some(id));
+            }
+            // Preserve the type argument count diagnostic if no arity matched.
+            fallback.get_or_insert(id);
+        }
+        Ok(fallback)
+    }
+
     // Collect declarations from every file first so forward references and
     // cross-project references follow the same rules.
     fn collect(files: &mut [File]) -> Result<Self> {
         let mut this = Self::default();
         let mut declared = HashSet::new();
+        let classes: HashSet<_> = files
+            .iter()
+            .flat_map(|file| &file.classes)
+            .filter(|c| !c.interface && !c.static_class)
+            .map(|c| c.name.clone())
+            .collect();
         for (i, file) in files.iter_mut().enumerate() {
             for s in mem::take(&mut file.structs) {
                 ensure!(
@@ -123,6 +182,29 @@ impl Expansion {
                     class.loc,
                     class.name
                 );
+                // Only a class in the first base-list position participates
+                // in static method lookup. Implemented interfaces never do.
+                let parent = match class.interfaces.first() {
+                    Some((_, Type::Struct(name) | Type::Class(name) | Type::Generic(name, _)))
+                        if classes.contains(name) =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                let scope = this
+                    .scopes
+                    .entry(class.name.clone())
+                    .or_insert_with(|| MethodScope {
+                        parent,
+                        ordinary: class
+                            .methods
+                            .iter()
+                            .filter(|m| m.type_params.is_empty())
+                            .map(|m| m.name.clone())
+                            .collect(),
+                        generic: HashMap::new(),
+                    });
                 if !class.type_params.is_empty() {
                     ensure!(
                         !class.static_class
@@ -171,28 +253,27 @@ impl Expansion {
                 }
                 // A generic method still owns its whole name. Ordinary
                 // methods sharing a name are checked by parameter signature.
-                let mut names = HashMap::new();
                 for method in mem::take(&mut class.methods) {
-                    let name = &method.name;
-                    ensure!(
-                        (names
-                            .insert(name.clone(), method.type_params.is_empty())
-                            .is_none_or(|ordinary| ordinary && method.type_params.is_empty()))
-                            && name != simple_name(&class.name),
-                        "{}: error CSXX2002: conflicting method '{name}'",
-                        method.loc
-                    );
                     if method.type_params.is_empty() {
                         class.methods.push(method);
                         continue;
                     }
+                    let name = &method.name;
+                    ensure!(
+                        name != simple_name(&class.name)
+                            && !scope.ordinary.contains(name)
+                            && scope
+                                .generic
+                                .insert(name.clone(), this.templates.len())
+                                .is_none(),
+                        "{}: error CSXX2002: conflicting method '{name}'",
+                        method.loc
+                    );
                     ensure!(
                         !method.instance,
                         "{}: error CSXX2014: generic instance methods are unsupported",
                         method.loc
                     );
-                    this.methods
-                        .insert(format!("{}.{name}", class.name), this.templates.len());
                     this.templates.push(Template {
                         file: i,
                         declaration: Declaration::Method {

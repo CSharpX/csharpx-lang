@@ -14,6 +14,8 @@ FILES = (
     "completion.js",
     "calls.js",
     "Collections.txt",
+    "System.txt",
+    "types.js",
     "lexical.js",
     "symbols.js",
     "checks.js",

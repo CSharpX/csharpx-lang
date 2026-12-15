@@ -5,6 +5,7 @@ use std::fmt::{self, Display, Write};
 
 mod collections;
 mod debug;
+mod exceptions;
 mod gc;
 mod library;
 mod objects;
@@ -54,10 +55,25 @@ pub fn emit(program: &Program, debug: bool) -> String {
         args.push("ptr null");
     }
     let arg = args.join(", ");
-    let main = match f.ret {
-        Type::Void => format!("call void @csxx.{entry}({arg})\n  ret i32 0"),
-        Type::Int => format!("%result = call i32 @csxx.{entry}({arg})\n  ret i32 %result"),
+    let (main, status) = match f.ret {
+        Type::Void => (format!("call void @csxx.{entry}({arg})"), "0"),
+        Type::Int => (
+            format!("%result = call i32 @csxx.{entry}({arg})"),
+            "%result",
+        ),
         _ => unreachable!("invalid entry point"),
+    };
+    let check = if ir.gc.throws(entry) {
+        "
+  %error = load ptr, ptr @csxx_pending
+  %failed = icmp ne ptr %error, null
+  br i1 %failed, label %unhandled, label %done
+unhandled:
+  call void @csxx_unhandled(ptr %error)
+  unreachable
+done:"
+    } else {
+        ""
     };
     format!(
         r#"; CSharpX
@@ -68,7 +84,8 @@ source_filename = "CSharpX"
 define i32 @main(i32 %argc, ptr %argv) {{
 entry:
   %args = call ptr @csxx_args(i32 %argc, ptr %argv)
-  {main}
+  {main}{check}
+  ret i32 {status}
 }}
 {}"#,
         library::DECLARATIONS,
@@ -88,7 +105,12 @@ fn ty(t: &Type) -> String {
         Type::Double => "double",
         Type::Generic(..) => unreachable!("generic types must be specialized before lowering"),
         Type::Struct(name) => return format!("%\"struct.{name}\""),
-        Type::Array(_) | Type::Pointer(_) | Type::Null | Type::String | Type::Class(_) => "ptr",
+        Type::Array(_)
+        | Type::Pointer(_)
+        | Type::ByRef(..)
+        | Type::Null
+        | Type::String
+        | Type::Class(_) => "ptr",
     }
     .into()
 }
@@ -132,10 +154,11 @@ struct Emitter {
     code: String,
     debug: debug::DebugInfo,
     gc: gc::Collector,
+    exceptions: exceptions::Exceptions,
     location: Option<usize>,
     next: usize,
-    open: Option<Label>,        // None immediately after a terminator
-    loops: Vec<(Label, Label)>, // break, continue
+    open: Option<Label>,               // None immediately after a terminator
+    loops: Vec<(Label, Label, usize)>, // break, continue, enclosing finally depth
 }
 
 impl Emitter {
@@ -193,6 +216,7 @@ impl Emitter {
         for (i, t) in param_types.iter().enumerate() {
             self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
         }
+        self.begin_exceptions(function);
         self.init_roots(function.param_count);
         self.stmt(&function.body);
         if self.open.is_some() {
@@ -204,6 +228,7 @@ impl Emitter {
                 "unreachable"
             });
         }
+        self.finish_exceptions(&function.ret);
         self.finish_frame(entry);
         self.code.push_str("}\n");
     }
@@ -252,6 +277,12 @@ impl Emitter {
 
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => self.try_block(body, catches, finally.as_deref()),
+            Stmt::Throw(e) => self.throw_exception(e),
             Stmt::Located(line, inner) => {
                 let outer = self.location;
                 self.location = self.debug.location(*line);
@@ -296,14 +327,19 @@ impl Emitter {
                 }
                 self.loop_body(test.as_ref(), step.as_ref(), body);
             }
-            Stmt::Return(Some(e)) => {
-                let value = self.full_expr(e);
-                self.end(format_args!("ret {} {value}", ty(&e.ty)));
-            }
-            Stmt::Return(None) => self.end("ret void"),
+            Stmt::Return(e) => self.return_value(e.as_ref()),
             Stmt::Unreachable => self.fail("CSharpX runtime error: invalid interface dispatch\n"),
-            Stmt::Break => self.jump(self.loops.last().unwrap().0),
-            Stmt::Continue => self.jump(self.loops.last().unwrap().1),
+            Stmt::Break | Stmt::Continue => {
+                let (exit, next, depth) = *self.loops.last().unwrap();
+                self.transfer(
+                    if matches!(stmt, Stmt::Break) {
+                        exit
+                    } else {
+                        next
+                    },
+                    depth,
+                );
+            }
         }
     }
 
@@ -322,7 +358,7 @@ impl Emitter {
             self.jump(body_label);
         }
         self.start(body_label);
-        self.loops.push((exit, next));
+        self.loops.push((exit, next, self.exceptions.depth()));
         self.stmt(body);
         self.loops.pop();
         self.jump(next);
@@ -343,6 +379,11 @@ impl Emitter {
     // An operand stays live until its enclosing expression has consumed it.
     // This includes array owners while computing indices or assignment RHSs.
     fn expr(&mut self, expr: &Expr) -> String {
+        if let ExprKind::Borrow(target) = &expr.kind {
+            // Keep the storage owner alive while the raw address is passed
+            // through the remaining arguments and into the native call.
+            return self.address(target);
+        }
         let base = self.gc.temporaries.len();
         let result = self.operand(expr);
         self.gc.temporaries.truncate(base);
@@ -365,6 +406,7 @@ impl Emitter {
                 self.is_instance(&object, class)
             }
             ExprKind::Address(i) => format!("%slot{i}"),
+            ExprKind::Borrow(_) => unreachable!("borrow retains its target's owner"),
             ExprKind::Load(_)
             | ExprKind::Index(..)
             | ExprKind::Deref(_)
@@ -550,12 +592,16 @@ impl Emitter {
             .cloned()
             .unwrap_or_else(|| format!("csxx.{id}"));
         let call = format!("call {} @{name}({})", ty(ret), operands.join(", "));
-        if *ret == Type::Void {
+        let result = if *ret == Type::Void {
             self.line(call);
             String::new()
         } else {
             self.value(call)
+        };
+        if self.gc.throws(id) {
+            self.check_exception();
         }
+        result
     }
 
     fn array_slot(&mut self, base: &str, index: &str, element: &Type) -> String {

@@ -10,6 +10,36 @@ from zipfile import ZipFile
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
+def verify_payments(root, run):
+    project = "examples/Payments"
+    expected = (
+        "Paid 12, fee 1\nWallet balance = 37 credits\n"
+        "Declined 40: Insufficient balance\nWallet balance = 37 credits\n"
+        "Paid 5, fee 1\nWallet balance = 31 credits\nCollected = 17\n"
+    )
+    run("run", project, expected=expected)
+    run("run", project, "--release", expected=expected)
+    run("test", project, expected="PASS PaymentTests.TestSuccess\nPASS PaymentTests.TestDeclined\n")
+    rows = json.loads(run("symbols", project))
+    symbols = {(s["owner"], s["name"]): s for s in rows}
+    charge = symbols["PaymentMethod", "Charge"]
+    source = Path(charge["file"])
+    if not source.is_absolute() or not source.samefile(root / project / "Methods.csxx"):
+        raise SystemExit(f"PaymentMethod.Charge points outside the extracted SDK: {source}")
+    if not (symbols["", "PaymentMethod"]["abstract"]
+            and symbols["", "Wallet"]["sealed"]
+            and symbols["", "Wallet"]["interfaces"] == ["PaymentMethod"]
+            and symbols["", "PaymentException"]["interfaces"] == ["Exception"]
+            and symbols["PaymentMethod", "PaymentMethod"]["access"] == "protected"
+            and symbols["PaymentMethod", "Balance"]["setter"] == "protected"
+            and symbols["PaymentMethod", "Fee"]["dispatch"] == "abstract"
+            and symbols["PaymentMethod", "Describe"]["dispatch"] == "virtual"
+            and symbols["Wallet", "Fee"]["dispatch"] == "override"
+            and symbols["Wallet", "Describe"]["dispatch"] == "override"
+            and [p["type"] for p in charge["params"]] == ["int", "ref int", "out int"]):
+        raise SystemExit("Unexpected Payments declarations in compiler symbol table")
+
+
 def verify(root):
     compiler = root / "bin" / ("csxx.exe" if os.name == "nt" else "csxx")
 
@@ -35,6 +65,7 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    verify_payments(root, run)
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
     run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",
         expected="tea = 2\niced coffee = 1\nmilk = 1\nTotal = 4\n")

@@ -1,0 +1,9 @@
+// CSharpX built-in declarations for editor navigation.
+namespace System;
+
+public class Exception
+{
+    public Exception();
+    public Exception(string message);
+    public string Message { get; }
+}

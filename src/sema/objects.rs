@@ -54,25 +54,80 @@ impl Checker<'_> {
         self.definition.class.split('<').next() == class.split('<').next()
     }
 
+    pub(super) fn accessible(
+        &self,
+        access: ast::Access,
+        owner: &str,
+        through: &str,
+        base: bool,
+    ) -> bool {
+        let current = &self.definition.class;
+        access.visible()
+            || self.same_declaration(owner)
+            || (access == ast::Access::Protected
+                && self
+                    .contracts
+                    .chain(current)
+                    .any(|c| c.split('<').next() == owner.split('<').next())
+                && (base
+                    || self
+                        .contracts
+                        .chain(through)
+                        .any(|c| self.same_declaration(c))))
+    }
+
     pub(super) fn this(&self, loc: &Loc) -> Result<Expr> {
         ensure!(
-            self.definition.method.instance,
+            self.definition.method.instance && !self.in_initializer,
             "{loc}: error CSXX2017: an instance member requires an object in a static context"
         );
         Ok(local(0, Type::Class(self.definition.class.clone())))
     }
 
-    pub(super) fn has_member(&self, name: &str) -> bool {
-        self.objects
-            .get(&self.definition.class)
-            .is_some_and(|fields| fields.iter().any(|f| f.name == name))
+    // Only accessible inherited members can shadow a type qualifier.
+    pub(super) fn has_field(&self, name: &str) -> bool {
+        let class = &self.definition.class;
+        self.objects.get(class).is_some_and(|fields| {
+            fields.iter().enumerate().any(|(index, f)| {
+                f.name == name
+                    && self.accessible(
+                        f.access,
+                        &self.contracts.field_owners[class][index],
+                        class,
+                        false,
+                    )
+            })
+        })
+    }
+
+    pub(super) fn has_method(&self, name: &str) -> bool {
+        let class = &self.definition.class;
+        self.contracts.chain(class).any(|owner| {
+            self.symbols.get(&(owner, name)).is_some_and(|group| {
+                group
+                    .iter()
+                    .any(|(_, m)| self.accessible(m.access, owner, class, false))
+            })
+        })
     }
 
     pub(super) fn variable(&self, loc: &Loc, name: &str) -> Result<Expr> {
         if let Some(slot) = self.find(name) {
-            return Ok(local(slot, self.locals[slot].clone()));
+            let value = local(slot, self.locals[slot].clone());
+            if let Type::ByRef(inner, _) = &value.ty {
+                return Ok(Expr {
+                    ty: *inner.clone(),
+                    kind: E::Deref(Box::new(value)),
+                });
+            }
+            return Ok(value);
         }
-        if self.has_member(name) && !self.scopes.iter().any(|s| s.declared.contains(name)) {
+        if self
+            .objects
+            .get(&self.definition.class)
+            .is_some_and(|fields| fields.iter().any(|f| f.name == name))
+            && !self.scopes.iter().any(|s| s.declared.contains(name))
+        {
             return self.member(loc, self.this(loc)?, name);
         }
         bail!("{loc}: error CSXX2005: unknown local '{name}'")
@@ -83,6 +138,7 @@ impl Checker<'_> {
         loc: &Loc,
         class: &str,
         name: &str,
+        base: bool,
     ) -> Result<(usize, &ClassField)> {
         let (index, field) = self
             .objects
@@ -92,8 +148,13 @@ impl Checker<'_> {
                 anyhow!("{loc}: error CSXX2017: '{class}' has no field or property '{name}'")
             })?;
         ensure!(
-            field.access.visible() || self.same_declaration(class),
-            "{loc}: error CSXX2017: '{class}.{name}' is private"
+            self.accessible(
+                field.access,
+                &self.contracts.field_owners[class][index],
+                class,
+                base
+            ),
+            "{loc}: error CSXX2017: '{class}.{name}' is private or protected"
         );
         Ok((index, field))
     }
@@ -102,15 +163,19 @@ impl Checker<'_> {
         &self,
         loc: &Loc,
         class: &str,
-        field: &ClassField,
+        index: usize,
         own_receiver: bool,
+        base: bool,
     ) -> Result<()> {
+        let field = &self.objects[class][index];
+        let owner = &self.contracts.field_owners[class][index];
         let allowed = match field.setter {
             Setter::Public => true,
-            Setter::Private => self.same_declaration(class),
+            Setter::Private => self.same_declaration(owner),
+            Setter::Protected => self.accessible(ast::Access::Protected, owner, class, base),
             Setter::Constructor => {
                 own_receiver
-                    && self.definition.class == class
+                    && &self.definition.class == owner
                     && self.definition.method.name == "<ctor>"
             }
         };
@@ -143,17 +208,19 @@ impl Checker<'_> {
         self.writable(
             loc,
             class,
-            field,
+            index,
             self.definition.method.instance && matches!(owner.kind, E::Load(0)),
+            matches!(&owner.kind,E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance),
         )
     }
 
     pub(super) fn invoke(
-        &self,
+        &mut self,
         loc: &Loc,
         receiver: Expr,
         name: &str,
         args: &[ast::Expr],
+        base: bool,
     ) -> Result<Expr> {
         let Type::Class(class) = &receiver.ty else {
             bail!(
@@ -161,8 +228,16 @@ impl Checker<'_> {
                 receiver.ty
             )
         };
-        let (index, method, args) =
-            self.resolve_call(loc, (class, name), Receiver::Instance, args)?;
+        let (index, method, args) = self.resolve_call(
+            loc,
+            (class, name),
+            if base {
+                Receiver::Base
+            } else {
+                Receiver::Instance
+            },
+            args,
+        )?;
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::InstanceCall(index, Box::new(receiver), args),
@@ -170,14 +245,16 @@ impl Checker<'_> {
     }
 
     pub(super) fn new_object(
-        &self,
+        &mut self,
         loc: &Loc,
         class: &str,
         args: &[ast::Expr],
         fields: &[(String, ast::Expr)],
     ) -> Result<Expr> {
         ensure!(
-            self.objects.contains_key(class) && !self.contracts.is_interface(class),
+            self.objects.contains_key(class)
+                && !self.contracts.is_interface(class)
+                && !self.contracts.abstracts.contains(class),
             "{loc}: error CSXX2017: cannot instantiate '{class}'"
         );
         let key = (class, "<ctor>");
@@ -194,17 +271,15 @@ impl Checker<'_> {
         let mut seen = HashSet::new();
         let mut values = vec![];
         for (name, value) in fields {
-            let (index, field) = self.object_field(&value.loc, class, name)?;
-            self.writable(&value.loc, class, field, false)?;
+            let (index, field) = self.object_field(&value.loc, class, name, false)?;
+            let field_ty = field.ty.clone();
+            self.writable(&value.loc, class, index, false, false)?;
             ensure!(
                 seen.insert(index),
                 "{}: error CSXX2002: duplicate initialization of '{name}'",
                 value.loc
             );
-            values.push((
-                index,
-                self.convert(&value.loc, self.expr(value)?, field.ty.clone())?,
-            ));
+            values.push((index, self.value_as(value, field_ty)?));
         }
         Ok(Expr {
             ty: Type::Class(class.into()),

@@ -26,6 +26,7 @@ public class Dictionary<TKey, TValue>
     public TValue this[TKey key] { get; set; }
     public void Add(TKey key, TValue value);
     public bool TryAdd(TKey key, TValue value);
+    public bool TryGetValue(TKey key, out TValue value);
     public bool ContainsKey(TKey key);
     public bool Remove(TKey key);
     public void Clear();

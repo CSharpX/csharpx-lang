@@ -68,16 +68,20 @@ impl Emitter {
         let exists = self.value(format_args!("icmp ne ptr {object}, null"));
         self.branch(&exists, test, done);
         self.start(test);
-        let address = self.value(format_args!(
-            "getelementptr %csxx.instance, ptr {object}, i32 0, i32 2"
-        ));
-        let actual = self.value(format_args!("load i64, ptr {address}"));
+        let actual = self.instance_tag(object);
         let matched = self.value(format_args!("icmp eq i64 {actual}, {expected}"));
         self.jump(done);
         self.start(done);
         self.value(format_args!(
             "phi i1 [ false, %{start} ], [ {matched}, %{test} ]"
         ))
+    }
+
+    pub(super) fn instance_tag(&mut self, object: &str) -> String {
+        let address = self.value(format_args!(
+            "getelementptr %csxx.instance, ptr {object}, i32 0, i32 2"
+        ));
+        self.value(format_args!("load i64, ptr {address}"))
     }
 
     fn instance_data(&mut self, object: &str) -> String {

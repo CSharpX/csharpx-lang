@@ -6,6 +6,7 @@ use tree_sitter::{Node, Parser};
 
 mod aggregates;
 mod declarations;
+mod exceptions;
 mod units;
 
 #[cfg(test)]
@@ -277,10 +278,13 @@ impl<'a> Reader<'a> {
                 };
                 Ok(StmtKind::Local(ty, name, init))
             }
-            [_] => bail!(
-                "{}: error CSXX1002: local declarations require an initializer",
-                self.loc(*var)
-            ),
+            [id] => match ty {
+                None | Some(Type::Pointer(_)) => bail!(
+                    "{}: error CSXX1002: inferred and pointer locals require an initializer",
+                    self.loc(*var)
+                ),
+                Some(ty) => Ok(StmtKind::Uninitialized(ty, self.local_name(*id)?)),
+            },
             _ => Err(self.unsupported(*var)),
         }
     }
@@ -367,6 +371,8 @@ impl<'a> Reader<'a> {
                 [_, value, _] => S::Return(Some(self.expr(*value)?)),
                 _ => return Err(self.unsupported(node)),
             },
+            "throw_statement" => self.throw_stmt(node)?,
+            "try_statement" => self.try_stmt(node)?,
             "break_statement" => S::Break,
             "continue_statement" => S::Continue,
             "empty_statement" => S::Empty,
@@ -404,7 +410,7 @@ impl<'a> Reader<'a> {
             ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => Ok(Box::new(expr)),
             ExprKind::Unary(ref op, _) if op == "*" => Ok(Box::new(expr)),
             _ => bail!(
-                "{}: error CSXX1002: expected a variable as assignment target",
+                "{}: error CSXX1002: expected a writable variable",
                 self.loc(node)
             ),
         }
@@ -442,9 +448,57 @@ impl<'a> Reader<'a> {
     }
 
     fn arguments(&self, args: Node) -> Result<Vec<Expr>> {
-        named(args)
-            .map(|arg| self.expr(self.only_child(arg)?))
-            .collect()
+        named(args).map(|arg| self.argument(arg)).collect()
+    }
+
+    fn argument(&self, arg: Node) -> Result<Expr> {
+        if arg.kind() != "argument" {
+            return Err(self.unsupported(arg));
+        }
+        let (out, value) = match parts(arg).as_slice() {
+            [value] => return self.expr(*value),
+            [modifier, value] if matches!(modifier.kind(), "ref" | "out") => {
+                (modifier.kind() == "out", *value)
+            }
+            _ => return Err(self.unsupported(arg)),
+        };
+        let (loc, kind) = if out && value.kind() == "declaration_expression" {
+            let [ty, id] = parts(value)[..] else {
+                return Err(self.unsupported(value));
+            };
+            if self.text(id) == "_" {
+                return Err(self.unsupported(value));
+            }
+            (
+                self.loc(id),
+                ExprKind::OutVar(self.local_type(ty)?, self.local_name(id)?),
+            )
+        } else {
+            if out && self.text(value) == "_" {
+                return Err(self.unsupported(value));
+            }
+            (self.loc(arg), ExprKind::ByRef(self.target(value)?, out))
+        };
+        Ok(Expr {
+            qualifier: None,
+            loc,
+            kind,
+        })
+    }
+
+    // The grammar allows bare base expressions. C# only permits base here
+    // as the immediate receiver of a member access or invocation.
+    fn receiver(&self, node: Node) -> Result<Box<Expr>> {
+        let expr = if node.kind() == "base" {
+            Expr {
+                loc: self.loc(node),
+                qualifier: None,
+                kind: ExprKind::Base,
+            }
+        } else {
+            self.expr(node)?
+        };
+        Ok(Box::new(expr))
     }
 
     // Plain dotted names still need semantic lookup to distinguish a type
@@ -475,7 +529,7 @@ impl<'a> Reader<'a> {
                     && !Self::dotted_receiver(*base) =>
             {
                 return Ok(ExprKind::Invoke(
-                    Box::new(self.expr(*base)?),
+                    self.receiver(*base)?,
                     self.ident(*id)?,
                     args,
                 ));
@@ -554,7 +608,7 @@ impl<'a> Reader<'a> {
             },
             "member_access_expression" => match parts(node).as_slice() {
                 [base, dot, id] if dot.kind() == "." => {
-                    E::Member(Box::new(self.expr(*base)?), self.ident(*id)?)
+                    E::Member(self.receiver(*base)?, self.ident(*id)?)
                 }
                 _ => return Err(self.unsupported(node)),
             },
@@ -1018,7 +1072,7 @@ mod tests {
             "struct S {} using System.IO;",
             "struct S {} return;",
             "var p = new S;",
-            "var p = new S(ref value);",
+            "var p = new S(ref 42);",
             "var p = new S { X = {1, 2} };",
             "var p = new S { X += 1 };",
             "var x = 1.5m;",
@@ -1059,9 +1113,9 @@ mod tests {
             "public internal class C {}",
             "class C { static static void F() {} }",
             "class C { virtual void F() {} }",
-            "class C { static void F(ref int n) {} }",
+            "class C { static void F(in int n) {} }",
             "class C { static int x; }",
-            "Console.WriteLine(ref x);",
+            "Console.WriteLine(in x);",
             "Console.WriteLine(\"abc\"u8);",
             "int x = 1;\n#nullable enable\nreturn;",
             "var x = true ? 1 : 0;",

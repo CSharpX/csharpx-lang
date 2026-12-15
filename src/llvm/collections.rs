@@ -128,7 +128,7 @@ impl Emitter {
                 }
                 hash
             }
-            Type::Void | Type::Generic(..) | Type::Pointer(_) => {
+            Type::Void | Type::Generic(..) | Type::Pointer(_) | Type::ByRef(..) => {
                 unreachable!("invalid dictionary key type")
             }
         }

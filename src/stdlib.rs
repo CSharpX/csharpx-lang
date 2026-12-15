@@ -4,6 +4,7 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
 pub const LIST: &str = "System.Collections.Generic.List";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
@@ -18,6 +19,11 @@ pub fn collection(name: &str) -> bool {
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     for (name, path, source) in [
+        (
+            EXCEPTION,
+            "stdlib/Exception.csxx",
+            include_str!("../stdlib/Exception.csxx"),
+        ),
         (
             PAIR,
             "stdlib/KeyValuePair.csxx",

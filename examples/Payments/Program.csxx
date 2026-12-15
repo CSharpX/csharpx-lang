@@ -1,0 +1,26 @@
+using System;
+using System.Collections.Generic;
+
+var methods = new Dictionary<string, PaymentMethod> { ["wallet"] = new Wallet(50) };
+if (methods.TryGetValue("wallet", out var method))
+{
+    int collected = 0;
+    int[] amounts = [12, 40, 5];
+    foreach (var amount in amounts)
+    {
+        try
+        {
+            method.Charge(amount, ref collected, out var fee);
+            Console.WriteLine("Paid " + amount + ", fee " + fee);
+        }
+        catch (PaymentException ex)
+        {
+            Console.WriteLine("Declined " + amount + ": " + ex.Message);
+        }
+        finally
+        {
+            Console.WriteLine(method.Describe());
+        }
+    }
+    Console.WriteLine("Collected = " + collected);
+}

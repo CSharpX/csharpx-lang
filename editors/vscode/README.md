@@ -8,20 +8,29 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.5.0.vsix
+code --install-extension target/sdk/csharpx-0.6.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
 
 ## Try the extension from source
 
-For development without installing the VSIX, start an Extension Development Host with the Collections example from the repository root.
+For development without installing the VSIX, start an Extension Development Host with the Payments example from the repository root.
 
 ```sh
-code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Collections"
+code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Payments"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.5 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.6 compiler on your path. Try the following actions.
+
+- Trigger Signature Help inside `methods.TryGetValue("wallet", out var method)`. The dictionary value type determines that `method` has type `PaymentMethod`.
+- Press **F12** on `Charge` to open the declaration in `Methods.csxx`. Its signature shows which arguments use `ref` and `out`.
+- Inside `Wallet.Describe`, press **F12** on `base.Describe()` to find the virtual method in `PaymentMethod`. Suggestions for `override` include inherited virtual and abstract methods that can still be overridden.
+- Follow `ex.Message` in the catch block to the bundled declaration of `System.Exception.Message` in `System.txt`.
+
+### Explore other examples
+
+Open `examples/Collections/Program.csxx` to explore the standard collections.
 
 - Trigger suggestions after `orders.` to see methods specialized for `List<string>`.
 - Trigger parameter hints inside `counts.TryAdd(order, 0)`. The first argument is a string key and the second is an integer value. Typing `(`, `,` or `[` requests Signature Help automatically.
@@ -29,8 +38,6 @@ Open `Program.csxx` with a matching CSharpX 0.5 compiler on your path. Try the f
 - Press **F12** on `TryAdd` or the opening bracket of `counts[order]` to see the bundled API declarations in `Collections.txt`.
 
 The collection reference covers `List<T>`, `Dictionary<TKey, TValue>` and `KeyValuePair<TKey, TValue>` from `System.Collections.Generic`. It works offline, including in Restricted Mode. Dictionary indexing yields a value. Iterating over the dictionary yields entries with read-only `Key` and `Value` properties.
-
-### Explore other examples
 
 Open `examples/Objects/Program.csxx` to try navigation across a project reference.
 
@@ -68,9 +75,9 @@ The server speaks JSON-RPC over standard input and output with LSP `Content-Leng
 
 ## Scope and verification
 
-Both adapters use `csxx symbols` to find declarations in saved sibling files and local `ProjectReference` dependencies. They recognize namespace imports, qualified names, generic types, interfaces, constructors, fields, auto-properties and methods. A class name offers static members. An object offers instance members based on its declared type. Private members appear within the declaring class. Results are cached for up to five seconds and cleared on save. Diagnostics report the compiler's first error in the saved project.
+Both adapters use `csxx symbols` to find declarations in saved sibling files and local `ProjectReference` dependencies. They recognize namespace imports, generic types, interfaces, constructors, fields, auto-properties and methods. A class name offers static members. An object offers members based on its declared type, including inherited members. The editor filters private and protected members by the surrounding class and receiver. Results are cached for up to five seconds and cleared on save. Diagnostics report the compiler's first error in the saved project.
 
-The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, explicit and implicit `this`, common variable declarations, constructors, generic interfaces, simple calls, member chains, collection indexers and iteration. Signature Help ranks overloads by argument count and simple argument types. Conversions, complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
+The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, `this`, `base`, catch variables, `out var`, constructors, simple calls, member chains, collection indexers and iteration. Signature Help ranks overloads by argument count and simple argument types. Conversions, complex expressions and ambiguous names may yield incomplete or incorrect suggestions. Save changes in other files before navigating to their declarations.
 
 Run the dependency-free tests from the repository root.
 
@@ -78,6 +85,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Collections overloads and the Catalog and Objects project references.
+The tests cover collection declarations, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set the `CSXX_TEST_COMPILER` environment variable to the path of a built `csxx` executable to also verify the Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

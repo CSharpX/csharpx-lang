@@ -13,6 +13,7 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
         Type::Struct(name) | Type::Class(name) if !layouts.contains_key(name.as_str()) => {
             bail!("{loc}: error CSXX2003: unknown type '{name}'")
         }
+        Type::ByRef(element, _) => validate(loc, element, layouts)?,
         Type::Array(element) => {
             ensure!(
                 !matches!(**element, Type::Pointer(_)),
@@ -109,7 +110,7 @@ impl Checker<'_> {
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
         if let Type::Class(class) = &base.ty {
-            let (index, field) = self.object_field(loc, class, name)?;
+            let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
             return Ok(Expr {
                 ty: field.ty.clone(),
                 kind: E::ObjectField(Box::new(base), index),
@@ -129,7 +130,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn construct(
-        &self,
+        &mut self,
         loc: &Loc,
         name: &str,
         args: &[ast::Expr],
@@ -150,9 +151,7 @@ impl Checker<'_> {
                 .iter()
                 .zip(&self.layouts[name].fields)
                 .enumerate()
-                .map(|(i, (arg, (_, field, _)))| {
-                    Ok((i, self.convert(&arg.loc, self.expr(arg)?, field.clone())?))
-                })
+                .map(|(i, (arg, (_, field, _)))| Ok((i, self.value_as(arg, field.clone())?)))
                 .collect::<Result<_>>()?;
             return Ok(Expr {
                 ty,
@@ -172,7 +171,7 @@ impl Checker<'_> {
                 "{}: error CSXX2002: duplicate initialization of '{field}'",
                 e.loc
             );
-            values.push((i, self.convert(&e.loc, self.expr(e)?, t)?));
+            values.push((i, self.value_as(e, t)?));
         }
         Ok(Expr {
             ty,
@@ -181,7 +180,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn array(
-        &self,
+        &mut self,
         loc: &Loc,
         element: Option<&Type>,
         length: Option<&ast::Expr>,
@@ -189,7 +188,7 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let length = match length {
             Some(n) => {
-                let n = self.convert(&n.loc, self.expr(n)?, Int)?;
+                let n = self.value_as(n, Int)?;
                 ensure!(
                     !matches!(n.kind,E::Const(v) if v<0),
                     "{loc}: error CSXX2010: negative array length"
@@ -222,15 +221,19 @@ impl Checker<'_> {
     }
 
     fn infer_element(&self, loc: &Loc, values: &[Expr]) -> Result<Type> {
-        // Candidates come from the expressions themselves. Without interface
-        // inheritance, an interface in the list is the only possible common
-        // target, even if two unrelated concrete classes precede it. The
-        // ordinary conversion pass checks every element in source order.
-        if let Some(value) = values
-            .iter()
-            .find(|v| matches!(&v.ty, Type::Class(name) if self.contracts.is_interface(name)))
-        {
-            return Ok(value.ty.clone());
+        // A common base or interface must itself occur among the elements.
+        // Keep the widest candidate, even if siblings precede their parent.
+        // The conversion pass checks all elements against the chosen type.
+        let mut candidate = None;
+        for value in values {
+            if matches!(value.ty, Type::Class(_))
+                && candidate.is_none_or(|ty| self.contracts.accepts(&value.ty, ty))
+            {
+                candidate = Some(&value.ty);
+            }
+        }
+        if let Some(ty) = candidate {
+            return Ok(ty.clone());
         }
         let (first, rest) = values
             .split_first()
@@ -245,19 +248,20 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn index(&self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
+    pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
         let Type::Array(elem) = &base.ty else {
-            return self.item(loc, base, self.expr(index)?);
+            let index = self.expr(index)?;
+            return self.item(loc, base, index);
         };
-        let ix = self.convert(&index.loc, self.expr(index)?, Int)?;
+        let ix = self.value_as(index, Int)?;
         Ok(Expr {
             ty: *elem.clone(),
             kind: E::Index(Box::new(base), Box::new(ix)),
         })
     }
 
-    pub(super) fn target(&self, expr: &ast::Expr) -> Result<Expr> {
+    pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
         let target = self.expr(expr)?;
         // A collection indexer returns its value by copy. A direct write
         // uses SetItem, but a nested struct field is not an assignable slot.

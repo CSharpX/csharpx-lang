@@ -8,6 +8,9 @@ use tree_sitter::Node;
 struct Modifiers {
     access: Access,
     is_static: bool,
+    abstract_class: bool,
+    sealed: bool,
+    dispatch: Dispatch,
     external: bool,
     readonly: bool,
 }
@@ -17,6 +20,8 @@ pub(super) struct TypeHeader<'t> {
     pub(super) type_params: Vec<String>,
     pub(super) body: Node<'t>,
     static_class: bool,
+    abstract_class: bool,
+    sealed: bool,
     interfaces: Vec<(Loc, Type)>,
 }
 
@@ -24,6 +29,8 @@ impl Modifiers {
     fn setter(&self) -> Setter {
         if self.readonly {
             Setter::Constructor
+        } else if self.access == Access::Protected {
+            Setter::Protected
         } else if self.access.visible() {
             Setter::Public
         } else {
@@ -55,19 +62,41 @@ impl Reader<'_> {
                 "extern" if kind == "method_declaration" && !flags.external => {
                     flags.external = true
                 }
+                "abstract" if kind == "class_declaration" && !flags.abstract_class => {
+                    flags.abstract_class = true
+                }
+                "sealed"
+                    if matches!(kind, "class_declaration" | "method_declaration")
+                        && !flags.sealed =>
+                {
+                    flags.sealed = true
+                }
+                "virtual" | "abstract" | "override"
+                    if kind == "method_declaration" && flags.dispatch == Dispatch::Normal =>
+                {
+                    flags.dispatch = match word {
+                        "virtual" => Dispatch::Virtual,
+                        "abstract" => Dispatch::Abstract,
+                        _ => Dispatch::Override,
+                    }
+                }
                 "readonly" if kind == "field_declaration" && !flags.readonly => {
                     flags.readonly = true
                 }
                 "public" if access.is_none() => access = Some(Access::Public),
                 "internal" if access.is_none() => access = Some(Access::Internal),
-                "private"
+                "private" | "protected"
                     if access.is_none()
                         && !matches!(
                             kind,
                             "class_declaration" | "struct_declaration" | "interface_declaration"
                         ) =>
                 {
-                    access = Some(Access::Private)
+                    access = Some(if word == "protected" {
+                        Access::Protected
+                    } else {
+                        Access::Private
+                    })
                 }
                 _ => bail!(
                     "{}: error CSXX1003: invalid, repeated or unsupported modifier '{word}'",
@@ -77,6 +106,28 @@ impl Reader<'_> {
             decl = rest;
         }
         flags.access = access.unwrap_or_default();
+        if kind == "class_declaration" {
+            ensure!(
+                !(flags.is_static && (flags.abstract_class || flags.sealed)
+                    || flags.abstract_class && flags.sealed),
+                "{}: error CSXX1003: a class can only be one of static, abstract or sealed",
+                self.loc(node)
+            );
+        }
+        if kind == "method_declaration" && flags.sealed {
+            ensure!(
+                flags.dispatch == Dispatch::Override,
+                "{}: error CSXX1003: a sealed method requires override",
+                self.loc(node)
+            );
+            flags.dispatch = Dispatch::SealedOverride;
+        }
+        ensure!(
+            flags.dispatch == Dispatch::Normal
+                || !(flags.is_static || flags.external || flags.access == Access::Private),
+            "{}: error CSXX1003: virtual, abstract and override methods must be non-private instance methods",
+            self.loc(node)
+        );
         Ok((flags, decl))
     }
 
@@ -147,6 +198,8 @@ impl Reader<'_> {
             type_params,
             body: *body,
             static_class: flags.is_static,
+            abstract_class: flags.abstract_class,
+            sealed: flags.sealed,
             interfaces,
         })
     }
@@ -156,6 +209,8 @@ impl Reader<'_> {
             name,
             type_params,
             static_class,
+            abstract_class,
+            sealed,
             interfaces,
             body,
         } = self.type_decl(node)?;
@@ -179,6 +234,8 @@ impl Reader<'_> {
             name,
             type_params,
             static_class,
+            abstract_class,
+            sealed,
             interface,
             interfaces,
             fields,
@@ -228,13 +285,13 @@ impl Reader<'_> {
                     setter = Some(flags.setter());
                 }
                 [access, kw, end]
-                    if self.text(*access) == "private"
-                        && flags.access.visible()
-                        && kw.kind() == "set"
-                        && end.kind() == ";"
-                        && setter.is_none() =>
+                    if kw.kind() == "set" && end.kind() == ";" && setter.is_none() =>
                 {
-                    setter = Some(Setter::Private);
+                    setter = Some(match (self.text(*access), flags.access) {
+                        ("private", access) if access != Access::Private => Setter::Private,
+                        ("protected", Access::Public) => Setter::Protected,
+                        _ => return Err(self.unsupported(accessor)),
+                    });
                 }
                 _ => return Err(self.unsupported(accessor)),
             }
@@ -293,6 +350,17 @@ impl Reader<'_> {
                 [ty, id] if p.kind() == "parameter" => {
                     params.push((self.loc(*id), self.ty(*ty, false)?, self.ident(*id)?))
                 }
+                [modifier, ty, id]
+                    if p.kind() == "parameter"
+                        && modifier.kind() == "modifier"
+                        && matches!(self.text(*modifier), "ref" | "out") =>
+                {
+                    let ty = Type::ByRef(
+                        Box::new(self.ty(*ty, false)?),
+                        self.text(*modifier) == "out",
+                    );
+                    params.push((self.loc(*id), ty, self.ident(*id)?))
+                }
                 _ => return Err(self.unsupported(p)),
             }
         }
@@ -316,6 +384,8 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         }
         Ok(Method {
+            dispatch: Dispatch::Normal,
+            base_args: None,
             loc: self.loc(*id),
             name: self.ident(*id)?,
             type_params: vec![],
@@ -375,8 +445,20 @@ impl Reader<'_> {
             name = "<ctor>".into();
         }
         let params = self.parameters(*list)?;
-        let body = match (external, rest) {
-            (true, [semi]) if semi.kind() == ";" => {
+        let (base_args, rest) = match rest {
+            [init, rest @ ..] if constructor && init.kind() == "constructor_initializer" => {
+                let [colon, base, args] = parts(*init)[..] else {
+                    return Err(self.unsupported(*init));
+                };
+                if colon.kind() != ":" || base.kind() != "base" || args.kind() != "argument_list" {
+                    return Err(self.unsupported(*init));
+                }
+                (Some(self.arguments(args)?), rest)
+            }
+            _ => (None, rest),
+        };
+        let body = match (external, flags.dispatch == Dispatch::Abstract, rest) {
+            (true, false, [semi]) if semi.kind() == ";" => {
                 let scalar =
                     |ty: &Type| matches!(ty, Type::Int | Type::Long | Type::Float | Type::Double);
                 if !name.is_ascii()
@@ -393,14 +475,20 @@ impl Reader<'_> {
                     kind: StmtKind::Empty,
                 }
             }
-            (false, [block]) if block.kind() == "block" => self.stmt(*block)?,
-            (false, [arrow, semi])
+            (false, true, [semi]) if semi.kind() == ";" => Stmt {
+                loc: self.loc(*semi),
+                kind: StmtKind::Empty,
+            },
+            (false, false, [block]) if block.kind() == "block" => self.stmt(*block)?,
+            (false, false, [arrow, semi])
                 if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" =>
             {
                 let [_, value] = parts(*arrow)[..] else {
                     return Err(self.unsupported(*arrow));
                 };
-                let kind = if ret == Type::Void {
+                let kind = if value.kind() == "throw_expression" {
+                    self.throw_stmt(value)?
+                } else if ret == Type::Void {
                     StmtKind::Expr(self.statement_expr(value)?)
                 } else {
                     StmtKind::Return(Some(self.expr(value)?))
@@ -413,6 +501,8 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(Method {
+            dispatch: flags.dispatch,
+            base_args,
             loc: self.loc(*id),
             name,
             instance: !flags.is_static,
@@ -427,7 +517,7 @@ impl Reader<'_> {
 }
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Access, ExprKind as E, File, Setter, StmtKind as S, Type};
+    use crate::ast::{Access, Dispatch, ExprKind as E, File, Setter, StmtKind as S, Type};
     use crate::parser::parse;
     use std::path::Path;
 
@@ -500,7 +590,7 @@ mod tests {
             "interface I { internal void F(); }",
             "interface I { public public void F(); }",
             "interface I { T F<T>(T x); }",
-            "interface I { void F(ref int x); }",
+            "interface I { void F(in int x); }",
             "interface I { void F(int x = 1); }",
             "interface I { void F() {} }",
             "interface I { int F() => 42; }",
@@ -634,13 +724,107 @@ mod tests {
     }
 
     #[test]
+    fn inheritance_retains_dispatch_base_receivers_and_protected_access() {
+        let file = read(
+            "abstract class A {
+                protected int value;
+                public int Count { get; protected set; }
+                protected A(int x) { value = x; }
+                public abstract int F();
+                protected virtual int G() => value;
+            }
+            public sealed class B : A {
+                public B(int n) : base(n) { base.value++; }
+                public override int F() => base.G();
+                protected sealed override int G() => 1;
+            }",
+        )
+        .unwrap();
+        let a = &file.classes[0];
+        assert!(a.abstract_class && !a.sealed);
+        assert_eq!(a.fields[0].access, Access::Protected);
+        assert_eq!(a.fields[1].setter, Setter::Protected);
+        assert_eq!(a.methods[0].access, Access::Protected);
+        assert_eq!(a.methods[1].dispatch, Dispatch::Abstract);
+        assert!(matches!(a.methods[1].body.kind, S::Empty));
+        assert_eq!(a.methods[2].dispatch, Dispatch::Virtual);
+        let b = &file.classes[1];
+        assert!(b.sealed && !b.abstract_class);
+        let ctor = &b.methods[0];
+        assert!(matches!(&ctor.base_args.as_ref().unwrap()[0].kind, E::Name(n) if n == "n"));
+        let S::Block(stmts) = &ctor.body.kind else {
+            panic!()
+        };
+        let S::Expr(e) = &stmts[0].kind else { panic!() };
+        let E::Increment(field, ..) = &e.kind else {
+            panic!()
+        };
+        assert!(matches!(&field.kind, E::Member(base, _) if matches!(base.kind, E::Base)));
+        assert_eq!(b.methods[1].dispatch, Dispatch::Override);
+        let S::Return(Some(call)) = &b.methods[1].body.kind else {
+            panic!()
+        };
+        assert!(
+            matches!(&call.kind, E::Invoke(base, name, _) if name == "G" && matches!(base.kind, E::Base))
+        );
+        assert_eq!(b.methods[2].dispatch, Dispatch::SealedOverride);
+    }
+
+    #[test]
+    fn ref_and_out_preserve_declaration_types_and_argument_kinds() {
+        let file = read(
+            "int x; int y = 1;
+             F(ref y, out x, out var inferred, out int explicitVar);
+             interface I { void F(ref int a, out int b, out int c, out int d); }
+             class B : A { public B(ref int x) : base(ref x) {} }",
+        )
+        .unwrap();
+        let params = &file.classes[0].methods[0].params;
+        assert_eq!(params[0].1, Type::ByRef(Box::new(Type::Int), false));
+        assert_eq!(params[1].1, Type::ByRef(Box::new(Type::Int), true));
+        assert!(matches!(&file.top_level[0].kind, S::Uninitialized(Type::Int, n) if n == "x"));
+        let S::Expr(e) = &file.top_level[2].kind else {
+            panic!()
+        };
+        let E::Call(_, args) = &e.kind else { panic!() };
+        assert!(matches!(&args[0].kind, E::ByRef(_, false)));
+        assert!(matches!(&args[1].kind, E::ByRef(_, true)));
+        assert!(matches!(&args[2].kind, E::OutVar(None, n) if n == "inferred"));
+        assert!(matches!(&args[3].kind, E::OutVar(Some(Type::Int), n) if n == "explicitVar"));
+        let args = file.classes[1].methods[0].base_args.as_ref().unwrap();
+        assert!(matches!(args[0].kind, E::ByRef(_, false)));
+    }
+
+    #[test]
     fn unsupported_class_features_are_diagnostics() {
         for source in [
+            "abstract sealed class C {}",
+            "static abstract class C {}",
+            "sealed sealed class C {}",
+            "protected class C {}",
+            "class C { public virtual static void F() {} }",
+            "class C { private override void F() {} }",
+            "class C { public virtual override void F() {} }",
+            "class C { public abstract override void F(); }",
+            "class C { public sealed void F() {} }",
+            "class C { public virtual void F(); }",
+            "abstract class C { public abstract void F() {} }",
+            "class C { private int P { get; protected set; } }",
+            "class C { public C() : base(name: 1) {} }",
+            "class C { public void F(ref out int a) {} }",
+            "class C { public void F(ref int a = 1) {} }",
+            "var obj = base;",
+            "var item = base[1];",
+            "F(out _);",
+            "F(out var _);",
+            "F(out 1);",
+            "F(ref int x);",
+            "unsafe { int* p; }",
             "class C(int x) {}",
             "class C<T> where T : struct {}",
             "class C { public Wrong() {} }",
             "class C { static C() {} }",
-            "class C { public C() : base() {} }",
+            "class C { public C() : this(1) {} }",
             "class C { public C(int x = 1) {} }",
             "class C { public int X = 1; }",
             "class C { public int X, Y = 2; }",
@@ -657,7 +841,7 @@ mod tests {
             "class C { public int X => 1; }",
             "class C { public void F() => this; }",
             "new C(value: 1);",
-            "new C(ref value);",
+            "new C(in value);",
             "new C().Get<int>();",
         ] {
             let error = read(source).expect_err(source).to_string();

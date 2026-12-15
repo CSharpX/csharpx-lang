@@ -1,0 +1,76 @@
+using System;
+
+public abstract class PaymentMethod
+{
+    public string Name { get; }
+    public int Balance { get; protected set; }
+
+    protected PaymentMethod(string name, int balance)
+    {
+        Name = name;
+        Balance = balance;
+    }
+
+    public abstract int Fee(int amount);
+
+    public virtual string Describe() => Name + " balance = " + Balance;
+
+    public void Charge(int amount, ref int collected, out int fee)
+    {
+        if (amount <= 0)
+        {
+            throw new PaymentException("Amount must be positive");
+        }
+        fee = Fee(amount);
+        if (amount > Balance - fee)
+        {
+            throw new PaymentException("Insufficient balance");
+        }
+        Balance -= amount + fee;
+        collected += amount;
+    }
+}
+
+public sealed class Wallet : PaymentMethod
+{
+    public Wallet(int balance) : base("Wallet", balance)
+    {
+    }
+
+    public override int Fee(int amount) => 1;
+
+    public override string Describe() => base.Describe() + " credits";
+}
+
+public class PaymentException : Exception
+{
+    public PaymentException(string message) : base(message)
+    {
+    }
+}
+
+public static class PaymentTests
+{
+    public static bool TestSuccess()
+    {
+        PaymentMethod method = new Wallet(10);
+        int collected = 0;
+        method.Charge(4, ref collected, out int fee);
+        return fee == 1 && collected == 4 && method.Balance == 5;
+    }
+
+    public static bool TestDeclined()
+    {
+        var wallet = new Wallet(3);
+        int collected = 0;
+        try
+        {
+            wallet.Charge(3, ref collected, out var fee);
+        }
+        catch (PaymentException ex)
+        {
+            return ex.Message == "Insufficient balance" && wallet.Balance == 3 && collected == 0;
+        }
+        return false;
+    }
+}

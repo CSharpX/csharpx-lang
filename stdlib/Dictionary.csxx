@@ -144,6 +144,18 @@ public class Dictionary<TKey, TValue>
         Intrinsic.Require(TryAdd(key, value), "duplicate dictionary key");
     }
 
+    public bool TryGetValue(TKey key, out TValue value)
+    {
+        int slot = Find(key, Hash(key));
+        if (slot < 0)
+        {
+            value = Intrinsic.DefaultValue(values[0]);
+            return false;
+        }
+        value = values[slot];
+        return true;
+    }
+
     public bool ContainsKey(TKey key) => Find(key, Hash(key)) >= 0;
 
     public bool Remove(TKey key)

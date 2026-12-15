@@ -71,6 +71,8 @@ pub fn print(project: &Project) -> Result<()> {
                 );
                 item["typeParams"] = json!(class.type_params);
                 item["static"] = Value::Bool(class.static_class);
+                item["abstract"] = json!(class.abstract_class);
+                item["sealed"] = json!(class.sealed);
                 entries.push(item);
                 for field in class.fields {
                     let kind = if field.property { "property" } else { "field" };
@@ -78,9 +80,11 @@ pub fn print(project: &Project) -> Result<()> {
                     item["type"] = Value::String(field.ty.to_string());
                     item["instance"] = Value::Bool(true);
                     item["public"] = Value::Bool(field.access.visible());
+                    item["access"] = json!(format!("{:?}", field.access).to_ascii_lowercase());
                     item["setter"] = json!(match field.setter {
                         crate::ast::Setter::Constructor => "constructor",
                         crate::ast::Setter::Private => "private",
+                        crate::ast::Setter::Protected => "protected",
                         crate::ast::Setter::Public => "public",
                     });
                     entries.push(item);
@@ -92,6 +96,14 @@ pub fn print(project: &Project) -> Result<()> {
                         symbol(&method.name, "method", &class.name, &method.loc)
                     };
                     item["instance"] = Value::Bool(method.instance);
+                    item["access"] = json!(format!("{:?}", method.access).to_ascii_lowercase());
+                    item["dispatch"] = json!(match method.dispatch {
+                        crate::ast::Dispatch::Normal => "normal",
+                        crate::ast::Dispatch::Virtual => "virtual",
+                        crate::ast::Dispatch::Abstract => "abstract",
+                        crate::ast::Dispatch::Override => "override",
+                        crate::ast::Dispatch::SealedOverride => "sealed override",
+                    });
                     item["type"] = Value::String(method.ret.to_string());
                     item["public"] = Value::Bool(method.access.visible());
                     item["typeParams"] = json!(method.type_params);

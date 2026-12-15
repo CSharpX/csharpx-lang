@@ -86,6 +86,9 @@ static size_t threshold, bytes, peak, collections, reclaimed;
 static int stress, stats;
 static uint32_t next_identity;
 int32_t csxx_gc_due;
+// Explicit throws propagate through checked native calls. The single-threaded
+// runtime has at most one pending exception outside a finally block.
+void *csxx_pending;
 
 static void release_heap(void) {
     if (stats) {
@@ -145,6 +148,7 @@ static void mark_fields(const unsigned char *data, const int64_t *layout) {
 }
 
 void csxx_gc_collect(const Frame *frame) {
+    mark(csxx_pending);
     for (; frame; frame = frame->parent) {
         for (size_t i = 0; i < frame->count; ++i) mark(frame->roots[i]);
     }
@@ -468,6 +472,17 @@ void csxx_print(void *value, int32_t newline, int32_t err) {
     FILE *out = err ? stderr : stdout;
     if (!write_text(out, text) || (newline && fputc('\n', out) == EOF) || fflush(out))
         FAIL("console write failed");
+}
+
+_Noreturn void csxx_unhandled(void *value) {
+    Instance *exception = value;
+    // Every derived exception preserves System.Exception.Message at offset 0.
+    Text *message;
+    memcpy(&message, exception->data, sizeof message);
+    fputs(message ? "Unhandled exception: " : "Unhandled exception", stderr);
+    fflush(stderr);
+    csxx_print(message, 1, 1);
+    exit(1);
 }
 
 // Read into a reusable temporary buffer so non-seekable streams work too.

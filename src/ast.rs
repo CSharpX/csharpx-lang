@@ -28,6 +28,7 @@ pub enum Type {
     Generic(String, Vec<Type>),
     Array(Box<Type>),
     Pointer(Box<Type>),
+    ByRef(Box<Type>, bool), // true for out parameters
     Null,
 }
 
@@ -65,6 +66,8 @@ pub struct Class {
     pub name: String,
     pub type_params: Vec<String>,
     pub static_class: bool,
+    pub abstract_class: bool,
+    pub sealed: bool,
     pub interface: bool,
     pub interfaces: Vec<(Loc, Type)>,
     pub fields: Vec<ClassField>,
@@ -74,6 +77,7 @@ pub struct Class {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setter {
     Public,
+    Protected,
     Private,
     Constructor,
 }
@@ -82,6 +86,7 @@ pub enum Setter {
 pub enum Access {
     #[default]
     Private,
+    Protected,
     Internal,
     Public,
 }
@@ -89,7 +94,7 @@ pub enum Access {
 impl Access {
     // All source projects participate in a single compilation.
     pub fn visible(self) -> bool {
-        self != Self::Private
+        matches!(self, Self::Public | Self::Internal)
     }
 }
 
@@ -103,8 +108,20 @@ pub struct ClassField {
     pub setter: Setter,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dispatch {
+    #[default]
+    Normal,
+    Virtual,
+    Abstract,
+    Override,
+    SealedOverride,
+}
+
 #[derive(Clone, Debug)]
 pub struct Method {
+    pub dispatch: Dispatch,
+    pub base_args: Option<Vec<Expr>>,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -136,7 +153,22 @@ pub struct Stmt {
 }
 
 #[derive(Clone, Debug)]
+pub struct Catch {
+    pub loc: Loc,
+    pub ty: Option<Type>,
+    pub name: Option<String>,
+    pub body: Stmt,
+}
+
+#[derive(Clone, Debug)]
 pub enum StmtKind {
+    Throw(Option<Expr>),
+    Try {
+        body: Box<Stmt>,
+        catches: Vec<Catch>,
+        finally: Option<Box<Stmt>>,
+    },
+    Uninitialized(Type, String),
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
     Local(Option<Type>, String, Expr),
@@ -181,6 +213,9 @@ pub enum ExprKind {
     String(String),
     Name(String),
     This,
+    Base,
+    ByRef(Box<Expr>, bool),
+    OutVar(Option<Type>, String),
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),

@@ -14,7 +14,7 @@ fn collection_type<'a>(loc: &Loc, ty: &'a Type) -> Result<&'a str> {
 impl<'a> Checker<'a> {
     // The only callers of these primitives are compiler-supplied templates
     // in the reserved System namespace. They never enter user name lookup.
-    pub(super) fn intrinsic(&self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
+    pub(super) fn intrinsic(&mut self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
         let values = args
             .iter()
             .map(|arg| self.expr(arg))
@@ -62,7 +62,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn collection_init(
-        &self,
+        &mut self,
         loc: &Loc,
         base: &ast::Expr,
         elements: &ast::Initializers,
@@ -82,7 +82,7 @@ impl<'a> Checker<'a> {
             let args = entry
                 .iter()
                 .zip(&method.params)
-                .map(|(value, (_, ty, _))| self.convert(&value.loc, self.expr(value)?, ty.clone()))
+                .map(|(value, (_, ty, _))| self.value_as(value, ty.clone()))
                 .collect::<Result<_>>()?;
             calls.push((id, args));
         }

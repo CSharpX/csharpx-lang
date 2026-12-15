@@ -43,6 +43,11 @@ function argumentsAt(source, code, open, stop = code.length) {
 }
 
 function argumentType(value, locals) {
+    const argument = /^(ref|out)\s+([^\s]+)(?:\s+\S+)?$/u.exec(value);
+    if (argument) {
+        const type = locals.find(row => row.name === argument[2])?.type || argument[2];
+        return argument[1] + ' ' + type;
+    }
     if (/^@?"/.test(value)) return 'string';
     if (/^(true|false)$/.test(value)) return 'bool';
     if (/^[+-]?\d+$/.test(value)) return 'int';
@@ -61,7 +66,10 @@ function bestOverload(options, args, locals) {
         const params = entry.params || [];
         let distance = Math.abs(params.length - args.length) * (args.length + 1);
         types.forEach((type, index) => {
-            if (type && params[index]?.type !== type) distance++;
+            if (!type || !params[index]) return;
+            const actual = params[index].type;
+            if (type === 'out var' && actual.startsWith('out ')) return;
+            if (actual !== type) distance++;
         });
         if (distance < score) { best = i; score = distance; }
     }

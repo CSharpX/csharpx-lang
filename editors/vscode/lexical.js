@@ -9,13 +9,14 @@ const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
 const typeName = qualified + '(?:' + generic + ')?';
 const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
-    '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|static|extern|unsafe)\\s+)*)' +
+    '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
+    'abstract|virtual|override|sealed|ref|out)\\s+)*)' +
     '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const invocation = new RegExp('^=\\s*(' + typeName + ')\\s*\\(', 'u');
 const reference = new RegExp('^=\\s*(' + qualified + '(?:\\[[^;\\]]*\\])*)\\s*;', 'u');
-const reserved = new Set('using namespace new return if else for foreach while in break continue'.split(' '));
+const reserved = new Set('using namespace new return if else for foreach while in break continue ref out try catch finally throw'.split(' '));
 
 function inferredType(source) {
     if (/^=\s*(?:@?"|(?:System\.)?Console\.ReadLine\(|(?:System\.IO\.)?File\.ReadAllText\()/.test(source)) return 'string';
@@ -87,15 +88,19 @@ function scan(source, offset, allowLiteral = false) {
             if (start <= offset) enclosing = owner;
             if (code[next] === ':') {
                 const list = /^[^{};]*/u.exec(code.slice(next + 1))[0];
-                symbol.interfaces = list.split(',').map(s => s.trim()).filter(Boolean);
+                symbol.interfaces = list.match(new RegExp(typeName, 'gu')) || [];
             }
-            rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers) });
+            rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers),
+                abstract: /\babstract\b/.test(modifiers), sealed: /\bsealed\b/.test(modifiers) });
         } else if (owner?.depth === depth && !method) {
             symbol.owner = owner.name;
             symbol.instance = !/\bstatic\b/.test(modifiers);
-            symbol.public = owner.kind === 'interface' || /\b(public|internal)\b/.test(modifiers);
+            symbol.access = owner.kind === 'interface' ? 'public'
+                : /\b(public|internal|private|protected)\b/.exec(modifiers)?.[0] || 'private';
             if (code[next] === '(') {
-                method = { ...symbol, kind: constructor ? 'constructor' : 'method', params: [] };
+                const dispatch = /\bsealed\b/.test(modifiers) ? 'sealed override'
+                    : /\b(abstract|virtual|override)\b/.exec(modifiers)?.[0] || 'normal';
+                method = { ...symbol, kind: constructor ? 'constructor' : 'method', dispatch, params: [] };
                 if (start <= offset) activeMethod = method;
                 rows.push(method);
             } else if (name === 'this' && code[next] === '[') {
@@ -113,7 +118,8 @@ function scan(source, offset, allowLiteral = false) {
             }
         } else {
             const parameter = method && owner.depth === depth;
-            if (parameter) method.params.push({ type, name });
+            const mode = /\b(ref|out)\b/.exec(modifiers)?.[0];
+            if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
             if (start > offset) continue;
             if (type === 'var') {
                 symbol.type = inferredType(source.slice(next));
@@ -123,12 +129,14 @@ function scan(source, offset, allowLiteral = false) {
                     symbol.reference = reference.exec(initializer)?.[1];
                 }
                 symbol.collection = /^in\s+(@?[\p{L}_][\p{L}\p{N}_]*)/u.exec(code.slice(next))?.[1];
+                if (mode === 'out') symbol.out = match.index;
             }
             const iteration = code.startsWith('in', next);
-            locals.push({ ...symbol, depth: parameter || iteration ? depth + 1 : depth });
+            const caught = code[next] === ')' && /\bcatch\s*\(\s*$/u.test(code.slice(0, match.index));
+            locals.push({ ...symbol, depth: parameter || iteration || caught ? depth + 1 : depth });
         }
     }
-    return { code, imports: active.imports, namespace: active.namespace,
+    return { code, source, imports: active.imports, namespace: active.namespace,
         owner: enclosing?.name, instance: activeMethod?.instance, rows, locals };
 }
 

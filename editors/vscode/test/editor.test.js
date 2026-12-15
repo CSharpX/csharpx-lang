@@ -173,7 +173,7 @@ test('collection members, element types and built-in declaration locations', asy
     assert.deepEqual(entries('books.').map(e => e.label),
         ['Count', 'Add', 'Insert', 'Remove', 'RemoveAt', 'IndexOf', 'Contains', 'Clear', 'ToArray']);
     assert.deepEqual(entries('catalog.').map(e => e.label),
-        ['Count', 'Add', 'TryAdd', 'ContainsKey', 'Remove', 'Clear']);
+        ['Count', 'Add', 'TryAdd', 'TryGetValue', 'ContainsKey', 'Remove', 'Clear']);
     assert.equal(entries('books.To')[0].detail, 'Book[] ToArray()');
     assert.equal(entries('catalog.Tr')[0].detail, 'bool TryAdd(string key, Book value)');
     assert.deepEqual(entries('foreach (var entry in catalog) { entry.'), [
@@ -255,7 +255,132 @@ test('generic interface members retain their result type and overloads select de
     }
 });
 
+test('inherited and overridden members respect visibility and receiver types', () => {
+    const code = [
+        'abstract class Instrument {',
+        '    private int hidden;',
+        '    protected int rate;',
+        '    public string Name { get; }',
+        '    protected Instrument(int start) { rate = start; }',
+        '    public abstract string Label();',
+        '    public virtual int Fee(int value) => value;',
+        '}',
+        'class Card : Instrument {',
+        '    public Card(int amount) : base(amount) {}',
+        '    public override string Label() => Name;',
+        '    public sealed override int Fee(int value) => base.Fee(value) + rate;',
+        '}',
+        'sealed class Gold : Card { public Gold(int n) : base(n) {} }',
+        ''
+    ].join('\n');
+    const suggestions = suffix => complete(code + suffix, code.length + suffix.length);
+    const target = suffix => definition(code + suffix, code.length + suffix.length);
+    assert.deepEqual(suggestions('new Instr'), []);
+    assert.deepEqual(suggestions('class More : Go'), []);
+    assert.deepEqual(suggestions('class More : Card { public override ').map(x => x.label), ['Label']);
+    assert.deepEqual(suggestions('new Gold(3).').map(x => x.label), ['Label', 'Fee', 'Name']);
+    assert.deepEqual(suggestions('class More : Card { void Show() { this.ra').map(x => x.label), ['rate']);
+    assert.deepEqual(suggestions('class More : Card { void Show() { base.hid'), []);
+    assert.deepEqual(suggestions('class More : Card { void F(Instrument x) { x.ra'), []);
+    assert.equal(target('new Gold(3).Fee').owner, 'Card');
+    assert.equal(target('Instrument i = new Card(4); i.Fee').owner, 'Instrument');
+    assert.equal(definition(code, code.indexOf('base.Fee') + 5).offset, code.indexOf('Fee(int'));
+    assert.equal(definition(code, code.indexOf('base(amount)')).kind, 'constructor');
+    const init = signatureHelp(code, code.indexOf('base(amount)') + 5);
+    assert.equal(init.signatures[0].label, 'Instrument(int start)');
+    const overridden = code + 'new Gold(1).Fee(';
+    assert.deepEqual(signatureHelp(overridden, overridden.length).signatures.map(s => s.label),
+        ['sealed override int Fee(int value)']);
+    const inferred = 'class A<T> { public T Item; } class B<U> : A<U> {} class C : B<string> {} new C().Item.';
+    assert.deepEqual(labels(inferred), ['Length']);
+    assert.deepEqual(labels('class A : B {} class B : A { public int X; } new A().'), ['X']);
+});
+
+test('catch variables are scoped and Exception navigates to its API declarations', async () => {
+    const source = 'using System; try { throw new Exception("bad"); } catch (Exception ex) { ex.Message; }';
+    assert.deepEqual(labels('new System.Exception().'), ['Message']);
+    assert.deepEqual(labels(source + ' ex.'), []);
+    assert.equal(definition(source, source.indexOf('ex.Message')).offset, source.indexOf('ex)'));
+    const message = definition(source, source.indexOf('Message'));
+    const target = await location(message, source, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'System.txt');
+    assert.equal(message.type, 'string');
+    assert.equal(definition(source, source.indexOf('new Exception') + 4).params.length, 1);
+    const info = signatureHelp(source, source.indexOf('"bad"') + 5);
+    assert.equal(info.signatures[info.activeSignature].label, 'Exception(string message)');
+});
+
+test('ref and out parameters retain the declared signature and infer out variables', () => {
+    const declarations = [
+        'class Data { public string Text { get; } }',
+        'class Api {',
+        '    public static void Set(int n) {}',
+        '    public static void Set(ref int n) { n = 1; }',
+        '    public static void Copy<T>(T item, out T result) { result = item; }',
+        '}',
+        'int n = 0; Api.Set(ref n);',
+        'Api.Copy<Data>(new Data(), out var copy);',
+        ''
+    ].join('\n');
+    const set = declarations.indexOf('Api.Set');
+    assert.equal(definition(declarations, set + 4).offset, declarations.indexOf('Set(ref int'));
+    assert.equal(definition(declarations, set + 12).offset, declarations.indexOf('n = 0'));
+    assert.deepEqual(labels(declarations + 'copy.'), ['Text']);
+    const source = 'using System.Collections.Generic;\n' + declarations +
+        'var map = new Dictionary<string, Data>();\nif (map.TryGetValue("key", out var found)) { found.Text; }';
+    const lookup = source.indexOf('TryGetValue');
+    const result = signatureHelp(source, source.indexOf('out var found'));
+    assert.equal(result.activeParameter, 1);
+    assert.equal(result.signatures[0].label, 'bool TryGetValue(string key, out Data value)');
+    assert.equal(definition(source, lookup).owner, 'Dictionary');
+    assert.equal(definition(source, source.indexOf('found.Text')).offset, source.indexOf('found)'));
+    assert.equal(definition(source, source.indexOf('found.Text') + 6).owner, 'Data');
+});
+
 if (process.env.CSXX_TEST_COMPILER) {
+    test('Payments follows out variables, inherited calls and exceptions across files', async t => {
+        const root = path.resolve(__dirname, '../../../examples/Payments');
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        for (const filename of ['Program.csxx', 'Methods.csxx']) {
+            const file = path.join(root, filename);
+            const source = await fs.readFile(file, 'utf8');
+            const project = await symbols.read(file, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+            const main = filename === 'Program.csxx';
+            const charge = main ? 'method.Charge' : 'wallet.Charge';
+            const describe = main ? 'method.Describe' : 'base.Describe';
+            for (const [word, owner, detail, destination] of [
+                [charge, 'PaymentMethod', 'void Charge(int amount, ref int collected, out int fee)', 'Methods.csxx'],
+                [describe, 'PaymentMethod', 'virtual string Describe()', 'Methods.csxx'],
+                ['ex.Message', 'Exception', 'string', 'System.txt']
+            ]) {
+                const [receiver, name] = word.split('.');
+                const cursor = source.indexOf(word) + receiver.length + 1;
+                const entry = complete(source, cursor, project).find(e => e.label === name);
+                assert.equal(entry?.detail, detail, word);
+                const symbol = definition(source, cursor, project);
+                assert.equal(symbol.owner, owner);
+                const target = await location(symbol, source, file);
+                assert.equal(path.basename(target.file), destination);
+                const text = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+                assert.equal(text.slice(target.range.start.character, target.range.end.character), name);
+            }
+            const hints = signatureHelp(source, source.indexOf(')', source.indexOf(charge)), project);
+            assert.equal(hints.activeParameter, 2);
+            assert.equal(hints.signatures[0].parameters[2].label, 'out int fee');
+            if (main) {
+                const lookup = signatureHelp(source, source.indexOf('out var method'), project);
+                assert.equal(lookup.signatures[0].parameters[1].label, 'out PaymentMethod value');
+                const fresh = source + '\nnew Wallet(10).Describe';
+                assert.equal(definition(fresh, fresh.length, project).dispatch, 'override');
+            } else {
+                const init = definition(source, source.indexOf('base("Wallet"'), project);
+                assert.equal(init.kind, 'constructor');
+                assert.equal(init.owner, 'PaymentMethod');
+            }
+        }
+    });
+
     test('Collections resolves both Report.Print overloads locally and from compiler symbols', async t => {
         const root = path.resolve(__dirname, '../../../examples/Collections');
         const file = path.join(root, 'Program.csxx');

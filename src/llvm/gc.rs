@@ -8,6 +8,7 @@ use std::{collections::HashMap, fmt::Write};
 struct Effects {
     allocates: bool,
     polls: bool,
+    throws: bool,
 }
 
 impl Effects {
@@ -15,6 +16,7 @@ impl Effects {
         Self {
             allocates: self.allocates || other.allocates,
             polls: self.polls || other.polls,
+            throws: self.throws || other.throws,
         }
     }
 }
@@ -36,6 +38,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         | AsInterface(obj)
         | IsInstance(obj, _)
         | Length(obj)
+        | Borrow(obj)
         | Deref(obj)
         | Widen(obj) => {
             return expression(obj, calls);
@@ -131,6 +134,22 @@ fn iteration(test: Option<&Expr>, step: Option<&Expr>, body: &Stmt, calls: &[Eff
 
 fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
     match s {
+        Stmt::Throw(e) => Effects {
+            throws: true,
+            ..expression(e, calls)
+        },
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            let effects = catches.iter().fold(statement(body, calls), |all, c| {
+                all.combine(statement(&c.body, calls))
+            });
+            finally
+                .as_ref()
+                .map_or(effects, |s| effects.combine(statement(s, calls)))
+        }
         Stmt::Located(_, inner) => statement(inner, calls),
         Stmt::Block(items) => items.iter().fold(Effects::default(), |all, item| {
             all.combine(statement(item, calls))
@@ -161,12 +180,14 @@ pub(super) struct Collector {
     active: bool,
     locals: Vec<(usize, Type)>,
     pub(super) temporaries: Vec<(Type, String)>,
+    // An outer exception can be suspended while a finally runs nested code.
+    pub(super) suspended: Vec<String>,
     capacity: usize,
 }
 
 impl Collector {
     pub(super) fn analyze(&mut self, program: &Program) {
-        // Resolve both effects through recursive calls. A function can allocate
+        // Resolve effects through recursive calls. A function can allocate
         // without polling, so calling it need not spill any roots.
         self.effects
             .resize(program.functions.len(), Effects::default());
@@ -218,16 +239,27 @@ impl Collector {
         self.effects[id].polls
     }
 
+    pub(super) fn throws(&self, id: usize) -> bool {
+        self.effects[id].throws
+    }
+
+    pub(super) fn track(&mut self, slot: usize, t: &Type) {
+        let storage = if let Type::ByRef(inner, _) = t {
+            inner.as_ref()
+        } else {
+            t
+        };
+        if self.active && !self.paths(storage).is_empty() {
+            self.locals.push((slot, t.clone()));
+        }
+    }
+
     pub(super) fn begin(&mut self, id: usize, f: &Function) {
         self.capacity = 0;
         self.active = self.polls(id);
         self.locals.clear();
-        if self.active {
-            for (i, t) in f.locals.iter().enumerate() {
-                if !self.paths(t).is_empty() {
-                    self.locals.push((i, t.clone()));
-                }
-            }
+        for (i, t) in f.locals.iter().enumerate() {
+            self.track(i, t);
         }
     }
 
@@ -285,6 +317,9 @@ impl Emitter {
     }
 
     pub(super) fn init_roots(&mut self, param_count: usize) {
+        // Polls propagate up the call graph. A callee may inspect an out
+        // pointee before its first assignment, so the caller must zero every
+        // managed backing slot. Heap fields and array elements start zeroed.
         for (slot, t) in self.gc.locals.clone() {
             if slot >= param_count {
                 self.line(format_args!(
@@ -297,12 +332,31 @@ impl Emitter {
 
     pub(super) fn frame(&mut self) -> &'static str {
         debug_assert!(self.gc.active);
-        if self.gc.locals.is_empty() && self.gc.temporaries.is_empty() {
+        if self.gc.locals.is_empty()
+            && self.gc.temporaries.is_empty()
+            && self.gc.suspended.is_empty()
+        {
             return "%gc.parent";
         }
         let mut roots = self.gc.temporaries.clone();
+        roots.extend(
+            self.gc
+                .suspended
+                .iter()
+                .map(|v| (Type::Class("System.Exception".to_owned()), v.clone())),
+        );
         for (slot, t) in self.gc.locals.clone() {
-            let operand = self.value(format_args!("load {}, ptr %slot{slot}", ty(&t)));
+            // An out/ref store may replace an earlier root in a caller's
+            // suspended frame. Reload the pointee before every safepoint.
+            let (t, address) = if let Type::ByRef(inner, _) = t {
+                (
+                    *inner,
+                    self.value(format_args!("load ptr, ptr %slot{slot}")),
+                )
+            } else {
+                (t, format!("%slot{slot}"))
+            };
+            let operand = self.value(format_args!("load {}, ptr {address}", ty(&t)));
             roots.push((t, operand));
         }
         let mut count = 0;

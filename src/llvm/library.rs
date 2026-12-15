@@ -7,6 +7,8 @@ pub(super) const DECLARATIONS: &str = r#"
 %csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
 %csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
 @csxx_gc_due = external global i32
+@csxx_pending = external global ptr
+declare void @csxx_unhandled(ptr) noreturn
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_concat(ptr, ptr)
 declare i32 @csxx_equal(ptr, ptr)

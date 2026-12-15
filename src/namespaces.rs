@@ -24,6 +24,7 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut required = HashSet::new();
     let mut types = HashSet::from([
+        stdlib::EXCEPTION.to_owned(),
         stdlib::PAIR.to_owned(),
         stdlib::LIST.to_owned(),
         stdlib::DICTIONARY.to_owned(),
@@ -125,6 +126,11 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                 resolver
                     .values
                     .push(method.params.iter().map(|p| p.2.clone()).collect());
+                if let Some(args) = &mut method.base_args {
+                    for arg in args {
+                        resolver.expr(arg)?;
+                    }
+                }
                 resolver.stmt(&mut method.body)?;
                 resolver.values.pop();
             }
@@ -181,7 +187,10 @@ impl Resolver<'_> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
                 if let Some(resolved) = self.lookup(loc, name)? {
-                    if stdlib::collection(&resolved) || stdlib::is_pair(&resolved) {
+                    if stdlib::collection(&resolved)
+                        || stdlib::is_pair(&resolved)
+                        || resolved == stdlib::EXCEPTION
+                    {
                         self.required.insert(resolved.clone());
                     }
                     *name = resolved;
@@ -192,7 +201,7 @@ impl Resolver<'_> {
                     }
                 }
             }
-            Type::Array(item) | Type::Pointer(item) => self.ty(loc, item)?,
+            Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => self.ty(loc, item)?,
             _ => {}
         }
         Ok(())
@@ -212,7 +221,7 @@ impl Resolver<'_> {
 
     fn local(stmt: &Stmt) -> Option<String> {
         match &stmt.kind {
-            S::Local(_, name, _) => Some(name.clone()),
+            S::Local(_, name, _) | S::Uninitialized(_, name) => Some(name.clone()),
             _ => None,
         }
     }
@@ -220,6 +229,32 @@ impl Resolver<'_> {
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
         match &mut stmt.kind {
             S::Block(body) => self.block(body)?,
+            S::Uninitialized(ty, _) => self.ty(&stmt.loc, ty)?,
+            S::Throw(value) => {
+                self.required.insert(stdlib::EXCEPTION.into());
+                if let Some(value) = value {
+                    self.expr(value)?;
+                }
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.required.insert(stdlib::EXCEPTION.into());
+                self.stmt(body)?;
+                for catch in catches {
+                    if let Some(ty) = &mut catch.ty {
+                        self.ty(&catch.loc, ty)?;
+                    }
+                    self.values.push(catch.name.iter().cloned().collect());
+                    self.stmt(&mut catch.body)?;
+                    self.values.pop();
+                }
+                if let Some(cleanup) = finally {
+                    self.stmt(cleanup)?;
+                }
+            }
             S::Local(ty, _, value) | S::ForEach(ty, _, value, _) => {
                 if let Some(ty) = ty {
                     self.ty(&stmt.loc, ty)?;
@@ -260,7 +295,16 @@ impl Resolver<'_> {
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         match &mut e.kind {
-            E::Group(inner)
+            E::OutVar(ty, name) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+                if let Some(scope) = self.values.last_mut() {
+                    scope.insert(name.clone());
+                }
+            }
+            E::ByRef(inner, _)
+            | E::Group(inner)
             | E::Unary(_, inner)
             | E::Member(inner, _)
             | E::Increment(inner, ..) => self.expr(inner)?,
@@ -322,6 +366,7 @@ impl Resolver<'_> {
                 }
             }
             E::This
+            | E::Base
             | E::Integer(_)
             | E::Float(_)
             | E::Null

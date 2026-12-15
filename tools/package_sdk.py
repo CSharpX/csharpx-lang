@@ -116,6 +116,25 @@ It prints `Distance from origin: 5` and saves the same text in `distance.txt`
 in your working directory. Use a fresh filename each time, or leave out
 `-- distance.txt` to print the result without writing a file.
 
+## Handle successful and declined payments
+
+```
+{command} run examples/Payments
+{command} run examples/Payments --release
+{command} test examples/Payments
+{command} symbols examples/Payments
+```
+
+Both builds start with 50 credits. The wallet accepts payments of 12 and 5,
+charging a fee of 1 each time. It declines the payment of 40 without changing
+the balance. The final balance is 31 and the collected total is 17.
+
+The two tests cover success and failure. Open `examples/Payments/Methods.csxx`
+to see how `Wallet` overrides `PaymentMethod.Fee` and `Describe`. The symbols
+command prints these declarations and the `ref` and `out` parameters of
+`Charge` as JSON. In `Program.csxx`, the `catch` block handles a declined
+payment and the `finally` block prints the balance after each attempt.
+
 ## Count orders with the standard library
 
 ```

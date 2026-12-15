@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import tempfile
@@ -239,6 +240,21 @@ See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 """
 
 
+def sdk_document(name):
+    # Keep examples, stdlib and local guides usable offline. Only source
+    # trees omitted from the archive need a link to the repository.
+    def repository_link(match):
+        target = match.group(1).decode("utf-8")
+        path = ROOT / target
+        if not path.exists():
+            raise SystemExit(f"{name} links to missing source {target}")
+        view = "tree" if path.is_dir() else "blob"
+        return f"](https://github.com/CSharpX/csharpx-lang/{view}/main/{target}".encode()
+
+    return re.sub(rb"\]\(\.\./((?:benchmarks|runtime|src|tests|tools)/[^)#\s]+)",
+                  repository_link, (ROOT / name).read_bytes())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", nargs="?", type=Path, default=ROOT / "target/sdk")
@@ -258,37 +274,17 @@ def main():
         parser.error("Missing or outdated release compiler. Build with --build first.")
     files, notices = dependencies(metadata)
     files.update(examples())
+    for guide in (
+        "byte", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "functions", "generic-inference", "http-async", "http-server", "json", "language",
+        "packages", "performance", "runtime-faults", "soak", "streams", "task-composition", "tasks",
+    ):
+        name = f"docs/{guide}.md"
+        files[name] = sdk_document(name)
     for path in (ROOT / "stdlib").glob("*.csxx"):
         files[f"stdlib/{path.name}"] = path
     files.update({
         "LICENSE": ROOT / "LICENSE",
-        "docs/compatibility.md": (ROOT / "docs/compatibility.md").read_bytes().replace(
-            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
-        "docs/runtime-faults.md": ROOT / "docs/runtime-faults.md",
-        "docs/soak.md": (ROOT / "docs/soak.md").read_bytes().replace(
-            b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
-        "docs/task-composition.md": ROOT / "docs/task-composition.md",
-        "docs/streams.md": ROOT / "docs/streams.md",
-        "docs/byte.md": ROOT / "docs/byte.md",
-        "docs/concurrent-queue.md": ROOT / "docs/concurrent-queue.md",
-        "docs/file-async.md": ROOT / "docs/file-async.md",
-        "docs/json.md": ROOT / "docs/json.md",
-        "docs/http-async.md": ROOT / "docs/http-async.md",
-        "docs/http-server.md": ROOT / "docs/http-server.md",
-        "docs/performance.md": (ROOT / "docs/performance.md").read_bytes().replace(
-            b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/benchmarks/"),
-        "docs/tasks.md": (ROOT / "docs/tasks.md").read_bytes().replace(
-            b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/benchmarks/"),
-        "docs/enums.md": (ROOT / "docs/enums.md").read_bytes().replace(
-            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/tests/"),
-        "docs/functions.md": (ROOT / "docs/functions.md").read_bytes().replace(
-            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
-        "docs/generic-inference.md": (ROOT / "docs/generic-inference.md").read_bytes().replace(
-            b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/tests/"),
-        "docs/language.md": ROOT / "docs/language.md",
-        "docs/packages.md": ROOT / "docs/packages.md",
-        "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(
-            b"](../", b"](https://github.com/CSharpX/csharpx-lang/blob/main/"),
         "Cargo.lock": ROOT / "Cargo.lock",
         "README.md": readme(version, host).encode(),
         "THIRD-PARTY-NOTICES.md": notices.encode(),

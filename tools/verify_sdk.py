@@ -4,9 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
-import zlib
 import subprocess
+import zlib
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
@@ -45,7 +46,22 @@ def verify_payments(root, run):
         raise SystemExit("Unexpected Payments declarations in compiler symbol table")
 
 
+def verify_documentation(root):
+    # Check the extracted SDK before any commands can create missing paths.
+    guides = [root / "README.md", *(root / "docs").glob("*.md"),
+              *(root / "examples").rglob("README.md")]
+    for guide in guides:
+        for link in re.findall(r"\]\(([^)\s]+)\)", guide.read_text(encoding="utf-8")):
+            relative = link.split("#", 1)[0]
+            if not relative or "://" in relative or relative.startswith("mailto:"):
+                continue
+            target = (guide.parent / relative).resolve()
+            if not target.is_relative_to(root.resolve()) or not target.exists():
+                raise SystemExit(f"{guide.relative_to(root)} links outside the SDK or to a missing file: {link}")
+
+
 def verify(root):
+    verify_documentation(root)
     executable = "csxx.exe" if os.name == "nt" else "csxx"
     compiler = shutil.which(executable)
     if not compiler or not (root / "bin" / executable).samefile(compiler):

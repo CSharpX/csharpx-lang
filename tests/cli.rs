@@ -191,22 +191,16 @@ fn doctor_reports_missing_compiler_without_blocking_check() {
 #[cfg(unix)]
 #[test]
 fn doctor_separates_header_and_link_failures_without_leaking_probe_stdout() {
-    use std::os::unix::fs::PermissionsExt;
-
+    // Keep the executable read-only throughout the parallel test run.
+    // A child spawned while another test is creating a wrapper may still
+    // have a writable descriptor when Linux tries to execute that wrapper.
     let temp = tempfile::tempdir().unwrap();
     let wrapper = temp.path().join("clang");
-    fs::write(
+    std::os::unix::fs::symlink(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native/doctor-clang.sh"),
         &wrapper,
-        r#"#!/bin/sh
-case "$1" in
-    --version) printf 'clang version 19\nTarget: test-target\n' ;;
-    -fsyntax-only) [ "$FAIL" = link ] && exit 0; echo "missing headers" >&2; exit 1 ;;
-    *) echo "missing linker"; exit 1 ;;
-esac
-"#,
     )
     .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     for (failure, error) in [("headers", "missing headers"), ("link", "missing linker")] {
         let output = csxx(temp.path(), &["doctor", "--json"])
             .env_remove("CSXX_CLANG")
@@ -218,7 +212,7 @@ esac
         assert!(output.stderr.is_empty(), "{output:?}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["clang"]["path"], wrapper.to_str().unwrap());
-        assert_eq!(report["clang"]["target"], "test-target");
+        assert_eq!(report["clang"]["target"], "test-target", "{report}");
         assert_eq!(report[failure]["status"], "failed");
         assert!(report[failure]["error"].as_str().unwrap().contains(error));
         if failure == "headers" {

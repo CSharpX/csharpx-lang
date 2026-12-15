@@ -245,8 +245,11 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     assert.deepEqual(labels(source + 'request.Content.'), ['Body', 'MediaType']);
     assert.deepEqual(labels(source + 'request.Method.'), ['Method']);
     assert.deepEqual(labels(source + 'HttpMethod.Get.'), ['Method']);
-    assert.deepEqual(labels(source + 'new Encoding().'), ['WebName']);
-    assert.deepEqual(labels(source + 'Encoding.UTF8.'), ['WebName']);
+    assert.deepEqual(labels(source + 'new Encoding().'), ['WebName', 'GetString']);
+    assert.deepEqual(labels(source + 'Encoding.UTF8.'), ['WebName', 'GetString']);
+    for (const args of ['bytes', 'bytes, 1, 4']) {
+        assert.deepEqual(labels(source + `Encoding.UTF8.GetString(${args}).`), stringMembers);
+    }
     assert.deepEqual(labels(source + 'result.EnsureSuccessStatusCode().Body.'), stringMembers);
     assert.deepEqual(labels(source + 'try {} catch (HttpRequestException ex) { ex.'), ['Message']);
     for (const expression of ['result', 'client.Get(url)', 'client.Post(url, new StringContent(text))',

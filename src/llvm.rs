@@ -89,8 +89,9 @@ impl Emitter {
 
     fn function(&mut self, id: usize, function: &Function) {
         self.next = 0;
+        let param_types = &function.locals[..function.param_count];
         let mut params = Vec::new();
-        for (i, &t) in function.locals[..function.param_count].iter().enumerate() {
+        for (i, &t) in param_types.iter().enumerate() {
             params.push(format!("{} %arg{i}", ty(t)));
         }
         writeln!(
@@ -105,11 +106,8 @@ impl Emitter {
         for (i, &t) in function.locals.iter().enumerate() {
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
         }
-        for i in 0..function.param_count {
-            self.line(format_args!(
-                "store {} %arg{i}, ptr %slot{i}",
-                ty(function.locals[i])
-            ));
+        for (i, &t) in param_types.iter().enumerate() {
+            self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
         }
         self.stmt(&function.body);
         if self.open.is_some() {

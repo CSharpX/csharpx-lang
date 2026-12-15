@@ -45,11 +45,13 @@ impl Emitter {
         self.line("%coro.frame = call ptr @llvm.coro.begin(token %coro.id, ptr %coro.mem)");
     }
 
-    pub(super) fn suspend(&mut self, task: Option<&str>, ms: &str) {
+    // A timer carries its optional token in the same ABI slot that an
+    // ordinary await uses for the task. A zero-duration timer is still a timer.
+    pub(super) fn suspend(&mut self, handle: &str, milliseconds: Option<&str>) {
         let suspend = self.label("coro.suspend");
         let next = self.label("coro.continue");
-        let delay = i32::from(task.is_none());
-        let handle = task.unwrap_or("null");
+        let delay = i32::from(milliseconds.is_some());
+        let ms = milliseconds.unwrap_or("0");
         // The runtime records the requested dependency but cannot enqueue a
         // continuation before this invocation has returned to the scheduler.
         let wait = self.value(format_args!("call i32 @csxx_park(ptr %coro.frame, ptr @csxx.resume, ptr {handle}, i32 {ms}, i32 {delay})"));

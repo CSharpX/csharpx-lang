@@ -88,6 +88,9 @@ impl Checker<'_> {
             return super::binary(loc, "==", key, null).map(Some);
         }
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::TASK, "Intrinsic.Delay") if args.len() == 2 => {
+                Some((B::Delay, Void, vec![Int, Type::Class(TOKEN.into())]))
+            }
             (crate::stdlib::TASK, "Intrinsic.Delay") => Some((B::Delay, Void, vec![Int])),
             (TOKEN_SOURCE, "Intrinsic.NewToken") => {
                 Some((B::NewToken, Type::Class(TOKEN.into()), vec![]))

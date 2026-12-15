@@ -285,12 +285,13 @@ impl Emitter {
                 task
             }
             Delay => {
-                self.suspend(None, &values[0]);
+                let token = values.get(1).map_or("null", String::as_str);
+                self.suspend(token, Some(&values[0]));
                 String::new()
             }
             Await | Wait => {
                 if matches!(op, Await) {
-                    self.suspend(Some(&values[0]), "0");
+                    self.suspend(&values[0], None);
                 }
                 let bits = self.value(format_args!("call i64 @csxx_task_wait(ptr {})", values[0]));
                 self.check_exception();

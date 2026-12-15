@@ -204,6 +204,47 @@ fn file_errors_are_catchable_and_utf8_roundtrips_across_chunk_boundaries() {
 
 #[cfg(unix)]
 #[test]
+fn a_cancellable_deadline_wins_before_a_blocked_file_batch_can_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+// The sole file worker cannot finish its FIFO read until we open the writer.
+// Keep that read independent so cancellation cannot skip the open handshake.
+var held = File.ReadAllLinesAsync("held.pipe");
+var queued = File.ReadAllLinesAsync("never-opened", stop.Token);
+var batch = Task.WhenAll(held, queued);
+var deadline = Task.Delay(25, stop.Token);
+var race = Task.WhenAny(batch, deadline);
+if (await race != deadline || batch.IsCompleted || queued.IsCompleted) return 1;
+await deadline;
+stop.Cancel();
+File.WriteAllText("held.pipe", "42\n");
+try { await batch; return 2; }
+catch (OperationCanceledException canceled) {}
+if ((await held)[0] != "42" || !queued.IsCompleted || await race != deadline) return 3;
+// A cancellation after expiry must not change the cached outcome.
+await deadline;
+Console.WriteLine("deadline won");
+return 0;
+"#;
+    let app = build(dir.path(), source, true);
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(dir.path())
+            .arg("held.pipe")
+            .status()
+            .unwrap()
+            .success()
+    );
+    success(run(&app, dir.path(), "1", "1", "3"), "deadline won\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn cancellation_while_queued_does_not_open_or_truncate_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let app = build(

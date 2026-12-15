@@ -172,13 +172,15 @@ enum { MAX_WORKERS = 128, MAX_BACKLOG = 128, MAX_TASK_ARGS = 64, MAX_JOBS = 6553
 static atomic_int active_workers;
 static _Thread_local int in_worker;
 typedef uint64_t (*TaskEntry)(const uint64_t *);
+typedef struct Job Job;
 
-// Cancellation shares only these atomics. Each managed wrapper owns one
-// reference, retained before launch and released by its own collector.
-// The native state never contains a managed reference or a stack address.
+// Each managed wrapper holds one reference. The scheduler also maintains
+// a list of parked native timers under pool_lock. A suspended job retains
+// its private heap, including the token wrapper, until it resumes.
 typedef struct {
     atomic_size_t references;
     atomic_int cancelled;
+    Job *timers;
 } CancelState;
 
 typedef struct {
@@ -206,6 +208,7 @@ void *csxx_cancel_new(uint64_t class_tag) {
     if (!token->state) FAIL("out of memory");
     atomic_init(&token->state->references, 1);
     atomic_init(&token->state->cancelled, 0);
+    token->state->timers = NULL;
 #ifdef CSXX_TEST_TASKS
     atomic_fetch_add(&live_cancel_states, 1);
 #endif
@@ -216,11 +219,6 @@ static CancelToken *checked_token(void *value) {
     Object *object = value;
     if (!object || object->kind != GC_TOKEN) FAIL("expected a cancellation token");
     return value;
-}
-
-void csxx_cancel(void *value) {
-    CancelState *state = checked_token(value)->state;
-    atomic_store_explicit(&state->cancelled, 1, memory_order_release);
 }
 
 int32_t csxx_cancelled(void *value) {
@@ -239,15 +237,16 @@ static void release_token(Object *object) {
 }
 
 typedef void (*TaskResume)(void *);
-typedef struct Job Job;
 
 typedef struct {
     TaskResume resume;
     void *frame;
     Job *dependency;
+    CancelState *cancel;
+    Job *timer_prev, *timer_next;
     int64_t deadline;
     uint64_t result;
-    int complete;
+    int complete, timer_index;
 } Continuation;
 
 struct Job {
@@ -383,6 +382,9 @@ int32_t csxx_park(void *frame, TaskResume resume, void *task, int32_t ms, int32_
     if (delay) {
         if (ms < 0) FAIL("negative sleep duration");
         if (!ms) return 0;
+        // Delay uses this ABI slot for an optional cancellation token.
+        // Only park_job may link the timer, after the coroutine has yielded.
+        state->cancel = task ? checked_token(task)->state : NULL;
         state->deadline = task_now() + ms;
     } else {
         Job *dependency = checked_task(task)->job;
@@ -497,8 +499,37 @@ static void enqueue(Job *job) {
 }
 
 // The earliest monotonic deadline is the root of the timer min-heap.
-// Sleeping jobs consume no native threads, including when all workers are busy.
+// Track each slot so cancellation can remove an arbitrary timer in O(log n).
+static void place_timer(int index, Job *job) {
+    pool.timers[index] = job;
+    job->continuation.timer_index = index;
+}
+
+static void sift_timer_up(int index, Job *job) {
+    while (index) {
+        int parent = (index - 1) / 2;
+        if (pool.timers[parent]->continuation.deadline <= job->continuation.deadline) break;
+        place_timer(index, pool.timers[parent]);
+        index = parent;
+    }
+    place_timer(index, job);
+}
+
 static void add_timer(Job *job) {
+    Continuation *timer = &job->continuation;
+    CancelState *cancel = timer->cancel;
+    if (cancel) {
+        // Cancellation may have raced the initial check in Task.Delay.
+        // The same lock protects this check, list insertion and removal.
+        if (atomic_load_explicit(&cancel->cancelled, memory_order_acquire)) {
+            timer->cancel = NULL;
+            enqueue(job);
+            return;
+        }
+        timer->timer_next = cancel->timers;
+        if (cancel->timers) cancel->timers->continuation.timer_prev = job;
+        cancel->timers = job;
+    }
     if (pool.sleeping == pool.capacity) {
         int capacity = pool.capacity ? 2 * pool.capacity : 16;
         Job **larger = realloc(pool.timers, (size_t)capacity * sizeof(Job *));
@@ -506,22 +537,31 @@ static void add_timer(Job *job) {
         pool.timers = larger;
         pool.capacity = capacity;
     }
-    int index = pool.sleeping++;
-    while (index) {
-        int parent = (index - 1) / 2;
-        if (pool.timers[parent]->continuation.deadline <= job->continuation.deadline) break;
-        pool.timers[index] = pool.timers[parent];
-        index = parent;
-    }
-    pool.timers[index] = job;
-    if (!index) wake_one(&work);
+    sift_timer_up(pool.sleeping++, job);
+    if (!timer->timer_index) wake_one(&work);
 }
 
-static void expire_timer(void) {
-    enqueue(pool.timers[0]);
+// Expiration and cancellation share a single removal path. Neither runs
+// user code. The coroutine checks its token after resuming on a worker.
+static void wake_timer(Job *job) {
+    Continuation *timer = &job->continuation;
+    if (timer->cancel) {
+        Job *prev = timer->timer_prev, *next = timer->timer_next;
+        if (prev) prev->continuation.timer_next = next;
+        else timer->cancel->timers = next;
+        if (next) next->continuation.timer_prev = prev;
+        timer->timer_prev = timer->timer_next = NULL;
+        timer->cancel = NULL;
+    }
+    int index = timer->timer_index;
+    enqueue(job);
     Job *last = pool.timers[--pool.sleeping];
-    if (!pool.sleeping) return;
-    int index = 0;
+    pool.timers[pool.sleeping] = NULL;
+    if (index == pool.sleeping) return;
+    if (index && last->continuation.deadline < pool.timers[(index - 1) / 2]->continuation.deadline) {
+        sift_timer_up(index, last);
+        return;
+    }
     for (;;) {
         int child = 2 * index + 1;
         if (child >= pool.sleeping) break;
@@ -529,10 +569,18 @@ static void expire_timer(void) {
             pool.timers[child + 1]->continuation.deadline <
             pool.timers[child]->continuation.deadline) ++child;
         if (last->continuation.deadline <= pool.timers[child]->continuation.deadline) break;
-        pool.timers[index] = pool.timers[child];
+        place_timer(index, pool.timers[child]);
         index = child;
     }
-    pool.timers[index] = last;
+    place_timer(index, last);
+}
+
+void csxx_cancel(void *value) {
+    CancelState *state = checked_token(value)->state;
+    lock_pool();
+    atomic_store_explicit(&state->cancelled, 1, memory_order_release);
+    while (state->timers) wake_timer(state->timers);
+    unlock_pool();
 }
 
 static void park_job(Job *job) {
@@ -579,7 +627,7 @@ static void dispatch(void) {
         while (pool.sleeping) {
             remaining = pool.timers[0]->continuation.deadline - now;
             if (remaining > 0) break;
-            expire_timer();
+            wake_timer(pool.timers[0]);
         }
     }
     if (!pool.head) {

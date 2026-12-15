@@ -34,8 +34,8 @@ return 0;
 
 1. The client checks the request shape and positive timeout synchronously.
    It snapshots the method, URL, content, media type and timeout in a
-   private task heap. The token shares only its reference-counted native
-   cancellation flag with the caller.
+   private task heap. The transfer checks the atomic flag in the token's
+   shared native state.
 2. One process-wide loop handles pending transfers. On macOS and Linux,
    it drives the [libcurl multi interface](https://curl.se/libcurl/c/libcurl-multi.html)
    and reuses its connection cache.

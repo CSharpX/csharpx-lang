@@ -1,5 +1,6 @@
-//! A cancellation request shares only an atomic flag. Pressure both collectors
-//! around token transfer, nested awaits, saved returns and pending exceptions.
+//! Tokens share native state containing an atomic flag and a lock-protected
+//! timer list. Exercise both collectors during token transfer, cancellation,
+//! nested awaits, saved returns and pending exceptions.
 use std::{
     fs,
     process::{Command, Stdio},
@@ -117,9 +118,69 @@ static class Work {
 
 #[test]
 fn cancellation_is_cooperative_and_isolated_during_collection() {
+    check_program(PROGRAM, b"cancellation and roots OK\n");
+}
+
+#[test]
+fn cancelling_one_timer_set_preserves_other_deadlines_and_group_observers() {
+    check_program(
+        r#"using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+for (int round = 0; round < 6; round++) {
+    var left = new CancellationTokenSource();
+    var right = new CancellationTokenSource();
+    var shortDelay = new CancellationTokenSource();
+    var a = new Task[24];
+    var b = new Task[24];
+    for (int i = 0; i < a.Length; i++) {
+        // Interleave distinct deadlines so removing one token's timers
+        // exercises both directions of heap repair. All exceed the watchdog.
+        a[i] = Task.Delay(120000 + i * 2, left.Token);
+        b[i] = Task.Delay(120001 + (b.Length - i) * 2, right.Token);
+    }
+    var first = Task.WhenAll(a);
+    var second = Task.WhenAll(b);
+    var winner = Task.WhenAny(first, second);
+    var both = Task.WhenAll(first, second);
+    // With a single worker, this timer starts after the preceding tasks
+    // have parked. Only its own expiration can finish it.
+    var elapsed = Task.Delay(2, shortDelay.Token);
+    if (await Task.WhenAny(elapsed, both) != elapsed) return 1;
+    await elapsed;
+    left.Cancel();
+    left.Cancel();
+    if (await winner != first || second.IsCompleted || both.IsCompleted) return 2;
+    await Task.Run(() => right.Cancel());
+    OperationCanceledException original = null;
+    for (int pass = 0; pass < 2; pass++) {
+        try { await both; return 3; }
+        catch (OperationCanceledException error) {
+            if (pass == 0) original = error;
+            else if (error != original) return 4;
+        }
+    }
+    if (await winner != first) return 5;
+    for (int i = 0; i < a.Length; i++) {
+        try { await a[i]; return 6; }
+        catch (OperationCanceledException error) {}
+        try { await b[i]; return 7; }
+        catch (OperationCanceledException error) {}
+    }
+    await Task.Delay(1, shortDelay.Token);
+}
+Console.WriteLine("timer groups OK");
+return 0;
+"#,
+        b"timer groups OK\n",
+    );
+}
+
+fn check_program(program: &str, expected: &[u8]) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(root.join("Cancel.csxx"), PROGRAM).unwrap();
+    fs::write(root.join("Cancel.csxx"), program).unwrap();
     for (flag, profile) in [(None, "Debug"), (Some("--release"), "Release")] {
         let compiled = Command::new(env!("CARGO_BIN_EXE_csxx"))
             .current_dir(root)
@@ -137,6 +198,7 @@ fn cancellation_is_cooperative_and_isolated_during_collection() {
             ));
             let mut child = Command::new(exe)
                 .current_dir(cwd)
+                .env("CSXX_WORKERS", if stress == "1" { "1" } else { "4" })
                 .env("CSXX_GC_STRESS", stress)
                 .env("CSXX_GC_STATS", "1")
                 .stdout(Stdio::piped())
@@ -154,7 +216,7 @@ fn cancellation_is_cooperative_and_isolated_during_collection() {
             }
             let out = child.wait_with_output().unwrap();
             assert!(out.status.success(), "{profile}, stress={stress}: {out:?}");
-            assert_eq!(out.stdout, b"cancellation and roots OK\n");
+            assert_eq!(out.stdout, expected);
             if stress == "1" {
                 let stats = String::from_utf8(out.stderr).unwrap();
                 let count = stats

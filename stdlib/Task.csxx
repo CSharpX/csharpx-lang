@@ -10,13 +10,7 @@ public static class Task
     public static async Task Delay(int milliseconds, System.Threading.CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        while (milliseconds > 5)
-        {
-            Intrinsic.Delay(5);
-            milliseconds -= 5;
-            token.ThrowIfCancellationRequested();
-        }
-        Intrinsic.Delay(milliseconds);
+        Intrinsic.Delay(milliseconds, token);
         token.ThrowIfCancellationRequested();
     }
 }

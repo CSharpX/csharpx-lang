@@ -327,8 +327,11 @@ A `CancellationTokenSource` controls cancellation. Pass its `Token` to a
 worker. Calling `Cancel()` sets a one-way flag. Repeating the call is safe.
 The worker must read `IsCancellationRequested` or call
 `ThrowIfCancellationRequested()`. The two-argument `Task.Delay` checks the
-flag before and after the delay and between timer slices of at most 5 ms. Operating
-system scheduling can add delay.
+flag before waiting and again when it resumes. It registers one monotonic
+deadline when the delay job runs. Canceling the token immediately queues
+its parked timers for resumption. No periodic polling is needed. Worker
+availability and OS scheduling still affect when the checks run. A delay
+is unsuitable for enforcing a hard deadline on a blocking system call.
 
 ```csharp
 using System;
@@ -348,8 +351,9 @@ catch (OperationCanceledException)
 }
 ```
 
-Each worker receives a local wrapper. Only a reference-counted native flag
-is shared. The preview represents `CancellationToken` as a sealed reference
+Each worker receives a local wrapper. The wrappers share reference-counted
+native state with a cancellation flag and a list of pending timers.
+The preview represents `CancellationToken` as a sealed reference
 type. Obtain one from a source. Do not use reference identity to compare
 tokens across heaps. Cancellation that throws follows normal exception and
 `finally` rules. A task that returns after reading the flag can still succeed.

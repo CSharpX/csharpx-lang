@@ -508,6 +508,134 @@ static void transport_progress(void) {
     assert_empty();
 }
 
+typedef struct {
+    CancelToken *token;
+    uint64_t index;
+} Timed;
+
+static atomic_int timer_returns;
+
+static void timed_resume(void *frame) {
+    Timed *state = frame;
+    Frame *live = roots(1);
+    live->roots[0] = state->token;
+    csxx_gc_collect(live);
+    free(live);
+    int canceled = csxx_cancelled(state->token);
+    atomic_fetch_add(&timer_returns, 1);
+    csxx_coro_result(frame, state->index * 2 + canceled);
+}
+
+static uint64_t timed_start(const uint64_t *args) {
+    Timed *frame = csxx_frame_allocate(sizeof *frame);
+    frame->token = (CancelToken *)(uintptr_t)args[0];
+    frame->index = args[1];
+    if (!csxx_park(frame, timed_resume, frame->token, (int32_t)args[2], 1))
+        timed_resume(frame);
+    else if (args[3])
+        // Force cancellation between recording the wait and publishing
+        // the timer under pool_lock, before this callback returns.
+        csxx_cancel(frame->token);
+    return 0;
+}
+
+static Task *start_delay(CancelToken *token, uint64_t index, int ms, int cancel_before_insert) {
+    uint64_t args[] = {(uintptr_t)token, index, (uint64_t)ms, (uint64_t)cancel_before_insert};
+    Task *task = csxx_task_start_tokens(timed_start, 4, args, 0, 1, 0);
+    assert(task);
+    return task;
+}
+
+// Inspect both indexes under the lock. Each linked timer must point back to
+// the same job in the heap, including jobs whose owner was collected.
+static void check_timers(CancelToken *token, int expected) {
+    lock_pool();
+    int count = 0;
+    Job *previous = NULL;
+    for (Job *job = token->state->timers; job; job = job->continuation.timer_next) {
+        Continuation *timer = &job->continuation;
+        assert(++count <= expected && timer->cancel == token->state);
+        assert(timer->timer_prev == previous);
+        assert(timer->timer_index >= 0 && timer->timer_index < pool.sleeping);
+        assert(pool.timers[timer->timer_index] == job);
+        previous = job;
+    }
+    assert(count == expected);
+    count = 0;
+    for (int i = 0; i < pool.sleeping; ++i) {
+        Continuation *timer = &pool.timers[i]->continuation;
+        assert(timer->timer_index == i);
+        if (i) assert(pool.timers[(i - 1) / 2]->continuation.deadline <= timer->deadline);
+        if (timer->cancel == token->state) ++count;
+    }
+    assert(count == expected);
+    unlock_pool();
+}
+
+static void cancel_timers(void) {
+    enum { DELAYS = 192, LONG_DELAY = 60000 };
+    Frame *frame = roots(DELAYS + 2);
+    CancelToken *tokens[] = {csxx_cancel_new(17), csxx_cancel_new(17)};
+    frame->roots[DELAYS] = tokens[0];
+    frame->roots[DELAYS + 1] = tokens[1];
+    for (int i = 0; i < DELAYS; ++i) {
+        int ms = LONG_DELAY + 100 * ((i * 47) % DELAYS);
+        frame->roots[i] = start_delay(tokens[i % 2], i, ms, 0);
+    }
+    // A deadline guards against stalls. Test progress by observing scheduler
+    // state, without requiring any particular native timer resolution.
+    int64_t deadline = task_now() + 10000;
+    for (;;) {
+        lock_pool();
+        int sleeping = pool.sleeping;
+        unlock_pool();
+        if (sleeping == DELAYS) break;
+        assert(task_now() < deadline);
+        csxx_sleep(1);
+    }
+    for (int i = 0; i < DELAYS; i += 3) frame->roots[i] = NULL;
+    csxx_gc_collect(frame);
+    check_timers(tokens[0], DELAYS / 2);
+    check_timers(tokens[1], DELAYS / 2);
+    csxx_cancel(tokens[0]);
+    csxx_cancel(tokens[0]);
+    check_timers(tokens[0], 0);
+    check_timers(tokens[1], DELAYS / 2);
+    for (int i = 0; i < DELAYS; ++i) {
+        Task *task = frame->roots[i];
+        if (!task) continue;
+        if (i % 2) assert(!csxx_task_ready(task));
+        else assert(csxx_task_wait(task) == (uint64_t)i * 2 + 1);
+    }
+    // A short timer must still expire ahead of the unrelated long timers.
+    assert(csxx_task_wait(start_delay(tokens[1], 7, 1, 0)) == 14);
+    check_timers(tokens[1], DELAYS / 2);
+    csxx_cancel(tokens[1]);
+    for (int i = 1; i < DELAYS; i += 2) {
+        if (frame->roots[i]) assert(csxx_task_wait(frame->roots[i]) == (uint64_t)i * 2 + 1);
+    }
+    check_timers(tokens[1], 0);
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    assert(atomic_load(&timer_returns) == DELAYS + 1);
+
+    // Race immediate cancellation against insertion and expiry. Either
+    // outcome is legal. Every continuation must run exactly once.
+    CancelToken *race = csxx_cancel_new(17);
+    Task *jobs[DELAYS];
+    for (int i = 0; i < DELAYS; ++i) jobs[i] = start_delay(race, i, 1 + i % 3, 0);
+    csxx_cancel(race);
+    for (int i = 0; i < DELAYS; ++i) assert(csxx_task_wait(jobs[i]) / 2 == (uint64_t)i);
+    check_timers(race, 0);
+    CancelToken *before = csxx_cancel_new(17);
+    assert(csxx_task_wait(start_delay(before, 42, LONG_DELAY, 1)) == 85);
+    check_timers(before, 0);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    assert(atomic_load(&timer_returns) == 2 * DELAYS + 2);
+}
+
 static void continuations(void) {
     enum { JOBS = 512 };
     Frame *frame = roots(JOBS);
@@ -538,6 +666,7 @@ static void continuations(void) {
     assert(pool.count <= pool.limit && pool.limit == worker_limit());
     assert(!pool.sleeping && !pool.head && !pool.tail && !pool.helpers);
     transport_progress();
+    cancel_timers();
     // Exit with a pending continuation. release_heap drops its handle and
     // shutdown must still let it launch and finish its nested timer.
     csxx_task_start(parent_await, 1, &arg, 0, 0);

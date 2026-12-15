@@ -69,6 +69,71 @@ fn queue_operations_match_roslyn() {
 }
 
 #[test]
+fn bounded_completion_and_capacity_match_roslyn() {
+    run(
+        include_str!("compatibility/match/bounded_queue.csxx"),
+        "range\n-1\n2\nTrue\nFalse\n2\none\nTrue\nTrue\nFalse\nclosed\ntwo\nthree\nTrue\nFalse\ndisposed\none\n",
+    );
+}
+
+#[test]
+fn cooperative_retries_allow_a_single_worker_to_make_progress() {
+    run(
+        include_str!("../examples/BoundedQueue/Program.csxx"),
+        "Processed 20 items, sum 210, capacity 4\n",
+    );
+}
+
+#[test]
+fn bounded_queues_validate_disposal_and_reuse_without_the_task_runtime() {
+    run(
+        r#"using System;
+using System.Collections.Concurrent;
+try { new BlockingCollection<byte>(-1); return 1; }
+catch (ArgumentOutOfRangeException error) {}
+var maximum = new BlockingCollection<byte>(2147483647);
+if (maximum.BoundedCapacity != 2147483647 || !maximum.TryAdd(255)) return 2;
+if (!maximum.TryTake(out byte value) || value != 255) return 3;
+if (maximum.TryTake(out value) || value != 0 || maximum.IsCompleted) return 4;
+maximum.Dispose();
+var work = new BlockingCollection<string>(1);
+for (int i = 0; i < 128; i++)
+{
+    if (!work.TryAdd(null) || work.TryAdd("full")) return 5;
+    if (!work.TryTake(out string text) || text != null) return 6;
+}
+if (!work.TryAdd("retained\0🚀")) return 7;
+string[] copy = work.ToArray();
+work.Dispose();
+work.Dispose();
+if (copy[0] != "retained\0🚀") return 8;
+try { work.TryAdd("x"); return 9; }
+catch (ObjectDisposedException error) {}
+string old = "unchanged";
+try { work.TryTake(out old); return 10; }
+catch (ObjectDisposedException error) {}
+if (old != "unchanged") return 11;
+try { work.ToArray(); return 12; }
+catch (ObjectDisposedException error) {}
+try { work.CompleteAdding(); return 13; }
+catch (ObjectDisposedException error) {}
+try { Console.WriteLine(work.IsCompleted); return 14; }
+catch (ObjectDisposedException error) {}
+try { Console.WriteLine(work.IsAddingCompleted); return 15; }
+catch (ObjectDisposedException error) {}
+try { Console.WriteLine(work.BoundedCapacity); return 16; }
+catch (ObjectDisposedException error) {}
+BlockingCollection<int> missing = null;
+try { Console.WriteLine(missing.Count); return 17; }
+catch (NullReferenceException error) {}
+Console.WriteLine("bounded OK");
+return 0;
+"#,
+        "bounded OK\n",
+    );
+}
+
+#[test]
 fn scalar_widths_and_text_snapshots_work_without_the_task_runtime() {
     run(
         r#"using System;
@@ -124,6 +189,39 @@ enum Limit : long { Max = 9223372036854775807L }
 fn reject_unshareable_items_incompatible_outputs_and_mutated_handles() {
     let dir = tempfile::tempdir().unwrap();
     for (code, expected) in [
+        ("var q = new BlockingCollection<int[]>(1);", "CSXX2027"),
+        (
+            "var q = new BlockingCollection<int>(1); q.Take();",
+            "avoid blocking a worker",
+        ),
+        (
+            "var q = new BlockingCollection<int>(1); q.Add(2);",
+            "avoid blocking a worker",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); q.TryTake(out int value, 5);",
+            "without a timeout",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); q.TryAdd(1, 10);",
+            "without a timeout",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); q.BoundedCapacity = 5;",
+            "CSXX2010",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); q.IsCompleted = true;",
+            "CSXX2010",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); q.TryTake(out long value);",
+            "CSXX2021",
+        ),
+        (
+            "var q = new BlockingCollection<int>(); Task.Run(() => q.Dispose()); q = null;",
+            "CSXX2027",
+        ),
         ("var q = new ConcurrentQueue<int[]>();", "CSXX2027"),
         ("var q = new ConcurrentQueue<Task>();", "CSXX2027"),
         (

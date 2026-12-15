@@ -12,6 +12,7 @@ public static class File
     public static bool Exists(string path);
     public static byte[] ReadAllBytes(string path);
     public static void WriteAllBytes(string path, byte[] contents);
+    public static FileStream Open(string path, FileMode mode);
     public static FileStream OpenRead(string path);
     public static FileStream OpenWrite(string path);
     public static FileStream Create(string path);
@@ -34,7 +35,17 @@ public static class File
     public static Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken);
 }
 
-public abstract class Stream : System.IDisposable
+public enum FileMode
+{
+    CreateNew = 1,
+    Create = 2,
+    Open = 3,
+    OpenOrCreate = 4,
+    Truncate = 5,
+    Append = 6
+}
+
+public abstract class Stream : System.IDisposable, System.IAsyncDisposable
 {
     public long Length { get; }
     public long Position { get; set; }
@@ -50,6 +61,17 @@ public abstract class Stream : System.IDisposable
     public void CopyTo(Stream destination, int bufferSize);
     public void Close();
     public void Dispose();
+    public Task<int> ReadAsync(byte[] buffer, int offset, int count);
+    public Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken);
+    public Task WriteAsync(byte[] buffer, int offset, int count);
+    public Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken);
+    public Task CopyToAsync(Stream destination);
+    public Task CopyToAsync(Stream destination, int bufferSize);
+    public Task CopyToAsync(Stream destination, CancellationToken cancellationToken);
+    public Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken);
+    public Task FlushAsync();
+    public Task FlushAsync(CancellationToken cancellationToken);
+    public Task DisposeAsync();
 }
 
 public sealed class FileStream : Stream

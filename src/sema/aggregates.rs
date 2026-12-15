@@ -117,12 +117,12 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
-        if matches!(&base.ty, Type::Class(class) if stdlib::is_queue(class))
-            && matches!(name, "Count" | "IsEmpty")
+        if let Type::Class(class) = &base.ty
+            && let Some((property, ty)) = stdlib::queue_property(class, name)
         {
             return Ok(Expr {
-                ty: if name == "Count" { Int } else { Bool },
-                kind: E::Builtin(crate::hir::Builtin::QueueCount, vec![base]),
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::QueueQuery(property), vec![base]),
             });
         }
         if name == "IsCancellationRequested"

@@ -1,0 +1,77 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+
+if (args.Length != 0 && args.Length != 2)
+{
+    Console.Error.WriteLine("Usage: AsyncCopy [source destination]");
+    return 2;
+}
+
+bool sample = args.Length == 0;
+long copied = 0;
+try
+{
+    var buffer = new byte[65536];
+    await using var input = Files.OpenInput(args);
+    await using var output = Files.OpenOutput(args);
+
+    int count = await input.ReadAsync(buffer, 0, buffer.Length);
+    while (count > 0)
+    {
+        // The write owns the current slice until its task completes.
+        await output.WriteAsync(buffer, 0, count);
+        copied += count;
+        count = await input.ReadAsync(buffer, 0, buffer.Length);
+    }
+    await output.FlushAsync();
+
+    if (sample)
+    {
+        if (input.Length != copied || output.Length != copied)
+            throw new IOException("Unexpected sample length.");
+        output.Position = 0;
+        int offset = 0;
+        while (offset < copied)
+        {
+            count = await output.ReadAsync(buffer, 0, buffer.Length);
+            if (count == 0) throw new IOException("Unexpected end of sample.");
+            for (int i = 0; i < count; i++)
+            {
+                if (buffer[i] != Files.SampleByte(offset + i))
+                    throw new IOException("Sample content mismatch.");
+            }
+            offset += count;
+        }
+    }
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+// Report success only after both asynchronous disposals have finished.
+if (sample) Console.WriteLine($"Verified {copied} bytes in memory");
+else Console.WriteLine($"Copied {copied} bytes");
+return 0;
+
+static class Files
+{
+    public static byte SampleByte(int index) => (byte)(index * 31 + index / 65536);
+
+    public static Stream OpenInput(string[] paths)
+    {
+        if (paths.Length == 2) return File.OpenRead(paths[0]);
+        // Two full buffers and a five-byte tail, including zeros and high bytes.
+        var bytes = new byte[2 * 65536 + 5];
+        for (int i = 0; i < bytes.Length; i++) bytes[i] = SampleByte(i);
+        return new MemoryStream(bytes);
+    }
+
+    public static Stream OpenOutput(string[] paths)
+    {
+        if (paths.Length == 0) return new MemoryStream();
+        return File.Open(paths[1], FileMode.CreateNew);
+    }
+}

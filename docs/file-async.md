@@ -1,6 +1,6 @@
 # Asynchronous file operations
 
-The 0.16 preview implements whole-file text and binary operations in `System.IO.File`.
+The 0.17 preview implements whole-file text and binary operations in `System.IO.File`.
 Each signature below also has an overload with a final
 `System.Threading.CancellationToken` argument.
 
@@ -22,9 +22,9 @@ lines and embedded NULs. Budget for the decoded text and the returned
 array of individual strings during the operation. See [BatchReport](../examples/BatchReport/README.md)
 for an example with bounded concurrency.
 
-`null` text contents mean an empty string. Overloads for other encodings,
-asynchronous stream transfers and automatic directory creation are outside
-this preview. Use [synchronous streams](streams.md) to bound buffer memory.
+`null` text contents mean an empty string. Overloads for other encodings
+and automatic directory creation are outside this preview. Use
+[stream transfers](streams.md#asynchronous-transfers) to bound buffer memory.
 
 ```csharp
 using System;

@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.16.0.vsix
+code --install-extension target/sdk/csharpx-0.17.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.16 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.17 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -76,6 +76,30 @@ if (queue.TryDequeue(out var item))
 - Type `byte.` to find the value bounds and decimal parsing methods. Completion after `item.` uses the output type of `TryDequeue`. Press **F12** on the method to see its generic declaration in `Concurrent.txt`.
 - Trigger suggestions after `buffer.` for `ToArray` and inherited stream operations. Signature Help inside `buffer.CopyTo(` shows overloads with and without a buffer size. Try `using (var input = File.OpenRead("data.bin")) { input.ReadByte(); }` to see a scoped resource.
 - Use `File.ReadAllBytes` or `await File.ReadAllBytesAsync` to load a byte array. Press **F12** on a file or stream method to open `IO.txt`. The editor also resolves `Dispose` on `IDisposable` and `HttpListener`.
+
+### Explore async stream operations and bounded collections
+
+```csharp
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+
+byte[] bytes = [0, 128, 255];
+await using var input = new MemoryStream(bytes);
+var data = new byte[3];
+int count = await input.ReadAsync(data, 0, data.Length);
+using var sizes = new BlockingCollection<int>(2);
+sizes.TryAdd(count);
+sizes.CompleteAdding();
+if (sizes.TryTake(out var length))
+    Console.WriteLine(length);
+```
+
+- Complete `await using` to see resources implementing `IAsyncDisposable`. In CSharpX, `DisposeAsync()` returns `Task`. Use synchronous `using` for `BlockingCollection<T>` and `HttpListener`.
+- Type a comma after `data.Length` inside `ReadAsync` to see the `CancellationToken` overload. The editor offers `Result` on a pending `Task<int>` from `ReadAsync`. The `WriteAsync`, `CopyToAsync`, `FlushAsync` and `DisposeAsync` methods return plain `Task`.
+- Compare Signature Help for `input.CopyToAsync(output, 65536)` and `input.CopyToAsync(output, stop.Token)` with a `CancellationTokenSource` called `stop`. The latter uses the default buffer size. Open `examples/AsyncCopy/Program.csxx` for an explicit loop over a reusable buffer.
+- Type `FileMode.` inside `File.Open("copy.bin", FileMode.CreateNew)` to explore the mode enum. Press **F12** on the enum member to open `IO.txt`. The example uses `CreateNew` to avoid overwriting an existing destination.
+- Press **F12** on `TryTake` to open `Concurrent.txt`. `BlockingCollection<T>` supports immediate `TryAdd` and `TryTake` operations. Check `BoundedCapacity`, `Count`, `IsAddingCompleted` and `IsCompleted` to inspect its state. Blocking `Add` and `Take` are unavailable.
 
 ### Explore enums, delegates and LINQ
 
@@ -230,6 +254,6 @@ Run the dependency-free tests from the repository root.
 node --test editors/vscode/test/editor.test.js
 ```
 
-The tests cover strings, bytes, streams, using statements, concurrent queues, integer parsing, JSON, HTTP, task groups, asynchronous files, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
+The tests cover strings, bytes, streams, using statements, concurrent queues, integer parsing, JSON, HTTP, task groups, asynchronous files, collection declarations, exception types, hover, signature help, overloads, completion, definitions, member visibility, workspace boundaries, command arguments, workspace trust, UTF-8 framing, UTF-16 source locations and LSP shutdown. The stdio test uses a temporary stand-in for the compiler. Set `CSXX_TEST_COMPILER` to the path of a built `csxx` executable to also check cross-file exception, async and JSON symbols and the AsyncCopy, Taskbook, Payments, Collections, Catalog and Objects examples with the live compiler.
 
 [MIT license](https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE)

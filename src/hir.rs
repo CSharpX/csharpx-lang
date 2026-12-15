@@ -3,6 +3,7 @@ pub use crate::ast::Type;
 
 #[derive(Debug)]
 pub struct Program {
+    pub stream_classes: std::collections::HashSet<String>,
     pub tasks: bool,
     pub entry: Option<usize>,
     pub functions: Vec<Function>,
@@ -111,14 +112,25 @@ pub enum AtomicOp {
     Read,
 }
 
+// Property selectors for csxx_queue_query in runtime/queue.c.
+#[derive(Debug, Clone, Copy)]
+pub enum QueueProperty {
+    Count = 0,
+    Capacity = 1,
+    AddingCompleted = 2,
+    Completed = 3,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
     Interlocked(AtomicOp),
     QueuePush,
     QueueRead { remove: bool },
-    QueueCount,
+    QueueQuery(QueueProperty),
+    QueueLimit,
+    QueueComplete,
     QueueSnapshot,
-    QueueClear,
+    QueueClear { dispose: bool },
     NumericCast,
     ScalarText,
     HasFlag,
@@ -134,6 +146,9 @@ pub enum Builtin {
     ReadBytes,
     WriteBytes,
     StreamOpen,
+    StreamTransfer,
+    StreamCompleted,
+    StreamBusy,
     StreamLength,
     StreamRead,
     StreamWrite,

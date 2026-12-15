@@ -1,0 +1,52 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+string path = "transfer-★.bin";
+FileMode mode = System.IO.FileMode.Create;
+byte[] source = [123, 0, 255, 128, 7, 42];
+await using (Stream stream = File.Open(path, mode))
+{
+    await stream.WriteAsync(source, 1, 4);
+    await stream.FlushAsync();
+    Console.WriteLine(stream.Position);
+}
+try { using var duplicate = File.Open(path, FileMode.CreateNew); }
+catch (IOException error) { Console.WriteLine("exists"); }
+
+var token = new CancellationTokenSource();
+await using (var stream = File.Open(path, FileMode.OpenOrCreate))
+{
+    Console.WriteLine(stream.Length);
+    var bytes = new byte[8];
+    Console.WriteLine(await stream.ReadAsync(bytes, 1, 5, token.Token));
+    Console.WriteLine(bytes[2]);
+    stream.Position = 1;
+    using var copy = new MemoryStream();
+    await stream.CopyToAsync(copy, 2, token.Token);
+    Console.WriteLine(copy.Length);
+    copy.Position = 0;
+    stream.Position = 4;
+    await copy.CopyToAsync(stream);
+    Console.WriteLine(stream.Position);
+    await stream.FlushAsync(token.Token);
+}
+await using (var input = File.Open(path, FileMode.Open))
+{
+    await using var output = File.Open("second.bin", FileMode.Create);
+    await input.CopyToAsync(output, 3);
+    Console.WriteLine(output.Length);
+    token.Cancel();
+    try { await output.WriteAsync(source, 0, 1, token.Token); }
+    catch (OperationCanceledException cancel) { Console.WriteLine("cancel"); }
+}
+using (var truncated = File.Open(path, FileMode.Truncate))
+    Console.WriteLine(truncated.Length);
+await using (var append = File.Open("second.bin", FileMode.Append))
+{
+    Console.WriteLine(append.CanRead);
+    Console.WriteLine(append.Position);
+    await append.WriteAsync(source, 5, 1);
+}
+Console.WriteLine(File.ReadAllBytes("second.bin").Length);

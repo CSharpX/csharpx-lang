@@ -5,6 +5,36 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## File copy strategies in 0.17
+
+[The transfer benchmark](../benchmarks/transfers.py) compiles three Release
+programs on macOS or Linux. Each opens the same input, creates a new destination,
+prints its final length and awaits disposal. After every process exits, the
+driver checks the output SHA-256 against the original before deleting the copy.
+
+```sh
+cargo build --release --locked
+python3 benchmarks/transfers.py --output target/transfers.json
+```
+
+Each run uses one compute worker and one file worker. The default payload
+contains 64 MiB of repeated byte values followed by a three-byte tail.
+After one warm-up per program, the driver rotates through all six program
+orders. It records elapsed time including startup, copy and cleanup along
+with the child's peak RSS. It excludes input creation and validation.
+
+| Transfer strategy | Job submissions for the transfer |
+| --- | --- |
+| `Sync` | `CopyTo` runs on the caller. |
+| `Async` | `CopyToAsync` submits one file job for the entire copy. |
+| `Loop` | A 64 KiB buffer and separate `ReadAsync` and `WriteAsync` calls submit a job per operation. |
+
+Use the loop when the application needs to inspect each block. The single
+copy job avoids repeated scheduling but occupies one file worker until it
+finishes. This short test uses the filesystem cache and excludes a durable
+storage barrier. It cannot determine the throughput of a production disk
+or the responsiveness of a service under contention.
+
 ## Binary file memory use in 0.16
 
 The [stream benchmark](../benchmarks/streams.py) builds the

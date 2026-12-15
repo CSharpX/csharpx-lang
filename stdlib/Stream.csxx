@@ -1,7 +1,21 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace System.IO;
 
 public static class File
 {
+    public static FileStream Open(string path, FileMode mode)
+    {
+        if (mode == FileMode.CreateNew) return new FileStream(path, 3);
+        if (mode == FileMode.Create) return Create(path);
+        if (mode == FileMode.Open) return new FileStream(path, 4);
+        if (mode == FileMode.OpenOrCreate) return new FileStream(path, 5);
+        if (mode == FileMode.Truncate) return new FileStream(path, 6);
+        if (mode == FileMode.Append) return new FileStream(path, 7);
+        throw new System.ArgumentOutOfRangeException("mode");
+    }
+
     public static FileStream OpenRead(string path) => new FileStream(path, 0);
     public static FileStream Create(string path) => new FileStream(path, 1);
     public static FileStream OpenWrite(string path) => new FileStream(path, 2);
@@ -12,8 +26,11 @@ internal sealed class StreamHandle
     private StreamHandle() {}
 }
 
-public abstract class Stream : System.IDisposable
+public abstract class Stream : System.IDisposable, System.IAsyncDisposable
 {
+    // Keep these three fields first. The compiler maps Position and Length to
+    // slots in the private cursor. Slot 2 reserves the stream during I/O.
+    private long[] cursor;
     public long Position { get; set; }
     public long Length { get; protected set; }
     public bool CanRead { get; protected set; }
@@ -22,11 +39,19 @@ public abstract class Stream : System.IDisposable
 
     // Reuse the one-byte buffer across calls on a single stream.
     private byte[] scratch;
-    protected Stream() {}
+    protected StreamHandle handle;
+    protected byte[] data;
+    protected bool expandable;
+
+    protected Stream()
+    {
+        cursor = new long[3];
+    }
 
     protected void CheckOpen()
     {
         if (!CanSeek) throw new System.ObjectDisposedException("Stream");
+        CheckIdle();
     }
 
     protected void CheckBuffer(byte[] buffer, int offset, int count, bool writing)
@@ -46,6 +71,176 @@ public abstract class Stream : System.IDisposable
     public abstract int Read(byte[] buffer, int offset, int count);
     public abstract void Write(byte[] buffer, int offset, int count);
     public abstract void Flush();
+
+    protected void EnsureCapacity(int end)
+    {
+        if (end > data.Length)
+        {
+            if (!expandable) throw new System.NotSupportedException("Buffer cannot grow.");
+            int capacity = System.Math.Max(256, end);
+            if (data.Length < 1073741824) capacity = System.Math.Max(capacity, data.Length * 2);
+            byte[] larger = new byte[capacity];
+            Intrinsic.Copy(data, 0, larger, 0, (int)Length);
+            data = larger;
+        }
+    }
+
+    private void CheckIdle()
+    {
+        if (Intrinsic.Busy(cursor))
+            throw new System.InvalidOperationException("Stream operation in progress.");
+    }
+
+    private void CheckToken(CancellationToken token)
+    {
+        if (token == null) throw new System.ArgumentNullException("cancellationToken");
+    }
+
+    public Task<int> ReadAsync(byte[] buffer, int offset, int count)
+    {
+        return StartRead(buffer, offset, count, null);
+    }
+
+    public Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartRead(buffer, offset, count, cancellationToken);
+    }
+
+    private Task<int> StartRead(byte[] buffer, int offset, int count, CancellationToken token)
+    {
+        CheckBuffer(buffer, offset, count, false);
+        if (count == 0 || (token != null && token.IsCancellationRequested))
+            return Intrinsic.CompletedRead(0, token);
+        if (handle == null)
+            return Intrinsic.CompletedRead(Read(buffer, offset, count), null);
+        return Intrinsic.TransferRead(0, handle, cursor, buffer, null, null, null, offset, count, token);
+    }
+
+    public Task WriteAsync(byte[] buffer, int offset, int count)
+    {
+        return StartWrite(buffer, offset, count, null);
+    }
+
+    public Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartWrite(buffer, offset, count, cancellationToken);
+    }
+
+    private Task StartWrite(byte[] buffer, int offset, int count, CancellationToken token)
+    {
+        CheckBuffer(buffer, offset, count, true);
+        if (count == 0 || (token != null && token.IsCancellationRequested))
+            return Intrinsic.Completed(0, token);
+        if (handle == null)
+        {
+            Write(buffer, offset, count);
+            return Intrinsic.Completed(0, null);
+        }
+        return Intrinsic.Transfer(1, handle, cursor, buffer, null, null, null, offset, count, token);
+    }
+
+    public Task FlushAsync()
+    {
+        return StartFlush(null);
+    }
+
+    public Task FlushAsync(CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartFlush(cancellationToken);
+    }
+
+    private Task StartFlush(CancellationToken token)
+    {
+        CheckOpen();
+        if (token != null && token.IsCancellationRequested) return Intrinsic.Completed(0, token);
+        if (handle == null)
+        {
+            Flush();
+            return Intrinsic.Completed(0, null);
+        }
+        return Intrinsic.Transfer(2, handle, cursor, null, null, null, null, 0, 0, token);
+    }
+
+    public Task CopyToAsync(Stream destination)
+    {
+        return StartCopy(destination, 81920, null);
+    }
+
+    public Task CopyToAsync(Stream destination, int bufferSize)
+    {
+        return StartCopy(destination, bufferSize, null);
+    }
+
+    public Task CopyToAsync(Stream destination, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartCopy(destination, 81920, cancellationToken);
+    }
+
+    public Task CopyToAsync(Stream destination, int bufferSize, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartCopy(destination, bufferSize, cancellationToken);
+    }
+
+    private Task StartCopy(Stream destination, int bufferSize, CancellationToken token)
+    {
+        if (destination == null) throw new System.ArgumentNullException("destination");
+        if (bufferSize < 1) throw new System.ArgumentOutOfRangeException("bufferSize");
+        if (destination == this) throw new System.ArgumentException("Use a distinct destination.");
+        CheckOpen();
+        destination.CheckOpen();
+        if (!CanRead || !destination.CanWrite) throw new System.NotSupportedException("Invalid stream access.");
+        if (Position < 0 || destination.Position < 0)
+            throw new System.ArgumentOutOfRangeException("Invalid stream position.");
+        if (token != null && token.IsCancellationRequested) return Intrinsic.Completed(0, token);
+        if ((handle == null && (data == null || Length < 0 || Length > data.Length)) ||
+            (destination.handle == null && (destination.data == null || destination.Length < 0 ||
+                destination.Length > destination.data.Length)))
+            throw new System.NotSupportedException("CopyToAsync requires a FileStream or MemoryStream.");
+        if (handle == null && destination.handle == null)
+        {
+            CopyTo(destination, bufferSize);
+            return Intrinsic.Completed(0, null);
+        }
+        if (destination.handle == null && Length > Position)
+        {
+            long remaining = Length - Position;
+            if (destination.Position > 2147483647 - remaining) throw new IOException("Stream too long.");
+            destination.EnsureCapacity((int)(destination.Position + remaining));
+        }
+        return Intrinsic.Transfer(3, handle, cursor, data, destination.handle,
+            destination.cursor, destination.data, 0, bufferSize, token);
+    }
+
+    public Task DisposeAsync()
+    {
+        if (!CanSeek) return Intrinsic.Completed(0, null);
+        CheckIdle();
+        if (handle == null)
+        {
+            Close();
+            return Intrinsic.Completed(0, null);
+        }
+        // Admission can fail when this method runs on the last job slot.
+        // A cleanup must still flush and close even when the pool is full.
+        try
+        {
+            Task closing = Intrinsic.Transfer(4, handle, cursor, null, null, null, null, 0, 0, null);
+            CanRead = false;
+            CanWrite = false;
+            CanSeek = false;
+            return closing;
+        }
+        catch (System.InvalidOperationException full)
+        {
+            Close();
+            return Intrinsic.Completed(0, null);
+        }
+    }
 
     public int ReadByte()
     {
@@ -84,6 +279,7 @@ public abstract class Stream : System.IDisposable
 
     public virtual void Close()
     {
+        CheckIdle();
         CanRead = false;
         CanWrite = false;
         CanSeek = false;
@@ -97,13 +293,12 @@ public abstract class Stream : System.IDisposable
 
 public sealed class FileStream : Stream
 {
-    private StreamHandle handle;
-
     internal FileStream(string path, int mode)
     {
         handle = Intrinsic.Open(path, mode);
         Length = Intrinsic.Length(handle);
-        CanRead = mode != 2;
+        if (mode == 7) Position = Length;
+        CanRead = mode != 2 && mode != 7;
         CanWrite = mode != 0;
         CanSeek = true;
     }
@@ -140,8 +335,6 @@ public sealed class FileStream : Stream
 
 public sealed class MemoryStream : Stream
 {
-    private byte[] data;
-    private bool expandable;
 
     public MemoryStream()
     {
@@ -187,15 +380,7 @@ public sealed class MemoryStream : Stream
         CheckBuffer(buffer, offset, count, true);
         if (Position + count > 2147483647) throw new IOException("Stream too long.");
         int end = (int)Position + count;
-        if (end > data.Length)
-        {
-            if (!expandable) throw new System.NotSupportedException("Buffer cannot grow.");
-            int capacity = System.Math.Max(256, end);
-            if (data.Length < 1073741824) capacity = System.Math.Max(capacity, data.Length * 2);
-            byte[] larger = new byte[capacity];
-            Intrinsic.Copy(data, 0, larger, 0, (int)Length);
-            data = larger;
-        }
+        EnsureCapacity(end);
         Intrinsic.Copy(buffer, offset, data, (int)Position, count);
         Position = end;
         if (end > Length) Length = end;

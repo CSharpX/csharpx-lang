@@ -1,9 +1,16 @@
 // CSharpX built-in declarations for editor navigation.
 namespace System;
 
+using System.Threading.Tasks;
+
 public interface IDisposable
 {
     void Dispose();
+}
+
+public interface IAsyncDisposable
+{
+    Task DisposeAsync();
 }
 
 public struct Byte

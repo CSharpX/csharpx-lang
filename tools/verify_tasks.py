@@ -33,6 +33,7 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
 #include "tasks.c"
 #include "groups.c"
 #include "files.c"
+#include "stream_async.c"
 #include "queue.c"
 """, encoding="utf-8")
     binary = directory / name
@@ -100,6 +101,8 @@ def main():
                 ("groups", b"groups OK\n"),
                 ("file_async", b"files OK\n"),
                 ("streams", b"streams OK\n"),
+                ("stream_async", b"transfers OK\n"),
+                ("async_disposal", b"saved exits\n"),
                 ("queue", b"queues OK\n"),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),

@@ -1,6 +1,6 @@
 # Unsigned bytes
 
-CSharpX 0.16 gives `byte` the range 0 through 255. The compiler lowers a value to LLVM `i8` and stores one byte per element in the payload of a native `byte[]`. A buffer has the usual CSharpX array header, length, bounds checks and collector lifetime. Zero and high-bit values are ordinary data. The compiler recognizes `System.Byte` and the short name `Byte` with `using System;`.
+CSharpX gives `byte` the range 0 through 255. The compiler lowers a value to LLVM `i8` and stores one byte per element in the payload of a native `byte[]`. A buffer has the usual CSharpX array header, length, bounds checks and collector lifetime. Zero and high-bit values are ordinary data. The compiler recognizes `System.Byte` and the short name `Byte` with `using System;`.
 
 ## Example
 

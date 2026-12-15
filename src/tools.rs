@@ -64,6 +64,10 @@ fn link(
         runtime.write_all(include_bytes!("../runtime/groups.c"))?;
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/files.c"))?;
+        if features.streams {
+            runtime.write_all(b"\n")?;
+            runtime.write_all(include_bytes!("../runtime/stream_async.c"))?;
+        }
     }
     if features.queue {
         runtime.write_all(b"\n")?;

@@ -119,6 +119,8 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/ResilientBatch --release
 {command} run examples/BatchReport --release
 {command} run examples/FileHash --release
+{command} run examples/AsyncCopy --release
+{command} run examples/BoundedQueue --release
 {command} run examples/WorkQueue --release
 {command} run examples/PairedRequests --release
 ```
@@ -135,6 +137,10 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 [BatchReport](examples/BatchReport/README.md) uses [task groups](docs/task-composition.md)
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FileHash](examples/FileHash/README.md) reads binary files with a reusable buffer.
+[AsyncCopy](examples/AsyncCopy/README.md) uses [asynchronous disposal](docs/async-disposal.md)
+and stream transfers to copy a file to a fresh path.
+[BoundedQueue](examples/BoundedQueue/README.md) demonstrates
+[capacity limits and completion](docs/bounded-queue.md).
 [WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers.
 [PairedRequests](examples/PairedRequests/README.md) demonstrates two outstanding
 HTTP responses on loopback. These examples use [streams](docs/streams.md),
@@ -275,7 +281,7 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "byte", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "async-disposal", "bounded-queue", "byte", "compatibility", "concurrent-queue", "design", "enums", "file-async",
         "functions", "generic-inference", "http-async", "http-server", "json", "language",
         "packages", "performance", "runtime-faults", "soak", "streams", "task-composition", "tasks",
     ):

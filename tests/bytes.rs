@@ -35,6 +35,60 @@ fn roslyn_byte_program() {
 }
 
 #[test]
+fn file_mode_respects_local_names_and_does_not_load_streams_for_enum_values() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("Program.csxx");
+    fs::write(
+        &source,
+        r#"using System;
+using System.IO;
+FileMode mode = FileMode.Open;
+Console.WriteLine(mode);
+Console.WriteLine(FileMode.CreateNew.ToString());
+Console.WriteLine((int)System.IO.FileMode.Append);
+Console.WriteLine(Local.Sample.Run());
+namespace Local {
+    public enum FileMode { CreateNew = 42 }
+    public static class File {
+        public static int Open(FileMode mode) => (int)mode;
+    }
+    public static class Sample {
+        public static int Run() => File.Open(FileMode.CreateNew);
+    }
+}
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(root)
+        .args(["run", "Program.csxx"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"Open\nCreateNew\n6\n42\n");
+    let ir = fs::read_to_string(root.join("obj/Debug/Program.ll")).unwrap();
+    assert!(!ir.contains("call ptr @csxx_stream_"));
+
+    fs::write(
+        &source,
+        "using System.IO; File.Open(\"new\", FileMode.CreateNew); enum FileMode { CreateNew = 1 }",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(root)
+        .args(["check", "Program.csxx"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && error.contains("cannot convert 'FileMode' to 'System.IO.FileMode'"),
+        "{error}"
+    );
+}
+
+#[test]
 fn each_element_occupies_one_byte_even_for_out_parameters() {
     profiles(
         r#"using System;

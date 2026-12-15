@@ -17,7 +17,10 @@ fn handle(ty: &Type) -> bool {
     matches!(plain(ty), Type::Array(t) | Type::Matrix(t) if t.shareable_element())
         || matches!(
             parts(ty),
-            Some((stdlib::TOKEN | stdlib::TOKEN_SOURCE | stdlib::QUEUE, _))
+            Some((
+                stdlib::TOKEN | stdlib::TOKEN_SOURCE | stdlib::QUEUE | stdlib::BLOCKING,
+                _
+            ))
         )
 }
 

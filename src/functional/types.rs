@@ -429,12 +429,10 @@ impl Catalog {
     }
 
     pub fn field(&self, owner: &Type, id: &str) -> Option<Type> {
-        if matches!(parts(owner), Some((stdlib::QUEUE, _))) {
-            return match id {
-                "Count" => Some(Type::Int),
-                "IsEmpty" => Some(Type::Bool),
-                _ => None,
-            };
+        if let Some((class, _)) = parts(owner)
+            && let Some((_, ty)) = stdlib::queue_property(class, id)
+        {
+            return Some(ty);
         }
         if id == "Length"
             && matches!(

@@ -94,7 +94,32 @@ impl Checker<'_> {
         }
         let bytes = || Type::Array(Box::new(Type::Byte));
         let stream = || Type::Class(crate::stdlib::STREAM_HANDLE.into());
+        let cursor = || Type::Array(Box::new(Long));
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::STREAM, "Intrinsic.Busy") => {
+                Some((B::StreamBusy, Bool, vec![cursor()]))
+            }
+            (crate::stdlib::STREAM, "Intrinsic.Completed" | "Intrinsic.CompletedRead") => Some((
+                B::StreamCompleted,
+                Type::Task(Box::new(if name.ends_with("Read") { Int } else { Void })),
+                vec![Int, Type::Class(TOKEN.into())],
+            )),
+            (crate::stdlib::STREAM, "Intrinsic.Transfer" | "Intrinsic.TransferRead") => Some((
+                B::StreamTransfer,
+                Type::Task(Box::new(if name.ends_with("Read") { Int } else { Void })),
+                vec![
+                    Int,
+                    stream(),
+                    cursor(),
+                    bytes(),
+                    stream(),
+                    cursor(),
+                    bytes(),
+                    Int,
+                    Int,
+                    Type::Class(TOKEN.into()),
+                ],
+            )),
             (crate::stdlib::FILE_STREAM, "Intrinsic.Open") => {
                 Some((B::StreamOpen, stream(), vec![string, Int]))
             }
@@ -115,7 +140,7 @@ impl Checker<'_> {
             (crate::stdlib::FILE_STREAM, "Intrinsic.Close") => {
                 Some((B::StreamClose, Void, vec![stream()]))
             }
-            (crate::stdlib::MEMORY_STREAM, "Intrinsic.Copy") => {
+            (crate::stdlib::MEMORY_STREAM | crate::stdlib::STREAM, "Intrinsic.Copy") => {
                 Some((B::CopyBytes, Void, vec![bytes(), Int, bytes(), Int, Int]))
             }
             (crate::stdlib::TASK, "Intrinsic.Delay") if args.len() == 2 => {

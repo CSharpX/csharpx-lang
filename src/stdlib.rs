@@ -24,9 +24,11 @@ const JSON_TYPES: &[&str] = &[
     "System.Text.Json.JsonDocument",
     "System.Text.Json.JsonException",
 ];
+pub const ASYNC_DISPOSABLE: &str = "System.IAsyncDisposable";
 pub const DISPOSABLE: &str = "System.IDisposable";
 pub const STREAM: &str = "System.IO.Stream";
 pub const FILE_STREAM: &str = "System.IO.FileStream";
+pub const FILE_MODE: &str = "System.IO.FileMode";
 pub const STREAM_HANDLE: &str = "System.IO.StreamHandle";
 pub const MEMORY_STREAM: &str = "System.IO.MemoryStream";
 const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREAM];
@@ -77,7 +79,9 @@ const FAULT_TYPES: &[&str] = &[
 pub fn types() -> HashSet<String> {
     [
         "System.Byte",
+        FILE_MODE,
         DISPOSABLE,
+        ASYNC_DISPOSABLE,
         LINQ,
         GROUPING,
         ORDERED,
@@ -117,6 +121,7 @@ pub fn types() -> HashSet<String> {
         LIST,
         DICTIONARY,
         QUEUE,
+        BLOCKING,
         ENCODING,
         TASK,
         THREAD,
@@ -144,9 +149,30 @@ pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
 pub const LIST: &str = "System.Collections.Generic.List";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
 pub const QUEUE: &str = "System.Collections.Concurrent.ConcurrentQueue";
+pub const BLOCKING: &str = "System.Collections.Concurrent.BlockingCollection";
 
 pub fn is_queue(name: &str) -> bool {
-    name.split('<').next() == Some(QUEUE)
+    matches!(name.split('<').next(), Some(QUEUE | BLOCKING))
+}
+
+pub fn is_blocking_collection(name: &str) -> bool {
+    name.split('<').next() == Some(BLOCKING)
+}
+
+// Both contextual type inference and binding need the native property types.
+pub fn queue_property(
+    name: &str,
+    field: &str,
+) -> Option<(crate::hir::QueueProperty, crate::ast::Type)> {
+    use crate::{ast::Type, hir::QueueProperty::*};
+    match (name.split('<').next()?, field) {
+        (QUEUE | BLOCKING, "Count") => Some((Count, Type::Int)),
+        (QUEUE, "IsEmpty") => Some((Count, Type::Bool)),
+        (BLOCKING, "BoundedCapacity") => Some((Capacity, Type::Int)),
+        (BLOCKING, "IsAddingCompleted") => Some((AddingCompleted, Type::Bool)),
+        (BLOCKING, "IsCompleted") => Some((Completed, Type::Bool)),
+        _ => None,
+    }
 }
 
 pub fn is_pair(name: &str) -> bool {
@@ -155,6 +181,30 @@ pub fn is_pair(name: &str) -> bool {
 
 pub fn collection(name: &str) -> bool {
     matches!(name.split('<').next(), Some(LIST | DICTIONARY))
+}
+
+// Enum constants are bound before the library classes are appended. Parse
+// this declaration on first use, independently of stream and task support.
+pub fn file_mode() -> Result<&'static crate::ast::Type> {
+    use std::sync::OnceLock;
+    static MODE: OnceLock<crate::ast::Type> = OnceLock::new();
+    if let Some(ty) = MODE.get() {
+        return Ok(ty);
+    }
+    let units = parser::parse_units(
+        Path::new("stdlib/FileMode.csxx"),
+        include_str!("../stdlib/FileMode.csxx"),
+    )?;
+    let (namespace, name) = FILE_MODE.rsplit_once('.').unwrap();
+    let mut decl = units
+        .into_iter()
+        .filter(|unit| unit.namespace == namespace)
+        .flat_map(|unit| unit.enums)
+        .find(|decl| decl.name == name)
+        .ok_or_else(|| anyhow::anyhow!("missing System.IO.FileMode declaration"))?;
+    decl.name = FILE_MODE.into();
+    let ty = crate::sema::enums::define(&decl)?;
+    Ok(MODE.get_or_init(|| ty))
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
@@ -166,10 +216,17 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let tasks = http
+        || streams
+        || required.contains(ASYNC_DISPOSABLE)
         || [TASK, THREAD, TOKEN, TOKEN_SOURCE, CANCELED]
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            ASYNC_DISPOSABLE,
+            "stdlib/AsyncDisposable.csxx",
+            include_str!("../stdlib/AsyncDisposable.csxx"),
+        ),
         (
             DISPOSABLE,
             "stdlib/Disposable.csxx",
@@ -240,14 +297,20 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             "stdlib/ConcurrentQueue.csxx",
             include_str!("../stdlib/ConcurrentQueue.csxx"),
         ),
+        (
+            BLOCKING,
+            "stdlib/BlockingCollection.csxx",
+            include_str!("../stdlib/BlockingCollection.csxx"),
+        ),
     ] {
         if !(required.contains(name)
             || name == EXCEPTION && FAULT_TYPES.iter().any(|ty| required.contains(*ty))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
-            || streams && matches!(name, STREAM | DISPOSABLE | EXCEPTION)
+            || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
+            || required.contains(BLOCKING) && matches!(name, DISPOSABLE | EXCEPTION)
             || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
             || http && matches!(name, HTTP_CLIENT | ENCODING))
         {

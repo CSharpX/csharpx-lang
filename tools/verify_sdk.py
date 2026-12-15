@@ -107,6 +107,14 @@ def verify(root):
     payload.write_bytes(raw)
     run("run", "examples/FileHash", "--release", "--", payload.name,
         expected=f"{zlib.adler32(raw)}  {payload.name}\n")
+    run("run", "examples/AsyncCopy", "--release", expected="Verified 131077 bytes in memory\n")
+    copied = root / "copy ★.bin"
+    run("run", "examples/AsyncCopy", "--release", "--", payload.name, copied.name,
+        expected=f"Copied {len(raw)} bytes\n")
+    if copied.read_bytes() != raw:
+        raise SystemExit("AsyncCopy changed the binary payload")
+    run("run", "examples/BoundedQueue", "--release",
+        expected="Processed 20 items, sum 210, capacity 4\n")
     run("run", "examples/WorkQueue", "--release",
         expected="Accepted 3, rejected 2, total 3000 cents\n")
     run("run", "examples/PairedRequests", "--release", expected="GET /first\nPOST /second\n")

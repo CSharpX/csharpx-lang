@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading.Tasks;
+
+try { new BlockingCollection<int>(0); }
+catch (ArgumentOutOfRangeException error) { Console.WriteLine("range"); }
+using var unbounded = new BlockingCollection<long>();
+Console.WriteLine(unbounded.BoundedCapacity);
+using var queue = new BlockingCollection<string>(2);
+Console.WriteLine(queue.BoundedCapacity);
+Console.WriteLine(queue.TryAdd("one"));
+await Task.Run(() => queue.TryAdd("two"));
+Console.WriteLine(queue.TryAdd("full"));
+Console.WriteLine(queue.Count);
+var copy = queue.ToArray();
+if (queue.TryTake(out var head)) Console.WriteLine(head);
+Console.WriteLine(queue.TryAdd("three"));
+await Task.Run(() => queue.CompleteAdding());
+queue.CompleteAdding();
+Console.WriteLine(queue.IsAddingCompleted);
+Console.WriteLine(queue.IsCompleted);
+try { queue.TryAdd("late"); }
+catch (InvalidOperationException error) { Console.WriteLine("closed"); }
+while (queue.TryTake(out var item)) Console.WriteLine(item);
+Console.WriteLine(queue.IsCompleted);
+Console.WriteLine(queue.TryTake(out head) || head != null);
+queue.Dispose();
+try { Console.WriteLine(queue.Count); }
+catch (ObjectDisposedException error) { Console.WriteLine("disposed"); }
+Console.WriteLine(copy[0]);

@@ -79,6 +79,17 @@ impl Emitter {
         ))
     }
 
+    // A returned queue can have a different wrapper. Preserve identity
+    // after conversion to IDisposable, including when used as a key.
+    pub(super) fn queue_identity(&self, name: &str) -> bool {
+        crate::stdlib::is_queue(name)
+            || name == crate::stdlib::DISPOSABLE
+                && self
+                    .class_tags
+                    .keys()
+                    .any(|n| crate::stdlib::is_blocking_collection(n))
+    }
+
     // Compare declared fields, never padding bytes. Class and array fields
     // stop recursion and use reference equality, including for cyclic graphs.
     pub(super) fn equals(&mut self, t: &Type, a: &str, b: &str) -> String {
@@ -94,7 +105,7 @@ impl Emitter {
                 }
                 result
             }
-            Type::Class(name) if crate::stdlib::is_queue(name) => {
+            Type::Class(name) if self.queue_identity(name) => {
                 let same = self.value(format_args!("call i32 @csxx_queue_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }

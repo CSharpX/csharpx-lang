@@ -108,11 +108,128 @@ catch (OperationCanceledException canceled) {}
 if (!alias.TryDequeue(out text) || text != "cleanup") return 9;
 // Abandoned handles leave native strings in a returned queue.
 for (int i = 0; i < 24; i++) Work.Start();
+
+// All admission decisions race for the same limited capacity. Record
+// every successful TryAdd, then check that consumers see just those IDs.
+using var limited = new BlockingCollection<int>(93);
+int[] admitted = new int[4096];
+for (int i = 0; i < producers.Length; i++)
+{
+    int first = i * 256;
+    producers[i] = Task.Run(() => {
+        for (int n = 0; n < 256; n++)
+            if (limited.TryAdd(first + n)) admitted[first + n] = 1;
+    });
+}
+await Task.WhenAll(producers);
+if (limited.Count != limited.BoundedCapacity || limited.IsAddingCompleted) return 12;
+var returned = await Work.Complete(limited);
+if (returned != limited || !limited.IsAddingCompleted || limited.IsCompleted) return 13;
+IDisposable original = limited;
+IDisposable transfer = returned;
+IDisposable unrelated = new Resource();
+var owners = new Dictionary<IDisposable, int>();
+owners.Add(original, 42);
+if (original != transfer || owners[transfer] != 42 || original == unrelated) return 20;
+for (int worker = 0; worker < consumers.Length; worker++)
+{
+    consumers[worker] = Task.Run(() => {
+        while (returned.TryTake(out var value)) Interlocked.Decrement(ref admitted[value]);
+    });
+}
+await Task.WhenAll(consumers);
+foreach (var balance in admitted) if (balance != 0) return 14;
+if (!limited.IsCompleted || limited.Count != 0) return 15;
+
+// Race publication with completion. An add either publishes one item or
+// throws. Leave enough space for all attempts to succeed before closure.
+using var closing = new BlockingCollection<string>(2048);
+int published = 0;
+for (int i = 0; i < producers.Length; i++)
+{
+    int producer = i;
+    producers[i] = Task.Run(async () => {
+        await Task.Delay(1);
+        if (producer % 5 == 2) closing.CompleteAdding();
+        for (int n = 0; n < 128; n++)
+        {
+            try
+            {
+                if (!closing.TryAdd("entry\0" + producer)) throw new Exception("Early capacity");
+                Interlocked.Increment(ref published);
+            }
+            catch (InvalidOperationException error) { break; }
+        }
+    });
+}
+await Task.WhenAll(producers);
+if (!closing.IsAddingCompleted || closing.ToArray().Length != published) return 16;
+int drained = 0;
+while (closing.TryTake(out var word))
+{
+    if (!word.Contains("entry\0")) return 17;
+    drained++;
+}
+if (published != drained || !closing.IsCompleted) return 18;
+
+// Disposing through a worker alias detaches queued strings and leaves
+// the state alive for any concurrent readers until their handles die.
+var disposable = new BlockingCollection<string>(256);
+for (int i = 0; i < 256; i++) disposable.TryAdd("data\0" + i);
+for (int worker = 0; worker < consumers.Length; worker++)
+{
+    int slot = worker;
+    consumers[worker] = Task.Run(() => {
+        if (slot % 4 == 2) disposable.Dispose();
+        try
+        {
+            foreach (var item in disposable.ToArray())
+                if (!item.Contains("data\0")) throw new Exception("Invalid disposed snapshot");
+            while (disposable.TryTake(out var value))
+                if (!value.Contains("data\0")) throw new Exception("Invalid disposed item");
+        }
+        catch (ObjectDisposedException error) {}
+    });
+}
+await Task.WhenAll(consumers);
+try { disposable.TryAdd("late"); return 19; }
+catch (ObjectDisposedException error) {}
+disposable.Dispose();
+
+// Cancellation must abort a pending retry while preserving the prior
+// item and letting the producer close the queue in its cleanup.
+using var backlog = new BlockingCollection<int>(1);
+backlog.TryAdd(42);
+var stop = new CancellationTokenSource();
+var retry = Task.Run(async () => {
+    try
+    {
+        while (!backlog.TryAdd(43)) await Task.Delay(60000, stop.Token);
+    }
+    finally { backlog.CompleteAdding(); }
+});
+stop.Cancel();
+try { await retry; return 21; }
+catch (OperationCanceledException error) {}
+if (!backlog.IsAddingCompleted || !backlog.TryTake(out var kept) || kept != 42 ||
+    !backlog.IsCompleted) return 22;
 Console.WriteLine("queues OK");
 return 0;
 
+class Resource : IDisposable
+{
+    public void Dispose() {}
+}
+
 static class Work
 {
+    public static async Task<BlockingCollection<int>> Complete(BlockingCollection<int> queue)
+    {
+        await Task.Delay(1);
+        queue.CompleteAdding();
+        return queue;
+    }
+
     public static Task<ConcurrentQueue<string>> Start()
     {
         var messages = new ConcurrentQueue<string>();

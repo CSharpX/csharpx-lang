@@ -282,6 +282,11 @@ pub fn check(
         ),
     }
     Ok(Program {
+        stream_classes: classes
+            .iter()
+            .filter(|name| contracts.derives(name, crate::stdlib::STREAM))
+            .cloned()
+            .collect(),
         tasks: classes.contains(crate::stdlib::TASK),
         entry,
         functions,
@@ -433,7 +438,7 @@ impl<'a> Checker<'a> {
     fn enter_scope<'s>(&mut self, statements: impl Iterator<Item = &'s ast::Stmt>) {
         let declared = statements
             .filter_map(|s| match &s.kind {
-                S::Local(_, name, _) | S::Using(_, name, _) | S::Uninitialized(_, name) => {
+                S::Local(_, name, _) | S::Using(_, name, _, _) | S::Uninitialized(_, name) => {
                     Some(name.clone())
                 }
                 _ => None,
@@ -516,7 +521,7 @@ impl<'a> Checker<'a> {
                 terminated = exits;
                 block
             }
-            S::Local(ty, name, value) | S::Using(ty, name, value) => {
+            S::Local(ty, name, value) | S::Using(ty, name, value, _) => {
                 let value = match ty {
                     Some(ty) if matches!(value.kind, A::Default(None)) => {
                         self.value_as(value, ty.clone())?
@@ -535,10 +540,20 @@ impl<'a> Checker<'a> {
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
                 let id = self.declare(loc, name, ty.clone())?;
-                if matches!(node.kind, S::Using(..)) {
+                if let S::Using(_, _, _, mode) = node.kind {
+                    let (syntax, contract) = match mode {
+                        ast::Disposal::Sync => ("using", crate::stdlib::DISPOSABLE),
+                        ast::Disposal::Async => {
+                            ensure!(
+                                self.definition.method.is_async || self.definition.class.is_empty(),
+                                "{loc}: error CSXX2024: await using requires an async method or top-level statements"
+                            );
+                            ("await using", crate::stdlib::ASYNC_DISPOSABLE)
+                        }
+                    };
                     ensure!(
-                        matches!(&ty, Type::Class(class) if self.contracts.derives(class, crate::stdlib::DISPOSABLE)),
-                        "{loc}: error CSXX2003: using requires a reference type implementing System.IDisposable, got '{ty}'"
+                        matches!(&ty, Type::Class(class) if self.contracts.derives(class, contract)),
+                        "{loc}: error CSXX2003: {syntax} requires a reference type implementing {contract}, got '{ty}'"
                     );
                     self.readonly.insert(id, "using resource");
                 }

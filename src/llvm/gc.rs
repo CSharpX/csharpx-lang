@@ -155,7 +155,11 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::Delay
                 | Op::Sleep
                 | Op::Cancelled
-                | Op::QueueCount
+                | Op::QueueQuery(_)
+                | Op::QueuePush
+                | Op::QueueRead { .. }
+                | Op::QueueSnapshot
+                | Op::QueueComplete
                 | Op::Require(_)
                 | Op::Rank
                 | Op::Dimension
@@ -164,6 +168,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::ReadBytes
                 | Op::WriteBytes
                 | Op::StreamOpen
+                | Op::StreamTransfer
+                | Op::StreamCompleted
                 | Op::StreamLength
                 | Op::StreamRead
                 | Op::StreamWrite
@@ -207,6 +213,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::ReadLine
             | Op::ReadBytes
             | Op::StreamOpen
+            | Op::StreamTransfer
+            | Op::StreamCompleted
             | Op::ReadFile
             | Op::Trim
             | Op::Split

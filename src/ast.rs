@@ -216,6 +216,12 @@ pub struct Catch {
     pub body: Stmt,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Disposal {
+    Sync,
+    Async,
+}
+
 #[derive(Clone, Debug)]
 pub enum StmtKind {
     Throw(Option<Expr>),
@@ -228,7 +234,7 @@ pub enum StmtKind {
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
     Local(Option<Type>, String, Expr),
-    Using(Option<Type>, String, Expr),
+    Using(Option<Type>, String, Expr, Disposal),
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),

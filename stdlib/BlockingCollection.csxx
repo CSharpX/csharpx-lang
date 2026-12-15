@@ -1,0 +1,21 @@
+namespace System.Collections.Concurrent;
+
+// The capacity and completion properties read the same native state as
+// TryAdd and TryTake. Waiting for capacity or for an item is not supported.
+public sealed class BlockingCollection<T> : System.IDisposable
+{
+    public BlockingCollection() {}
+
+    public BlockingCollection(int boundedCapacity)
+    {
+        if (boundedCapacity < 1)
+            throw new System.ArgumentOutOfRangeException("boundedCapacity");
+        Intrinsic.QueueLimit(boundedCapacity);
+    }
+
+    public bool TryAdd(T item) => Intrinsic.QueuePush(item);
+    public bool TryTake(out T item) => Intrinsic.QueuePop(out item);
+    public void CompleteAdding() => Intrinsic.QueueComplete();
+    public T[] ToArray() => Intrinsic.QueueSnapshot();
+    public void Dispose() => Intrinsic.QueueDispose();
+}

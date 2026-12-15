@@ -27,10 +27,18 @@ while (true)
     byte[] payload = [0, (byte)seed, (byte)checksum, (byte)(checksum / 256), 128, 255];
     await File.WriteAllBytesAsync("progress.bin", payload);
     var result = await File.ReadAllBytesAsync("progress.bin");
-    using (var file = File.OpenRead("progress.bin"))
+    await using (var file = File.OpenRead("progress.bin"))
     {
-        using var memory = new MemoryStream(1);
-        file.CopyTo(memory, 2);
+        await using var memory = new MemoryStream(1);
+        await file.CopyToAsync(memory, 2);
+        await using (var copy = File.Create("transfers.bin"))
+        {
+            await copy.WriteAsync(result, 0, result.Length);
+            await copy.FlushAsync();
+            copy.Position = 0;
+            if (await copy.ReadAsync(result, 0, result.Length) != result.Length)
+                throw new Exception("Short async read");
+        }
         if (result.Length != payload.Length || memory.Length != payload.Length)
             throw new Exception("Unexpected binary length");
         memory.Position = 0;
@@ -69,6 +77,7 @@ static class Soak
 
         int[] bins = new int[16];
         var ids = new ConcurrentQueue<int>();
+        using var reports = new BlockingCollection<int>(bins.Length);
         var jobs = new Task<int>[bins.Length];
         for (int i = 0; i < jobs.Length; i++)
         {
@@ -84,6 +93,7 @@ static class Soak
                     bins[slot] = sum;
                     Interlocked.Add(ref total, sum);
                     ids.Enqueue(slot);
+                    if (!reports.TryAdd(slot)) throw new Exception("Early capacity limit");
                     stamp = "worker " + slot;
                     if (!stamp.Contains("worker ")) return -1;
                     // Exercise a failed native array access and a failed
@@ -110,17 +120,27 @@ static class Soak
             if (!jobs[i].IsCompleted) throw new Exception("Incomplete group");
         // Faulted jobs publish their IDs too. Start draining only after
         // every producer finishes so an empty read means the batch is done.
+        if (reports.Count != reports.BoundedCapacity || reports.TryAdd(-1))
+            throw new Exception("Lost bounded queue capacity");
+        reports.CompleteAdding();
+        if (!reports.IsAddingCompleted || reports.IsCompleted)
+            throw new Exception("Completed before draining");
         int[] seen = new int[jobs.Length];
+        int[] received = new int[jobs.Length];
         var consumers = new Task[4];
         for (int i = 0; i < consumers.Length; i++)
         {
             consumers[i] = Task.Run(() => {
                 while (ids.TryDequeue(out var id)) Interlocked.Increment(ref seen[id]);
+                while (reports.TryTake(out var report)) Interlocked.Increment(ref received[report]);
             });
         }
         await Task.WhenAll(consumers);
         foreach (var count in seen)
             if (count != 1) throw new Exception("Missing or duplicate producer ID");
+        foreach (var count in received)
+            if (count != 1) throw new Exception("Missing or duplicate bounded report");
+        if (!reports.IsCompleted) throw new Exception("Incomplete bounded queue");
         if (!ids.IsEmpty) throw new Exception("Undrained producer queue");
         int expected = 0;
         for (int j = jobs.Length - 1; j >= 0; j--)

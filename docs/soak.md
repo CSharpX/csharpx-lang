@@ -52,13 +52,16 @@ host that stays awake.
 2. The workers parse JSON and retain deferred LINQ queries across a timer
    suspension. They compute a sum, update separate slots of a shared array,
    add to one atomic total, enqueue their IDs in a shared
-   [`ConcurrentQueue<int>`](concurrent-queue.md) and read and write a shared string.
+   [`ConcurrentQueue<int>`](concurrent-queue.md) and a 16-slot
+   [`BlockingCollection<int>`](bounded-queue.md), and read and write a shared string.
 3. After publishing updates, one worker accesses an invalid array index,
    one divides by zero and two explicitly throw. The round registers overlapping `WhenAll` and `WhenAny` groups, checks that
    the winner has completed, observes the failed group and checks that
-   every input has finished. Four consumers then drain the queue. Atomic
-   counts must show each producer ID exactly once, including IDs from
-   failed jobs, and the queue must be empty. The round also awaits every
+   every input has finished. The full bounded queue must reject one extra
+   item. The round then closes admission. Four consumers drain both queues.
+   Atomic counts must show each producer ID exactly once per queue, including
+   IDs from failed jobs. The bounded queue must transition to completed
+   only after draining. The round also awaits every
    job twice in reverse order and checks the results, typed runtime faults
    and explicit exception messages both times. It cancels the outstanding timers,
    observes the cancellation twice and checks the `finally` counters,
@@ -70,8 +73,9 @@ host that stays awake.
    a zero byte and high-bit bytes with `WriteAllBytesAsync` and
    `ReadAllBytesAsync`. A second read with `File.OpenRead` copies the file
    to a growing `MemoryStream` in two-byte chunks. Both reads must match
-   the original record. The `using` scopes dispose both streams before the
-   child replies. All I/O happens in the temporary directory.
+   the original record. A third stream writes, flushes and reads the same
+   bytes asynchronously. The `await using` scopes dispose all streams
+   before the child replies. All I/O happens in the temporary directory.
 5. The driver checks the returned seed and checksum against an independent
    Python calculation. It cycles through 31 seeds and reports progress every
    30 seconds. Throughput varies with timer resolution and host load.

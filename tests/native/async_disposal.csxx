@@ -1,0 +1,56 @@
+using System;
+using System.Threading.Tasks;
+
+for (int i = 1; i <= 32; ++i)
+{
+    var result = await Payload.Make(i);
+    if (result.Name != "saved " + i) return 1;
+    if (result.Progress[0] != 1 || result.Progress[1] != 16) return 2;
+}
+Console.WriteLine("saved exits");
+return 0;
+
+sealed class Payload
+{
+    public string Name;
+    public int[] Progress;
+    public static async Task<Payload> Make(int id)
+    {
+        int[] progress = new int[2];
+        string name = "saved " + id;
+        try
+        {
+            await using var lease = new Lease(progress);
+            if (id % 2 == 0) return new Payload { Name = name, Progress = progress };
+            throw new Exception(name);
+        }
+        catch (Exception error)
+        {
+            return new Payload { Name = error.Message, Progress = progress };
+        }
+        finally
+        {
+            if (progress[0] != 1) throw new Exception("cleanup did not complete");
+            await Task.Delay(1);
+            for (int j = 0; j < 16; ++j)
+            {
+                var scratch = new int[1];
+                progress[1] += scratch.Length;
+            }
+        }
+    }
+}
+
+sealed class Lease : IAsyncDisposable
+{
+    int[] progress;
+    public Lease(int[] value) { progress = value; }
+    public Task DisposeAsync()
+    {
+        int[] shared = progress;
+        return Task.Run(async () => {
+            await Task.Delay(1);
+            ++shared[0];
+        });
+    }
+}

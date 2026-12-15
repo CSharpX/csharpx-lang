@@ -49,8 +49,24 @@ also uses a single buffer and handles partial reads by processing just the retur
 | `new MemoryStream()` or `new MemoryStream(capacity)` | Read and write | Empty, expandable |
 | `new MemoryStream(bytes)` | Read and write | Wraps the caller's array, fixed capacity |
 
+`File.Open(path, mode)` returns a read/write file stream except in append mode. The supported
+`System.IO.FileMode` values select the following behavior.
+
+| Mode | Behavior |
+| --- | --- |
+| `CreateNew` | Create exclusively. An existing file raises `IOException`. |
+| `Create` | Create or truncate, like `File.Create`. |
+| `Open` | Open an existing file without truncation. |
+| `OpenOrCreate` | Preserve an existing file or create an empty file. |
+| `Truncate` | Require an existing file and truncate it. |
+| `Append` | Write-only, creating a missing file. Starts at the initial end and rejects writes before it. This does not serialize multiple writers. |
+
+`CreateNew` uses a single exclusive open. It prevents a second creator from
+overwriting the winner. The new file can be visible while content is still
+being written. The caller must handle partial output after a failure.
+
 Both `FileStream` and `MemoryStream` implement `Stream`. The initial position
-is zero. File streams require seekable files. Use the factory methods above
+is zero except in append mode. File streams require seekable files. Use the factory methods above
 to open them.
 
 - `Read(buffer, offset, count)` returns the number of bytes actually read.
@@ -67,12 +83,66 @@ to open them.
   `ObjectDisposedException`. Opening, seeking, reading, flushing and closing
   can also raise typed [I/O faults](runtime-faults.md).
 
+## Asynchronous transfers
+
+```csharp
+using System;
+using System.IO;
+using System.Threading;
+
+var stop = new CancellationTokenSource();
+await using var input = File.OpenRead("data.bin");
+await using var output = File.Open("new-copy.bin", FileMode.CreateNew);
+await input.CopyToAsync(output, 65536, stop.Token);
+await output.FlushAsync(stop.Token);
+Console.WriteLine(output.Length);
+```
+
+Run this after creating `data.bin` above, choosing a fresh output name.
+[AsyncCopy](../examples/AsyncCopy/README.md) demonstrates the explicit loop
+for applications that need to inspect each chunk.
+
+| Operation | Result |
+| --- | --- |
+| `ReadAsync(byte[] buffer, int offset, int count)` | `Task<int>` with the actual count. Zero for EOF or a zero-length request. |
+| `WriteAsync(byte[] buffer, int offset, int count)` | `Task` that completes after the requested slice has been written to the stream. |
+| `CopyToAsync(Stream destination)` | `Task` for the remaining bytes, starting at the current positions. An optional second argument sets the maximum block size. |
+| `FlushAsync()` | `Task` that drains buffered writes to the operating system. |
+| `DisposeAsync()` | `Task` that closes the stream. See [asynchronous disposal](async-disposal.md). |
+
+All transfer and flush signatures accept an optional final `CancellationToken`.
+An explicit null token is invalid. Await each task before using the same
+stream or buffer again. The file worker retains the buffer, so a write
+observes its contents during transfer. Whole-file `File.WriteAllBytesAsync`
+takes a snapshot instead. Nullable reference checks and argument validation
+run on the caller. A pre-canceled request returns a completed canceled task
+without using a job slot. An in-flight cancellation is cooperative between
+chunks and can leave a prefix transferred. It cannot interrupt a system call.
+Check the stream positions after cancellation. An I/O error can leave the
+underlying file partially written.
+
+- A file operation runs on the [file pool](file-async.md#scheduling-and-ownership).
+  A pending `await` releases its compute worker. Opening a file still blocks
+  the caller. The implementation uses blocking stdio on dedicated threads.
+- A copy involving a file reserves both streams for a single job. A file-to-file
+  copy uses at most 16 KiB of native scratch space, even for a larger requested
+  buffer. A memory destination must hold the full result. Its capacity is
+  reserved on the caller using the source's cached length before submission.
+  Use stable, distinct files. A stream cannot copy to itself asynchronously.
+- Memory-only transfers run inline. The task is ready on return. Validation,
+  resizing and synchronous memory stream exceptions can happen at the call.
+- While a file transfer is pending, an overlapping operation, close, or access
+  to `Length` or `Position` raises `InvalidOperationException`. Independent
+  streams can be active together. Dropping a task does not cancel the job.
+  Always await it before leaving a disposal scope.
+- A byte-array argument can use `[0, 255]` or `[]` when the applicable
+  non-generic overloads agree on a `byte[]` target. Use an explicit array
+  type for ambiguous calls.
+
 ### Preview differences
 
-Stream methods run synchronously. A worker performing a stream operation
-is occupied until that operation returns. Whole-file async calls are available
-separately. There is no `Stream.ReadAsync`, `WriteAsync`, `CopyToAsync`, `Seek`,
-`SetLength`, file-sharing configuration, `Span<T>` or arbitrary encoding support.
+The preview does not include `Seek`, `SetLength`, file-sharing configuration,
+`Span<T>`, `Memory<T>`, `ValueTask` or arbitrary encoding support.
 `Length` is cached at open and updated after writes through this stream.
 `Position` is an auto-property. Assigning it requests a position for the next
 transfer, which performs range checks and seeks if needed. Both properties
@@ -110,5 +180,5 @@ are cleaned up in reverse order on normal exit, exceptions, `return`, `break`
 and `continue`. A pending `await` retains live resources. Explicit disposal
 reports close errors. The collector releases unreachable file handles as a
 fallback without propagating those errors. Use a separate declaration per
-resource. `await using`, disposable value types and pattern-only disposal
-are outside this preview.
+resource. For asynchronous cleanup use [`await using`](async-disposal.md).
+Disposable value types and pattern-only disposal are outside this preview.

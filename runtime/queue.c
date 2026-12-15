@@ -1,6 +1,10 @@
 // A queue has one GC wrapper per owning heap. All shared storage is native.
 // Segments hold scalar bits or owned UTF-8 copies, never managed pointers.
 enum { QUEUE_SLOTS = 64 };
+// Keep these values in sync with the LLVM queue intrinsics. A completed
+// collection still permits reads until the queue is empty.
+enum { QUEUE_DISPOSED = -2, QUEUE_CLOSED = -1 };
+enum QueueProperty { QUEUE_COUNT, QUEUE_CAPACITY, QUEUE_ADDING_COMPLETED, QUEUE_COMPLETED };
 typedef struct QueueBlock {
     struct QueueBlock *next;
     int first, end;
@@ -21,6 +25,7 @@ typedef struct {
 #endif
     QueueBlock *head, *tail;
     int32_t count, text;
+    int32_t capacity, closed, disposed;
 } QueueState;
 
 typedef struct {
@@ -60,6 +65,7 @@ void *csxx_queue_new(uint64_t tag) {
     QueueState *q = calloc(1, sizeof *q);
     if (!q) FAIL("out of memory");
     atomic_init(&q->owners, 1);
+    q->capacity = -1;
 #ifdef _WIN32
     InitializeSRWLock(&q->lock);
 #else
@@ -84,8 +90,11 @@ static uint64_t copy_queue(Job *job, void *value) {
 #endif
 
 // Two wrappers can reach the same heap if a worker returns its queue.
+// An IDisposable reference can also point to a non-queue class.
 int32_t csxx_queue_equal(void *a, void *b) {
-    return a == b || (a && b && queue_state(a) == queue_state(b));
+    if (a == b) return 1;
+    if (!a || !b || ((Object *)a)->kind != GC_QUEUE || ((Object *)b)->kind != GC_QUEUE) return 0;
+    return queue_state(a) == queue_state(b);
 }
 
 static void free_blocks(QueueBlock *block, int text) {
@@ -110,27 +119,61 @@ static void release_queue(Object *object) {
     free(q);
 }
 
-int32_t csxx_queue_count(void *value) {
-    QueueState *q = queue_state(value);
-    lock_queue(q);
-    int32_t count = q->count;
-    unlock_queue(q);
-    return count;
+// Called only by the validating constructor, before publication.
+void csxx_queue_limit(void *value, int32_t capacity) {
+    queue_state(value)->capacity = capacity;
 }
 
-void csxx_queue_clear(void *value) {
+int32_t csxx_queue_query(void *value, int32_t property) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    int32_t result = QUEUE_DISPOSED;
+    if (!q->disposed) {
+        switch (property) {
+            case QUEUE_COUNT: result = q->count; break;
+            case QUEUE_CAPACITY: result = q->capacity; break;
+            case QUEUE_ADDING_COMPLETED: result = q->closed; break;
+            case QUEUE_COMPLETED: result = q->closed && !q->count; break;
+            default: FAIL("invalid queue property");
+        }
+    }
+    unlock_queue(q);
+    return result;
+}
+
+int32_t csxx_queue_complete(void *value) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    int32_t result = q->disposed ? QUEUE_DISPOSED : 1;
+    q->closed = 1;
+    unlock_queue(q);
+    return result;
+}
+
+void csxx_queue_clear(void *value, int32_t dispose) {
     QueueState *q = queue_state(value);
     lock_queue(q);
     QueueBlock *head = q->head;
     int text = q->text;
     q->head = q->tail = NULL;
     q->count = 0;
+    if (dispose) q->disposed = 1;
     unlock_queue(q);
     free_blocks(head, text);
 }
 
-void csxx_queue_push(void *value, uint64_t bits, int32_t text) {
+int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
     QueueState *q = queue_state(value);
+    // Admission and publication use the same lock as completion. A failed
+    // TryAdd never allocates a block or copies a rejected string.
+    lock_queue(q);
+    if (q->disposed || q->closed || q->count == q->capacity) {
+        int32_t status = q->disposed ? QUEUE_DISPOSED : q->closed ? QUEUE_CLOSED : 0;
+        unlock_queue(q);
+        return status;
+    }
+    if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
+    if (q->count && q->text != text) FAIL("inconsistent queue payload type");
     if (text && bits) {
         const Text *source = (const Text *)(uintptr_t)bits;
         QueueText *copy = malloc(sizeof *copy + (size_t)source->bytes);
@@ -140,9 +183,6 @@ void csxx_queue_push(void *value, uint64_t bits, int32_t text) {
         if (copy->bytes) memcpy(copy->data, source->data, (size_t)copy->bytes);
         bits = (uintptr_t)copy;
     }
-    lock_queue(q);
-    if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
-    if (q->count && q->text != text) FAIL("inconsistent queue payload type");
     q->text = text;
     if (!q->tail || q->tail->end == QUEUE_SLOTS) {
         QueueBlock *block = calloc(1, sizeof *block);
@@ -154,15 +194,17 @@ void csxx_queue_push(void *value, uint64_t bits, int32_t text) {
     q->tail->items[q->tail->end++] = bits;
     ++q->count;
     unlock_queue(q);
+    return 1;
 }
 
 int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
     QueueState *q = queue_state(value);
     lock_queue(q);
     if (!q->count) {
+        int32_t status = q->disposed ? QUEUE_DISPOSED : 0;
         unlock_queue(q);
         *result = 0;
-        return 0;
+        return status;
     }
     QueueBlock *head = q->head;
     uint64_t bits = head->items[head->first];
@@ -196,6 +238,10 @@ int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
 void *csxx_queue_snapshot(void *value, int64_t stride, const int64_t *layout) {
     QueueState *q = queue_state(value);
     lock_queue(q);
+    if (q->disposed) {
+        unlock_queue(q);
+        return NULL;
+    }
     Array *copy = csxx_array(q->count, stride, layout);
     unsigned char *slot = copy->data;
     for (QueueBlock *block = q->head; block; block = block->next) {

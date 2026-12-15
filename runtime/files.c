@@ -180,6 +180,32 @@ static void shutdown_files(void) {
     drop_condition(&file_pool.available);
 }
 
+static Task *submit_file(Task *task) {
+    Job *job = task->job;
+    lock_pool();
+    if (!file_pool.limit) {
+        file_pool.limit = pool_setting("CSXX_FILE_WORKERS", 4, 1, MAX_FILE_WORKERS);
+        init_condition(&file_pool.available);
+    }
+    if (file_pool.count < file_pool.limit && file_pool.count <= file_pool.outstanding &&
+        !grow_file_pool() && !file_pool.count) {
+        // No thread can accept the job. Release the slot and copied inputs
+        // using the same disposal path as a collected handle.
+        task->job = NULL;
+        job->abandoned = 1;
+        finish_job(job);
+        unlock_pool();
+        return NULL;
+    }
+    if (file_pool.tail) file_pool.tail->next = job;
+    else file_pool.head = job;
+    file_pool.tail = job;
+    ++file_pool.outstanding;
+    wake_one(&file_pool.available);
+    unlock_pool();
+    return task;
+}
+
 // The same queue accepts text (0..2), lines (3..5) and binary data (6..7).
 // Caller validates path and explicitly supplied tokens before admission.
 void *csxx_file_async(int32_t op, void *path, void *contents, void *token, uint64_t cancelled_tag) {
@@ -216,26 +242,5 @@ void *csxx_file_async(int32_t op, void *path, void *contents, void *token, uint6
         job->peak = job->bytes;
         job->due |= job->bytes >= job->threshold;
     }
-    lock_pool();
-    if (!file_pool.limit) {
-        file_pool.limit = pool_setting("CSXX_FILE_WORKERS", 4, 1, MAX_FILE_WORKERS);
-        init_condition(&file_pool.available);
-    }
-    if (file_pool.count < file_pool.limit && file_pool.count <= file_pool.outstanding &&
-        !grow_file_pool() && !file_pool.count) {
-        // No thread can accept the job. Release the slot and copied inputs
-        // using the same disposal path as a collected handle.
-        task->job = NULL;
-        job->abandoned = 1;
-        finish_job(job);
-        unlock_pool();
-        return NULL;
-    }
-    if (file_pool.tail) file_pool.tail->next = job;
-    else file_pool.head = job;
-    file_pool.tail = job;
-    ++file_pool.outstanding;
-    wake_one(&file_pool.available);
-    unlock_pool();
-    return task;
+    return submit_file(task);
 }

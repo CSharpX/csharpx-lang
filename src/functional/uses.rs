@@ -152,7 +152,7 @@ impl Uses {
                 self.stmt(body);
             }
             S::Unsafe(s) => self.stmt(s),
-            S::Local(_, id, e) | S::Using(_, id, e) => {
+            S::Local(_, id, e) | S::Using(_, id, e, _) => {
                 self.declare(&stmt.loc, id);
                 let worker = usize::from(
                     matches!(e.kind, E::Lambda(_)) && self.captures.get(&stmt.loc, id).worker(),

@@ -64,7 +64,7 @@ pub(super) fn validate_method(method: &Method) -> Result<()> {
                         .params
                         .iter()
                         .all(|(_, ty, _)| allowed(ty, method.name == "#run"))),
-            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken or ConcurrentQueue<T> parameters"
+            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken, ConcurrentQueue<T> or BlockingCollection<T> parameters"
         );
     }
     Ok(())
@@ -80,7 +80,7 @@ pub(super) fn spawn(
     validate_result(loc, &result)?;
     ensure!(
         args.len() <= 64 && args.iter().all(|arg| allowed(&arg.ty, worker)),
-        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken or ConcurrentQueue<T> arguments"
+        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken, ConcurrentQueue<T> or BlockingCollection<T> arguments"
     );
     Ok(Expr {
         ty: Type::Task(Box::new(result)),

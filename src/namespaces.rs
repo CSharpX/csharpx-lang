@@ -209,6 +209,13 @@ struct Resolver<'a> {
 }
 
 impl Resolver<'_> {
+    fn enum_type(&self, name: &str) -> Result<Option<&Type>> {
+        if name == stdlib::FILE_MODE {
+            return stdlib::file_mode().map(Some);
+        }
+        Ok(self.enums.get(name))
+    }
+
     fn lookup(&self, loc: &Loc, name: &str) -> Result<Option<String>> {
         if self
             .parameters
@@ -262,7 +269,7 @@ impl Resolver<'_> {
                     if resolved.starts_with("System.") {
                         self.required.insert(resolved.clone());
                     }
-                    if let Some(def) = self.enums.get(&resolved) {
+                    if let Some(def) = self.enum_type(&resolved)? {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
                             "{loc}: error CSXX2014: enum types have no type parameters"
@@ -334,7 +341,7 @@ impl Resolver<'_> {
 
     fn local(stmt: &Stmt) -> Option<String> {
         match &stmt.kind {
-            S::Local(_, name, _) | S::Using(_, name, _) | S::Uninitialized(_, name) => {
+            S::Local(_, name, _) | S::Using(_, name, _, _) | S::Uninitialized(_, name) => {
                 Some(name.clone())
             }
             _ => None,
@@ -342,8 +349,11 @@ impl Resolver<'_> {
     }
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
-        if matches!(stmt.kind, S::Using(..)) {
-            self.required.insert(stdlib::DISPOSABLE.into());
+        if let S::Using(_, _, _, mode) = stmt.kind {
+            self.required.insert(match mode {
+                ast::Disposal::Sync => stdlib::DISPOSABLE.into(),
+                ast::Disposal::Async => stdlib::ASYNC_DISPOSABLE.into(),
+            });
         }
         match &mut stmt.kind {
             S::Block(body) => self.block(body)?,
@@ -373,7 +383,7 @@ impl Resolver<'_> {
                     self.stmt(cleanup)?;
                 }
             }
-            S::Local(ty, _, value) | S::Using(ty, _, value) | S::ForEach(ty, _, value, _) => {
+            S::Local(ty, _, value) | S::Using(ty, _, value, _) | S::ForEach(ty, _, value, _) => {
                 if let Some(ty) = ty {
                     self.ty(&stmt.loc, ty)?;
                 }
@@ -459,7 +469,7 @@ impl Resolver<'_> {
         if name == "System.Byte" {
             return Ok(E::byte_bound(loc, member));
         }
-        let Some(ty @ Type::Enum(def)) = self.enums.get(&name) else {
+        let Some(ty @ Type::Enum(def)) = self.enum_type(&name)? else {
             return Ok(None);
         };
         let Some((_, value)) = def.members.iter().find(|(name, _)| name == member) else {
@@ -530,7 +540,9 @@ impl Resolver<'_> {
                 self.expr(inner)?
             }
             E::Member(owner, member) => {
-                if (!self.enums.is_empty() || matches!(member.as_str(), "MinValue" | "MaxValue"))
+                if (!self.enums.is_empty()
+                    || matches!(member.as_str(), "MinValue" | "MaxValue")
+                    || matches!(&owner.kind, E::Name(n) | E::Member(_, n) if n == "FileMode"))
                     && let Some(ty) = path(owner)
                     && let Some(value) = self.scalar_constant(loc, &ty, member)?
                 {
@@ -597,7 +609,9 @@ impl Resolver<'_> {
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 if let Some((owner, method)) = ast::call_parts(name) {
                     if let Some((ty, member)) = owner.rsplit_once('.')
-                        && (!self.enums.is_empty() || matches!(member, "MinValue" | "MaxValue"))
+                        && (!self.enums.is_empty()
+                            || matches!(member, "MinValue" | "MaxValue")
+                            || matches!(ty, "FileMode" | stdlib::FILE_MODE))
                         && let Some(kind) = self.scalar_constant(loc, ty, member)?
                     {
                         ensure!(
@@ -634,7 +648,7 @@ impl Resolver<'_> {
                 // Load the stream factories only for resolved System.IO calls.
                 // A user-defined File or a local receiver retains precedence.
                 if e.qualifier.is_none()
-                    && let Some((owner, method @ ("OpenRead" | "OpenWrite" | "Create"))) =
+                    && let Some((owner, method @ ("Open" | "OpenRead" | "OpenWrite" | "Create"))) =
                         ast::call_parts(name)
                     && (owner == "System.IO.File"
                         || (owner == "File"

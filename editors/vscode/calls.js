@@ -67,7 +67,7 @@ function argumentType(value, locals) {
 }
 
 function normalized(type) {
-    return type.replace(/\bSystem\.(?:Text\.Json|Collections\.Generic)\./g, '').replace(/\s/g, '');
+    return type.replace(/\bSystem\.(?:Text\.Json|Collections\.Generic|Threading(?:\.Tasks)?)\./g, '').replace(/\s/g, '');
 }
 
 // Prefer the right arity, then exact types when the arguments are simple.

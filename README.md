@@ -9,7 +9,9 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.16 alpha adds [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with up to 16 outstanding responses. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
+The 0.17 alpha adds [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
+
+The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with up to 16 outstanding responses. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
 
 Use [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and the [native scheduler](docs/performance.md) to process files concurrently. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
 
@@ -81,6 +83,8 @@ csxx run examples/Async --release
 csxx run examples/ResilientBatch --release
 csxx run examples/BatchReport --release
 csxx run examples/FileHash --release
+csxx run examples/AsyncCopy --release
+csxx run examples/BoundedQueue --release
 csxx run examples/WorkQueue --release
 csxx run examples/PairedRequests --release
 csxx run examples/Continuations --release
@@ -103,6 +107,8 @@ csxx run examples/Primes --release
 
 - [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
+- [AsyncCopy](examples/AsyncCopy/README.md) verifies an in-memory binary sample or copies a source file to a new path. Pass `-- source.bin destination.bin` to use files.
+- [BoundedQueue](examples/BoundedQueue/README.md) coordinates producers and consumers with a capacity limit and checks their sum.
 - [FileHash](examples/FileHash/README.md) computes Adler-32 checksums. Pass one or more file paths after `--`.
 - [WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers and totals accepted orders.
 - [PairedRequests](examples/PairedRequests/README.md) opens two HTTP requests on loopback and replies to the second first.

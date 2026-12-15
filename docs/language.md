@@ -1,4 +1,4 @@
-# CSharpX 0.16 preview language guide
+# CSharpX 0.17 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -223,7 +223,9 @@ its block, or `using (var input = File.OpenRead(path)) { ... }` for a shorter
 lifetime. A [using resource](streams.md#using-resources) must be a reference
 implementing `System.IDisposable`. Cleanup runs in reverse order, including
 after exceptions and early returns. A resource binding is read-only. Cleanup
-is synchronous even in an async method.
+is synchronous even in an async method. Use [`await using`](async-disposal.md)
+with a reference implementing `System.IAsyncDisposable` to await its
+`Task DisposeAsync()` before leaving the scope.
 
 ## Exceptions
 
@@ -360,8 +362,10 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `Console.ReadLine()` | Read a line, excluding its terminator. Return `null` at end of input. |
 | `Console.Write(value)`, `Console.WriteLine(value)` | Write text or a scalar to standard output. `WriteLine()` also works. |
 | `Console.Error.Write`, `Console.Error.WriteLine` | Send the same forms to standard error. |
-| [`File.OpenRead`, `File.Create`, `File.OpenWrite`, `MemoryStream`](streams.md) | Synchronous, seekable streams with bounded reads and writes. |
+| [`File.Open`, `File.OpenRead`, `File.Create`, `File.OpenWrite`, `MemoryStream`](streams.md) | Seekable streams. `File.Open(path, FileMode.CreateNew)` exclusively creates a new file. |
+| [`ReadAsync`, `WriteAsync`, `CopyToAsync`, `FlushAsync`](streams.md#asynchronous-transfers) | Await transfers before reusing a buffer. File operations use the file worker pool. |
 | [`File.ReadAllBytes`, `File.WriteAllBytes`](streams.md) | Read or write a complete `byte[]`. The `Async` variants accept an optional cancellation token. |
+| [`BlockingCollection<T>`](bounded-queue.md) | Limit queued items with immediate `TryAdd` and `TryTake` operations. |
 | [`ConcurrentQueue<T>`](concurrent-queue.md) | Share a FIFO queue of scalars, enums or strings with workers using `System.Collections.Concurrent`. |
 | [`File.ReadAllTextAsync`, `File.ReadAllLinesAsync`](file-async.md) | Read UTF-8 text or a string array with an optional cancellation token. |
 | `File.WriteAllTextAsync`, `File.AppendAllTextAsync`, `File.WriteAllLinesAsync`, `File.AppendAllLinesAsync` | Queue a UTF-8 write or append. Line operations take a `string[]` and use the host newline. |

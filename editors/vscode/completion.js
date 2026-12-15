@@ -190,6 +190,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         for (const [name, entry] of namespaces.get(ns) || []) {
             // A using directive imports the types in a namespace, not its child namespaces.
             if (entry.namespace && ns && ns !== buffer.namespace && !buffer.namespace.startsWith(ns + '.')) continue;
+            // A declaration in the enclosing namespace shadows an imported type.
+            if (ns !== buffer.namespace && visible.get(name)?.symbol?.namespace === buffer.namespace) continue;
             visible.set(name, entry);
         }
     }
@@ -580,13 +582,18 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     if (receiver && !parts.length) return [];
     let result = [...follow(parts, indexer).entries.values()];
     if (using) {
-        // At the start of a using directive the user can also declare a resource.
+        // Only a synchronous declaration can also be a namespace import.
+        // The parenthesized form accepts an existing resource as well.
+        const contract = using.awaited ? 'IAsyncDisposable' : 'IDisposable';
+        const matches = type => type === contract || type === 'System.' + contract;
         return result.filter(entry => {
             if (entry.kind === 'Module') return true;
-            if (receiver) return false;
-            if (entry.label === 'var' || entry.type === 'System.IDisposable') return true;
-            return entry.kind === 'Class' && entry.type && lineage(entry.type, '').some(({ owner }) =>
-                owner.row.interfaces?.some(type => /^(?:System\.)?IDisposable$/.test(type)));
+            if (receiver && !using.awaited) return false;
+            if (entry.label === 'var') return true;
+            if (entry.kind !== 'Class' && entry.kind !== 'Interface' &&
+                !(using.grouped && entry.kind === 'Variable')) return false;
+            return entry.type && lineage(entry.type, buffer.namespace).some(({ type, owner }) =>
+                matches(type) || owner.row.interfaces?.some(matches));
         });
     }
     if (exception) {
@@ -630,7 +637,7 @@ function lookup(buffer, offset, project, exact) {
     const runCall = /\bRun\s*\((?:\s*(?:static\s*)?\(\s*\)\s*=>)?[@\p{L}\p{N}_.\s]*$/u.test(left)
         && activeCall(buffer.code, offset);
     const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
-    const using = !exact && /\busing(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left);
+    const using = !exact && /\b(?:(?<awaited>await)\s+)?using(?:(?<grouped>\s*\()|\s+[\p{L}\p{N}_@.]+)?$/u.exec(left)?.groups;
     let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
@@ -659,6 +666,23 @@ function indexer(buffer, offset, project) {
     return candidates(buffer, project, receiver, { indexer: true }).find(entry => entry.kind === 'Indexer');
 }
 
+// Resolve simple member arguments only when arity cannot distinguish two
+// overloads, e.g. CopyToAsync(output, size) and CopyToAsync(output, stop.Token).
+function callOverload(options, args, buffer, project) {
+    const matching = options.filter(entry => entry.params?.length === args.length);
+    if (matching.length < 2) return bestOverload(options, args, buffer.locals);
+    const locals = [...buffer.locals];
+    for (const value of args) {
+        const member = /^([@\p{L}_][\p{L}\p{N}_@]*)\s*\.\s*([@\p{L}_][\p{L}\p{N}_@]*)$/u.exec(value);
+        if (!member) continue;
+        const property = candidates(buffer, project, member[1]).find(entry => entry.label === member[2]);
+        if (property?.type && ['Property', 'Field'].includes(property.kind)) {
+            locals.push({ name: value, type: property.type });
+        }
+    }
+    return bestOverload(options, args, locals);
+}
+
 // Hover and navigation must select the same overload and declaring type,
 // including inherited members on the inferred receiver.
 function entryAt(source, offset, project) {
@@ -678,7 +702,7 @@ function entryAt(source, offset, project) {
     if (!suffix) return entry;
     const args = argumentsAt(source, buffer.code, offset + suffix[0].length - 1);
     const options = overloads(entry, suffix[1], args);
-    return options[bestOverload(options, args, buffer.locals)];
+    return options[callOverload(options, args, buffer, project)];
 }
 
 function definition(source, offset, project = []) {
@@ -717,7 +741,7 @@ function signatureHelp(source, offset, project = []) {
         }));
         return { label, parameters };
     });
-    const activeSignature = bestOverload(options, values, buffer.locals);
+    const activeSignature = callOverload(options, values, buffer, project);
     const params = options[activeSignature].params;
     const activeParameter = params.at(-1)?.type.startsWith('params ')
         ? params.length - 1 : Math.max(0, values.length - 1);

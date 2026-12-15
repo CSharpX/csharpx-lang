@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.16 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.17 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -109,9 +109,13 @@ Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-w
 
 [Group signals](../runtime/groups.c) observe native jobs under the same scheduler lock. Each observer records a position and a native notification target. The owner's managed group keeps the corresponding input handles alive. A single completion can publish several groups or a chain of groups. An iterative queue processes these notifications before a waiter consumes its signal. Releasing the final completion flag is the last access to that job. Only the owner adopts input graphs and materializes ordered results. An abandoned group unlinks its subscriptions during GC.
 
-A [concurrent queue](concurrent-queue.md) shares a native FIFO through reference-counted wrappers on each heap. A queue-specific lock protects its blocks. Copying strings into native storage avoids carrying a managed pointer across heaps.
+A [concurrent queue](concurrent-queue.md) shares a native FIFO through reference-counted wrappers on each heap. A queue-specific lock protects its blocks. The [bounded collection](bounded-queue.md) checks capacity, completion and disposal under the same lock. Copying strings into native storage avoids carrying a managed pointer across heaps.
 
-[Binary streams](streams.md) provide synchronous, bounded transfers. File streams own a collector-managed handle. The compiler lowers `using` to exception-safe cleanup. Whole-file binary reads of ordinary nonempty files use the reported size to fill a single managed array. A shared byte array uses atomic element accesses. Async writes copy input before submission.
+[Binary streams](streams.md) support synchronous and asynchronous transfers. File streams own a collector-managed handle. The compiler lowers `using` to exception-safe cleanup. [Async disposal](async-disposal.md) uses the same regions with a suspending `finally`. The pending result or exception stays rooted until cleanup finishes.
+
+A [stream job](../runtime/stream_async.c) retains the file handle and scalar array storage, including a cursor for the position, length and reservation flag. A private proxy on the file worker heap points at the scalar storage. The generated code accesses the same cursor through the base stream layout, including after an upcast. The worker publishes cursor updates with release ordering before clearing the reservation. Owner operations check with acquire ordering. Closing or starting another transfer during a reservation is rejected. A file-to-file copy consumes one job and one fixed-size scratch block for the whole transfer.
+
+Whole-file binary reads of ordinary nonempty files use the reported size to fill a single managed array. A shared byte array uses atomic element accesses. Whole-file async writes copy input before submission. Stream writes retain the buffer until completion.
 
 [File workers](../runtime/files.c) have their own bounded queue consumers. The launcher copies text, paths and cancellation state into a private job heap. For line writes, it flattens a snapshot with host line endings before queueing the job. A file worker performs blocking I/O, closes the stream and uses the same completion path as a compute job. No extra compute job waits on the file. [File semantics](file-async.md) describe error and cancellation boundaries.
 
@@ -154,16 +158,16 @@ The [closure conversion pass](../src/functional.rs) runs after namespace resolut
 
 ## Roadmap
 
-The 0.16 preview is an implementation milestone. The last column records work that remains open.
+The 0.17 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, unsigned bytes, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | Synchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Asynchronous stream transfers, non-seekable streams and additional encodings |
+| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
+| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous GET and POST with cancellation and a loopback JSON server | Non-seekable streams, additional encodings and kernel completion APIs |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, concurrent queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
+| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

@@ -343,7 +343,7 @@ impl Context<'_> {
                 self.vars = saved;
             }
             S::Unsafe(body) => self.stmt(body)?,
-            S::Local(ty, id, rhs) | S::Using(ty, id, rhs) => {
+            S::Local(ty, id, rhs) | S::Using(ty, id, rhs, _) => {
                 let callable = matches!(rhs.kind, E::Lambda(_))
                     || matches!(&rhs.kind, E::NewInstance(t, ..) if self.catalog.signature(t).is_some());
                 let worker = (matches!(rhs.kind, E::Lambda(_))
@@ -357,7 +357,7 @@ impl Context<'_> {
                 let mut binding = Binding::plain(loc, id, actual.clone());
                 // A using binding cannot be reassigned. Local delegates can
                 // retain the reference directly. The cleanup still needs the
-                // original IDisposable type and the worker rules still apply.
+                // original disposable type and the worker rules still apply.
                 binding.readonly = using;
                 if let Some(worker) = worker
                     && let Some(t) = &actual

@@ -38,6 +38,34 @@ fn file_and_memory_streams_preserve_binary_data_and_positions() {
 }
 
 #[test]
+fn unambiguous_byte_parameters_supply_inline_collection_targets() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+await using (var output = File.Create("data.bin"))
+{
+    await output.WriteAsync([196], 0, 1);
+    await output.WriteAsync([], 0, 0);
+    output.Write([0, 255, default, 7], 1, 3);
+}
+foreach (byte value in File.ReadAllBytes("data.bin")) Console.WriteLine(value);
+
+using var memory = new MemoryStream([7, 42]);
+Console.WriteLine(memory.ReadByte());
+Console.WriteLine(Packet.Pick([12], 1));
+Console.WriteLine(Packet.Pick([], 1L));
+static class Packet
+{
+    public static int Pick(byte[] bytes, int n) => bytes[0] + n;
+    public static long Pick(byte[] bytes, long n) => bytes.Length + n;
+}"#,
+        "196\n255\n0\n7\n7\n13\n1\n",
+    );
+}
+
+#[test]
 fn worker_results_shared_arrays_and_submission_snapshots() {
     run(include_str!("native/streams.csxx"), "streams OK\n");
 }
@@ -111,12 +139,36 @@ fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
         ),
         ("using var x = 1;", "CSXX2003"),
         (
-            "using System.IO; await using var x = new MemoryStream();",
-            "automatic disposal",
+            "using System; using System.IO; await using IDisposable x = new MemoryStream();",
+            "System.IAsyncDisposable",
         ),
         (
             "using System.IO; File.WriteAllBytes(\"x\", new int[1]);",
             "CSXX2003",
+        ),
+        (
+            "using System.IO; await new MemoryStream().WriteAsync([256], 0, 1);",
+            "CSXX2009",
+        ),
+        (
+            "using System.IO; int n = 123; new MemoryStream().Write([n], 0, 1);",
+            "CSXX2003",
+        ),
+        (
+            "using System.IO; new MemoryStream().Write(new[] { 1 }, 0, 1);",
+            "CSXX2003",
+        ),
+        (
+            "P.Run([]); class P { public static void Run(byte[] x) {} public static void Run(int[] x) {} }",
+            "CSXX1002",
+        ),
+        (
+            "P.Run([1]); class P { public static void Run<T>(T[] x) {} public static void Run(byte[] x) {} }",
+            "CSXX1002",
+        ),
+        (
+            "P.Run([1], null); class P { public static void Run(byte[] x, P y) {} public static void Run(byte[] x, string y) {} }",
+            "ambiguous call",
         ),
         ("using System.IO; File.OpenRead().Close();", "CSXX2008"),
         (

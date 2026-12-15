@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+
+int count = 20;
+if (args.Length > 1 || (args.Length == 1 && !int.TryParse(args[0], out count)) ||
+    count < 1 || count > 10000)
+{
+    Console.Error.WriteLine("Expected an item count from 1 to 10000.");
+    return 1;
+}
+
+using var queue = new BlockingCollection<int>(4);
+var stop = new CancellationTokenSource();
+var producer = Task.Run(async () => {
+    try
+    {
+        for (int item = 1; item <= count; item++)
+            while (!queue.TryAdd(item)) await Task.Delay(1, stop.Token);
+    }
+    finally { queue.CompleteAdding(); }
+});
+
+var consumer = Task.Run(async () => {
+    int total = 0;
+    try
+    {
+        while (!queue.IsCompleted)
+        {
+            if (queue.TryTake(out var item)) total += item;
+            else await Task.Delay(1);
+        }
+    }
+    catch (Exception error)
+    {
+        // A producer retrying on a full queue needs a way to stop.
+        stop.Cancel();
+        throw;
+    }
+    return total;
+});
+
+await Task.WhenAll(producer, consumer);
+int sum = await consumer;
+Console.WriteLine($"Processed {count} items, sum {sum}, capacity {queue.BoundedCapacity}");
+return 0;

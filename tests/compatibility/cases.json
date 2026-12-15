@@ -1,5 +1,8 @@
 {
   "match": {
+    "async_streams": { "stdout": "4\nexists\n4\n4\n255\n3\n7\n7\ncancel\n0\nFalse\n7\n8\n" },
+    "bounded_queue": { "stdout": "range\n-1\n2\nTrue\nFalse\n2\none\nTrue\nTrue\nFalse\nclosed\ntwo\nthree\nTrue\nFalse\ndisposed\none\n" },
+    "async_disposal": { "stdout": "True\nFalse\nFalse\n42\nFalse\nTrue\nbody\nFalse\n" },
     "using": { "stdout": "start\nexpression\ninner\nouter\nfailure\ncaught\nloop0\nloop1\nreturn\n42\nend\n" },
     "streams": { "stdout": "8\n-1\n8\n0\n255\n3\n42\n239\n0\n255\n4\ncanceled\n4\n" },
     "concurrent_queue": { "stdout": "True\n5000000000\n2\n5000000000\n-7\nFalse\n0\nTrue\nTrue\nitem\u0000🚀\nTrue\nTrue\n" },
@@ -52,6 +55,7 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "bounded_output": { "roslyn": "CS1503", "csxx": "CSXX2021" },
     "using_assignment": { "roslyn": "CS1656", "csxx": "CSXX2010" },
     "using_type": { "roslyn": "CS1674", "csxx": "CSXX2003" },
     "queue_output": { "roslyn": "CS1503", "csxx": "CSXX2021" },
@@ -79,6 +83,7 @@
     "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" }
   },
   "unsupported": {
+    "blocking_wait": { "stdout": "42\n", "csxx": "CSXX2008" },
     "record": { "stdout": "Ada\n", "csxx": "CSXX1002" }
   }
 }

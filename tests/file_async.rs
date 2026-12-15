@@ -371,3 +371,179 @@ return 0;"#;
         );
     }
 }
+
+#[test]
+fn stream_transfers_retain_files_and_buffers_after_owner_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let expected = (0..65543).map(|i| (i * 37) as u8).collect::<Vec<_>>();
+    for release in [false, true] {
+        let native = build(
+            dir.path(),
+            include_str!("native/stream_async.csxx"),
+            release,
+        );
+        for workers in ["1", "4"] {
+            let cwd = tempfile::tempdir().unwrap();
+            success(
+                run(&native, cwd.path(), workers, workers, "65536"),
+                "transfers OK\n",
+            );
+            for i in 0..16 {
+                let output = fs::read(cwd.path().join(format!("orphan-{i}"))).unwrap();
+                assert!(output == expected, "detached write {i} did not finish");
+            }
+            assert!(fs::read(cwd.path().join("copy.bin")).unwrap() == expected[1..65542]);
+        }
+        let shared = build(
+            dir.path(),
+            include_str!("compatibility/match/async_streams.csxx"),
+            release,
+        );
+        let cwd = tempfile::tempdir().unwrap();
+        success(
+            run(&shared, cwd.path(), "1", "1", "65536"),
+            "4\nexists\n4\n4\n255\n3\n7\n7\ncancel\n0\nFalse\n7\n8\n",
+        );
+        assert_eq!(
+            fs::read(cwd.path().join("second.bin")).unwrap(),
+            [0, 255, 128, 7, 255, 128, 7, 42]
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_queued_copy_excludes_conflicting_operations_and_cancel_releases_both_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    create_fifo(dir.path());
+    let program = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+File.WriteAllBytes("in.bin", [11, 22, 33]);
+await using var input = File.OpenRead("in.bin");
+await using var output = File.Create("out.bin");
+// The file pool has exactly one worker and no writer for this FIFO yet.
+var held = File.ReadAllTextAsync("held.pipe");
+var copy = input.CopyToAsync(output, 1, stop.Token);
+var tick = Task.Run(async () => { await Task.Delay(5); return 42; });
+if (await tick != 42 || copy.IsCompleted || held.IsCompleted) return 1;
+try { input.ReadByte(); return 2; } catch (InvalidOperationException busy) {}
+try { output.Position = 9; return 3; } catch (InvalidOperationException busy) {}
+try { input.Close(); return 4; } catch (InvalidOperationException busy) {}
+try { await output.DisposeAsync(); return 5; } catch (InvalidOperationException busy) {}
+try { output.FlushAsync(); return 6; } catch (InvalidOperationException busy) {}
+try { input.CopyToAsync(output); return 7; } catch (InvalidOperationException busy) {}
+stop.Cancel();
+File.WriteAllText("held.pipe", "release");
+if (await held != "release") return 8;
+try { await copy; return 9; } catch (OperationCanceledException canceled) {}
+if (input.Position != 0 || output.Position != 0) return 10;
+await input.CopyToAsync(output);
+await output.FlushAsync();
+Console.WriteLine(output.Length);
+return 0;"#;
+    for release in [false, true] {
+        let app = build(dir.path(), program, release);
+        success(run(&app, dir.path(), "1", "1", "65536"), "3\n");
+        assert_eq!(fs::read(dir.path().join("out.bin")).unwrap(), [11, 22, 33]);
+    }
+}
+
+#[test]
+fn stream_validation_precancellation_and_job_rejection_are_recoverable() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = r#"using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var stop = new CancellationTokenSource();
+var held = Task.Delay(60000, stop.Token);
+var token = new CancellationTokenSource();
+token.Cancel();
+using var input = new MemoryStream(new byte[] { 42 });
+await using var output = File.Create("dest");
+var buffer = new byte[4];
+try { output.ReadAsync(buffer, -1, 1); return 1; } catch (ArgumentOutOfRangeException error) {}
+try { output.ReadAsync(buffer, 2, 3); return 2; } catch (ArgumentException error) {}
+try { output.WriteAsync(null, 0, 0); return 3; } catch (ArgumentNullException error) {}
+try { output.CopyToAsync(null); return 4; } catch (ArgumentNullException error) {}
+try { output.CopyToAsync(output); return 5; } catch (ArgumentException error) {}
+try { output.FlushAsync(null); return 6; } catch (ArgumentNullException error) {}
+var canceled = input.CopyToAsync(output, token.Token);
+if (!canceled.IsCompleted) return 7;
+try { await canceled; return 8; } catch (OperationCanceledException expected) {}
+try { await output.ReadAsync(buffer, 0, 2, token.Token); return 9; } catch (OperationCanceledException expected) {}
+if (await output.ReadAsync(buffer, 4, 0) != 0) return 10;
+try { input.CopyToAsync(output); return 11; } catch (InvalidOperationException full) {}
+if (input.Position != 0 || output.Position != 0) return 12;
+stop.Cancel();
+try { await held; } catch (OperationCanceledException expected) {}
+await input.CopyToAsync(output);
+await output.DisposeAsync();
+try { output.FlushAsync(); return 13; } catch (ObjectDisposedException expected) {}
+Console.WriteLine(File.ReadAllBytes("dest")[0]);
+return 0;"#;
+    let binary = build(dir.path(), program, true);
+    success(run(&binary, dir.path(), "1", "1", "1"), "42\n");
+}
+
+#[test]
+fn create_new_has_one_winner_and_append_preserves_the_original_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+string path = "winner.bin";
+if (args.Length == 0)
+{
+    await using var tail = File.Open(path, FileMode.Append);
+    if (tail.Position != 1 || tail.CanRead) return 3;
+    try { tail.Position = 0; await tail.WriteAsync([99], 0, 1); return 4; }
+    catch (IOException expected) {}
+    tail.Position = 1;
+    await tail.WriteAsync([255], 0, 1);
+    return 0;
+}
+try
+{
+    await using var output = File.Open(path, FileMode.CreateNew);
+    byte[] data = [byte.Parse(args[0])];
+    await output.WriteAsync(data, 0, 1);
+    return 0;
+}
+catch (IOException exists) { return 2; }
+catch (UnauthorizedAccessException denied) { return 2; }"#;
+    let app = build(dir.path(), program, true);
+    let mut contenders = (1..=8)
+        .map(|id| {
+            (
+                id,
+                Command::new(&app)
+                    .arg(id.to_string())
+                    .current_dir(dir.path())
+                    .spawn()
+                    .unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut winners = vec![];
+    for (id, child) in &mut contenders {
+        match child.wait().unwrap().code() {
+            Some(0) => winners.push(*id as u8),
+            Some(2) => (),
+            unexpected => panic!("unexpected creation status {unexpected:?}"),
+        }
+    }
+    assert_eq!(winners.len(), 1);
+    assert_eq!(fs::read(dir.path().join("winner.bin")).unwrap(), winners);
+    success(run(&app, dir.path(), "1", "1", "65536"), "");
+    assert_eq!(
+        fs::read(dir.path().join("winner.bin")).unwrap(),
+        [winners[0], 255]
+    );
+}

@@ -18,6 +18,7 @@ mod tasks;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
+    ir.stream_classes.clone_from(&program.stream_classes);
     ir.shared_arrays = program.functions.iter().any(|f| {
         f.source
             .as_ref()
@@ -27,12 +28,23 @@ pub fn emit(program: &Program, debug: bool) -> String {
                 .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
     });
     ir.shared_references = ir.shared_arrays
+        || !ir.stream_classes.is_empty()
         || program
             .structs
             .iter()
             .any(|s| s.name.starts_with("#Shared<"));
     ir.gc.analyze(program);
     for (ordinal, s) in program.structs.iter().enumerate() {
+        if ir.stream_classes.contains(&s.name) {
+            // Stream property access in objects.rs relies on this shared prefix.
+            assert!(
+                matches!(&s.fields[..],
+                    [(_, Type::Array(element), cursor), (_, Type::Long, position), (_, Type::Long, length), ..]
+                    if **element == Type::Long && cursor == "cursor" && position == "Position" && length == "Length"
+                ),
+                "invalid Stream layout"
+            );
+        }
         // Identity is independent of field layout. Even empty classes and
         // distinct concrete generic types need separate tags in this program.
         ir.class_tags.insert(s.name.clone(), ordinal + 1);
@@ -186,6 +198,7 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    stream_classes: std::collections::HashSet<String>,
     shared_arrays: bool,
     shared_references: bool,
     workers: std::collections::BTreeSet<usize>,
@@ -811,8 +824,7 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
-        if matches!(lhs, Type::Class(n) if crate::stdlib::is_queue(n)) && matches!(op, "==" | "!=")
-        {
+        if matches!(lhs, Type::Class(n) if self.queue_identity(n)) && matches!(op, "==" | "!=") {
             let eq = self.value(format_args!(
                 "call i32 @csxx_queue_equal(ptr {left}, ptr {right})"
             ));

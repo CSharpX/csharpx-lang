@@ -1,0 +1,58 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var outer = new MemoryStream();
+await using (IAsyncDisposable lease = outer)
+{
+    await using IAsyncDisposable empty = null;
+    outer.WriteByte(7);
+    Console.WriteLine(outer.CanWrite);
+}
+Console.WriteLine(outer.CanWrite);
+
+var returned = await Probe.Early();
+Console.WriteLine(returned.CanWrite);
+Console.WriteLine(returned.ToArray()[0]);
+
+var canceled = new MemoryStream();
+var source = new CancellationTokenSource();
+source.Cancel();
+try
+{
+    await using (canceled) await Task.Delay(10, source.Token);
+}
+catch (OperationCanceledException error)
+{
+    Console.WriteLine(canceled.CanRead);
+}
+
+var failed = new MemoryStream();
+try
+{
+    await using (var resource = failed)
+    {
+        try { throw new Exception("body"); }
+        finally
+        {
+            await Task.Delay(1);
+            Console.WriteLine(resource.CanWrite);
+        }
+    }
+}
+catch (Exception error)
+{
+    Console.WriteLine(error.Message);
+    Console.WriteLine(failed.CanWrite);
+}
+
+static class Probe
+{
+    public static async Task<MemoryStream> Early()
+    {
+        await using var resource = new MemoryStream();
+        await resource.WriteAsync([42], 0, 1);
+        return resource;
+    }
+}

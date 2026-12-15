@@ -177,7 +177,10 @@ static void dispose_objects(Object *list) {
         if (object->kind == GC_LISTENER) csxx_listener_stop(object);
 #endif
 #ifdef CSXX_STREAMS
-        if (object->kind == GC_STREAM) release_stream(object);
+        if (object->kind == GC_STREAM) {
+            release_stream(object);
+            continue;
+        }
 #endif
         free(object);
     }
@@ -1353,9 +1356,12 @@ static FILE *open_binary(const Text *path, char mode, int update) {
     wchar_t options[] = {(wchar_t)mode, L'b', update ? L'+' : 0, 0};
     FILE *file;
 #ifdef CSXX_STREAMS
-    if (mode == 'o') {
-        int fd = _wopen(wide, _O_BINARY | _O_WRONLY | _O_CREAT | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
-        file = fd < 0 ? NULL : _fdopen(fd, "wb");
+    if (mode == 'o' || mode == 'x' || mode == 'p' || mode == 't') {
+        int flags = mode == 'o' ? _O_WRONLY : _O_RDWR;
+        flags |= mode == 't' ? _O_TRUNC : _O_CREAT;
+        if (mode == 'x') flags |= _O_EXCL;
+        int fd = _wopen(wide, _O_BINARY | _O_NOINHERIT | flags, _S_IREAD | _S_IWRITE);
+        file = fd < 0 ? NULL : _fdopen(fd, mode == 'o' ? "wb" : "r+b");
         if (!file && fd >= 0) _close(fd);
     } else
 #endif
@@ -1366,10 +1372,13 @@ static FILE *open_binary(const Text *path, char mode, int update) {
     char options[] = {mode, 'b', update ? '+' : 0, 0};
     FILE *file;
 #ifdef CSXX_STREAMS
-    if (mode == 'o') {
-        // fdopen does not truncate the existing file, unlike fopen("wb").
-        int fd = open(path->data, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
-        file = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (mode == 'o' || mode == 'x' || mode == 'p' || mode == 't') {
+        // Select creation and truncation in the same syscall as the open.
+        int flags = mode == 'o' ? O_WRONLY : O_RDWR;
+        flags |= mode == 't' ? O_TRUNC : O_CREAT;
+        if (mode == 'x') flags |= O_EXCL;
+        int fd = open(path->data, flags | O_CLOEXEC, 0666);
+        file = fd < 0 ? NULL : fdopen(fd, mode == 'o' ? "wb" : "r+b");
         if (!file && fd >= 0) close(fd);
     } else
 #endif
@@ -1385,7 +1394,8 @@ static FILE *open_binary(const Text *path, char mode, int update) {
     }
 #endif
     if (!file && fault_tags) {
-        if (code == ENOENT && mode == 'r') runtime_fault(FAULT_NOT_FOUND, "File not found.");
+        if (code == ENOENT && (mode == 'r' || mode == 't')) runtime_fault(FAULT_NOT_FOUND, "File not found.");
+        else if (code == EEXIST) runtime_fault(FAULT_IO, "File already exists.");
         else if (code == EACCES || code == EPERM || code == EISDIR)
             runtime_fault(FAULT_ACCESS, "File access denied.");
         else runtime_fault(FAULT_IO, "Cannot open file.");

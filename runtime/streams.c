@@ -1,11 +1,12 @@
-// GC_STREAM owns exactly one native stream. The managed FileStream keeps
-// its handle alive. No native operation retains a caller buffer.
+// The owning heap and each outstanding file operation hold a reference.
+// A worker touches the file state only, never the owner's collector links.
 typedef struct {
     Object object;
     const int64_t *layout;
     uint64_t class_tag;
+    atomic_size_t owners;
     FILE *file;
-    int64_t position;
+    int64_t position, append_start;
     int direction;
 } StreamHandle;
 
@@ -30,7 +31,28 @@ static int close_stream(StreamHandle *handle) {
 static void release_stream(Object *object) {
     // Collection cannot unwind through a pending exception. Explicit
     // disposal reports close errors while the caller can still handle them.
-    close_stream((StreamHandle *)object);
+    StreamHandle *handle = (StreamHandle *)object;
+    if (atomic_fetch_sub_explicit(&handle->owners, 1, memory_order_acq_rel) == 1) {
+        close_stream(handle);
+        free(handle);
+    }
+}
+
+// Only scalar slots are shared across heaps. The owner's properties and
+// the worker's cursor refer to the same retained backing allocation.
+static int64_t *stream_cursor(Array *array) {
+    if (!array || array->length != 3 || array->stride != sizeof(int64_t) || array->layout)
+        FAIL("invalid stream cursor");
+    return (int64_t *)array_storage(array)->data;
+}
+
+int32_t csxx_stream_busy(Array *array) {
+    return __atomic_load_n(stream_cursor(array) + 2, __ATOMIC_ACQUIRE) != 0;
+}
+
+void *csxx_stream_slot(Array *array, int32_t field) {
+    if ((uint32_t)field > 1) FAIL("invalid stream property");
+    return csxx_stream_busy(array) ? NULL : stream_cursor(array) + field;
 }
 
 void csxx_stream_close(void *value) {
@@ -38,15 +60,18 @@ void csxx_stream_close(void *value) {
 }
 
 void *csxx_stream_open(void *path, int32_t mode, uint64_t tag) {
-    if ((uint32_t)mode > 2) {
+    if ((uint32_t)mode > 7) {
         runtime_fault(FAULT_RANGE, "invalid stream mode");
         return NULL;
     }
-    FILE *file = open_binary(path, "rwo"[mode], mode == 1);
+    // OpenRead, Create, OpenWrite, CreateNew, Open, OpenOrCreate, Truncate, Append.
+    FILE *file = open_binary(path, "rwoxrpto"[mode], mode == 1 || mode >= 3);
     if (!file) return NULL;
     StreamHandle *handle = allocate(sizeof(StreamHandle), GC_STREAM);
+    atomic_init(&handle->owners, 1);
     handle->class_tag = tag;
     handle->file = file;
+    if (mode == 7) handle->append_start = -1;
     return handle;
 }
 
@@ -59,12 +84,17 @@ int64_t csxx_stream_length(void *value) {
         runtime_fault(FAULT_IO, "file stream requires a seekable file");
         return 0;
     }
+    if (handle->append_start < 0) handle->append_start = length;
     return length;
 }
 
 static int stream_position(StreamHandle *handle, int64_t pos, int direction) {
     if (!handle || !handle->file) {
         runtime_fault(FAULT_IO, "stream closed");
+        return 0;
+    }
+    if (pos < handle->append_start) {
+        runtime_fault(FAULT_IO, "cannot seek before the initial end of an append stream");
         return 0;
     }
     // C update streams require a positioning call when changing direction.

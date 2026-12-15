@@ -1,0 +1,6 @@
+using System;
+using System.Collections.Concurrent;
+
+using var queue = new BlockingCollection<int>(1);
+queue.Add(42);
+Console.WriteLine(queue.Take());

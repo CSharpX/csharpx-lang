@@ -25,8 +25,13 @@ impl<'a> Checker<'a> {
         let (op, ty) = match (name, args) {
             ("QueuePush", [value]) => {
                 values.push(self.expr(value)?);
-                (Builtin::QueuePush, Void)
+                (Builtin::QueuePush, self.definition.method.ret.clone())
             }
+            ("QueueLimit", [capacity]) => {
+                values.push(self.value_as(capacity, Int)?);
+                (Builtin::QueueLimit, Void)
+            }
+            ("QueueComplete", []) => (Builtin::QueueComplete, Void),
             ("QueuePop" | "QueuePeek", [arg]) => {
                 let Some(output) = self.argument(arg)? else {
                     bail!("{loc}: missing queue output parameter");
@@ -43,7 +48,8 @@ impl<'a> Checker<'a> {
                     Bool,
                 )
             }
-            ("QueueClear", []) => (Builtin::QueueClear, Void),
+            ("QueueClear", []) => (Builtin::QueueClear { dispose: false }, Void),
+            ("QueueDispose", []) => (Builtin::QueueClear { dispose: true }, Void),
             ("QueueSnapshot", []) => (Builtin::QueueSnapshot, self.definition.method.ret.clone()),
             _ => bail!("{loc}: invalid queue intrinsic '{name}'"),
         };

@@ -1,35 +1,37 @@
-//! Lower synchronous using into a local and a protected region before
+//! Lower using and await using into a local and a protected region before
 //! binding. Initializers run outside their own cleanup and inside earlier ones.
 use super::{Reader, parts};
-use crate::ast::{Expr, ExprKind as E, Loc, Stmt, StmtKind as S};
+use crate::ast::{Disposal, Expr, ExprKind as E, Loc, Stmt, StmtKind as S};
 use anyhow::{Result, ensure};
 use tree_sitter::Node;
 
 impl Reader<'_> {
-    pub(super) fn using_local(&self, node: Node) -> Result<S> {
+    pub(super) fn using_local(&self, node: Node, mode: Disposal) -> Result<S> {
         let S::Local(ty, name, init) = self.local(node)? else {
             anyhow::bail!(
                 "{}: error CSXX1003: using requires an initializer",
                 self.loc(node)
             );
         };
-        Ok(S::Using(ty, name, init))
+        Ok(S::Using(ty, name, init, mode))
     }
 
     pub(super) fn using_statement(&self, node: Node) -> Result<S> {
-        let [kw, _, resource, _, body] = parts(node)[..] else {
-            return Err(self.unsupported(node));
+        let (resource, body, mode) = match parts(node)[..] {
+            [kw, _, resource, _, body] if kw.kind() == "using" => (resource, body, Disposal::Sync),
+            [wait, kw, _, resource, _, body] if wait.kind() == "await" && kw.kind() == "using" => {
+                (resource, body, Disposal::Async)
+            }
+            _ => return Err(self.unsupported(node)),
         };
-        if kw.kind() != "using" {
-            return Err(self.unsupported(node));
-        }
         let kind = if resource.kind() == "variable_declaration" {
-            self.using_local(resource)?
+            self.using_local(resource, mode)?
         } else {
             S::Using(
                 None,
                 format!("#using{}", resource.start_byte()),
                 self.expr(resource)?,
+                mode,
             )
         };
         let decl = Stmt {
@@ -40,7 +42,7 @@ impl Reader<'_> {
     }
 }
 
-fn cleanup(loc: &Loc, name: &str, rest: Vec<Stmt>) -> Stmt {
+fn cleanup(loc: &Loc, name: &str, mode: Disposal, rest: Vec<Stmt>) -> Stmt {
     let expr = |kind| Expr {
         loc: loc.clone(),
         kind,
@@ -52,7 +54,11 @@ fn cleanup(loc: &Loc, name: &str, rest: Vec<Stmt>) -> Stmt {
     };
     let target = || Box::new(expr(E::Name(name.into())));
     let test = expr(E::Binary("!=".into(), target(), Box::new(expr(E::Null))));
-    let call = expr(E::Invoke(target(), "Dispose".into(), vec![]));
+    let invoke = |method: &str| expr(E::Invoke(target(), method.into(), vec![]));
+    let call = match mode {
+        Disposal::Sync => invoke("Dispose"),
+        Disposal::Async => expr(E::Unary("await".into(), Box::new(invoke("DisposeAsync")))),
+    };
     let guard = stmt(S::If(test, Box::new(stmt(S::Expr(call))), None));
     stmt(S::Try {
         body: Box::new(stmt(S::Block(rest))),
@@ -73,10 +79,10 @@ pub(super) fn scope(mut items: Vec<Stmt>) -> Result<Vec<Stmt>> {
                 items[i].loc
             );
             let rest = items.split_off(i + 1);
-            let S::Using(_, name, _) = &items[i].kind else {
+            let S::Using(_, name, _, mode) = &items[i].kind else {
                 unreachable!()
             };
-            items.push(cleanup(&items[i].loc, name, rest));
+            items.push(cleanup(&items[i].loc, name, *mode, rest));
         }
     }
     Ok(items)

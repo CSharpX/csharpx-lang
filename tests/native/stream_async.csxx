@@ -1,0 +1,79 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+var data = new byte[65543];
+for (int i = 0; i < data.Length; i++) data[i] = (byte)(i * 37);
+var canceled = new CancellationTokenSource();
+canceled.Cancel();
+
+await using (Stream file = File.Create("source.bin"))
+{
+    try { await file.WriteAsync(data, 0, 4, canceled.Token); return 1; }
+    catch (OperationCanceledException stop) {}
+    if (file.Position != 0 || file.Length != 0) return 2;
+    await file.WriteAsync(data, 1, data.Length - 2);
+    await file.FlushAsync();
+    if (file.Position != 65541 || file.Length != 65541) return 3;
+    file.Position = 0;
+    var back = new byte[data.Length];
+    var pending = file.ReadAsync(back, 1, back.Length - 1);
+    var both = await Task.WhenAll(pending, pending);
+    if (both[0] != 65541 || both[1] != both[0] || file.Position != 65541) return 4;
+    if (back[0] != 0 || back[65542] != 0) return 5;
+    for (int i = 1; i <= 65541; i++)
+        if (data[i] != back[i]) return 6;
+    if (await file.ReadAsync(back, 0, 1) != 0) return 7;
+}
+
+for (int pass = 0; pass < 6; pass++)
+{
+    await using var first = File.OpenRead("source.bin");
+    await using var second = File.Create("copy.bin");
+    using var memory = new MemoryStream(1);
+    memory.Position = 3;
+    var stop = new CancellationTokenSource();
+    await first.CopyToAsync(memory, 1009, stop.Token);
+    if (memory.Position != 65544 || memory.Length != 65544 || first.Position != 65541) return 8;
+    memory.Position = 3;
+    await memory.CopyToAsync(second, stop.Token);
+    if (memory.Position != 65544 || second.Length != 65541) return 9;
+    first.Position = 123;
+    second.Position = 123;
+    await first.CopyToAsync(second, 611);
+    second.Position = 65540;
+    if (second.ReadByte() != data[65541]) return 10;
+    await second.FlushAsync(stop.Token);
+    var bytes = memory.ToArray();
+    if (bytes[2] != 0 || bytes[3] != data[1] || bytes[65543] != data[65541]) return 11;
+}
+
+// Aliases on separate heaps share scalar storage. The owner may collect
+// the submitting job while the file worker still owns the cursor and handle.
+var shared = new byte[data.Length];
+var workers = new Task<int>[4];
+for (int i = 0; i < workers.Length; i++)
+{
+    int slot = i;
+    workers[i] = Task.Run(async () => {
+        await using var stream = File.OpenRead("copy.bin");
+        stream.Position = 16384 * slot;
+        int n = await stream.ReadAsync(shared, 16384 * slot, 16384);
+        await Task.Delay(1);
+        return n;
+    });
+}
+foreach (var n in await Task.WhenAll(workers))
+    if (n != 16384) return 12;
+for (int i = 0; i < 65536; i++)
+    if (shared[i] != data[i + 1]) return 13;
+
+// The only reference to each output is in a pending file operation.
+for (int n = 0; n < 16; n++)
+{
+    var output = File.Create("orphan-" + n);
+    output.WriteAsync(data, 0, data.Length);
+}
+Console.WriteLine("transfers OK");
+return 0;

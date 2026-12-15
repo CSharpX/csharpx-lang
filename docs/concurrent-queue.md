@@ -1,7 +1,7 @@
 # ConcurrentQueue<T>
 
 Use `System.Collections.Concurrent.ConcurrentQueue<T>` to share a FIFO queue
-between native workers. The 0.16 preview supports `byte`, `bool`, `int`,
+between native workers. The 0.17 preview supports `byte`, `bool`, `int`,
 `long`, `float`, `double`, enums and strings, including null strings.
 Array, task, struct and other class elements produce diagnostic `CSXX2027`.
 
@@ -63,8 +63,8 @@ successful read. Embedded NULs and UTF-16 lengths are preserved.
 Queue storage grows in blocks of 64 items. A drained queue may keep
 one empty block until `Clear` or final release. Queued storage is outside
 the managed heap figures reported by `CSXX_GC_STATS`. Budget for it
-separately and limit outstanding input in the application. There is no
-configurable capacity or backpressure. Exhausting native memory or the
+separately and limit outstanding input in the application. For a capacity limit use the
+[bounded collection](bounded-queue.md). Exhausting native memory or the
 signed 32-bit count limit is fatal. Snapshots hold the lock for the
 entire copy and need space for a second copy of the data.
 

@@ -109,4 +109,4 @@ async methods still cannot receive a task handle as a parameter or return
 a nested task directly. A synchronous helper can accept and return these
 handles on the same heap. Inside a worker, create the child tasks locally
 and await the winner there. General cross-thread handle capture, custom
-awaitables and asynchronous streams remain outside this preview.
+awaitables and async enumerables remain outside this preview. [Async stream transfers](streams.md#asynchronous-transfers) return ordinary tasks.

@@ -12,3 +12,18 @@ public sealed class ConcurrentQueue<T>
     public T[] ToArray();
     public void Clear();
 }
+
+public sealed class BlockingCollection<T> : System.IDisposable
+{
+    public BlockingCollection();
+    public BlockingCollection(int boundedCapacity);
+    public int BoundedCapacity { get; }
+    public int Count { get; }
+    public bool IsAddingCompleted { get; }
+    public bool IsCompleted { get; }
+    public bool TryAdd(T item);
+    public bool TryTake(out T item);
+    public void CompleteAdding();
+    public T[] ToArray();
+    public void Dispose();
+}

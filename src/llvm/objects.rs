@@ -22,10 +22,6 @@ impl Emitter {
         let name = class_name(class);
         let body = Type::Struct(name.to_owned());
         let tag = self.class_tags[name];
-        if crate::stdlib::is_queue(name) {
-            debug_assert!(constructor.is_none() && args.is_empty() && fields.is_empty());
-            return self.value(format_args!("call ptr @csxx_queue_new(i64 {tag})"));
-        }
         if class.shared_cell() {
             let [(0, field)] = fields else {
                 unreachable!("generated cell needs an initial value")
@@ -40,11 +36,16 @@ impl Emitter {
             }
             return object;
         }
-        let size = stride(&body);
-        let layout = self.reference_layout(&body);
-        let object = self.value(format_args!(
-            "call ptr @csxx_object(i64 {size}, ptr {layout}, i64 {tag})"
-        ));
+        let object = if crate::stdlib::is_queue(name) {
+            debug_assert!(fields.is_empty());
+            self.value(format_args!("call ptr @csxx_queue_new(i64 {tag})"))
+        } else {
+            let size = stride(&body);
+            let layout = self.reference_layout(&body);
+            self.value(format_args!(
+                "call ptr @csxx_object(i64 {size}, ptr {layout}, i64 {tag})"
+            ))
+        };
 
         // Constructor arguments may hold the only reference to an object.
         // Keep them and the unfinished instance alive until the call returns.
@@ -122,6 +123,25 @@ impl Emitter {
     }
 
     pub(super) fn field_address(&mut self, body: &Type, data: &str, field: usize) -> String {
+        // Stream.csxx starts with a private cursor followed by Position and
+        // Length. Their backing slots survive an async transfer independently
+        // of the owning instance, including through a Stream upcast.
+        if let Type::Struct(name) = body
+            && self.stream_classes.contains(name)
+            && matches!(field, 1 | 2)
+        {
+            let cursor = self.value(format_args!("load ptr, ptr {data}"));
+            let slot = self.value(format_args!(
+                "call ptr @csxx_stream_slot(ptr {cursor}, i32 {})",
+                field - 1
+            ));
+            self.check_null(
+                &slot,
+                "System.InvalidOperationException",
+                "Stream operation in progress.",
+            );
+            return slot;
+        }
         self.value(format_args!(
             "getelementptr {}, ptr {data}, i32 0, i32 {field}",
             ty(body)

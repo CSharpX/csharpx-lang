@@ -105,9 +105,9 @@ impl<'a> Reader<'a> {
                 if self.text(node).starts_with("using")
                     || self.text(node).starts_with("await using") =>
             {
-                "asynchronous automatic disposal is unsupported"
+                "expected a using declaration with one initialized resource"
             }
-            "using_statement" => "expected one disposable resource. await using is unsupported",
+            "using_statement" => "expected a using statement with one disposable resource",
             "array_rank_specifier" => "only rank one and two arrays are supported",
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
@@ -384,7 +384,10 @@ impl<'a> Reader<'a> {
             },
             "local_declaration_statement" => match parts(node).as_slice() {
                 [decl, _] if decl.kind() == "variable_declaration" => self.local(*decl)?,
-                [kw, decl, _] if kw.kind() == "using" => self.using_local(*decl)?,
+                [kw, decl, _] if kw.kind() == "using" => self.using_local(*decl, Disposal::Sync)?,
+                [wait, kw, decl, _] if wait.kind() == "await" && kw.kind() == "using" => {
+                    self.using_local(*decl, Disposal::Async)?
+                }
                 _ => return Err(self.unsupported(node)),
             },
             "expression_statement" => match parts(node).as_slice() {
@@ -1208,7 +1211,7 @@ mod tests {
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:X}";"#, "interpolation format"),
-            ("await using var a = new File();", "automatic disposal"),
+            ("await using File a = x, b = y;", "one local at a time"),
             ("int Sum() => 1;", "local functions"),
             ("await foreach (var n in xs) {}", "await foreach"),
         ] {

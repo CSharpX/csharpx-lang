@@ -30,11 +30,13 @@ declare void @csxx_shared_write_text(ptr, ptr)
 declare i32 @csxx_array_equal(ptr, ptr)
 declare ptr @csxx_queue_new(i64)
 declare i32 @csxx_queue_equal(ptr, ptr)
-declare i32 @csxx_queue_count(ptr)
+declare i32 @csxx_queue_query(ptr, i32)
+declare void @csxx_queue_limit(ptr, i32)
+declare i32 @csxx_queue_complete(ptr)
 declare ptr @csxx_queue_snapshot(ptr, i64, ptr)
-declare void @csxx_queue_push(ptr, i64, i32)
+declare i32 @csxx_queue_push(ptr, i64, i32)
 declare i32 @csxx_queue_read(ptr, i32, ptr)
-declare void @csxx_queue_clear(ptr)
+declare void @csxx_queue_clear(ptr, i32)
 declare ptr @csxx_task_start_shared(ptr, i32, ptr, i64, i64, i64, i32)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
 declare ptr @csxx_task_start(ptr, i32, ptr, i64, i32)
@@ -67,6 +69,10 @@ declare ptr @csxx_read_bytes(ptr)
 declare void @csxx_write_bytes(ptr, ptr)
 declare ptr @csxx_stream_open(ptr, i32, i64)
 declare i64 @csxx_stream_length(ptr)
+declare ptr @csxx_stream_slot(ptr, i32)
+declare i32 @csxx_stream_busy(ptr)
+declare ptr @csxx_stream_completed(i32, ptr, i64)
+declare ptr @csxx_stream_transfer(i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32, ptr, i64)
 declare i32 @csxx_stream_read(ptr, ptr, i32, i32, i64)
 declare void @csxx_stream_write(ptr, ptr, i32, i32, i64)
 declare void @csxx_stream_flush(ptr)
@@ -127,6 +133,21 @@ impl Emitter {
                 ))
             }
             _ => unreachable!("non-printable type"),
+        }
+    }
+
+    fn check_queue_disposed(&mut self, receiver: &Type, status: &str, snapshot: bool) {
+        if matches!(receiver, Type::Class(name) if crate::stdlib::is_blocking_collection(name)) {
+            let disposed = if snapshot {
+                self.value(format_args!("icmp eq ptr {status}, null"))
+            } else {
+                self.value(format_args!("icmp eq i32 {status}, -2"))
+            };
+            self.fault_if(
+                &disposed,
+                "System.ObjectDisposedException",
+                "BlockingCollection was disposed",
+            );
         }
     }
 
@@ -330,17 +351,35 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
             }
             Interlocked(op) => self.interlocked(op, &t, &values),
-            QueueCount => {
+            QueueQuery(property) => {
                 self.check_receiver(&values[0]);
-                let count = self.value(format_args!(
-                    "call i32 @csxx_queue_count(ptr {})",
+                let status = self.value(format_args!(
+                    "call i32 @csxx_queue_query(ptr {}, i32 {})",
+                    values[0], property as i32
+                ));
+                self.check_queue_disposed(&args[0].ty, &status, false);
+                match (*result == Type::Bool, property) {
+                    (false, _) => status,
+                    (true, crate::hir::QueueProperty::Count) => {
+                        self.value(format_args!("icmp eq i32 {status}, 0"))
+                    }
+                    (true, _) => self.value(format_args!("icmp ne i32 {status}, 0")),
+                }
+            }
+            QueueLimit => {
+                self.line(format_args!(
+                    "call void @csxx_queue_limit(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            QueueComplete => {
+                let status = self.value(format_args!(
+                    "call i32 @csxx_queue_complete(ptr {})",
                     values[0]
                 ));
-                if *result == Type::Bool {
-                    self.value(format_args!("icmp eq i32 {count}, 0"))
-                } else {
-                    count
-                }
+                self.check_queue_disposed(&args[0].ty, &status, false);
+                String::new()
             }
             QueueSnapshot => {
                 let Type::Array(item) = result else {
@@ -348,24 +387,38 @@ impl Emitter {
                 };
                 let stride = super::stride(item);
                 let layout = self.reference_layout(item);
-                self.value(format_args!(
+                let snapshot = self.value(format_args!(
                     "call ptr @csxx_queue_snapshot(ptr {}, i64 {stride}, ptr {layout})",
                     values[0]
-                ))
+                ));
+                self.check_queue_disposed(&args[0].ty, &snapshot, true);
+                snapshot
             }
             QueuePush => {
                 let bits = self.pack(&args[1].ty, values[1].clone());
                 let text = i32::from(args[1].ty == Type::String);
-                self.line(format_args!(
-                    "call void @csxx_queue_push(ptr {}, i64 {bits}, i32 {text})",
+                let status = self.value(format_args!(
+                    "call i32 @csxx_queue_push(ptr {}, i64 {bits}, i32 {text})",
                     values[0]
                 ));
-                String::new()
+                if *result == Type::Bool {
+                    self.check_queue_disposed(&args[0].ty, &status, false);
+                    let closed = self.value(format_args!("icmp eq i32 {status}, -1"));
+                    self.fault_if(
+                        &closed,
+                        "System.InvalidOperationException",
+                        "Adding was completed",
+                    );
+                    self.value(format_args!("icmp ne i32 {status}, 0"))
+                } else {
+                    String::new()
+                }
             }
-            QueueClear => {
+            QueueClear { dispose } => {
                 self.line(format_args!(
-                    "call void @csxx_queue_clear(ptr {})",
-                    values[0]
+                    "call void @csxx_queue_clear(ptr {}, i32 {})",
+                    values[0],
+                    i32::from(dispose)
                 ));
                 String::new()
             }
@@ -381,6 +434,7 @@ impl Emitter {
                     "call i32 @csxx_queue_read(ptr {}, i32 {take}, ptr {slot})",
                     values[0]
                 ));
+                self.check_queue_disposed(&args[0].ty, &flag, false);
                 let bits = self.value(format_args!("load i64, ptr {slot}"));
                 let item_value = self.unpack(item, bits);
                 if self.shared_references && item.shareable_element() {
@@ -426,6 +480,36 @@ impl Emitter {
             }
             ReadLine => self.value("call ptr @csxx_read_line()"),
             ReadBytes => self.value(format_args!("call ptr @csxx_read_bytes(ptr {})", values[0])),
+            StreamBusy => {
+                let busy = self.value(format_args!(
+                    "call i32 @csxx_stream_busy(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {busy}, 0"))
+            }
+            StreamTransfer | StreamCompleted => {
+                let function = if matches!(op, StreamCompleted) {
+                    "completed"
+                } else {
+                    "transfer"
+                };
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let params = args
+                    .iter()
+                    .zip(&values)
+                    .map(|(a, v)| format!("{} {v}", ty(&a.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let task = self.value(format_args!(
+                    "call ptr @csxx_stream_{function}({params}, i64 {canceled})"
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
             StreamOpen => {
                 let tag = self.class_tags[crate::stdlib::STREAM_HANDLE];
                 self.value(format_args!(

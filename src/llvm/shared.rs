@@ -51,9 +51,13 @@ impl Emitter {
 
     fn atomic_access(&self, e: &Expr) -> bool {
         match &e.kind {
-            ExprKind::ObjectField(obj, _) => obj.ty.shared_cell(),
+            ExprKind::ObjectField(obj, field) => {
+                obj.ty.shared_cell()
+                    || matches!(&obj.ty, Type::Class(class) if self.stream_classes.contains(class) && matches!(field, 1 | 2))
+            }
             ExprKind::Index(..) | ExprKind::Cell(..) => {
-                self.shared_arrays && e.ty.shareable_element()
+                (self.shared_arrays && e.ty.shareable_element())
+                    || (!self.stream_classes.is_empty() && e.ty == Type::Byte)
             }
             ExprKind::Deref(_) => self.shared_references && e.ty.shareable_element(),
             _ => false,

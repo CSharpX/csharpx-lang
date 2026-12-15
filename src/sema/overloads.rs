@@ -147,6 +147,14 @@ impl<'a> Checker<'a> {
         args: &[ast::Expr],
         explicit: Option<&[Type]>,
     ) -> Result<(usize, &'a Method, Vec<Expr>)> {
+        if crate::stdlib::is_blocking_collection(class)
+            && (matches!(name, "Add" | "Take" | "GetConsumingEnumerable")
+                || matches!(name, "TryAdd" | "TryTake") && args.len() > 1)
+        {
+            bail!(
+                "{loc}: error CSXX2008: blocking or timed BlockingCollection<T>.{name} is unsupported. Use TryAdd(item) or TryTake(out item) without a timeout to avoid blocking a worker"
+            );
+        }
         let label = || {
             let mut text = method_label(class, name);
             if let Some(parameters) = explicit {
@@ -240,7 +248,27 @@ impl<'a> Checker<'a> {
         // nested calls, indexers, ref/out and every other supported expression.
         let values = args
             .iter()
-            .map(|arg| self.argument(arg))
+            .enumerate()
+            .map(|(i, arg)| {
+                // A scalar overload (e.g. MemoryStream(int)) cannot receive
+                // a collection. All remaining targets must agree on byte[]
+                // without using the literal contents to choose an overload.
+                let mut targets = candidates
+                    .iter()
+                    .filter(|c| receiver.accepts(c.method))
+                    .map(|c| &c.method.params[i].1)
+                    .filter(|ty| !ty.numeric() && !matches!(ty, Bool | Type::Enum(_)));
+                if matches!(arg.qualifier, Some(ast::Qualifier::Collection))
+                    && templates.is_empty()
+                    && let Some(ty @ Type::Array(item)) = targets.next()
+                    && **item == Byte
+                    && targets.all(|other| other == ty)
+                {
+                    self.value_as(arg, ty.clone()).map(Some)
+                } else {
+                    self.argument(arg)
+                }
+            })
             .collect::<Result<Vec<_>>>()?;
         if !templates.is_empty() {
             let actual: Vec<_> = values

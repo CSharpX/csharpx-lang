@@ -130,7 +130,7 @@ example](../examples/Probe/Program.csxx) uses the same pattern with real GETs.
 | `string` | A mutable binding holds synchronized UTF-8 bytes. A read builds a string on the reader's heap. Null, empty and embedded NULs are distinct. |
 | Vectors and rectangular arrays of those scalars | Element updates share one backing allocation. The binding cannot be reassigned or passed by reference. |
 | `CancellationToken` and `CancellationTokenSource` | Each job has a local wrapper. Capturing the source also grants the worker permission to call `Cancel()`. The binding cannot be reassigned. |
-| [`ConcurrentQueue<T>`](concurrent-queue.md) | Each worker receives a wrapper over the same native queue. The binding cannot be reassigned. |
+| [`ConcurrentQueue<T>`](concurrent-queue.md) and [`BlockingCollection<T>`](bounded-queue.md) | Each worker receives a wrapper over the same native queue. The binding cannot be reassigned. |
 | Local `Action` or `Func<TResult>` passed directly to `Task.Run` | Initialize it with a single parameterless lambda in the same method and leave it unchanged. The compiler generates a worker entry using those same bindings. |
 
 Immutable scalar and string inputs can be copied at launch. Mutable captures
@@ -300,7 +300,7 @@ application throughput or the latency of network requests.
 - A named async method receives at most 64 arguments. It copies `bool`, `byte`, `int`, `long`,
   `float`, `double`, enums, nullable strings and `CancellationToken` values.
   A string is copied by byte length, including embedded NULs. An explicit
-  `ConcurrentQueue<T>` argument shares the queue. Other mutable objects, arrays, tasks, struct
+  `ConcurrentQueue<T>` or `BlockingCollection<T>` argument shares the queue. Other mutable objects, arrays, tasks, struct
   arguments, `ref`, `out` and pointers are invalid as explicit async inputs.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
   job finishes, the waiting thread takes ownership of the reachable graph.

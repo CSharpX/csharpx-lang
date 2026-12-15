@@ -188,7 +188,9 @@ impl<'a> Rewrite<'a> {
                     self.stmt(item)?;
                 }
             }
-            S::Local(ty, name, init) | S::Using(ty, name, init) | S::ForEach(ty, name, init, _) => {
+            S::Local(ty, name, init)
+            | S::Using(ty, name, init, _)
+            | S::ForEach(ty, name, init, _) => {
                 self.binding(&stmt.loc, name)?;
                 if let Some(t) = ty {
                     self.ty(&stmt.loc, t)?;

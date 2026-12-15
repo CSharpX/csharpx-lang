@@ -1,0 +1,4 @@
+using System.Collections.Concurrent;
+
+var queue = new BlockingCollection<byte>(2);
+queue.TryTake(out int item);

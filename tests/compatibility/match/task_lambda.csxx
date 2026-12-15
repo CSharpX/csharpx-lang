@@ -1,0 +1,9 @@
+using System.Threading.Tasks;
+
+System.Console.WriteLine(await Task.Run(() => 42));
+System.Console.WriteLine(await Task.Run(static () => Worker.Double(21)));
+
+static class Worker
+{
+    public static int Double(int n) => n * 2;
+}

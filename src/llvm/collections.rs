@@ -26,6 +26,24 @@ impl Emitter {
             self.check_receiver(&object);
             let old = self.invoke(*get, &target.ty, Some(&object), vec![key.clone()]);
             self.gc.hold(&target.ty, &old);
+            if op == "??" {
+                let flag = self.value(format_args!("icmp eq ptr {old}, null"));
+                return self.select_branch(
+                    &flag,
+                    &target.ty,
+                    |ir| {
+                        let new = ir.expr(value);
+                        ir.invoke(
+                            *set,
+                            &Type::Void,
+                            Some(&object),
+                            vec![key, format!("ptr {new}")],
+                        );
+                        new
+                    },
+                    |_| old,
+                );
+            }
             let new = self.binary(op, &target.ty, old.clone(), value);
             self.gc.hold(&target.ty, &new);
             (new, Some(old))
@@ -115,11 +133,15 @@ impl Emitter {
                 let hi = self.value(format_args!("lshr i32 {product}, 16"));
                 self.value(format_args!("xor i32 {product}, {hi}"))
             }
-            Type::Task(_) | Type::String | Type::Class(_) | Type::Array(_) | Type::Null => self
-                .value(format_args!(
-                    "call i32 @csxx_hash(ptr {v}, i32 {})",
-                    i32::from(nested)
-                )),
+            Type::Task(_)
+            | Type::String
+            | Type::Class(_)
+            | Type::Array(_)
+            | Type::Matrix(_)
+            | Type::Null => self.value(format_args!(
+                "call i32 @csxx_hash(ptr {v}, i32 {})",
+                i32::from(nested)
+            )),
             Type::Struct(name) => {
                 let mut hash = "2166136261".to_owned();
                 for (index, field) in self.field_types[name].clone().iter().enumerate() {
@@ -130,7 +152,11 @@ impl Emitter {
                 }
                 hash
             }
-            Type::Void | Type::Generic(..) | Type::Pointer(_) | Type::ByRef(..) => {
+            Type::Void
+            | Type::Annotated(_)
+            | Type::Generic(..)
+            | Type::Pointer(_)
+            | Type::ByRef(..) => {
                 unreachable!("invalid dictionary key type")
             }
         }

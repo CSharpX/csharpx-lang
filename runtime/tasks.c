@@ -4,12 +4,58 @@
 #ifdef _WIN32
 #include <process.h>
 typedef HANDLE TaskThread;
+typedef CONDITION_VARIABLE TaskCondition;
+static SRWLOCK pool_lock = SRWLOCK_INIT;
+static TaskCondition work = CONDITION_VARIABLE_INIT, space = CONDITION_VARIABLE_INIT;
+static void lock_pool(void) { AcquireSRWLockExclusive(&pool_lock); }
+static void unlock_pool(void) { ReleaseSRWLockExclusive(&pool_lock); }
+static void init_condition(TaskCondition *condition) { InitializeConditionVariable(condition); }
+static void drop_condition(TaskCondition *condition) { (void)condition; }
+static void wake_one(TaskCondition *condition) { WakeConditionVariable(condition); }
+static void wake_all(TaskCondition *condition) { WakeAllConditionVariable(condition); }
+
+static void wait_for(TaskCondition *condition) {
+    if (!SleepConditionVariableSRW(condition, &pool_lock, INFINITE, 0))
+        FAIL("cannot wait for task");
+}
+
+static int wait_for_space(void) {
+    if (SleepConditionVariableSRW(&space, &pool_lock, 5000, 0)) return 1;
+    if (GetLastError() == ERROR_TIMEOUT) return 0;
+    FAIL("cannot wait for task capacity");
+}
 #else
 typedef pthread_t TaskThread;
+typedef pthread_cond_t TaskCondition;
+static pthread_mutex_t pool_lock = PTHREAD_MUTEX_INITIALIZER;
+static TaskCondition work = PTHREAD_COND_INITIALIZER, space = PTHREAD_COND_INITIALIZER;
+static void lock_pool(void) { pthread_mutex_lock(&pool_lock); }
+static void unlock_pool(void) { pthread_mutex_unlock(&pool_lock); }
+static void init_condition(TaskCondition *condition) {
+    if (pthread_cond_init(condition, NULL)) FAIL("cannot initialize task condition");
+}
+static void drop_condition(TaskCondition *condition) { pthread_cond_destroy(condition); }
+static void wake_one(TaskCondition *condition) { pthread_cond_signal(condition); }
+static void wake_all(TaskCondition *condition) { pthread_cond_broadcast(condition); }
+
+static void wait_for(TaskCondition *condition) {
+    if (pthread_cond_wait(condition, &pool_lock)) FAIL("cannot wait for task");
+}
+
+static int wait_for_space(void) {
+    struct timespec deadline;
+    if (clock_gettime(CLOCK_REALTIME, &deadline)) FAIL("cannot read clock");
+    deadline.tv_sec += 5;
+    int status = pthread_cond_timedwait(&space, &pool_lock, &deadline);
+    if (status == ETIMEDOUT) return 0;
+    if (status) FAIL("cannot wait for task capacity");
+    return 1;
+}
 #endif
 
-enum { MAX_WORKERS = 128, MAX_TASK_ARGS = 64 };
+enum { MAX_WORKERS = 128, MAX_BACKLOG = 128, MAX_TASK_ARGS = 64 };
 static atomic_int active_workers;
+static _Thread_local int in_worker;
 typedef uint64_t (*TaskEntry)(const uint64_t *);
 
 // Cancellation shares only these atomics. Each managed wrapper owns one
@@ -33,6 +79,8 @@ _Static_assert(offsetof(CancelToken, class_tag) == offsetof(Instance, class_tag)
 
 #ifdef CSXX_TEST_TASKS
 static atomic_size_t live_cancel_states;
+static atomic_size_t live_jobs;
+static atomic_int blocked_submissions;
 #endif
 
 void *csxx_cancel_new(uint64_t class_tag) {
@@ -74,7 +122,9 @@ static void release_token(Object *object) {
     }
 }
 
-typedef struct {
+typedef struct Job {
+    struct Job *next;
+    TaskCondition done;
     TaskEntry entry;
     atomic_int ready;
     int stress, result_ref;
@@ -89,12 +139,15 @@ typedef struct {
 
 typedef struct {
     Object object;
-    TaskThread thread;
     Job *job; // NULL once joined. Only the owner reads or writes the cache.
     int result_ref;
     uint64_t result;
     void *error;
 } Task;
+
+static int task_ready(const Job *job) {
+    return !job || atomic_load_explicit(&job->ready, memory_order_acquire);
+}
 
 // Moving only a root would leave its children in the wrong heap. Join before
 // touching any job output, then splice the entire graph into the owner's heap
@@ -102,13 +155,12 @@ typedef struct {
 static Object *join_task(Task *task, Object *next, int keep) {
     Job *job = task->job;
     if (!job) return next;
-#ifdef _WIN32
-    if (WaitForSingleObject(task->thread, INFINITE) != WAIT_OBJECT_0 ||
-        !CloseHandle(task->thread))
-        FAIL("cannot join task");
-#else
-    if (pthread_join(task->thread, NULL)) FAIL("cannot join task");
-#endif
+    if (!task_ready(job)) {
+        lock_pool();
+        while (!task_ready(job)) wait_for(&job->done);
+        unlock_pool();
+    }
+    drop_condition(&job->done);
     if (job->tail) {
         job->tail->next = next;
         next = job->objects;
@@ -124,15 +176,14 @@ static Object *join_task(Task *task, Object *next, int keep) {
     }
     task->job = NULL;
     free(job);
+#ifdef CSXX_TEST_TASKS
+    atomic_fetch_sub(&live_jobs, 1);
+#endif
     return next;
 }
 
 static Object *discard_task(Object *object, Object *next) {
     return join_task((Task *)object, next, 0);
-}
-
-static int task_ready(const Job *job) {
-    return !job || atomic_load_explicit(&job->ready, memory_order_acquire);
 }
 
 static void mark_task(Object *object) {
@@ -146,12 +197,7 @@ static void mark_task(Object *object) {
     if (task->result_ref) mark((Object *)(uintptr_t)task->result);
 }
 
-#ifdef _WIN32
-static unsigned __stdcall run_task(void *context) {
-#else
-static void *run_task(void *context) {
-#endif
-    Job *job = context;
+static void run_task(Job *job) {
     // Set up a fresh TLS heap without registering a process exit handler.
     heap = job->objects;
     bytes = peak = job->bytes;
@@ -167,9 +213,104 @@ static void *run_task(void *context) {
     job->objects = heap;
     job->bytes = bytes;
     for (Object *object = heap; object; object = object->next) job->tail = object;
-    atomic_fetch_sub(&active_workers, 1);
-    atomic_store_explicit(&job->ready, 1, memory_order_release);
+
+    // A worker can run unrelated jobs. Detach the surviving graph and clear
+    // every thread-local GC and exception slot before publishing completion.
+    heap = pending = NULL;
+    bytes = peak = collections = reclaimed = threshold = 0;
+    stress = stats = csxx_gc_due = 0;
+    csxx_pending = NULL;
+}
+
+// All queue operations hold pool_lock. A worker releases it before executing
+// user code, collecting a heap or waiting on another task.
+static struct {
+    TaskThread threads[MAX_WORKERS];
+    int count, queued, stopping;
+    Job *head, *tail;
+} pool;
+
+#ifdef _WIN32
+static unsigned __stdcall pool_worker(void *context) {
+#else
+static void *pool_worker(void *context) {
+#endif
+    (void)context;
+    in_worker = 1;
+    lock_pool();
+    for (;;) {
+        while (!pool.head && !pool.stopping) wait_for(&work);
+        if (!pool.head) break;
+        Job *job = pool.head;
+        pool.head = job->next;
+        if (!pool.head) pool.tail = NULL;
+        job->next = NULL;
+        --pool.queued;
+        ++active_workers;
+        unlock_pool();
+        run_task(job);
+        lock_pool();
+        --active_workers;
+        if (pool.queued >= MAX_BACKLOG) wake_one(&space);
+        // Signal while holding the lock. The release store must be our last
+        // access to the job. Its owner can immediately observe it and free it.
+        wake_one(&job->done);
+        atomic_store_explicit(&job->ready, 1, memory_order_release);
+    }
+    unlock_pool();
     return 0;
+}
+
+static void schedule(Job *job) {
+    lock_pool();
+    if (pool.stopping) FAIL("cannot submit a task after shutdown");
+    // Every nested submission must have a runnable thread. Queuing children
+    // behind a full pool of parents waiting for them would deadlock.
+    if (in_worker && active_workers + pool.queued >= MAX_WORKERS)
+        FAIL("too many active tasks (limit 128)");
+    while (active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG) {
+#ifdef CSXX_TEST_TASKS
+        ++blocked_submissions;
+#endif
+        if (!wait_for_space() && active_workers + pool.queued >= MAX_WORKERS + MAX_BACKLOG)
+            FAIL("task queue remained full for 5 seconds");
+    }
+    if (pool.tail) pool.tail->next = job;
+    else pool.head = job;
+    pool.tail = job;
+    ++pool.queued;
+
+    // Grow lazily so a sequence of short, awaited calls uses one thread.
+    if (pool.count < MAX_WORKERS && pool.count < active_workers + pool.queued) {
+        TaskThread *thread = &pool.threads[pool.count++];
+#ifdef _WIN32
+        *thread = (HANDLE)_beginthreadex(NULL, 0, pool_worker, NULL, 0, NULL);
+        if (!*thread) FAIL("cannot start task");
+#else
+        if (pthread_create(thread, NULL, pool_worker, NULL)) FAIL("cannot start task");
+#endif
+    } else {
+        wake_one(&work);
+    }
+    unlock_pool();
+}
+
+static void shutdown_tasks(void) {
+    // All handles and their descendants have been drained by release_heap.
+    lock_pool();
+    pool.stopping = 1;
+    wake_all(&work);
+    unlock_pool();
+    for (int i = 0; i < pool.count; ++i) {
+#ifdef _WIN32
+        if (WaitForSingleObject(pool.threads[i], INFINITE) != WAIT_OBJECT_0 ||
+            !CloseHandle(pool.threads[i]))
+            FAIL("cannot join task worker");
+#else
+        if (pthread_join(pool.threads[i], NULL)) FAIL("cannot join task worker");
+#endif
+    }
+    pool.count = 0;
 }
 
 static void *job_allocate(Job *job, size_t size, uint16_t kind) {
@@ -217,16 +358,18 @@ void *csxx_task_start_tokens(TaskEntry entry, int32_t argc, const uint64_t *args
         (text_mask & token_mask) ||
         (argc < MAX_TASK_ARGS && ((text_mask | token_mask) >> argc)))
         FAIL("invalid task arguments");
-    if (atomic_fetch_add(&active_workers, 1) >= MAX_WORKERS)
-        FAIL("too many active tasks (limit 128)");
     Task *task = allocate(sizeof(Task), GC_TASK);
     Job *job = calloc(1, sizeof(Job) + (size_t)argc * sizeof(uint64_t));
     if (!job) FAIL("out of memory");
+#ifdef CSXX_TEST_TASKS
+    atomic_fetch_add(&live_jobs, 1);
+#endif
     task->job = job;
     job->entry = entry;
     job->stress = stress;
     job->result_ref = result_ref;
     atomic_init(&job->ready, 0);
+    init_condition(&job->done);
     for (int32_t i = 0; i < argc; ++i) {
         uint64_t bit = UINT64_C(1) << i;
         if (text_mask & bit)
@@ -238,11 +381,8 @@ void *csxx_task_start_tokens(TaskEntry entry, int32_t argc, const uint64_t *args
     }
 #ifdef _WIN32
     init_streams();
-    task->thread = (HANDLE)_beginthreadex(NULL, 0, run_task, job, 0, NULL);
-    if (!task->thread) FAIL("cannot start task");
-#else
-    if (pthread_create(&task->thread, NULL, run_task, job)) FAIL("cannot start task");
 #endif
+    schedule(job);
     // The handle is small but an abandoned job may retain an entire heap.
     // Ask for collection at the next compiler-inserted safepoint.
     csxx_gc_due = 1;

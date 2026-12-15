@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.8 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.11 preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -61,6 +61,10 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `ref` and `out` | `ptr` | Address of caller storage, valid through the call |
 | Local pointers | `ptr` | Non-escaping address of mutable scalar storage in an unsafe block |
 
+[Switch and pattern lowering](../src/parser/choices.rs) binds the input to a private slot and compiles ordered guards as short-circuit checks. The [branch emitter](../src/llvm/choices.rs) evaluates one alternative, restores the incoming temporary root set at each edge and merges the result using a typed `phi`. A `do` loop sends `continue` to the test. Its definite assignment pass joins breaks with the false edge after the first iteration.
+
+Rectangular arrays retain both dimensions even when the flattened count is zero. The runtime validates the product in 64 bits and each coordinate separately. The row-major data area uses the same element tracing map as a vector.
+
 The emitter asks LLVM for the target stride of array elements. The runtime checks this stride and the index before returning a slot. Compound assignments evaluate a slot address once, then load, compute and store. Strings use byte counts for I/O and UTF-16 code unit counts for `Length`. Repeated use of a literal shares one read-only object. Each native thread uses a private nonmoving mark-and-sweep heap for dynamic strings, arrays, task handles and class instances.
 
 [Object creation](../src/llvm/objects.rs) evaluates arguments in order, allocates a zero-filled instance, passes the receiver to its constructor and applies any object initializer. The receiver occupies the first parameter slot of every instance method. The emitter retains the receiver and any live arguments across calls that may collect. Auto-properties use field storage. The [checker](../src/sema/objects.rs) enforces access and assignment rules before emission.
@@ -89,11 +93,11 @@ The [native scanner](../runtime/json.c) validates a complete UTF-8 value and cou
 
 The [type checker](../src/sema/tasks.rs) checks the body of `async Task<T>` as returning `T` while callers receive an opaque task handle. The [LLVM backend](../src/llvm/tasks.rs) generates a launcher and worker entry per target. The launcher evaluates arguments once and passes 64-bit slots plus a string mask to the [native task runtime](../runtime/tasks.c). The runtime copies string bytes before starting the worker. Its initial GC parent frame is null.
 
-The heap list, mark worklist, allocation counters, collection flag and pending exception are thread-local. A worker collects its heap with its result or pending exception rooted before publishing completion. The owner joins the OS thread before attaching the surviving graph to its own heap. Reachable task handles trace cached references and exceptions. A GC poll may join finished workers and must join unreachable workers before disposing of their heaps. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
+The heap list, mark worklist, allocation counters, collection flag and pending exception are thread-local. A worker collects its heap with its result or pending exception rooted before publishing completion. The worker detaches the surviving graph from its thread-local state before publication. The owner waits for completion before attaching that graph to its own heap. Pool threads can then run unrelated jobs without inheriting managed state. Reachable task handles trace cached references and exceptions. A GC poll can adopt completed results and must wait for unreachable jobs before disposing of their heaps. No collector walks another running thread's root frames. `CSXX_GC_STATS` reports the initial heap including transferred results and excludes private worker allocation peaks.
 
 Cancellation is the one explicit shared signal. The caller owns the mutable source. Each managed token wrapper holds one reference to a native state containing an atomic reference count and an atomic flag. A second parameter mask identifies tokens. The launcher retains each state before starting a worker and places a wrapper on the worker heap. Each collector releases its wrapper independently. A release store publishes cancellation and acquire loads observe it. The state never points into a managed heap.
 
-Native threads use pthreads on Unix and `_beginthreadex` on Windows. The process-wide active count and object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers an exit handler that runs after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
+Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-wide lock protects the worker queue and capacity. Native threads are joined at normal shutdown. Object identities use atomics. Console calls use stream locks. The Unix HTTP implementation initializes libcurl before workers can run and registers an exit handler that runs after all normal joins. Blocking transport calls use independent request handles. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
 ## Text and HTTP
 
@@ -102,6 +106,8 @@ The [native text operations](../runtime/csxx.c) search the UTF-8 byte representa
 The [HTTP library](../stdlib/Http.csxx) validates requests and translates native failures into catchable exceptions. A private compiler operation passes the method, URL, payload, media type and timeout to the [transport](../runtime/http.c). It returns a managed three-element array containing a status and body or an error message. Once headers and body have been read, the transport closes its request handles. A client holds configuration between calls. The current implementation opens a new native session per request.
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
+
+The [loopback listener](http-server.md) has a separate [socket transport](../runtime/listener.c) linked on demand. A managed handle owns the server and at most one accepted connection. Its finalizer closes any remaining sockets. A response must match the active request identifier. The [native API example](../examples/Api/Program.csxx) exercises JSON requests and routes in the clean SDK verification.
 
 ## Collections and overloads
 
@@ -115,7 +121,9 @@ Lists double their backing array on demand. Appending is amortized constant time
 
 ## Measuring performance
 
-The [request log workload](../benchmarks/workload) compares native CSharpX, Rust and .NET Native AOT executables on deterministic input. It verifies every output before reporting startup, complete-process throughput, maximum resident set size and executable size. Run `python3 benchmarks/workload.py --rows 100000 --rounds 12 --output results.json` on macOS or Linux with the benchmark prerequisites. The [first measurements](../benchmarks/results/README.md) describe one machine and one workload.
+The [runtime notes](performance.md) cover input buffering, integer decoding, ASCII handling and bounded small-object reuse. The [worker benchmark](tasks.md#measure-worker-reuse) measures scheduling overhead separately.
+
+The [request log workload](../benchmarks/workload) compares native CSharpX, Rust and .NET Native AOT executables on deterministic input. It verifies every output before reporting startup, complete-process throughput, maximum resident set size and executable size. Run `python3 benchmarks/workload.py --rows 100000 --rounds 12 --output results.json` on macOS or Linux with the benchmark prerequisites. The [measurements](../benchmarks/results/README.md) describe one machine and one workload.
 
 
 Run `python3 benchmarks/compare.py`. The [benchmark](../benchmarks/compare.py) builds the CSharpX and Rust programs, then counts primes up to one million using the same trial division algorithm. Each executable runs three warm-ups and 20 timed trials in alternating order. Every run must print `78498`. The script reports median and range from process startup through exit, including output and excluding compilation. It uses Clang `-O2` and rustc `-C opt-level=2`.
@@ -124,16 +132,16 @@ This workload exercises integer loops, branches and remainders. Use the log work
 
 ## Roadmap
 
-The 0.8 preview is an implementation milestone. The last column records work that remains open.
+The 0.11 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Strings, arrays, structs, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, vectors, rectangular arrays, structs, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | Explicit exceptions, typed handlers, rethrow, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
-| I/O | UTF-8 files, arguments, standard streams, synchronous and worker-backed GET and POST | Streaming, nonblocking transport and recoverable file errors |
+| Control flow | Pattern tests, switch, conditional access, explicit exceptions, cleanup, `ref` and `out` arguments | Recoverable runtime faults, exception filters and stack traces |
+| I/O | UTF-8 files, arguments, standard streams, GET and POST clients and a loopback JSON server | Streaming, nonblocking transport and recoverable file errors |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
-| Concurrency | Static async methods, blocking await, isolated workers, cooperative cancellation, task results and exceptions | Continuations, pooling, cancellable HTTP and shared-state synchronization |
+| Concurrency | Static async methods, blocking await, pooled isolated workers, cooperative cancellation, task results and exceptions | Continuations, cancellable HTTP and shared-state synchronization |
 | Platforms | Native builds for Linux, macOS and Windows x64, Apple Silicon build checks | Broader host and architecture coverage |
 | Memory and C interoperability | Tracing GC, scoped scalar pointers and statically linked C calls | More safepoints, native buffers and ABI validation |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |

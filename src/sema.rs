@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
 mod aggregates;
+mod choices;
 mod collections;
 mod exceptions;
 mod flow;
@@ -37,7 +38,7 @@ impl Type {
     pub fn reference(&self) -> bool {
         matches!(
             self,
-            Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
+            Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) | Type::Task(_)
         )
     }
     fn printable(&self) -> bool {
@@ -69,6 +70,8 @@ impl std::fmt::Display for Type {
                         .join(", ")
                 );
             }
+            Type::Annotated(inner) => return write!(f, "{inner}?"),
+            Type::Matrix(element) => return write!(f, "{element}[,]"),
             Type::Array(element) => return write!(f, "{element}[]"),
             Type::Pointer(element) => return write!(f, "{element}*"),
             Type::ByRef(element, out) => {
@@ -269,9 +272,11 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
         }
         S::Block(body) => body.iter().any(returns_value),
         S::If(_, yes, no) => returns_value(yes) || no.as_deref().is_some_and(returns_value),
-        S::Unsafe(body) | S::While(_, body) | S::For(_, _, _, body) | S::ForEach(_, _, _, body) => {
-            returns_value(body)
-        }
+        S::Unsafe(body)
+        | S::Do(_, body)
+        | S::While(_, body)
+        | S::For(_, _, _, body)
+        | S::ForEach(_, _, _, body) => returns_value(body),
         _ => false,
     }
 }
@@ -354,12 +359,6 @@ impl<'a> Checker<'a> {
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
-        ensure!(
-            method.external || method.result() == &Void || terminated,
-            "{}: error CSXX2004: not all paths in '{}' return a value",
-            method.loc,
-            method.name
-        );
         let name = if def.class.is_empty() {
             "Program.Main".to_owned()
         } else {
@@ -373,7 +372,9 @@ impl<'a> Checker<'a> {
             locals: checker.locals,
             body,
         };
-        if !checker.tracked.is_empty() && method.dispatch != ast::Dispatch::Abstract {
+        let check_exit = !terminated && !method.external && method.result() != &Void;
+        if (check_exit || !checker.tracked.is_empty()) && method.dispatch != ast::Dispatch::Abstract
+        {
             flow::check(&function, method, &checker.tracked)?;
         }
         Ok(function)
@@ -483,7 +484,12 @@ impl<'a> Checker<'a> {
                 block
             }
             S::Local(ty, name, value) => {
-                let value = self.expr(value)?;
+                let value = match ty {
+                    Some(ty) if matches!(value.kind, A::Default(None)) => {
+                        self.value_as(value, ty.clone())?
+                    }
+                    _ => self.expr(value)?,
+                };
                 // A pointer always designates a scalar with at least the same
                 // lexical lifetime. Rebinding and storing it elsewhere are forbidden.
                 if matches!(value.ty, Type::Pointer(_)) || matches!(ty, Some(Type::Pointer(_))) {
@@ -510,6 +516,10 @@ impl<'a> Checker<'a> {
                     None
                 };
                 Stmt::If(cond, Box::new(yes), no)
+            }
+            S::Do(cond, body) => {
+                let body = self.loop_body(body)?;
+                Stmt::Do(self.condition(cond)?, body)
             }
             S::While(cond, body) => Stmt::While(self.condition(cond)?, self.loop_body(body)?),
             S::For(init, cond, update, body) => {
@@ -571,6 +581,14 @@ impl<'a> Checker<'a> {
     }
 
     fn statement_expr(&mut self, expr: &ast::Expr) -> Result<Expr> {
+        if let A::Guard(name, source, access) = &expr.kind {
+            ensure!(
+                matches!(access.kind, A::Invoke(..) | A::Assign(..)),
+                "{}: error CSXX2006: expected a conditional call or assignment",
+                expr.loc
+            );
+            return self.guard(&expr.loc, name, source, access, None, true);
+        }
         ensure!(
             matches!(&expr.kind, A::Unary(op, _) if op == "await")
                 || matches!(
@@ -595,10 +613,46 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, node: &ast::Expr) -> Result<Expr> {
         let loc = &node.loc;
         match &node.kind {
+            A::Bind(name, init, body) => {
+                let (slot, value) = self.bind_temp(loc, name, init)?;
+                let result = self.expr(body)?;
+                Ok(choices::sequence(slot, value, result))
+            }
+            A::Switch(arms, other) => self.switch_value(loc, arms, other),
+            A::Pattern(op, input, literal) => {
+                let input = self.expr(input)?;
+                let literal = self.value_as(literal, input.ty.clone())?;
+                self.binary(loc, op, input, literal)
+            }
+            A::Choice(test, yes, no) => {
+                let test = self.condition(test)?;
+                let yes = self.expr(yes)?;
+                let no = self.expr(no)?;
+                self.choice(loc, test, yes, no)
+            }
+            A::Guard(name, source, access) => self.guard(loc, name, source, access, None, false),
+            A::Binary(op, lhs, rhs) if op == "??" => {
+                if let A::Guard(name, source, access) = &lhs.kind {
+                    return self.guard(loc, name, source, access, Some(rhs), false);
+                }
+                let lhs = self.expr(lhs)?;
+                let rhs = self.expr(rhs)?;
+                self.coalesce(loc, lhs, rhs)
+            }
             A::Integer(text) => numbers::literal(loc, text, false),
             A::Group(inner) => self.expr(inner),
             A::Bool(value) => Ok(constant(Bool, i64::from(*value))),
             A::Float(text) => numbers::real(loc, text),
+            A::Default(Some(ty)) => {
+                self.validate_type(loc, ty)?;
+                Ok(Expr {
+                    ty: ty.clone(),
+                    kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+                })
+            }
+            A::Default(None) => {
+                bail!("{loc}: error CSXX1002: default needs a target type here. Use default(T)")
+            }
             A::Null => Ok(Expr {
                 ty: Null,
                 kind: E::Null,
@@ -610,6 +664,40 @@ impl<'a> Checker<'a> {
             A::Member(base, name) => {
                 let receiver = self.expr(base)?;
                 self.member(loc, receiver, name)
+            }
+            A::NewMatrix(item, rows, cols, values) => {
+                let ty = Type::Matrix(Box::new(item.clone()));
+                self.validate_type(loc, &ty)?;
+                let rows = self.value_as(rows, Int)?;
+                let cols = self.value_as(cols, Int)?;
+                ensure!(
+                    !matches!(rows.kind,E::Const(n) if n<0)
+                        && !matches!(cols.kind,E::Const(n) if n<0),
+                    "{loc}: error CSXX2010: negative array length"
+                );
+                let values = values
+                    .iter()
+                    .map(|v| self.value_as(v, item.clone()))
+                    .collect::<Result<_>>()?;
+                Ok(Expr {
+                    ty,
+                    kind: E::Matrix(Box::new(rows), Box::new(cols), values),
+                })
+            }
+            A::Cell(base, row, col) => {
+                let array = self.expr(base)?;
+                let Type::Matrix(item) = &array.ty else {
+                    bail!("{loc}: error CSXX2010: two indices require a rectangular array");
+                };
+                let ty = *item.clone();
+                Ok(Expr {
+                    ty,
+                    kind: E::Cell(
+                        Box::new(array),
+                        Box::new(self.value_as(row, Int)?),
+                        Box::new(self.value_as(col, Int)?),
+                    ),
+                })
             }
             A::Index(base, index) => self.index(loc, base, index),
             A::NewArray(element, length, values) => {
@@ -700,11 +788,20 @@ impl<'a> Checker<'a> {
             }
             A::Assign(target, op, rhs) => {
                 let target = self.target(target)?;
-                let value = self.expr(rhs)?;
-                if op == "=" {
-                    let value = self.convert(loc, value, target.ty.clone())?;
-                    Ok(assign(target, None, value, false))
+                if op == "=" || op == "??=" {
+                    ensure!(
+                        op == "=" || target.ty.reference(),
+                        "{loc}: error CSXX2007: ??= requires reference storage"
+                    );
+                    let value = self.value_as(rhs, target.ty.clone())?;
+                    Ok(assign(
+                        target,
+                        (op == "??=").then(|| "??".into()),
+                        value,
+                        false,
+                    ))
                 } else {
+                    let value = self.expr(rhs)?;
                     update(loc, target, op.trim_end_matches('='), value, false)
                 }
             }
@@ -754,7 +851,14 @@ impl<'a> Checker<'a> {
                 receiver = self.member(loc, receiver, part)?;
             }
             ensure!(
-                matches!(receiver.ty, Type::Class(_) | Type::String | Type::Task(_)),
+                matches!(
+                    receiver.ty,
+                    Type::Class(_)
+                        | Type::String
+                        | Type::Task(_)
+                        | Type::Matrix(_)
+                        | Type::Array(_)
+                ),
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );

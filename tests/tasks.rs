@@ -166,6 +166,47 @@ class Worker {
 }
 
 #[test]
+fn literal_and_static_call_lambdas_dispatch_on_workers() {
+    run_profiles(
+        r#"using System;
+using System.Threading.Tasks;
+Console.WriteLine(await Task.Run(() => 42));
+Console.WriteLine(await Task.Run(static () => -5000000000L));
+Console.WriteLine(await Task.Run(() => true));
+Console.WriteLine(await Task.Run(() => -1.25f));
+Console.WriteLine(await Task.Run(() => 2.5));
+var text = Task.Run(() => "copied\0\U0001F680");
+var a = Task.Run(() => Worker.Compute(-12));
+var b = System.Threading.Tasks.Task.Run(() => Worker.Compute(+17L));
+var c = Task.Run(static () => Worker.Describe("x", null, false, -0.5f, 3));
+await Task.Run(() => Worker.NoValue());
+for (int i = 0; i < 100; i++) { var garbage = new int[64]; }
+Console.WriteLine(await text);
+Console.WriteLine(await a);
+Console.WriteLine(await b);
+Console.WriteLine(await c);
+// An eager invocation would throw before the try block.
+var fault = Task.Run(() => Worker.Fail("deferred"));
+try { await fault; return 1; }
+catch (Exception ex) { Console.WriteLine(ex.Message); }
+return 0;
+static class Worker {
+    public static int Compute(int x) => x + 1;
+    public static long Compute(long x) => x + 100L;
+    public static string Describe(string label, string extra, bool flag, float x, double y) {
+        if (extra == null && !flag && x == -0.5f && y == 3.0) return label;
+        return "unexpected";
+    }
+    public static void NoValue() {}
+    public static int Fail(string message) { throw new Exception(message); }
+}
+"#,
+        "42\n-5000000000\nTrue\n-1.25\n2.5\ncopied\0\u{1f680}\n-11\n117\nx\ndeferred\n",
+        0,
+    );
+}
+
+#[test]
 fn invalid_task_programs_are_rejected_before_codegen() {
     let dir = tempfile::tempdir().unwrap();
     for body in [
@@ -193,7 +234,21 @@ fn invalid_task_programs_are_rejected_before_codegen() {
         "var value = Task.Delay(1).Result;",
         "var handle = new Task<int>();",
         "Task.Delay(1).IsCompleted = true;",
-        "Task.Run(() => 42);",
+        "Task.Run(() => 1 + 2);",
+        "Task.Run(() => null);",
+        "Task.Run(() => { return 42; });",
+        "Task.Run(async () => 42);",
+        "Task.Run((int n) => n);",
+        "int x = 2; Task.Run(() => x);",
+        "int x = 2; Task.Run(() => W.F(x)); class W { public static int F(int n) => n; }",
+        "Task.Run(() => W.F(W.F(1))); class W { public static int F(int n) => n; }",
+        "Task.Run(W.F(42)); class W { public static int F(int n) => n; }",
+        "var w = new W(); Task.Run(() => w.F()); class W { public int F() => 1; }",
+        "Task.Run(() => W.F()); class W { private static int F() => 1; }",
+        "Task.Run(() => W.F()); class W { public static async Task F() {} }",
+        "Task.Run(() => W.F(null)); class W { public static void F(W other) {} }",
+        "Task.Run(() => 42); class Task { public static int Run(int n) => n; }",
+        "Task.Literal(42);",
         "Task.Run();",
         "Task.Delay(1).Wait(1);",
         "Task<int, int> invalid = null;",

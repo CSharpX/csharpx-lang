@@ -1,0 +1,51 @@
+using System;
+
+int i = 0;
+int assigned;
+do
+{
+    assigned = ++i;
+    if (i == 2) continue;
+    var category = i switch
+    {
+        0 or 1 => "small",
+        >= 2 and < 4 => "middle",
+        4 when i % 2 == 0 => "even",
+        _ => "other"
+    };
+    Console.WriteLine(category);
+} while (i < 5);
+
+switch (i++)
+{
+    case 3:
+    case 4:
+        Console.WriteLine("unexpected");
+        break;
+    case 5 when assigned is not 0:
+        Console.WriteLine(assigned);
+        break;
+    default:
+        Console.WriteLine("missing");
+        break;
+}
+int selected;
+Console.WriteLine(i is >= 1 and < 10 ? (selected = i++) : (selected = -1));
+Console.WriteLine(selected);
+Console.WriteLine(i++ switch { 1 => 1, 7 => 2, _ => -1 });
+Console.WriteLine(i);
+
+int k = 2;
+var wide = k switch { 1 => 1d, 2 => 16777217, _ => 2f };
+Console.WriteLine(wide == 16777217d);
+Console.WriteLine(k is not 1 and not 2);
+Console.WriteLine(k is >= 0 && k is < 3 ? 1 : 2);
+Console.WriteLine(k is not (1 or 2));
+Console.WriteLine(k is 1 and not 2 or 2);
+
+var shape = k switch { 1 => new Circle(), 2 => new Square(), 3 => new Shape(), _ => null };
+Console.WriteLine(shape?.Name() ?? "empty");
+
+class Shape { public virtual string Name() => "shape"; }
+class Circle : Shape {}
+class Square : Shape { public override string Name() => "square"; }

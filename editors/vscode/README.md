@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.8.0.vsix
+code --install-extension target/sdk/csharpx-0.11.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,12 +21,14 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.8 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.11 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
 - Use Signature Help inside `int.TryParse`. The second argument accepts `out int`. If you change the declaration to `out var id`, the editor still infers `int`.
 - In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
+- Type `$"Hello, {name.Trim()}"` after declaring a string called `name`. Completion, Signature Help and **F12** work inside the expression. Double the braces to include them as text. Verbatim interpolation accepts both `$@"..."` and `@$"..."`.
+- For `string[,] cells = new string[2, 3];`, trigger suggestions after `cells.` to see `Length`, `Rank` and `GetLength(int dimension)`. After `cells[0, 1].` the editor offers string members.
 
 ### Explore JSON and tasks
 
@@ -52,7 +54,7 @@ class Program
 }
 ```
 
-- Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name. The preview does not support delegate variables, lambdas or captures.
+- Inside `Task.Run(Worker.Read)`, press **F12** on `Read` to visit the method or on `Run` to open `Tasks.txt`. The `Action` and `Func<TResult>` labels in Signature Help describe the expected method shape. Pass a parameterless static method by name or try `Task.Run(static () => Worker.Read())`. A worker lambda can return a scalar or string literal or call a synchronous static method with literal arguments. Captures, block bodies and delegate variables are outside this subset.
 - With `using System.Threading;`, complete `source.Token.` on a `CancellationTokenSource` to inspect the cancellation APIs. Only the source has `Cancel()`.
 - Trigger suggestions after `job.` to see `IsCompleted`, `Result` and `Wait`. The editor infers `Task<JsonElement>` from the return type of `Read`. A plain `Task`, such as `Task.Delay(1)`, has no `Result`.
 - Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.
@@ -67,6 +69,7 @@ In `examples/Json/Program.csxx`, trigger Signature Help inside `JsonSerializer.S
 The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
 
 - After `var reply = await client.PostAsync(url, payload);`, type `reply.` to see response members. The editor also follows `GetAsync` and `SendAsync` through `await` or `Result`.
+- With `using System.Net;`, type `var listener = new HttpListener();` and trigger suggestions after `listener.GetContext().Request.` to explore request fields. Signature Help distinguishes `listener.Close()` from `context.Response.Close(string body)`.
 - In `examples/Http/Program.csxx`, press **F12** on `HttpMethod.Post`, `Encoding.UTF8` or `client.SendAsync` to open its declaration. Use Signature Help inside `StringContent` to compare the three constructors.
 - In `examples/Taskbook/Commands.csxx`, find `client.Post(text, payload)`. The `post` command sends task counts as JSON when you run it with a URL. Trigger suggestions after `response.` to see the status, body and success check.
 

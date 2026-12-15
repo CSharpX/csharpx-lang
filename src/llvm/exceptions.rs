@@ -32,7 +32,7 @@ fn has_finally(s: &Stmt) -> bool {
             catches,
             finally,
         } => finally.is_some() || has_finally(body) || catches.iter().any(|c| has_finally(&c.body)),
-        Stmt::Located(_, body) | Stmt::While(_, body) => has_finally(body),
+        Stmt::Located(_, body) | Stmt::Do(_, body) | Stmt::While(_, body) => has_finally(body),
         Stmt::Block(stmts) => stmts.iter().any(has_finally),
         Stmt::If(_, yes, no) => has_finally(yes) || no.as_deref().is_some_and(has_finally),
         Stmt::For(init, _, _, body) => {

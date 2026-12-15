@@ -10,6 +10,14 @@ impl Checker<'_> {
     }
 
     pub(super) fn value_as(&mut self, node: &ast::Expr, ty: Type) -> Result<Expr> {
+        if matches!(node.kind, A::Default(None))
+            && !matches!(ty, Void | Type::Pointer(_) | Type::ByRef(..))
+        {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+            });
+        }
         let value = self.expr(node)?;
         self.convert(&node.loc, value, ty)
     }

@@ -141,7 +141,7 @@ fn invalid_programs_fail_during_check() {
     let dir = project(&[""]);
     for (source, code) in [
         ("int n = ;", "CSXX1001"),
-        ("int[,] ns = new int[2,2];", "CSXX1002"),
+        ("int[,,] ns = new int[2,2,2];", "CSXX1002"),
         ("class NoEntry {}", "CSXX2001"),
         ("int args = 42;", "CSXX2002"),
         ("{ int x = 1; } int x = 2;", "CSXX2002"),

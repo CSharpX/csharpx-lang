@@ -1,0 +1,72 @@
+using System;
+using System.Net;
+using System.Text.Json;
+
+int port = 0;
+int limit = 0;
+if (args.Length > 2 || (args.Length > 0 && (!int.TryParse(args[0], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 1 && (!int.TryParse(args[1], out limit) || limit <= 0)))
+{
+    Console.Error.WriteLine("Usage: Api [port [positive-request-count]]");
+    return 2;
+}
+
+HttpListener server = new();
+server.TimeoutMilliseconds = 60000;
+try
+{
+    server.Start(port);
+    Console.WriteLine($"Listening on http://127.0.0.1:{server.Port}");
+    int served = 0;
+    do
+    {
+        var context = server.GetContext();
+        var request = context.Request;
+        var response = context.Response;
+        response.ContentType = "application/json";
+        string body;
+        switch (request.HttpMethod + " " + request.RawUrl)
+        {
+        case "GET /health":
+            body = "{\"ok\":true}";
+            break;
+        case "POST /sum":
+            try
+            {
+                int[] values = JsonSerializer.Deserialize<int[]>(request.Body);
+                if (values == null)
+                {
+                    throw new JsonException("Expected an array.");
+                }
+                long sum = 0;
+                foreach (int value in values)
+                {
+                    sum += value;
+                }
+                body = $"{{\"count\":{values.Length},\"sum\":{sum}}}";
+            }
+            catch (JsonException error)
+            {
+                response.StatusCode = 400;
+                body = "{\"error\":\"expected an array of integers\"}";
+            }
+            break;
+        default:
+            response.StatusCode = 404;
+            body = "{\"error\":\"route not found\"}";
+            break;
+        }
+        response.Close(body);
+        served++;
+    } while (limit == 0 || served < limit);
+    return 0;
+}
+catch (HttpListenerException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+finally
+{
+    server.Stop();
+}

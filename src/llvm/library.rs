@@ -29,6 +29,11 @@ declare void @csxx_sleep(i32)
 declare ptr @csxx_json_scan(ptr)
 declare ptr @csxx_json_text(ptr, i32, i32, i32)
 declare ptr @csxx_json_quote(ptr)
+declare ptr @csxx_listen(i32, i64)
+declare i32 @csxx_listener_port(ptr)
+declare void @csxx_listener_stop(ptr)
+declare ptr @csxx_listener_accept(ptr, i32)
+declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_http(ptr, ptr, ptr, ptr, i32)
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
@@ -43,6 +48,10 @@ declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
 declare i32 @csxx_file_exists(ptr)
 declare ptr @csxx_object(i64, ptr, i64)
+declare ptr @csxx_matrix(i32,i32,i64,ptr)
+declare ptr @csxx_at2(ptr,i32,i32,i64)
+declare i32 @csxx_rank(ptr)
+declare i32 @csxx_dimension(ptr,i32)
 declare ptr @csxx_array(i32, i64, ptr)
 declare ptr @csxx_at(ptr, i32, i64)
 declare i32 @csxx_length(ptr)
@@ -95,6 +104,11 @@ impl Emitter {
         let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         let t = ty(result);
         match op {
+            Rank => self.value(format_args!("call i32 @csxx_rank(ptr {})", values[0])),
+            Dimension => self.value(format_args!(
+                "call i32 @csxx_dimension(ptr {}, i32 {})",
+                values[0], values[1]
+            )),
             NewToken => {
                 let tag = self.class_tags[crate::stdlib::TOKEN];
                 self.value(format_args!("call ptr @csxx_cancel_new(i64 {tag})"))
@@ -179,6 +193,32 @@ impl Emitter {
             JsonText => self.value(format_args!(
                 "call ptr @csxx_json_text(ptr {}, i32 {}, i32 {}, i32 {})",
                 values[0], values[1], values[2], values[3]
+            )),
+            Listen => {
+                let tag = self.class_tags[crate::stdlib::LISTENER_HANDLE];
+                self.value(format_args!(
+                    "call ptr @csxx_listen(i32 {}, i64 {tag})",
+                    values[0]
+                ))
+            }
+            ListenPort => self.value(format_args!(
+                "call i32 @csxx_listener_port(ptr {})",
+                values[0]
+            )),
+            ListenStop => {
+                self.line(format_args!(
+                    "call void @csxx_listener_stop(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            ListenAccept => self.value(format_args!(
+                "call ptr @csxx_listener_accept(ptr {}, i32 {})",
+                values[0], values[1]
+            )),
+            ListenReply => self.value(format_args!(
+                "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4]
             )),
             HttpSend => self.value(format_args!(
                 "call ptr @csxx_http(ptr {}, ptr {}, ptr {}, ptr {}, i32 {})",

@@ -1,0 +1,4 @@
+string text = "assigned";
+string other;
+text ??= (other = "skipped");
+System.Console.WriteLine(other);

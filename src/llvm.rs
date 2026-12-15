@@ -3,6 +3,7 @@ use crate::hir::{Expr, ExprKind, Function, Program, Stmt, Type};
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 
+mod choices;
 mod collections;
 mod debug;
 mod exceptions;
@@ -105,9 +106,12 @@ fn ty(t: &Type) -> String {
         Type::Long => "i64",
         Type::Float => "float",
         Type::Double => "double",
-        Type::Generic(..) => unreachable!("generic types must be specialized before lowering"),
+        Type::Annotated(_) | Type::Generic(..) => {
+            unreachable!("generic types must be specialized before lowering")
+        }
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
+        | Type::Matrix(_)
         | Type::Array(_)
         | Type::Pointer(_)
         | Type::ByRef(..)
@@ -324,6 +328,22 @@ impl Emitter {
                 }
                 self.start(join);
             }
+            Stmt::Do(test, body) => {
+                let start = self.label("do.body");
+                let next = self.label("do.test");
+                let end = self.label("do.end");
+                self.jump(start);
+                self.start(start);
+                self.poll(Some(test), None, body);
+                self.loops.push((end, next, self.exceptions.depth()));
+                self.stmt(body);
+                self.loops.pop();
+                self.jump(next);
+                self.start(next);
+                let flag = self.full_expr(test);
+                self.branch(&flag, start, end);
+                self.start(end);
+            }
             Stmt::While(test, body) => self.loop_body(Some(test), None, body),
             Stmt::For(init, test, step, body) => {
                 if let Some(init) = init {
@@ -400,6 +420,19 @@ impl Emitter {
     fn operand(&mut self, expr: &Expr) -> String {
         let t = ty(&expr.ty);
         match &expr.kind {
+            ExprKind::Sequence(init, value) => {
+                self.expr(init);
+                self.expr(value)
+            }
+            ExprKind::Choice(test, yes, no) => {
+                let flag = self.expr(test);
+                self.select_branch(
+                    &flag,
+                    &expr.ty,
+                    |ir| ir.expr(yes),
+                    |ir| no.as_deref().map_or_else(String::new, |v| ir.expr(v)),
+                )
+            }
             ExprKind::Const(n) => n.to_string(),
             ExprKind::Float(v) => format!("0x{:016X}", v.to_bits()),
             ExprKind::Null => "null".into(),
@@ -412,6 +445,7 @@ impl Emitter {
             ExprKind::Address(i) => format!("%slot{i}"),
             ExprKind::Borrow(_) => unreachable!("borrow retains its target's owner"),
             ExprKind::Load(_)
+            | ExprKind::Cell(..)
             | ExprKind::Index(..)
             | ExprKind::Deref(_)
             | ExprKind::ObjectField(..) => {
@@ -457,16 +491,20 @@ impl Emitter {
                 };
                 self.value(format_args!("call i32 @{len}(ptr {v})"))
             }
-            ExprKind::Array(len, values) => {
-                let Type::Array(item) = &expr.ty else {
+            ExprKind::Array(len, values) | ExprKind::Matrix(len, _, values) => {
+                let (Type::Array(item) | Type::Matrix(item)) = &expr.ty else {
                     unreachable!()
                 };
                 let n = self.expr(len);
+                let call = if let ExprKind::Matrix(_, col, _) = &expr.kind {
+                    let cols = self.expr(col);
+                    format!("@csxx_matrix(i32 {n}, i32 {cols}")
+                } else {
+                    format!("@csxx_array(i32 {n}")
+                };
                 let size = stride(item);
                 let layout = self.reference_layout(item);
-                let array = self.value(format_args!(
-                    "call ptr @csxx_array(i32 {n}, i64 {size}, ptr {layout})"
-                ));
+                let array = self.value(format_args!("call ptr {call}, i64 {size}, ptr {layout})"));
                 self.gc.hold(&expr.ty, &array);
                 let base = self.gc.temporaries.len();
                 for (index, e) in values.iter().enumerate() {
@@ -515,6 +553,17 @@ impl Emitter {
                 // Direct stores check the receiver and bounds after evaluating
                 // the RHS. Compound assignments must load the old value first.
                 if op.is_none()
+                    && let ExprKind::Cell(base, row, column) = &target.kind
+                {
+                    let array = self.expr(base);
+                    let row = self.expr(row);
+                    let col = self.expr(column);
+                    let new = self.expr(value);
+                    let address = self.cell_slot(&array, &row, &col, &target.ty);
+                    self.line(format_args!("store {t} {new}, ptr {address}"));
+                    return new;
+                }
+                if op.is_none()
                     && let ExprKind::Index(array, index) = &target.kind
                 {
                     let base = self.expr(array);
@@ -537,6 +586,19 @@ impl Emitter {
                 let (new, old) = if let Some(op) = op {
                     let old = self.value(format_args!("load {t}, ptr {address}"));
                     self.gc.hold(&target.ty, &old);
+                    if op == "??" {
+                        let flag = self.value(format_args!("icmp eq ptr {old}, null"));
+                        return self.select_branch(
+                            &flag,
+                            &target.ty,
+                            |ir| {
+                                let new = ir.expr(value);
+                                ir.line(format_args!("store ptr {new}, ptr {address}"));
+                                new
+                            },
+                            |_| old,
+                        );
+                    }
                     (self.binary(op, &target.ty, old.clone(), value), Some(old))
                 } else {
                     (self.expr(value), None)
@@ -608,6 +670,13 @@ impl Emitter {
         result
     }
 
+    fn cell_slot(&mut self, base: &str, row: &str, col: &str, element: &Type) -> String {
+        self.value(format_args!(
+            "call ptr @csxx_at2(ptr {base}, i32 {row}, i32 {col}, i64 {})",
+            stride(element)
+        ))
+    }
+
     fn array_slot(&mut self, base: &str, index: &str, element: &Type) -> String {
         self.value(format_args!(
             "call ptr @csxx_at(ptr {base}, i32 {index}, i64 {})",
@@ -627,6 +696,12 @@ impl Emitter {
                 let receiver = self.expr(obj);
                 self.object_field(&obj.ty, &receiver, *field)
             }
+            ExprKind::Cell(array, row, col) => {
+                let base = self.expr(array);
+                let r = self.expr(row);
+                let c = self.expr(col);
+                self.cell_slot(&base, &r, &c, &target.ty)
+            }
             ExprKind::Index(array, index) => {
                 let base = self.expr(array);
                 let ix = self.expr(index);
@@ -638,6 +713,10 @@ impl Emitter {
 
     fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
         let t = ty(lhs);
+        if op == "??" {
+            let flag = self.value(format_args!("icmp eq ptr {left}, null"));
+            return self.select_branch(&flag, lhs, |ir| ir.expr(b), |_| left);
+        }
         if op == "&&" || op == "||" {
             let lhs_end = self.open.unwrap();
             let rhs = self.label("logic.rhs");

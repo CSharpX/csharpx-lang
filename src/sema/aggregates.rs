@@ -7,7 +7,7 @@ pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     match ty {
-        Void | Null | Type::Generic(..) => {
+        Void | Null | Type::Annotated(_) | Type::Generic(..) => {
             bail!("{loc}: error CSXX2003: invalid value type '{ty}'")
         }
         Type::Struct(name) | Type::Class(name) if !layouts.contains_key(name.as_str()) => {
@@ -18,7 +18,7 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
             validate(loc, result, layouts)?;
         }
         Type::ByRef(element, _) => validate(loc, element, layouts)?,
-        Type::Array(element) => {
+        Type::Array(element) | Type::Matrix(element) => {
             ensure!(
                 !matches!(**element, Type::Pointer(_)),
                 "{loc}: error CSXX2015: pointers cannot escape into arrays"
@@ -146,7 +146,13 @@ impl Checker<'_> {
                 kind: E::ObjectField(Box::new(base), index),
             });
         }
-        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_)) {
+        if name == "Rank" && matches!(base.ty, Type::Matrix(_) | Type::Array(_)) {
+            return Ok(Expr {
+                ty: Int,
+                kind: E::Builtin(crate::hir::Builtin::Rank, vec![base]),
+            });
+        }
+        if name == "Length" && matches!(base.ty, Type::String | Type::Array(_) | Type::Matrix(_)) {
             return Ok(Expr {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
@@ -250,7 +256,10 @@ impl Checker<'_> {
         })
     }
 
-    fn infer_element(&self, loc: &Loc, values: &[Expr]) -> Result<Type> {
+    pub(super) fn class_candidate<'a>(
+        &self,
+        values: impl Iterator<Item = &'a Expr>,
+    ) -> Option<&'a Type> {
         // A common base or interface must itself occur among the elements.
         // Keep the widest candidate, even if siblings precede their parent.
         // The conversion pass checks all elements against the chosen type.
@@ -262,7 +271,11 @@ impl Checker<'_> {
                 candidate = Some(&value.ty);
             }
         }
-        if let Some(ty) = candidate {
+        candidate
+    }
+
+    fn infer_element(&self, loc: &Loc, values: &[Expr]) -> Result<Type> {
+        if let Some(ty) = self.class_candidate(values.iter()) {
             return Ok(ty.clone());
         }
         let (first, rest) = values
@@ -343,7 +356,7 @@ impl Checker<'_> {
                 "{}: error CSXX2015: pointer locals cannot be reassigned",
                 expr.loc
             ),
-            E::Load(_) | E::Index(..) | E::Deref(_) => Ok(target),
+            E::Load(_) | E::Index(..) | E::Cell(..) | E::Deref(_) => Ok(target),
             _ => bail!(
                 "{}: error CSXX2010: expression cannot be assigned to",
                 expr.loc
@@ -368,7 +381,7 @@ impl Checker<'_> {
         let index = || local(ix, Int);
         let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
         let (item, first, cond, step) = match &ty_source {
-            Type::Array(elem) => {
+            Type::Array(elem) | Type::Matrix(elem) => {
                 let item = Expr {
                     ty: *elem.clone(),
                     kind: E::Index(Box::new(receiver()), Box::new(index())),

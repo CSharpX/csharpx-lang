@@ -31,6 +31,12 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     use crate::hir::Builtin as Op;
     use ExprKind::*;
     let mut effects = match &e.kind {
+        Cell(a, r, c) => expression(a, calls)
+            .combine(expression(r, calls))
+            .combine(expression(c, calls)),
+        Matrix(r, c, values) => expression(r, calls)
+            .combine(expression(c, calls))
+            .combine(expressions(values, calls)),
         Array(n, values) => expression(n, calls).combine(expressions(values, calls)),
         Unary(_, obj)
         | Field(obj, _)
@@ -83,7 +89,16 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 all.combine(expression(value, calls))
             });
         }
-        Binary(_, a, b) | Index(a, b) => expression(a, calls).combine(expression(b, calls)),
+        Choice(test, yes, no) => {
+            let mut effects = expression(test, calls).combine(expression(yes, calls));
+            if let Some(no) = no {
+                effects = effects.combine(expression(no, calls));
+            }
+            return effects;
+        }
+        Sequence(a, b) | Binary(_, a, b) | Index(a, b) => {
+            expression(a, calls).combine(expression(b, calls))
+        }
         Assign {
             target, op, value, ..
         } => {
@@ -112,7 +127,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     };
     effects.throws |= matches!(&e.kind, Builtin(Op::Wait, _));
     effects.allocates |= match &e.kind {
-        Array(..) | NewObject { .. } => true,
+        Array(..) | Matrix(..) | NewObject { .. } => true,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
@@ -122,6 +137,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::JsonScan
             | Op::JsonText
             | Op::JsonQuote
+            | Op::Listen
+            | Op::ListenAccept
+            | Op::ListenReply
             | Op::HttpSend
             | Op::ReadLine
             | Op::ReadFile
@@ -177,7 +195,7 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
             no.as_ref()
                 .map_or(effects, |s| effects.combine(statement(s, calls)))
         }
-        Stmt::While(test, body) => iteration(Some(test), None, body, calls),
+        Stmt::Do(test, body) | Stmt::While(test, body) => iteration(Some(test), None, body, calls),
         Stmt::For(init, test, step, body) => {
             let effects = iteration(test.as_ref(), step.as_ref(), body, calls);
             init.as_ref()
@@ -246,7 +264,9 @@ impl Collector {
     fn paths(&self, t: &Type) -> &[Vec<usize>] {
         const DIRECT: &[Vec<usize>] = &[Vec::new()];
         match t {
-            Type::Task(_) | Type::Array(_) | Type::String | Type::Class(_) => DIRECT,
+            Type::Task(_) | Type::Matrix(_) | Type::Array(_) | Type::String | Type::Class(_) => {
+                DIRECT
+            }
             Type::Struct(name) => &self.fields[name],
             _ => &[],
         }

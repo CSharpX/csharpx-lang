@@ -234,7 +234,11 @@ impl Resolver<'_> {
                     *ty = Type::Task(Box::new(Type::Void));
                 }
             }
-            Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => self.ty(loc, item)?,
+            Type::Annotated(item)
+            | Type::Matrix(item)
+            | Type::Array(item)
+            | Type::Pointer(item)
+            | Type::ByRef(item, _) => self.ty(loc, item)?,
             _ => {}
         }
         Ok(())
@@ -301,7 +305,7 @@ impl Resolver<'_> {
             }
             S::Expr(value) | S::Return(Some(value)) => self.expr(value)?,
             S::Unsafe(body) => self.stmt(body)?,
-            S::While(test, yes) | S::If(test, yes, _) => {
+            S::Do(test, yes) | S::While(test, yes) | S::If(test, yes, _) => {
                 self.expr(test)?;
                 self.stmt(yes)?;
                 if let S::If(_, _, Some(no)) = &mut stmt.kind {
@@ -360,6 +364,28 @@ impl Resolver<'_> {
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         match &mut e.kind {
+            E::Default(ty) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+            }
+            E::NewMatrix(ty, rows, cols, values) => {
+                self.ty(loc, ty)?;
+                self.expr(rows)?;
+                self.expr(cols)?;
+                for v in values {
+                    self.expr(v)?;
+                }
+            }
+            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+                self.expr(test)?;
+                self.expr(yes)?;
+                self.expr(no)?;
+            }
+            E::Bind(_, init, body) | E::Guard(_, init, body) => {
+                self.expr(init)?;
+                self.expr(body)?;
+            }
             E::OutVar(ty, name) => {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
@@ -378,7 +404,14 @@ impl Resolver<'_> {
                     self.expr(owner)?;
                 }
             }
-            E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {
+            E::Switch(arms, other) => {
+                for (test, value) in arms {
+                    self.expr(test)?;
+                    self.expr(value)?;
+                }
+                self.expr(other)?;
+            }
+            E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {
                 self.expr(a)?;
                 self.expr(b)?;
             }
@@ -429,13 +462,24 @@ impl Resolver<'_> {
                         *name = format!("{resolved}.{method}");
                     }
                 }
-                // Resolve a named method group through ordinary overload and access
-                // checks. Only its worker wrapper will invoke the selected method.
-                if name == "System.Threading.Tasks.Task.Run"
-                    && matches!(e.qualifier, Some(Qualifier::Type(_)))
+                // Preserve the distinction between a lambda body and a direct
+                // call argument until the receiver has been resolved. A user
+                // type or local named Task cannot opt into lambda lowering.
+                let task_run = name == "System.Threading.Tasks.Task.Run"
+                    && matches!(e.qualifier, Some(Qualifier::Type(_)));
+                if let [target] = args.as_mut_slice()
+                    && matches!(target.qualifier, Some(Qualifier::TaskLambda))
                 {
+                    ensure!(
+                        task_run,
+                        "{loc}: error CSXX1002: a worker lambda requires System.Threading.Tasks.Task.Run"
+                    );
+                    target.qualifier = None;
+                } else if task_run {
                     let [target] = args.as_mut_slice() else {
-                        bail!("{loc}: error CSXX2024: Task.Run expects one method group");
+                        bail!(
+                            "{loc}: error CSXX2024: Task.Run expects one method group or worker lambda"
+                        );
                     };
                     let Some(method) = path(target) else {
                         bail!(

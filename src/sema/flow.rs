@@ -61,6 +61,12 @@ pub(super) fn check(
         loc: method.loc.clone(),
     };
     let mut exits = flow.stmt(&function.body, state)?;
+    ensure!(
+        method.external || method.result() == &Type::Void || exits.next.is_none(),
+        "{}: error CSXX2004: not all paths in '{}' return a value",
+        method.loc,
+        method.name
+    );
     join(&mut exits.returns, exits.next);
     if let Some(assigned) = exits.returns {
         for (slot, loc, name) in tracked {
@@ -119,6 +125,17 @@ impl Flow<'_> {
                         join(&mut result.next, Some(input));
                     }
                 }
+            }
+            S::Do(cond, body) => {
+                let exits = self.stmt(body, state)?;
+                let mut test = exits.next;
+                join(&mut test, exits.continues);
+                result.next = exits.breaks;
+                if let Some(input) = test {
+                    let (_, done) = self.condition(cond, input)?;
+                    join(&mut result.next, done);
+                }
+                result.returns = exits.returns;
             }
             S::While(cond, body) => result = self.loop_body(state, Some(cond), None, body)?,
             S::For(init, cond, update, body) => {
@@ -200,6 +217,22 @@ impl Flow<'_> {
     // value. In "flag && Parse(out x)" only the true edge guarantees x.
     fn condition(&self, expr: &Expr, mut input: State) -> Result<(Edge, Edge)> {
         match &expr.kind {
+            E::Sequence(init, result) => {
+                self.value(init, &mut input)?;
+                self.condition(result, input)
+            }
+            E::Choice(test, yes, Some(no)) => {
+                let (a, b) = self.condition(test, input)?;
+                let mut paths = (None, None);
+                for (edge, value) in [(a, yes), (b, no)] {
+                    if let Some(s) = edge {
+                        let (t, f) = self.condition(value, s)?;
+                        join(&mut paths.0, t);
+                        join(&mut paths.1, f);
+                    }
+                }
+                Ok(paths)
+            }
             E::Const(0) => Ok((None, Some(input))),
             E::Const(_) => Ok((Some(input), None)),
             E::Unary(op, inner) if op == "!" => {
@@ -305,7 +338,11 @@ impl Flow<'_> {
                 {
                     self.read(slot, state)?;
                 }
-                self.value(value, state)?;
+                if op.as_deref() == Some("??") {
+                    self.value(value, &mut state.clone())?;
+                } else {
+                    self.value(value, state)?;
+                }
                 if let Some(slot) = dest {
                     state[slot] = true;
                 }
@@ -317,7 +354,25 @@ impl Flow<'_> {
                     *state = after;
                 }
             }
-            E::Binary(_, left, right)
+            E::Choice(test, yes, no) => {
+                let (mut a, mut b) = self.condition(test, state.clone())?;
+                if let Some(then) = &mut a {
+                    self.value(yes, then)?;
+                }
+                if let (Some(otherwise), Some(no)) = (&mut b, no) {
+                    self.value(no, otherwise)?;
+                }
+                join(&mut a, b);
+                if let Some(after) = a {
+                    *state = after;
+                }
+            }
+            E::Binary(op, left, right) if op == "??" => {
+                self.value(left, state)?;
+                self.value(right, &mut state.clone())?;
+            }
+            E::Sequence(left, right)
+            | E::Binary(_, left, right)
             | E::Index(left, right)
             | E::Item {
                 receiver: left,
@@ -336,6 +391,18 @@ impl Flow<'_> {
             | E::ObjectField(inner, _)
             | E::AsInterface(inner)
             | E::IsInstance(inner, _) => self.value(inner, state)?,
+            E::Cell(base, row, col) => {
+                self.value(base, state)?;
+                self.value(row, state)?;
+                self.value(col, state)?;
+            }
+            E::Matrix(rows, cols, values) => {
+                self.value(rows, state)?;
+                self.value(cols, state)?;
+                for value in values {
+                    self.value(value, state)?;
+                }
+            }
             E::Array(length, elements) => {
                 self.value(length, state)?;
                 for element in elements {

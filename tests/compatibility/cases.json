@@ -1,5 +1,11 @@
 {
   "match": {
+    "conditional_chain": { "stdout": "skipped\nempty\nabsent\nready\n1\n42\n" },
+    "rectangular_array": { "stdout": "1,2 -> 42\n2:2x3=6\n61\n4\n9\n2\n" },
+    "decisions": { "stdout": "small\nmiddle\neven\nother\n5\n6\n6\n2\n8\nTrue\nFalse\n1\nFalse\nTrue\nsquare\n" },
+    "nullable": { "stdout": "-1\nmissing\n1:first\n9\nJames\n0\nTrue\n" },
+    "conditional_assignment": { "stdout": "7\n" },
+    "interpolation": { "stdout": "{3}:45:6\n0\n2\n4\nC:\\tmp\\6 \"ok\" {tag}\nrow\nn=12\n6\n0\n" },
     "evaluation": { "stdout": "11\nFalse\n2\n-2147483648\n1\n" },
     "entry": {
       "args": ["batch one", "--literal"],
@@ -14,9 +20,12 @@
     "collections": { "stdout": "2\n1\nFalse\n0\n" },
     "json": { "stdout": "2\n[3,6]\nFalse\ninvalid\n" },
     "tasks": { "stdout": "42\n10\nworker failed\n" },
+    "task_lambda": { "stdout": "42\n42\n" },
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\n" }
   },
   "reject": {
+    "fallthrough": { "roslyn": "CS0163", "csxx": "CSXX1003" },
+    "skipped_assignment": { "roslyn": "CS0165", "csxx": "CSXX2021" },
     "syntax": { "roslyn": "CS1525", "csxx": "CSXX1001" },
     "unassigned": { "roslyn": "CS0165", "csxx": "CSXX2021" },
     "out_return": { "roslyn": "CS0177", "csxx": "CSXX2021" },
@@ -27,8 +36,7 @@
     "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" }
   },
   "unsupported": {
-    "conditional_assignment": { "stdout": "7\n", "csxx": "CSXX1002" },
-    "rectangular_array": { "stdout": "42\n", "csxx": "CSXX1002" },
-    "task_lambda": { "stdout": "42\n", "csxx": "CSXX1002" }
+    "record": { "stdout": "Ada\n", "csxx": "CSXX1002" },
+    "captured_lambda": { "stdout": "42\n", "csxx": "CSXX1002" }
   }
 }

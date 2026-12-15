@@ -127,13 +127,13 @@ It does not publish releases or change repository branch protection.
   cancellation, GC and exception regressions in native programs. The
   [cancellation test](../tests/cancellation.rs) exercises normal and stress
   collection in Debug and Release with a process deadline.
-- Linux runs the native heap harness under ASan and UBSan. macOS runs it
+- Linux runs the native heap, listener and task harnesses under ASan and UBSan. macOS runs them
   under TSan. These checks complement functional tests. They cover the
   executed paths and cannot prove every scheduling interleaving safe.
 - Each host verifies the packaged ZIP with `python3 tools/verify_sdk.py PATH_TO_ZIP`.
   The verifier uses a temporary home and a fresh extraction, selects the
   packaged `csxx` on PATH, creates a consumer outside the SDK and builds the
-  bundled JSON, async and HTTP examples from source. HTTP traffic stays on
+  bundled JSON, async, HTTP client and API server examples from source. HTTP traffic stays on
   loopback. System compilers, linkers, headers and HTTP libraries must be
   available. The verifier can run without the Rust or .NET SDKs.
 - The [differential suite](../tests/compatibility) runs on Linux with its own

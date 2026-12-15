@@ -1,0 +1,406 @@
+// Optional System.Net loopback server. A handle owns one listening socket
+// and at most one accepted client. No process-wide socket table is needed.
+#ifdef _WIN32
+typedef SOCKET ListenerSocket;
+typedef int ListenerLength;
+#define NO_SOCKET INVALID_SOCKET
+#define CLOSE_SOCKET closesocket
+#else
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+typedef int ListenerSocket;
+typedef socklen_t ListenerLength;
+#define NO_SOCKET (-1)
+#define CLOSE_SOCKET close
+#endif
+
+enum { HEADER_LIMIT = 16 * 1024, MEDIA_LIMIT = 1024, PAYLOAD_LIMIT = 8 * 1024 * 1024 };
+static const uint32_t listener_address = UINT32_C(0x7f000001); // 127.0.0.1
+
+typedef struct {
+    Object object;
+    const int64_t *layout;
+    uint64_t class_tag;
+    ListenerSocket server, client;
+    int32_t port, timeout;
+    uint64_t sequence;
+    char id[40];
+} Listener;
+
+_Static_assert(offsetof(Listener, class_tag) == offsetof(Instance, class_tag) &&
+               offsetof(Listener, server) == offsetof(Instance, data),
+               "listener handle ABI mismatch");
+
+static Listener *live_listener(void *handle) {
+    Object *object = handle;
+    if (!object || object->kind != GC_LISTENER) return NULL;
+    Listener *listener = handle;
+    return listener->server == NO_SOCKET ? NULL : listener;
+}
+
+static int listener_configure(ListenerSocket fd) {
+#ifdef _WIN32
+    u_long enabled = 1;
+    return !ioctlsocket(fd, FIONBIO, &enabled) &&
+           SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
+#else
+    int flags = fcntl(fd, F_GETFL);
+    return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
+           fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;
+#endif
+}
+
+void *csxx_listen(int32_t port, int64_t handle_class_tag) {
+    if (port < 0 || port > 65535) return NULL;
+#ifdef _WIN32
+    WSADATA data;
+    if (WSAStartup(MAKEWORD(2, 2), &data)) return NULL;
+#endif
+    ListenerSocket fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons((uint16_t)port);
+    address.sin_addr.s_addr = htonl(listener_address);
+    ListenerLength length = sizeof address;
+    if (fd == NO_SOCKET || !listener_configure(fd)) goto fail;
+#ifdef _WIN32
+    int exclusive = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive,
+                   sizeof exclusive)) goto fail;
+#endif
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, 16) ||
+        getsockname(fd, (struct sockaddr *)&address, &length)) goto fail;
+    Listener *listener = allocate(sizeof(Listener), GC_LISTENER);
+    listener->class_tag = (uint64_t)handle_class_tag;
+    listener->server = fd;
+    listener->client = NO_SOCKET;
+    listener->port = ntohs(address.sin_port);
+    return listener;
+
+fail:
+    if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return NULL;
+}
+
+int32_t csxx_listener_port(void *handle) {
+    Listener *listener = live_listener(handle);
+    return listener ? listener->port : 0;
+}
+
+void csxx_listener_stop(void *handle) {
+    Listener *listener = live_listener(handle);
+    if (!listener) return;
+    if (listener->client != NO_SOCKET) CLOSE_SOCKET(listener->client);
+    CLOSE_SOCKET(listener->server);
+    listener->server = listener->client = NO_SOCKET;
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+// Use one monotonic deadline for the whole operation, including retries,
+// partial transfers and a peer sending headers one byte at a time.
+static int64_t listener_now(void) {
+#ifdef _WIN32
+    return (int64_t)GetTickCount64();
+#else
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+#endif
+}
+
+static int listener_retry(void) {
+#ifdef _WIN32
+    int error = WSAGetLastError();
+    return error == WSAEINTR || error == WSAEWOULDBLOCK;
+#else
+    return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK;
+#endif
+}
+
+static const char *listener_wait(ListenerSocket fd, int writing, int64_t deadline) {
+    for (;;) {
+        int64_t remaining = deadline - listener_now();
+        if (remaining <= 0) return "HTTP listener timed out.";
+#ifdef _WIN32
+        WSAPOLLFD item = {fd, writing ? POLLWRNORM : POLLRDNORM, 0};
+        int ready = WSAPoll(&item, 1, (int)remaining);
+#else
+        struct pollfd item = {fd, writing ? POLLOUT : POLLIN, 0};
+        int ready = poll(&item, 1, (int)remaining);
+#endif
+        if (ready > 0) return NULL;
+        if (ready < 0 && !listener_retry()) return "HTTP listener socket error.";
+    }
+}
+
+static const char *listener_read(ListenerSocket fd, char *dest, int size, int *received,
+                                 int64_t deadline) {
+    for (;;) {
+        const char *error = listener_wait(fd, 0, deadline);
+        if (error) return error;
+        int count = (int)recv(fd, dest, size, 0);
+        if (count > 0) {
+            *received += count;
+            return NULL;
+        }
+        if (!count || !listener_retry()) return "Incomplete HTTP request.";
+    }
+}
+
+static const char *listener_write(ListenerSocket fd, const char *src, int size, int64_t deadline) {
+    while (size > 0) {
+        const char *error = listener_wait(fd, 1, deadline);
+        if (error) return error;
+#ifdef _WIN32
+        int count = send(fd, src, size, 0);
+#else
+        int count = (int)send(fd, src, (size_t)size, MSG_NOSIGNAL);
+#endif
+        if (count > 0) {
+            src += count;
+            size -= count;
+        } else if (!count || !listener_retry()) {
+            return "Could not write HTTP response.";
+        }
+    }
+    return NULL;
+}
+
+// Headers are parsed in place. The body is a separate length-delimited byte
+// range so an embedded NUL there is valid and survives UTF-8 conversion.
+typedef struct {
+    const char *method, *target, *media;
+    int length, expect_continue;
+} ListenerRequest;
+
+static int listener_visible(const char *value, int allow_space) {
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p)
+        if (*p < (allow_space ? 32 : 33) || *p > 126) return 0;
+    return 1;
+}
+
+static const char *listener_headers(char *buffer, int end, ListenerRequest *request) {
+    const char *invalid = "Invalid HTTP request.";
+    if (memchr(buffer, 0, (size_t)end)) return invalid;
+    buffer[end - 2] = 0;
+    char *line = strstr(buffer, "\r\n");
+    if (!line) return invalid;
+    *line = 0;
+    line += 2;
+    char *target = strchr(buffer, ' ');
+    if (!target) return invalid;
+    *target++ = 0;
+    int post = !strcmp(buffer, "POST");
+    if (!post && strcmp(buffer, "GET")) return "Expected HTTP GET or POST.";
+    char *version = strchr(target, ' ');
+    if (!version || strcmp(version, " HTTP/1.1")) return invalid;
+    *version = 0;
+    if (*target != '/' || !listener_visible(target, 0) || strchr(target, '#')) return invalid;
+    request->method = buffer;
+    request->target = target;
+
+    int host = 0, has_length = 0;
+    while (*line) {
+        char *next = strstr(line, "\r\n");
+        if (!next) return invalid;
+        *next = 0;
+        char *value = strchr(line, ':');
+        if (!value || value == line) return invalid;
+        *value++ = 0;
+        for (char *p = line; *p; ++p) {
+            if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+            else if (!(*p >= 'a' && *p <= 'z') && !(*p >= '0' && *p <= '9') &&
+                     !strchr("!#$%&'*+-.^_`|~", *p)) return invalid;
+        }
+        while (*value == ' ' || *value == '\t') ++value;
+        char *tail = next;
+        while (tail > value && (tail[-1] == ' ' || tail[-1] == '\t')) --tail;
+        *tail = 0;
+        if (!listener_visible(value, 1)) return invalid;
+        if (!strcmp(line, "host")) {
+            if (host || !*value || strpbrk(value, " ,/\\@#")) return invalid;
+            host = 1;
+        } else if (!strcmp(line, "content-length")) {
+            if (has_length || !*value) return invalid;
+            has_length = 1;
+            for (const char *p = value; *p; ++p) {
+                int digit = *p - '0';
+                if (digit < 0 || digit > 9) return invalid;
+                if (request->length > (PAYLOAD_LIMIT - digit) / 10)
+                    return "HTTP request body exceeds 8 MiB.";
+                request->length = request->length * 10 + digit;
+            }
+        } else if (!strcmp(line, "content-type")) {
+            if (request->media || !*value || strlen(value) > MEDIA_LIMIT) return invalid;
+            request->media = value;
+        } else if (!strcmp(line, "transfer-encoding")) {
+            return "Unsupported HTTP transfer encoding.";
+        } else if (!strcmp(line, "expect")) {
+            for (char *p = value; *p; ++p)
+                if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+            if (!post || request->expect_continue || strcmp(value, "100-continue"))
+                return "Unsupported HTTP expectation.";
+            request->expect_continue = 1;
+        }
+        line = next + 2;
+    }
+    if (!host) return "HTTP Host header required.";
+    if (post && !has_length) return "HTTP POST requires Content-Length.";
+    if (!request->media) request->media = "";
+    return NULL;
+}
+
+static Text *listener_text(const char *s) {
+    return csxx_string(s, (int64_t)strlen(s));
+}
+
+static const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline) {
+    char buffer[HEADER_LIMIT];
+    int used = 0, end = 3;
+    // Continue at the last possible delimiter across partial reads.
+    for (;;) {
+        if (used == HEADER_LIMIT) return "HTTP headers exceed 16 KiB.";
+        const char *error = listener_read(fd, buffer + used, HEADER_LIMIT - used, &used, deadline);
+        if (error) return error;
+        while (end < used && memcmp(buffer + end - 3, "\r\n\r\n", 4)) ++end;
+        if (end < used) break;
+    }
+    ++end;
+    ListenerRequest request = {0};
+    const char *error = listener_headers(buffer, end, &request);
+    if (error) return error;
+    int received = used - end;
+    if (received > request.length) return "Unexpected bytes after HTTP request.";
+    char *body = NULL;
+    if (received < request.length) {
+        // A client sending a large POST can wait for acknowledgement before
+        // transmitting its payload. Validate the framing and size first.
+        if (!received && request.expect_continue) {
+            static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+            error = listener_write(fd, interim, sizeof interim - 1, deadline);
+            if (error) return error;
+        }
+        body = malloc((size_t)request.length);
+        if (!body) return "Cannot allocate HTTP request body.";
+        memcpy(body, buffer + end, (size_t)received);
+        while (received < request.length) {
+            error = listener_read(fd, body + received, request.length - received, &received, deadline);
+            if (error) {
+                free(body);
+                return error;
+            }
+        }
+    }
+    parts[2] = decode_utf8(body ? body : buffer + end, request.length, 0);
+    free(body);
+    if (!parts[2]) return "Invalid UTF-8 HTTP request body.";
+    parts[0] = listener_text(request.method);
+    parts[1] = listener_text(request.target);
+    parts[3] = listener_text(request.media);
+    return NULL;
+}
+
+static const char *listener_accept(Listener *listener, int32_t timeout, Text **parts) {
+    if (!listener) return "HTTP listener is stopped.";
+    if (timeout <= 0) return "Expected a positive HTTP listener timeout.";
+    if (listener->client != NO_SOCKET) return "An HTTP request is already active.";
+    int64_t deadline = listener_now() + timeout;
+    for (;;) {
+        const char *error = listener_wait(listener->server, 0, deadline);
+        if (error) return error;
+        struct sockaddr_in address = {0};
+        ListenerLength length = sizeof address;
+        ListenerSocket fd = accept(listener->server, (struct sockaddr *)&address, &length);
+        if (fd == NO_SOCKET) {
+            if (listener_retry()) continue;
+            return "Could not accept HTTP connection.";
+        }
+        if (address.sin_family != AF_INET || address.sin_addr.s_addr != htonl(listener_address) ||
+            !listener_configure(fd)) {
+            CLOSE_SOCKET(fd);
+            return "Expected a loopback HTTP connection.";
+        }
+        error = listener_request(fd, parts, deadline);
+        if (error) {
+            CLOSE_SOCKET(fd);
+            return error;
+        }
+        listener->client = fd;
+        listener->timeout = timeout;
+        snprintf(listener->id, sizeof listener->id, "%" PRIu32 "-%" PRIu64,
+                 listener->object.identity, ++listener->sequence);
+        parts[4] = listener_text(listener->id);
+        return NULL;
+    }
+}
+
+void *csxx_listener_accept(void *handle, int32_t timeout_ms) {
+    Array *result = text_array(6);
+    Text **parts = (Text **)result->data;
+    const char *error = listener_accept(live_listener(handle), timeout_ms, parts);
+    if (error) parts[5] = listener_text(error);
+    return result;
+}
+
+static const char *listener_reason(int status) {
+    switch (status) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 202: return "Accepted";
+        case 204: return "No Content";
+        case 304: return "Not Modified";
+        case 400: return "Bad Request";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 500: return "Internal Server Error";
+        case 503: return "Service Unavailable";
+        default: return "Response";
+    }
+}
+
+static const char *listener_reply(Listener *listener, int32_t status, Text *media, Text *body) {
+    if (status < 200 || status > 599) return "Invalid HTTP response status.";
+    if (!media || !media->bytes || media->bytes > MEDIA_LIMIT || !c_string(media) ||
+        !listener_visible(media->data, 1) || media->data[0] == ' ')
+        return "Invalid HTTP response content type.";
+    int bytes = body ? body->bytes : 0;
+    if (bytes > PAYLOAD_LIMIT) return "HTTP response body exceeds 8 MiB.";
+    if (bytes && (status == 204 || status == 205 || status == 304))
+        return "This HTTP status does not allow a response body.";
+    char length[48] = {0};
+    if (status != 204 && status != 304)
+        snprintf(length, sizeof length, "Content-Length: %d\r\n", bytes);
+    char headers[MEDIA_LIMIT + 256];
+    int n = snprintf(headers, sizeof headers,
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%sConnection: close\r\n\r\n",
+                     status, listener_reason(status), media->data, length);
+    if (n < 0 || (size_t)n >= sizeof headers) return "Cannot format HTTP response.";
+    int64_t deadline = listener_now() + listener->timeout;
+    const char *error = listener_write(listener->client, headers, n, deadline);
+    if (!error && bytes) error = listener_write(listener->client, body->data, bytes, deadline);
+    return error;
+}
+
+void *csxx_listener_reply(void *handle, void *request_id, int32_t status, void *media, void *body) {
+    Listener *listener = live_listener(handle);
+    Text *id = request_id;
+    // An old context must never send a response to a later request.
+    if (!listener || listener->client == NO_SOCKET || !id ||
+        (size_t)id->bytes != strlen(listener->id) ||
+        memcmp(id->data, listener->id, (size_t)id->bytes))
+        return listener_text("HTTP request is no longer active.");
+    const char *error = listener_reply(listener, status, media, body);
+    CLOSE_SOCKET(listener->client);
+    listener->client = NO_SOCKET;
+    return error ? listener_text(error) : NULL;
+}

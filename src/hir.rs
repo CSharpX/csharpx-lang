@@ -39,6 +39,7 @@ pub enum Stmt {
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
+    Do(Expr, Box<Stmt>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     Return(Option<Expr>),
     Break,
@@ -63,10 +64,14 @@ pub enum ExprKind {
     Borrow(Box<Expr>),
     Deref(Box<Expr>),
     Widen(Box<Expr>),
+    Sequence(Box<Expr>, Box<Expr>),
+    Choice(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Length(Box<Expr>),
     Index(Box<Expr>, Box<Expr>),
+    Cell(Box<Expr>, Box<Expr>, Box<Expr>),
+    Matrix(Box<Expr>, Box<Expr>, Vec<Expr>),
     Item {
         receiver: Box<Expr>,
         index: Box<Expr>,
@@ -98,6 +103,8 @@ pub enum ExprKind {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    Dimension,
+    Rank,
     NewToken,
     Cancel,
     Cancelled,
@@ -116,6 +123,11 @@ pub enum Builtin {
     JsonScan,
     JsonText,
     JsonQuote,
+    Listen,
+    ListenPort,
+    ListenAccept,
+    ListenReply,
+    ListenStop,
     HttpSend,
     Trim,
     Contains,

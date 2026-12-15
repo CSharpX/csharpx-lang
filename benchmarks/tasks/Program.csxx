@@ -1,0 +1,31 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+int count = int.Parse(args[0]);
+int width = int.Parse(args[1]);
+var jobs = new Task<long>[width];
+long sum = 0;
+for (int start = 0; start < count; start += width)
+{
+    int length = width;
+    if (length > count - start) length = count - start;
+    for (int i = 0; i < length; i++) jobs[i] = Work.Calculate(start + i);
+    for (int i = 0; i < length; i++) sum += await jobs[i];
+}
+Console.WriteLine(sum + " " + Work.WorkerCount());
+
+static class Work
+{
+    public static async Task<long> Calculate(int index)
+    {
+        VisitWorker();
+        return 3L * index + 17;
+    }
+
+    [DllImport("__Internal")]
+    private static extern void VisitWorker();
+
+    [DllImport("__Internal")]
+    public static extern int WorkerCount();
+}

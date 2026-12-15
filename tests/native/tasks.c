@@ -169,7 +169,76 @@ static uint64_t parent(const uint64_t *args) {
 }
 
 static void assert_empty(void) {
-    assert(!heap && !bytes && !atomic_load(&active_workers) && !atomic_load(&live_cancel_states));
+    assert(!heap && !bytes && !atomic_load(&active_workers));
+    assert(!atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
+}
+
+static uint64_t serial_job(const uint64_t *args) {
+    static _Thread_local uint64_t generation;
+    assert(generation++ == args[0]);
+    assert(!heap && !pending && !csxx_pending && !bytes && !peak && !reclaimed && !collections);
+    assert(threshold == min_interval && csxx_gc_due == stress);
+    csxx_array(128, sizeof(int), NULL);
+    if (args[0] & 1) csxx_pending = csxx_object(8, NULL, 1);
+    return args[0];
+}
+
+static void serial_reuse(void) {
+    for (uint64_t i = 0; i < 256; ++i) {
+        Task *task = csxx_task_start(serial_job, 1, &i, 0, 0);
+        uint64_t value = csxx_task_wait(task);
+        if (i & 1) {
+            assert(!value && csxx_pending);
+            csxx_pending = NULL;
+        } else assert(value == i && !csxx_pending);
+        csxx_gc_collect(NULL);
+        assert_empty();
+    }
+    assert(pool.count == 1);
+}
+
+static uint64_t blocked_job(const uint64_t *args) {
+    atomic_fetch_add(&started, 1);
+    if (!args[0]) {
+        // Only the next submission into a full queue can release the barrier.
+        while (!atomic_load(&blocked_submissions)) csxx_sleep(1);
+        atomic_store(&proceed, 1);
+    }
+    while (!atomic_load(&proceed)) csxx_sleep(1);
+    assert(!csxx_pending);
+    return args[0] + 1;
+}
+
+static void saturation(void) {
+    atomic_store(&started, 0);
+    atomic_store(&proceed, 0);
+    Frame *frame = roots(MAX_WORKERS + MAX_BACKLOG + 1);
+    for (uint64_t i = 0; i < frame->count; ++i) {
+        if (i == MAX_WORKERS) {
+            while (atomic_load(&started) != MAX_WORKERS) csxx_sleep(1);
+            assert(atomic_load(&active_workers) == MAX_WORKERS);
+        }
+        frame->roots[i] = csxx_task_start(blocked_job, 1, &i, 0, 0);
+    }
+    assert(atomic_load(&blocked_submissions) > 0);
+    for (size_t i = frame->count; i > 0; --i) {
+        assert(csxx_task_wait(frame->roots[i - 1]) == i);
+        csxx_gc_collect(frame);
+    }
+    assert(pool.count == MAX_WORKERS);
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert_empty();
+}
+
+static uint64_t nested_at_limit(const uint64_t *args) {
+    atomic_fetch_add(&started, 1);
+    while (atomic_load(&started) != MAX_WORKERS) csxx_sleep(1);
+    // Every worker is busy. A queued child could never wake this parent.
+    // This submission must fail immediately.
+    if (!args[0]) return csxx_task_wait(csxx_task_start(child, 1, args, 0, 0));
+    while (!atomic_load(&proceed)) csxx_sleep(1);
+    return 0;
 }
 
 static void cancellation_round_trip(void) {
@@ -241,19 +310,29 @@ static uint64_t on_exit_worker(const uint64_t *args) {
     return args[1];
 }
 
+static void assert_stopped(void) {
+    assert_empty();
+    assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
+}
+
 int main(int argc, char **argv) {
-    assert(atexit(assert_empty) == 0);
+    assert(atexit(assert_stopped) == 0);
     if (argc == 2) {
         uint64_t args[] = {UINT64_MAX, 0};
         if (!strcmp(argv[1], "fatal")) csxx_task_start(on_exit_worker, 2, args, 0, 0);
         else if (!strcmp(argv[1], "overlap")) csxx_task_start_tokens(child, 2, args, 2, 2, 0);
         else if (!strcmp(argv[1], "range")) csxx_task_start_tokens(child, 2, args, 0, 4, 0);
         else if (!strcmp(argv[1], "forged")) csxx_cancel(csxx_object(8, NULL, 17));
-        else return 2;
+        else if (!strcmp(argv[1], "nested")) {
+            for (uint64_t i = 0; i < MAX_WORKERS; ++i)
+                csxx_task_start(nested_at_limit, 1, &i, 0, 0);
+        } else return 2;
         return 0;
     }
+    serial_reuse();
     for (int i = 0; i < 10; ++i) round_trip();
     for (int i = 0; i < 5; ++i) cancellation_round_trip();
+    saturation();
     for (int i = 0; i < WORKERS; ++i) {
         CancelToken *token = csxx_cancel_new(17);
         csxx_cancel(token);

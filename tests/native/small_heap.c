@@ -1,0 +1,50 @@
+// Exercise a sweep at a known point and verify exact-size reuse without
+// relying on the host malloc implementation to return a particular address.
+#include "../../runtime/csxx.c"
+#include <assert.h>
+
+int main(void) {
+    Frame *frame = calloc(1, sizeof(Frame) + sizeof(void *));
+    assert(frame);
+    frame->count = 1;
+    Text *key = csxx_string("kept\0key", 8);
+    frame->roots[0] = key;
+    uint32_t hash = csxx_hash(key, 0);
+
+    Array *old = text_array(4);
+    const size_t size = old->object.size;
+    const uint32_t id = old->object.identity;
+    const uintptr_t address = (uintptr_t)old;
+    for (int i = 0; i < old->length; ++i)
+        *(Text **)csxx_at(old, i, sizeof(Text *)) = key;
+    csxx_gc_collect(frame);
+    assert(reuse.enabled == !stress);
+    assert(reuse.retained == (stress ? 0 : size));
+
+    // A fresh array must never inherit an old reference or identity.
+    Array *fresh = text_array(4);
+    assert(stress || (uintptr_t)fresh == address);
+    assert(reuse.retained == 0 && fresh->object.identity != id);
+    for (int i = 0; i < fresh->length; ++i)
+        assert(!*(Text **)csxx_at(fresh, i, sizeof(Text *)));
+    memset(fresh->data, 0xff, 4 * sizeof(Text *));
+    csxx_gc_collect(frame);
+
+    // Reuse the same number of bytes for a different object kind.
+    Text *text = new_text((int64_t)(size - sizeof(Text) - 1));
+    assert(stress || (uintptr_t)text == address);
+    assert(text->object.kind == GC_STRING && text->object.identity == 0);
+    for (int i = 0; i <= text->bytes; ++i) assert(text->data[i] == 0);
+
+    // Grow well beyond the cap, then keep just the original rooted key.
+    for (size_t i = 0; i < 2 * min_interval / size; ++i) text_array(4);
+    csxx_gc_collect(frame);
+    assert(heap == &key->object && bytes == key->object.size);
+    assert(reuse.retained <= min_interval);
+    assert(stress ? !reuse.retained : reuse.retained > min_interval - size);
+    assert(hash == csxx_hash(key, 0) && !memcmp(key->data, "kept\0key", 8));
+    free(frame);
+    csxx_gc_collect(NULL);
+    assert(!heap && !bytes);
+    return 0;
+}

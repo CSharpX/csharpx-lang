@@ -117,6 +117,12 @@ then waits for their results and prints a combined stock change of 18.
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
 file inputs and the concurrency limits in this preview.
 
+## Host a local JSON API
+
+Run `{command} run examples/Api --release -- 8090 2`. Follow the
+[listener guide](docs/http-server.md) to send two requests from another
+terminal and inspect the responses.
+
 ## Use Taskbook and the HTTP client
 
 ```
@@ -235,7 +241,11 @@ def main():
         "docs/compatibility.md": (ROOT / "docs/compatibility.md").read_bytes().replace(
             b"](../tests/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/tests/"),
         "docs/json.md": ROOT / "docs/json.md",
-        "docs/tasks.md": ROOT / "docs/tasks.md",
+        "docs/http-server.md": ROOT / "docs/http-server.md",
+        "docs/performance.md": (ROOT / "docs/performance.md").read_bytes().replace(
+            b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/tree/main/benchmarks/"),
+        "docs/tasks.md": (ROOT / "docs/tasks.md").read_bytes().replace(
+            b"](../benchmarks/", b"](https://github.com/CSharpX/csharpx-lang/blob/main/benchmarks/"),
         "docs/language.md": ROOT / "docs/language.md",
         "docs/packages.md": ROOT / "docs/packages.md",
         "docs/design.md": (ROOT / "docs/design.md").read_bytes().replace(

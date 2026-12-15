@@ -15,6 +15,7 @@ fn tool(variable: &str, default: &str) -> Command {
 
 #[derive(Clone, Copy, Default)]
 pub struct Runtime {
+    pub listener: bool,
     pub http: bool,
     pub json: bool,
     pub tasks: bool,
@@ -32,7 +33,14 @@ fn link(
     if features.tasks {
         runtime.write_all(b"#define CSXX_TASKS 1\n")?;
     }
+    if features.listener {
+        runtime.write_all(b"#define CSXX_LISTENER 1\n")?;
+    }
     runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
+    if features.listener {
+        runtime.write_all(b"\n")?;
+        runtime.write_all(include_bytes!("../runtime/listener.c"))?;
+    }
     if features.tasks {
         runtime.write_all(b"\n")?;
         runtime.write_all(include_bytes!("../runtime/tasks.c"))?;
@@ -63,6 +71,13 @@ fn link(
         .args(["-x", "c"])
         .arg(runtime.path())
         .args(sources);
+    if features.listener && cfg!(windows) {
+        if cfg!(target_env = "msvc") {
+            clang.args(["-Xlinker", "ws2_32.lib"]);
+        } else {
+            clang.arg("-lws2_32");
+        }
+    }
     if features.http {
         if cfg!(all(windows, target_env = "msvc")) {
             clang.args(["-Xlinker", "winhttp.lib"]);

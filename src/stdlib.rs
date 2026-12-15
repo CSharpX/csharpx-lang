@@ -17,6 +17,17 @@ const JSON_TYPES: &[&str] = &[
     "System.Text.Json.JsonDocument",
     "System.Text.Json.JsonException",
 ];
+pub const LISTENER: &str = "System.Net.HttpListener";
+pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
+pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
+const LISTENER_TYPES: &[&str] = &[
+    LISTENER,
+    LISTENER_HANDLE,
+    LISTENER_RESPONSE,
+    "System.Net.HttpListenerContext",
+    "System.Net.HttpListenerRequest",
+    "System.Net.HttpListenerException",
+];
 pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
 pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
 pub const ENCODING: &str = "System.Text.Encoding";
@@ -43,7 +54,13 @@ pub fn types() -> HashSet<String> {
         CANCELED,
     ]
     .into_iter()
-    .chain(HTTP_TYPES.iter().chain(JSON_TYPES).copied())
+    .chain(
+        HTTP_TYPES
+            .iter()
+            .chain(JSON_TYPES)
+            .chain(LISTENER_TYPES)
+            .copied(),
+    )
     .map(str::to_owned)
     .collect()
 }
@@ -62,6 +79,7 @@ pub fn collection(name: &str) -> bool {
 }
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
+    let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let json = JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let tasks = http
@@ -90,6 +108,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Encoding.csxx"),
         ),
         (
+            LISTENER,
+            "stdlib/Listener.csxx",
+            include_str!("../stdlib/Listener.csxx"),
+        ),
+        (
             HTTP_CLIENT,
             "stdlib/Http.csxx",
             include_str!("../stdlib/Http.csxx"),
@@ -116,6 +139,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         if !(required.contains(name)
+            || listener && matches!(name, LISTENER | EXCEPTION)
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
             || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)

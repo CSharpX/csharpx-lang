@@ -9,7 +9,7 @@
 
 CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
 
-The 0.8 preview adds [JSON parsing and serialization](docs/json.md), [native tasks](docs/tasks.md) and concurrent HTTP GET and POST. Calls to static `async` methods start isolated workers. `await` blocks the caller until the worker finishes. The supported C# 14 subset, runtime ABI and SDK are still evolving.
+The 0.11 alpha adds [switch expressions, null-aware operators, interpolation and rectangular arrays](docs/language.md#branches-and-patterns). The runtime [reuses native workers](docs/tasks.md) and speeds up [text processing](docs/performance.md). The [loopback API](docs/http-server.md) combines native GET and POST with [JSON](docs/json.md). `await` still blocks the calling thread. The supported C# 14 subset, runtime ABI and SDK are experimental.
 
 ```csharp
 using System;
@@ -20,7 +20,7 @@ foreach (double x in samples)
 {
     sum += x * x;
 }
-Console.WriteLine("Distance: " + Math.Sqrt(sum));
+Console.WriteLine($"Distance: {Math.Sqrt(sum)}");
 ```
 
 Save this as `Distance.csxx` and run `csxx run Distance.csxx`. It prints `Distance: 5`.
@@ -40,6 +40,17 @@ Download a platform artifact from a successful [CI run](https://github.com/CShar
 Programs that use `System.Net.Http` link libcurl on macOS and Linux or WinHTTP on Windows. On Ubuntu, install `libcurl4-openssl-dev` to build HTTP applications, including Taskbook.
 
 Set `CSXX_CLANG` or `CSXX_CLANG_FORMAT` to choose a tool by path. Run `csxx doctor` to check the installation.
+
+## Try a local JSON service
+
+Run `csxx run examples/Api --release -- 8090 2`. In a second terminal, send two requests.
+
+```sh
+csxx run examples/Http -- http://127.0.0.1:8090/health
+csxx run examples/Http -- http://127.0.0.1:8090/sum "[40,2]"
+```
+
+The second response contains `{"count":2,"sum":42}`. The server stops after the second request. It accepts one connection at a time on IPv4 loopback. See the [protocol limits](docs/http-server.md#protocol-boundaries).
 
 ## Run a real CLI
 

@@ -1,0 +1,18 @@
+using System;
+int[,] grid = {{1, 2, 3}, {4, 5, 6}};
+int row = 0;
+int column = 1;
+grid[row++, column++] += 40;
+Console.WriteLine($"{row},{column} -> {grid[0, 1]}");
+Console.WriteLine($"{grid.Rank}:{grid.GetLength(0)}x{grid.GetLength(1)}={grid.Length}");
+int sum = 0;
+foreach (int value in grid)
+{
+    sum += value;
+}
+Console.WriteLine(sum);
+var zero = new int[0, 4];
+Console.WriteLine(zero.GetLength(1));
+int[,]? missing = null;
+Console.WriteLine(missing?[0, column++] ?? 9);
+Console.WriteLine(column);

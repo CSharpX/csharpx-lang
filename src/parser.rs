@@ -5,9 +5,12 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, path::Path};
 use tree_sitter::{Node, Parser};
 
 mod aggregates;
+mod choices;
 mod declarations;
 mod exceptions;
+mod strings;
 mod units;
+mod workers;
 
 #[cfg(test)]
 pub fn parse(path: &Path, source: &str) -> Result<File> {
@@ -25,6 +28,7 @@ pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
         grouped: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
+    strings::mask_empty_interpolations(source, &mut input);
     let mut reparses = 0;
     loop {
         let tree = parser
@@ -87,7 +91,7 @@ impl<'a> Reader<'a> {
     fn unsupported(&self, node: Node) -> anyhow::Error {
         let feature = match node.kind() {
             "lambda_expression" | "anonymous_method_expression" => {
-                "lambdas and anonymous methods are unsupported. Task.Run accepts a named static method"
+                "Task.Run supports only a literal or a named static method call with literal arguments in a parameterless lambda"
             }
             "record_declaration" => {
                 "records are unsupported. Declare a class or struct with explicit members"
@@ -96,7 +100,6 @@ impl<'a> Reader<'a> {
                 "delegate declarations are unsupported. Call a named method directly"
             }
             "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
-            "switch_expression" | "switch_statement" => "switch is unsupported. Use if and else",
             "yield_statement" => "iterator methods are unsupported. Return an array or list",
             "local_declaration_statement"
                 if self.text(node).starts_with("using")
@@ -105,13 +108,7 @@ impl<'a> Reader<'a> {
                 "using declarations and automatic disposal are unsupported"
             }
             "using_statement" => "using statements and automatic disposal are unsupported",
-            "interpolated_string_expression" => {
-                "interpolated strings are unsupported. Use string concatenation"
-            }
-            "conditional_access_expression" => {
-                "null-conditional access and assignment are unsupported. Test the receiver against null first"
-            }
-            "array_rank_specifier" => "only one-dimensional arrays are supported",
+            "array_rank_specifier" => "only rank one and two arrays are supported",
             "local_function_statement" => {
                 "local functions are unsupported. Declare a static method on a class"
             }
@@ -205,7 +202,21 @@ impl<'a> Reader<'a> {
     }
 
     fn ty(&self, node: Node, allow_void: bool) -> Result<Type> {
+        if node.kind() == "nullable_type" {
+            return Ok(Type::Annotated(Box::new(
+                self.ty(self.field(node, "type")?, false)?,
+            )));
+        }
         if node.kind() == "array_type" {
+            if self.matrix_rank(node)? {
+                let rank = self.field(node, "rank")?;
+                if parts(rank).len() != 3 {
+                    return Err(self.unsupported(rank));
+                }
+                return Ok(Type::Matrix(Box::new(
+                    self.ty(self.field(node, "type")?, false)?,
+                )));
+            }
             let (element, size) = self.array_type(node)?;
             if size.is_some() {
                 bail!(
@@ -320,6 +331,19 @@ impl<'a> Reader<'a> {
                         loc: self.loc(*value),
                         kind: self.array_init(Some(element.as_ref().clone()), *value)?,
                     },
+                    (Some(Type::Matrix(element)), "initializer_expression") => Expr {
+                        qualifier: None,
+                        loc: self.loc(*value),
+                        kind: self.matrix_init(element.as_ref().clone(), *value)?,
+                    },
+                    (
+                        Some(ty @ (Type::Struct(_) | Type::Generic(..))),
+                        "implicit_object_creation_expression",
+                    ) => Expr {
+                        qualifier: None,
+                        loc: self.loc(*value),
+                        kind: self.new_typed(*value, ty.clone())?,
+                    },
                     _ => self.expr(*value)?,
                 };
                 Ok(StmtKind::Local(ty, name, init))
@@ -368,6 +392,11 @@ impl<'a> Reader<'a> {
                 node.child_by_field_name("alternative")
                     .map(|s| self.embedded(s))
                     .transpose()?,
+            ),
+            "switch_statement" => self.switch_statement(node)?,
+            "do_statement" => S::Do(
+                self.expr(self.field(node, "condition")?)?,
+                self.embedded(self.field(node, "body")?)?,
             ),
             "while_statement" => S::While(
                 self.expr(self.field(node, "condition")?)?,
@@ -429,6 +458,10 @@ impl<'a> Reader<'a> {
 
     fn statement_expr(&self, node: Node) -> Result<Expr> {
         let expr = self.expr(node)?;
+        if matches!(&expr.kind, ExprKind::Guard(_, _, body) if matches!(body.kind, ExprKind::Invoke(..) | ExprKind::Assign(..)))
+        {
+            return Ok(expr);
+        }
         if !matches!(&expr.kind, ExprKind::Unary(op, _) if op == "await")
             && !matches!(
                 expr.kind,
@@ -455,7 +488,9 @@ impl<'a> Reader<'a> {
             expr = *inner;
         }
         match expr.kind {
-            ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => Ok(Box::new(expr)),
+            ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) | ExprKind::Cell(..) => {
+                Ok(Box::new(expr))
+            }
             ExprKind::Unary(ref op, _) if op == "*" => Ok(Box::new(expr)),
             _ => bail!(
                 "{}: error CSXX1002: expected a writable variable",
@@ -569,7 +604,14 @@ impl<'a> Reader<'a> {
 
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
-        let args = self.arguments(self.field(node, "arguments")?)?;
+        let arguments = self.field(node, "arguments")?;
+        if function.kind() == "member_access_expression"
+            && self.text(function).ends_with("Run")
+            && let Some(call) = self.worker_lambda(function, arguments)?
+        {
+            return Ok(call);
+        }
+        let args = self.arguments(arguments)?;
         let (owner, generic) = match parts(function).as_slice() {
             [base, dot, id]
                 if function.kind() == "member_access_expression"
@@ -639,9 +681,14 @@ impl<'a> Reader<'a> {
                 }
                 E::Float(literal.to_owned())
             }
+            "default_expression" => E::Default(
+                node.child_by_field_name("type")
+                    .map(|ty| self.ty(ty, false))
+                    .transpose()?,
+            ),
             "null_literal" => E::Null,
             "boolean_literal" => E::Bool(self.text(node) == "true"),
-            "string_literal" => E::String(self.string(node)?),
+            "string_literal" | "interpolated_string_expression" => self.string_expression(node)?,
             "verbatim_string_literal" => {
                 let text = self
                     .text(node)
@@ -695,18 +742,41 @@ impl<'a> Reader<'a> {
                     _ => return Err(self.unsupported(op)),
                 }
             }
+            "conditional_expression" => E::Choice(
+                self.operand(self.field(node, "condition")?)?,
+                Box::new(self.expr(self.field(node, "consequence")?)?),
+                Box::new(self.expr(self.field(node, "alternative")?)?),
+            ),
+            "is_pattern_expression" => self.is_pattern(node)?,
+            "switch_expression" => self.switch_expression(node)?,
+            "conditional_access_expression" => self.guarded(node, None)?,
+            "invocation_expression"
+                if self.field(node, "function")?.kind() == "conditional_access_expression" =>
+            {
+                self.guarded(
+                    self.field(node, "function")?,
+                    Some(self.arguments(self.field(node, "arguments")?)?),
+                )?
+            }
             "binary_expression" | "assignment_expression" => {
                 let op = self.field(node, "operator")?;
-                if matches!(op.kind(), "??" | "??=") {
-                    return Err(self.unsupported(op));
-                }
                 let left = self.field(node, "left")?;
                 let right = self.field(node, "right")?;
                 let op = op.kind().to_owned();
                 if node.kind() == "assignment_expression" {
-                    E::Assign(self.target(left)?, op, Box::new(self.expr(right)?))
+                    let target = if matches!(
+                        left.kind(),
+                        "conditional_access_expression"
+                            | "member_access_expression"
+                            | "element_access_expression"
+                    ) {
+                        Box::new(self.expr(left)?)
+                    } else {
+                        self.target(left)?
+                    };
+                    E::Assign(target, op, Box::new(self.expr(right)?))
                 } else {
-                    E::Binary(op, self.operand(left)?, self.operand(right)?)
+                    choices::binary(op, self.operand(left)?, self.operand(right)?)
                 }
             }
             "invocation_expression" => self.invocation(node)?,
@@ -714,65 +784,8 @@ impl<'a> Reader<'a> {
         };
         Ok(Expr {
             loc,
-            kind,
+            kind: self.extend_guard(node, kind),
             qualifier: None,
-        })
-    }
-
-    fn string(&self, node: Node) -> Result<String> {
-        // UTF-16 also handles two consecutive \u escapes forming a surrogate pair.
-        let mut units = vec![];
-        for part in named(node) {
-            let s = self.text(part);
-            let invalid = || {
-                anyhow!(
-                    "{}: error CSXX1004: invalid string escape {s:?}",
-                    self.loc(part)
-                )
-            };
-            let ch = match part.kind() {
-                "string_literal_content" => {
-                    if s.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
-                        bail!(
-                            "{}: error CSXX1004: newline in string literal",
-                            self.loc(part)
-                        );
-                    }
-                    units.extend(s.encode_utf16());
-                    continue;
-                }
-                "escape_sequence" => match s {
-                    "\\'" => '\'',
-                    "\\\"" => '"',
-                    "\\\\" => '\\',
-                    "\\0" => '\0',
-                    "\\a" => '\x07',
-                    "\\b" => '\x08',
-                    "\\e" => '\x1b',
-                    "\\f" => '\x0c',
-                    "\\n" => '\n',
-                    "\\r" => '\r',
-                    "\\t" => '\t',
-                    "\\v" => '\x0b',
-                    _ if s.starts_with("\\u") || s.starts_with("\\x") => {
-                        units.push(u16::from_str_radix(&s[2..], 16).map_err(|_| invalid())?);
-                        continue;
-                    }
-                    _ if s.starts_with("\\U") => u32::from_str_radix(&s[2..], 16)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .ok_or_else(invalid)?,
-                    _ => return Err(invalid()),
-                },
-                _ => return Err(self.unsupported(part)),
-            };
-            units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
-        }
-        String::from_utf16(&units).map_err(|_| {
-            anyhow!(
-                "{}: error CSXX1004: unsupported unpaired UTF-16 surrogate",
-                self.loc(node)
-            )
         })
     }
 }
@@ -1108,7 +1121,7 @@ mod tests {
         for source in [
             "var a = new int[];",
             "int[2] x = {1,2};",
-            "int[,] x = new int[1,2];",
+            "int[,,] x = new int[1,2,3];",
             "var x = new int[2][];",
             "var x = new int[2][1];",
             "var a = new int[2] {1,2};",
@@ -1117,7 +1130,7 @@ mod tests {
             "int[] x = [..arr];",
             "a[ref i]++;",
             "a[1,] = 0;",
-            "a[i,j] = 0;",
+            "a[i,j,k] = 0;",
             "foreach (ref int v in a) v++;",
             "await foreach (var v in a) F(v);",
             "struct S { private int X; }",
@@ -1141,15 +1154,13 @@ mod tests {
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
             ("record Label(string Name);", "records"),
-            ("box?.Value = 7;", "null-conditional"),
             (
-                "using System.Threading.Tasks; Task.Run(() => 1);",
+                "using System.Threading.Tasks; Task.Run(() => 1 + 2);",
                 "named static method",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
-            ("int[,] values = new int[2,3];", "one-dimensional"),
-            (r#"var msg = $"value {1}";"#, "string concatenation"),
-            ("int n = 42; switch(n) { case 42: break; }", "switch"),
+            ("int[,,] values = new int[2,3,4];", "rank one and two"),
+            (r#"var msg = $"value {1:X}";"#, "interpolation format"),
             ("using var a = new File();", "automatic disposal"),
             ("int Sum() => 1;", "local functions"),
             ("await foreach (var n in xs) {}", "await foreach"),
@@ -1197,7 +1208,6 @@ mod tests {
             "Console.WriteLine(in x);",
             "Console.WriteLine(\"abc\"u8);",
             "int x = 1;\n#nullable enable\nreturn;",
-            "var x = true ? 1 : 0;",
         ] {
             let err = read(src).expect_err(src).to_string();
             assert!(

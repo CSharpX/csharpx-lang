@@ -225,6 +225,18 @@ impl Checker<'_> {
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
             return tasks::wait(loc, receiver, true);
         }
+        if matches!(receiver.ty, Type::Matrix(_) | Type::Array(_))
+            && name == "GetLength"
+            && let [axis] = args
+        {
+            return Ok(Expr {
+                ty: Int,
+                kind: E::Builtin(
+                    crate::hir::Builtin::Dimension,
+                    vec![receiver, self.value_as(axis, Int)?],
+                ),
+            });
+        }
         if receiver.ty == Type::String {
             return self.string_method(loc, receiver, name, args);
         }

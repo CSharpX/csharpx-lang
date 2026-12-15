@@ -1,0 +1,27 @@
+using System;
+
+Node? root = null;
+int index = 0;
+Console.WriteLine(root?.Next.Read() ?? "skipped");
+root?.Next.Words[index++] = "skipped";
+Console.WriteLine(root?.Next.Words[index++] ?? "empty");
+root = new Node();
+Console.WriteLine(root?.Next?.Read() ?? "absent");
+root.Next = new Node();
+root?.Next.Words[index++] = "ready";
+Console.WriteLine(root?.Next.Read());
+Console.WriteLine(index);
+int value;
+if (root?.Next.Try(out value) ?? false)
+{
+    Console.WriteLine(value);
+}
+
+class Node
+{
+    public Node Next;
+    public string[] Words;
+    public Node() { Words = new string[1]; }
+    public string Read() { do { return Words[0]; } while (false); }
+    public bool Try(out int number) { number = 42; return true; }
+}

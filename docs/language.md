@@ -1,4 +1,4 @@
-# CSharpX 0.8 preview language guide
+# CSharpX 0.11 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -30,7 +30,62 @@ Classes support static and instance methods with positional parameters. Private 
 
 Declare one local at a time. Use `var` when the initializer determines a concrete type. An explicitly typed local can start without an initializer, as in `int count;`. Assign it on every reachable path before reading it. The checker tracks whole locals, so assign an entire struct before using its fields.
 
-Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
+Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `while`, `do ... while`, `break`, `continue` and `return` follow C# spelling. Operands evaluate left to right. Boolean `&&` and `||` short-circuit. Compound assignment evaluates its target once, before the right operand.
+
+## Branches and patterns
+
+The conditional operator `test ? yes : no` evaluates one branch. `is` tests
+literal constants including `null`, numeric comparisons and combinations
+with `not`, `and` and `or`. A switch evaluates its input once. Labels and
+optional `when` clauses are tested in source order.
+
+```csharp
+using System;
+int value = 42;
+string group = value switch
+{
+    < 0 => "negative",
+    0 or 1 => "small",
+    >= 2 and < 100 when value % 2 == 0 => "even",
+    _ => "other"
+};
+Console.WriteLine($"{group} {value}");
+```
+
+Switch expressions require a final `_` arm. Statement sections can share
+ordinary case labels and end in `break`, `continue`, `return` or `throw`. The preview
+accepts up to 64 arms or labels, up to 64 terms per pattern group and a separate default section. It rejects fallthrough, `goto case`,
+nonterminal breaks targeting the switch, type bindings, property patterns
+and list patterns. Duplicate literal spellings are checked. Full coverage
+and subsumption analysis are unavailable.
+
+## Nulls and construction
+
+Reference annotations such as `string?`, `Box?` and `int[,]?` preserve
+the underlying reference type. They do not activate flow warnings.
+Nullable values such as `int?` are unsupported.
+
+```csharp
+string?[]? words = null;
+int index = 0;
+string first = words?[index++] ?? "missing";
+words ??= new string?[1];
+words[0] ??= first;
+System.Console.WriteLine($"{index} {words[0]}");
+```
+
+This prints `0 missing`. Conditional member and element access skip
+arguments and indexes for a null receiver. A conditional assignment such
+as `box?.Value = Next()` must be a statement. A value-type result of
+conditional access needs an immediate fallback, as in `name?.Length ?? 0`.
+An unparenthesized chain such as `root?.Child.Name` skips both accesses when `root` is null. Use `root?.Child?.Name` to guard `Child` too. Parentheses end the chain. `??` and `??=` evaluate the
+right operand only for null. `??=` also skips the store for a non-null value.
+
+`default(T)` produces a zeroed value or null. The bare `default` literal
+works in explicitly typed locals, assignments and returns. Use explicit
+types when resolving overloaded calls. An explicitly typed class, struct
+or collection local can supply the type to `new`, for example
+`List<string> names = new() { "Ada" };`.
 
 ## Values
 
@@ -41,11 +96,21 @@ Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `whi
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
+| `T[,]` | Rectangular, zero-based array with checked row and column indexes. |
 | `class` | A reference to a managed object. Assignment copies the reference. |
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
 
 Implicit numeric conversions widen in the order `int`, `long`, `float`, `double`. Integer-to-floating-point conversion can lose precision. Constant integer overflow is a diagnostic. Runtime integer addition, subtraction and multiplication wrap. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
+
+Use `int[,] grid = {{1, 2}, {3, 4}};` or `new int[rows, columns]` for
+two-dimensional storage. Initializer rows must have equal lengths. Access
+a cell with `grid[row, column]`. A `foreach` visits cells in row-major
+order. `Rank`, `Length` and `GetLength(axis)` return the number of axes,
+total element count and size along a zero-based axis. These members also
+work on `T[]`. Empty dimensions retain their sizes. Negative lengths,
+an element count above `int.MaxValue` and invalid coordinates fail before
+access. Jagged arrays and higher ranks are outside the subset.
 
 Strings, arrays, classes and interfaces can be `null`. Arrays and class instances compare by identity. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
 
@@ -286,6 +351,13 @@ The runtime reports failures such as invalid numeric input, invalid UTF-8, missi
 
 ## Text processing
 
+Interpolated strings `$"..."` and their verbatim forms `$@"..."` and
+`@$"..."` evaluate expressions left to right using the existing text
+conversions for strings, numbers, booleans and null. Double literal braces
+as `{{` and `}}`. Inside verbatim strings double quotes to escape them.
+Formatting clauses, alignment, raw interpolation and custom handlers are
+unsupported.
+
 ```csharp
 string record = " 12 :: Publish release ";
 string[] fields = record.Split("::");
@@ -314,7 +386,7 @@ Import `System.Text.Json`. Use `JsonDocument.Parse(text).RootElement` to navigat
 
 ## Native tasks
 
-Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
+Import `System.Threading.Tasks` to use `Task` and `Task<T>`. Calling a static `async` method starts a worker with copied scalar and string arguments or a [cooperative cancellation token](tasks.md#cooperative-cancellation). `Task.Run(Worker.Method)` starts a named, parameterless synchronous static method. Restricted [expression lambdas](tasks.md#expression-lambdas) can return a literal or call a static method with literal arguments. Native threads are reused with a private heap per job. Start several tasks before waiting to allow them to overlap. `await` blocks the caller and is valid at top level and inside `async` methods. A `Task<T>` yields a `T` or propagates the original exception. Read the [task guide](tasks.md) for thread limits, heap ownership, cleanup and unsupported forms.
 
 ## HTTP client
 
@@ -353,6 +425,14 @@ catch (HttpRequestException error)
 - `GetAsync(url)`, `PostAsync(url, content)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. They copy the request data and run the blocking transport on a worker. See the [concurrent HTTP example](tasks.md#http-and-json).
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
+
+## Local HTTP server
+
+`System.Net.HttpListener` serves one HTTP/1.1 GET or POST at a time on
+`127.0.0.1`. Use `Start(0)` to select a free port, `GetContext()` to read
+a request, `context.Response.Close(body)` to reply and `Stop()` to release
+the listener. The [API guide](http-server.md) describes framing, timeouts,
+error handling and differences from the .NET surface.
 
 ## Storage and native calls
 

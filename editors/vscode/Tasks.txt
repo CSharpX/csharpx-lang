@@ -39,8 +39,8 @@ namespace System.Threading.Tasks
         public static async Task Delay(int milliseconds);
         public static async Task Delay(int milliseconds, CancellationToken token);
 
-        // Action and Func<TResult> indicate a parameterless static method group.
-        // Pass its name, for example Task.Run(Worker.Calculate).
+        // Pass a parameterless static method group or an expression lambda
+        // returning a literal or calling a static method with literal inputs.
         public static Task Run(Action action);
         public static Task<TResult> Run<TResult>(Func<TResult> function);
         public bool IsCompleted { get; }

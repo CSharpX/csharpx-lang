@@ -27,6 +27,8 @@ pub enum Type {
     Class(String),
     Generic(String, Vec<Type>),
     Task(Box<Type>),
+    Annotated(Box<Type>),
+    Matrix(Box<Type>),
     Array(Box<Type>),
     Pointer(Box<Type>),
     ByRef(Box<Type>, bool), // true for out parameters
@@ -188,6 +190,7 @@ pub enum StmtKind {
     Expr(Expr),
     If(Expr, Box<Stmt>, Option<Box<Stmt>>),
     While(Expr, Box<Stmt>),
+    Do(Expr, Box<Stmt>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     ForEach(Option<Type>, String, Expr, Box<Stmt>),
     Return(Option<Expr>),
@@ -199,6 +202,7 @@ pub enum StmtKind {
 /// A dotted call is ambiguous until the lexical scopes have been collected.
 #[derive(Clone, Debug)]
 pub enum Qualifier {
+    TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
     Value,
     Predefined,
     Type(Box<str>), // Original spelling before namespace expansion.
@@ -219,6 +223,7 @@ pub struct Initializers {
 
 #[derive(Clone, Debug)]
 pub enum ExprKind {
+    Default(Option<Type>),
     Integer(String),
     Float(String),
     Null,
@@ -230,10 +235,18 @@ pub enum ExprKind {
     ByRef(Box<Expr>, bool),
     OutVar(Option<Type>, String),
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
+    // Bind the receiver or pattern input once before testing it.
+    Bind(String, Box<Expr>, Box<Expr>),
+    Guard(String, Box<Expr>, Box<Expr>),
+    Choice(Box<Expr>, Box<Expr>, Box<Expr>),
+    Switch(Vec<(Expr, Expr)>, Box<Expr>),
+    Pattern(String, Box<Expr>, Box<Expr>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    Cell(Box<Expr>, Box<Expr>, Box<Expr>),
+    NewMatrix(Type, Box<Expr>, Box<Expr>, Vec<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
     CollectionInit(Box<Expr>, Initializers),

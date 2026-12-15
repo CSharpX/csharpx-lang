@@ -1,0 +1,13 @@
+using System;
+
+int next = 3;
+string absent = null;
+Console.WriteLine($"{{{next++}}}:{next++}{next++}:{next}");
+Console.WriteLine($"{absent}".Length);
+Console.WriteLine($"{42}".Length);
+Console.WriteLine($"{true}".Length);
+Console.WriteLine($@"C:\tmp\{next} ""ok"" {{tag}}");
+Console.WriteLine(@$"row
+{$"n={next * 2}"}");
+Console.WriteLine($"\u0041\t{next} \uD83D\uDE80".Length);
+Console.WriteLine($"".Length);

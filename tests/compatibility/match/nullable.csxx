@@ -1,0 +1,29 @@
+using System;
+using System.Collections.Generic;
+
+Box? box = default;
+int calls = 0;
+box?.Add(++calls);
+box?.Value = ++calls;
+Console.WriteLine(box?.Value ?? -1);
+string?[]? words = null;
+Console.WriteLine(words?[calls++] ?? "missing");
+words = new string?[2];
+words[calls++] ??= "first";
+words[0] ??= words[calls++];
+Console.WriteLine($"{calls}:{words[0]}");
+Box active = new(7);
+box = active;
+box?.Add(++calls);
+Console.WriteLine(box?.Value ?? -1);
+List<string> names = new() { "Ada", "James" };
+Console.WriteLine(names[1] ?? "nobody");
+Console.WriteLine(default(int));
+Console.WriteLine(default(string) is null);
+
+class Box
+{
+    public int Value;
+    public Box(int value) { Value = value; }
+    public void Add(int value) { Value += value; }
+}

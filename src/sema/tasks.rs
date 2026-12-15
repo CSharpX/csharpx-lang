@@ -10,7 +10,7 @@ fn input(ty: &Type) -> bool {
 
 pub(super) fn validate_result(loc: &Loc, ty: &Type) -> Result<()> {
     ensure!(
-        input(ty) || matches!(ty, Void | Type::Array(_) | Type::Class(_)),
+        input(ty) || matches!(ty, Void | Type::Array(_) | Type::Matrix(_) | Type::Class(_)),
         "{loc}: error CSXX2024: unsupported task result '{ty}'"
     );
     Ok(())
@@ -63,20 +63,31 @@ pub(super) fn wait(loc: &Loc, task: Expr, discard: bool) -> Result<Expr> {
 impl Checker<'_> {
     pub(super) fn task_run(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
         let [target] = args else {
-            bail!("{loc}: error CSXX2024: Task.Run expects a method group");
+            bail!("{loc}: error CSXX2024: Task.Run expects a method group or worker lambda");
         };
         let call = self.expr(target)?;
+        // The parser admits only literals here. Calls still have to match
+        // E::Call below, so built-ins cannot run eagerly on the caller.
+        if !matches!(target.kind, ast::ExprKind::Call(..)) {
+            let Some(&(id, _)) = self
+                .symbols
+                .get(&(crate::stdlib::TASK, "Literal"))
+                .and_then(|methods| methods.iter().find(|(_, m)| m.ret == call.ty))
+            else {
+                bail!("{loc}: error CSXX2024: unsupported Task.Run literal");
+            };
+            return spawn(loc, id, call.ty.clone(), vec![call]);
+        }
         let E::Call(id, params) = call.kind else {
             bail!("{loc}: error CSXX2024: Task.Run requires a synchronous static method");
         };
         ensure!(
-            params.is_empty()
-                && !self
-                    .symbols
-                    .values()
-                    .flatten()
-                    .any(|(i, m)| *i == id && m.external),
-            "{loc}: error CSXX2024: Task.Run requires a parameterless CSharpX method"
+            !self
+                .symbols
+                .values()
+                .flatten()
+                .any(|(i, m)| *i == id && m.external),
+            "{loc}: error CSXX2024: Task.Run requires a CSharpX method"
         );
         spawn(loc, id, call.ty, params)
     }

@@ -1,0 +1,136 @@
+namespace System.Net;
+
+public class HttpListenerException : System.Exception
+{
+    public HttpListenerException(string message) : base(message)
+    {
+    }
+}
+
+// Only the native listener factory can construct a socket owner.
+internal sealed class ListenerHandle
+{
+    private ListenerHandle()
+    {
+    }
+}
+
+public sealed class HttpListener
+{
+    private ListenerHandle handle;
+    public int Port { get; private set; }
+    public bool IsListening { get; private set; }
+    public int TimeoutMilliseconds { get; set; }
+
+    public HttpListener()
+    {
+        TimeoutMilliseconds = 5000;
+    }
+
+    public void Start(int port)
+    {
+        if (IsListening)
+        {
+            throw new HttpListenerException("Listener already started.");
+        }
+        if (port < 0 || port > 65535)
+        {
+            throw new HttpListenerException("Port must be between 0 and 65535.");
+        }
+        handle = Intrinsic.Listen(port);
+        if (handle == null)
+        {
+            throw new HttpListenerException("Could not listen on the requested loopback port.");
+        }
+        Port = Intrinsic.Port(handle);
+        IsListening = true;
+    }
+
+    public HttpListenerContext GetContext()
+    {
+        if (!IsListening || TimeoutMilliseconds < 1)
+        {
+            throw new HttpListenerException("Start the listener and use a positive timeout.");
+        }
+        string[] data = Intrinsic.Accept(handle, TimeoutMilliseconds);
+        if (data[5] != null)
+        {
+            throw new HttpListenerException(data[5]);
+        }
+        return new HttpListenerContext(handle, data);
+    }
+
+    public void Stop()
+    {
+        if (IsListening)
+        {
+            Intrinsic.Stop(handle);
+            handle = null;
+            IsListening = false;
+            Port = 0;
+        }
+    }
+
+    public void Close()
+    {
+        Stop();
+    }
+}
+
+public sealed class HttpListenerContext
+{
+    public HttpListenerRequest Request { get; }
+    public HttpListenerResponse Response { get; }
+
+    internal HttpListenerContext(ListenerHandle handle, string[] data)
+    {
+        Request = new HttpListenerRequest(data);
+        Response = new HttpListenerResponse(handle, data[4]);
+    }
+}
+
+public sealed class HttpListenerRequest
+{
+    public string HttpMethod { get; }
+    public string RawUrl { get; }
+    public string Body { get; }
+    public string ContentType { get; }
+
+    internal HttpListenerRequest(string[] data)
+    {
+        HttpMethod = data[0];
+        RawUrl = data[1];
+        Body = data[2];
+        ContentType = data[3];
+    }
+}
+
+public sealed class HttpListenerResponse
+{
+    private ListenerHandle handle;
+    private string requestId;
+    public int StatusCode { get; set; }
+    public string ContentType { get; set; }
+
+    internal HttpListenerResponse(ListenerHandle owner, string id)
+    {
+        handle = owner;
+        requestId = id;
+        StatusCode = 200;
+        ContentType = "text/plain; charset=utf-8";
+    }
+
+    public void Close(string body)
+    {
+        if (handle == null)
+        {
+            throw new HttpListenerException("Response already closed.");
+        }
+        string error = Intrinsic.Reply(handle, requestId, StatusCode, ContentType, body);
+        handle = null;
+        if (error != null)
+        {
+            throw new HttpListenerException(error);
+        }
+    }
+}

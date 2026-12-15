@@ -52,8 +52,12 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Option<Expr>> {
-        use crate::stdlib::{HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER, TOKEN, TOKEN_SOURCE};
+        use crate::stdlib::{
+            HTTP_CLIENT, JSON_ELEMENT, JSON_SERIALIZER, LISTENER, LISTENER_HANDLE,
+            LISTENER_RESPONSE, TOKEN, TOKEN_SOURCE,
+        };
         let string = Type::String;
+        let handle = || Type::Class(LISTENER_HANDLE.into());
         let native = match (self.definition.class.as_str(), name) {
             (TOKEN_SOURCE, "Intrinsic.NewToken") => {
                 Some((B::NewToken, Type::Class(TOKEN.into()), vec![]))
@@ -61,6 +65,19 @@ impl Checker<'_> {
             (TOKEN_SOURCE, "Intrinsic.Cancel") => {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
+            (LISTENER, "Intrinsic.Listen") => Some((B::Listen, handle(), vec![Int])),
+            (LISTENER, "Intrinsic.Port") => Some((B::ListenPort, Int, vec![handle()])),
+            (LISTENER, "Intrinsic.Stop") => Some((B::ListenStop, Void, vec![handle()])),
+            (LISTENER, "Intrinsic.Accept") => Some((
+                B::ListenAccept,
+                Type::Array(Box::new(string)),
+                vec![handle(), Int],
+            )),
+            (LISTENER_RESPONSE, "Intrinsic.Reply") => Some((
+                B::ListenReply,
+                string.clone(),
+                vec![handle(), string.clone(), Int, string.clone(), string],
+            )),
             (HTTP_CLIENT, "Intrinsic.Send") => Some((
                 B::HttpSend,
                 Type::Array(Box::new(string.clone())),

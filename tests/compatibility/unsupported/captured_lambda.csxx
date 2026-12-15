@@ -1,0 +1,4 @@
+using System.Threading.Tasks;
+
+int value = 42;
+System.Console.WriteLine(await Task.Run(() => value));

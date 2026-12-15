@@ -75,7 +75,16 @@ impl<'a> Rewrite<'a> {
     // its final identity before the containing signature is interned.
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
+            Type::Annotated(inner) => {
+                self.ty(loc, inner)?;
+                ensure!(
+                    inner.reference(),
+                    "{loc}: error CSXX1002: nullable value types are unsupported ('{inner}?' requires a reference type)"
+                );
+                *ty = *inner.clone();
+            }
             Type::Task(element)
+            | Type::Matrix(element)
             | Type::Array(element)
             | Type::Pointer(element)
             | Type::ByRef(element, _) => self.ty(loc, element)?,
@@ -167,7 +176,7 @@ impl<'a> Rewrite<'a> {
             }
             S::Unsafe(block) => self.stmt(block)?,
             S::Expr(e) | S::Return(Some(e)) => self.expr(e)?,
-            S::While(cond, body) => {
+            S::Do(cond, body) | S::While(cond, body) => {
                 self.expr(cond)?;
                 self.stmt(body)?;
             }
@@ -202,6 +211,28 @@ impl<'a> Rewrite<'a> {
             _ => None,
         };
         match &mut expr.kind {
+            E::Default(ty) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+            }
+            E::NewMatrix(ty, rows, cols, values) => {
+                self.ty(loc, ty)?;
+                self.expr(rows)?;
+                self.expr(cols)?;
+                for v in values {
+                    self.expr(v)?;
+                }
+            }
+            E::Cell(test, yes, no) | E::Choice(test, yes, no) => {
+                self.expr(test)?;
+                self.expr(yes)?;
+                self.expr(no)?;
+            }
+            E::Bind(_, init, body) | E::Guard(_, init, body) => {
+                self.expr(init)?;
+                self.expr(body)?;
+            }
             E::OutVar(ty, name) => {
                 self.binding(loc, name)?;
                 if let Some(ty) = ty {
@@ -213,7 +244,14 @@ impl<'a> Rewrite<'a> {
             | E::Unary(_, e)
             | E::Member(e, _)
             | E::Increment(e, ..) => self.expr(e)?,
-            E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
+            E::Switch(arms, other) => {
+                for (test, value) in arms {
+                    self.expr(test)?;
+                    self.expr(value)?;
+                }
+                self.expr(other)?;
+            }
+            E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
                 self.expr(a)?;
                 self.expr(b)?;
             }
@@ -261,6 +299,8 @@ impl<'a> Rewrite<'a> {
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
                             | crate::stdlib::HTTP_CLIENT
+                            | crate::stdlib::LISTENER
+                            | crate::stdlib::LISTENER_RESPONSE
                             | crate::stdlib::JSON_ELEMENT
                             | crate::stdlib::JSON_SERIALIZER
                     ))
@@ -271,6 +311,9 @@ impl<'a> Rewrite<'a> {
                 let qualified = call_parts(name);
                 let (owner, method) = qualified.unwrap_or((self.class, name));
                 let spelling = match &expr.qualifier {
+                    Some(Qualifier::TaskLambda) => {
+                        bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
+                    }
                     Some(Qualifier::Value | Qualifier::Predefined) => {
                         ensure!(
                             matches!(expr.kind, E::Call(..)),

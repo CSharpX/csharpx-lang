@@ -42,18 +42,25 @@ function argumentsAt(source, code, open, stop = code.length) {
     return values;
 }
 
+function literalType(value) {
+    if (value === '"' || value === 'null') return 'string';
+    if (/^(true|false)$/.test(value)) return 'bool';
+    const integer = /^[+-]?(?:0x[\da-f_]+|0b[01_]+|\d[\d_]*)(l?)$/i.exec(value);
+    if (integer) return integer[1] ? 'long' : 'int';
+    if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?[fd]?$/i.test(value)) {
+        return /f$/i.test(value) ? 'float' : 'double';
+    }
+}
+
 function argumentType(value, locals) {
     const argument = /^(ref|out)\s+([^\s]+)(?:\s+\S+)?$/u.exec(value);
     if (argument) {
         const type = locals.find(row => row.name === argument[2])?.type || argument[2];
         return argument[1] + ' ' + type;
     }
-    if (/^@?"/.test(value)) return 'string';
-    if (/^(true|false)$/.test(value)) return 'bool';
-    if (/^[+-]?\d+$/.test(value)) return 'int';
-    if (/^[+-]?\d+[lL]$/.test(value)) return 'long';
-    if (/^[+-]?\d+(?:\.\d+)?[fF]$/.test(value)) return 'float';
-    if (/^[+-]?\d+\.\d+[dD]?$/.test(value)) return 'double';
+    if (/^(?:@|\$@?|@\$)?"/.test(value)) return 'string';
+    const literal = literalType(value);
+    if (literal && value !== 'null') return literal;
     const created = /^new\s+([\w.]+(?:<[^(){}]+>)?)\s*(\[)?/.exec(value);
     if (created) return created[1] + (created[2] ? '[]' : '');
     return locals.find(row => row.name === value)?.type;
@@ -82,4 +89,4 @@ function bestOverload(options, args, locals) {
     return best;
 }
 
-module.exports = { activeCall, argumentsAt, bestOverload };
+module.exports = { activeCall, argumentsAt, bestOverload, literalType };

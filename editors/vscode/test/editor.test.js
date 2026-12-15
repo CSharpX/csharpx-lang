@@ -18,6 +18,7 @@ function labels(text) {
 }
 
 const stringMembers = ['Length', 'Trim', 'Split', 'Contains', 'Replace', 'Substring'];
+const arrayMembers = ['Length', 'Rank', 'GetLength'];
 
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
@@ -25,8 +26,8 @@ test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('Math.Sq'), ['Sqrt']);
     assert.deepEqual(labels('args.L'), ['Length']);
     assert.deepEqual(labels('double.P'), ['Parse']);
-    assert.deepEqual(labels('int[] data = new int[2]; data.'), ['Length']);
-    assert.deepEqual(labels('var data = new int[] {1,2}; data.'), ['Length']);
+    assert.deepEqual(labels('int[] data = new int[2]; data.'), arrayMembers);
+    assert.deepEqual(labels('var data = new int[] {1,2}; data.'), arrayMembers);
     assert.deepEqual(labels('var name = Console.ReadLine(); name.'), stringMembers);
     assert.deepEqual(labels('int count = 0; Console.WriteLine(cou'), ['count']);
     assert.deepEqual(labels('class C { public static int Add(int x) => x; } C.'), ['Add']);
@@ -36,6 +37,45 @@ test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('/* int ghost = 2; */ gho'), []);
     assert.deepEqual(labels('Console.WriteLine("Console.'), []);
     assert.ok(labels('for').includes('foreach'));
+    for (const word of ['switch', 'case', 'default', 'when', 'do', 'is', 'and', 'or', 'not']) {
+        assert.ok(labels(word).includes(word), word);
+    }
+});
+
+test('array declarations, rectangular initializers and indexed elements preserve their types', () => {
+    for (const prefix of [
+        'string[,] grid = new string[2, 3]; ', 'var grid = new string[Math.Max(2, 3), 1]; ',
+        'var grid = new string[,] { { "one", "two" } }; ', 'class W { void Run(string[,] grid) { '
+    ]) {
+        assert.deepEqual(labels(prefix + 'grid.'), arrayMembers);
+        assert.deepEqual(labels(prefix + 'grid[0, 1].'), stringMembers);
+        assert.deepEqual(labels(prefix + 'var value = grid[0, 1]; value.'), stringMembers);
+        const call = prefix + 'grid.GetLength(';
+        assert.equal(signatureHelp(call, call.length).signatures[0].label, 'int GetLength(int dimension)');
+    }
+    const source = 'class Api { public static int Count(int[,] grid) => grid.Length; } Api.Count(';
+    assert.equal(signatureHelp(source, source.length).signatures[0].label, 'int Count(int[,] grid)');
+});
+
+test('interpolation exposes the active expression without leaking other braces into local scope', () => {
+    const prefix = 'string name = "foo"; ';
+    for (const expr of [
+        '$"{name.', '$@"{{{name.', '@$"a ""quote"" {name.', '$"{$"inner {name.',
+        '$"{"x".Trim().', '$"{name /* } */ .', '$"{name.Length}".', 'var x = $"{name}"; x.',
+        'var x = $@"{name.Trim()} ""{name}"""; x.', 'var x = @$"line\n{1 + 1}"; x.',
+        'name?.Trim()?.', 'args?[0].', 'var text = $"{name}".Trim(); text.'
+    ]) assert.deepEqual(labels(prefix + expr), stringMembers, expr);
+    for (const expr of ['$"name.', '$"{{name.', '$"{name} text.', '$"{name /* comment.', '$"{"name.']) {
+        assert.deepEqual(labels(prefix + expr), [], expr);
+    }
+    const source = prefix + 'var msg = $"🚀 {{tag}} {name.Substring(1, 2)} {name.Trim()}";';
+    const at = source.indexOf('Substring');
+    assert.deepEqual(complete(source, at).map(item => item.label), stringMembers);
+    assert.equal(definition(source, source.indexOf('name.Substring')).offset, prefix.indexOf('name'));
+    assert.equal(path.basename(definition(source, at).file), 'System.txt');
+    const hints = signatureHelp(source, source.indexOf('2)'));
+    assert.equal(hints.activeParameter, 1);
+    assert.equal(hints.signatures[hints.activeSignature].label, 'string Substring(int startIndex, int length)');
 });
 
 test('string receivers preserve types through calls, arrays and iteration', () => {
@@ -49,7 +89,7 @@ test('string receivers preserve types through calls, arrays and iteration', () =
         'foreach (var word in Console.ReadLine().Trim().Split(" ")) { word.',
         'class A { public void Run(string text) { text.Substring(0).'
     ]) assert.deepEqual(labels(text), stringMembers, text);
-    assert.deepEqual(labels('var words = "a, b".Trim().Split(","); words.'), ['Length']);
+    assert.deepEqual(labels('var words = "a, b".Trim().Split(","); words.'), arrayMembers);
     assert.deepEqual(labels('string.'), ['Join']);
     assert.deepEqual(labels('System.String.'), ['Join']);
     assert.deepEqual(labels('int value = 0; value.'), []);
@@ -120,7 +160,8 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     ].join('\n');
     const response = ['StatusCode', 'Body', 'IsSuccessStatusCode', 'EnsureSuccessStatusCode'];
     assert.deepEqual(labels('HttpClie'), []);
-    assert.deepEqual(labels('System.Net.'), ['Http']);
+    assert.deepEqual(labels('System.Net.'), ['Http', 'HttpListener', 'HttpListenerContext', 'HttpListenerRequest',
+        'HttpListenerResponse', 'HttpListenerException']);
     assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
     assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post']);
     assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
@@ -184,6 +225,41 @@ test('HTTP signatures and definitions cover StringContent overloads and chained 
     }
 });
 
+test('listener completion and navigation follow request and response types without opening a socket', async () => {
+    const prefix = 'using System.Net; var listener = new HttpListener(); var context = listener.GetContext(); ';
+    assert.deepEqual(labels('using System.Net.Http; HttpList'), []);
+    assert.deepEqual(labels(prefix + 'new HttpList'), ['HttpListener', 'HttpListenerException']);
+    assert.deepEqual(labels(prefix + 'ListenerHand'), []);
+    for (const type of ['HttpListenerContext', 'HttpListenerRequest', 'HttpListenerResponse']) {
+        const call = prefix + 'new ' + type + '(';
+        assert.equal(signatureHelp(call, call.length), null);
+    }
+    assert.deepEqual(labels(prefix + 'listener.'),
+        ['Port', 'IsListening', 'TimeoutMilliseconds', 'Start', 'GetContext', 'Stop', 'Close']);
+    assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
+    assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType']);
+    assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'Close']);
+    assert.deepEqual(labels('new System.Net.HttpListener().GetContext().Request.RawUrl.'), stringMembers);
+    assert.deepEqual(labels(prefix + 'try {} catch (HttpListenerException error) { error.'), ['Message']);
+    for (const [expr, expected] of [
+        ['new HttpListener()', 'HttpListener()'],
+        ['listener.Start(0)', 'void Start(int port)'],
+        ['listener.GetContext()', 'HttpListenerContext GetContext()'],
+        ['context.Response.Close("ok")', 'void Close(string body)'],
+        ['listener.Stop()', 'void Stop()'],
+        ['listener.Close()', 'void Close()']
+    ]) {
+        const code = prefix + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, expected);
+        const index = expr.startsWith('new ') ? 4 : expr.lastIndexOf('.') + 1;
+        const target = await location(definition(code, prefix.length + index), code, 'App.csxx');
+        assert.equal(path.basename(target.file), 'Http.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(expected), line);
+    }
+});
+
 test('JSON chains infer object entries, array elements, out variables and typed deserialization', () => {
     const source = 'using System.Text.Json; var root = JsonDocument.Parse(text).RootElement; ';
     const getters = ['GetString', 'GetInt32', 'GetInt64', 'GetDouble', 'GetBoolean', 'GetRawText'];
@@ -210,7 +286,7 @@ test('JSON chains infer object entries, array elements, out variables and typed 
         'JsonSerializer.Deserialize<string[]>(text)[0].', 'try {} catch (JsonException ex) { ex.Message.'
     ]) assert.deepEqual(labels(source + expr), stringMembers, expr);
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), []);
-    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), ['Length']);
+    assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), arrayMembers);
     assert.deepEqual(labels(source + 'root.GetBoolean().'), []);
 });
 
@@ -285,13 +361,41 @@ test('task completion infers awaited values, separates plain tasks and limits me
         'Task.Run(Worker.Read).Result.ValueKind.', '(await Task.Run(Worker.Read)).GetRawText().'
     ]) assert.deepEqual(labels(workers + expr), stringMembers, expr);
     for (const expr of [
-        'Task.Run(Worker.Read()).', 'Task.Run(() => Worker.Read()).', 'Task.Run(Worker.Hidden).',
+        'Task.Run(Worker.Read()).', 'Task.Run(() => 1 + 2).', 'Task.Run(Worker.Hidden).',
         'Task.Run(Worker.WithInput).', 'Task.Run(Worker.Native).', 'Task.Run(Worker.Instance).', 'Task.Run(Worker.Pause).',
         'Task.Delay(1).Result.', 'var value = await Worker.Read(); value.'
     ]) assert.deepEqual(labels(workers + expr), [], expr);
     assert.deepEqual(labels('class Task<T> { public T Data; } Task<string> t = null; var v = await t; v.'), []);
     const local = 'using System.Threading.Tasks; class W { static string Get() => ""; static async Task Main() { ';
     assert.deepEqual(labels(local + 'var text = await Task.Run(Get); text.'), stringMembers);
+});
+
+test('Task.Run expression lambdas allow direct static calls with literal inputs', () => {
+    const source = workers.replace('class Worker {', 'class Worker { ' +
+        'public static string Format(int n, string text, bool ok) => text;');
+    assert.deepEqual(labels(source + 'Task.Run(() => Worker.'), ['Format', 'Read', 'Log', 'WithInput']);
+    assert.deepEqual(labels(source + 'Task.Run(static () => Worker.'), ['Format', 'Read', 'Log', 'WithInput']);
+    assert.deepEqual(labels(source + 'Task.Run(() => Worker.Log()).'), ['IsCompleted', 'Wait']);
+    assert.deepEqual(labels(source + 'Task.Run(() => Worker.Read()).Result.GetRawText().'), stringMembers);
+    assert.deepEqual(labels(source + 'Task.Run(static () => "ready").Result.'), stringMembers);
+    for (const [body, type] of [['42', 'int'], ['-42L', 'long'], ['false', 'bool'], ['Worker.WithInput(1)', 'int']]) {
+        const code = source + 'Task.Run(static () => ' + body + ').Result';
+        assert.equal(complete(code, code.length)[0].detail, type);
+    }
+    for (const body of ['null', 'n', '$"n={n}"', 'Worker.Format(1, $"{n}", true)']) {
+        assert.deepEqual(labels(source + 'Task.Run(() => ' + body + ').'), []);
+    }
+    for (const args of ['-7, "name, text", true', '1, null, false']) {
+        const call = source + 'Task.Run(() => Worker.Format(' + args + '))';
+        assert.deepEqual(labels(call + '.Result.'), stringMembers);
+        assert.equal(definition(call, call.lastIndexOf('Format')).offset, source.indexOf('Format'));
+        const hints = signatureHelp(call, call.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, 'Task<TResult> Run<TResult>(Func<TResult> function)');
+    }
+    for (const target of ['WithInput(n)', 'WithInput(1 + 2)', 'WithInput("bad")', 'WithInput(Worker.Read())',
+        'WithInput()', 'Hidden()', 'Pause()', 'Instance()', 'Native()']) {
+        assert.deepEqual(labels(source + 'Task.Run(() => Worker.' + target + ').'), [], target);
+    }
 });
 
 test('task signatures and definitions retain async metadata and distinguish worker results', async () => {

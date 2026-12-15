@@ -65,3 +65,47 @@ namespace System.Net.Http
         public HttpRequestException(string message);
     }
 }
+
+namespace System.Net
+{
+    public sealed class HttpListener
+    {
+        public HttpListener();
+        public int Port { get; private set; }
+        public bool IsListening { get; private set; }
+        public int TimeoutMilliseconds { get; set; }
+        public void Start(int port);
+        public HttpListenerContext GetContext();
+        public void Stop();
+        public void Close();
+    }
+
+    public sealed class HttpListenerContext
+    {
+        internal HttpListenerContext(ListenerHandle handle, string[] data);
+        public HttpListenerRequest Request { get; }
+        public HttpListenerResponse Response { get; }
+    }
+
+    public sealed class HttpListenerRequest
+    {
+        internal HttpListenerRequest(string[] data);
+        public string HttpMethod { get; }
+        public string RawUrl { get; }
+        public string Body { get; }
+        public string ContentType { get; }
+    }
+
+    public sealed class HttpListenerResponse
+    {
+        internal HttpListenerResponse(ListenerHandle owner, string id);
+        public int StatusCode { get; set; }
+        public string ContentType { get; set; }
+        public void Close(string body);
+    }
+
+    public class HttpListenerException : System.Exception
+    {
+        public HttpListenerException(string message);
+    }
+}

@@ -1,10 +1,10 @@
-# Native tasks in the 0.8 preview
+# Native tasks
 
-A call to a static `async` method starts a native worker immediately. The
-caller can keep working or launch a second task. `await` **blocks the calling
-thread** until a result or exception is available. This preview supports
-parallel work with isolated heaps. It has no continuation scheduler, thread
-pool or event loop. Cancellation is cooperative.
+Calling a static `async` method submits work to a pool of native threads.
+The caller can keep working or submit a second task. Each job has a private
+heap. `await` **blocks the calling thread** until a result or exception is
+available. Cancellation is cooperative. The preview has no continuation
+scheduler or event loop.
 
 ## Run two batches
 
@@ -65,6 +65,8 @@ would run the calls sequentially.
 | `static async Task Work()` | The worker returns no value. Use `return;` or reach the end. |
 | `static async Task<T> Work(...)` | The worker returns a value of type `T`. Every normal exit must supply one. |
 | `Task.Run(Work.Compute)` | Starts an accessible, parameterless, synchronous static CSharpX method. Pass the method name without parentheses. |
+| `Task.Run(() => Work.Compute())` | Calls the synchronous static method on a worker. Arguments must be literals. |
+| `Task.Run(static () => 42)` | Returns a literal on a worker. The `static` modifier is optional. |
 | `Task.Delay(ms)` | Starts a worker that sleeps for a nonnegative duration in milliseconds. |
 | `Thread.Sleep(ms)` | Blocks this thread for the requested duration. Import `System.Threading`. |
 | `await task` | Waits for completion and yields a value for `Task<T>`. Valid at top level or in an `async` method. |
@@ -78,6 +80,86 @@ initial thread and may take `string[] args`. A returned integer becomes the
 process exit code. A synchronous method can return a task it obtained from
 another call.
 
+## Expression lambdas
+
+Inside `Task.Run`, a parameterless lambda can return a numeric, Boolean or
+string literal, or call a synchronous static CSharpX method. The compiler
+checks the target's visibility and selects the overload before generating
+the worker. Method exceptions surface at the wait.
+
+```csharp
+using System;
+using System.Threading.Tasks;
+
+var first = Task.Run(() => Report.Format("total", 42));
+var second = Task.Run(static () => -7);
+Console.WriteLine(await first);
+Console.WriteLine(await second);
+
+static class Report
+{
+    public static string Format(string label, int value) => label + "=" + value;
+}
+```
+
+The method call can take signed numeric literals, `true`, `false`, string
+literals and `null` for supported reference parameters. A bare `null` body
+cannot determine a result type. Captured variables, instance receivers,
+block bodies, nested calls in arguments and arithmetic expressions such as
+`Task.Run(() => x + 1)` are unsupported. To use a runtime value, pass it as
+an explicit argument to a static `async` method.
+
+## Pool capacity and shutdown
+
+The runtime adds a native thread when no worker is available, up to 128
+threads per process. Jobs run in parallel even when earlier jobs block on
+I/O. The pool keeps idle workers until normal shutdown. Each job resets
+its collector, exception state and roots before publishing the result.
+Thread-local data owned by external C code may persist between jobs.
+
+The initial thread can queue up to 128 additional jobs in submission order.
+When all 256 slots are occupied, submitting another job waits for capacity.
+If no slot opens for five seconds, the runtime reports a fatal error.
+A nested launch needs a free worker slot immediately. At 128 outstanding
+jobs it fails instead of risking a deadlock between waiting parents and
+queued children. Include nested calls and `Task.Delay` in your concurrency
+budget. Avoid waiting for signals from jobs that are still queued.
+
+Normal shutdown waits for outstanding jobs, disposes their remaining
+graphs and joins all pool threads. Idle workers retain their native stacks
+and OS handles until then. The runtime releases a completed job's native
+storage when its owner waits, collects the handle or shuts down.
+
+## Measure worker reuse
+
+The [benchmark](../benchmarks/tasks.py) builds the same
+[CSharpX program](../benchmarks/tasks/Program.csxx) in Release mode with
+each compiler. It runs 4,096 short integer calculations individually and in
+batches of eight. A small native helper counts distinct workers using
+thread-local storage. Each run must return the expected checksum.
+
+```sh
+cargo build --locked --release
+python3 benchmarks/tasks.py --baseline target/benchmarks/base08/csxx --repeats 11
+```
+
+For the baseline, use the `csxx` executable built from revision `ff571b9`
+and adjust its path in the command. Omit `--baseline` to measure only the
+current compiler. The runner discards one warmup per build and batch size,
+alternates execution order and reports median whole-process time including
+startup and shutdown. GC stress and statistics are disabled.
+
+One local macOS 26.6.2 arm64 run with Apple Clang 21.0.0 gave these results.
+
+| Jobs per batch | 0.8 median | 0.11 median | 0.8 workers | 0.11 workers |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 55.51 ms | 20.28 ms | 4,096 | 1 |
+| 8 | 37.16 ms | 20.67 ms | 4,096 | 8 |
+
+The workload emphasizes task submission, result transfer and waits. Thread
+scheduling and machine load affect timings. These figures do not predict
+application throughput or the latency of network requests.
+
 ## Cross-thread values and errors
 
 - A worker receives at most 64 arguments. It copies `bool`, `int`, `long`,
@@ -85,7 +167,7 @@ another call.
   length, including embedded NULs. Mutable objects, arrays, tasks, struct
   arguments, `ref`, `out` and pointers cannot be passed into a worker.
 - Results may be scalars, strings, classes, interfaces or arrays. After the
-  worker exits, the waiting thread takes ownership of the reachable graph.
+  job finishes, the waiting thread takes ownership of the reachable graph.
   Later waits on the same handle see the same object. Inline struct results
   and direct nested `Task<Task<T>>` results are unsupported.
 - Explicit exceptions travel with the task. Every wait rethrows the original
@@ -94,10 +176,9 @@ another call.
 - Unreachable handles are joined during collection or normal shutdown. A
   collection can block on an abandoned worker. Keep the handles and explicitly
   await tasks whose completion matters.
-- Each call consumes a native thread, including nested calls and delays.
-  Keep the work bounded. Exceeding 128 active workers, thread creation failure,
-  waiting on a null task or a negative sleep duration is a fatal runtime error.
-- Closures, lambdas, instance `async` methods, `async void`, shared mutable
+- Thread creation failure, waiting on a null task and a negative sleep
+  duration are fatal runtime errors.
+- Closures, instance `async` methods, `async void`, shared mutable
   managed objects and synchronization primitives for shared memory are
   outside the subset. Files, consoles and native C libraries remain process
   resources. Only call thread-safe native code from concurrent workers.

@@ -32,6 +32,53 @@ impl Reader<'_> {
         Ok((self.ty(element, false)?, size))
     }
 
+    pub(super) fn matrix_rank(&self, node: Node) -> Result<bool> {
+        let rank = self.field(node, "rank")?;
+        if parts(rank).iter().filter(|n| n.kind() == ",").count() != 1 {
+            return Ok(false);
+        }
+        if self.field(node, "type")?.kind() == "array_type" {
+            return Err(self.unsupported(node));
+        }
+        Ok(true)
+    }
+
+    pub(super) fn matrix_init(&self, ty: Type, init: Node) -> Result<ExprKind> {
+        let mut values = vec![];
+        let mut rows = 0;
+        let mut width = None;
+        for row in initializer_elements(init) {
+            if row.kind() != "initializer_expression" {
+                return Err(self.unsupported(row));
+            }
+            rows += 1;
+            let mut count = 0;
+            for item in initializer_elements(row) {
+                count += 1;
+                values.push(self.expr(item)?);
+            }
+            if width.replace(count).is_some_and(|n| n != count) {
+                bail!(
+                    "{}: error CSXX1003: rectangular arrays require equal row lengths",
+                    self.loc(row)
+                );
+            }
+        }
+        let dim = |n: i32| {
+            Box::new(Expr {
+                loc: self.loc(init),
+                qualifier: None,
+                kind: ExprKind::Integer(n.to_string()),
+            })
+        };
+        Ok(ExprKind::NewMatrix(
+            ty,
+            dim(rows),
+            dim(width.unwrap_or(0)),
+            values,
+        ))
+    }
+
     pub(super) fn new_array(&self, node: Node) -> Result<ExprKind> {
         let children = parts(node);
         if node.kind() == "implicit_array_creation_expression" {
@@ -46,6 +93,22 @@ impl Reader<'_> {
         let [_, array, rest @ ..] = children.as_slice() else {
             return Err(self.unsupported(node));
         };
+        if self.matrix_rank(*array)? {
+            let ty = self.ty(self.field(*array, "type")?, false)?;
+            let rank = self.field(*array, "rank")?;
+            return match (parts(rank).as_slice(), rest) {
+                ([_, rows, _, cols, _], []) => Ok(ExprKind::NewMatrix(
+                    ty,
+                    self.operand(*rows)?,
+                    self.operand(*cols)?,
+                    vec![],
+                )),
+                ([_, _, _], [init]) if init.kind() == "initializer_expression" => {
+                    self.matrix_init(ty, *init)
+                }
+                _ => Err(self.unsupported(rank)),
+            };
+        }
         let (ty, size) = self.array_type(*array)?;
         match (size, rest) {
             (Some(n), []) => Ok(ExprKind::NewArray(
@@ -104,9 +167,16 @@ impl Reader<'_> {
         }
         let subscript = self.field(node, "subscript")?;
         let children = parts(subscript);
+        if let [_, row, _, col, _] = children.as_slice() {
+            return Ok(ExprKind::Cell(
+                Box::new(self.expr(base)?),
+                Box::new(self.expr(self.only_child(*row)?)?),
+                Box::new(self.expr(self.only_child(*col)?)?),
+            ));
+        }
         let [_, arg, _] = children.as_slice() else {
             bail!(
-                "{}: error CSXX1002: provide exactly one array index",
+                "{}: error CSXX1002: provide one or two array indices",
                 self.loc(subscript)
             );
         };
@@ -148,8 +218,12 @@ impl Reader<'_> {
         if !matches!(ty, Type::Struct(_) | Type::Generic(..)) {
             return Err(self.unsupported(node_type));
         }
-        let initializer = node.child_by_field_name("initializer");
-        let args = match node.child_by_field_name("arguments") {
+        self.new_typed(node, ty)
+    }
+
+    pub(super) fn new_typed(&self, node: Node, ty: Type) -> Result<ExprKind> {
+        let initializer = named(node).find(|n| n.kind() == "initializer_expression");
+        let args = match named(node).find(|n| n.kind() == "argument_list") {
             Some(args) => self.arguments(args)?,
             None if initializer.is_some() => vec![],
             None => bail!(

@@ -2,7 +2,7 @@
 
 // The active buffer can be syntactically incomplete. Keep offsets in UTF-16,
 // mask comments and strings, then collect simple declarations near the cursor.
-const ignored = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))/gu;
+const { argumentsAt } = require('./calls');
 const identifier = String.raw`@?[\p{L}_][\p{L}\p{N}_]*`;
 const qualified = String.raw`${identifier}(?:\.${identifier})*`;
 const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
@@ -11,10 +11,81 @@ const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
     'abstract|virtual|override|sealed|async|ref|out)\\s+)*)' +
-    '(?:(' + typeName + '(?:\\s*\\[\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
+    '(?:(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())', 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
-const reserved = new Set('using namespace new return if else for foreach while in break continue ref out try catch finally throw await'.split(' '));
+const reserved = new Set(('using namespace new return if else for foreach while in break continue ref out ' +
+    'try catch finally throw await switch case default do is').split(' '));
+
+// Keep a quote as the receiver token for a string. Inside an interpolation,
+// expose only the expression containing the cursor. Other holes and escaped
+// braces must not change the scope stack or the active call's argument count.
+function maskSource(source, offset = -1, allowLiteral = false) {
+    const token = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
+    const code = source.split('');
+    let inside = false;
+    function hide(start, end, closed, comment = false) {
+        if (offset > start && (offset < end || (offset === end && !closed))) {
+            inside ||= !allowLiteral || comment;
+        }
+        code.fill(' ', start, end);
+        if (!comment) code[start] = '"';
+    }
+    function interpolation(start, prefix, depth) {
+        const verbatim = prefix.includes('@');
+        let i = start + prefix.length, closed = false, hasHoles = false, active;
+        while (i < source.length) {
+            const c = source[i];
+            if (!verbatim && (c === '\n' || c === '\r')) break;
+            if ((!verbatim && c === '\\') || (verbatim && c === '"' && source[i + 1] === '"')
+                || (c === '{' && source[i + 1] === '{')) {
+                i += 2;
+                continue;
+            }
+            if (c === '"') { i++; closed = true; break; }
+            if (c === '{') {
+                hasHoles = true;
+                const end = block(i + 1, depth + 1);
+                if (offset > i && offset <= end) active = [i + 1, end];
+                i = end;
+            }
+            i++;
+        }
+        if (active) {
+            code.fill(' ', start, active[0]);
+            code.fill(' ', active[1], i);
+        } else {
+            hide(start, i, closed);
+            // An interpolated expression is a string receiver, but it cannot
+            // supply a literal argument to a noncapturing Task.Run lambda.
+            if (hasHoles) code[start] = '$';
+        }
+        return i;
+    }
+    function block(start, depth) {
+        if (depth > 128) return source.length;
+        let braces = 0, match;
+        token.lastIndex = start;
+        while ((match = token.exec(source))) {
+            const text = match[0];
+            if (text === '{') braces++;
+            else if (text === '}') {
+                if (depth && !braces) return match.index;
+                braces--;
+            } else if (text.startsWith('$') || text.startsWith('@$')) {
+                token.lastIndex = interpolation(match.index, text, depth);
+            } else {
+                const comment = text.startsWith('/');
+                const closed = comment ? text.endsWith('*/')
+                    : text.length > (text.startsWith('@') ? 2 : 1) && text.endsWith('"');
+                hide(match.index, token.lastIndex, closed, comment);
+            }
+        }
+        return source.length;
+    }
+    block(0, 0);
+    return inside ? null : code.join('');
+}
 
 // Preserve nested calls and subscripts when inferring a local's type.
 // Strings and comments have already been masked at this point.
@@ -34,18 +105,8 @@ function initializer(code, start, iteration) {
 }
 
 function scan(source, offset, allowLiteral = false) {
-    let inside = false;
-    const code = source.replace(ignored, (token, start) => {
-        const end = start + token.length;
-        const closed = token.startsWith('/') ? token.endsWith('*/')
-            : token.length > (token.startsWith('@') ? 2 : 1) && token.endsWith('"');
-        if (offset > start && (offset < end || (offset === end && !closed))) {
-            inside = !allowLiteral || token.startsWith('/');
-        }
-        // Keep one quote as a literal receiver token for "text".Trim().
-        return token.startsWith('/') ? ' '.repeat(token.length) : '"' + ' '.repeat(token.length - 1);
-    });
-    if (inside) return null;
+    const code = maskSource(source, offset, allowLiteral);
+    if (code === null) return null;
     const scopes = [{ namespace: '', imports: new Set(['']), depth: 0 }];
     let active = scopes[0];
     const rows = [];
@@ -139,7 +200,13 @@ function scan(source, offset, allowLiteral = false) {
                     symbol.iteration = iteration;
                     symbol.initializer = initializer(code, next + (iteration ? 2 : 1), iteration);
                     const created = creation.exec(code.slice(next));
-                    if (created) symbol.type = (created[1] || '') + (created[2] ? '[]' : '');
+                    if (created) {
+                        symbol.type = created[1] || '';
+                        if (created[2]) {
+                            const open = next + created[0].length - 1;
+                            symbol.type += argumentsAt(code, code, open).length === 2 ? '[,]' : '[]';
+                        }
+                    }
                     else if (symbol.initializer.startsWith('"')) symbol.type = 'string';
                 }
             }
@@ -151,4 +218,4 @@ function scan(source, offset, allowLiteral = false) {
         owner: enclosing?.name, instance: activeMethod?.instance, rows, locals };
 }
 
-module.exports = { scan };
+module.exports = { scan, maskSource };

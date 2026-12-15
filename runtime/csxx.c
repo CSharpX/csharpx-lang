@@ -1,6 +1,6 @@
 // CSharpX native runtime. Generated LLVM uses opaque pointers and i32 flags.
 // Each native thread owns a non-moving heap and its own exception state.
-#if defined(CSXX_TASKS) && !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
@@ -28,6 +28,10 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#ifdef CSXX_LISTENER
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #include <fcntl.h>
@@ -60,7 +64,7 @@ _Noreturn void csxx_fail(const char *message) {
 
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
-enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN };
+enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -70,9 +74,10 @@ typedef struct Object {
 
 typedef struct {
     Object object;
-    int32_t length;
+    int32_t length, rows;
     int64_t stride;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
+    int32_t columns, rank;
     _Alignas(max_align_t) unsigned char data[];
 } Array;
 
@@ -115,8 +120,12 @@ static _Atomic uint32_t next_identity;
 static void mark_task(Object *object);
 static Object *discard_task(Object *object, Object *next);
 static void release_token(Object *object);
+static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
+#endif
+#ifdef CSXX_LISTENER
+void csxx_listener_stop(void *handle);
 #endif
 
 static void dispose_objects(Object *list) {
@@ -127,7 +136,46 @@ static void dispose_objects(Object *list) {
         if (object->kind == GC_TASK) list = discard_task(object, list);
         if (object->kind == GC_TOKEN) release_token(object);
 #endif
+#ifdef CSXX_LISTENER
+        if (object->kind == GC_LISTENER) csxx_listener_stop(object);
+#endif
         free(object);
+    }
+}
+
+// The main heap can reuse small allocations after a sweep. Keep exact sizes
+// (including the header), at most one collection interval in total. Workers
+// start with their own initialized heap and never enable these lists.
+enum { MAX_REUSE = 128 };
+static _Thread_local struct {
+    Object *heads[MAX_REUSE + 1];
+    size_t retained;
+    int enabled;
+} reuse;
+
+static Object *new_object(size_t size, uint16_t kind) {
+    if (size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size]) {
+        Object *object = reuse.heads[size];
+        reuse.heads[size] = object->next;
+        reuse.retained -= size;
+        // Clear the whole allocation, even when the new type is different.
+        memset(object, 0, size);
+        return object;
+    }
+    return calloc(1, size);
+}
+
+static void reclaim(Object *object) {
+    size_t size = object->size;
+    // Tasks and cancellation tokens always take their normal disposal path.
+    if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
+        reuse.retained <= min_interval - size) {
+        object->next = reuse.heads[size];
+        reuse.heads[size] = object;
+        reuse.retained += size;
+    } else {
+        object->next = NULL;
+        dispose_objects(object);
     }
 }
 
@@ -139,6 +187,11 @@ static void release_heap(void) {
     dispose_objects(heap);
     heap = NULL;
     bytes = 0;
+    for (int i = 0; i <= MAX_REUSE; ++i) dispose_objects(reuse.heads[i]);
+    memset(&reuse, 0, sizeof reuse);
+#ifdef CSXX_TASKS
+    shutdown_tasks();
+#endif
 }
 
 static int enabled(const char *name) {
@@ -153,15 +206,17 @@ static void *allocate(size_t size, uint16_t kind) {
         threshold = min_interval;
         stress = enabled("CSXX_GC_STRESS");
         stats = enabled("CSXX_GC_STATS");
+        // Stress mode frees every dead allocation so memory checkers can
+        // diagnose references that should have been kept in a root frame.
+        reuse.enabled = !stress;
     }
     if (size > SIZE_MAX - bytes) FAIL("allocation too large");
-    Object *object = calloc(1, size);
+    Object *object = new_object(size, kind);
     if (!object) FAIL("out of memory");
     object->next = heap;
     object->size = size;
     object->kind = kind;
-    if (kind == GC_INSTANCE || kind == GC_ARRAY || kind == GC_TASK || kind == GC_TOKEN)
-        object->identity = ++next_identity;
+    if (kind != GC_STRING && kind != GC_LITERAL) object->identity = ++next_identity;
     heap = object;
     bytes += size;
     if (bytes > peak) peak = bytes;
@@ -225,8 +280,7 @@ void csxx_gc_collect(const Frame *frame) {
             *link = object->next;
             bytes -= object->size;
             reclaimed += object->size;
-            object->next = NULL;
-            dispose_objects(object);
+            reclaim(object);
         }
     }
     ++collections;
@@ -249,14 +303,41 @@ void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
         FAIL("invalid array size");
     Array *array = allocate(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY);
     array->length = length;
+    array->rank = 1;
     array->stride = element_size;
     array->layout = layout;
+    return array;
+}
+
+// Rectangular arrays share the same contiguous element storage and GC
+// descriptor. Preserve both extents even when one of them is zero.
+void *csxx_matrix(int32_t rows, int32_t columns, int64_t element_size, const int64_t *layout) {
+    if (rows < 0 || columns < 0) FAIL("negative array length");
+    int64_t count = (int64_t)rows * columns;
+    if (count > INT32_MAX) FAIL("array length overflow");
+    Array *array = csxx_array((int32_t)count, element_size, layout);
+    array->rank = 2;
+    array->rows = rows;
+    array->columns = columns;
     return array;
 }
 
 int32_t csxx_length(void *value) {
     if (!value) FAIL("null array reference");
     return ((Array *)value)->length;
+}
+
+int32_t csxx_rank(void *value) {
+    if (!value) FAIL("null array reference");
+    return ((Array *)value)->rank;
+}
+
+int32_t csxx_dimension(void *value, int32_t axis) {
+    Array *array = value;
+    int32_t rank = csxx_rank(value);
+    if ((uint32_t)axis >= (uint32_t)rank) FAIL("array dimension out of bounds");
+    if (rank == 1) return array->length;
+    return axis == 0 ? array->rows : array->columns;
 }
 
 void *csxx_at(void *value, int32_t index, int64_t element_size) {
@@ -266,11 +347,31 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
     return array->data + (size_t)index * (size_t)element_size;
 }
 
+void *csxx_at2(void *value, int32_t row, int32_t column, int64_t element_size) {
+    Array *array = value;
+    if (csxx_rank(array) != 2) FAIL("array rank mismatch");
+    if ((uint32_t)row >= (uint32_t)array->rows ||
+        (uint32_t)column >= (uint32_t)array->columns)
+        FAIL("array index out of bounds");
+    // Both coordinates are in range and rows * columns fits in int32_t.
+    return csxx_at(array, row * array->columns + column, element_size);
+}
+
 // Accept scalar values only. The C# Length property counts UTF-16 code units.
 // Report malformed text to the caller so HTTP errors can be caught.
 static const char *check_utf8(const unsigned char *data, size_t size, int32_t *length) {
-    int32_t units = 0;
-    for (size_t i = 0; i < size;) {
+    // Count the leading ASCII run in words without alignment assumptions
+    // or overreading the caller's buffer. Resume scalar validation at the
+    // first word containing any non-ASCII byte.
+    size_t i = 0;
+    while (size - i >= sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, data + i, sizeof word);
+        if (word & UINT64_C(0x8080808080808080)) break;
+        i += sizeof word;
+    }
+    int32_t units = (int32_t)i;
+    while (i < size) {
         unsigned first = data[i++];
         ++units;
         if (first < 0x80) continue;
@@ -452,11 +553,12 @@ static int32_t find_match(const Search *s, int32_t start) {
     return end;
 }
 
-static int32_t match_count(const Search *s) {
+static int32_t match_count(const Search *s, int32_t *hits, int32_t capacity) {
     int32_t count = 0;
     for (int32_t i = 0; i < s->text->bytes;) {
         int32_t hit = find_match(s, i);
         if (hit == s->text->bytes) break;
+        if (count < capacity) hits[count] = hit;
         ++count;
         i = hit + s->needle->bytes;
     }
@@ -480,9 +582,13 @@ void *csxx_split(void *value, void *separator) {
     if (!text) FAIL("null string reference");
     Search s = {0};
     int32_t count = 0;
+    // Cache the first boundaries on the stack. Long lists retain bounded
+    // scratch space and resume the search at the last cached boundary.
+    enum { CACHED = 16 };
+    int32_t hits[CACHED];
     if (sep && sep->bytes) {
         s = search(text, sep);
-        count = match_count(&s);
+        count = match_count(&s, hits, CACHED);
     }
     if (count == INT32_MAX) FAIL("too many split fields");
     Array *array = text_array(count + 1);
@@ -491,12 +597,15 @@ void *csxx_split(void *value, void *separator) {
     // Many adjacent delimiters can share a single empty immutable string.
     Text *empty = NULL;
     for (int32_t i = 0; i <= count; ++i) {
-        int32_t hit = i == count ? text->bytes : find_match(&s, start);
+        int32_t hit = i == count ? text->bytes : i < CACHED ? hits[i] : find_match(&s, start);
         if (!count) {
             parts[i] = text;
         } else if (hit == start) {
             if (!empty) empty = new_text(0);
             parts[i] = empty;
+        } else if (text->bytes == text->units) {
+            // Every byte of an ASCII string already represents one unit.
+            parts[i] = slice(text, start, hit, hit - start);
         } else {
             parts[i] = csxx_string(text->data + start, hit - start);
         }
@@ -510,7 +619,7 @@ void *csxx_replace(void *value, void *old_value, void *new_value) {
     Text *text = value, *old = old_value, *replacement = new_value;
     Search s = search(text, old);
     if (!old->bytes) FAIL("cannot replace an empty string");
-    int32_t count = match_count(&s);
+    int32_t count = match_count(&s, NULL, 0);
     if (!count) {
         free(s.prefix);
         return text;
@@ -570,8 +679,7 @@ uint32_t csxx_hash(void *value, int32_t nested) {
         if (!nested) FAIL("null dictionary key");
         return 0;
     }
-    if (object->kind == GC_INSTANCE || object->kind == GC_ARRAY ||
-        object->kind == GC_TASK || object->kind == GC_TOKEN)
+    if (object->kind != GC_STRING && object->kind != GC_LITERAL)
         return object->identity;
     Text *text = value;
     uint32_t hash = UINT32_C(2166136261);
@@ -620,16 +728,35 @@ static int end_of_number(const char *s) {
 
 enum { INTEGER_OK, INTEGER_INVALID, INTEGER_OVERFLOW };
 
+static int number_space(unsigned char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
 static int parse_integer(Text *text, int32_t bits, int64_t *result) {
     *result = 0;
-    if (!c_string(text) || (bits != 32 && bits != 64)) return INTEGER_INVALID;
-    char *end;
-    errno = 0;
-    int64_t number = strtoll(text->data, &end, 10);
-    if (end == text->data || !end_of_number(end)) return INTEGER_INVALID;
-    if (errno == ERANGE || (bits == 32 && (number < INT32_MIN || number > INT32_MAX)))
+    if (!text || (bits != 32 && bits != 64)) return INTEGER_INVALID;
+    const unsigned char *p = (const unsigned char *)text->data;
+    const unsigned char *end = p + text->bytes;
+    while (p < end && number_space(*p)) ++p;
+    int negative = p < end && *p == '-';
+    if (negative || (p < end && *p == '+')) ++p;
+    const unsigned char *digits = p;
+    uint64_t magnitude = 0;
+    int overflow = 0;
+    while (p < end && (unsigned)(*p - '0') < 10) {
+        // A larger prefix cannot fit even INT64_MIN after another digit.
+        // Keep scanning after unsigned wrap to diagnose a malformed suffix.
+        overflow |= magnitude > (uint64_t)INT64_MAX / 10;
+        magnitude = magnitude * 10 + (*p++ - '0');
+    }
+    if (p == digits) return INTEGER_INVALID;
+    while (p < end && number_space(*p)) ++p;
+    if (p != end) return INTEGER_INVALID; // Includes embedded NULs.
+    uint64_t limit = bits == 32 ? INT32_MAX : INT64_MAX;
+    if (overflow || magnitude > limit + negative)
         return INTEGER_OVERFLOW;
-    *result = number;
+    if (magnitude > INT64_MAX) *result = INT64_MIN;
+    else *result = negative ? -(int64_t)magnitude : (int64_t)magnitude;
     return INTEGER_OK;
 }
 
@@ -764,10 +891,7 @@ static int write_text(FILE *out, const Text *text) {
 
 // Serialize entire calls, including the CR/LF state across consecutive reads.
 // Keep input independent so a blocked ReadLine does not prevent writes.
-#if !defined(CSXX_TASKS)
-#define CSXX_LOCK(stream) ((void)0)
-#define CSXX_UNLOCK(stream) ((void)0)
-#elif defined(_WIN32)
+#ifdef _WIN32
 #define CSXX_LOCK(stream) _lock_file(stream)
 #define CSXX_UNLOCK(stream) _unlock_file(stream)
 #else
@@ -836,11 +960,14 @@ static void append_bytes(Buffer *buf, const void *bytes, size_t count) {
 static int next_input(void) {
 #ifdef _WIN32
     if (wide_input) {
-        wint_t c = fgetwc(stdin);
+        wint_t c = _fgetwc_nolock(stdin);
         return c == WEOF ? EOF : (int)c;
     }
+    return _fgetc_nolock(stdin);
+#else
+    // csxx_read_line owns stdin's lock across the whole call.
+    return getc_unlocked(stdin);
 #endif
-    return fgetc(stdin);
 }
 
 static void *read_line(void) {
@@ -852,6 +979,10 @@ static void *read_line(void) {
     static int after_cr;
     int c = next_input();
     if (after_cr && c == '\n') c = next_input();
+    // Keep short UTF-8 lines on the stack. Fill longer lines a block at a
+    // time without reading ahead past a terminator on pipes or terminals.
+    char block[512];
+    size_t used = 0;
     Buffer buf = {0};
     while (c != EOF && c != '\r' && c != '\n') {
 #ifdef _WIN32
@@ -861,14 +992,19 @@ static void *read_line(void) {
         } else
 #endif
         {
-            unsigned char byte = (unsigned char)c;
-            append_bytes(&buf, &byte, 1);
+            if (used == sizeof block) {
+                append_bytes(&buf, block, used);
+                used = 0;
+            }
+            block[used++] = (char)c;
         }
         c = next_input();
     }
     if (ferror(stdin)) FAIL("console read failed");
     after_cr = c == '\r';
-    if (c == EOF && !buf.size) return NULL;
+    if (c == EOF && !buf.size && !used) return NULL;
+    if (!buf.size) return csxx_string(block, (int64_t)used);
+    if (used) append_bytes(&buf, block, used);
     Text *result;
 #ifdef _WIN32
     if (wide_input)

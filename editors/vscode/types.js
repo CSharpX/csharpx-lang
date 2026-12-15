@@ -13,8 +13,8 @@ function splitType(type) {
             args.push(type.slice(from, i).trim());
             from = i + 1;
         }
-        if (type[i] === '<') depth++;
-        if (type[i] === '>') depth--;
+        if (type[i] === '<' || type[i] === '[') depth++;
+        if (type[i] === '>' || type[i] === ']') depth--;
     }
     return [type.slice(0, start), args];
 }

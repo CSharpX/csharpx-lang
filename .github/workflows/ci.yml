@@ -14,7 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        # Keep macOS tests running when hosted Apple Silicon capacity is limited.
+        os: [ubuntu-24.04, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -41,3 +42,9 @@ jobs:
           target/release/csxx build examples/Primes --release
           test "$(examples/Primes/bin/Release/Primes)" = '78498'
           file examples/Primes/bin/Release/Primes
+      - name: Verify the Apple Silicon build
+        if: runner.os == 'macOS'
+        run: |
+          clang -target arm64-apple-macos15.0 -O2 -Wno-override-module -x ir \
+            examples/Primes/obj/Release/Primes.ll -o "$RUNNER_TEMP/Primes-arm64"
+          lipo -verify_arch arm64 "$RUNNER_TEMP/Primes-arm64"

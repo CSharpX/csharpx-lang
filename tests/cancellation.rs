@@ -189,8 +189,8 @@ fn check_program(program: &str, expected: &[u8]) {
             .output()
             .unwrap();
         assert!(compiled.status.success(), "{compiled:?}");
-        for stress in ["0", "1"] {
-            let cwd = root.join(format!("{profile}-{stress}"));
+        for (stress, workers) in [("0", "4"), ("1", "4"), ("1", "1")] {
+            let cwd = root.join(format!("{profile}-{stress}-{workers}"));
             fs::create_dir(&cwd).unwrap();
             let exe = root.join(format!(
                 "bin/{profile}/Cancel{}",
@@ -198,7 +198,7 @@ fn check_program(program: &str, expected: &[u8]) {
             ));
             let mut child = Command::new(exe)
                 .current_dir(cwd)
-                .env("CSXX_WORKERS", if stress == "1" { "1" } else { "4" })
+                .env("CSXX_WORKERS", workers)
                 .env("CSXX_GC_STRESS", stress)
                 .env("CSXX_GC_STATS", "1")
                 .stdout(Stdio::piped())
@@ -210,12 +210,17 @@ fn check_program(program: &str, expected: &[u8]) {
                 if Instant::now() > deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    panic!("task deadline exceeded in {profile} with stress={stress}");
+                    panic!(
+                        "task deadline exceeded in {profile}, stress={stress}, workers={workers}"
+                    );
                 }
                 thread::sleep(Duration::from_millis(10));
             }
             let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "{profile}, stress={stress}: {out:?}");
+            assert!(
+                out.status.success(),
+                "{profile}, stress={stress}, workers={workers}: {out:?}"
+            );
             assert_eq!(out.stdout, expected);
             if stress == "1" {
                 let stats = String::from_utf8(out.stderr).unwrap();

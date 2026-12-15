@@ -203,6 +203,18 @@ fn file_errors_are_catchable_and_utf8_roundtrips_across_chunk_boundaries() {
 }
 
 #[cfg(unix)]
+fn create_fifo(root: &Path) {
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(root)
+            .arg("held.pipe")
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn a_cancellable_deadline_wins_before_a_blocked_file_batch_can_close() {
     let dir = tempfile::tempdir().unwrap();
@@ -219,10 +231,11 @@ var queued = File.ReadAllLinesAsync("never-opened", stop.Token);
 var batch = Task.WhenAll(held, queued);
 var deadline = Task.Delay(25, stop.Token);
 var race = Task.WhenAny(batch, deadline);
-if (await race != deadline || batch.IsCompleted || queued.IsCompleted) return 1;
+bool won = await race == deadline && !batch.IsCompleted && !queued.IsCompleted;
 await deadline;
 stop.Cancel();
 File.WriteAllText("held.pipe", "42\n");
+if (!won) return 1;
 try { await batch; return 2; }
 catch (OperationCanceledException canceled) {}
 if ((await held)[0] != "42" || !queued.IsCompleted || await race != deadline) return 3;
@@ -232,14 +245,7 @@ Console.WriteLine("deadline won");
 return 0;
 "#;
     let app = build(dir.path(), source, true);
-    assert!(
-        Command::new("mkfifo")
-            .current_dir(dir.path())
-            .arg("held.pipe")
-            .status()
-            .unwrap()
-            .success()
-    );
+    create_fifo(dir.path());
     success(run(&app, dir.path(), "1", "1", "3"), "deadline won\n");
 }
 
@@ -267,14 +273,7 @@ return 0;
         true,
     );
     fs::write(dir.path().join("victim"), "safe").unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .current_dir(dir.path())
-            .arg("held.pipe")
-            .status()
-            .unwrap()
-            .success()
-    );
+    create_fifo(dir.path());
     success(run(&app, dir.path(), "1", "1", "2"), "canceled\n");
     assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"safe");
 }

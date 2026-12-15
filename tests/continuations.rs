@@ -29,6 +29,14 @@ fn suspended_workers_preserve_heaps_results_and_unwind_state() {
         let ir = fs::read_to_string(root.join(format!("obj/{profile}/Loop.ll"))).unwrap();
         assert!(ir.contains("call i8 @llvm.coro.suspend("));
         assert!(ir.contains("call void @llvm.coro.resume("));
+        // Both Delay overloads are used here. Check the timer ABI directly
+        // so a return to 5 ms polling fails without a flaky wall-clock bound.
+        let timers: Vec<_> = ir
+            .lines()
+            .filter(|line| line.contains("call i32 @csxx_park(") && line.contains(", i32 1)"))
+            .collect();
+        assert_eq!(timers.len(), 2, "{timers:?}");
+        assert_eq!(timers.iter().filter(|t| t.contains("ptr null")).count(), 1);
         for workers in ["1", "4"] {
             for stress in ["0", "1"] {
                 let cwd = root.join(format!("{profile}-{workers}-{stress}"));

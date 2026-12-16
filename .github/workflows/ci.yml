@@ -50,6 +50,7 @@ jobs:
       - name: Check the native Windows TLS provider before the full suite
         if: runner.os == 'Windows'
         run: |
+          powershell.exe -NoProfile -NonInteractive -File tools/verify_staging.ps1
           cargo build --locked
           python -B tools/verify_https.py --compiler target/debug/csxx.exe
       - name: Run unit and native integration tests
@@ -86,11 +87,27 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then
+          if ! test -f "$(brew --prefix openssl@3)/lib/libssl.3.dylib"; then
+            brew install openssl@3
+          fi
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          pg="$(brew --prefix postgresql@17)"
+          if [[ ! -x "$pg/bin/initdb" && "$RUNNER_ARCH" == X64 ]]; then
+            # Avoid a source build of the entire Homebrew dependency tree
+            # on Intel runners without bottles. This is a loopback test server.
+            pg="$RUNNER_TEMP/pg"
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o pg.tar.bz2
+            echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  pg.tar.bz2" | shasum -a 256 -c -
+            tar -xjf pg.tar.bz2
+            cd postgresql-17.12
+            ./configure --quiet --prefix="$pg" --without-icu --without-readline --without-zlib --without-llvm
+            make -s -j "$(sysctl -n hw.ncpu)"
+            make -s install
+          elif [[ ! -x "$pg/bin/initdb" ]]; then
             brew install postgresql@17
           fi
-          echo "PGBIN=$(brew --prefix postgresql@17)/bin" >> "$GITHUB_ENV"
-          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          echo "PGBIN=$pg/bin" >> "$GITHUB_ENV"
       - name: Verify native PostgreSQL transactions, authenticated HTTPS and order recovery
         run: |
           python=python3

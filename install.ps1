@@ -29,6 +29,27 @@ param(
         }
     }
 
+    function Move-StagedDirectory([string]$Source, [string]$Destination) {
+        # Immediately after extraction or doctor, Windows can still hold a
+        # handle in the staged tree. Retry only the same atomic rename.
+        $waits = @(100, 200, 400, 800, 1600, 2000)
+        for ($attempt = 0; ; $attempt++) {
+            try {
+                [IO.Directory]::Move($Source, $Destination)
+                return
+            } catch {
+                $cause = $_.Exception.GetBaseException()
+                $code = $cause.HResult -band 65535
+                if ($attempt -ge $waits.Count -or $code -notin @(5, 32, 33) -or
+                    [IO.Directory]::Exists($Destination) -or [IO.File]::Exists($Destination) -or
+                    -not [IO.Directory]::Exists($Source)) {
+                    throw
+                }
+                Start-Sleep -Milliseconds $waits[$attempt]
+            }
+        }
+    }
+
     function Get-Toolchain([string]$Destination) {
         $build = '20261202'
         $name = "llvm-mingw-$build-ucrt-x86_64"
@@ -47,7 +68,7 @@ param(
         # System tar handles the long paths in the upstream ZIP on Windows 10/11.
         & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $stage
         if ($LASTEXITCODE -ne 0) { throw "Could not extract $name.zip." }
-        [IO.Directory]::Move((Join-Path $stage $name), $Destination)
+        Move-StagedDirectory (Join-Path $stage $name) $Destination
     }
 
     function Add-UserPath {
@@ -120,9 +141,9 @@ param(
             throw 'Retry with -WithLLVM, or install LLVM (Clang 15+ on PATH), Visual Studio C++ Build Tools and the Windows SDK and use Developer PowerShell.'
         }
         if (!$exists) {
-            [IO.Directory]::Move($unpacked, $sdk)
+            Move-StagedDirectory $unpacked $sdk
         } elseif ($addToolchain) {
-            [IO.Directory]::Move($toolchain, $private)
+            Move-StagedDirectory $toolchain $private
         }
     } finally {
         Remove-Item -LiteralPath $stage -Recurse -Force

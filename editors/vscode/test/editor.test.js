@@ -322,7 +322,7 @@ test('listener completion and navigation follow request and response types witho
     }
     assert.deepEqual(labels(prefix + 'listener.'),
         ['Port', 'IsListening', 'TimeoutMilliseconds', 'KeepAlive', 'MaxConnections',
-            'KeepAliveTimeoutMilliseconds', 'MaxRequestsPerConnection', 'MaxRequestBodyBytes', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
+            'KeepAliveTimeoutMilliseconds', 'MaxRequestsPerConnection', 'MaxRequestBodyBytes', 'MaxBufferedBytes', 'ListenBacklog', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
     assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
     assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType', 'KeepAlive']);
     assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'KeepAlive', 'AddHeader', 'Close', 'CloseAsync']);

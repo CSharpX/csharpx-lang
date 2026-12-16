@@ -313,6 +313,9 @@ typedef struct {
     int result_ref, group;
     uint64_t result;
     void *error;
+#ifdef CSXX_LISTENER
+    ListenerTrace *listener_trace;
+#endif
 } Task;
 
 static _Thread_local Job *running_job;
@@ -384,6 +387,9 @@ static Object *join_task(Task *task, Object *next, int keep) {
 
 static Object *discard_task(Object *object, Object *next) {
     Task *task = (Task *)object;
+#ifdef CSXX_LISTENER
+    if (task->listener_trace) listener_trace_release(task->listener_trace);
+#endif
     if (task->group) {
         discard_group(task);
         return next;
@@ -1196,6 +1202,9 @@ uint64_t csxx_task_wait(void *value) {
     if (task->group) resolve_group(task);
     else heap = join_task(task, heap, 1);
     if (task->error) csxx_pending = task->error;
+#ifdef CSXX_LISTENER
+    else if (task->listener_trace) listener_deliver(&task->listener_trace, "wait");
+#endif
     return task->result;
 }
 

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from verify_apps import verify_apps
+from verify_capacity_api import verify_capacity_api
 from verify_concurrent_api import verify_concurrent_api
 from verify_store_api import verify_store_api, verify_native_client
 from verify_connections import exercise as verify_connections
@@ -168,12 +169,14 @@ def verify(root):
         run("run", "examples/Sqlite", "--", "people ★.db", expected=f"sample = {visit}\n")
     run("build", "examples/StoreApi", "--release")
     run("build", "examples/ConcurrentApi", "--release")
+    run("build", "examples/CapacityApi", "--release")
     suffix = ".exe" if os.name == "nt" else ""
     run("build", "examples/NotesClient", "--release")
     service = root / "examples/StoreApi/bin/Release" / ("StoreApi" + suffix)
     verify_store_api(service)
     verify_native_client(service, root / "examples/NotesClient/bin/Release" / ("NotesClient" + suffix))
     print("Verified persistent sockets", verify_connections(service, 64, 3, 1, True))
+    verify_capacity_api(root / "examples/CapacityApi/bin/Release" / ("CapacityApi" + suffix))
     verify_concurrent_api(root / "examples/ConcurrentApi/bin/Release" / ("ConcurrentApi" + suffix))
     run("run", "examples/Collections", expected="coffee = 2\ntea = 1\nTotal = 3\n")
     run("run", "examples/Collections", "--release", "--", "tea", "iced coffee", "tea", "milk",

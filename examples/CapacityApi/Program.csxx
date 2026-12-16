@@ -1,0 +1,37 @@
+using System;
+using System.Net;
+
+int port = 0;
+int slots = 8;
+int keepAlive = 0;
+if (args.Length > 3 ||
+    (args.Length > 0 && (!int.TryParse(args[0], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 1 && (!int.TryParse(args[1], out slots) || slots is < 1 or > 16)) ||
+    (args.Length > 2 && (!int.TryParse(args[2], out keepAlive) || keepAlive is < 0 or > 1)))
+{
+    Console.Error.WriteLine("Usage: CapacityApi [port [slots-from-1-to-16 [keep-alive-0-or-1]]]");
+    return 2;
+}
+
+try
+{
+    using var listener = new HttpListener();
+    listener.KeepAlive = keepAlive == 1;
+    // The idle socket cap is shared across all runs. Only slots + 1
+    // exchanges below can occupy active listener slots.
+    listener.MaxConnections = 128;
+    listener.MaxRequestsPerConnection = 1000000;
+    listener.KeepAliveTimeoutMilliseconds = 15000;
+    listener.MaxRequestBodyBytes = 65536;
+    listener.TimeoutMilliseconds = 15000;
+    listener.Start(port);
+    var service = new CapacityServer(listener, slots);
+    Console.WriteLine($"Listening on http://127.0.0.1:{listener.Port}");
+    while (service.Advance(out var next)) await next;
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

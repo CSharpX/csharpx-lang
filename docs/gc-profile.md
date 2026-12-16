@@ -37,6 +37,11 @@ worker changes. Operations that only notify an existing heap, such as a
 group signal, have no separate heap. A channel promise that produces a new
 managed result or exception graph does have one.
 
+Starting in 0.23, an asynchronous HTTP accept adds a separate
+[`type = listener` event](listener-profile.md) for the request lifecycle.
+Its `heap_id` identifies the accept job. Count only `type = heap` events
+when reconciling `heap_count` and the managed byte totals.
+
 Each `type = heap` event records a final summary. The runtime merges a task
 once, when its result is adopted or discarded. The initial heap records
 its final state just before shutdown. Background work can finish later.

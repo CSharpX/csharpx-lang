@@ -183,9 +183,7 @@ impl Checker<'_> {
             (TOKEN_SOURCE, "Intrinsic.Cancel") => {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
-            (LISTENER, "Intrinsic.Listen") => {
-                Some((B::Listen, handle(), vec![Int, Int, Int, Int, Int]))
-            }
+            (LISTENER, "Intrinsic.Listen") => Some((B::Listen, handle(), vec![Int; 7])),
             (LISTENER, "Intrinsic.Port") => Some((B::ListenPort, Int, vec![handle()])),
             (LISTENER, "Intrinsic.Stop") => Some((B::ListenStop, Void, vec![handle()])),
             (LISTENER, "Intrinsic.Accept") => Some((

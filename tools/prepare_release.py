@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import package_managers as packages
+from package_sdk import sdk_document
 
 ROOT = packages.ROOT
 
@@ -20,10 +21,13 @@ def verify_sdk(path, host):
         for file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "examples/Hello/Program.csxx",
                      "examples/StoreApi/Program.csxx", "examples/PacketEditor/Program.csxx",
                      "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
-                     "examples/LeasedCopy/Program.csxx",
+                     "examples/LeasedCopy/Program.csxx", "examples/CapacityApi/Program.csxx",
+                     "examples/CapacityApi/CapacityServer.csxx", "stdlib/Listener.csxx",
+                     "docs/listener-capacity.md", "docs/listener-profile.md",
                      "docs/memory.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
-            if not data or (file != "THIRD-PARTY-NOTICES.md" and data != (ROOT / file).read_bytes()):
+            # SDK guides point to source-only trees in the checked-out repository.
+            if not data or (file != "THIRD-PARTY-NOTICES.md" and data != sdk_document(file)):
                 raise ValueError(f"Unexpected {file} in {path}")
         binary = archive.read(f"{path.stem}/bin/{exe}")
     # Check the actual host architecture before advertising a download.

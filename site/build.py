@@ -329,6 +329,9 @@ def examples(preview):
         parts.append(f"""<article id="{name}"><h2>{title}</h2><p>{h(context)} {source}</p>
             {code(f'csxx run examples/{name} --release')}<p>Expected output</p><pre><samp>{h(expected)}</samp></pre></article>""")
     for name, heading, app, client, result in [
+        ("CapacityApi", "Keep work bounded", "8090 4 1",
+         'Http -- http://127.0.0.1:8090/sum "[40,2]"',
+         "Expect a count of 2 and sum of 42. This example runs four handlers and rejects excess work with HTTP 503. Stop it with POST /stop."),
         ("ConcurrentApi", "Summarize a batch of readings", "8090 1",
          'Http -- http://127.0.0.1:8090/reports "[7,-2,12]"',
          'The response contains a count of 3 and a sum of 17. This in-memory service exits after one request.'),
@@ -346,6 +349,11 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Configure <code>MaxBufferedBytes</code> and <code>ListenBacklog</code> on the
+        {link(preview.source + "/docs/http-server.md", "loopback listener")}.
+        Try <a href="../examples/#CapacityApi">CapacityApi</a> and compare
+        {link(preview.source + "/docs/listener-profile.md", "per-request timings")}
+        with {link(preview.source + "/docs/listener-capacity.md", "scheduled arrivals")}.</p>
         <p>Keep byte ranges across awaits with {link(preview.source + "/docs/byte-memory.md", "Memory<byte>")}
         and <code>ReadOnlyMemory&lt;byte&gt;</code>. Rent a buffer from <code>MemoryPool&lt;byte&gt;.Shared</code>
         and use it with <code>ReadAsync</code> and <code>WriteAsync</code>.

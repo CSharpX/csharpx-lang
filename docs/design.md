@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.22 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.23 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -132,7 +132,7 @@ The [HTTP library](../stdlib/Http.csxx) validates requests and translates native
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
-The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 1–1,024 active slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop. The loop either closes it or retains just an idle descriptor, native table reference, request count and deadline. Only readable connections compete with fresh accepts. A rotating cursor selects active slots. The reactor polls each listening descriptor once per turn and stops attempting accepts on it after the first would-block result. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
+The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 1–1,024 active slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop. The loop either closes it or retains just an idle descriptor, native table reference, request count and deadline. Only readable connections compete with fresh accepts. A rotating cursor selects active slots. The reactor polls each listening descriptor once per turn and stops attempting accepts on it after the first would-block result. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. [Buffer accounting](http-server.md#buffer-budgets) reserves header space per slot and charges shared body capacity before the transport accepts an upload or snapshots a response. Asynchronous replies combine headers and payload into one native allocation. A single cursor advances across short writes. [Per-request timing](listener-profile.md) follows completion through task delivery and response. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
 
 The [channel implementation](../runtime/channels.c) shares native data between private endpoint wrappers. Waiting readers and writers use scheduler promises. The same lock serializes delivery, cancellation and completion. Pending operations do not occupy compute workers. A zero-capacity channel pairs a reader and a writer directly. See the [channel guide](channels.md) for restrictions.
 
@@ -167,7 +167,7 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.22 preview is an implementation milestone. The last column records work that remains open.
+The 0.23 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |

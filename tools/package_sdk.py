@@ -201,6 +201,16 @@ The [concurrent API](examples/ConcurrentApi/README.md) accepts multiple
 requests and distributes notifications through a bounded [channel](docs/channels.md).
 It stores data in memory. Stop it with Ctrl+C.
 
+## Try bounded HTTP work
+
+Run `{command} run examples/CapacityApi --release -- 8090 4 1`. From a
+second terminal, run `{command} run examples/Http -- http://127.0.0.1:8090/sum "[40,2]"`.
+The [capacity example](examples/CapacityApi/README.md) serves four handlers
+and can return HTTP 503 when they are busy. Use `POST /stop` to drain it.
+Read about [listener budgets](docs/http-server.md#buffer-budgets),
+[request timing](docs/listener-profile.md) and
+[scheduled load](docs/listener-capacity.md).
+
 ## Host a sequential local JSON API
 
 Run `{command} run examples/Api --release -- 8090 2`. Follow the
@@ -335,7 +345,7 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "native-abi", "numerics", "roadmap",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

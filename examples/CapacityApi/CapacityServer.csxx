@@ -1,0 +1,206 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+// The owner keeps every socket and counter. Only the immutable JSON body
+// crosses to a worker. Each exchange has one outstanding task at a time.
+sealed class Exchange
+{
+    public Task<HttpListenerContext> Accept;
+    public Task<string> Analysis;
+    public Task Timer;
+    public HttpListenerResponse Response;
+    public bool Admitted;
+
+    public Task Send(int code, string body)
+    {
+        Response.StatusCode = code;
+        Response.ContentType = "text/plain";
+        return Response.CloseAsync(body);
+    }
+
+    public Task Reject()
+    {
+        Response.KeepAlive = false;
+        return Send(503, "busy");
+    }
+
+    public static async Task<string> SumAsync(string body)
+    {
+        int[] values;
+        try { values = JsonSerializer.Deserialize<int[]>(body); }
+        catch (JsonException error) { return null; }
+        if (values == null || values.Length < 1 || values.Length > 4096) return null;
+        long sum = 0;
+        foreach (int value in values) sum += value;
+        return $"{{\"count\":{values.Length},\"sum\":{sum}}}";
+    }
+}
+
+sealed class CapacityServer
+{
+    private HttpListener listener;
+    private List<Exchange> clients;
+    private List<Task> pending;
+    private CancellationTokenSource stopping;
+    private CancellationTokenSource release;
+    private int slots;
+    private int active;
+    private int waiting;
+    private int cursor;
+
+    public CapacityServer(HttpListener server, int count)
+    {
+        listener = server;
+        slots = count;
+        stopping = new CancellationTokenSource();
+        release = new CancellationTokenSource();
+        clients = new List<Exchange>(slots + 1);
+        pending = new List<Task>(slots + 1);
+        for (int i = 0; i <= slots; i++)
+        {
+            var item = new Exchange();
+            item.Accept = listener.GetContextAsync(stopping.Token);
+            pending.Add(item.Accept);
+            clients.Add(item);
+        }
+    }
+
+    private Task Dispatch(Exchange item, HttpListenerContext context)
+    {
+        item.Response = context.Response;
+        if (stopping.IsCancellationRequested) return item.Reject();
+        string method = context.Request.HttpMethod;
+        string path = context.Request.RawUrl;
+        if (method == "GET" && path == "/health") return item.Send(200, "ok");
+        if (method == "GET" && path == "/waiting") return item.Send(200, $"{waiting}");
+        if (method == "POST" && path == "/release")
+        {
+            release.Cancel();
+            release = new CancellationTokenSource();
+            return item.Send(200, "released");
+        }
+        if (method == "POST" && path == "/stop")
+        {
+            // Drain accepted work and writes. Interrupt outstanding reads
+            // and timers so a slow client cannot hold shutdown open.
+            stopping.Cancel();
+            release.Cancel();
+            item.Response.KeepAlive = false;
+            return item.Send(200, "bye");
+        }
+
+        // No waiting queue for application work. One extra exchange can
+        // still send a rejection or serve a control request at capacity.
+        if (active == slots) return item.Reject();
+        active++;
+        item.Admitted = true;
+        if (method == "GET" && path == "/fixed") return item.Send(200, "ok");
+        if (method == "POST" && path == "/sum")
+        {
+            item.Analysis = Exchange.SumAsync(context.Request.Body);
+            return item.Analysis;
+        }
+        if (method == "GET" && path == "/hold")
+        {
+            waiting++;
+            item.Timer = Task.Delay(30000, release.Token);
+            return item.Timer;
+        }
+        return item.Send(404, "missing");
+    }
+
+    private Task Finish(Exchange item, Task operation)
+    {
+        if (item.Accept != null)
+        {
+            var context = item.Accept.Result;
+            item.Accept = null;
+            return Dispatch(item, context);
+        }
+        if (item.Analysis != null)
+        {
+            string result = item.Analysis.Result;
+            item.Analysis = null;
+            if (result == null) return item.Send(400, "invalid");
+            item.Response.ContentType = "application/json";
+            return item.Response.CloseAsync(result);
+        }
+        if (item.Timer != null)
+        {
+            waiting--;
+            item.Timer = null;
+            try { operation.Wait(); }
+            catch (OperationCanceledException canceled) { return item.Send(200, "released"); }
+            return item.Send(200, "expired");
+        }
+        operation.Wait();
+        return null;
+    }
+
+    // Only observe results of tasks already known to have completed.
+    // Rotate between ready exchanges and reclaim completed writes first.
+    private int Ready()
+    {
+        int ready = -1;
+        for (int i = 0; i < pending.Count; i++)
+        {
+            int index = (cursor + i) % pending.Count;
+            if (pending[index].IsCompleted)
+            {
+                var item = clients[index];
+                if (item.Accept == null && item.Analysis == null && item.Timer == null) return index;
+                if (ready < 0) ready = index;
+            }
+        }
+        return ready;
+    }
+
+    public bool Advance(out Task wait)
+    {
+        wait = null;
+        while (pending.Count > 0)
+        {
+            int index = Ready();
+            if (index < 0)
+            {
+                wait = Task.WhenAny(pending);
+                return true;
+            }
+            var item = clients[index];
+            Task next = null;
+            try { next = Finish(item, pending[index]); }
+            catch (HttpListenerException error) { }
+            catch (OperationCanceledException canceled)
+            {
+                if (!stopping.IsCancellationRequested) throw;
+            }
+            if (next == null)
+            {
+                if (item.Admitted) active--;
+                item.Admitted = false;
+                item.Response = null;
+                if (!stopping.IsCancellationRequested)
+                {
+                    item.Accept = listener.GetContextAsync(stopping.Token);
+                    next = item.Accept;
+                }
+            }
+            if (next == null)
+            {
+                clients.RemoveAt(index);
+                pending.RemoveAt(index);
+                cursor = 0;
+            }
+            else
+            {
+                pending[index] = next;
+                cursor = (index + 1) % pending.Count;
+            }
+        }
+        return false;
+    }
+}

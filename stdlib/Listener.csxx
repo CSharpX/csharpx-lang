@@ -29,6 +29,8 @@ public sealed class HttpListener : System.IDisposable
     public int KeepAliveTimeoutMilliseconds { get; set; }
     public int MaxRequestsPerConnection { get; set; }
     public int MaxRequestBodyBytes { get; set; }
+    public int MaxBufferedBytes { get; set; }
+    public int ListenBacklog { get; set; }
     private bool reuseConnections;
 
     public HttpListener()
@@ -38,6 +40,7 @@ public sealed class HttpListener : System.IDisposable
         KeepAliveTimeoutMilliseconds = 15000;
         MaxRequestsPerConnection = 100;
         MaxRequestBodyBytes = 8388608;
+        MaxBufferedBytes = 67108864;
     }
 
     public void Start(int port)
@@ -56,9 +59,14 @@ public sealed class HttpListener : System.IDisposable
             throw new HttpListenerException("Expected a positive idle timeout and request limit.");
         if (MaxRequestBodyBytes < 0 || MaxRequestBodyBytes > 8388608)
             throw new HttpListenerException("MaxRequestBodyBytes must be between 0 and 8388608.");
+        if (MaxBufferedBytes < MaxConnections * 16384)
+            throw new HttpListenerException("MaxBufferedBytes must allow 16384 bytes per active slot.");
+        if (ListenBacklog < 0 || ListenBacklog > 65535)
+            throw new HttpListenerException("ListenBacklog must be between 0 and 65535.");
         reuseConnections = KeepAlive;
         handle = Intrinsic.Listen(port, MaxConnections,
-            reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection, MaxRequestBodyBytes);
+            reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection, MaxRequestBodyBytes,
+            MaxBufferedBytes, ListenBacklog);
         if (handle == null)
         {
             throw new HttpListenerException("Could not listen on the requested loopback port.");

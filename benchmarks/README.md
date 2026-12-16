@@ -4,6 +4,13 @@ For other workloads see the [native performance guide](../docs/performance.md),
 [request log comparison](workload/README.md) and
 [log optimization experiments](../docs/log-performance.md).
 
+## Loopback HTTP at scheduled arrival rates
+
+Use the [listener workload](listener_capacity.py) to measure short and
+persistent connections, fixed responses and JSON. Read the [method](../docs/listener-capacity.md)
+before interpreting the [0.22 and 0.23 exploratory curves](results/listener-0.23/README.md).
+The existing concurrent API workload remains a closed-loop experiment.
+
 ## Byte views over PNG headers
 
 Use two CSharpX compilers that support `ReadOnlySpan<byte>` and GC profiling

@@ -1,4 +1,4 @@
-# CSharpX 0.22 preview language guide
+# CSharpX 0.23 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -467,7 +467,10 @@ macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-
 Use `Start(0)` to select a free port and `Stop()` to release it. Set
 `MaxConnections` (1–1,024 active slots, default 16) and `KeepAlive`
 (default false) before starting. Idle reusable sockets have a separate
-pool with the same capacity.
+pool with the same capacity. Set `MaxBufferedBytes` to bound native
+HTTP buffers and `ListenBacklog` to request an OS queue length.
+See [listener budgets](http-server.md#buffer-budgets) and
+[CapacityApi](../examples/CapacityApi/README.md) for admission and recovery.
 `await server.GetContextAsync()` returns a complete request.
 `await context.Response.CloseAsync(body)` sends a response. Both also
 accept a final cancellation token. Use multiple pending accepts to handle

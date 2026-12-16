@@ -25,7 +25,9 @@ struct ListenerOp {
     int used, end, received, sent;
     ListenerRequest request;
     char *headers, *body;
-    char reply_headers[];
+    int charged, budget_denied, response_bytes;
+    char *wire;
+    ListenerTrace *trace;
 };
 
 static struct {
@@ -93,11 +95,11 @@ static int listener_receive_some(ListenerOp *op, char *data, int size, int *coun
 // yield to other accepts, reads, writes and deadline notifications.
 static void listener_progress(ListenerOp *op) {
     if (op->phase == REPLY) {
-        if (op->used) {
-            if (!listener_send_some(op, op->headers, op->used)) return;
-            op->used = op->sent = 0;
-        }
-        op->done = listener_send_some(op, op->body, op->request.length);
+        if (op->trace && !op->trace->writing) op->trace->writing = profile_now();
+        // The response is one immutable wire image. A short write advances
+        // one cursor, including when the write straddles the header boundary.
+        op->done = listener_send_some(op, op->headers, op->used + op->request.length);
+        op->response_bytes = op->sent;
         return;
     }
     if (op->phase == ACCEPTING && op->fd == NO_SOCKET) {
@@ -116,6 +118,10 @@ static void listener_progress(ListenerOp *op) {
     }
     if (op->phase == ACCEPTING) {
         ++op->requests;
+        if (op->trace) {
+            op->trace->accepted = profile_now();
+            op->trace->request_number = op->requests;
+        }
         op->headers = malloc(HEADER_LIMIT);
         if (!op->headers) {
             op->error = "Cannot allocate HTTP headers.";
@@ -144,6 +150,12 @@ static void listener_progress(ListenerOp *op) {
             op->error = "Unexpected bytes after HTTP request.";
             return;
         }
+        if (!listener_charge(op->sockets, op->request.length)) {
+            op->budget_denied = 1;
+            op->error = listener_budget_error;
+            return;
+        }
+        op->charged = op->request.length;
         if (op->received == op->request.length) {
             op->done = 1;
             return;
@@ -264,10 +276,49 @@ static void listener_dispatch(ListenerOp *op, int ready) {
     lock_pool();
 }
 
+// A successful read retains its input until the decoder has copied the
+// strings. Return all other storage before making the slot available again.
+static void listener_release_buffers(ListenerOp *op) {
+    if (op->phase == REPLY) free(op->wire);
+    else {
+        free(op->headers);
+        free(op->body);
+    }
+    listener_refund(op->sockets, op->charged);
+    op->wire = op->headers = op->body = NULL;
+    op->charged = 0;
+}
+
+// Take the final socket measurements before the table reference moves
+// away. The trace itself goes to the completion worker for serialization.
+static void listener_trace_publish(ListenerOp *op) {
+    ListenerTrace *trace = op->trace;
+    ListenerSockets *s = op->sockets;
+    uint64_t now = profile_now();
+    if (s) trace->peak = atomic_load_explicit(&s->peak_buffered, memory_order_relaxed);
+    if (op->phase == REPLY) {
+        trace->sent = op->response_bytes;
+        trace->parked = op->slot >= 0 && op->fd == NO_SOCKET && op->requests && op->done;
+    } else if (op->done && !op->error && !op->canceled) {
+        trace->read_end = now;
+        return;
+    }
+    trace->finished = now;
+    if (op->canceled) trace->outcome = "canceled";
+    else if (op->budget_denied) trace->outcome = "budget";
+    else if (op->error == listener_timeout_error) trace->outcome = "timeout";
+    else if (op->phase != REPLY && op->slot < 0) trace->outcome = "capacity";
+    else if (!op->error) trace->outcome = "ok";
+    else if (!s || s->stopped || listener_exiting) trace->outcome = "stopped";
+    else trace->outcome = op->phase == REPLY ? "write_error" : "read_error";
+}
+
 // Publish the reserved job once. The completion worker owns all subsequent
 // managed allocation, exception construction and UTF-8 decoding.
 static void listener_publish(ListenerOp *op) {
     ListenerSockets *sockets = op->sockets;
+    if (op->phase == REPLY || op->error || op->canceled)
+        listener_release_buffers(op);
     if (op->slot >= 0) {
         sockets->reserved[op->slot] = 0;
         if (op->phase == REPLY) {
@@ -281,6 +332,7 @@ static void listener_publish(ListenerOp *op) {
             }
         }
     }
+    if (op->trace) listener_trace_publish(op);
     if (op->fd != NO_SOCKET) CLOSE_SOCKET(op->fd);
     if (op->phase == REPLY && sockets) listener_unref(sockets);
     op->job->external_result = op;
@@ -330,7 +382,7 @@ static void *listener_reactor(void *context) {
                 if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
                 else if (op->sockets->stopped || listener_exiting)
                     op->error = "HTTP listener is stopped.";
-                else if (task_now() >= op->deadline) op->error = "HTTP listener timed out.";
+                else if (task_now() >= op->deadline) op->error = listener_timeout_error;
                 else if (failed) op->error = "HTTP listener socket error.";
                 else {
                     listener_dispatch(op, op->index < 0 || set[op->index].revents);
@@ -449,6 +501,16 @@ void *csxx_task_start_accept(TaskEntry entry, int32_t argc, const uint64_t *args
     op->token = (CancelToken *)(uintptr_t)job->args[2];
     op->fd = NO_SOCKET;
     op->deadline = task_now() + (int32_t)args[1];
+    if (job->profile) {
+        ListenerTrace *trace = calloc(1, sizeof *trace);
+        if (!trace) FAIL("cannot allocate HTTP request profile");
+        atomic_init(&trace->references, 2);
+        trace->accept_id = job->profile->id;
+        trace->submitted = profile_now();
+        trace->capacity = op->sockets->capacity;
+        trace->budget = op->sockets->body_budget;
+        task->listener_trace = op->trace = trace;
+    }
     lock_pool();
     ++op->sockets->references;
     op->slot = listener_slot(op->sockets);
@@ -457,6 +519,11 @@ void *csxx_task_start_accept(TaskEntry entry, int32_t argc, const uint64_t *args
     } else {
         op->sockets->reserved[op->slot] = 1;
         ++op->sockets->readers;
+    }
+    if (op->trace) {
+        op->trace->slot = op->slot;
+        for (int i = 0; i < op->sockets->capacity; ++i)
+            op->trace->active += op->sockets->reserved[i] || op->sockets->clients[i] != NO_SOCKET;
     }
     listener_submit(op);
     unlock_pool();
@@ -474,12 +541,17 @@ void *csxx_listener_take(void *handle, void *data) {
     Listener *client = NULL;
     if (op->error) parts[4] = listener_text(op->error);
     else if (!op->canceled) {
+        if (op->trace) op->trace->decoding = profile_now();
         parts[2] = decode_utf8(op->body ? op->body : op->headers + op->end, op->request.length, 0);
         if (!parts[2]) {
             listener_lock();
             listener_close_client(op->sockets, op->slot);
             listener_unlock();
             parts[4] = listener_text("Invalid UTF-8 HTTP request body.");
+            if (op->trace) {
+                op->trace->finished = profile_now();
+                op->trace->outcome = "decode_error";
+            }
         } else {
             parts[0] = listener_text(op->request.method);
             parts[1] = listener_text(op->request.target);
@@ -499,8 +571,13 @@ void *csxx_listener_take(void *handle, void *data) {
             listener_unlock();
         }
     }
-    free(op->headers);
-    free(op->body);
+    if (op->headers) listener_release_buffers(op);
+    if (op->trace) {
+        if (client) {
+            op->trace->decoded = profile_now();
+            client->trace = op->trace;
+        } else listener_trace_finish(op->trace);
+    }
     free(op);
     return client;
 }
@@ -508,8 +585,9 @@ void *csxx_listener_take(void *handle, void *data) {
 static uint64_t listener_finish_write(const uint64_t *args) {
     ListenerOp *op = running_job->external_result;
     running_job->external_result = NULL;
-    if (op->canceled) csxx_raise(args[3], listener_text("The operation was canceled."));
-    else if (op->error) csxx_raise(args[2], listener_text(op->error));
+    if (op->canceled) csxx_raise(args[2], listener_text("The operation was canceled."));
+    else if (op->error) csxx_raise(args[1], listener_text(op->error));
+    if (op->trace) listener_trace_finish(op->trace);
     free(op);
     return 0;
 }
@@ -519,41 +597,62 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
                                 uint64_t fault, uint64_t canceled) {
     Listener *client = connection;
     Listener *owner = live_listener(handle);
+    uint64_t submitted = profile ? profile_now() : 0;
     // Once admitted, every terminal path consumes the response. If denied,
     // leave the connection intact so the caller can retry or close it.
-    // Reject oversized or malformed replies before copying their body to
-    // the job heap. The caller's strings are still private at this point.
+    // Validate without retaining caller-owned strings. Admit the job before
+    // reserving buffer space so scheduler rejection leaves no charges.
     char headers[MEDIA_LIMIT + 256];
     int size = 0;
     if (!client || client->object.kind != GC_LISTENER || !client->requests)
         allow &= ~REUSE_RESPONSE;
     const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &size);
-    if (error || (token && csxx_cancelled(token))) body = NULL;
-    uint64_t args[] = {(uintptr_t)body, (uintptr_t)token, fault, canceled};
-    Task *task = start_job(listener_finish_write, 4, args, 1, 2, 0, 0, 1);
+    uint64_t args[] = {(uintptr_t)token, fault, canceled};
+    Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
     if (!task) return NULL;
-    ListenerOp *op = calloc(1, sizeof *op + (size_t)size);
+    ListenerOp *op = calloc(1, sizeof *op);
     if (!op) FAIL("cannot allocate HTTP reply");
     op->job = task->job;
     op->phase = REPLY;
+    if (op->job->profile && client && client->object.kind == GC_LISTENER && client->trace) {
+        op->trace = client->trace;
+        client->trace = NULL;
+        op->trace->reply_id = op->job->profile->id;
+        op->trace->status = status;
+        op->trace->reply = submitted;
+    }
     op->slot = -1;
     op->fd = NO_SOCKET;
-    op->token = (CancelToken *)(uintptr_t)op->job->args[1];
-    Text *payload = (Text *)(uintptr_t)op->job->args[0];
-    op->body = payload ? payload->data : NULL;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[0];
+    Text *payload = body;
     op->request.length = payload ? payload->bytes : 0;
-    op->headers = op->reply_headers;
-    op->used = size;
+    int valid = owner && client && client->object.kind == GC_LISTENER &&
+                client->sockets == owner->sockets && client->slot != LISTENER_SERVER;
+    if (valid && !error && (!token || !csxx_cancelled(token))) {
+        if (!listener_charge(client->sockets, op->request.length)) {
+            op->budget_denied = 1;
+            error = listener_budget_error;
+        } else {
+            op->charged = op->request.length;
+            op->wire = malloc((size_t)size + (size_t)op->charged);
+            if (!op->wire) {
+                error = "Cannot allocate HTTP response buffer.";
+            } else {
+                op->headers = op->wire;
+                op->used = size;
+                memcpy(op->wire, headers, (size_t)size);
+                if (op->charged) memcpy(op->wire + size, payload->data, (size_t)op->charged);
+            }
+        }
+    }
     op->error = error;
-    if (size) memcpy(op->headers, headers, (size_t)size);
     lock_pool();
-    if (!owner || !client || client->object.kind != GC_LISTENER ||
-        client->sockets != owner->sockets || client->slot == LISTENER_SERVER) {
+    if (!valid) {
         op->error = "HTTP request is no longer active.";
     } else {
         op->deadline = task_now() + client->timeout;
         op->sockets = client->sockets;
-        if ((allow & REUSE_RESPONSE) && !error) {
+        if ((allow & REUSE_RESPONSE) && op->wire) {
             // Reserve an idle slot before the first byte reaches the wire.
             // A full pool must advertise close even for concurrent writes.
             ListenerSockets *s = op->sockets;
@@ -563,6 +662,11 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
             } else {
                 op->error = response_headers(status, media, body, allow & ~REUSE_RESPONSE,
                                               op->headers, (size_t)size, &op->used);
+                if (!op->error) {
+                    // Only the header shrinks. Keep the body in place.
+                    op->headers = op->wire + (size - op->used);
+                    memmove(op->headers, op->wire, (size_t)op->used);
+                }
             }
         }
         op->slot = client->slot;

@@ -1,8 +1,8 @@
 # Memory management in CSharpX
 
-All CSharpX 0.22 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+All CSharpX 0.23 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
 
-| Profile | Audience | Status in 0.22 |
+| Profile | Audience | Status in 0.23 |
 | --- | --- | --- |
 | Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
 | Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |

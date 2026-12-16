@@ -180,6 +180,8 @@ Changing them on a running listener only affects its next start.
 | `MaxConnections` | 16 | Active slots, from 1 to 1,024. A separate pool holds at most this many idle peers. |
 | `KeepAliveTimeoutMilliseconds` | 15,000 | Positive idle timeout measured from a successful write. |
 | `MaxRequestsPerConnection` | 100 | Positive request budget for a socket, including the initial request. |
+| `MaxBufferedBytes` | 67,108,864 | Per-listener transport budget. Reserve at least 16,384 bytes per active slot. |
+| `ListenBacklog` | 0 | Request 1–65,535 pending connections from the OS. Zero selects the larger of 16 and `MaxConnections`. The OS may adjust it. |
 | `MaxRequestBodyBytes` | 8,388,608 | Reject larger declared lengths before the interim 100 response or a separate body allocation. Zero permits only empty bodies. |
 
 ```csharp
@@ -233,6 +235,56 @@ python3 tools/verify_connections.py examples/StoreApi/bin/Release/StoreApi --slo
 The test reuses every TCP connection, fills the idle pool, then holds
 all but one upload open after `100 Continue`. It requires the final socket
 to answer a health check before any sender supplies its body.
+
+## Buffer budgets
+
+In 0.23 the listener accounts for native HTTP buffers across concurrent
+operations. Set the limits before `Start`. A negative backlog, a backlog
+above 65,535 or a budget below `MaxConnections * 16384` causes
+`HttpListenerException` at startup. Existing programs get a 64 MiB default.
+Large simultaneous transfers can therefore fail even when every individual
+request is below `MaxRequestBodyBytes`.
+
+```csharp
+using System.Net;
+
+using var listener = new HttpListener();
+listener.MaxConnections = 8;
+listener.ListenBacklog = 32;
+listener.MaxRequestBodyBytes = 65536;
+listener.MaxBufferedBytes = 8 * 16384 + 4 * 65536;
+listener.Start(0);
+```
+
+This allows eight active slots and 256 KiB of shared body space. Header
+capacity is reserved in the calculation. The runtime allocates the actual
+buffers on demand. Idle Keep-Alive peers retain no HTTP buffers.
+
+- An upload charges its full declared byte count before `100 Continue` and
+  before allocating a separate body. The same rule applies if the payload
+  arrived with the headers. The charge ends after decoding, or on read
+  error, cancellation or timeout. A failed admission closes that connection
+  and faults the accept without sending an interim response.
+- Each response charges its UTF-8 byte length while being written.
+  `CloseAsync` takes one native snapshot containing headers and body.
+  A short write advances a single cursor through that snapshot. The reactor
+  sends at most 64 KiB per ready operation per turn and releases the
+  storage before publishing the terminal result. A canceled write can
+  already have sent a prefix. A rejected body faults with
+  `HttpListenerException` and consumes the response. The next request
+  can use the released slot.
+- This accounting excludes managed strings, application queues, task
+  metadata, allocator overhead, kernel buffers and other listeners.
+  Set a separate application concurrency limit to bound retained request
+  data. A connection waiting in the OS backlog has no managed request yet.
+
+[CapacityApi](../examples/CapacityApi/README.md) adds a bounded application
+policy. It keeps an extra exchange available to reject excess work with
+HTTP 503 or handle a control request. The transport cannot guarantee an
+HTTP reply when all slots or bytes are occupied. See the
+[per-request profile](listener-profile.md) for observed outcomes and
+[scheduled arrivals](listener-capacity.md) for throughput, error and
+recovery measurements.
 
 ## Protocol boundaries
 

@@ -302,3 +302,138 @@ return closed == 127 ? 0 : 4;
         },
     );
 }
+
+// Sending no body before Continue lets the client distinguish rejection
+// during admission from a decoder error or a later failed response.
+fn upload(addr: SocketAddr, length: usize) -> TcpStream {
+    let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+    socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+    socket.set_write_timeout(Some(TIMEOUT)).unwrap();
+    write!(socket,
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\nExpect: 100-continue\r\n\r\n"
+    ).unwrap();
+    socket
+}
+
+fn expect_continue(socket: &mut TcpStream) {
+    let mut interim = [0; 25];
+    socket.read_exact(&mut interim).unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+}
+
+fn expect_closed(socket: &mut TcpStream) {
+    match socket.read(&mut [0]) {
+        Ok(0) => (),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+            ) => {}
+        other => panic!("expected close without any response, got {other:?}"),
+    }
+}
+
+#[test]
+fn body_budget_is_shared_before_continue_and_recovered_after_cancellation() {
+    exercise(
+        r#"using System;
+using System.Net;
+using System.Threading;
+
+using var server = new HttpListener();
+server.MaxConnections = 2;
+server.MaxBufferedBytes = 32767;
+try { server.Start(0); return 1; } catch (HttpListenerException e) {}
+server.MaxBufferedBytes = 32768 + 4;
+server.ListenBacklog = -1;
+try { server.Start(0); return 2; } catch (HttpListenerException e) {}
+server.ListenBacklog = 65536;
+try { server.Start(0); return 3; } catch (HttpListenerException e) {}
+server.ListenBacklog = 8;
+server.TimeoutMilliseconds = 20000;
+server.Start(0);
+server.MaxBufferedBytes = 1000000;
+var stop = new CancellationTokenSource();
+var held = server.GetContextAsync(stop.Token);
+var next = server.GetContextAsync();
+Console.WriteLine(server.Port);
+try { await next; return 4; }
+catch (HttpListenerException e) { if (!e.Message.Contains("MaxBufferedBytes")) return 5; }
+
+// The other slot can still reply without a body, even at the limit.
+var health = await server.GetContextAsync();
+health.Response.StatusCode = 204;
+await health.Response.CloseAsync("");
+var tooLarge = await server.GetContextAsync();
+try { await tooLarge.Response.CloseAsync("a"); return 6; }
+catch (HttpListenerException e) { if (!e.Message.Contains("MaxBufferedBytes")) return 7; }
+stop.Cancel();
+try { await held; return 8; } catch (OperationCanceledException e) {}
+
+// Charge bytes, including multibyte UTF-8. Return the read credits
+// before starting the reply even when the entire budget was occupied.
+var recovered = await server.GetContextAsync();
+await recovered.Response.CloseAsync(recovered.Request.Body);
+return 0;
+"#,
+        |addr| {
+            let mut held = upload(addr, 4);
+            expect_continue(&mut held);
+            expect_closed(&mut upload(addr, 1));
+            let mut health = String::new();
+            send(addr, "GET").read_to_string(&mut health).unwrap();
+            assert!(health.starts_with("HTTP/1.1 204 "));
+            expect_closed(&mut send(addr, "GET"));
+            expect_closed(&mut held);
+            let mut fresh = upload(addr, 4);
+            expect_continue(&mut fresh);
+            fresh.write_all("éé".as_bytes()).unwrap();
+            let mut result = String::new();
+            fresh.read_to_string(&mut result).unwrap();
+            assert_eq!(result.split_once("\r\n\r\n").unwrap().1, "éé");
+        },
+    );
+}
+
+#[test]
+fn synchronous_budget_survives_faults_and_header_coalescing() {
+    exercise(
+        r#"using System;
+using System.Net;
+
+using var server = new HttpListener();
+server.MaxConnections = 1;
+server.MaxBufferedBytes = 16384 + 3;
+server.TimeoutMilliseconds = 20000;
+server.Start(0);
+Console.WriteLine(server.Port);
+try { server.GetContext(); return 1; }
+catch (HttpListenerException e) { if (!e.Message.Contains("MaxBufferedBytes")) return 2; }
+var ctx = server.GetContext();
+try { ctx.Response.Close("éé"); return 3; }
+catch (HttpListenerException e) { if (!e.Message.Contains("MaxBufferedBytes")) return 4; }
+try { server.GetContext(); return 5; } catch (HttpListenerException e) {}
+var last = server.GetContext();
+last.Response.Close(last.Request.Body);
+return 0;
+"#,
+        |addr| {
+            let post = |body: &[u8]| {
+                let mut socket = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+                socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let head = format!(
+                    "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(&[head.as_bytes(), body].concat()).unwrap();
+                socket
+            };
+            expect_closed(&mut post(b"four"));
+            expect_closed(&mut send(addr, "GET"));
+            expect_closed(&mut post(&[0xff, 0xff, 0xff]));
+            let mut response = String::new();
+            post(b"abc").read_to_string(&mut response).unwrap();
+            assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "abc");
+        },
+    );
+}

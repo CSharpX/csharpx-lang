@@ -91,6 +91,8 @@ namespace System.Net
         public int KeepAliveTimeoutMilliseconds { get; set; }
         public int MaxRequestsPerConnection { get; set; }
         public int MaxRequestBodyBytes { get; set; }
+        public int MaxBufferedBytes { get; set; }
+        public int ListenBacklog { get; set; }
         public void Start(int port);
         public HttpListenerContext GetContext();
         public Task<HttpListenerContext> GetContextAsync();

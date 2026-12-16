@@ -205,6 +205,30 @@ def check_concurrency(exe, database):
         check(db.execute("SELECT COUNT(*), SUM(revision) FROM notes").fetchone(), (size, size + 1))
 
 
+def check_ignored_writes(exe, database):
+    # A trigger can suppress a mutation without raising a SQLite error. A
+    # reused connection still holds the ID of the last successful insert.
+    with serve(exe, database, 8, 4, 1) as port, closing(client(port)) as conn:
+        original = dict(id=1, text="original", revision=1)
+        check(request(conn, "POST", "/notes", {"text": "original"}, 201), original)
+        with closing(sqlite3.connect(database, isolation_level=None)) as other:
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                other.execute(f"CREATE TRIGGER skip_{action} BEFORE {action} ON notes "
+                              "BEGIN SELECT RAISE(IGNORE); END")
+            request(conn, "POST", "/notes", {"text": "ignored"}, 503)
+            request(conn, "PUT", "/notes/1", {"text": "ignored", "revision": 1}, 503)
+            request(conn, "DELETE", "/notes/1?revision=1", status=503)
+            check(request(conn, "GET", "/notes/1"), original)
+            for action in ("INSERT", "UPDATE", "DELETE"):
+                other.execute(f"DROP TRIGGER skip_{action}")
+        new = request(conn, "POST", "/notes", {"text": "second"}, 201)
+        check(new["id"] > 1, True)
+        check(request(conn, "GET", f"/notes/{new['id']}"), new)
+        request(conn, "DELETE", "/notes/1?revision=1", status=204)
+    with closing(sqlite3.connect(database)) as db:
+        check(db.execute("SELECT id, text, revision FROM notes").fetchall(), [(new["id"], "second", 1)])
+
+
 def check_writer_replies(exe, database):
     # On one worker every blocked channel operation must yield. Mix successful
     # inserts with forced rollbacks so a stale reply cannot look like a
@@ -268,6 +292,7 @@ def verify_store_api(executable):
             result = subprocess.run([exe, *args], cwd=temp, capture_output=True, timeout=10)
             check(result.returncode, 2)
         check_reuse(exe, database)
+        check_ignored_writes(exe, Path(temp, "ignored.db"))
         check_writer_replies(exe, Path(temp, "replies.db"))
         check_concurrency(exe, database)
         check_contention(exe, Path(temp, "contention.db"))

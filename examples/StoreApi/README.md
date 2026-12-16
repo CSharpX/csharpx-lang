@@ -67,7 +67,10 @@ accepts JSON regardless of media type. A note
 must contain 1–2,048 UTF-16 code units with at least one non-whitespace
 character. Invalid JSON, unexpected or duplicate object keys and invalid
 revisions return 400. Database errors return 503 without exposing SQL or
-local paths. The response to a dropped connection can be lost after commit.
+local paths. A suppressed insert cannot reuse a previous row ID. An update
+or deletion that affects no rows despite a matching revision also returns
+503. Use the supplied schema. Triggers that rewrite rows are unsupported.
+The response to a dropped connection can be lost after commit.
 Creating a note again can create a duplicate.
 
 ## Scheduling and storage

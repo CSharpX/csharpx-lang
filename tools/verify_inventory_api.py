@@ -87,6 +87,29 @@ def first_ready(peers):
     return ready[0]
 
 
+def check_ignored_writes(exe, database, stress):
+    # SQLite reports success with zero changed rows for RAISE(IGNORE).
+    # Skip each half of both transactions, then retry the same key.
+    with serve(exe, database, 6, 2, 1, stress) as port, closing(client(port)) as c, \
+            closing(sqlite3.connect(database, isolation_level=None)) as writer:
+        path = "/reservations/7"
+        for verb, events, stock, rows in [
+            ("PUT", ("UPDATE ON stock", "INSERT ON reservations"), 64, []),
+            ("DELETE", ("UPDATE ON reservations", "UPDATE ON stock"), 60, [(7, 4, 0)]),
+        ]:
+            for event in events:
+                writer.execute(f"CREATE TRIGGER skip BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+                body = {"quantity": 4} if verb == "PUT" else None
+                check(request(c, verb, path, body, 503), {"error": "database unavailable"})
+                writer.execute("DROP TRIGGER skip")
+                audit(database, stock, rows)
+            if verb == "PUT":
+                check(request(c, verb, path, {"quantity": 4}, 201), record(7, 4))
+            else:
+                request(c, verb, path, status=204)
+    audit(database, 64, [(7, 4, 1)])
+
+
 def check_recovery(exe, database, stress):
     # Leave one of nine slots for reads. Only two workers are available.
     unavailable = {"error": "database unavailable"}
@@ -202,6 +225,7 @@ def verify_inventory_api(executable, clients=32, stress=True):
             request(c, "DELETE", "/reservations/1", status=204)
             check(request(c, "GET", "/stock"), {"available": 4})
         audit(database, 4)
+        check_ignored_writes(exe, Path(folder, "ignored.db"), stress)
         check_recovery(exe, Path(folder, "contention.db"), stress)
     print(f"Verified InventoryApi with {clients} simultaneous uploads, GC stress={stress}, "
           "rollback, duplicate delivery, oversell protection, writer timeouts, lost replies and WAL recovery.")

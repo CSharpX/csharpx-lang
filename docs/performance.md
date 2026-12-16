@@ -36,8 +36,10 @@ barrier and ends when the last body arrives. It includes client scheduling
 and ID extraction. Startup, warm-up, final checks and shutdown are excluded.
 
 These are medians of 12 alternating rounds per build on an Apple M5 Pro,
-macOS arm64, using the 0.26.0-alpha.2 compiler, Apple Clang 21.0.0,
-Python 3.14.6 and four workers. The 8-client samples use 32 slots and
+macOS arm64, comparing the application at `577b36f` with `a4c3d00`
+using the 0.26.0-alpha.2 compiler, Apple Clang 21.0.0, Python 3.14.6 and
+four workers. These measurements predate the affected-row checks for
+silently skipped writes. The 8-client samples use 32 slots and
 2,048 measured calls each. The 32-client samples use 64 slots and 4,096
 calls each. Latency columns are medians of the per-round percentiles in ms.
 

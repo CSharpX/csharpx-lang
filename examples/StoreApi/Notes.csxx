@@ -142,7 +142,9 @@ static class Notes
     {
         if (id == null)
         {
-            db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
+            // An ignored insert leaves the connection's previous row ID intact.
+            if (db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text }) != 1)
+                return -2;
             return db.LastInsertRowId;
         }
         db.Execute("BEGIN IMMEDIATE");
@@ -156,7 +158,13 @@ static class Notes
         long result = 1;
         if (changed == 0)
         {
-            string found = db.ExecuteScalar("SELECT id FROM notes WHERE id = ?", new string[] { id });
+            string found = db.ExecuteScalar("SELECT revision FROM notes WHERE id = ?", new string[] { id });
+            // A matching revision with no affected row is a storage failure.
+            if (found == version)
+            {
+                db.Execute("ROLLBACK");
+                return -2;
+            }
             result = found == null ? 0 : -1;
         }
         db.Execute("COMMIT");

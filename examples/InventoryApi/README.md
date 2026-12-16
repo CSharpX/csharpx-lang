@@ -48,8 +48,11 @@ Each writer returns the permit after closing its connection, including
 when a failed transaction rolls back.
 
 The permit coordinates this server process only. SQLite serializes
-writers with `BEGIN IMMEDIATE`. The stock update and the
-reservation change commit together. A storage error returns 503. After
+writers with `BEGIN IMMEDIATE`. The stock update and the reservation
+change commit together. Each required mutation must affect exactly one
+row. A trigger that silently skips a mutation causes rollback and HTTP
+503. A failed debit returns 409 only if the same transaction confirms
+insufficient stock. Other storage errors return 503. After
 a lost reply or a transient failure, look up the same key and retry the
 same payload with bounded backoff. Never mint a second key for the retry.
 
@@ -81,6 +84,9 @@ python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/Inven
 The verifier uses temporary databases and IPv4 loopback. The first run
 forces frequent collections. The second uses the normal GC schedule.
 Both check duplicate submissions, stock exhaustion and transaction rollback.
+The verifier injects `RAISE(IGNORE)` at the debit, reservation insert,
+cancellation and stock restoration. Each failure must preserve both tables
+and release the permit for the next request.
 
 The contention check starts eight writes with two workers and leaves a
 ninth listener slot for reads. A separate SQLite connection holds a write

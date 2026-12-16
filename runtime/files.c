@@ -121,6 +121,36 @@ static uint64_t file_operation(const uint64_t *args) {
     return (uint64_t)(uintptr_t)result;
 }
 
+// Only the thread unlinking a queued request may dispatch it. File
+// workers and cancellation take the same lock. Once a worker wins, the
+// token flag is cooperative and no other thread may retire its leases.
+static void unlink_file(Job *job) {
+    if (job->file.prev) job->file.prev->next = job->next;
+    else file_pool.head = job->next;
+    if (job->next) job->next->file.prev = job->file.prev;
+    else file_pool.tail = job->file.prev;
+    if (job->file.token) {
+        if (job->file.token_prev) job->file.token_prev->file.token_next = job->file.token_next;
+        else job->file.token->files = job->file.token_next;
+        if (job->file.token_next) job->file.token_next->file.token_prev = job->file.token_prev;
+    }
+    job->next = NULL;
+    job->continuation = (Continuation){0};
+}
+
+static void cancel_queued_files(CancelState *state) {
+    while (state->files) {
+        Job *job = state->files;
+        unlink_file(job);
+        --file_pool.outstanding;
+        if (job->profile) job->profile->canceled_in_queue = 1;
+        // The token is irrevocably canceled. The ordinary entry now skips
+        // the requested I/O, releases reservations and builds its exception
+        // in the job's own heap. Preserve the global slot until finish_job.
+        ready_job(job);
+    }
+}
+
 #ifdef _WIN32
 static unsigned __stdcall file_worker(void *context) {
 #else
@@ -135,9 +165,7 @@ static void *file_worker(void *context) {
             continue;
         }
         Job *job = file_pool.head;
-        file_pool.head = job->next;
-        if (!file_pool.head) file_pool.tail = NULL;
-        job->next = NULL;
+        unlink_file(job);
         unlock_pool();
         run_task(job);
         lock_pool();
@@ -180,9 +208,20 @@ static void shutdown_files(void) {
     drop_condition(&file_pool.available);
 }
 
-static Task *submit_file(Task *task) {
+static Task *submit_file(Task *task, CancelToken *token, const char *kind) {
     Job *job = task->job;
     lock_pool();
+    if (job->profile) {
+        job->profile->io_kind = kind;
+        job->profile->submitted_ns = profile_now();
+    }
+    // A cancellation can race the argument snapshot before queue insertion.
+    if (token && csxx_cancelled(token)) {
+        if (job->profile) job->profile->canceled_in_queue = 1;
+        ready_job(job);
+        unlock_pool();
+        return task;
+    }
     if (!file_pool.limit) {
         file_pool.limit = pool_setting("CSXX_FILE_WORKERS", 4, 1, MAX_FILE_WORKERS);
         init_condition(&file_pool.available);
@@ -192,11 +231,21 @@ static Task *submit_file(Task *task) {
         // No thread can accept the job. Release the slot and copied inputs
         // using the same disposal path as a collected handle.
         task->job = NULL;
+        if (job->profile) job->profile->io_kind = NULL;
         job->abandoned = 1;
         finish_job(job);
         unlock_pool();
         return NULL;
     }
+    if (token) {
+        // The copied token in job->args retains this shared state.
+        CancelState *state = token->state;
+        job->file.token = state;
+        job->file.token_next = state->files;
+        if (state->files) state->files->file.token_prev = job;
+        state->files = job;
+    }
+    job->file.prev = file_pool.tail;
     if (file_pool.tail) file_pool.tail->next = job;
     else file_pool.head = job;
     file_pool.tail = job;
@@ -242,5 +291,9 @@ void *csxx_file_async(int32_t op, void *path, void *contents, void *token, uint6
         job->peak = job->bytes;
         job->due |= job->bytes >= job->threshold;
     }
-    return submit_file(task);
+    static const char *const kinds[] = {
+        "file.read_text", "file.write_text", "file.append_text", "file.read_lines",
+        "file.write_lines", "file.append_lines", "file.read_bytes", "file.write_bytes"
+    };
+    return submit_file(task, token, kinds[op]);
 }

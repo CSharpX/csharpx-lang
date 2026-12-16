@@ -1,0 +1,6 @@
+using System;
+using System.IO;
+
+using var stream = new MemoryStream();
+ReadOnlyMemory<byte> target = new byte[8];
+await stream.ReadAsync(target);

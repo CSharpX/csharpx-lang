@@ -1,0 +1,25 @@
+// CSharpX pooled byte buffers for editor navigation.
+namespace System.Buffers;
+
+public sealed class ArrayPool<T>
+{
+    private ArrayPool();
+    public static ArrayPool<T> Shared { get; }
+    public T[] Rent(int minimumLength);
+    public void Return(T[] array);
+    public void Return(T[] array, bool clearArray);
+}
+
+public sealed class MemoryPool<T>
+{
+    private MemoryPool();
+    public static MemoryPool<T> Shared { get; }
+    public IMemoryOwner<T> Rent();
+    public IMemoryOwner<T> Rent(int minimumBufferSize);
+}
+
+public interface IMemoryOwner<T> : System.IDisposable
+{
+    System.Memory<T> Memory { get; }
+    void Dispose();
+}

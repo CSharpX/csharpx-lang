@@ -1237,6 +1237,27 @@ if (process.env.CSXX_TEST_COMPILER) {
         }
     });
 
+    test('compiler symbols resolve a memory owner returned by a different project file', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const source = 'using Demo; using var owner = Factory.Create(); owner.Memory.Span.Fill(42);';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, source);
+        await fs.writeFile(path.join(root, 'Factory.csxx'), [
+            'using System.Buffers;',
+            'namespace Demo;',
+            'public static class Factory {',
+            '    public static IMemoryOwner<byte> Create() => MemoryPool<byte>.Shared.Rent(2);',
+            '}'
+        ].join('\n'));
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const rows = await symbols.read(file, root, path.resolve(process.env.CSXX_TEST_COMPILER));
+        assert.equal(path.basename(definition(source, source.indexOf('Create'), rows).file), 'Factory.csxx');
+        assert.equal(path.basename(definition(source, source.indexOf('Memory'), rows).file), 'Buffers.txt');
+        assert.equal(hover(source, source.indexOf('Fill'), rows), 'void Fill(byte value)');
+    });
+
     test('AsyncCopy resolves async transfers on resources returned by local factories', async t => {
         const root = path.resolve(__dirname, '../../../examples/AsyncCopy');
         const file = path.join(root, 'Program.csxx');
@@ -1778,6 +1799,16 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     server.stdin.write(frame(42, 'textDocument/definition', at(packet.indexOf('TryCopyTo'))));
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../System.txt')).href);
 
+    const pooled = 'using System.Buffers; using var owner = MemoryPool<byte>.Shared.Rent(42); ' +
+        'owner.Memory.Slice(0, 42).Span.Fi';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 16 }, contentChanges: [{ text: pooled }] }),
+        frame(43, 'textDocument/completion', at(pooled.length))
+    ]));
+    assert.deepEqual((await receive()).result.map(item => item.label), ['Fill']);
+    server.stdin.write(frame(44, 'textDocument/definition', at(pooled.indexOf('Rent'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Buffers.txt')).href);
+
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));
     assert.deepEqual((await receive()).params, { uri, diagnostics: [] });
@@ -1956,9 +1987,9 @@ test('byte array AsSpan binds only with System and navigates to the selected ove
     assert.deepEqual(labels('using System; byte[,] grid; grid.'), arrayMembers);
     assert.deepEqual(labels('using System; struct Byte {} Byte[] other; other.'), arrayMembers);
     assert.deepEqual(labels('using System; MemoryExt'), []);
-    assert.deepEqual(labels('namespace System.Sensors; byte[] data; data.'), [...arrayMembers, 'AsSpan']);
+    assert.deepEqual(labels('namespace System.Sensors; byte[] data; data.'), [...arrayMembers, 'AsSpan', 'AsMemory']);
     for (const type of ['byte', 'Byte', 'System.Byte']) {
-        assert.deepEqual(labels('using System; ' + type + '[] other; other.'), [...arrayMembers, 'AsSpan']);
+        assert.deepEqual(labels('using System; ' + type + '[] other; other.'), [...arrayMembers, 'AsSpan', 'AsMemory']);
     }
     assert.deepEqual(labels(source + 'data.AsSpan(1).'), labels(source + 'Span<byte>.Empty.'));
     assert.deepEqual(labels(source + 'var part = data.AsSpan(0, 2); part[0].'), ['ToString']);
@@ -1973,5 +2004,108 @@ test('byte array AsSpan binds only with System and navigates to the selected ove
         assert.equal(path.basename(target.file), 'System.txt');
         const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
         assert.ok(line.endsWith('AsSpan(this byte[] array' + (params && ', ' + params) + ');'), line);
+    }
+});
+
+test('byte memory carries writable or read-only spans through slices and array extensions', async () => {
+    const source = 'using System; byte[] data = [1,2,3]; Memory<byte> work = data; ReadOnlyMemory<byte> watch = work; ';
+    const members = ['Length', 'IsEmpty', 'Span', 'Slice', 'CopyTo', 'TryCopyTo', 'ToArray'];
+    for (const name of ['Memory', 'ReadOnlyMemory']) {
+        assert.deepEqual(labels(source + name + '<byte>.'), ['Empty']);
+        assert.deepEqual(labels(source + name + '<byte>.Empty.'), members);
+        assert.deepEqual(labels(source + 'new ' + name + '<byte>(data).Slice(1).'), members);
+        assert.deepEqual(labels(source + name + '<int> other; other.'), []);
+        const invalid = source + 'new ' + name + '<int>(';
+        assert.equal(signatureHelp(invalid, invalid.length), null);
+        const shadow = 'using System; struct Byte {} ';
+        assert.deepEqual(labels(shadow + name + '<Byte> m; m.'), []);
+        assert.deepEqual(labels(shadow + name + '<System.Byte> m; m.'), members);
+        const hidden = shadow + 'new ' + name + '<Byte>(';
+        assert.equal(signatureHelp(hidden, hidden.length), null);
+    }
+    assert.deepEqual(labels(source + 'work.Span.'), labels(source + 'Span<byte>.Empty.'));
+    assert.deepEqual(labels(source + 'var refOnly = watch.Slice(2); refOnly.Span.'), labels(source + 'ReadOnlySpan<byte>.Empty.'));
+    assert.deepEqual(labels(source + 'watch.ToArray()[1].'), ['ToString']);
+    assert.deepEqual(labels(source + 'data.AsMemory(1).'), members);
+    assert.deepEqual(labels('byte[] other; other.AsMemory().'), []);
+    assert.deepEqual(labels('using System; int[] other; other.AsMemory().'), []);
+    assert.deepEqual(labels('using System; struct Memory<T> { public T Own; } Memory<int> custom; custom.'), ['Own']);
+    for (const [use, signature] of [
+        ['new Memory<byte>(data)', 'Memory<byte>(byte[] array)'],
+        ['new ReadOnlyMemory<byte>(data, 1, 2)', 'ReadOnlyMemory<byte>(byte[] array, int start, int length)'],
+        ['work.Slice(1)', 'Memory<byte> Slice(int start)'],
+        ['watch.Slice(1, 2)', 'ReadOnlyMemory<byte> Slice(int start, int length)'],
+        ['watch.CopyTo(work)', 'void CopyTo(Memory<byte> destination)'],
+        ['work.TryCopyTo(work)', 'bool TryCopyTo(Memory<byte> destination)'],
+        ['watch.ToArray()', 'byte[] ToArray()'],
+        ['data.AsMemory()', 'Memory<byte> AsMemory()'],
+        ['data.AsMemory(1)', 'Memory<byte> AsMemory(int start)'],
+        ['data.AsMemory(1, 2)', 'Memory<byte> AsMemory(int start, int length)']
+    ]) {
+        const code = source + use;
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info?.signatures[info.activeSignature].label, signature, use);
+    }
+    const call = source + 'data.AsMemory(1, 2)';
+    const pos = call.lastIndexOf('AsMemory');
+    assert.equal(hover(call, pos), 'Memory<byte> AsMemory(int start, int length)');
+    const target = await location(definition(call, pos), call, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'System.txt');
+    assert.match((await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line],
+        /AsMemory\(this byte\[\] array, int start, int length\)/);
+});
+
+test('pool completion distinguishes rentals and disposable owners', () => {
+    const source = 'using System.Buffers; var arrays = ArrayPool<byte>.Shared; var pool = MemoryPool<byte>.Shared; ';
+    assert.deepEqual(labels('using System; ArrayP'), []);
+    assert.deepEqual(labels('using System.Bu'), ['Buffers']);
+    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner']);
+    assert.deepEqual(labels(source + 'using IMe'), ['IMemoryOwner']);
+    assert.deepEqual(labels(source + 'new MemoryP'), []);
+    assert.deepEqual(labels(source + 'new ArrayP'), []);
+    assert.deepEqual(labels(source + 'ArrayPool<byte>.'), ['Shared']);
+    assert.deepEqual(labels(source + 'MemoryPool<byte>.'), ['Shared']);
+    assert.deepEqual(labels(source + 'MemoryPool<int>.'), []);
+    assert.deepEqual(labels(source + 'IMemoryOwner<string> error; error.'), []);
+    assert.deepEqual(labels(source + 'arrays.'), ['Rent', 'Return']);
+    assert.deepEqual(labels(source + 'arrays.Rent(16).'), arrayMembers);
+    assert.deepEqual(labels(source + 'pool.'), ['Rent']);
+    assert.deepEqual(labels(source + 'using var owner = pool.Rent(); owner.'), ['Memory', 'Dispose']);
+    assert.deepEqual(labels(source + 'using var owner = pool.Rent(42); owner.Memory.Span.F'), ['Fill']);
+    assert.deepEqual(labels('using System; using System.Buffers; struct Memory<T> { public int Own; } ' +
+        'var owner = MemoryPool<byte>.Shared.Rent(); owner.Memory.Span.F'), ['Fill']);
+    for (const [use, signature] of [
+        ['pool.Rent()', 'IMemoryOwner<byte> Rent()'],
+        ['pool.Rent(32)', 'IMemoryOwner<byte> Rent(int minimumBufferSize)'],
+        ['arrays.Rent(16)', 'byte[] Rent(int minimumLength)'],
+        ['arrays.Return(bytes)', 'void Return(byte[] array)'],
+        ['arrays.Return(bytes, true)', 'void Return(byte[] array, bool clearArray)']
+    ]) {
+        const code = source + use;
+        const pos = code.lastIndexOf('.') + 1;
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info?.signatures[info.activeSignature].label, signature, use);
+        assert.equal(hover(code, pos), signature, use);
+        assert.equal(path.basename(definition(code, pos).file), 'Buffers.txt');
+    }
+});
+
+test('memory stream overloads resolve the writable read and read-only write destination', () => {
+    const source = 'using System; using System.IO; using System.Threading; var stop = new CancellationTokenSource(); ' +
+        'Stream stream = new MemoryStream(); Memory<byte> input = new byte[42]; ReadOnlyMemory<byte> output = input; ';
+    for (const [method, argument, type, result] of [
+        ['ReadAsync', 'input', 'Memory<byte>', 'Task<int>'],
+        ['WriteAsync', 'output', 'ReadOnlyMemory<byte>', 'Task']
+    ]) {
+        for (const token of [false, true]) {
+            const call = source + 'stream.' + method + '(' + argument + '.Slice(1, 3)' + (token ? ', stop.Token' : '') + ')';
+            const signature = result + ' ' + method + '(' + type + ' buffer' + (token ? ', CancellationToken cancellationToken' : '') + ')';
+            const info = signatureHelp(call, call.length - 1);
+            assert.equal(info.signatures[info.activeSignature].label, signature);
+            assert.equal(info.activeParameter, token ? 1 : 0);
+            const pos = call.indexOf(method);
+            assert.equal(hover(call, pos), signature);
+            assert.equal(path.basename(definition(call, pos).file), 'IO.txt');
+        }
     }
 });

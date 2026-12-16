@@ -293,3 +293,73 @@ static class Jobs {
         },
     );
 }
+
+#[test]
+fn byte_pool_counts_successful_rents_and_returns_across_worker_heaps() {
+    let source = r#"using System;
+using System.Buffers;
+using System.Threading.Tasks;
+
+var a = Task.Run(() => Work.Move());
+var b = Task.Run(() => Work.Move());
+int x = await a;
+int y = await b;
+Console.WriteLine(x + y);
+var pool = ArrayPool<byte>.Shared;
+byte[] zero = pool.Rent(0);
+pool.Return(zero);
+try { pool.Return(zero); } catch (ObjectDisposedException) { }
+try { pool.Rent(-1); } catch (ArgumentOutOfRangeException) { }
+using var owner = MemoryPool<byte>.Shared.Rent(65536);
+owner.Dispose();
+owner.Dispose();
+
+static class Work {
+    public static int Move() {
+        int sum = 0;
+        var pool = ArrayPool<byte>.Shared;
+        for (int i = 0; i < 128; ++i) {
+            byte[] buffer = pool.Rent(65536);
+            buffer[0] = (byte)i;
+            sum += buffer[0];
+            pool.Return(buffer, true);
+        }
+        return sum;
+    }
+}"#;
+    let (dir, exe) = build(source);
+    for stress in ["0", "1"] {
+        let path = dir.path().join(format!("pool-{stress}.json"));
+        let output = Command::new(&exe)
+            .current_dir(dir.path())
+            .env("CSXX_WORKERS", "4")
+            .env("CSXX_GC_STRESS", stress)
+            .env("CSXX_GC_PROFILE", &path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"16256\n");
+        let report: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        verify(&report);
+        let pool = &report["byte_pool"];
+        assert_eq!(n(pool, "rent_count"), 258);
+        assert_eq!(n(pool, "return_count"), 258);
+        let hits = n(pool, "hit_count");
+        let insertions = n(pool, "cached_count");
+        let final_size = n(pool, "retained_bytes");
+        let high = n(pool, "peak_retained_bytes");
+        assert!(hits <= insertions && insertions <= 257);
+        assert!(final_size <= high && high <= 4 * 1024 * 1024);
+        assert!(n(pool, "hit_bytes") <= n(&report["totals"], "reused_bytes"));
+        if stress == "1" {
+            assert_eq!((hits, insertions, high), (0, 0, 0));
+            assert_eq!(n(pool, "hit_bytes"), 0);
+        } else {
+            assert!(hits > 0 && final_size > 0, "{pool}");
+            let size = n(pool, "hit_bytes") / hits;
+            assert!(size > 65536);
+            assert_eq!(size * hits, n(pool, "hit_bytes"));
+            assert_eq!(size * (insertions - hits), final_size);
+        }
+    }
+}

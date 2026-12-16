@@ -1,0 +1,78 @@
+using System;
+using System.Buffers;
+using System.IO;
+using System.Runtime.InteropServices;
+
+// The harness controls input paths, modes and sizes. No destination is overwritten.
+string folder = args[0];
+string mode = args[1];
+int capacity = int.Parse(args[2]);
+int files = int.Parse(args[3]);
+bool probe = args.Length == 5;
+long bytes = 0;
+int jobs = 0;
+long latency = 0;
+
+for (int i = 0; i < files; i++)
+{
+    string path = folder + "/" + i;
+    using var input = File.OpenRead(path);
+    using var output = File.Open(path + ".out", FileMode.CreateNew);
+    using var small = probe ? File.OpenRead(folder + "/tiny") : null;
+    using var reply = probe ? File.Open(folder + "/tiny.out", FileMode.CreateNew) : null;
+    using var owner = mode == "memory" ? MemoryPool<byte>.Shared.Rent(capacity) : null;
+    long start = probe ? Clock.MonotonicNs() : 0;
+    if (start < 0) return 1;
+
+    if (mode == "sync")
+    {
+        input.CopyTo(output, capacity);
+        if (probe)
+        {
+            await small.CopyToAsync(reply);
+            latency = Clock.MonotonicNs() - start;
+        }
+    }
+    else if (mode == "whole")
+    {
+        var transfer = input.CopyToAsync(output, capacity);
+        jobs++;
+        if (probe)
+        {
+            await small.CopyToAsync(reply);
+            latency = Clock.MonotonicNs() - start;
+        }
+        await transfer;
+    }
+    else if (mode == "memory")
+    {
+        Memory<byte> window = owner.Memory.Slice(0, capacity);
+        var first = input.ReadAsync(window);
+        jobs++;
+        if (probe)
+        {
+            await small.CopyToAsync(reply);
+            latency = Clock.MonotonicNs() - start;
+        }
+        int read = await first;
+        while (read > 0)
+        {
+            await output.WriteAsync(window.Slice(0, read));
+            read = await input.ReadAsync(window);
+            jobs += 2;
+        }
+    }
+    else return 2;
+    if (input.Position != input.Length || output.Length != input.Length) return 3;
+    bytes += output.Length;
+}
+
+Console.WriteLine($"{files} {bytes} {jobs}");
+if (probe) Console.WriteLine(latency);
+return 0;
+
+static class Clock
+{
+    [DllImport("__Internal")]
+    public static extern long MonotonicNs();
+}

@@ -126,6 +126,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/FileHash --release
 {command} run examples/ByteViews --release
 {command} run examples/FrameInspector --release
+{command} run examples/LeasedCopy --release
 {command} run examples/PacketEditor --release
 {command} test examples/PacketEditor
 {command} emit-header examples/AbiProbe
@@ -151,6 +152,8 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
 [unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
+[LeasedCopy](examples/LeasedCopy/README.md) verifies a binary copy with
+[pooled byte memory](docs/byte-memory.md) and [async streams](docs/stream-memory.md).
 [PacketEditor](examples/PacketEditor/README.md) frames and unframes a message
 with `stackalloc` and overlapping `Span<byte>` copies.
 [AbiProbe](examples/AbiProbe/README.md) checks [native C calls and layout](docs/native-abi.md).
@@ -331,9 +334,9 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "bounded-queue", "byte", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "async-disposal", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "native-abi", "numerics", "roadmap",
-        "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "streams", "task-composition", "tasks",
+        "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"
         files[name] = sdk_document(name)

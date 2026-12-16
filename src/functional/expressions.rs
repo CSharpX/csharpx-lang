@@ -784,6 +784,13 @@ impl Context<'_> {
 fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
     use Type::*;
     match (plain(owner), name) {
+        (Array(element), "AsMemory") if **element == Byte => {
+            Some(Struct(stdlib::WRITABLE_MEMORY.into()))
+        }
+        (ty, "Slice") if ty.byte_memory() => Some(ty.clone()),
+        (ty, "TryCopyTo") if ty.byte_memory() => Some(Bool),
+        (ty, "CopyTo") if ty.byte_memory() => Some(Void),
+        (ty, "ToArray") if ty.byte_memory() => Some(Array(Box::new(Byte))),
         (Array(element), "AsSpan") if **element == Byte => {
             Some(Struct(stdlib::WRITABLE_VIEW.into()))
         }

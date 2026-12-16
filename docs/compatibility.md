@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.21
+# C# source compatibility in CSharpX 0.22
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -20,6 +20,8 @@ if the whole range must represent a single point in time.
 | Values | `bool`, [`byte`](byte.md), signed `int` and `long`, [`uint` and `ulong`](numerics.md), `float`, `double`, `string`, structs, vectors and rectangular `T[,]` arrays | No `decimal`, `short`, `ushort`, `sbyte`, boxing, nullable value types, jagged arrays or rank above two. Reference annotations do not provide nullability warnings. Struct copies preserve references in their fields. |
 | Expressions | Left-to-right evaluation, short-circuit logic, `?:`, `??`, `??=`, conditional access, literal and relational patterns, `checked` and `unchecked` expressions and blocks | Integer division, remainder, indexing and null access have [catchable checks](runtime-faults.md). The default checks integer constants and wraps runtime addition, subtraction and multiplication. |
 | [Byte views](byte-views.md) | `Span<byte>`, `ReadOnlySpan<byte>`, `byte[].AsSpan`, checked slices, indexing, iteration, fill and overlapping copies | No view returns, fields, capture, elements by reference, cross-suspension use or other element types. A restricted prefix before the first await is supported. |
+| [Byte memory](byte-memory.md) | Array-backed `Memory<byte>` and `ReadOnlyMemory<byte>`, `AsMemory`, synchronous `Span` borrows and range copies | No stack backing, pinning, cross-worker capture, generic memory managers or non-byte elements. |
+| [Pooled I/O](stream-memory.md) | `ArrayPool<byte>.Shared`, `MemoryPool<byte>.Shared`, `IMemoryOwner<byte>`, memory overloads on `Stream` | Closed types. Async transfers return `Task` or `Task<int>`. No `ValueTask`. Return rejects foreign or duplicate rentals and reuse waits for all roots and I/O references. |
 | Stack storage | Explicit local view initialized with `stackalloc byte[N]` | Constant lengths up to 16 KiB per site. A method has a 32 KiB aligned budget and at most 64 sites. No loop bodies, initializers with elements or pointer form. |
 | Text | Ordinal equality, interpolation without format or alignment clauses, concatenation, embedded NUL, UTF-16 `Length` and substring indexes | Storage is UTF-8. Unpaired surrogates and slices splitting a surrogate pair are rejected. No culture-sensitive formatting contract. |
 | Objects | Single class inheritance, constructors, access checks, auto-properties, abstract and virtual methods, interfaces | No custom accessors, interface inheritance, arbitrary static fields, reflection or dynamic binding. `internal` covers the compiled source graph. |

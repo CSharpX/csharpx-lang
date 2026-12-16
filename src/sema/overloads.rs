@@ -94,6 +94,7 @@ impl<'a> Checker<'a> {
     fn implicit(&self, source: &Type, target: &Type) -> bool {
         source == target
             || target.view_of(source)
+            || target.memory_of(source)
             || widens(source, target)
             || (*source == Null && target.reference())
             || self.contracts.accepts(target, source)

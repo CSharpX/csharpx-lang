@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.21 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.22 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -55,6 +55,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | [`byte`](byte.md) | `i8` | Unsigned extension and a one-byte array stride |
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
 | [`uint`, `ulong`](numerics.md) | `i32`, `i64` | Zero extension, unsigned comparisons, division, remainder and checked arithmetic intrinsics |
+| [Byte memory](byte-memory.md) | Ordinary inline struct | Traced byte array, start and count. No native address in the continuation. A transfer retains its backing array independently of the caller. |
 | [Byte views](byte-views.md) | `%csxx.span` | Traced array owner or null, 32-bit start and count, untraced 64-bit address. Slices share the stable address. Stack storage is confined to a synchronous frame. |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
 | `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
@@ -166,7 +167,7 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.21 preview is an implementation milestone. The last column records work that remains open.
+The 0.22 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |

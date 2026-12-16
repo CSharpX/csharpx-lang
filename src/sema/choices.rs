@@ -44,10 +44,10 @@ impl Checker<'_> {
 
     // Unlike ??, a conditional can convert its selected array to a view.
     fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
-        if a.view_of(b) {
+        if a.view_of(b) || a.memory_of(b) {
             return Ok(a.clone());
         }
-        if b.view_of(a) {
+        if b.view_of(a) || b.memory_of(a) {
             return Ok(b.clone());
         }
         self.result_type(loc, a, b)

@@ -35,6 +35,7 @@ impl Emitter {
                 // The nonmoving array may be a proxy for data in a different
                 // worker heap. Resolve that indirection once at construction.
                 let data = ir.value(format_args!("call ptr @csxx_span_data(ptr {owner})"));
+                ir.checked_pointer(&data);
                 ir.byte_view(owner, &count, &data)
             },
             |_| "zeroinitializer".into(),

@@ -111,6 +111,9 @@ impl Contracts {
 
 impl Checker<'_> {
     pub(super) fn convert(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
+        if ty.memory_of(&value.ty) {
+            return self.convert_memory(loc, value, ty);
+        }
         if ty.view_of(&value.ty) {
             if value.ty.byte_view() {
                 return Ok(spans::cast_view(value, ty));

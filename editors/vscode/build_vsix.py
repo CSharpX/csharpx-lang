@@ -17,6 +17,7 @@ FILES = (
     "Collections.txt",
     "Concurrent.txt",
     "System.txt",
+    "Buffers.txt",
     "IO.txt",
     "Http.txt",
     "Sqlite.txt",

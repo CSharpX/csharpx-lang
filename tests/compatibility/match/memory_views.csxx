@@ -1,0 +1,19 @@
+using System;
+
+byte[] data = [5, 10, 15, 20, 25];
+Memory<byte> full = data;
+int i = 0;
+var pair = data.AsMemory(++i, ++i);
+var change = pair.Span;
+change[1] = 42;
+ReadOnlyMemory<byte> read = full.Slice(1);
+var frozen = read.ToArray();
+data[1] = 99;
+Console.WriteLine($"{i} {pair.Length} {pair.Span[0]} {data[2]}");
+Console.WriteLine($"{read.Length} {read.Span[0]} {frozen[0]} {frozen[1]}");
+var tail = new Memory<byte>(data, 2, 3).Slice(1);
+var last = new ReadOnlyMemory<byte>(data).Slice(4, 1);
+Console.WriteLine($"{tail.Length} {tail.Span[0]} {last.Span[0]}");
+Memory<byte> empty = default;
+Console.WriteLine($"{empty.IsEmpty} {Memory<byte>.Empty.Length} {ReadOnlyMemory<byte>.Empty.IsEmpty}");
+Console.WriteLine($"{data.AsMemory().Length} {data.AsMemory(4).Length} {full.Slice(5).IsEmpty}");

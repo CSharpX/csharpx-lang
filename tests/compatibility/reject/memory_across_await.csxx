@@ -1,0 +1,7 @@
+using System;
+using System.Threading.Tasks;
+
+Memory<byte> data = new byte[8];
+var span = data.Span;
+await Task.Delay(1);
+Console.WriteLine(span[0]);

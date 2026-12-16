@@ -1,0 +1,21 @@
+using System;
+using System.Threading.Tasks;
+
+var holder = new Holder();
+holder.Buffer = Holder.Create();
+var stored = new ReadOnlyMemory<byte>[2];
+stored[0] = holder.Buffer.Slice(1);
+holder.Buffer = default;
+await Task.Delay(1);
+Console.WriteLine($"{stored[0].Length} {stored[0].ToArray()[0]} {stored[1].IsEmpty}");
+
+class Holder
+{
+    public Memory<byte> Buffer;
+
+    public static Memory<byte> Create()
+    {
+        byte[] data = [1, 2, 42, 4];
+        return data.AsMemory(1, 2);
+    }
+}

@@ -18,6 +18,7 @@ mod flow;
 mod hierarchy;
 mod interfaces;
 mod library;
+mod memory;
 pub(crate) mod numbers;
 use numbers::Overflow;
 mod objects;
@@ -638,7 +639,10 @@ impl<'a> Checker<'a> {
                     "{loc}: error CSXX2004: return does not match '{ret}'"
                 );
                 if ret.byte_view()
-                    && self.definition.class != crate::stdlib::BYTE_VIEW_OPS
+                    && !matches!(
+                        self.definition.class.as_str(),
+                        crate::stdlib::BYTE_VIEW_OPS | crate::stdlib::MEMORY_OPS
+                    )
                     && let Some(v) = value
                 {
                     if matches!(v.kind, A::StackAlloc(..)) {
@@ -721,7 +725,9 @@ impl<'a> Checker<'a> {
                 "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<byte> or ReadOnlySpan<byte> local initializer"
             ),
             A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
-            A::Cast(ty, value) if ty.byte_view() => self.value_as(value, ty.clone()),
+            A::Cast(ty, value) if ty.byte_view() || ty.byte_memory() => {
+                self.value_as(value, ty.clone())
+            }
             A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone(), self.overflow),
             A::Unary(op, value) if matches!(op.as_str(), "checked" | "unchecked") => {
                 let outer = self.overflow;
@@ -843,7 +849,21 @@ impl<'a> Checker<'a> {
             A::NewInstance(Type::Struct(name), args, fields) => {
                 self.construct(loc, name, args, fields)
             }
+            A::NewInstance(ty @ Type::Class(name), _, _)
+                if crate::stdlib::is_pool(name)
+                    && matches!(node.qualifier, Some(ast::Qualifier::SharedPool)) =>
+            {
+                Ok(Expr {
+                    ty: ty.clone(),
+                    kind: E::Builtin(crate::hir::Builtin::PoolShared, vec![]),
+                })
+            }
             A::NewInstance(Type::Class(name), args, fields) => {
+                ensure!(
+                    name != crate::stdlib::BYTE_MEMORY_OWNER
+                        || self.definition.class == crate::stdlib::BYTE_MEMORY_POOL,
+                    "{loc}: error CSXX2030: acquire an IMemoryOwner<byte> with MemoryPool<byte>.Shared.Rent()"
+                );
                 self.new_object(loc, name, args, fields)
             }
             A::NewInstance(ty @ Type::Enum(_), args, fields)
@@ -1040,6 +1060,7 @@ impl<'a> Checker<'a> {
             }
             ensure!(
                 receiver.ty.byte_view()
+                    || receiver.ty.byte_memory()
                     || (receiver.ty.integral() && method == "ToString")
                     || matches!(
                         receiver.ty,

@@ -150,7 +150,11 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Builtin(Op::ViewCopy, _) => e.ty == Type::Void,
         Builtin(op, _) => matches!(
             op,
-            Op::Spawn(_)
+            Op::ViewArray
+                | Op::PoolCheck
+                | Op::PoolReturn
+                | Op::PoolRent
+                | Op::Spawn(_)
                 | Op::WhenAll
                 | Op::WhenAny
                 | Op::FileAsync(_)
@@ -206,6 +210,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
             Op::ScalarText
+            | Op::PoolRent
             | Op::NewToken
             | Op::ChannelAsync(_)
             | Op::QueueSnapshot

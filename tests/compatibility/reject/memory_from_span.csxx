@@ -1,0 +1,4 @@
+using System;
+
+Span<byte> stack = stackalloc byte[8];
+ReadOnlyMemory<byte> invalid = stack.Slice(1);

@@ -356,6 +356,9 @@ impl<'a> Rewrite<'a> {
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
+                            | crate::stdlib::BYTE_ARRAY_POOL
+                            | crate::stdlib::BYTE_MEMORY_OWNER
+                            | crate::stdlib::MEMORY_OPS
                             | crate::stdlib::SQLITE
                             | crate::stdlib::LINQ
                             | crate::stdlib::TASK
@@ -375,7 +378,9 @@ impl<'a> Rewrite<'a> {
                     Some(Qualifier::TaskLambda) => {
                         bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
                     }
-                    Some(Qualifier::Collection) => unreachable!("collection cannot qualify a call"),
+                    Some(Qualifier::Collection | Qualifier::SharedPool) => {
+                        unreachable!("collection cannot qualify a call")
+                    }
                     Some(Qualifier::Value | Qualifier::SpanExtension) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
                             for ty in types {

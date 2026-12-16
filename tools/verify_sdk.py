@@ -98,6 +98,7 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/LeasedCopy", "--release", expected="Verified 131073 bytes with one pooled buffer\n")
     run("run", "examples/PacketEditor", "--release",
         expected="Frame 43580600017F80FEFF62\nPayload 00017F80FEFF\n")
     run("test", "examples/PacketEditor",
@@ -130,6 +131,11 @@ def verify(root):
     run("run", "examples/FileHash", "--release", "--", payload.name,
         expected=f"{zlib.adler32(raw)}  {payload.name}\n")
     run("run", "examples/AsyncCopy", "--release", expected="Verified 131077 bytes in memory\n")
+    leased = root / "pooled copy ★.bin"
+    run("run", "examples/LeasedCopy", "--release", "--", payload.name, leased.name,
+        expected=f"Verified {len(raw)} bytes with one pooled buffer\n")
+    if leased.read_bytes() != raw:
+        raise SystemExit("LeasedCopy changed binary data across a short final read")
     copied = root / "copy ★.bin"
     run("run", "examples/AsyncCopy", "--release", "--", payload.name, copied.name,
         expected=f"Copied {len(raw)} bytes\n")

@@ -1,0 +1,88 @@
+using System;
+using System.Buffers;
+using System.IO;
+
+if (args.Length != 0 && args.Length != 2)
+{
+    Console.Error.WriteLine("Usage: LeasedCopy [source destination]");
+    return 2;
+}
+
+long copied = 0;
+try
+{
+    // A pool can return more than requested. Use two fixed 64 KiB windows.
+    using IMemoryOwner<byte> owner = MemoryPool<byte>.Shared.Rent(131072);
+    Memory<byte> inputBlock = owner.Memory.Slice(0, 65536);
+    Memory<byte> checkBlock = owner.Memory.Slice(65536, 65536);
+    await using var input = Files.OpenInput(args);
+    await using var output = Files.OpenOutput(args);
+
+    while (true)
+    {
+        int count = await input.ReadAsync(inputBlock);
+        if (count == 0) break;
+        ReadOnlyMemory<byte> payload = inputBlock.Slice(0, count);
+        await output.WriteAsync(payload);
+        copied += count;
+    }
+    await output.FlushAsync();
+
+    // Rewind and compare every byte. Reads can have different block boundaries.
+    input.Position = 0;
+    output.Position = 0;
+    long verified = 0;
+    while (true)
+    {
+        int count = await input.ReadAsync(inputBlock);
+        if (count == 0) break;
+        int offset = 0;
+        while (offset < count)
+        {
+            int read = await output.ReadAsync(checkBlock.Slice(offset, count - offset));
+            if (read == 0) throw new IOException("Short destination.");
+            offset += read;
+        }
+        if (!Files.Equal(inputBlock.Slice(0, count), checkBlock.Slice(0, count)))
+            throw new IOException("Copied bytes differ.");
+        verified += count;
+    }
+    if (verified != copied || await output.ReadAsync(checkBlock) != 0)
+        throw new IOException("File length changed during verification.");
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+Console.WriteLine($"Verified {copied} bytes with one pooled buffer");
+return 0;
+
+static class Files
+{
+    public static Stream OpenInput(string[] paths)
+    {
+        if (paths.Length == 2) return File.OpenRead(paths[0]);
+        byte[] data = new byte[131073];
+        for (int i = 0; i < data.Length; i++)
+            data[i] = unchecked((byte)(i * 31 + i / 65536));
+        return new MemoryStream(data);
+    }
+
+    public static Stream OpenOutput(string[] paths)
+    {
+        if (paths.Length == 2) return File.Open(paths[1], FileMode.CreateNew);
+        return new MemoryStream();
+    }
+
+    public static bool Equal(ReadOnlyMemory<byte> left, ReadOnlyMemory<byte> right)
+    {
+        ReadOnlySpan<byte> a = left.Span;
+        ReadOnlySpan<byte> b = right.Span;
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+            if (a[i] != b[i]) return false;
+        return true;
+    }
+}

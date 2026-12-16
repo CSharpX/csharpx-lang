@@ -104,6 +104,8 @@ for applications that need to inspect each chunk.
 
 | Operation | Result |
 | --- | --- |
+| `ReadAsync(Memory<byte> buffer)` | `Task<int>` for a checked writable range, including a short final read. |
+| `WriteAsync(ReadOnlyMemory<byte> buffer)` | `Task` writing the visible range. See [memory-backed transfers](stream-memory.md). |
 | `ReadAsync(byte[] buffer, int offset, int count)` | `Task<int>` with the actual count. Zero for EOF or a zero-length request. |
 | `WriteAsync(byte[] buffer, int offset, int count)` | `Task` that completes after the requested slice has been written to the stream. |
 | `CopyToAsync(Stream destination)` | `Task` for the remaining bytes, starting at the current positions. An optional second argument sets the maximum block size. |
@@ -116,7 +118,8 @@ stream or buffer again. The file worker retains the buffer, so a write
 observes its contents during transfer. Whole-file `File.WriteAllBytesAsync`
 takes a snapshot instead. Nullable reference checks and argument validation
 run on the caller. A pre-canceled request returns a completed canceled task
-without using a job slot. An in-flight cancellation is cooperative between
+without using a job slot. A queued cancellation can release the reservation
+without waiting for a busy file worker. An in-flight cancellation is cooperative between
 chunks and can leave a prefix transferred. It cannot interrupt a system call.
 Check the stream positions after cancellation. An I/O error can leave the
 underlying file partially written.
@@ -143,7 +146,7 @@ underlying file partially written.
 ### Preview differences
 
 The preview does not include `Seek`, `SetLength`, file-sharing configuration,
-`Span<T>`, `Memory<T>`, `ValueTask` or arbitrary encoding support.
+synchronous span overloads, non-byte memory, `ValueTask` or arbitrary encoding support.
 `Length` is cached at open and updated after writes through this stream.
 `Position` is an auto-property. Assigning it requests a position for the next
 transfer, which performs range checks and seeks if needed. Both properties

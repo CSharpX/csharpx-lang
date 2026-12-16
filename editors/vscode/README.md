@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.21.0.vsix
+code --install-extension target/sdk/csharpx-0.22.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.21 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.22 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -60,6 +60,31 @@ catch (IOException error)
 - Try `throw new FormatException(` for both constructor signatures. For a missing dictionary key, import `System.Collections.Generic` or type `catch (System.Collections.Generic.KeyNotFoundException error)`.
 
 The suggestions in a catch clause or after `throw new` include namespaces and classes that the editor can trace to `System.Exception`. **Check Project** verifies the catch order and type relationships.
+
+### Use pooled memory across an asynchronous read
+
+```csharp
+using System;
+using System.Buffers;
+using System.IO;
+
+byte[] bytes = [1, 2, 3];
+using var input = new MemoryStream(bytes);
+using var owner = MemoryPool<byte>.Shared.Rent(16);
+Memory<byte> target = owner.Memory.Slice(0, 16);
+int count = await input.ReadAsync(target);
+ReadOnlyMemory<byte> payload = target.Slice(0, count);
+Console.WriteLine(payload.Length);
+```
+
+- With `using System;`, type `bytes.AsMemory(` for array range overloads.
+  In a synchronous helper, try `target.Span.` and `payload.Span.` to
+  compare writable and read-only access.
+- Press **F12** on `Rent` to open `Buffers.txt`. The owner stays in scope
+  until the read finishes. If you use `ArrayPool<byte>.Shared` directly,
+  return its rental once in a `finally` block after all transfers complete.
+- Use Signature Help on `ReadAsync` or `WriteAsync` to see the memory,
+  cancellation token and array overloads in `IO.txt`.
 
 ### Explore byte buffers and shared queues
 

@@ -1,0 +1,91 @@
+namespace System;
+
+// A long-lived byte range contains no borrowed addresses. Both value types
+// use ordinary struct tracing. Only the compiler and the stream adapters
+// can access these fields.
+public struct Memory
+{
+    public byte[] Owner;
+    public int Start;
+    public int Count;
+}
+
+public struct ReadOnlyMemory
+{
+    public byte[] Owner;
+    public int Start;
+    public int Count;
+}
+
+static class MemoryOps
+{
+    private static Memory<byte> Wrap(byte[] data)
+    {
+        if (data == null) return default;
+        Intrinsic.PoolCheck(data);
+        return new Memory<byte> { Owner = data, Count = data.Length };
+    }
+
+    private static ReadOnlyMemory<byte> Freeze(Memory<byte> data)
+    {
+        return new ReadOnlyMemory<byte> { Owner = data.Owner, Start = data.Start, Count = data.Count };
+    }
+
+    private static int Offset(int size, int start)
+    {
+        if (start < 0 || start > size) throw new ArgumentOutOfRangeException();
+        return size - start;
+    }
+
+    private static Memory<byte> Range(Memory<byte> data, int start, int length)
+    {
+        int left = Offset(data.Count, start);
+        if (length < 0 || length > left) throw new ArgumentOutOfRangeException();
+        return new Memory<byte> { Owner = data.Owner, Start = data.Start + start, Count = length };
+    }
+
+    private static ReadOnlyMemory<byte> ReadRange(ReadOnlyMemory<byte> data, int start, int length)
+    {
+        int left = Offset(data.Count, start);
+        if (length < 0 || length > left) throw new ArgumentOutOfRangeException();
+        return new ReadOnlyMemory<byte> { Owner = data.Owner, Start = data.Start + start, Count = length };
+    }
+
+    private static Memory<byte> Tail(Memory<byte> data, int start)
+    {
+        return Range(data, start, Offset(data.Count, start));
+    }
+
+    private static ReadOnlyMemory<byte> ReadTail(ReadOnlyMemory<byte> data, int start)
+    {
+        return ReadRange(data, start, Offset(data.Count, start));
+    }
+
+    private static Span<byte> Borrow(Memory<byte> data)
+    {
+        return new Span<byte>(data.Owner, data.Start, data.Count);
+    }
+
+    private static ReadOnlySpan<byte> ReadBorrow(ReadOnlyMemory<byte> data)
+    {
+        return new ReadOnlySpan<byte>(data.Owner, data.Start, data.Count);
+    }
+
+    private static byte[] ToArray(ReadOnlyMemory<byte> data)
+    {
+        var source = ReadBorrow(data);
+        byte[] result = new byte[data.Count];
+        source.CopyTo(result);
+        return result;
+    }
+
+    private static void CopyTo(ReadOnlyMemory<byte> data, Memory<byte> target)
+    {
+        ReadBorrow(data).CopyTo(Borrow(target));
+    }
+
+    private static bool TryCopyTo(ReadOnlyMemory<byte> data, Memory<byte> target)
+    {
+        return ReadBorrow(data).TryCopyTo(Borrow(target));
+    }
+}

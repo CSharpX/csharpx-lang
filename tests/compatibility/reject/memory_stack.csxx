@@ -1,0 +1,3 @@
+using System;
+
+Memory<byte> invalid = stackalloc byte[8];

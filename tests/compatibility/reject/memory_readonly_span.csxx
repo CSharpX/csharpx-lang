@@ -1,0 +1,4 @@
+using System;
+
+ReadOnlyMemory<byte> data = new byte[8];
+data.Span[1] = 2;

@@ -16,6 +16,7 @@ const NATIVE_FAULTS: &[&str] = &[
     "System.IO.IOException",
     "System.IO.FileNotFoundException",
     "System.UnauthorizedAccessException",
+    "System.ObjectDisposedException",
 ];
 
 impl Emitter {

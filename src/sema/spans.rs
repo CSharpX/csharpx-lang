@@ -49,17 +49,27 @@ pub(super) fn check_extension(
     name: &str,
     qualifier: Option<&ast::Qualifier>,
 ) -> Result<()> {
-    if name == "AsSpan" && matches!(receiver, Type::Array(element) if **element == Byte) {
+    if matches!(name, "AsSpan" | "AsMemory")
+        && matches!(receiver, Type::Array(element) if **element == Byte)
+    {
         ensure!(
             matches!(qualifier, Some(ast::Qualifier::SpanExtension)),
-            "{loc}: error CSXX2028: import System to use byte[].AsSpan()"
+            "{loc}: error {}: import System to use byte[].{name}()",
+            if name == "AsMemory" {
+                "CSXX2030"
+            } else {
+                "CSXX2028"
+            }
         );
     }
     Ok(())
 }
 
 pub(super) fn validate_signature(def: &Definition) -> Result<()> {
-    if def.class == stdlib::BYTE_VIEW_OPS {
+    if matches!(
+        def.class.as_str(),
+        stdlib::BYTE_VIEW_OPS | stdlib::MEMORY_OPS
+    ) {
         return Ok(());
     }
     let method = &def.method;

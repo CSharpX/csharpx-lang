@@ -1,4 +1,4 @@
-# CSharpX 0.21 preview language guide
+# CSharpX 0.22 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -95,6 +95,7 @@ or collection local can supply the type to `new`, for example
 | [`byte`](byte.md) | Unsigned integer from 0 to 255, one byte per array element |
 | `int`, `long` | Signed 32-bit and 64-bit integers |
 | [`uint`, `ulong`](numerics.md) | Unsigned 32-bit and 64-bit integers |
+| [`Memory<byte>` and `ReadOnlyMemory<byte>`](byte-memory.md) | Managed ranges with `AsMemory`, `Slice`, `Span`, `ToArray` and checked copies. Use `System.Buffers` to rent arrays or disposable owners. [Asynchronous stream transfers](stream-memory.md) can use a range across awaits. |
 | [`Span<byte>` and `ReadOnlySpan<byte>`](byte-views.md) | Synchronous byte views over a tracked array or a bounded `stackalloc byte[N]` buffer. Both support `Slice`, `CopyTo` and `TryCopyTo`. A writable view adds index assignment, `Fill` and `Clear`. |
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |

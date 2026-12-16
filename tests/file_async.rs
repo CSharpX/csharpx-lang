@@ -23,7 +23,24 @@ fn build(root: &Path, source: &str, release: bool) -> PathBuf {
 }
 
 fn run(exe: &Path, cwd: &Path, workers: &str, files: &str, jobs: &str) -> Output {
-    let mut child = Command::new(exe)
+    run_with_profile(exe, cwd, workers, files, jobs, false)
+}
+
+fn run_with_profile(
+    exe: &Path,
+    cwd: &Path,
+    workers: &str,
+    files: &str,
+    jobs: &str,
+    profile: bool,
+) -> Output {
+    let mut command = Command::new(exe);
+    if profile {
+        command.env("CSXX_GC_PROFILE", cwd.join("profile.json"));
+    } else {
+        command.env_remove("CSXX_GC_PROFILE");
+    }
+    let mut child = command
         .current_dir(cwd)
         .env("CSXX_WORKERS", workers)
         .env("CSXX_FILE_WORKERS", files)
@@ -263,19 +280,39 @@ var source = new CancellationTokenSource();
 var first = File.ReadAllTextAsync("held.pipe");
 var queued = File.WriteAllTextAsync("victim", "bad", source.Token);
 source.Cancel();
-if (first.IsCompleted || queued.IsCompleted) return 1;
-File.WriteAllText("held.pipe", "release");
-if (await first != "release") return 2;
+// The canceled request must finish even though the sole file worker
+// is waiting for this program to open the other end of the FIFO.
 try { await queued; return 3; }
 catch (OperationCanceledException e) { Console.WriteLine("canceled"); }
+if (first.IsCompleted || !queued.IsCompleted) return 1;
+File.WriteAllText("held.pipe", "release");
+if (await first != "release") return 2;
 return 0;
 "#,
         true,
     );
     fs::write(dir.path().join("victim"), "safe").unwrap();
     create_fifo(dir.path());
-    success(run(&app, dir.path(), "1", "1", "2"), "canceled\n");
+    success(
+        run_with_profile(&app, dir.path(), "1", "1", "2", true),
+        "canceled\n",
+    );
     assert_eq!(fs::read(dir.path().join("victim")).unwrap(), b"safe");
+    let records = io_records(dir.path());
+    assert_eq!(records.len(), 2);
+    let canceled = records
+        .iter()
+        .find(|r| r["kind"] == "file.write_text")
+        .unwrap();
+    assert_eq!(canceled["canceled_in_queue"], true);
+    let blocked = records
+        .iter()
+        .find(|r| r["kind"] == "file.read_text")
+        .unwrap();
+    assert_eq!(blocked["canceled_in_queue"], false);
+    assert!(
+        canceled["completed_ns"].as_u64().unwrap() <= blocked["completed_ns"].as_u64().unwrap()
+    );
 }
 
 #[test]
@@ -546,4 +583,101 @@ catch (UnauthorizedAccessException denied) { return 2; }"#;
         fs::read(dir.path().join("winner.bin")).unwrap(),
         [winners[0], 255]
     );
+}
+
+fn io_records(cwd: &Path) -> Vec<serde_json::Value> {
+    let data = fs::read_to_string(cwd.join("profile.json")).unwrap();
+    assert!(
+        !data.contains("victim") && !data.contains("secret.bin") && !data.contains("held.pipe")
+    );
+    let profile: serde_json::Value = serde_json::from_str(&data).unwrap();
+    profile["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| {
+            let io = event.get("io")?;
+            assert_eq!(event["type"], "heap");
+            let submitted = io["submitted_ns"].as_u64().unwrap();
+            let started = io["started_ns"].as_u64().unwrap();
+            let completed = io["completed_ns"].as_u64().unwrap();
+            assert!(
+                submitted > 0 && submitted <= started && started <= completed,
+                "{io}"
+            );
+            let resume = io.get("resumed_ns").unwrap();
+            assert!(
+                resume.is_null() || completed <= resume.as_u64().unwrap(),
+                "{io}"
+            );
+            Some(io.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn file_timings_do_not_invent_resume_events_for_blocking_waits_or_empty_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = build(
+        dir.path(),
+        r#"using System;
+using System.IO;
+using System.Buffers;
+using var owner = MemoryPool<byte>.Shared.Rent(32);
+using var stream = File.Create("secret.bin");
+var slice = owner.Memory.Slice(1, 7);
+stream.WriteAsync(slice).Wait();
+stream.FlushAsync().Wait();
+stream.Position = 0;
+if (stream.ReadAsync(Memory<byte>.Empty).Result != 0) return 1;
+var read = stream.ReadAsync(slice);
+if (read.Result != 7 || read.Result != 7) return 2;
+Console.WriteLine("ok");
+return 0;
+"#,
+        true,
+    );
+    success(
+        run_with_profile(&app, dir.path(), "1", "1", "64", true),
+        "ok\n",
+    );
+    let records = io_records(dir.path());
+    assert_eq!(records.len(), 3);
+    for kind in ["stream.read", "stream.write", "stream.flush"] {
+        let row = records.iter().find(|r| r["kind"] == kind).unwrap();
+        assert_eq!(row["canceled_in_queue"], false);
+        assert!(row["resumed_ns"].is_null());
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn file_profile_tracks_actual_resume_after_the_private_worker_heap_is_published() {
+    let dir = tempfile::tempdir().unwrap();
+    create_fifo(dir.path());
+    let app = build(
+        dir.path(),
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+Console.WriteLine(await Work.Run());
+static class Work {
+    public static async Task<int> Run() {
+        var held = File.ReadAllTextAsync("held.pipe");
+        // Only one compute worker. The writer cannot run until we suspend.
+        var writer = Task.Run(() => { File.WriteAllText("held.pipe", "42"); return 1; });
+        string result = await held;
+        await writer;
+        return int.Parse(result);
+    }
+}"#,
+        true,
+    );
+    success(
+        run_with_profile(&app, dir.path(), "1", "1", "64", true),
+        "42\n",
+    );
+    let records = io_records(dir.path());
+    assert_eq!(records.len(), 1);
+    assert!(records[0]["resumed_ns"].is_u64());
 }

@@ -1,0 +1,37 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+byte[] payload = [9, 0, 42, 255, 8];
+var region = payload.AsMemory(1, 3);
+var stop = new CancellationTokenSource();
+using var stream = new MemoryStream();
+await stream.WriteAsync(region, stop.Token);
+stream.Position = 0;
+byte[] data = [9, 9, 9, 9, 9, 9];
+Memory<byte> target = data.AsMemory(1, 4);
+int count = await stream.ReadAsync(target);
+ReadOnlyMemory<byte> received = target.Slice(0, count);
+await Task.Delay(1);
+Console.WriteLine($"{count} {data[0]} {data[4]} {data[5]} {Show.Sum(received)}");
+Console.WriteLine(await stream.ReadAsync(target, stop.Token));
+stream.Position = 0;
+await stream.WriteAsync(ReadOnlyMemory<byte>.Empty);
+Console.WriteLine(await stream.ReadAsync(Memory<byte>.Empty));
+stop.Cancel();
+try { await stream.ReadAsync(target, stop.Token); }
+catch (OperationCanceledException) { Console.WriteLine("canceled read"); }
+try { await stream.WriteAsync(received, stop.Token); }
+catch (OperationCanceledException) { Console.WriteLine("canceled write"); }
+Console.WriteLine(stream.Position);
+
+static class Show
+{
+    public static int Sum(ReadOnlyMemory<byte> data)
+    {
+        int total = 0;
+        foreach (byte value in data.Span) total += value;
+        return total;
+    }
+}

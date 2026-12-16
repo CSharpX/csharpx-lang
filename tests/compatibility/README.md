@@ -57,6 +57,13 @@ to regain write access. Separate [native tests](../writable_views.rs) check
 compiler-specific allocation budgets and lifetime restrictions. The shared
 programs initialize stack bytes before reading them.
 
+The six `memory_` matches exercise slicing and bounds, overlapping copies,
+retention in fields and arrays, pooled owners and memory-based asynchronous
+stream transfers with cancellation. The six rejections cover stack storage,
+read-only conversion and mutation, invalid read destinations, and spans
+retained across suspension. See the [native memory tests](../byte_memory.rs)
+for GC pressure and the pool's disposal checks.
+
 Roslyn compiles every fixture with `-checked-` in both Debug and Release.
 Each accepted source runs in both profiles. Negative tests require the exact
 recorded error ID from each compiler. Rejecting a program for an unsupported

@@ -90,6 +90,7 @@ jobs:
           # Exercise fixture generation, CRC rejection, measurements and profile checks.
           # The same compiler on both sides makes this a harness check only.
           python3 benchmarks/frame_views.py --baseline target/release/csxx --compiler target/release/csxx --headers 2048 --warmups 1 --rounds 2 --output target/frame-smoke.json
+          python3 benchmarks/io_copy.py --compiler target/release/csxx --smoke --output target/io-smoke.json
       - name: Package the VS Code extension and routing library
         if: runner.os == 'Linux'
         run: |

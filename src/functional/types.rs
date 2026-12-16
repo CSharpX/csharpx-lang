@@ -308,7 +308,7 @@ impl Catalog {
     // The source catalog precedes specialization. Compare nominal types
     // through their declared bases while keeping value arguments invariant.
     pub fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
-        if from == to || to.view_of(from) {
+        if from == to || to.view_of(from) || to.memory_of(from) {
             return true;
         }
         if *from == Type::Null {
@@ -484,8 +484,21 @@ impl Catalog {
     }
 
     pub fn field(&self, owner: &Type, id: &str) -> Option<Type> {
-        if owner.byte_view() {
+        if id == "Memory"
+            && matches!(plain(owner), Type::Struct(n) | Type::Class(n) if n == stdlib::BYTE_MEMORY_OWNER)
+        {
+            return Some(Type::Struct(stdlib::WRITABLE_MEMORY.into()));
+        }
+        if owner.byte_view() || owner.byte_memory() {
             return match id {
+                "Span" if owner.byte_memory() => Some(Type::Struct(
+                    if owner.writable_memory() {
+                        stdlib::WRITABLE_VIEW
+                    } else {
+                        stdlib::BYTE_VIEW
+                    }
+                    .into(),
+                )),
                 "Length" => Some(Type::Int),
                 "IsEmpty" => Some(Type::Bool),
                 _ => None,
@@ -572,10 +585,10 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
     match (a, b) {
         (Some(a), Some(b)) if a != b => {
             use Type::*;
-            if a == Null || b.view_of(&a) {
+            if a == Null || b.view_of(&a) || b.memory_of(&a) {
                 return Some(b);
             }
-            if b == Null || a.view_of(&b) {
+            if b == Null || a.view_of(&b) || a.memory_of(&b) {
                 return Some(a);
             }
             if let (Task(x), Task(y)) = (&a, &b)

@@ -50,6 +50,12 @@ pub fn emit(program: &Program, debug: bool) -> String {
         // Identity is independent of field layout. Even empty classes and
         // distinct concrete generic types need separate tags in this program.
         ir.class_tags.insert(s.name.clone(), ordinal + 1);
+        if crate::stdlib::is_pool(&s.name) {
+            // Shared has no mutable fields. A GC_LITERAL header keeps its
+            // identity stable across heaps without allocating a wrapper.
+            assert!(s.fields.is_empty());
+            writeln!(ir.globals, "@csxx.pool.{0} = private constant %csxx.instance {{ %csxx.object zeroinitializer, ptr null, i64 {0}, [0 x i8] zeroinitializer }}", ordinal + 1).unwrap();
+        }
         ir.field_types.insert(
             s.name.clone(),
             s.fields.iter().map(|(_, t, _)| t.clone()).collect(),

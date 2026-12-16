@@ -234,6 +234,23 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
+        if receiver.ty.byte_memory() {
+            return self.memory_method(loc, receiver, name, args);
+        }
+        if name == "AsMemory" && matches!(&receiver.ty, Type::Array(t) if **t == Byte) {
+            let value = self.convert_memory(
+                loc,
+                receiver,
+                Type::Struct(crate::stdlib::WRITABLE_MEMORY.into()),
+            )?;
+            return match args.len() {
+                0 => Ok(value),
+                1 | 2 => self.memory_method(loc, value, "Slice", args),
+                _ => bail!(
+                    "{loc}: error CSXX2030: byte[].AsMemory expects zero, one or two arguments"
+                ),
+            };
+        }
         if name == "AsSpan" && matches!(&receiver.ty, Type::Array(item) if **item == Byte) {
             let view =
                 spans::array_view(receiver, Type::Struct(crate::stdlib::WRITABLE_VIEW.into()));

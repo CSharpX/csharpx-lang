@@ -87,7 +87,9 @@ typedef struct Object {
 
 typedef struct {
     Object object;
-    int32_t length, rows;
+    int32_t length;
+    // A vector needs no row count. Only the backing array owns pool state.
+    union { int32_t rows; int32_t pool_state; };
     int64_t stride;
     const int64_t *layout; // Count followed by byte offsets of managed fields.
     int32_t columns, rank;
@@ -146,6 +148,12 @@ typedef struct {
     GcCounts counts;
     size_t id;
     uint64_t requested_ns;
+#ifdef CSXX_FILES
+    // Only profiled operations pay for timing. No paths or payloads.
+    const char *io_kind;
+    uint64_t submitted_ns, started_ns, completed_ns, resumed_ns;
+    int canceled_in_queue;
+#endif
 } GcProfile;
 
 static _Thread_local GcProfile *profile;
@@ -223,6 +231,18 @@ static void profile_finish(GcProfile *p, size_t high, size_t live) {
     c->disposed_bytes = live - c->transferred_out;
     CSXX_LOCK(profile_log);
     profile_event("heap", p->id);
+#ifdef CSXX_FILES
+    if (p->io_kind) {
+        fprintf(profile_log, "\"io\":{\"kind\":\"%s\",\"submitted_ns\":%" PRIu64
+                ",\"started_ns\":%" PRIu64 ",\"completed_ns\":%" PRIu64
+                ",\"canceled_in_queue\":%s,\"resumed_ns\":", p->io_kind,
+                p->submitted_ns, p->started_ns, p->completed_ns,
+                p->canceled_in_queue ? "true" : "false");
+        if (p->resumed_ns) fprintf(profile_log, "%" PRIu64, p->resumed_ns);
+        else fputs("null", profile_log);
+        fputs("},", profile_log);
+    }
+#endif
     fprintf(profile_log, "\"peak_bytes\":%zu,", high);
     profile_counts(c);
     GcCounts *sum = &profile_totals;
@@ -301,6 +321,7 @@ static void shutdown_tasks(void);
 #else
 static uint32_t next_identity;
 static uint32_t identity_hash(void) { return ++next_identity; }
+static Array *array_storage(Array *a) { return a; }
 #endif
 #ifdef CSXX_LISTENER
 static void listener_release(void *handle);
@@ -314,6 +335,102 @@ void csxx_sqlite_close(void *handle);
 #ifdef CSXX_QUEUE
 static void release_queue(Object *object);
 #endif
+
+// Returning an array closes it to new loans. Existing spans and GC roots
+// still point at the same bytes. Only the final heap/proxy release can place
+// the backing allocation on a free list. Size limits include Array headers.
+enum { POOL_RENTED = 1, POOL_RETURNED, POOL_CLEAR };
+enum { POOL_MIN = 16, POOL_MAX = 1024 * 1024, POOL_LIMIT = 4 * POOL_MAX,
+       POOL_BUCKETS = 17, POOL_PER_BUCKET = 8 };
+static struct {
+    unsigned char lock;
+    int enabled;
+    Object *heads[POOL_BUCKETS];
+    int counts[POOL_BUCKETS];
+    size_t retained;
+    // Profile totals span heaps. The last proxy may retire an array on a
+    // different thread from the one that requested the return.
+    size_t rents, returns, hits, hit_bytes, insertions, peak_retained;
+} byte_pool;
+
+static int pool_state(Array *array) {
+    return array->rank == 1 ? __atomic_load_n(&array->pool_state, __ATOMIC_ACQUIRE) : 0;
+}
+
+static void lock_byte_pool(void) {
+    while (__atomic_test_and_set(&byte_pool.lock, __ATOMIC_ACQUIRE)) {}
+}
+
+static void unlock_byte_pool(void) {
+    __atomic_clear(&byte_pool.lock, __ATOMIC_RELEASE);
+}
+
+static int pool_bucket(int32_t capacity) {
+    int i = 0;
+    while (capacity > POOL_MIN) {
+        capacity >>= 1;
+        i++;
+    }
+    return i;
+}
+
+static Object *take_buffer(int32_t capacity) {
+    if (!byte_pool.enabled || !capacity || capacity > POOL_MAX) return NULL;
+    int i = pool_bucket(capacity);
+    lock_byte_pool();
+    Object *object = byte_pool.heads[i];
+    if (object) {
+        byte_pool.heads[i] = object->next;
+        byte_pool.counts[i]--;
+        byte_pool.retained -= object->size;
+        if (profile_log) {
+            byte_pool.hits++;
+            byte_pool.hit_bytes += object->size;
+        }
+    }
+    unlock_byte_pool();
+    return object;
+}
+
+static void release_array(Array *array) {
+    int state = pool_state(array);
+    if (state == POOL_CLEAR) memset(array->data, 0, (size_t)array->length);
+    if ((state == POOL_RETURNED || state == POOL_CLEAR) && byte_pool.enabled &&
+        array->length > 0 && array->length <= POOL_MAX) {
+        int i = pool_bucket(array->length);
+        Object *object = &array->object;
+        lock_byte_pool();
+        if (byte_pool.counts[i] < POOL_PER_BUCKET &&
+            object->size <= POOL_LIMIT - byte_pool.retained) {
+            object->next = byte_pool.heads[i];
+            byte_pool.heads[i] = object;
+            byte_pool.counts[i]++;
+            byte_pool.retained += object->size;
+            if (profile_log) {
+                byte_pool.insertions++;
+                if (byte_pool.peak_retained < byte_pool.retained)
+                    byte_pool.peak_retained = byte_pool.retained;
+            }
+            unlock_byte_pool();
+            return;
+        }
+        unlock_byte_pool();
+    }
+    free(array);
+}
+
+// Only called once all workers have joined.
+static void drain_byte_pool(void) {
+    for (int i = 0; i < POOL_BUCKETS; ++i) {
+        Object *item = byte_pool.heads[i];
+        while (item) {
+            Object *next = item->next;
+            free(item);
+            item = next;
+        }
+    }
+    memset(&byte_pool, 0, sizeof byte_pool);
+}
 
 static void dispose_objects(Object *list) {
     while (list) {
@@ -329,14 +446,17 @@ static void dispose_objects(Object *list) {
         if (object->kind == GC_TASK) list = discard_task(object, list);
         if (object->kind == GC_TOKEN) release_token(object);
         if (object->kind == GC_SHARED) release_shared(object);
+#endif
         if (object->kind == GC_ARRAY) {
             Array *storage = array_storage((Array *)object);
+#ifdef CSXX_TASKS
             if ((void *)storage != (void *)object) free(object);
-            if (atomic_fetch_sub_explicit(&storage->owners, 1, memory_order_acq_rel) == 1)
-                free(storage);
+            if (atomic_fetch_sub_explicit(&storage->owners, 1, memory_order_acq_rel) != 1)
+                continue;
+#endif
+            release_array(storage);
             continue;
         }
-#endif
 #ifdef CSXX_LISTENER
         if (object->kind == GC_LISTENER) listener_release(object);
 #endif
@@ -360,14 +480,20 @@ static _Thread_local struct {
     int enabled;
 } reuse;
 
-static Object *new_object(size_t size, uint16_t kind, int copying_text) {
-    int cached = size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size];
+enum { ZEROED, COPYING_TEXT, RENT_BUFFER };
+static Object *new_object(size_t size, uint16_t kind, int mode) {
+    Object *buffer = mode == RENT_BUFFER ? take_buffer((int32_t)(size - sizeof(Array))) : NULL;
+    int cached = !buffer && size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size];
     // The stream lives from initial heap setup until all workers have joined.
     // Avoid a thread-local profile lookup in the usual uninstrumented path.
     if (profile_log) {
         profile->counts.allocated_bytes += size;
         ++profile->counts.alloc_count;
-        if (cached) profile->counts.reused_bytes += size;
+        if (cached || buffer) profile->counts.reused_bytes += size;
+    }
+    if (buffer) {
+        memset(buffer, 0, sizeof(Array));
+        return buffer;
     }
     if (cached) {
         Object *object = reuse.heads[size];
@@ -375,7 +501,7 @@ static Object *new_object(size_t size, uint16_t kind, int copying_text) {
         reuse.retained -= size;
         // Only copy_text writes the full payload before the next safepoint.
         // It appends the NUL itself. All other objects start fully zeroed.
-        if (copying_text) memset(object, 0, sizeof(Text));
+        if (mode == COPYING_TEXT) memset(object, 0, sizeof(Text));
         else memset(object, 0, size);
         return object;
     }
@@ -384,14 +510,19 @@ static Object *new_object(size_t size, uint16_t kind, int copying_text) {
 
 static void reclaim(Object *object) {
     size_t size = object->size;
+    if (object->kind == GC_ARRAY) {
+        Array *array = (Array *)object;
+        int private = !pool_state(array);
 #ifdef CSXX_TASKS
-    if (object->kind == GC_ARRAY && (((Array *)object)->storage ||
-            atomic_load_explicit(&((Array *)object)->owners, memory_order_acquire) != 1)) {
-        object->next = NULL;
-        dispose_objects(object);
-        return;
-    }
+        private = private && !array->storage &&
+            atomic_load_explicit(&array->owners, memory_order_acquire) == 1;
 #endif
+        if (!private) {
+            object->next = NULL;
+            dispose_objects(object);
+            return;
+        }
+    }
     // Tasks and cancellation tokens always take their normal disposal path.
     if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
         reuse.retained <= min_interval - size) {
@@ -424,12 +555,17 @@ static void release_heap(void) {
     if (profile_log) {
         fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
         profile_counts(&profile_totals);
-        fputs("}\n", profile_log);
+        fprintf(profile_log, ",\"byte_pool\":{\"rent_count\":%zu,\"return_count\":%zu,"
+                "\"hit_count\":%zu,\"hit_bytes\":%zu,\"cached_count\":%zu,"
+                "\"retained_bytes\":%zu,\"peak_retained_bytes\":%zu}}\n",
+                byte_pool.rents, byte_pool.returns, byte_pool.hits, byte_pool.hit_bytes,
+                byte_pool.insertions, byte_pool.retained, byte_pool.peak_retained);
         int failed = ferror(profile_log);
         if (fclose(profile_log) || failed) fputs("CSharpX GC: profile write failed\n", stderr);
         profile_log = NULL;
         profile = NULL;
     }
+    drain_byte_pool();
 }
 
 static int enabled(const char *name) {
@@ -438,7 +574,7 @@ static int enabled(const char *name) {
 }
 
 // Allocation requests a collection. Only compiler-inserted safepoints run one.
-static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
+static void *allocate_storage(size_t size, uint16_t kind, int mode) {
     if (!threshold) {
         if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
         threshold = min_interval;
@@ -448,9 +584,11 @@ static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.
         reuse.enabled = !stress;
+        // A worker may release proxies after detaching its thread-local heap.
+        byte_pool.enabled = !stress;
     }
     if (size > SIZE_MAX - bytes) FAIL("allocation too large");
-    Object *object = new_object(size, kind, copying_text);
+    Object *object = new_object(size, kind, mode);
     if (!object) FAIL("out of memory");
     object->next = heap;
     object->size = size;
@@ -464,7 +602,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int copying_text) {
 }
 
 static void *allocate(size_t size, uint16_t kind) {
-    return allocate_storage(size, kind, 0);
+    return allocate_storage(size, kind, ZEROED);
 }
 
 #ifdef CSXX_CHANNELS
@@ -582,7 +720,7 @@ void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
 typedef enum {
     FAULT_NULL, FAULT_INDEX, FAULT_OVERFLOW, FAULT_RANGE, FAULT_FORMAT,
     FAULT_NULL_ARGUMENT, FAULT_ARGUMENT, FAULT_IO, FAULT_NOT_FOUND, FAULT_ACCESS,
-    FAULT_COUNT
+    FAULT_DISPOSED, FAULT_COUNT
 } FaultKind;
 
 static const uint64_t *fault_tags;
@@ -611,14 +749,14 @@ static void runtime_fault(FaultKind kind, const char *reason) {
     csxx_raise(fault_tags[kind], csxx_string(reason, (int64_t)strlen(reason)));
 }
 
-void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
+static Array *new_array(int32_t length, int64_t element_size, const int64_t *layout, int mode) {
     if (length < 0) {
         runtime_fault(FAULT_OVERFLOW, "negative array length");
         return NULL;
     }
     if (element_size <= 0 || (size_t)length > (SIZE_MAX - sizeof(Array)) / (size_t)element_size)
         FAIL("invalid array size");
-    Array *array = allocate(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY);
+    Array *array = allocate_storage(sizeof(Array) + (size_t)length * (size_t)element_size, GC_ARRAY, mode);
     array->length = length;
     array->rank = 1;
     array->stride = element_size;
@@ -627,6 +765,57 @@ void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
     atomic_init(&array->owners, 1);
 #endif
     return array;
+}
+
+void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
+    return new_array(length, element_size, layout, ZEROED);
+}
+
+Array *csxx_pool_rent(int32_t minimum) {
+    if (minimum < 0) {
+        runtime_fault(FAULT_RANGE, "negative minimum buffer length");
+        return NULL;
+    }
+    int32_t capacity = minimum;
+    if (minimum > 0 && minimum <= POOL_MAX) {
+        capacity = POOL_MIN;
+        while (capacity < minimum) capacity *= 2;
+    }
+    Array *array = new_array(capacity, 1, NULL, RENT_BUFFER);
+    array->pool_state = POOL_RENTED;
+    if (profile_log) __atomic_fetch_add(&byte_pool.rents, 1, __ATOMIC_RELAXED);
+    return array;
+}
+
+void csxx_pool_return(Array *value, int32_t clear) {
+    Array *array = array_storage(value);
+    if (!array) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null rental");
+        return;
+    }
+    if (!pool_state(array)) {
+        runtime_fault(FAULT_ARGUMENT, "array was not rented from this pool");
+        return;
+    }
+    int32_t expected = POOL_RENTED;
+    if (!__atomic_compare_exchange_n(&array->pool_state, &expected, clear ? POOL_CLEAR : POOL_RETURNED,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        runtime_fault(FAULT_DISPOSED, "buffer has already been returned");
+        return;
+    }
+    if (profile_log) __atomic_fetch_add(&byte_pool.returns, 1, __ATOMIC_RELAXED);
+}
+
+static int can_borrow(Array *array) {
+    if (array && pool_state(array) >= POOL_RETURNED) {
+        runtime_fault(FAULT_DISPOSED, "buffer has been returned");
+        return 0;
+    }
+    return 1;
+}
+
+void csxx_pool_check(Array *value) {
+    can_borrow(array_storage(value));
 }
 
 #if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
@@ -698,6 +887,7 @@ void *csxx_at(void *value, int32_t index, int64_t element_size) {
 #ifdef CSXX_TASKS
     array = array_storage(array);
 #endif
+    if (element_size == 1 && !can_borrow(array)) return NULL;
     return array->data + (size_t)index * (size_t)element_size;
 }
 
@@ -763,7 +953,7 @@ static Text *new_text(int64_t bytes) {
 // Only for validated byte ranges with an already known UTF-16 length.
 // A recycled object may contain arbitrary old bytes until the copy finishes.
 static Text *copy_text(const char *data, int32_t bytes, int32_t units) {
-    Text *text = allocate_storage(sizeof(Text) + (size_t)bytes + 1, GC_STRING, 1);
+    Text *text = allocate_storage(sizeof(Text) + (size_t)bytes + 1, GC_STRING, COPYING_TEXT);
     text->bytes = bytes;
     text->units = units;
     if (bytes) memcpy(text->data, data, (size_t)bytes);
@@ -801,8 +991,9 @@ void *csxx_decode_utf8(void *value, int32_t index, int32_t count) {
         runtime_fault(FAULT_RANGE, "invalid UTF-8 byte range");
         return NULL;
     }
-#ifdef CSXX_TASKS
     array = array_storage(array);
+    if (!can_borrow(array)) return NULL;
+#ifdef CSXX_TASKS
     Text *text = new_text(count);
     for (int32_t i = 0; i < count; ++i) {
         text->data[i] = (char)atomic_load_explicit(
@@ -1794,7 +1985,8 @@ static int bytes_shared(Array *array) {
 // The view retains its original heap-local owner. A worker proxy and its
 // backing array share the same stable payload, including after a handoff.
 void *csxx_span_data(Array *owner) {
-    return byte_storage(owner)->data;
+    Array *array = byte_storage(owner);
+    return can_borrow(array) ? array->data : NULL;
 }
 
 // The compiler checks both spans before obtaining the addresses. A null
@@ -1954,9 +2146,10 @@ void csxx_write_bytes(void *path, void *contents) {
         runtime_fault(FAULT_NULL_ARGUMENT, "null byte array");
         return;
     }
+    Array *data = byte_storage(contents);
+    if (!can_borrow(data)) return;
     FILE *file = open_file(path, 'w');
     if (!file) return;
-    Array *data = byte_storage(contents);
     int ok = write_bytes(file, data, 0, (size_t)data->length, NULL);
     if (fclose(file) || !ok) runtime_fault(FAULT_IO, "file write failed");
 }

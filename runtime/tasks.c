@@ -181,6 +181,9 @@ typedef struct {
     atomic_size_t references;
     atomic_int cancelled;
     Job *timers;
+#ifdef CSXX_FILES
+    Job *files;
+#endif
 #ifdef CSXX_CHANNELS
     struct ChannelWait *channels;
 #endif
@@ -219,6 +222,9 @@ void *csxx_cancel_new(uint64_t class_tag) {
     atomic_init(&token->state->references, 1);
     atomic_init(&token->state->cancelled, 0);
     token->state->timers = NULL;
+#ifdef CSXX_FILES
+    token->state->files = NULL;
+#endif
 #ifdef CSXX_CHANNELS
     token->state->channels = NULL;
 #endif
@@ -268,7 +274,17 @@ typedef struct {
 struct Job {
     Job *next, *waiter;
     struct Observer *observers;
-    Continuation continuation;
+    // A queued file request cannot yet have a continuation. Its queue
+    // links exist only under pool_lock and are cleared before dispatch.
+    union {
+        Continuation continuation;
+#ifdef CSXX_FILES
+        struct {
+            Job *prev, *token_prev, *token_next;
+            CancelState *token;
+        } file;
+#endif
+    };
     int abandoned, owner_waiting;
     void *external_result;
 #ifdef CSXX_CHANNELS
@@ -448,6 +464,13 @@ void csxx_coro_result(void *frame, uint64_t result) {
 
 static void resume_coroutine(Continuation *state) {
     TaskResume resume = state->resume;
+#ifdef CSXX_FILES
+    // A parked owner has exclusive access to the handle until it resumes.
+    // A synchronous wait, timer or already-ready task has no resume sample.
+    if (profile && state->dependency && state->dependency->profile &&
+        state->dependency->profile->io_kind)
+        state->dependency->profile->resumed_ns = profile_now();
+#endif
     void *frame = state->frame;
     state->resume = NULL;
     state->frame = NULL;
@@ -515,7 +538,13 @@ static void run_task(Job *job) {
     if (state->resume) {
         resume_coroutine(state);
     } else {
+#ifdef CSXX_FILES
+        if (profile && profile->io_kind) profile->started_ns = profile_now();
+#endif
         job->result = job->entry(job->args);
+#ifdef CSXX_FILES
+        if (profile && profile->io_kind) profile->completed_ns = profile_now();
+#endif
     }
     if (!state->resume) {
         if (state->complete) job->result = state->result;
@@ -623,11 +652,18 @@ static void wake_timer(Job *job) {
     place_timer(index, last);
 }
 
+#ifdef CSXX_FILES
+static void cancel_queued_files(CancelState *state);
+#endif
+
 void csxx_cancel(void *value) {
     CancelState *state = checked_token(value)->state;
     lock_pool();
     atomic_store_explicit(&state->cancelled, 1, memory_order_release);
     while (state->timers) wake_timer(state->timers);
+#ifdef CSXX_FILES
+    cancel_queued_files(state);
+#endif
 #ifdef CSXX_CHANNELS
     cancel_channels(state);
 #endif
@@ -1055,7 +1091,8 @@ static uint64_t copy_shared(Job *job, void *value) {
         copy->object.identity = source->object.identity;
         copy->length = source->length;
         copy->stride = source->stride;
-        copy->rows = source->rows;
+        // Pooled vector state is atomic and only lives on the backing array.
+        if (source->rank == 2) copy->rows = source->rows;
         copy->columns = source->columns;
         copy->rank = source->rank;
         Array *storage = array_storage(source);

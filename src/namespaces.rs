@@ -34,6 +34,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let builtin_types = stdlib::types();
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
+        "System.Buffers".to_owned(),
         "System.Linq".to_owned(),
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),
@@ -282,13 +283,17 @@ impl Resolver<'_> {
                     }
                     *name = resolved;
                 }
-                if matches!(name.as_str(), stdlib::READONLY_SPAN | stdlib::SPAN) {
-                    let writable = name == stdlib::SPAN;
-                    let layout = if writable {
-                        stdlib::WRITABLE_VIEW
-                    } else {
-                        stdlib::BYTE_VIEW
-                    };
+                let closed = match name.as_str() {
+                    stdlib::SPAN => Some(stdlib::WRITABLE_VIEW),
+                    stdlib::READONLY_SPAN => Some(stdlib::BYTE_VIEW),
+                    stdlib::MEMORY => Some(stdlib::WRITABLE_MEMORY),
+                    stdlib::READONLY_MEMORY => Some(stdlib::BYTE_MEMORY),
+                    stdlib::ARRAY_POOL => Some(stdlib::BYTE_ARRAY_POOL),
+                    stdlib::MEMORY_POOL => Some(stdlib::BYTE_MEMORY_POOL),
+                    stdlib::MEMORY_OWNER => Some(stdlib::BYTE_MEMORY_OWNER),
+                    _ => None,
+                };
+                if let Some(layout) = closed {
                     if let Type::Generic(_, args) = ty
                         && let [t] = args.as_mut_slice()
                     {
@@ -298,7 +303,12 @@ impl Resolver<'_> {
                             return Ok(());
                         }
                     }
-                    bail!("{loc}: error CSXX2028: only {layout} is supported");
+                    let code = if matches!(layout, stdlib::WRITABLE_VIEW | stdlib::BYTE_VIEW) {
+                        "CSXX2028"
+                    } else {
+                        "CSXX2030"
+                    };
+                    bail!("{loc}: error {code}: only {layout} is supported");
                 }
                 if matches!(
                     name.as_str(),
@@ -505,12 +515,19 @@ impl Resolver<'_> {
     }
 
     fn span_extension(&mut self, method: &str) -> Option<Qualifier> {
-        if method == "AsSpan"
+        if matches!(method, "AsSpan" | "AsMemory")
             && (self.namespace == "System"
                 || self.namespace.starts_with("System.")
                 || self.imports.iter().any(|i| i.path == "System"))
         {
-            self.required.insert(stdlib::SPAN.into());
+            self.required.insert(
+                if method == "AsSpan" {
+                    stdlib::SPAN
+                } else {
+                    stdlib::MEMORY
+                }
+                .into(),
+            );
             Some(Qualifier::SpanExtension)
         } else {
             None
@@ -589,9 +606,15 @@ impl Resolver<'_> {
                     self.expr(owner)?;
                     if member == "Empty"
                         && let E::TypeName(t) = &owner.kind
-                        && t.byte_view()
+                        && (t.byte_view() || t.byte_memory())
                     {
                         e.kind = E::Default(Some(t.clone()));
+                    } else if member == "Shared"
+                        && let E::TypeName(t @ Type::Struct(name)) = &owner.kind
+                        && stdlib::is_pool(name)
+                    {
+                        e.qualifier = Some(Qualifier::SharedPool);
+                        e.kind = E::NewInstance(t.clone(), vec![], vec![]);
                     }
                 }
             }

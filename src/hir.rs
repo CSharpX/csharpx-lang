@@ -138,6 +138,10 @@ pub enum ChannelOp {
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
     StackBytes(u32),
+    PoolShared,
+    PoolRent,
+    PoolReturn,
+    PoolCheck,
     ViewArray,
     ViewCast,
     ViewCopy,

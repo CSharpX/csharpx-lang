@@ -1,0 +1,22 @@
+using System;
+using System.Buffers;
+
+var pool = ArrayPool<byte>.Shared;
+byte[] bytes = pool.Rent(17);
+Console.WriteLine(bytes.Length >= 17);
+try
+{
+    bytes.AsSpan(0, 17).Fill(42);
+    using IMemoryOwner<byte> owner = MemoryPool<byte>.Shared.Rent(17);
+    var window = owner.Memory.Slice(0, 17);
+    bytes.AsMemory(0, 17).CopyTo(window);
+    Console.WriteLine($"{window.Length} {window.Span[0]} {window.Span[16]}");
+}
+finally
+{
+    pool.Return(bytes, true);
+}
+byte[] second = pool.Rent(1);
+second[0] = 99;
+Console.WriteLine(second[0]);
+pool.Return(second);

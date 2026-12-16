@@ -99,6 +99,17 @@ impl Checker<'_> {
         let strings = || Type::Array(Box::new(Type::String));
         let status = || Type::Array(Box::new(Int));
         let native = match (self.definition.class.as_str(), name) {
+            (crate::stdlib::BYTE_ARRAY_POOL, "Intrinsic.PoolRent") => {
+                Some((B::PoolRent, bytes(), vec![Int]))
+            }
+            (
+                crate::stdlib::BYTE_ARRAY_POOL | crate::stdlib::BYTE_MEMORY_OWNER,
+                "Intrinsic.PoolReturn",
+            ) => Some((B::PoolReturn, Void, vec![bytes(), Bool])),
+            (
+                crate::stdlib::MEMORY_OPS | crate::stdlib::STREAM | crate::stdlib::MEMORY_STREAM,
+                "Intrinsic.PoolCheck",
+            ) => Some((B::PoolCheck, Void, vec![bytes()])),
             (crate::stdlib::SQLITE, "Intrinsic.Open") => Some((
                 B::SqliteOpen,
                 database(),

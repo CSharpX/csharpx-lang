@@ -4,6 +4,22 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const MEMORY: &str = "System.Memory";
+pub const READONLY_MEMORY: &str = "System.ReadOnlyMemory";
+pub const WRITABLE_MEMORY: &str = "System.Memory<byte>";
+pub const BYTE_MEMORY: &str = "System.ReadOnlyMemory<byte>";
+pub const MEMORY_OPS: &str = "System.#MemoryOps";
+pub const ARRAY_POOL: &str = "System.Buffers.ArrayPool";
+pub const MEMORY_POOL: &str = "System.Buffers.MemoryPool";
+pub const MEMORY_OWNER: &str = "System.Buffers.IMemoryOwner";
+pub const BYTE_ARRAY_POOL: &str = "System.Buffers.ArrayPool<byte>";
+pub const BYTE_MEMORY_POOL: &str = "System.Buffers.MemoryPool<byte>";
+pub const BYTE_MEMORY_OWNER: &str = "System.Buffers.IMemoryOwner<byte>";
+
+pub fn is_pool(name: &str) -> bool {
+    matches!(name, BYTE_ARRAY_POOL | BYTE_MEMORY_POOL)
+}
+
 pub const SPAN: &str = "System.Span";
 pub const WRITABLE_VIEW: &str = "System.Span<byte>";
 pub const READONLY_SPAN: &str = "System.ReadOnlySpan";
@@ -96,6 +112,11 @@ pub fn types() -> HashSet<String> {
         "System.Int64",
         READONLY_SPAN,
         SPAN,
+        MEMORY,
+        READONLY_MEMORY,
+        ARRAY_POOL,
+        MEMORY_POOL,
+        MEMORY_OWNER,
         FILE_MODE,
         DISPOSABLE,
         ASYNC_DISPOSABLE,
@@ -247,6 +268,11 @@ pub fn file_mode() -> Result<&'static crate::ast::Type> {
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let sqlite = SQLITE_TYPES.iter().any(|name| required.contains(*name));
     let streams = STREAM_TYPES.iter().any(|name| required.contains(*name));
+    let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
+        .iter()
+        .any(|name| required.contains(*name));
+    let memory =
+        pools || streams || required.contains(MEMORY) || required.contains(READONLY_MEMORY);
     let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
@@ -265,6 +291,16 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            MEMORY,
+            "stdlib/Memory.csxx",
+            include_str!("../stdlib/Memory.csxx"),
+        ),
+        (
+            ARRAY_POOL,
+            "stdlib/Buffers.csxx",
+            include_str!("../stdlib/Buffers.csxx"),
+        ),
         (
             READONLY_SPAN,
             "stdlib/ReadOnlySpan.csxx",
@@ -361,9 +397,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/BlockingCollection.csxx"),
         ),
     ] {
-        let views = required.contains(READONLY_SPAN) || required.contains(SPAN);
+        let views = memory || required.contains(READONLY_SPAN) || required.contains(SPAN);
         if !(required.contains(name)
             || name == READONLY_SPAN && views
+            || name == MEMORY && memory
+            || pools && matches!(name, ARRAY_POOL | DISPOSABLE)
             || name == EXCEPTION && (views || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
@@ -382,7 +420,12 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
             // The byte view has a private layout and compiler-only operations.
-            if name == READONLY_SPAN {
+            if name == ARRAY_POOL {
+                for class in &mut file.classes {
+                    class.name.push_str("<byte>");
+                }
+            }
+            if matches!(name, READONLY_SPAN | MEMORY) {
                 for s in &mut file.structs {
                     s.name.push_str("<byte>");
                 }

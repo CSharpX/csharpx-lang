@@ -307,6 +307,8 @@ def compatibility(preview):
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
     "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
+    "LeasedCopy": ("Copy and verify a binary stream", "Rent one buffer and verify a short final block. For files, pass a source path and a new destination after --.",
+                   "Verified 131073 bytes with one pooled buffer"),
     "PacketEditor": ("Edit a binary packet in place", "Add and remove a header using overlapping byte spans in a stack buffer.",
                      "Frame 43580600017F80FEFF62\nPayload 00017F80FEFF"),
     "AbiProbe": ("Call C from a native executable", "Checks signed and unsigned limits, mixed arguments and floating-point results.",
@@ -344,6 +346,11 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Keep byte ranges across awaits with {link(preview.source + "/docs/byte-memory.md", "Memory<byte>")}
+        and <code>ReadOnlyMemory&lt;byte&gt;</code>. Rent a buffer from <code>MemoryPool&lt;byte&gt;.Shared</code>
+        and use it with <code>ReadAsync</code> and <code>WriteAsync</code>.
+        Try <a href="../examples/#LeasedCopy">LeasedCopy</a> and inspect the
+        {link(preview.source + "/docs/stream-memory.md", "stream lifetime rules")}.</p>
         <p>Use <code>uint</code> and <code>ulong</code> for unsigned values.
         <code>checked</code> arithmetic and conversions report overflow, while
         <code>unchecked</code> allows integer wraparound. Try

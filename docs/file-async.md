@@ -89,8 +89,11 @@ shutdown. Keep the handles and await operations whose results matter.
   produces `ArgumentException`.
 - An already canceled token returns a completed task that raises
   `OperationCanceledException` on observation. It consumes no job slot and
-  never opens the file. A cancellation requested while queued is checked
-  when a file worker picks up the job.
+  never opens the file. Cancellation removes queued requests under the
+  scheduler lock. A compute worker then runs the cancellation path, which
+  skips the requested I/O and releases the reservation before reporting
+  the exception. This can finish while every file worker is busy. Wait
+  for the task before relying on its completion or reusing capacity.
 - Running operations check for cancellation between chunks and before
   returning a result. They cannot interrupt an in-progress open, read,
   write or close. A canceled write may have created or truncated a file or

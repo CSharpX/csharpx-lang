@@ -1,0 +1,49 @@
+namespace System.Buffers;
+
+// The compiler supplies one immutable Shared instance of each pool per process.
+public sealed class ArrayPool
+{
+    private ArrayPool() {}
+
+    public byte[] Rent(int minimumLength) => Intrinsic.PoolRent(minimumLength);
+
+    public void Return(byte[] array) { Intrinsic.PoolReturn(array, false); }
+
+    public void Return(byte[] array, bool clearArray) { Intrinsic.PoolReturn(array, clearArray); }
+}
+
+public sealed class MemoryPool
+{
+    private MemoryPool() {}
+
+    public IMemoryOwner<byte> Rent() => Rent(-1);
+
+    public IMemoryOwner<byte> Rent(int minimumBufferSize)
+    {
+        if (minimumBufferSize < -1) throw new System.ArgumentOutOfRangeException("minimumBufferSize");
+        int length = minimumBufferSize == -1 ? 4096 : minimumBufferSize;
+        return new IMemoryOwner<byte>(ArrayPool<byte>.Shared.Rent(length));
+    }
+}
+
+// Closed preview implementation. The compiler maps the Memory property to
+// GetMemory so a disposed handle cannot start a new borrow.
+public sealed class IMemoryOwner : System.IDisposable
+{
+    private byte[] data;
+
+    internal IMemoryOwner(byte[] buffer) { data = buffer; }
+
+    private System.Memory<byte> GetMemory()
+    {
+        if (data == null) throw new System.ObjectDisposedException("IMemoryOwner");
+        return data;
+    }
+
+    public void Dispose()
+    {
+        if (data == null) return;
+        Intrinsic.PoolReturn(data, true);
+        data = null;
+    }
+}

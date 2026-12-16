@@ -1,4 +1,4 @@
-# Byte views in CSharpX 0.21
+# Byte views in CSharpX 0.22
 
 Use `System.Span<byte>` for writing and `System.ReadOnlySpan<byte>` for
 reading. Both are small values that describe a range in an array or a
@@ -135,7 +135,7 @@ prevent this transformation. A view in the suspending statement, after it,
 in an async signature or directly in a `Task.Run` body is rejected.
 For more complex control flow, put the view in a synchronous helper that
 takes an array. A worker may construct its own view in such a helper.
-Asynchronous `Memory<byte>` leases and other element types remain open.
+Use [`Memory<byte>`](byte-memory.md) across awaits. Other element types remain open.
 
 ## GC and verification
 

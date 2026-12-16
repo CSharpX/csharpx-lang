@@ -1,0 +1,19 @@
+using System;
+
+byte[] none = null;
+var empty = new Memory<byte>(none, 0, 0);
+ReadOnlyMemory<byte> other = none;
+Console.WriteLine($"{empty.IsEmpty} {other.IsEmpty} {none.AsMemory(0).Length} {none.AsMemory(0, 0).Length}");
+try { none.AsMemory(1); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("null"); }
+byte[] data = [1, 2, 3, 4];
+var part = data.AsMemory(1, 2);
+try { part.Slice(-1); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("negative"); }
+try { part.Slice(1, int.MaxValue); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("overflow"); }
+try { new ReadOnlyMemory<byte>(data, 4, 1); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("past"); }
+try { data.AsMemory(3, -1); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("length"); }
+Console.WriteLine($"{part.Slice(2, 0).IsEmpty} {part.ToArray()[1]}");

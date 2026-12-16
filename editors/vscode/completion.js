@@ -9,7 +9,7 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const declarationsByFile = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'IO.txt', 'Http.txt', 'Sqlite.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
+const declarationsByFile = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'IO.txt', 'Http.txt', 'Sqlite.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -55,8 +55,9 @@ const widenings = new Map([
     ['int', ['long', 'float', 'double']], ['uint', ['long', 'ulong', 'float', 'double']],
     ['long', ['float', 'double']], ['ulong', ['float', 'double']], ['float', ['double']], ['double', []]
 ]);
-const isByteView = row => row?.namespace === 'System' && (row.name === 'Span' || row.name === 'ReadOnlySpan');
-const byteViewArgs = args => args.length === 1 && ['byte', 'Byte', 'System.Byte'].includes(args[0]);
+const byteTypes = new Set(['System.Span', 'System.ReadOnlySpan', 'System.Memory', 'System.ReadOnlyMemory',
+    'System.Buffers.ArrayPool', 'System.Buffers.MemoryPool', 'System.Buffers.IMemoryOwner']);
+const isByteOnly = row => row && byteTypes.has(qualify(row.namespace, row.name));
 const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
 const globals = [
@@ -187,7 +188,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         types.set(full, { row, members: [], constructors: [] });
         const bases = row.interfaces?.length ? ' : ' + row.interfaces.join(', ') : '';
         const modifier = row.abstract ? 'abstract ' : row.sealed ? 'sealed ' : '';
-        const args = isByteView(row) ? '<byte>' : parameters(row);
+        const args = isByteOnly(row) ? '<byte>' : parameters(row);
         add(row.namespace, { ...item(row.name, kind, modifier + full + args + bases), symbol: row, type: full });
         let prefix = '';
         for (const name of row.namespace.split('.').filter(Boolean)) {
@@ -214,6 +215,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
 
     const { resolve, resultType, lineage, accessible, base } = hierarchy(types, visible, buffer);
+    const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
+    const byteArgs = (args, namespace) => args.length === 1 && isByte(args[0], namespace);
 
     const sequence = types.get('System.Collections.Generic.IEnumerable');
     const grouping = types.get('System.Linq.IGrouping');
@@ -224,7 +227,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (type.endsWith('[,]')) return type.slice(0, -3);
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
-        if (!owner || (isByteView(owner.row) && !byteViewArgs(args))) return undefined;
+        if (!owner || (isByteOnly(owner.row) && !byteArgs(args, namespace))) return undefined;
         if (iteration && (owner === sequence || owner === ordered)) return args[0];
         if (iteration && owner === grouping) return args[1];
         if (iteration && owner === lookup) return 'System.Linq.IGrouping<' + args.join(', ') + '>';
@@ -250,11 +253,11 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         let element = vector ? type.slice(0, -2) : undefined;
         if (vector && instance && !index &&
             (buffer.imports.has('System') || buffer.namespace.startsWith('System.')) &&
-            (element === 'byte' || resolve(element, namespace) === types.get('System.Byte'))) {
+            isByte(element, namespace)) {
             for (const row of byteArrayExtensions) entries.push(member(row, [], []));
         }
         for (const { owner, args } of family) {
-            if (isByteView(owner.row) && !byteViewArgs(args)) continue;
+            if (isByteOnly(owner.row) && !byteArgs(args, namespace)) continue;
             if (owner === sequence || owner === ordered) element = args[0];
             if (owner === grouping) element = args[1];
             if (owner === lookup) element = 'System.Linq.IGrouping<' + args.join(', ') + '>';
@@ -320,6 +323,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 const signature = name + types + '(' + params.map(p => p.type + ' ' + p.name).join(', ') + ')';
                 return { ...item(name, 'Constructor', signature), symbol: row, params, typeParams };
             });
+        if (first && isByteOnly(owner.row)) first.validTypeArgs = args => byteArgs(args, buffer.namespace);
         return first && { ...first, overloads };
     }
 
@@ -647,7 +651,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (!['Class', 'Struct', 'Enum'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
         if (primitiveTypes.has(entry.type)) return [];
         const owner = types.get(entry.type);
-        return owner.constructors.length ? constructor(owner, isByteView(owner.row) ? ['byte'] : []) || [] : entry;
+        return owner.constructors.length ? constructor(owner, isByteOnly(owner.row) ? ['byte'] : []) || [] : entry;
     });
 }
 
@@ -756,7 +760,7 @@ function signatureHelp(source, offset, project = []) {
     if (!entry?.params) return null;
     const values = argumentsAt(source, buffer.code, call.open, offset);
     const types = splitType(call.generic)[1];
-    if (entry.kind === 'Constructor' && isByteView(entry.symbol) && !byteViewArgs(types)) return null;
+    if (entry.validTypeArgs && !entry.validTypeArgs(types)) return null;
     const options = overloads(entry, call.generic, values);
     const signatures = options.map(option => {
         const names = option.typeParams || option.symbol?.typeParams;

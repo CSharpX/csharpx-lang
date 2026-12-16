@@ -20,6 +20,7 @@ def verify_sdk(path, host):
         for file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "examples/Hello/Program.csxx",
                      "examples/StoreApi/Program.csxx", "examples/PacketEditor/Program.csxx",
                      "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
+                     "examples/LeasedCopy/Program.csxx",
                      "docs/memory.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
             if not data or (file != "THIRD-PARTY-NOTICES.md" and data != (ROOT / file).read_bytes()):

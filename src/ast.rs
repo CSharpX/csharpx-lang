@@ -256,6 +256,7 @@ pub enum Qualifier {
     TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
     Collection, // A target-typed collection argument, not an inferred new[].
     Value,
+    SharedPool,
     SpanExtension, // The receiver is a value and System is in scope here.
     Predefined,
     Type(Box<str>), // Original spelling before namespace expansion.

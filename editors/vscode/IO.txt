@@ -63,8 +63,12 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     public void Dispose();
     public Task<int> ReadAsync(byte[] buffer, int offset, int count);
     public Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken);
+    public Task<int> ReadAsync(Memory<byte> buffer);
+    public Task<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken);
     public Task WriteAsync(byte[] buffer, int offset, int count);
     public Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken);
+    public Task WriteAsync(ReadOnlyMemory<byte> buffer);
+    public Task WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken);
     public Task CopyToAsync(Stream destination);
     public Task CopyToAsync(Stream destination, int bufferSize);
     public Task CopyToAsync(Stream destination, CancellationToken cancellationToken);

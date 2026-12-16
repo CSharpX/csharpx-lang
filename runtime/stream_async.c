@@ -151,7 +151,10 @@ void *csxx_stream_transfer(int32_t op, StreamHandle *file, Array *cursor, Array 
     if (!task) return NULL;
     retain_transfer(file, cursor);
     if (other) retain_transfer(target, other);
-    if (submit_file(task)) return task;
+    static const char *const kinds[] = {
+        "stream.read", "stream.write", "stream.flush", "stream.copy", "stream.close"
+    };
+    if (submit_file(task, token, kinds[op])) return task;
     release_transfer(file, stream_cursor(cursor));
     if (other) release_transfer(target, stream_cursor(other));
     return NULL;

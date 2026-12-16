@@ -57,6 +57,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     protected void CheckBuffer(byte[] buffer, int offset, int count, bool writing)
     {
         if (buffer == null) throw new System.ArgumentNullException("buffer");
+        Intrinsic.PoolCheck(buffer);
         if (offset < 0 || count < 0)
             throw new System.ArgumentOutOfRangeException("Negative offset or count.");
         if (offset > buffer.Length - count)
@@ -94,6 +95,30 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     private void CheckToken(CancellationToken token)
     {
         if (token == null) throw new System.ArgumentNullException("cancellationToken");
+    }
+
+    // Unpack only the managed owner and range. The transfer keeps a
+    // reference to the array until its final I/O operation has stopped.
+    public Task<int> ReadAsync(System.Memory<byte> buffer)
+    {
+        return StartRead(buffer.Owner ?? new byte[0], buffer.Start, buffer.Count, null);
+    }
+
+    public Task<int> ReadAsync(System.Memory<byte> buffer, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartRead(buffer.Owner ?? new byte[0], buffer.Start, buffer.Count, cancellationToken);
+    }
+
+    public Task WriteAsync(System.ReadOnlyMemory<byte> buffer)
+    {
+        return StartWrite(buffer.Owner ?? new byte[0], buffer.Start, buffer.Count, null);
+    }
+
+    public Task WriteAsync(System.ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
+    {
+        CheckToken(cancellationToken);
+        return StartWrite(buffer.Owner ?? new byte[0], buffer.Start, buffer.Count, cancellationToken);
     }
 
     public Task<int> ReadAsync(byte[] buffer, int offset, int count)
@@ -358,6 +383,7 @@ public sealed class MemoryStream : Stream
     public MemoryStream(byte[] buffer)
     {
         if (buffer == null) throw new System.ArgumentNullException("buffer");
+        Intrinsic.PoolCheck(buffer);
         data = buffer;
         Length = buffer.Length;
         CanRead = true;

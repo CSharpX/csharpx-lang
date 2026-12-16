@@ -109,12 +109,48 @@ public struct Span<T>
     public void Clear();
 }
 
+// A memory value retains its backing array across calls and suspension.
+public struct Memory<T>
+{
+    public Memory();
+    public Memory(T[] array);
+    public Memory(T[] array, int start, int length);
+    public static Memory<T> Empty { get; }
+    public int Length { get; }
+    public bool IsEmpty { get; }
+    public Span<T> Span { get; }
+    public Memory<T> Slice(int start);
+    public Memory<T> Slice(int start, int length);
+    public void CopyTo(Memory<T> destination);
+    public bool TryCopyTo(Memory<T> destination);
+    public T[] ToArray();
+}
+
+public struct ReadOnlyMemory<T>
+{
+    public ReadOnlyMemory();
+    public ReadOnlyMemory(T[] array);
+    public ReadOnlyMemory(T[] array, int start, int length);
+    public static ReadOnlyMemory<T> Empty { get; }
+    public int Length { get; }
+    public bool IsEmpty { get; }
+    public ReadOnlySpan<T> Span { get; }
+    public ReadOnlyMemory<T> Slice(int start);
+    public ReadOnlyMemory<T> Slice(int start, int length);
+    public void CopyTo(Memory<T> destination);
+    public bool TryCopyTo(Memory<T> destination);
+    public T[] ToArray();
+}
+
 // Exposed only as instance calls on byte arrays with using System.
 public static class MemoryExtensions
 {
     public static Span<byte> AsSpan(this byte[] array);
     public static Span<byte> AsSpan(this byte[] array, int start);
     public static Span<byte> AsSpan(this byte[] array, int start, int length);
+    public static Memory<byte> AsMemory(this byte[] array);
+    public static Memory<byte> AsMemory(this byte[] array, int start);
+    public static Memory<byte> AsMemory(this byte[] array, int start, int length);
 }
 
 public class Exception

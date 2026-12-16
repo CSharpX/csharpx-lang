@@ -1,0 +1,4 @@
+using System;
+
+ReadOnlyMemory<byte> data = new byte[8];
+Memory<byte> invalid = data;

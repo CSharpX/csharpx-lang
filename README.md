@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.21 from source
+## Try 0.22 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -67,12 +67,20 @@ below from this checkout.
 
 ```sh
 cargo build --release --locked
+target/release/csxx run examples/LeasedCopy --release
 target/release/csxx run examples/PacketEditor --release
 target/release/csxx test examples/PacketEditor
 target/release/csxx emit-header examples/AbiProbe
 target/release/csxx abi examples/AbiProbe --struct Packet
 target/release/csxx run examples/AbiProbe --release
 ```
+
+[LeasedCopy](examples/LeasedCopy/README.md) copies and verifies 131,073 bytes
+with one pooled buffer. Pass `-- input.bin output.bin` after `--release` to
+try a file. Choose a new destination. [Byte memory](docs/byte-memory.md)
+can live across awaits. [Asynchronous stream transfers](docs/stream-memory.md)
+hold their buffers through completion, including cancellation. The
+[copy benchmark](benchmarks/io_copy.py) checks each output against its input.
 
 [PacketEditor](examples/PacketEditor/README.md) writes and validates a sensor
 frame in one `stackalloc` buffer. It uses [`Span<byte>` and `ReadOnlySpan<byte>`](docs/byte-views.md)

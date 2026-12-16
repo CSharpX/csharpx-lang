@@ -98,7 +98,7 @@ def main():
     env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128",
                CSXX_MAX_JOBS="65536", CSXX_QUEUE_TIMEOUT_MS="5000")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
-        for name in ("small_heap", "listener", "tasks", "channel_lifetime"):
+        for name in ("small_heap", "listener", "tasks", "channel_lifetime", "pooled_io"):
             binary = Path(directory) / name
             source = sources / f"{name}.c"
             subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, source, "-lm", "-o", binary],

@@ -29,7 +29,8 @@ an incomplete file.
 ## Schema 1
 
 The document contains `schema`, `object_header_bytes`, `heap_count`, `events`
-and `totals`. Events from different tasks can interleave. Group by `heap_id`,
+and `totals`. Starting in 0.22, `byte_pool` summarizes the process-wide buffer
+pool. Events from different tasks can interleave. Group by `heap_id`,
 which identifies an ownership domain within this process. Heap 0 belongs to
 the entry thread. A scheduled task keeps its own ID across suspension and
 worker changes. Operations that only notify an existing heap, such as a
@@ -45,8 +46,8 @@ its final state just before shutdown. Background work can finish later.
 | --- | --- |
 | `alloc_count`, `allocated_bytes` | Logical managed object count and bytes, including headers, input copies and allocations served from the reuse cache. Read-only literals are excluded. |
 | `payload_bytes` | Bytes after subtracting the common object header for each allocation. Type-specific metadata, padding and string sentinels remain included. |
-| `fresh_bytes`, `reused_bytes` | Bytes requested from the C allocator and bytes served from exact-size free lists. The C allocator may recycle its own storage. |
-| `retained_bytes` | Bytes still held on free lists before shutdown. Those objects were already counted as reclaimed. |
+| `fresh_bytes`, `reused_bytes` | Bytes requested from the C allocator and bytes served from heap-local free lists or the shared byte pool. The C allocator may recycle its own storage. |
+| `retained_bytes` | Bytes still held on heap-local free lists before shutdown. Those objects were already counted as reclaimed. The shared byte pool reports its own retention separately. |
 | `reclaimed_bytes`, `disposed_bytes` | Logical bytes removed by sweeps and remaining owned bytes released on heap disposal, respectively. |
 | `transferred_in`, `transferred_out` | Bytes of already allocated result or exception graphs adopted across heap boundaries. A graph can move through several tasks. |
 | `collections`, `roots_scanned` | Number of collections and compiler root frame slots visited, including null slots. Pending exceptions, final worker results and child references are traced separately from this slot count. |
@@ -67,6 +68,29 @@ The wait starts at the first request and includes any task suspension until
 the collector starts. A final worker sweep without a request records zero wait.
 A request still outstanding at exit has no completed sample. Time uses the
 platform monotonic clock. A zero duration can also reflect timer resolution.
+
+## Shared byte pool
+
+The top-level `byte_pool` object covers `ArrayPool<byte>.Shared` and the
+arrays backing `MemoryPool<byte>.Shared`. A task can rent an array, another
+task can return it, and an I/O worker may release the last proxy. The
+runtime records these counters across the whole process. Array sizes
+include headers and any extra capacity from bucket rounding.
+
+| Counter | Meaning |
+| --- | --- |
+| `rent_count` | Successful rentals, including empty and uncached requests. |
+| `return_count` | Successful returns, including the first disposal of a pooled memory owner. Rejected returns and repeated disposal are excluded. |
+| `hit_count`, `hit_bytes` | Rentals and bytes served by the shared cache. These bytes are already in `totals.reused_bytes`. |
+| `cached_count` | Cumulative insertions after return and final release. Capacity limits can prevent an insertion. |
+| `retained_bytes` | Bytes cached after shutdown drains workers and before the cache is freed. |
+| `peak_retained_bytes` | Largest simultaneous cache size, bounded by 4 MiB. Active rentals and outstanding leases are excluded. |
+
+Use `hit_count / rent_count` for the share of all rentals served from the
+pool when `rent_count` is positive. The number of cached arrays at shutdown
+is `cached_count - hit_count`. Clearing on return waits until all aliases
+and I/O proxies have released the storage. With `CSXX_GC_STRESS=1` the
+runtime still counts successful rentals and returns but disables caching.
 
 ## Check the accounting
 

@@ -1,0 +1,5 @@
+<Project Sdk="CSharpX.Sdk">
+  <ItemGroup>
+    <NativeCompile Include="clock.c" />
+  </ItemGroup>
+</Project>

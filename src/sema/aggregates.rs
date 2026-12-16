@@ -125,6 +125,18 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if base.ty.byte_memory()
+            && !matches!(
+                self.definition.class.as_str(),
+                stdlib::MEMORY_OPS | stdlib::STREAM
+            )
+        {
+            return self.memory_property(loc, base, name);
+        }
+        if name == "Memory" && matches!(&base.ty, Type::Class(n) if n == stdlib::BYTE_MEMORY_OWNER)
+        {
+            return self.owner_memory(loc, base);
+        }
         if base.ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
             return self.view_property(loc, base, name);
         }
@@ -197,6 +209,13 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let ty = Type::Struct(name.into());
         self.validate_type(loc, &ty)?;
+        if ty.byte_memory() && self.definition.class != stdlib::MEMORY_OPS {
+            ensure!(
+                fields.is_empty(),
+                "{loc}: error CSXX2030: '{ty}' has no writable fields"
+            );
+            return self.construct_memory(loc, ty, args);
+        }
         if ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
             ensure!(
                 fields.is_empty(),
@@ -399,6 +418,11 @@ impl Checker<'_> {
         }
         let mut base = &target;
         while let E::Field(object, _) = &base.kind {
+            ensure!(
+                !object.ty.byte_memory(),
+                "{}: error CSXX2030: memory properties are read-only",
+                expr.loc
+            );
             ensure!(
                 !object.ty.byte_view(),
                 "{}: error CSXX2028: byte view properties are read-only",

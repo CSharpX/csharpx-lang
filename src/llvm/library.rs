@@ -13,6 +13,9 @@ declare void @csxx_unhandled(ptr) noreturn
 declare void @csxx_enable_faults(ptr, i32)
 declare void @csxx_raise(i64, ptr) cold
 declare void @csxx_gc_collect(ptr)
+declare ptr @csxx_pool_rent(i32)
+declare void @csxx_pool_return(ptr, i32)
+declare void @csxx_pool_check(ptr)
 declare ptr @csxx_concat(ptr, ptr)
 declare i32 @csxx_equal(ptr, ptr)
 declare i32 @csxx_hash(ptr, i32)
@@ -277,6 +280,28 @@ impl Emitter {
         let operand = match op {
             StackBytes(count) => self.stack_bytes(count),
             ViewArray => self.array_view(result, &values[0]),
+            PoolShared => {
+                let Type::Class(name) = result else {
+                    unreachable!()
+                };
+                format!("@csxx.pool.{}", self.class_tags[name])
+            }
+            PoolRent => self.value(format_args!("call ptr @csxx_pool_rent(i32 {})", values[0])),
+            PoolCheck => {
+                self.line(format_args!(
+                    "call void @csxx_pool_check(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            PoolReturn => {
+                let clear = self.value(format_args!("zext i1 {} to i32", values[1]));
+                self.line(format_args!(
+                    "call void @csxx_pool_return(ptr {}, i32 {clear})",
+                    values[0]
+                ));
+                String::new()
+            }
             ViewCast => values[0].clone(),
             ViewCopy => self.copy_view(result, &values[0], &values[1]),
             ViewFill => self.fill_view(&values[0], &values[1]),
@@ -352,6 +377,15 @@ impl Emitter {
                                 "null line array"
                             },
                         );
+                    }
+                    if operation.bytes() {
+                        self.line(format_args!(
+                            "call void @csxx_pool_check(ptr {})",
+                            values[1]
+                        ));
+                        if self.gc.recover {
+                            self.check_exception();
+                        }
                     }
                     (values[1].as_str(), 2)
                 };
@@ -903,6 +937,9 @@ impl Emitter {
             && matches!(
                 op,
                 Dimension
+                    | PoolRent
+                    | PoolCheck
+                    | PoolReturn
                     | Substring
                     | Parse
                     | ReadFile

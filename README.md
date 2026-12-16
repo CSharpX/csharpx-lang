@@ -11,7 +11,7 @@ CSharpX is an experimental systems language with C# syntax. The Rust compiler, `
 
 ## Start in two commands
 
-Install the [0.19 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1) once, then run these commands in a writable folder.
+Install the [0.28 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.28.0-alpha.1) once, then run these commands in a writable folder.
 
 ```sh
 csxx new HelloWorld
@@ -32,10 +32,10 @@ The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silico
 
 ### Windows x64 · PowerShell
 
-Download the [installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
+Download the [installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -WithLLVM
 ```
 
@@ -46,24 +46,24 @@ Developers with LLVM, the Visual Studio C++ Build Tools and Windows SDK can omit
 Run in an empty directory. The optional `--with-tools` flag asks `sudo apt-get` to install Clang, build tools, unzip, libcurl and SQLite development headers.
 
 ```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/install.sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.sh
 sh install.sh --with-tools
 export PATH="$HOME/.csharpx/bin:$PATH"
 ```
 
-The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
+The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
 
 ### Downloads and setup
 
-[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.19.0-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/csharpx-0.19.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.19.0-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.28.0-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/csharpx-0.28.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
 ## Try 0.28 from source
 
-The installers above deliver the published **0.19 preview**. To try the
-new compiler, [build from source](#build-from-source) and run the commands
-below from this checkout.
+The installers above deliver the published **0.28 preview**. To reproduce
+the build locally, [build from source](#build-from-source) and run the
+commands below from the repository root.
 
 ```sh
 cargo build --release --locked
@@ -171,11 +171,21 @@ compares two compiler builds on the same validated headers.
 
 ## What's in the preview
 
+The **0.28 preview** includes [asynchronous PostgreSQL](docs/postgres.md),
+cancellable pool waits and [HTTPS service controls](docs/service-operations.md).
+[OrdersApi](examples/OrdersApi/README.md) demonstrates scoped JWT permissions,
+rate limiting, TLS rotation, metrics and graceful shutdown. Use test data.
+[Windows latency measurements](docs/latency.md) still show variability.
+
+[Release CI](https://github.com/CSharpX/csharpx-lang/actions/runs/49817860304)
+verified the four native SDK builds. The [207 Roslyn cases](https://csharpx.github.io/csharpx-lang/compatibility/)
+cover 127 matching programs, 78 shared rejections and 2 known differences.
+
 The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.
 
 Use `csxx doctor --json` for a machine-readable environment report. [Managed heap profiles](docs/gc-profile.md) show task allocations, transfers and collection pauses. The [log benchmark](docs/log-performance.md) compares the original application with and without compiler optimization and two buffered implementations.
 
-The 0.19 alpha adds [persistent HTTP connections](docs/http-server.md#persistent-connections), a [routing library](docs/routing.md), [native SQLite](docs/sqlite.md) and more [generic inference](docs/generic-inference.md). [StoreApi](examples/StoreApi/README.md) serves concurrent requests with revision checks and durable storage. [NotesClient](examples/NotesClient/README.md) demonstrates conflicting edits and verifies the winning revision.
+The 0.19 alpha introduced [persistent HTTP connections](docs/http-server.md#persistent-connections), a [routing library](docs/routing.md), [native SQLite](docs/sqlite.md) and more [generic inference](docs/generic-inference.md). [StoreApi](examples/StoreApi/README.md) serves concurrent requests with revision checks and durable storage. [NotesClient](examples/NotesClient/README.md) demonstrates conflicting edits and verifies the winning revision.
 
 The 0.18 alpha introduced [asynchronous HTTP serving](docs/http-server.md#asynchronous-requests), [channels](docs/channels.md) and [generic inference](docs/generic-inference.md) for more collection expressions, lambdas and method groups. [ConcurrentApi](examples/ConcurrentApi/README.md) uses asynchronous accepts and a bounded event channel to serve JSON requests while other clients wait for events.
 

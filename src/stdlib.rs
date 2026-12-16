@@ -33,6 +33,7 @@ pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
 pub const GROUPING: &str = "System.Linq.IGrouping";
 pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
 pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
+pub const STOPWATCH: &str = "System.Diagnostics.Stopwatch";
 pub const TASK: &str = "System.Threading.Tasks.Task";
 pub const TOKEN: &str = "System.Threading.CancellationToken";
 pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
@@ -178,6 +179,7 @@ pub fn types() -> HashSet<String> {
         CHANNEL_WRITER,
         CHANNEL_CLOSED,
         ENCODING,
+        STOPWATCH,
         TASK,
         THREAD,
         INTERLOCKED,
@@ -309,6 +311,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            STOPWATCH,
+            "stdlib/Stopwatch.csxx",
+            include_str!("../stdlib/Stopwatch.csxx"),
+        ),
         (
             MEMORY,
             "stdlib/Memory.csxx",

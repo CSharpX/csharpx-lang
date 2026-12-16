@@ -282,6 +282,9 @@ impl Checker<'_> {
             (crate::stdlib::JWT, "Intrinsic.ValidText") => {
                 Some((B::JwtText, Int, vec![string, Int]))
             }
+            (crate::stdlib::STOPWATCH, "Intrinsic.GetTimestamp") => {
+                Some((B::Timestamp, Long, vec![]))
+            }
             (crate::stdlib::RATE_LIMIT, "Intrinsic.Now") => Some((B::RateClock, Long, vec![])),
             (LISTENER_RESPONSE, "Intrinsic.ReplyAsync") => Some((
                 B::ListenReplyAsync,

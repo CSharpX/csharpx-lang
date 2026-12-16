@@ -19,10 +19,10 @@ static void wait_for(TaskCondition *condition) {
         FAIL("cannot wait for task");
 }
 
-static int64_t task_now(void) { return (int64_t)GetTickCount64(); }
+static int64_t task_now(void) { return csxx_timestamp() / 1000000; }
 
-static int wait_ms(TaskCondition *condition, int64_t ms) {
-    if (SleepConditionVariableSRW(condition, &pool_lock, (DWORD)ms, 0)) return 1;
+static int wait_ns(TaskCondition *condition, int64_t ns) {
+    if (SleepConditionVariableSRW(condition, &pool_lock, (DWORD)((ns + 999999) / 1000000), 0)) return 1;
     if (GetLastError() == ERROR_TIMEOUT) return 0;
     FAIL("cannot wait for task deadline");
 }
@@ -125,8 +125,8 @@ static void wait_for(TaskCondition *condition) {
     wait_until(condition, DISPATCH_TIME_FOREVER);
 }
 
-static int wait_ms(TaskCondition *condition, int64_t ms) {
-    return wait_until(condition, dispatch_time(DISPATCH_TIME_NOW, ms * 1000000));
+static int wait_ns(TaskCondition *condition, int64_t ns) {
+    return wait_until(condition, dispatch_time(DISPATCH_TIME_NOW, ns));
 }
 
 static void release_waiters(void) {
@@ -154,13 +154,26 @@ static void wait_for(TaskCondition *condition) {
     if (pthread_cond_wait(condition, &pool_lock)) FAIL("cannot wait for task");
 }
 
-static int wait_ms(TaskCondition *condition, int64_t ms) {
+static int wait_ns(TaskCondition *condition, int64_t ns) {
     struct timespec deadline;
+#if defined(__GLIBC__) && defined(__USE_GNU)
+#if __GLIBC_PREREQ(2, 30)
+#define CSXX_COND_CLOCKWAIT 1
+#endif
+#endif
+#ifdef CSXX_COND_CLOCKWAIT
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline)) FAIL("cannot read monotonic clock");
+#else
     if (clock_gettime(CLOCK_REALTIME, &deadline)) FAIL("cannot read clock");
-    deadline.tv_nsec += (long)(ms % 1000) * 1000000;
-    deadline.tv_sec += ms / 1000 + deadline.tv_nsec / 1000000000;
+#endif
+    deadline.tv_nsec += (long)(ns % 1000000000);
+    deadline.tv_sec += ns / 1000000000 + deadline.tv_nsec / 1000000000;
     deadline.tv_nsec %= 1000000000;
+#ifdef CSXX_COND_CLOCKWAIT
+    int status = pthread_cond_clockwait(condition, &pool_lock, CLOCK_MONOTONIC, &deadline);
+#else
     int status = pthread_cond_timedwait(condition, &pool_lock, &deadline);
+#endif
     if (status == ETIMEDOUT) return 0;
     if (status) FAIL("cannot wait for task deadline");
     return 1;
@@ -266,7 +279,7 @@ typedef struct {
     Job *dependency;
     CancelState *cancel;
     Job *timer_prev, *timer_next;
-    int64_t deadline;
+    int64_t deadline; // Monotonic nanoseconds for parked delays.
     uint64_t result;
     int complete, timer_index;
 } Continuation;
@@ -467,7 +480,9 @@ int32_t csxx_park(void *frame, TaskResume resume, void *task, int32_t ms, int32_
         // Delay uses this ABI slot for an optional cancellation token.
         // Only park_job may link the timer, after the coroutine has yielded.
         state->cancel = task ? checked_token(task)->state : NULL;
-        state->deadline = task_now() + ms;
+        // Preserve sub-millisecond submission time. Truncating both sides to
+        // milliseconds could make a one-millisecond delay expire immediately.
+        state->deadline = csxx_timestamp() + (int64_t)ms * 1000000;
     } else {
         Job *dependency = checked_task(task)->job;
         if (task_ready(dependency)) return 0;
@@ -620,6 +635,10 @@ static void sift_timer_up(int index, Job *job) {
     place_timer(index, job);
 }
 
+#ifdef _WIN32
+static void schedule_deadline(void);
+#endif
+
 static void add_timer(Job *job) {
     Continuation *timer = &job->continuation;
     CancelState *cancel = timer->cancel;
@@ -643,7 +662,13 @@ static void add_timer(Job *job) {
         pool.capacity = capacity;
     }
     sift_timer_up(pool.sleeping++, job);
-    if (!timer->timer_index) wake_one(&work);
+    if (!timer->timer_index) {
+#ifdef _WIN32
+        schedule_deadline();
+#else
+        wake_one(&work);
+#endif
+    }
 }
 
 // Expiration and cancellation share a single removal path. Neither runs
@@ -680,6 +705,66 @@ static void wake_timer(Job *job) {
     place_timer(index, last);
 }
 
+#ifdef _WIN32
+// One lazily allocated timer for the entire min-heap. The waiter touches no
+// managed data. No worker blocks on a timer handle and no global timer
+// resolution changes. All queue access and timer rearming hold pool_lock.
+static struct {
+    HANDLE clock, stop, thread;
+    int unavailable;
+} deadline_waiter;
+
+static void arm_deadline(void) {
+    if (!pool.sleeping) {
+        CancelWaitableTimer(deadline_waiter.clock);
+        return;
+    }
+    int64_t remaining = pool.timers[0]->continuation.deadline - csxx_timestamp();
+    LARGE_INTEGER due;
+    due.QuadPart = remaining <= 0 ? -1 : -((remaining + 99) / 100);
+    if (!SetWaitableTimer(deadline_waiter.clock, &due, 0, NULL, NULL, FALSE))
+        FAIL("cannot arm task timer");
+}
+
+static unsigned __stdcall wait_deadlines(void *context) {
+    (void)context;
+    HANDLE events[] = { deadline_waiter.stop, deadline_waiter.clock };
+    for (;;) {
+        DWORD result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+        if (result == WAIT_OBJECT_0) return 0;
+        if (result != WAIT_OBJECT_0 + 1) FAIL("cannot wait for task timer");
+        lock_pool();
+        // A concurrent cancellation or an earlier insertion may already
+        // have changed the root. Only resume jobs whose deadline has passed.
+        int64_t now = csxx_timestamp();
+        while (pool.sleeping && pool.timers[0]->continuation.deadline <= now)
+            wake_timer(pool.timers[0]);
+        arm_deadline();
+        unlock_pool();
+    }
+}
+
+static void schedule_deadline(void) {
+    if (!deadline_waiter.thread && !deadline_waiter.unavailable) {
+        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is not named in older SDKs.
+        deadline_waiter.clock = CreateWaitableTimerExW(NULL, NULL, 0x2,
+                                                       SYNCHRONIZE | TIMER_MODIFY_STATE);
+        if (deadline_waiter.clock) {
+            deadline_waiter.stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+            if (deadline_waiter.stop)
+                deadline_waiter.thread = (HANDLE)_beginthreadex(NULL, 0, wait_deadlines, NULL, 0, NULL);
+        }
+        if (!deadline_waiter.thread) {
+            if (deadline_waiter.stop) CloseHandle(deadline_waiter.stop);
+            if (deadline_waiter.clock) CloseHandle(deadline_waiter.clock);
+            deadline_waiter.unavailable = 1;
+        }
+    }
+    if (deadline_waiter.thread) arm_deadline();
+    else wake_one(&work); // Old hosts keep the condition-variable fallback.
+}
+#endif
+
 #ifdef CSXX_FILES
 static void cancel_queued_files(CancelState *state);
 #endif
@@ -688,7 +773,14 @@ void csxx_cancel(void *value) {
     CancelState *state = checked_token(value)->state;
     lock_pool();
     atomic_store_explicit(&state->cancelled, 1, memory_order_release);
+#ifdef _WIN32
+    // Rearming an unrelated root could repeatedly clear a due signal.
+    int root_removed = pool.sleeping && pool.timers[0]->continuation.cancel == state;
+#endif
     while (state->timers) wake_timer(state->timers);
+#ifdef _WIN32
+    if (root_removed && deadline_waiter.thread) arm_deadline();
+#endif
 #ifdef CSXX_FILES
     cancel_queued_files(state);
 #endif
@@ -749,8 +841,12 @@ static void finish_job(Job *job) {
 // Explicit synchronous waits can enter this loop to avoid pool starvation.
 static void dispatch(void) {
     int64_t remaining = 0;
-    if (pool.sleeping) {
-        int64_t now = task_now();
+    int local_timers = pool.sleeping != 0;
+#ifdef _WIN32
+    if (deadline_waiter.thread) local_timers = 0;
+#endif
+    if (local_timers) {
+        int64_t now = csxx_timestamp();
         while (pool.sleeping) {
             remaining = pool.timers[0]->continuation.deadline - now;
             if (remaining > 0) break;
@@ -758,7 +854,7 @@ static void dispatch(void) {
         }
     }
     if (!pool.head) {
-        if (pool.sleeping) wait_ms(&work, remaining);
+        if (pool.sleeping && local_timers) wait_ns(&work, remaining);
         else wait_for(&work);
         return;
     }
@@ -873,7 +969,7 @@ static int reserve_job(int deferred) {
 #ifdef CSXX_TEST_TASKS
         ++blocked_submissions;
 #endif
-        wait_ms(&space, deadline - now);
+        wait_ns(&space, (deadline - now) * 1000000);
     }
     if (pool.stopping || pool.outstanding >= pool.max_jobs) goto rejected;
     if (!pool.count && !grow_pool()) goto rejected;
@@ -906,6 +1002,17 @@ static void shutdown_tasks(void) {
     pool.stopping = 1;
     wake_all(&work);
     unlock_pool();
+#ifdef _WIN32
+    if (deadline_waiter.thread) {
+        if (!SetEvent(deadline_waiter.stop) ||
+            WaitForSingleObject(deadline_waiter.thread, INFINITE) != WAIT_OBJECT_0)
+            FAIL("cannot stop task timer");
+        CloseHandle(deadline_waiter.thread);
+        CloseHandle(deadline_waiter.stop);
+        CloseHandle(deadline_waiter.clock);
+        memset(&deadline_waiter, 0, sizeof deadline_waiter);
+    }
+#endif
     if (pool.stop_external) pool.stop_external();
 #ifdef CSXX_POSTGRES
     pg_join();

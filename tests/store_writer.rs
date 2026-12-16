@@ -25,7 +25,7 @@ fn store_groups_commit_before_reply_and_recover_from_failed_transactions() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    for (workers, stress) in [("1", "0"), ("4", "1")] {
+    for (workers, stress) in [("1", "0"), ("1", "1"), ("4", "1")] {
         let data = tempfile::tempdir().unwrap();
         let run = Command::new(root.join(format!("bin/Release/Writer{EXE_SUFFIX}")))
             .current_dir(data.path())
@@ -34,7 +34,10 @@ fn store_groups_commit_before_reply_and_recover_from_failed_transactions() {
             .env_remove("CSXX_GC_STATS")
             .output()
             .unwrap();
-        assert!(run.status.success() && run.stderr.is_empty(), "{run:?}");
+        assert!(
+            run.status.success() && run.stderr.is_empty(),
+            "workers={workers}, stress={stress}, {run:?}"
+        );
         assert_eq!(String::from_utf8(run.stdout).unwrap().trim(), "writer OK");
     }
 }

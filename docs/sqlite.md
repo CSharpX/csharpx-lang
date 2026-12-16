@@ -155,6 +155,33 @@ accepts at most 65,536 cells and 8 MiB of result text. Use a deterministic
 `ORDER BY` and bounded pages for large tables. These bounds do not cap
 SQLite's total memory use or execution time.
 
+## Slow call diagnostics
+
+From 0.29, setting `CSXX_SQLITE_TAIL=1` before launch enables bounded
+diagnostics. On normal shutdown, after workers have joined, the runtime
+writes one `CSharpX SQLite: ` line to standard error. It contains schema 1
+JSON with six groups based on the first uppercase keyword. SELECT maps to
+`read`, INSERT, UPDATE and DELETE to `write`, BEGIN and COMMIT to `begin`
+and `commit`, and SAVEPOINT, RELEASE and ROLLBACK to `control`. Unrecognized
+forms, including leading comments or lowercase keywords, go to `other`.
+
+Each group stores a count, earliest monotonic start, cumulative time,
+count over 100 ms and up to 32 intervals ordered by descending duration.
+An interval is `[start_ns, duration_ns]`. COMMIT adds the most recent
+explicit BEGIN start and attempted write count on that connection. Those
+two fields describe the simple uppercase transactions in StoreApi. They
+do not track implicit transactions, rollback semantics or successful rows.
+Timestamps share the native monotonic clock and have no wall-clock epoch.
+
+Timing covers the command bridge, including bindings, result conversion,
+lock waits and storage synchronization. It excludes connection setup and
+application queues. The trace keeps fixed-size numeric records in memory
+and performs no per-command file writes. It records no SQL text, bound
+values, paths or result data. It changes no SQLite settings. Timing and
+aggregation add overhead. The switch defaults to off and is independent
+of GC profiling. See [same-run HTTP correlation](../benchmarks/backend-soak/README.md#same-run-sqlite-timing)
+for the loopback workload.
+
 ## Native dependencies
 
 - macOS uses the SQLite header and library in the system SDK.

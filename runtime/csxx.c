@@ -4,6 +4,10 @@
 #if defined(__APPLE__) && defined(CSXX_LISTENER) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
+// glibc exposes pthread_cond_clockwait with GNU extensions enabled.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -206,20 +210,28 @@ static void write_histogram(const char *name, const DurationHistogram *histogram
 
 #ifdef CSXX_SQLITE
 static void write_sql_summary(void);
+static int sql_tail_enabled;
+static void write_sql_tail(void);
 #endif
 
 static uint64_t profile_now(void) {
 #ifdef _WIN32
     LARGE_INTEGER ticks, frequency;
-    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&ticks)) return 0;
+    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&ticks))
+        FAIL("cannot read monotonic clock");
     uint64_t hz = (uint64_t)frequency.QuadPart;
     uint64_t t = (uint64_t)ticks.QuadPart;
     return t / hz * 1000000000u + (t % hz) * 1000000000u / hz;
 #else
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) return 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");
     return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
 #endif
+}
+
+// Stopwatch ticks are normalized to nanoseconds on every native target.
+int64_t csxx_timestamp(void) {
+    return (int64_t)profile_now();
 }
 
 static void profile_start(void) {
@@ -684,6 +696,9 @@ static void release_heap(void) {
 #ifdef CSXX_POSTGRES
     csxx_postgres_clear_pool();
 #endif
+#ifdef CSXX_SQLITE
+    if (sql_tail_enabled) write_sql_tail();
+#endif
     if (profile_log) {
         fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
         profile_counts(&profile_totals);
@@ -757,6 +772,9 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
         threshold = min_interval;
         stress = enabled("CSXX_GC_STRESS");
         stats = enabled("CSXX_GC_STATS");
+#ifdef CSXX_SQLITE
+        sql_tail_enabled = enabled("CSXX_SQLITE_TAIL");
+#endif
         profile_start();
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.

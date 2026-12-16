@@ -2376,3 +2376,8 @@ test('the shared type index never leaks imports or private declarations between 
         assert.deepEqual(actual, complete(source, source.length, [...project]));
     }
 });
+
+test('Stopwatch exposes a read-only frequency and a static timestamp counter', () => {
+    assert.deepEqual(labels('using System.Diagnostics; Stopwatch.'), ['Frequency', 'GetTimestamp']);
+    assert.deepEqual(labels('System.Diagnostics.Stopwatch.'), ['Frequency', 'GetTimestamp']);
+});

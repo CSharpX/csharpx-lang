@@ -59,7 +59,13 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.28 from source
+## Try 0.29 from source
+
+The development build adds [monotonic timing](docs/tasks.md#measure-elapsed-time)
+and [adaptive SQLite grouping](docs/latency.md#adaptive-grouping-in-029).
+The Windows comparison records raw request latencies against the 0.28 source.
+See the [deployment check](docs/service-operations.md#verify-a-read-only-deployment)
+for the six-request HTTPS stock example.
 
 The installers above deliver the published **0.28 preview**. To reproduce
 the build locally, [build from source](#build-from-source) and run the

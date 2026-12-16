@@ -39,6 +39,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),
         "System.Data.Postgres".to_owned(),
+        "System.Diagnostics".to_owned(),
         "System.Threading".to_owned(),
         "System.Threading.Tasks".to_owned(),
         "System.Threading.Channels".to_owned(),
@@ -500,6 +501,9 @@ impl Resolver<'_> {
         let Some(name) = self.lookup(loc, owner)? else {
             return Ok(None);
         };
+        if name == stdlib::STOPWATCH && member == "Frequency" {
+            return Ok(Some(E::ScalarConstant(Type::Long, 1_000_000_000)));
+        }
         if let Some(ty) = Type::integer_alias(&name) {
             return Ok(E::integer_bound(ty, member));
         }
@@ -595,7 +599,7 @@ impl Resolver<'_> {
             }
             E::Member(owner, member) => {
                 if (!self.enums.is_empty()
-                    || matches!(member.as_str(), "MinValue" | "MaxValue")
+                    || matches!(member.as_str(), "MinValue" | "MaxValue" | "Frequency")
                     || matches!(&owner.kind, E::Name(n) | E::Member(_, n) if n == "FileMode"))
                     && let Some(ty) = path(owner)
                     && let Some(value) = self.scalar_constant(loc, &ty, member)?
@@ -706,7 +710,7 @@ impl Resolver<'_> {
                     }
                     if let Some((ty, member)) = owner.rsplit_once('.')
                         && (!self.enums.is_empty()
-                            || matches!(member, "MinValue" | "MaxValue")
+                            || matches!(member, "MinValue" | "MaxValue" | "Frequency")
                             || matches!(ty, "FileMode" | stdlib::FILE_MODE))
                         && let Some(kind) = self.scalar_constant(loc, ty, member)?
                     {

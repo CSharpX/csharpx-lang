@@ -82,11 +82,17 @@ typedef struct {
 } SqliteCache;
 
 typedef struct {
+    uint64_t begin;
+    size_t writes;
+} SqliteTransactionTrace;
+
+typedef struct {
     Object object;
     const int64_t *layout;
     uint64_t class_tag;
     sqlite3 *db;
     SqliteCache *cache;
+    SqliteTransactionTrace trace[];
 } SqliteHandle;
 
 _Static_assert(offsetof(SqliteHandle, db) == offsetof(Instance, data), "SQLite handle ABI mismatch");
@@ -144,10 +150,12 @@ void *csxx_sqlite_open(void *path, int32_t timeout, void *status, void *output, 
         if (db) sqlite3_close_v2(db);
         return NULL;
     }
-    SqliteHandle *handle = allocate(sizeof *handle, GC_SQLITE);
+    size_t extra = sql_tail_enabled ? sizeof(SqliteTransactionTrace) : 0;
+    SqliteHandle *handle = allocate(sizeof *handle + extra, GC_SQLITE);
     handle->class_tag = tag;
     handle->db = db;
     handle->cache = NULL;
+    if (extra) handle->trace->begin = handle->trace->writes = 0;
     return handle;
 }
 
@@ -272,6 +280,7 @@ static int sql_query(SqliteCall call, sqlite3_stmt *stmt, Array **result) {
 }
 
 enum { SQL_OTHER, SQL_READ, SQL_WRITE, SQL_BEGIN, SQL_COMMIT, SQL_CONTROL, SQL_KINDS };
+static const char *const sql_names[] = {"other", "read", "write", "begin", "commit", "control"};
 
 // Keep the profile independent of database size and run length. The clock
 // wraps a native call, including any lock and storage waits inside SQLite.
@@ -284,16 +293,84 @@ typedef struct {
 static SqliteStats sql_summary[SQL_KINDS];
 
 static void write_sql_summary(void) {
-    static const char *names[] = {"other", "read", "write", "begin", "commit", "control"};
     fputs(",\"sqlite\":{", profile_log);
     for (int i = 0; i < SQL_KINDS; ++i) {
         const SqliteStats *s = &sql_summary[i];
         fprintf(profile_log, "%s\"%s\":{\"calls\":%zu,\"cache_hits\":%zu,\"total_ns\":%" PRIu64,
-                i ? "," : "", names[i], s->calls, s->hits, s->total_ns);
+                i ? "," : "", sql_names[i], s->calls, s->hits, s->total_ns);
         write_histogram("duration_ns", &s->duration);
         fputc('}', profile_log);
     }
     fputc('}', profile_log);
+}
+
+// The optional tail trace never writes during a command. The first start is
+// kept separately so a loopback client can verify the shared clock against
+// an isolated seed request even when it falls out of the slowest calls.
+enum { SQL_TAIL_LIMIT = 32 };
+typedef struct {
+    uint64_t start, duration, begin;
+    size_t writes;
+} SqliteInterval;
+
+typedef struct {
+    uint64_t first, total;
+    size_t calls, slow;
+    SqliteInterval top[SQL_TAIL_LIMIT];
+} SqliteTail;
+
+static SqliteTail sql_tail[SQL_KINDS];
+
+static void record_sql_tail(SqliteHandle *handle, int kind, uint64_t start, uint64_t elapsed) {
+    SqliteInterval interval = {start, elapsed, 0, 0};
+    SqliteTransactionTrace *tx = handle->trace;
+    // Count attempted writes within an explicit uppercase BEGIN/COMMIT pair.
+    // This is per connection, independent of which task thread resumed it.
+    if (kind == SQL_BEGIN) {
+        tx->begin = start;
+        tx->writes = 0;
+    } else if (kind == SQL_WRITE && tx->begin) {
+        ++tx->writes;
+    } else if (kind == SQL_COMMIT) {
+        interval.begin = tx->begin;
+        interval.writes = tx->writes;
+        tx->begin = tx->writes = 0;
+    }
+    CSXX_LOCK(stderr);
+    SqliteTail *t = &sql_tail[kind];
+    if (!t->calls || start < t->first) t->first = start;
+    t->total += elapsed;
+    t->slow += elapsed > 100000000;
+    size_t n = t->calls++;
+    if (n < SQL_TAIL_LIMIT || elapsed > t->top[SQL_TAIL_LIMIT - 1].duration) {
+        size_t i = n < SQL_TAIL_LIMIT ? n : SQL_TAIL_LIMIT - 1;
+        while (i && t->top[i - 1].duration < elapsed) {
+            t->top[i] = t->top[i - 1];
+            --i;
+        }
+        t->top[i] = interval;
+    }
+    CSXX_UNLOCK(stderr);
+}
+
+// Called after all workers have stopped. Only fixed labels and numbers leave
+// the runtime, independent of the GC profiler and without opening a log file.
+static void write_sql_tail(void) {
+    fputs("CSharpX SQLite: {\"schema\":1,\"groups\":{", stderr);
+    for (int i = 0; i < SQL_KINDS; ++i) {
+        const SqliteTail *t = &sql_tail[i];
+        fprintf(stderr, "%s\"%s\":{\"calls\":%zu,\"first_ns\":%" PRIu64
+                ",\"total_ns\":%" PRIu64 ",\"over_100ms\":%zu,\"slowest\":[",
+                i ? "," : "", sql_names[i], t->calls, t->first, t->total, t->slow);
+        for (size_t j = 0; j < t->calls && j < SQL_TAIL_LIMIT; ++j) {
+            const SqliteInterval *p = &t->top[j];
+            fprintf(stderr, "%s[%" PRIu64 ",%" PRIu64, j ? "," : "", p->start, p->duration);
+            if (i == SQL_COMMIT) fprintf(stderr, ",%" PRIu64 ",%zu", p->begin, p->writes);
+            fputc(']', stderr);
+        }
+        fputs("]}", stderr);
+    }
+    fputs("}}\n", stderr);
 }
 
 // This is a conservative eligibility filter, not an SQL parser. Leave
@@ -355,7 +432,8 @@ void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode
     }
 
     SqliteHandle *handle = value;
-    int timing = profile && profile_summary;
+    int summary_timing = profile && profile_summary;
+    int timing = summary_timing || sql_tail_enabled;
     uint64_t started = timing ? profile_now() : 0;
     int kind = caching || timing ? sql_kind(sql->data) : SQL_OTHER;
     int eligible = caching && kind != SQL_OTHER && sql->bytes <= SQL_CACHE_KEY_LIMIT &&
@@ -413,6 +491,8 @@ void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode
     if (timing) {
         uint64_t ended = profile_now();
         uint64_t elapsed = started && ended > started ? ended - started : 0;
+        if (sql_tail_enabled) record_sql_tail(handle, kind, started, elapsed);
+        if (!summary_timing) return result;
         CSXX_LOCK(profile_log);
         SqliteStats *s = &sql_summary[kind];
         ++s->calls;

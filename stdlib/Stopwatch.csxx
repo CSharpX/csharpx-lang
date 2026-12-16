@@ -1,0 +1,8 @@
+namespace System.Diagnostics;
+
+// The clock is process independent on a single host. Use differences
+// only. Frequency is a read-only long supplied by the compiler.
+public static class Stopwatch
+{
+    public static long GetTimestamp() => Intrinsic.GetTimestamp();
+}

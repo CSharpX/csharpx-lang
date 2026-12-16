@@ -1,5 +1,6 @@
 {
   "match": {
+    "stopwatch": { "stdout": "True\nTrue\nTrue\n" },
     "sequence_outputs": { "stdout": "42\n23\n1\n16\n0\n3\n41\n8\n4\n12\narray\nlist\nsequence\nnative\n" },
     "linq_sum_order": { "stdout": "0 0\n16\n4 3\n18\n8 5\n8 P1S1P-2P7S7\nselector P1S1P-2P5S5\npredicate P1S1P-2\n" },
     "linq_sum_overflow": { "stdout": "int positive\nint negative\nlong positive\nlong negative\nsum 2 2\n-2\nselector\n" },

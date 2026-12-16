@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.28 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.29 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -116,6 +116,15 @@ A cancellation source owns a read-only token field. Capturing a source recreates
 
 Each cancellable delay registers one monotonic deadline. Its job holds the token wrapper alive on its suspended heap. Under the pool lock, registration rechecks the flag to catch cancellation during suspension. Expiration and cancellation remove the job from both the token list and the indexed timer heap before a worker can resume it. Canceling a token with `k` timers among `n` total timers costs `O(k log n)` without scanning unrelated jobs. The scheduler only manipulates native metadata. The resumed coroutine checks the flag and raises any cancellation on its own heap.
 
+The timer heap stores nanosecond deadlines from `CLOCK_MONOTONIC` on Unix
+or a scaled performance counter on Windows. On Windows a lazy waiter
+arms one relative timer for the earliest deadline. It holds the pool lock
+while rechecking time, moving expired jobs to the queue and arming the
+next deadline. Removing cancellable timers also updates the next wakeup.
+Only workers execute continuations. Shutdown drains jobs before joining
+the waiter and closing its handles. Unix workers and the Windows fallback
+check the same heap after timed condition waits.
+
 Native threads use pthreads on Unix and `_beginthreadex` on Windows. A process-wide lock protects the compute queue, deadlines, waiters and capacity. Native threads are joined at normal shutdown. Object identities use atomics. Console calls use stream locks. The [HTTP completion loop](http-async.md) submits each finished request to the compute queue once. Normal shutdown waits for outstanding transfers before stopping the loop. The [task guide](tasks.md) covers observable scheduling, resource limits and failure modes.
 
 [Group signals](../runtime/groups.c) observe native jobs under the same scheduler lock. Each observer records a position and a native notification target. The owner's managed group keeps the corresponding input handles alive. A single completion can publish several groups or a chain of groups. An iterative queue processes these notifications before a waiter consumes its signal. Releasing the final completion flag is the last access to that job. Only the owner adopts input graphs and materializes ordered results. An abandoned group unlinks its subscriptions during GC.
@@ -185,7 +194,7 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.28 preview is an implementation milestone. The last column records work that remains open.
+The 0.29 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |

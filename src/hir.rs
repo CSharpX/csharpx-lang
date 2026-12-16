@@ -230,6 +230,7 @@ pub enum Builtin {
     JwtVerify,
     JwtText,
     RateClock,
+    Timestamp,
     ListenStop,
     HttpReceive,
     Trim,

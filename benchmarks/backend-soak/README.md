@@ -204,3 +204,51 @@ the measured HTTP intervals. CPU and wall times can overlap, and maxima
 can come from different waves. Never subtract one maximum from another
 to infer a server duration. See [StoreApi latency](../../docs/latency.md)
 for the paired Windows comparison.
+
+## Same-run SQLite timing
+
+On 0.29+ add `--sqlite-tail` to a paced run. This includes a small amount
+of instrumentation. Leave the option off for an uninstrumented comparison.
+
+```sh
+python3 -B benchmarks/backend_soak.py --seconds 120 --sqlite-tail --summary --check-sqlite-profile --output target/backend-tail.json
+```
+
+Each paced server retains the 32 longest native calls of each SQL kind
+and emits them once at shutdown. The driver checks the process-wide
+statement counts against the verified workload, including warmup and the
+seed. The server and client share a monotonic clock on one host. Windows
+uses QueryPerformanceCounter and Python's `perf_counter_ns`. macOS and
+Linux use `CLOCK_MONOTONIC`. The driver requires the first BEGIN, write
+and COMMIT to start inside the isolated seed request. A missing trace,
+clock mismatch or measured call outside a window fails verification.
+
+* `runs[].sqlite_tail.groups` contains `calls`, `total_ns`, `over_100ms` and
+  `slowest` for each kind. Entries give `duration_ns` and `offset_ns` from
+  dispatch of the first measured wave. Entries before measurement have
+  negative offsets and a null `window_first_wave`. For a retained COMMIT,
+  `writes` counts attempted mutations in that group, including conflicts.
+  `before_commit_ns` spans BEGIN start through COMMIT start, including any
+  intervening application work.
+* Match `window_first_wave` to `windows[].first_wave`.
+  `overlapping_phase_peaks` names the phases whose single longest HTTP
+  request in that window overlaps this call. Other requests can overlap too.
+* Each `windows[].sqlite_tail` gives the longest request's `peak_phase`,
+  `request_offset_ns` and `request_ns`. The union of retained SQL intervals
+  clipped to that request gives `retained_overlap_ns`. This counts time in
+  concurrent reads and writes once. `retained_commits` and `commit_overlap_ns`
+  describe just the intersecting COMMIT calls.
+
+Several overlapping commits can indicate queuing behind other writers.
+A single slow commit can delay many replies. The overlap values give
+lower bounds on time with native SQL activity during a request. The trace
+cannot identify the owning request, measure mailbox wait or distinguish
+disk synchronization from descheduling. Zero overlap can also mean that
+the relevant calls fell outside the retained 32. Compare client gaps,
+wave duration and the full latency distribution alongside these samples.
+
+`profiled` only indicates GC profiling. The trace leaves GC profiling off
+in the paced process. It skips restarts and the independent `--summary`
+processes. Run `--profile-load` separately for the GC and statement
+histograms. See [SQLite diagnostics](../../docs/sqlite.md#slow-call-diagnostics)
+for the native format and collection limits.

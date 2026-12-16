@@ -53,6 +53,14 @@ jobs:
           powershell.exe -NoProfile -NonInteractive -File tools/verify_staging.ps1
           cargo build --locked
           python -B tools/verify_https.py --compiler target/debug/csxx.exe
+      - name: Force both Windows timer paths through cancellation and shutdown
+        if: runner.os == 'Windows'
+        run: |
+          clang -std=c11 -O1 tests/native/tasks.c -o target/task-timers.exe
+          for mode in precise fallback; do
+            CSXX_WORKERS=1 CSXX_GC_STRESS=1 target/task-timers.exe "$mode"
+            CSXX_WORKERS=4 CSXX_GC_STRESS=0 target/task-timers.exe "$mode"
+          done
       - name: Run unit and native integration tests
         run: cargo test --locked
       - name: Exercise workers and GC in a long-lived native process
@@ -62,6 +70,7 @@ jobs:
           python=python3
           compiler=target/debug/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/debug/csxx.exe; fi
+          "$python" -B tools/verify_deadlines.py --compiler "$compiler"
           "$python" tools/verify_soak.py --compiler "$compiler" --seconds "$SOAK_SECONDS"
       - name: Check native heaps, listener and tasks under ASan and UBSan
         if: runner.os == 'Linux'
@@ -119,6 +128,7 @@ jobs:
           "$python" -B tools/verify_jwt.py --compiler "$compiler"
           "$python" -B tools/verify_orders_api.py --compiler "$compiler"
           "$python" -B tools/verify_orders_service.py --compiler "$compiler"
+          "$python" -B tools/verify_public_orders.py --compiler "$compiler"
           "$python" -B benchmarks/orders_soak.py --compiler "$compiler" --seconds 8 --out target/orders-report
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('target/orders-report/*.json') != ''
@@ -133,9 +143,10 @@ jobs:
           compiler=target/release/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
           "$python" -B benchmarks/test_backend_soak.py
+          "$python" -B benchmarks/test_store_compare.py
           duration=(--smoke)
           if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
-          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --summary \
+          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --sqlite-tail --summary \
             --max-wal-mib 32 --deadline-seconds "$((300 + 4 * SOAK_SECONDS))" \
             --progress target/backend-status.json --output target/backend-soak.json
           # Independently check bounded diagnostics throughout a whole service lifetime.
@@ -147,11 +158,11 @@ jobs:
         with:
           name: backend-soak-${{ matrix.os }}
           path: target/backend-*.json
-      - name: Fetch the pinned 0.27 StoreApi baseline on Windows
+      - name: Fetch the pinned 0.28 StoreApi baseline on Windows
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         uses: actions/checkout@v6
         with:
-          ref: 7804c70dc77659f035acdc37e609f320e742c35f
+          ref: 345729d56dae1ed51b44c3b73cae6020f18134bb
           sparse-checkout: examples/StoreApi
           path: target/store-baseline
           persist-credentials: false
@@ -159,12 +170,20 @@ jobs:
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
           cp -R examples/CSharpX.Routing target/store-baseline/examples/
-          python -B benchmarks/store_compare.py --baseline target/store-baseline --clients 8 --slots 32 --records 512 --rounds 12 --sqlite-samples 2 --output target/store-paired.json
+          compare=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/store-baseline)
+          for clients in 8 32; do
+            slots=32
+            records=512
+            if [[ "$clients" == 32 ]]; then slots=64; records=1024; fi
+            report=target/store-paired-$clients.json
+            "${compare[@]}" --clients "$clients" --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --output "$report"
+            "${compare[@]}" --verify "$report"
+          done
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         with:
           name: store-paired-windows
-          path: target/store-paired.json
+          path: target/store-paired-*.json
           if-no-files-found: error
       - name: Compare incremental builds with clean builds after every edit
         run: |

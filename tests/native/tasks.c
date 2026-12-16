@@ -776,6 +776,9 @@ static void assert_stopped(void) {
     assert_empty();
     assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
     assert(!pool.sleeping && !pool.outstanding && !pool.timers);
+#ifdef _WIN32
+    assert(!deadline_waiter.thread && !deadline_waiter.stop && !deadline_waiter.clock);
+#endif
 #ifdef CSXX_DARWIN_WAITERS
     assert(!spare_waiters && !work.head && !work.tail && !space.head && !space.tail);
 #endif
@@ -790,6 +793,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[1], "range")) csxx_task_start_tokens(child, 2, args, 0, 4, 0);
         else if (!strcmp(argv[1], "forged")) csxx_cancel(csxx_object(8, NULL, 17));
         else if (!strcmp(argv[1], "continuations")) continuations();
+#ifdef _WIN32
+        else if (!strcmp(argv[1], "precise") || !strcmp(argv[1], "fallback")) {
+            int fallback = !strcmp(argv[1], "fallback");
+            deadline_waiter.unavailable = fallback;
+            continuations();
+            lock_pool();
+            assert((deadline_waiter.thread == NULL) == fallback);
+            unlock_pool();
+        }
+#endif
         else if (!strcmp(argv[1], "timer")) csxx_park(NULL, NULL, NULL, -1, 1);
         else if (!strcmp(argv[1], "null")) csxx_park(NULL, NULL, NULL, 0, 0);
         else return 2;

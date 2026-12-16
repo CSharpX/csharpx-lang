@@ -1,6 +1,49 @@
 using System;
 using System.Data.Sqlite;
+using System.Diagnostics;
 using System.Threading.Channels;
+
+// Drive the policy with synthetic samples. Actual WAL flush cost and
+// the scheduler's timer resolution vary across machines.
+var window = new CommitWindow();
+var pending = Channel.CreateBounded<string>(45);
+long ms = Stopwatch.Frequency / 1000;
+long now = Stopwatch.Frequency;
+for (int i = 0; i < 10; i++)
+    window.Committed(now - ms, now, 8, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 11;
+window.Committed(now - 5 * ms, now, 8, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 12;
+window.Committed(now - 3 * ms, now, 8, true);
+window.Committed(now - ms, now, 8, false);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 13;
+if (window.ShouldWait(pending.Reader, 16, now + 50 * ms)) return 14;
+window.Committed(now - 5 * ms, now, 1, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 15;
+pending.Writer.TryWrite(null);
+pending.Writer.TryWrite("unfinished");
+if (window.ShouldWait(pending.Reader, 16, now)) return 16;
+pending.Writer.TryWrite(null);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 17;
+window.Waited(2 * ms, true);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 18;
+for (int i = 0; i < 2; i++)
+{
+    // A late wake or an unavailable timer suppresses the next 64 waits.
+    window.Waited(i == 0 ? 4 * ms : 0, i == 0);
+    for (int j = 0; j < 64; j++)
+        if (window.ShouldWait(pending.Reader, 16, now)) return 19;
+    if (!window.ShouldWait(pending.Reader, 16, now)) return 20;
+}
+for (int i = 0; i < 42; i++) pending.Writer.TryWrite(null);
+if (window.ShouldWait(pending.Reader, 16, now)) return 21;
+pending.Reader.TryRead(out var field);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 22;
+for (int i = 0; i < 10; i++)
+    window.Committed(now - 5 * ms, now, 8, true);
+for (int i = 0; i < 3; i++)
+    window.Committed(now - ms, now, 8, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 23;
 
 string path = "writer.db";
 using var db = new SqliteConnection(path);
@@ -56,5 +99,48 @@ for (int i = 0; i < 35; i++)
 }
 if (await replies.Reader.WaitToReadAsync()) return 9;
 if (db.ExecuteScalar("PRAGMA integrity_check") != "ok") return 10;
+
+// Two full groups of ordered updates share the same row. The partial
+// final group must preserve mixed outcomes and drain even on one worker.
+var burst = Channel.CreateBounded<string>(3 * 36);
+var results = Channel.CreateBounded<long>(36);
+for (int revision = 1; revision <= 36; revision++)
+{
+    string id = "1";
+    string text = $"change {revision}";
+    string version = $"{revision}";
+    if (revision == 33) version = "1";
+    if (revision == 34) id = "999";
+    if (revision == 35)
+    {
+        id = null;
+        text = "error";
+        version = null;
+    }
+    if (revision == 36) version = "33";
+    if (!burst.Writer.TryWrite(id) || !burst.Writer.TryWrite(text) ||
+        !burst.Writer.TryWrite(version)) return 24;
+}
+burst.Writer.Complete();
+var processing = Notes.ProcessAsync(path, burst.Reader, results.Writer);
+for (int revision = 1; revision <= 36; revision++)
+{
+    long expected = 1;
+    if (revision == 33) expected = -1;
+    if (revision == 34) expected = 0;
+    if (revision == 35) expected = -2;
+    long actual = await results.Reader.ReadAsync();
+    if (actual != expected) return 25;
+    // At each reply an independent reader can see the committed group.
+    if (revision == 1 || revision == 17 || revision == 33)
+    {
+        long observed = long.Parse(db.ExecuteScalar("SELECT revision FROM notes WHERE id=1"));
+        if (observed < (revision == 33 ? 34 : revision + 16)) return 26;
+    }
+}
+await processing;
+if (await results.Reader.WaitToReadAsync()) return 27;
+if (db.ExecuteScalar("SELECT text FROM notes WHERE id=1") != "change 36") return 28;
+if (db.ExecuteScalar("SELECT COUNT(*) FROM audit") != "0") return 29;
 Console.WriteLine("writer OK");
 return 0;

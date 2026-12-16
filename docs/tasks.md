@@ -6,6 +6,35 @@ pending task suspends the current method and frees its worker for other
 jobs. Completed tasks use a fast path. Each job owns a private heap.
 Cancellation is cooperative.
 
+## Measure elapsed time
+
+```csharp
+using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
+
+long start = Stopwatch.GetTimestamp();
+await Task.Delay(2);
+long elapsed = Stopwatch.GetTimestamp() - start;
+Console.WriteLine(elapsed * 1000.0 / Stopwatch.Frequency);
+```
+
+This subset exposes only `GetTimestamp()` and the read-only `long` value
+`Frequency`. Both use a monotonic clock. One second is 1,000,000,000 ticks.
+Clock precision and scheduling can be coarser. Use differences on one host.
+Do not persist absolute readings, use them for UTC or compare them across
+restarts. Instance methods and `StartNew()` are unsupported.
+
+Delays retain the fractional part of their start time. A positive delay
+becomes eligible after its deadline, with no upper bound on scheduling
+delay. On Windows, the first pending delay tries to allocate one shared
+high-resolution waitable timer and one native waiter for the pool. If
+allocation fails, workers use condition-variable timeouts. No system timer
+resolution is changed. Run `python3 -B tools/verify_deadlines.py --compiler
+target/release/csxx` from the checkout to check early wakeups, rearming
+and cancellation. Its 256-sample summaries include submission, wakeup
+and continuation costs. They provide diagnostics, not a latency guarantee.
+
 ## Run with one worker
 
 The [continuations example](../examples/Continuations/Program.csxx) starts

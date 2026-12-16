@@ -1,9 +1,49 @@
 using System;
 using System.Data.Sqlite;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using CSharpX.Routing;
+
+// Owned by the writer. On slow storage one shared flush can cost less
+// than two immediately consecutive commits, even with a short timer.
+internal sealed class CommitWindow
+{
+    private int slow;
+    private int cooldown;
+    private long busyUntil;
+
+    internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
+    {
+        if (cooldown > 0)
+        {
+            cooldown--;
+            return false;
+        }
+        if (slow < 2) return false;
+        int ready = 1 + commands.Count / 3;
+        return ready < capacity && (ready > 1 || now < busyUntil);
+    }
+
+    internal void Committed(long start, long end, int count, bool changed)
+    {
+        // Forget a burst on the first solitary commit or after 50 ms idle.
+        busyUntil = count > 1 ? end + Stopwatch.Frequency / 20 : 0;
+        // A transaction containing only conflicts or misses can skip the flush.
+        if (!changed) return;
+        if (end - start >= 3 * Stopwatch.Frequency / 1000)
+        {
+            if (slow < 4) slow++;
+        }
+        else if (slow > 0) slow--;
+    }
+
+    internal void Waited(long elapsed, bool accepted)
+    {
+        if (!accepted || elapsed >= 4 * Stopwatch.Frequency / 1000) cooldown = 64;
+    }
+}
 
 static class Notes
 {
@@ -153,6 +193,7 @@ static class Notes
             db.BusyTimeoutMilliseconds = 1000;
             db.CacheStatements = true;
             var results = new long[16];
+            var window = new CommitWindow();
             while (true)
             {
                 if (!commands.TryRead(out var id))
@@ -162,6 +203,17 @@ static class Notes
                 }
                 if (!commands.TryRead(out var text)) text = await commands.ReadAsync();
                 if (!commands.TryRead(out var version)) version = await commands.ReadAsync();
+                // Let other producers run, even on a single worker. The
+                // optional timer never holds a transaction or consumes a
+                // second command before the first statement succeeds.
+                long now = Stopwatch.GetTimestamp();
+                if (window.ShouldWait(commands, results.Length, now))
+                {
+                    bool accepted = true;
+                    try { await Task.Delay(2); }
+                    catch (InvalidOperationException error) { accepted = false; }
+                    window.Waited(Stopwatch.GetTimestamp() - now, accepted);
+                }
                 int count = 1;
                 try
                 {
@@ -174,6 +226,7 @@ static class Notes
                     }
                     else
                     {
+                        bool changed = results[0] > 0;
                         // Only this task consumes commands. Drain complete
                         // triples up to the limit without waiting for work or
                         // awaiting anything while holding the write lock.
@@ -184,8 +237,11 @@ static class Notes
                             commands.TryRead(out version);
                             count++;
                             results[count - 1] = IsolatedChange(db, id, text, version);
+                            if (results[count - 1] > 0) changed = true;
                         }
+                        long start = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
+                        window.Committed(start, Stopwatch.GetTimestamp(), count, changed);
                     }
                 }
                 catch (SqliteException error)

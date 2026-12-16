@@ -7,6 +7,15 @@ namespace System
     }
 }
 
+namespace System.Diagnostics
+{
+    public static class Stopwatch
+    {
+        public static long Frequency { get; }
+        public static long GetTimestamp();
+    }
+}
+
 namespace System.Threading
 {
     public sealed class CancellationToken

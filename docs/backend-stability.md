@@ -1,4 +1,4 @@
-# Backend verification in 0.28
+# Backend verification in 0.29
 
 CSharpX compiles these programs through LLVM and Clang to native executables.
 The tests use IPv4 loopback. InventoryApi and StoreApi use SQLite.
@@ -27,7 +27,7 @@ cargo build --locked --release
 target/release/csxx build examples/InventoryApi --release
 python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128
 python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128 --normal
-python3 -B benchmarks/backend_soak.py --compiler target/release/csxx --seconds 120 --clients 8 --workers 4 --waves-per-second 10 --summary --output target/backend-120.json
+python3 -B benchmarks/backend_soak.py --compiler target/release/csxx --seconds 120 --clients 8 --workers 4 --waves-per-second 10 --sqlite-tail --summary --output target/backend-120.json
 python3 -B tools/verify_soak.py --compiler target/release/csxx --seconds 120
 ```
 
@@ -41,7 +41,8 @@ capacity. Do not compare timing inside profiling or sanitizer runs.
 
 Pushes to main run 120 seconds per backend GC mode on Linux x64, macOS
 arm64 and x64, and Windows x64. Pull requests use the short smoke workload.
-Both run a separate GC summary pass and a short full-lifetime
+Both retain bounded SQLite intervals for the paced passes and run
+a separate GC summary pass and a short full-lifetime
 instrumented workload with an 8 KiB aggregate small-object cache budget.
 Each job also exercises
 the packaged InventoryApi with 64 concurrent uploads and runs its native

@@ -27,9 +27,20 @@ sys.path.insert(0, str(ROOT / "tools"))
 from verify_soak import EXE, MIB, STATS, resident_bytes
 from verify_store_api import client
 
+if sys.platform == "darwin":
+    # Match profile_now() exactly. mach_absolute_time has a different sleep
+    # policy from CLOCK_MONOTONIC. Windows perf_counter_ns uses QPC.
+    from functools import partial
+    from time import CLOCK_MONOTONIC, clock_gettime_ns
+    trace_clock = partial(clock_gettime_ns, CLOCK_MONOTONIC)
+else:
+    trace_clock = perf_counter_ns
+
 HEALTH = {"ok": True}
 STALE = {"error": "stale revision"}
 SUMMARY_WAVES = 8
+SQL_KINDS = {"read", "write", "begin", "commit", "control", "other"}
+SQL_TAIL_LIMIT = 32
 
 
 class Failure(RuntimeError):
@@ -171,12 +182,14 @@ def check_growth(samples, args):
 
 
 @contextmanager
-def serve(exe, db, budget, args, mode, result, profile=None):
+def serve(exe, db, budget, args, mode, result, profile=None, trace=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CSXX_")}
     env.update(CSXX_WORKERS=str(args.workers), CSXX_GC_STRESS=str(int(mode == "stress")),
                CSXX_GC_STATS="1")
     if profile:
         env.update(CSXX_GC_PROFILE=str(profile), CSXX_GC_PROFILE_MODE="summary")
+    if trace:
+        env["CSXX_SQLITE_TAIL"] = "1"
     if args.process_reuse_bytes is not None:
         env["CSXX_GC_PROCESS_REUSE_BYTES"] = str(args.process_reuse_bytes)
     out, err = db.with_suffix(".out"), db.with_suffix(".err")
@@ -198,6 +211,10 @@ def serve(exe, db, budget, args, mode, result, profile=None):
             except subprocess.TimeoutExpired as exc:
                 raise Failure("drain", "Server did not drain within 20s") from exc
             message = err.read_text().strip()
+            if trace and code == 0:
+                message, marker, report = message.partition("\nCSharpX SQLite: ")
+                require(marker and len(report) < 16384, "sqlite", "Missing or oversized SQLite trace")
+                trace.report = json.loads(report)
             stats = STATS.fullmatch(message)
             require(code == 0 and out.read_bytes() == banner and stats, "drain",
                     f"Server exit={code}, stderr={message!r}")
@@ -211,8 +228,9 @@ def serve(exe, db, budget, args, mode, result, profile=None):
 
 
 class Session:
-    def __init__(self, port):
+    def __init__(self, port, clock=perf_counter_ns):
         self.conn = client(port)
+        self.clock = clock
         self.count = 0
         self.timings = []
 
@@ -223,7 +241,7 @@ class Session:
         if isinstance(body, dict):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         previous = self.conn.sock
-        begin = perf_counter_ns()
+        begin = self.clock()
         try:
             self.conn.request(verb, path, body, {"Content-Type": "application/json"})
             response = self.conn.getresponse()
@@ -232,7 +250,7 @@ class Session:
             raise Failure("timeout", f"{verb} {path} timed out") from exc
         except (OSError, HTTPException) as exc:
             raise Failure("transport", f"{verb} {path} failed with {exc}") from exc
-        end = perf_counter_ns()
+        end = self.clock()
         us = ceil((end - begin) / 1000)
         require(us <= 20_000_000, "timeout", f"{verb} {path} took {us} us")
         status = response.status
@@ -322,8 +340,12 @@ class Window:
     phases = ("race", "create", "read", "update", "stale", "delete", "missing",
               "invalid", "survivor", "health")
 
-    def __init__(self, first):
+    def __init__(self, first, trace=None):
         self.first = first
+        self.trace = trace
+        if trace:
+            self.peaks = {}
+            self.start = None
         self.histograms = [Counter() for _ in self.phases]
         self.slow = self.dispatch = self.skew = self.gap = self.probe_gap = 0
         self.work = self.longest = 0.0
@@ -342,11 +364,19 @@ class Window:
                 earliest = min(earliest, rows[0][2])
                 latest = max(latest, rows[0][2])
             last = max(last, rows[7][3])
-            for i, (_, us, begin, _) in enumerate(rows):
+            for i, (_, us, begin, end) in enumerate(rows):
                 self.histograms[i][upper_us(us)] += 1
+                if self.trace:
+                    name = self.phases[i]
+                    if name not in self.peaks or end - begin > self.peaks[name][0]:
+                        self.peaks[name] = (end - begin, begin, end)
                 if 0 < i < 8:
                     self.gap = max(self.gap, begin - rows[i - 1][3])
         probes = batches[0]
+        if self.trace:
+            if self.start is None:
+                self.start = start
+            self.end = probes[9][3]
         self.dispatch = max(self.dispatch, earliest - start)
         self.skew = max(self.skew, latest - earliest)
         self.probe_gap = max(self.probe_gap, probes[8][2] - last, probes[9][2] - probes[8][3])
@@ -359,6 +389,8 @@ class Window:
             require(sum(histogram.values()) == count, "accounting", f"Missing {name} timings")
             phases[name] = tail(sorted(histogram.items()), count)
             combined.update(histogram)
+        if self.trace:
+            self.trace.spans.append((self.start, self.end, self.peaks))
         return dict(first_wave=self.first, last_wave=done, slow_waves=self.slow,
                     work_seconds=self.work, max_work_seconds=self.longest,
                     max_dispatch_us=ceil(self.dispatch / 1000), max_start_skew_us=ceil(self.skew / 1000),
@@ -379,7 +411,7 @@ def metrics(timings, statuses, elapsed, clients, waves):
                 latency_upper_us=ordered, **percentiles(ordered, count, (50, 95)), **tail(ordered, count))
 
 
-def load(args, pool, clients, pid, result, summary, start, db, progress):
+def load(args, pool, clients, pid, result, summary, start, db, progress, trace=None):
     per_second = args.waves_per_second
     warmup = 0 if summary else args.warmup_seconds * per_second
     waves = SUMMARY_WAVES if summary else args.seconds * per_second
@@ -389,6 +421,8 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
         sample(result, pid, start, "ready", args, db)
         progress.publish(phase="ready", sample=samples[-1])
     clients[0].send("POST", "/notes", {201: dict(id=1, text="seed", revision=1)}, {"text": "seed"})
+    if trace:
+        trace.seed = clients[0].timings[0][2:]
     clients[0].timings.clear()
     timings, statuses = Counter(), Counter()
     # At most 600 intervals, normally once per second. Short smokes need
@@ -399,7 +433,7 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
     windows = []
     if not summary:
         result["windows"] = windows
-    window = Window(1)
+    window = Window(1, trace)
     heartbeat = monotonic() + 10
     for i in range(warmup + waves):
         if i == warmup:
@@ -409,7 +443,7 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
             cpu_start = process_time_ns()
             window_start = begin = monotonic()
         tick = monotonic()
-        dispatch = perf_counter_ns()
+        dispatch = trace_clock() if trace else perf_counter_ns()
         survivor = wave(pool, clients, i)
         done = i + 1 - warmup
         take_sample = not summary and done > 0 and (done % every == 0 or done == waves)
@@ -431,7 +465,7 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
         if take_sample:
             sample(result, pid, start, "load", args, db, done)
             snapshot = window.finish(len(clients), done)
-            window = Window(done + 1)
+            window = Window(done + 1, trace)
         if not summary and (take_sample or (progress.path and monotonic() >= heartbeat)):
             progress.publish(phase="load" if done > 0 else "warmup", sample=samples[-1],
                              completed_waves=max(done, 0), warmup_waves=min(i + 1, warmup),
@@ -505,8 +539,7 @@ def check_summary(report, mode, process_limit=None):
 
 def sqlite_groups(report):
     groups = report.get("sqlite")
-    require(isinstance(groups, dict) and
-            set(groups) == {"read", "write", "begin", "commit", "control", "other"},
+    require(isinstance(groups, dict) and set(groups) == SQL_KINDS,
             "sqlite", "Missing SQL summary")
     for name, group in groups.items():
         h = group["duration_ns"]
@@ -521,8 +554,7 @@ def sqlite_groups(report):
     return groups
 
 
-def check_sqlite_profile(report, clients, waves):
-    groups = sqlite_groups(report)
+def check_sqlite_counts(groups, clients, waves):
     # Include the seed and warmup, as the SQL counters span the process.
     # Each rejected conditional write issues a revision lookup. The writer
     # makes a savepoint and releases it for each additional grouped change.
@@ -532,6 +564,104 @@ def check_sqlite_profile(report, clients, waves):
             groups["control"]["calls"] == 2 * (writes - begins) and
             groups["read"]["calls"] == 4 * clients * waves and groups["write"]["calls"] == writes,
             "sqlite", "Statement totals did not match verified waves")
+
+
+def covered_ns(intervals):
+    """Measure the union so concurrent reader and writer calls count once."""
+    total = end = 0
+    for a, b in sorted(intervals):
+        total += max(0, b - max(a, end))
+        end = max(end, b)
+    return total
+
+
+class SqliteTrace:
+    """Join bounded server intervals to the same process's client workload."""
+
+    def __init__(self):
+        self.spans = []
+        self.seed = self.report = None
+
+    @staticmethod
+    def validate(name, group):
+        fields = {"calls", "first_ns", "total_ns", "over_100ms"}
+        require(isinstance(group, dict) and set(group) == fields | {"slowest"} and
+                all(type(group[k]) is int and group[k] >= 0 for k in fields),
+                "sqlite", f"Invalid {name} trace counters")
+        calls, rows = group["calls"], group["slowest"]
+        width = 4 if name == "commit" else 2
+        require(isinstance(rows, list) and len(rows) == min(calls, SQL_TAIL_LIMIT) and
+                bool(group["first_ns"]) == bool(calls) and
+                all(isinstance(row, list) and len(row) == width and
+                    all(type(n) is int and n >= 0 for n in row) and row[0] >= group["first_ns"]
+                    for row in rows), "sqlite", f"Invalid {name} trace intervals")
+        durations = [row[1] for row in rows]
+        extra = calls - len(rows)
+        maximum = sum(durations) + (extra * durations[-1] if extra else 0)
+        require(durations == sorted(durations, reverse=True) and
+                sum(durations) <= group["total_ns"] <= maximum and group["over_100ms"] <= calls and
+                sum(d > 100_000_000 for d in durations) == min(group["over_100ms"], len(rows)),
+                "sqlite", f"Invalid {name} trace durations")
+
+    def correlate(self, windows, clients, waves):
+        require(isinstance(self.report, dict) and set(self.report) == {"schema", "groups"} and
+                self.report["schema"] == 1 and isinstance(self.report["groups"], dict) and
+                set(self.report["groups"]) == SQL_KINDS and
+                len(self.spans) == len(windows) > 0, "sqlite", "Incomplete SQLite trace")
+        groups = self.report["groups"]
+        for name, group in groups.items():
+            self.validate(name, group)
+        check_sqlite_counts(groups, clients, waves)
+        # No concurrent requests during the seed. Fail closed if the child
+        # clock has a different origin, scale or suspend behavior.
+        a, b = self.seed
+        require(a <= groups["begin"]["first_ns"] <= groups["write"]["first_ns"] <=
+                groups["commit"]["first_ns"] <= b <= self.spans[0][0],
+                "sqlite", "Native and client clocks disagree on the seed request")
+        origin = self.spans[0][0]
+        overlap = [[] for _ in windows]
+        result = {}
+        for name, group in groups.items():
+            retained = []
+            result[name] = dict(calls=group["calls"], total_ns=group["total_ns"],
+                                over_100ms=group["over_100ms"], slowest=retained)
+            for start, duration, *batch in group["slowest"]:
+                end = start + duration
+                sample = dict(offset_ns=start - origin, duration_ns=duration,
+                              window_first_wave=None, overlapping_phase_peaks=[])
+                retained.append(sample)
+                if name == "commit":
+                    begin, writes = batch
+                    require(0 < begin <= start and 1 <= writes <= 16,
+                            "sqlite", "Invalid StoreApi transaction")
+                    sample.update(before_commit_ns=start - begin, writes=writes)
+                if start < origin and end <= origin:
+                    continue  # Initialization, seed and warmup are outside measured traffic.
+                index = next((i for i, (lo, hi, _) in enumerate(self.spans) if lo <= start and end <= hi), None)
+                require(index is not None, "sqlite", "Native call outside measured windows")
+                lo, _, peaks = self.spans[index]
+                if name == "commit":
+                    require(begin >= lo, "sqlite", "Transaction crosses a measured window")
+                sample["window_first_wave"] = windows[index]["first_wave"]
+                peak = max(peaks, key=peaks.get)
+                for phase, (_, a, b) in peaks.items():
+                    if min(end, b) > max(start, a):
+                        sample["overlapping_phase_peaks"].append(phase)
+                        if phase == peak:
+                            overlap[index].append((max(a, start), min(b, end), name))
+        for window, (_, _, peaks), calls in zip(windows, self.spans, overlap):
+            peak = max(peaks, key=peaks.get)
+            commits = [(a, b) for a, b, k in calls if k == "commit"]
+            window["sqlite_tail"] = dict(peak_phase=peak, request_ns=peaks[peak][0],
+                                         request_offset_ns=peaks[peak][1] - origin,
+                                         retained_overlap_ns=covered_ns((a, b) for a, b, _ in calls),
+                                         retained_commits=len(commits), commit_overlap_ns=covered_ns(commits))
+        return dict(schema=1, limit_per_kind=SQL_TAIL_LIMIT, groups=result)
+
+
+def check_sqlite_profile(report, clients, waves):
+    groups = sqlite_groups(report)
+    check_sqlite_counts(groups, clients, waves)
     for name, templates in (("read", 2), ("write", 3), ("begin", 1), ("commit", 1), ("control", 2)):
         group = groups[name]
         require(group["cache_hits"] == max(0, group["calls"] - templates),
@@ -543,16 +673,18 @@ def run(args, exe, mode, result, progress, summary=False):
     result.update(mode=mode, profiled=summary or args.profile_load, workload=workload)
     db = exe.parent / f"{mode}-{summary}.db"
     profile = db.with_suffix(".json") if result["profiled"] else None
+    trace = SqliteTrace() if args.sqlite_tail and not summary else None
     waves = SUMMARY_WAVES if summary else (args.seconds + args.warmup_seconds) * args.waves_per_second
     budget = waves * (8 * args.clients + 2) + 2
     progress.publish(mode=mode, workload=workload, phase="start", sample=None,
                      target_waves=SUMMARY_WAVES if summary else args.seconds * args.waves_per_second,
                      completed_waves=0, checked_requests=0, warmup_waves=0)
     start = monotonic()
-    with serve(exe, db, budget, args, mode, result, profile) as (pid, port):
+    with serve(exe, db, budget, args, mode, result, profile, trace) as (pid, port):
         with ExitStack() as stack, ThreadPoolExecutor(args.clients) as pool:
-            clients = [stack.enter_context(closing(Session(port))) for _ in range(args.clients)]
-            survivor = load(args, pool, clients, pid, result, summary, start, db, progress)
+            clock = trace_clock if trace else perf_counter_ns
+            clients = [stack.enter_context(closing(Session(port, clock))) for _ in range(args.clients)]
+            survivor = load(args, pool, clients, pid, result, summary, start, db, progress, trace)
         if not summary:
             sleep(0.25 if args.smoke else 2)
             samples = result["samples"]
@@ -566,6 +698,8 @@ def run(args, exe, mode, result, progress, summary=False):
         with closing(Session(port)) as probe:
             probe.send("GET", "/health", {200: HEALTH}, last=True)
     result["process_seconds"] = monotonic() - start
+    if trace:
+        result["sqlite_tail"] = trace.correlate(result["windows"], args.clients, waves)
     gc = result["gc_stats"]
     require(gc["collections"] > 0 and gc["reclaimed_bytes"] > 0 and
             gc["peak_bytes"] >= gc["heap_bytes"], "gc", "Missing or inconsistent main-heap collections")
@@ -641,6 +775,8 @@ def parse_args(argv=None):
     profiles.add_argument("--profile-load", action="store_true", help="Profile the entire paced load instead of timing it")
     parser.add_argument("--check-sqlite-profile", action="store_true",
                         help="Check SQL command counts, durations and statement reuse on profiled processes")
+    parser.add_argument("--sqlite-tail", action="store_true",
+                        help="Correlate bounded native SQLite intervals with paced load windows (0.29+)")
     parser.add_argument("--process-reuse-bytes", type=int, help="Set the process-wide GC free-list budget")
     parser.add_argument("--deadline-seconds", type=int, help="Wall clock limit per native server process")
     parser.add_argument("--max-wal-mib", type=int, help="Fail when the SQLite WAL exceeds this limit")
@@ -672,6 +808,8 @@ def parse_args(argv=None):
         parser.error("Use positive latency and throughput limits")
     if args.profile_load and (args.max_p99_ms or args.min_requests_per_second):
         parser.error("Use timing gates only with unprofiled load")
+    if args.profile_load and args.sqlite_tail:
+        parser.error("Use --sqlite-tail separately from --profile-load")
     if args.check_sqlite_profile and not (args.profile_load or args.summary):
         parser.error("Use --check-sqlite-profile with --profile-load or --summary")
     if args.process_reuse_bytes is not None and not 0 <= args.process_reuse_bytes <= 16777216:

@@ -92,6 +92,7 @@ declare i32 @csxx_listener_bearer(ptr, ptr)
 declare i64 @csxx_jwt_verify(ptr, ptr, ptr)
 declare i32 @csxx_jwt_text(ptr, i32)
 declare i64 @csxx_rate_clock()
+declare i64 @csxx_timestamp()
 declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
@@ -894,6 +895,7 @@ impl Emitter {
                 "call i32 @csxx_jwt_text(ptr {}, i32 {})",
                 values[0], values[1]
             )),
+            Timestamp => self.value("call i64 @csxx_timestamp()"),
             RateClock => self.value("call i64 @csxx_rate_clock()"),
             ListenReplyAsync => {
                 let fault = self.class_tags["System.Net.HttpListenerException"];

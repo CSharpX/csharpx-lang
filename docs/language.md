@@ -1,4 +1,4 @@
-# CSharpX 0.28 preview language guide
+# CSharpX 0.29 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -375,6 +375,7 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | `File.WriteAllTextAsync`, `File.AppendAllTextAsync`, `File.WriteAllLinesAsync`, `File.AppendAllLinesAsync` | Queue a UTF-8 write or append. Line operations take a `string[]` and use the host newline. |
 | `File.Exists`, `File.ReadAllText` | Query a file or read UTF-8 text. Reading strips an initial UTF-8 BOM. |
 | `File.WriteAllText`, `File.AppendAllText` | Overwrite or append UTF-8 text without adding a newline. |
+| [`Stopwatch.GetTimestamp()`, `Stopwatch.Frequency`](tasks.md#measure-elapsed-time) | Monotonic ticks and ticks per second as `long` in `System.Diagnostics` |
 | `int.Parse`, `long.Parse`, `float.Parse`, `double.Parse` | Parse numeric text using the runtime's locale-independent default. Floating-point parsing accepts `NaN` and `Infinity` with an optional sign and ignores case. C spellings such as `inf`, `NaN(123)` and hexadecimal floats raise `FormatException`. |
 | `Math.Sqrt`, `Math.Abs`, `Math.Min`, `Math.Max` | Compute a square root, magnitude or numeric extremum. |
 

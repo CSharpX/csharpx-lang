@@ -35,7 +35,7 @@ closed a connection for each lookup. Storage synchronization, connection
 setup and waiting behind earlier writers all contribute to end-to-end
 latency. A request histogram alone cannot attribute stalls to one cause.
 
-The [0.27 service](../examples/StoreApi/Notes.csxx) uses two bounded queues.
+Since 0.27 the [service](../examples/StoreApi/Notes.csxx) uses two bounded queues.
 One private connection serves lookups and another serves writes. Handlers
 reserve a reply in FIFO order before releasing admission. Each handler can
 have at most one command outstanding. The input capacity covers all slots.
@@ -43,9 +43,9 @@ One buffered reply suffices because only the current sender can have
 submitted a command without yet registering its read. A disconnected client
 cannot give its reply to the next handler.
 
-The writer starts a `BEGIN IMMEDIATE` transaction for the first complete
-command. It consumes up to 15 more complete commands that are already
-available. It never sleeps or suspends to fill a group. The original WAL
+In 0.27 and 0.28 the writer starts a `BEGIN IMMEDIATE` transaction for
+the first complete command. It consumes up to 15 more complete commands
+already available. It never sleeps or suspends to fill a group. The original WAL
 and synchronization settings stay in effect. This bounds group size while
 allowing several mutations to share one commit. Waiting for other members
 can add latency, particularly with few clients or fast storage. One slow
@@ -71,53 +71,111 @@ group limits, savepoints, busy timeouts, WAL and synchronization settings
 remain unchanged. The cache cannot remove a storage stall or scheduling
 pause.
 
+## What the 0.28 Windows run established
+
+[Run 49817860304](https://github.com/CSharpX/csharpx-lang/actions/runs/49817860304)
+compared the 0.27 and 0.28 applications with the 0.28 compiler and router.
+The eight-client closed-loop test recorded 24,576 timed requests per
+variant over 12 pairs. The median per-round P99 fell from 18.747 to
+18.299 ms. The candidate had a lower P99 in seven pairs. The median
+paired change was −0.989 ms, with a sign interval of −17.169 to +8.588 ms
+using the method below. These results leave the direction uncertain.
+
+The 0.28 application had zero requests over 100 ms in those timing pairs.
+Its two separate SQL profiles measured 396 and 395 commits for 1,584
+mutations each, with 2.124 and 2.136 seconds spent in commit calls per
+process. The paced workload on the same job saw 19 requests over 100 ms
+in **each** GC mode out of 79,200 requests per mode. The P99 histogram
+bounds were 25 ms in normal mode and 26 ms in stress mode. Both workloads
+matter when assessing a change to grouping.
+
+## Adaptive grouping in 0.29
+
+The StoreApi writer tracks commit time locally. Its score starts at zero,
+rises by one for a commit taking at least 3 ms and falls by one for a
+faster commit. The score stays between zero and four. Transactions with
+no changes leave it alone.
+
+At a score of two or higher, the writer can request one 2 ms delay before
+`BEGIN` to let more producers enqueue changes. It skips the delay when a
+full group of 16 commands is ready. Otherwise it needs at least two
+complete commands or a multi-command commit within the past 50 ms.
+A singleton commit clears that recent activity hint. If the timer is
+rejected or resumption takes at least 4 ms, the writer skips the delay
+for the next 64 turns.
+Scheduling can stretch a requested delay. Compare commit counts and
+read and write tails separately to see what the extra wait costs.
+The writer never waits for more commands inside a transaction.
+
 ## Reproduce a paired comparison
 
-Use a fresh checkout and output directory. Both variants use the same
-compiler and routing sources. Only the StoreApi project comes from the baseline.
-The native applications build with `--release --no-cache`. Use Git Bash
-on Windows and replace `python3` with `python` if necessary.
+Start from the candidate checkout with the 0.28 commit available locally.
+Use a fresh baseline directory and output files. Both variants use the
+same compiler, routing sources and `--release --no-cache` flags. Only the
+StoreApi project comes from the baseline. Use Git Bash on Windows and
+replace `python3` with `python` if necessary.
 
 ```sh
 cargo build --locked --release
 cargo test --locked --test sqlite --test store_writer
+python3 -B benchmarks/test_store_compare.py
 mkdir -p target/latency/examples/CSharpX.Routing
-git archive 7804c70 examples/StoreApi | tar -x -C target/latency
+git archive 345729d56dae1ed51b44c3b73cae6020f18134bb examples/StoreApi | tar -x -C target/latency
 cp examples/CSharpX.Routing/*.csxx* target/latency/examples/CSharpX.Routing/
-python3 -B benchmarks/store_compare.py --baseline target/latency --sqlite-samples 2 --output target/paired-8.json
-python3 -B benchmarks/store_compare.py --baseline target/latency --clients 32 --slots 64 --records 1024 --output target/paired-32.json
-python3 -B benchmarks/backend_soak.py --seconds 120 --summary --max-wal-mib 32 --output target/waves.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --clients 8 --slots 32 --records 512 --rounds 12 --sqlite-samples 2 --output target/paired-8.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --clients 32 --slots 64 --records 1024 --rounds 12 --sqlite-samples 2 --output target/paired-32.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --verify target/paired-8.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --verify target/paired-32.json
+python3 -B benchmarks/backend_soak.py --seconds 120 --summary --sqlite-tail --max-wal-mib 32 --output target/waves.json
 python3 -B benchmarks/backend_soak.py --smoke --profile-load --check-sqlite-profile --output target/profile.json
 ```
 
 The [paired driver](../benchmarks/store_compare.py) uses four workers,
-fresh databases and persistent sockets. It alternates the order over 12
-rounds. Each sample warms with eight requests per client and then times
-2,048 or 4,096 operations. It checks every response, the final sequence,
-the empty table and integrity. Compare medians of per-round percentiles.
-This is a closed-loop CRUD workload. The separate [paced
-driver](../benchmarks/backend-soak/README.md) also races a shared revision
-and checks intentional error responses. Its timings include client
-scheduling. CI hosts vary, so report their results separately.
+fresh processes and databases, and persistent sockets. It alternates which
+application starts first. Each process warms with eight requests per
+client before timing 2,048 or 4,096 operations. The driver verifies every
+response, the final sequence, the empty table and database integrity.
+Clients wait for replies before sending the next request. The separate
+[paced driver](../benchmarks/backend-soak/README.md) also races a shared
+revision and checks intentional errors. Both include client scheduling.
 
-With `--sqlite-samples 2`, two more alternating pairs run under the
-summary profiler after all timing pairs. Each entry in
-`variants.<name>.sqlite_profiles` contains native bridge durations and
-cache hits for that process. The checks include warmup, so 512 timed
-records and 16 warmup records must produce 528 reads and 1,584 data
-modifications. Compare equal-count read and write groups, and separately
-inspect the number and duration of commits. Commit counts can vary with
-batching. The driver excludes all profiled processes from timing medians.
+### Read a paired report
 
-On pushes to main the Windows job checks out only StoreApi from `7804c70`,
-adds the current routing library and builds both programs with the same
-compiler. The `store-paired-windows` artifact retains all 12 alternating
-pairs for eight clients. Inspect `paired_p99_ms.candidate_minus_baseline`
-and each sample's `methods`, `max_ms` and `over_100ms` alongside the
-medians. Negative paired differences mean a lower candidate P99.
-Treat these as same-run application comparisons.
-Runner load, scheduling and disk behavior still vary. A noisy throughput
-or P99 estimate does not replace correctness and durability checks.
+The Windows job on main compares StoreApi at `345729d` with the candidate
+at both client counts. In the `store-paired-windows` artifact, inspect
+`store-paired-8.json` and `store-paired-32.json` separately.
+
+- `variants.<name>.samples[].latency_ns` holds measured request times by
+  HTTP method. `pooled` combines all timing rounds and reports nearest-rank
+  P95, P99 and P99.9, maximum latency and the count strictly over 100 ms.
+  `medians` gives equal weight to each round's statistics.
+- `paired_p99_ms.candidate_minus_baseline` subtracts the baseline P99
+  within each round. Negative changes favor the candidate. The median of
+  these changes can differ from the difference of the two variant medians.
+  Inspect `by_first_ms` for order effects and `methods` for regressions
+  hidden by the combined percentile.
+- `median_interval_95` uses whole pairs as observations. For 12 independent
+  pairs with a common median, the third and tenth ordered changes give
+  96.14% sign coverage, the tightest symmetric interval with at least 95%.
+  Fewer than six pairs yield `null`. Shared runner stalls can correlate
+  pairs, so the nominal coverage may overstate precision.
+
+With `--sqlite-samples 2`, two additional pairs run under the summary
+profiler after all timing pairs. `sqlite_profiles` contains native bridge
+durations and cache hits. Each process includes warmup, so 512 timed
+records and 16 warmup records produce 528 reads and 1,584 mutations.
+The driver checks transaction and savepoint counts. `sqlite_summary`
+combines commits, writes per commit and commit durations across the
+profiles. Profiled processes contribute no samples to the latency results.
+
+Schema 2 reports support offline `--verify` with the matching source
+trees. It checks driver, source and input hashes, pairing and counts, then
+reconstructs statistics from integer timings and SQL profiles. Pass
+`--compiler` to also check the original compiler file. Replay cannot
+validate the original network responses or recover deleted binaries.
+A same-run application comparison cannot measure the effect of compiler
+or runtime changes shared by both variants. Keep correctness and
+durability checks separate.
 
 ## Investigating a slow window
 
@@ -139,7 +197,14 @@ contributes to wave time without entering that request's latency. Inspect
 the separate `backend-profile.json` for SQL duration histograms and
 statement reuse. The profile covers another process, including warmup.
 Its counters cannot identify the SQL time of a particular request in
-the timing run. See [the field definitions](../benchmarks/backend-soak/README.md#latency-windows).
+the timing run.
+
+With [same-run SQLite timing](../benchmarks/backend-soak/README.md#same-run-sqlite-timing),
+compare `windows[].sqlite_tail` with `sqlite_tail.groups.commit.slowest`
+in each load run. A long commit overlapping a request peak is a lead for
+investigation. Only the 32 slowest intervals per SQL category survive,
+including startup and warmup. Overlap is a lower bound and cannot identify
+which transaction served a request or how long that request queued.
 
 The [regression fixture](../tests/native/store_writer.csxx) preloads 35
 mutations to exercise the grouping bound independently of worker scheduling.

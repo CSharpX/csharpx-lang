@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.28
+# C# source compatibility in CSharpX 0.29
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -18,6 +18,11 @@ instead of `InvalidOperationException` on arithmetic overflow. Check
 when migrating exception handlers. This change also applies to deferred
 queries. The [generic inference guide](generic-inference.md) covers array
 and list results in sequence-producing callbacks.
+
+The [Stopwatch subset](tasks.md#measure-elapsed-time) supplies static
+`GetTimestamp()` and a fixed `Frequency` of one billion ticks per second.
+Portable code uses the reported frequency. The native implementation
+does not provide the .NET instance API.
 
 ## What to expect when porting code
 

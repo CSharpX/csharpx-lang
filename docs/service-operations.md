@@ -43,7 +43,37 @@ a certificate covering the actual name or address used by clients. DNS names
 and IPv6 are unsupported bind arguments. The listener does not manage DNS,
 ingress policy or firewalls. Keep evaluation isolated. CI exercises live
 traffic on loopback and tests the wildcard and peer policy in memory.
-Public deployment and external load balancing remain unverified.
+Direct public binding, production load balancing and live traffic require
+independent validation.
+
+### Verify a read-only deployment
+
+Run from a source checkout on a disposable host with the prerequisites
+above. The default check uses loopback only, as does CI.
+
+```sh
+python3 -B tools/verify_public_orders.py --compiler target/release/csxx
+```
+
+The manual `Read-only HTTPS trial` workflow runs this opt-in check on a
+fresh Linux host. It has no push or pull-request trigger.
+
+On a Unix test host with `cloudflared`, add `--public` to opt in to a
+temporary public HTTPS hostname. This publishes a separate six-request
+[stock service](../tests/native/public_stock.csxx) with only `GET /stock`.
+It reuses the OrdersApi PostgreSQL initialization and query against fresh
+synthetic data. The relay terminates client TLS and sees the test traffic.
+The client verifies the public certificate and the relay trusts the
+temporary loopback certificate. No authorization header, management
+route, order data or writes are part of the check.
+
+The driver sends one request and five concurrent requests. It requires
+six HTTP 200 replies with the expected inventory and six matching origin
+log entries, closes the relay and removes the database. The relay has a
+120-second watchdog. Public DNS, relay connectivity and certificate trust
+are prerequisites. This only checks temporary ingress. Exercise the full
+JWT service, writes, rotation and drain separately on loopback with
+`python3 -B tools/verify_orders_service.py --compiler target/release/csxx`.
 
 ### Rotate the TLS identity
 

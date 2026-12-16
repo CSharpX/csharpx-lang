@@ -495,7 +495,7 @@ static int listener_slot(ListenerSockets *sockets) {
 // partial transfers and a peer sending headers one byte at a time.
 static int64_t listener_now(void) {
 #ifdef _WIN32
-    return (int64_t)GetTickCount64();
+    return csxx_timestamp() / 1000000;
 #else
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");

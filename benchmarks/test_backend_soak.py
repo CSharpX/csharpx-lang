@@ -26,6 +26,26 @@ def summary():
                             transferred_in=68, transferred_out=68, pause_ns=16, safepoint_wait_ns=17))
 
 
+def sqlite_trace():
+    trace = soak.SqliteTrace()
+    trace.seed = (100, 190)
+    trace.spans = [(200, 500, dict(race=(100, 210, 310), read=(40, 230, 270)))]
+    groups = {}
+    trace.report = dict(schema=1, groups=groups)
+    for kind, rows in {
+        "other": [[30, 8]],
+        "read": [[220, 40]] + [[410 + i, 1] for i in range(7)],
+        "write": [[125, 1]] + [[340 + i, 1] for i in range(10)],
+        "begin": [[110, 1], [210, 1], [275, 1]] + [[330 + i, 1] for i in range(4)],
+        "commit": [[230, 40, 210, 2], [285, 35, 275, 2], [130, 10, 110, 1]] +
+                  [[370 + i, 1, 330 + i, n] for i, n in enumerate([2, 2, 1, 1])],
+        "control": [[390 + i, 1] for i in range(8)],
+    }.items():
+        groups[kind] = dict(calls=len(rows), first_ns=min(r[0] for r in rows),
+                            total_ns=sum(r[1] for r in rows), over_100ms=0, slowest=rows)
+    return trace
+
+
 class Validation(unittest.TestCase):
     def test_gc_accounting_and_histograms(self):
         soak.check_summary(summary(), "stress")
@@ -258,6 +278,52 @@ class Validation(unittest.TestCase):
         groups["commit"]["duration_ns"]["counts"][0] = 1
         with self.assertRaisesRegex(soak.Failure, "counts"):
             soak.check_sqlite_profile(case, 2, 1)
+
+    def test_sqlite_tail_intersects_phase_peaks_and_counts_concurrent_time_once(self):
+        windows = [dict(first_wave=1)]
+        report = sqlite_trace().correlate(windows, 2, 1)
+        commits = report["groups"]["commit"]
+        self.assertNotIn("first_ns", commits)
+        self.assertEqual(commits["slowest"][0], dict(
+            offset_ns=30, duration_ns=40, writes=2, before_commit_ns=20, window_first_wave=1,
+            overlapping_phase_peaks=["race", "read"]))
+        self.assertEqual(commits["slowest"][2]["offset_ns"], -70)
+        self.assertIsNone(commits["slowest"][2]["window_first_wave"])
+        # The first 40 ns commit overlaps a 40 ns read by 30 ns. Only 25 ns
+        # of the second commit fall inside the 100 ns peak request. Both
+        # 1 ns BEGINs are inside the request and outside all other calls.
+        self.assertEqual(windows[0]["sqlite_tail"], dict(
+            peak_phase="race", request_ns=100, request_offset_ns=10, retained_overlap_ns=77,
+            retained_commits=2, commit_overlap_ns=65))
+
+    def test_sqlite_tail_rejects_mismatched_clocks_counts_and_unknown_payloads(self):
+        rows = sqlite_trace().report["groups"]["commit"]["slowest"]
+        for change in [
+            dict(first_ns=99), dict(calls=8), dict(total_ns=90), dict(over_100ms=1),
+            dict(sql="unexpected"), dict(slowest=rows[::-1]),
+            dict(slowest=[[461, 40, 210, 2], *rows[1:]]),  # Outside measured windows
+            dict(slowest=[[230, 40, 150, 2], *rows[1:]]),  # Crosses the boundary
+            dict(slowest=[[230, 40, 210, 17], *rows[1:]]),  # Oversized group
+            dict(slowest=[[230, 40, 210, 2, 10], *rows[1:]]),
+        ]:
+            trace = sqlite_trace()
+            trace.report["groups"]["commit"].update(change)
+            with self.subTest(change=change), self.assertRaises(soak.Failure):
+                trace.correlate([dict(first_wave=1)], 2, 1)
+
+    def test_sqlite_tail_bounds_and_cli(self):
+        k = soak.SQL_TAIL_LIMIT
+        group = dict(calls=1000, first_ns=1, total_ns=3000, over_100ms=0, slowest=[[i + 1, 3] for i in range(k)])
+        soak.SqliteTrace.validate("read", group)
+        group["slowest"].append([k + 1, 3])
+        with self.assertRaises(soak.Failure):
+            soak.SqliteTrace.validate("read", group)
+        with TemporaryDirectory() as tmp:
+            args = ["--output", str(Path(tmp, "out.json"))]
+            self.assertFalse(soak.parse_args(args).sqlite_tail)
+            self.assertTrue(soak.parse_args(args + ["--summary", "--sqlite-tail"]).sqlite_tail)
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                soak.parse_args(args + ["--profile-load", "--sqlite-tail"])
 
     def test_multiple_winners_and_duplicate_ids_fail_even_if_replies_look_valid(self):
         class Writer:

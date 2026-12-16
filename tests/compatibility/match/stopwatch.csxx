@@ -1,0 +1,10 @@
+using System;
+using System.Diagnostics;
+using System.Threading.Tasks;
+
+long first = Stopwatch.GetTimestamp();
+await Task.Delay(2);
+long second = System.Diagnostics.Stopwatch.GetTimestamp();
+Console.WriteLine(Stopwatch.Frequency > 0);
+Console.WriteLine(second > first);
+Console.WriteLine(System.Diagnostics.Stopwatch.Frequency == Stopwatch.Frequency);

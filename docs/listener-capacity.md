@@ -54,6 +54,8 @@ runs all rounds together. Repeat in reverse order to check for drift.
   status, framing and full response bytes.
 - `close` makes a new TCP connection for each request and waits for EOF.
   `keep-alive` uses the most recently available socket or opens a new one.
+  It discards idle sockets already known to be closing, reset or at EOF
+  before assignment. Each phase records the number discarded in `retired_idle`.
   One request can be in flight on each socket. The runner verifies the
   response connection policy, counts successful reuses and never retries
   a failed exchange. The example sends a validated HTTP 503 `busy` reply
@@ -84,10 +86,13 @@ runs all rounds together. Repeat in reverse order to check for drift.
   at the lower of 100 requests/s and the selected rate. Recovery uses the
   same workload and client pool. The runner closes the clients, asks the
   server to stop and requires clean shutdown. It records server RSS,
-  cumulative CPU seconds and open descriptors before measurement, after
-  measurement and after closing recovery clients where available on Linux
-  or macOS. Missing counters are null. These snapshots can miss peaks.
-  Resource sampling and summary calculations add gaps between phases.
+  cumulative CPU seconds and open descriptors where available on Linux
+  or macOS. Snapshots cover startup (`initial`), the end of warmup (`before`),
+  the end of measurement (`after`) and 100 ms after draining idle client
+  connections (`recovered`). Missing counters are null. A server can still
+  be processing EOF or keeping its allocator arenas. These samples can
+  miss peaks and cannot establish leak freedom. Resource sampling and
+  summary calculations add gaps between phases.
 
 ## Read the report
 
@@ -141,7 +146,9 @@ mismatch invalidates the run. Smoke runs additionally require clean
 traffic in every native phase.
 
 A group must pass the budgets in **every** measured round and recovery
-probe. `qualified` describes sample coverage only. It requires at least
+probe. Check `verdict` and `recovery_verdict` separately. An inconclusive
+recovery probe makes the group inconclusive unless a response is invalid.
+`qualified` describes sample coverage only. It requires at least
 15 seconds of warmup, 60 seconds of measurement, 10,000 verified
 successes per measured round and three rounds. `capacity` reports the
 highest tested offered rate meeting both sample coverage and budgets,

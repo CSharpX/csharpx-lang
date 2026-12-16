@@ -544,6 +544,9 @@ void *csxx_listener_take(void *handle, void *data) {
         if (op->trace) op->trace->decoding = profile_now();
         parts[2] = decode_utf8(op->body ? op->body : op->headers + op->end, op->request.length, 0);
         if (!parts[2]) {
+            // The decoder still owns the header and body credits. Release
+            // both before another accept can reuse this client's slot.
+            listener_release_buffers(op);
             listener_lock();
             listener_close_client(op->sockets, op->slot);
             listener_unlock();

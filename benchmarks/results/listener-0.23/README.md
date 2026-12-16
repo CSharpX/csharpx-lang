@@ -74,7 +74,15 @@ A single rejection in 250 arrivals exceeds this error budget.
 The reports include calibration, all phase timestamps, the host, compiler,
 runner and source digests, exact input hashes, per-process counters and
 all error categories. Use fresh report paths from a checkout of the
-0.23 sources. Supply paths to the two SDKs built on the same host.
+[measured revision](https://github.com/CSharpX/csharpx-lang/tree/e8b38dfe8b432eef66da2433355cbf64a1c12d20).
+Supply paths to the two SDKs built on the same host.
+
+In these archived runs, `recovered` was sampled immediately after requesting
+client shutdown. Use the recovery probes to assess response behavior only.
+Later runs wait for idle client transports to close and allow an additional
+100 ms before sampling the server. The newer client also retires known
+closed sockets before issuing a request. The runtime releases input buffers
+earlier on the invalid UTF-8 path, which these workloads do not exercise.
 
 ```sh
 python3 benchmarks/listener_capacity.py --compiler /path/to/0.22/bin/csxx --quick --output target/baseline.json

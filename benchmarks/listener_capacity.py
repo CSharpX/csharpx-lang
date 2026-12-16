@@ -124,6 +124,7 @@ class Clients:
         self.mode = mode
         self.cases = fixtures(workload, mode)
         self.idle = []
+        self.retired = 0
 
     async def request(self, row, number, epoch, timeout):
         wire, media, expected = self.cases[number % len(self.cases)]
@@ -131,9 +132,18 @@ class Clients:
 
         async def exchange():
             nonlocal writer
-            if self.idle:
+            while self.idle:
                 reader, writer = self.idle.pop()
+                # A burst can leave sockets idle beyond the server's timeout.
+                # Retire known closures before assigning the request. Once
+                # assigned, any write/read failure stays a transport failure.
+                if reader.at_eof() or reader.exception() is not None or writer.is_closing():
+                    writer.close()
+                    self.retired += 1
+                    writer = None
+                    continue
                 row[6] = True
+                break
             else:
                 reader, writer = await asyncio.open_connection(HOST, self.port, limit=4096)
             writer.write(wire)
@@ -163,10 +173,22 @@ class Clients:
             if writer:
                 writer.close()
 
-    def close(self):
-        for _, writer in self.idle:
-            writer.close()
+    async def close(self):
+        writers = [writer for _, writer in self.idle]
         self.idle.clear()
+        for writer in writers:
+            writer.close()
+
+        # close() only schedules shutdown. A peer reset also ends the
+        # transport, so wait for the other sockets in that case too.
+        async def closed(writer):
+            try:
+                await writer.wait_closed()
+            except OSError:
+                pass
+
+        if writers:
+            await asyncio.wait_for(asyncio.gather(*(closed(w) for w in writers)), 5)
 
 
 async def arrivals(clients, rate, seconds, options):
@@ -295,9 +317,10 @@ def resources(pid):
 
 
 async def phase(clients, rate, seconds, options):
+    retired = clients.retired
     raw = await arrivals(clients, rate, seconds, options)
     result = summarize([raw])
-    return dict(raw, summary=result)
+    return dict(raw, summary=result, retired_idle=clients.retired - retired)
 
 
 async def calibrate(options, env):
@@ -316,7 +339,7 @@ async def calibrate(options, env):
                         controls[workload, mode, rate] = dict(workload=workload, mode=mode, rate=rate,
                                                               passed=good, **trial)
                 finally:
-                    clients.close()
+                    await clients.close()
     return controls
 
 
@@ -326,6 +349,7 @@ async def group(exe, env, controls, workload, mode, slots, rate, options):
     calibrated = controls[workload, mode, rate]["passed"]
     for _ in range(options.rounds):
         async with serve(command, env) as (port, pid):
+            initial = resources(pid)
             clients = Clients(port, workload, mode)
             try:
                 warmup = await phase(clients, rate, options.warmup, options)
@@ -334,7 +358,9 @@ async def group(exe, env, controls, workload, mode, slots, rate, options):
                 after = resources(pid)
                 recovery = await phase(clients, min(100, rate), options.recovery, options)
             finally:
-                clients.close()
+                await clients.close()
+            # Allow the server reactor to observe EOF outside measured time.
+            await asyncio.sleep(0.1)
             recovered = resources(pid)
         summary = measured["summary"]
         verdict = classification(summary, options, calibrated)
@@ -351,13 +377,15 @@ async def group(exe, env, controls, workload, mode, slots, rate, options):
             if mode == "keep-alive" and not summary["reused_successes"]:
                 raise RuntimeError("Expected a persistent socket")
         rounds.append(dict(warmup=warmup, measurement=measured, recovery=recovery,
-                           before=before, after=after, recovered=recovered, verdict=verdict))
+                           initial=initial, before=before, after=after, recovered=recovered,
+                           verdict=verdict, recovery_verdict=classification(recovery["summary"], options)))
     merged = summarize([r["measurement"] for r in rounds])
     states = {r["verdict"] for r in rounds}
-    recovery_ok = all(classification(r["recovery"]["summary"], options) == "within_budget"
-                      for r in rounds)
+    recovery_states = {r["recovery_verdict"] for r in rounds}
+    states.update(recovery_states)
+    recovery_ok = recovery_states == {"within_budget"}
     verdict = "inconclusive" if "inconclusive" in states else (
-        "within_budget" if recovery_ok and states == {"within_budget"} else "outside_budget")
+        "within_budget" if states == {"within_budget"} else "outside_budget")
     if "invalid" in states:
         verdict = "invalid"
     qualified = (options.warmup >= 15 and options.seconds >= 60 and options.rounds >= 3

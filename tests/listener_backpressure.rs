@@ -370,6 +370,10 @@ catch (HttpListenerException e) { if (!e.Message.Contains("MaxBufferedBytes")) r
 stop.Cancel();
 try { await held; return 8; } catch (OperationCanceledException e) {}
 
+// A failed decode must release its entire body reservation and slot.
+try { await server.GetContextAsync(); return 9; }
+catch (HttpListenerException e) { if (!e.Message.Contains("UTF-8")) return 10; }
+
 // Charge bytes, including multibyte UTF-8. Return the read credits
 // before starting the reply even when the entire budget was occupied.
 var recovered = await server.GetContextAsync();
@@ -385,6 +389,10 @@ return 0;
             assert!(health.starts_with("HTTP/1.1 204 "));
             expect_closed(&mut send(addr, "GET"));
             expect_closed(&mut held);
+            let mut invalid = upload(addr, 4);
+            expect_continue(&mut invalid);
+            invalid.write_all(&[0xff; 4]).unwrap();
+            expect_closed(&mut invalid);
             let mut fresh = upload(addr, 4);
             expect_continue(&mut fresh);
             fresh.write_all("éé".as_bytes()).unwrap();

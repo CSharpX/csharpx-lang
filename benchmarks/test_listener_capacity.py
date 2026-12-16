@@ -99,6 +99,35 @@ class TestMeasurement(unittest.TestCase):
 
 
 class TestSchedule(unittest.IsolatedAsyncioTestCase):
+    async def test_known_eof_retires_before_assignment_but_a_failed_write_is_not_retried(self):
+        clients = bench.Clients(1, "fixed", "keep-alive")
+        closed, sent = [], []
+        stale, ready = asyncio.StreamReader(), asyncio.StreamReader()
+        stale.feed_eof()
+        ready.feed_data(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                        b"Content-Type: text/plain\r\nConnection: keep-alive\r\n\r\nok")
+        writer = SimpleNamespace(is_closing=lambda: False, write=sent.append, drain=AsyncMock(),
+                                 close=lambda: closed.append("used"))
+        clients.idle.extend([(ready, writer), (stale, SimpleNamespace(close=lambda: closed.append("eof")))])
+        with patch.object(asyncio, "open_connection", new=AsyncMock()) as connect:
+            for outcome in ("ok", "transport"):
+                row = [0, None, None, None, "unsent", None, False]
+                await clients.request(row, 0, bench.perf_counter_ns(), 1)
+                self.assertEqual(row[4:], [outcome, 200 if outcome == "ok" else None, True])
+                writer.drain.side_effect = ConnectionResetError()
+            connect.assert_not_awaited()
+        self.assertEqual((clients.retired, len(sent), closed), (1, 2, ["eof", "used"]))
+
+    async def test_idle_connections_are_drained_even_after_a_reset(self):
+        clients = bench.Clients(1, "fixed", "keep-alive")
+        writers = [SimpleNamespace(close=lambda: None, wait_closed=AsyncMock()) for _ in range(2)]
+        writers[0].wait_closed.side_effect = ConnectionResetError()
+        clients.idle.extend((None, writer) for writer in writers)
+        await clients.close()
+        self.assertEqual(clients.idle, [])
+        for writer in writers:
+            writer.wait_closed.assert_awaited_once()
+
     async def test_inflight_cap_preserves_all_planned_arrivals_and_drain(self):
         async def fake(row, index, epoch, timeout):
             row[:] = success(50)
@@ -133,10 +162,11 @@ class TestSchedule(unittest.IsolatedAsyncioTestCase):
             sample = measured(*([row] * amount))
             return dict(sample, summary=bench.summarize([sample]))
 
-        async def classify(count=10000, control=True, reused=True, recovery=2):
+        async def classify(count=10000, control=True, reused=True, recovery=2, lag=0):
             options = settings(rounds=3, seconds=60, warmup=15, recovery=3, smoke=False)
             controls = {("fixed", "keep-alive", 500): {"passed": control}}
             replies = [create(1, 1, True), create(count, 2, reused), create(10, recovery, reused)]
+            replies[2]["summary"]["dispatch_lag"]["p99_ms"] = lag
             with patch.object(bench, "serve", serve), patch.object(bench, "resources", return_value={}), \
                     patch.object(bench, "phase", AsyncMock(side_effect=replies * 3)), redirect_stdout(StringIO()):
                 group = await bench.group("app", {}, controls, "fixed", "keep-alive", 8, 500, options)
@@ -147,6 +177,7 @@ class TestSchedule(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await classify(control=False), (True, "inconclusive"))
         self.assertEqual(await classify(reused=False), (True, "inconclusive"))
         self.assertEqual(await classify(recovery=11), (True, "outside_budget"))
+        self.assertEqual(await classify(lag=10), (True, "inconclusive"))
 
     async def test_transport_failure_classes(self):
         for error, result in [(ConnectionRefusedError(), "refused"), (asyncio.TimeoutError(), "timeout"),

@@ -54,6 +54,7 @@ shared!(memory_bounds);
 shared!(memory_storage);
 shared!(memory_async);
 shared!(memory_pool);
+shared!(memory_overloads);
 
 #[test]
 fn roots_survive_storage_in_arrays_fields_arguments_and_suspended_frames() {
@@ -430,4 +431,39 @@ Console.WriteLine(p == ArrayPool<byte>.Shared);
 struct Memory<T> { public T Own; }
 "#;
     run(source, "50\nTrue\nTrue\n", true, true);
+}
+
+#[test]
+fn wrapped_streams_validate_each_new_access_and_can_still_close() {
+    let source = r#"using System;
+using System.Buffers;
+using System.IO;
+
+var pool = ArrayPool<byte>.Shared;
+byte[] data = pool.Rent(32);
+data.AsSpan().Fill(42);
+var wrapped = new MemoryStream(data);
+using var other = new MemoryStream(new byte[32]);
+using var file = File.Create("target.bin");
+byte[] scratch = [0];
+pool.Return(data, true);
+int rejected = 0;
+try { wrapped.ToArray(); } catch (ObjectDisposedException) { rejected++; }
+try { wrapped.ReadByte(); } catch (ObjectDisposedException) { rejected++; }
+try { wrapped.WriteByte(11); } catch (ObjectDisposedException) { rejected++; }
+try { await wrapped.ReadAsync(scratch.AsMemory()); } catch (ObjectDisposedException) { rejected++; }
+try { await wrapped.WriteAsync(scratch.AsMemory()); } catch (ObjectDisposedException) { rejected++; }
+try { await wrapped.CopyToAsync(file); } catch (ObjectDisposedException) { rejected++; }
+try { await file.CopyToAsync(wrapped); } catch (ObjectDisposedException) { rejected++; }
+try { other.CopyTo(wrapped); } catch (ObjectDisposedException) { rejected++; }
+Console.WriteLine($"{rejected} {other.Position} {file.Length} {scratch[0]}");
+await wrapped.DisposeAsync();
+wrapped.Dispose();
+try { wrapped.ToArray(); } catch (ObjectDisposedException) { rejected++; }
+other.Dispose();
+Console.WriteLine($"{rejected} {other.ToArray().Length}");
+"#;
+    for release in [false, true] {
+        run(source, "8 0 0 0\n9 32\n", release, true);
+    }
 }

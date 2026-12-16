@@ -339,6 +339,14 @@ impl Checker<'_> {
             .split_first()
             .ok_or_else(|| anyhow!("{loc}: error CSXX2003: cannot infer an empty array type"))?;
         rest.iter().try_fold(first.ty.clone(), |t, v| {
+            // Only select a memory type present in the source. In
+            // particular, a read-only element prevents a writable result.
+            if t.memory_of(&v.ty) {
+                return Ok(t);
+            }
+            if v.ty.memory_of(&t) {
+                return Ok(v.ty.clone());
+            }
             common_type(&t, &v.ty).ok_or_else(|| {
                 anyhow!(
                     "{loc}: error CSXX2003: incompatible array elements '{t}' and '{}'",

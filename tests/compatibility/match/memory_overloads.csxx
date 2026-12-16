@@ -1,0 +1,21 @@
+using System;
+
+byte[] data = [7, 8];
+Memory<byte> write = data;
+ReadOnlyMemory<byte> read = write.Slice(1);
+Console.WriteLine($"{Pick.Writable(data)} {Pick.ReadOnly(data)} {Pick.Exact(data)} {Pick.MemoryOnly(data)} {Pick.MemoryOnly(read)}");
+var values = new[] { write, read, data };
+Console.WriteLine($"{values[0].Span[0]} {values[1].Span[0]} {values[2].Span[0]}");
+
+static class Pick
+{
+    public static int Writable(Memory<byte> value) => 1;
+    public static int Writable(Span<byte> value) => 2;
+    public static int ReadOnly(ReadOnlySpan<byte> value) => 3;
+    public static int ReadOnly(ReadOnlyMemory<byte> value) => 1;
+    public static int Exact(byte[] value) => 4;
+    public static int Exact(Memory<byte> value) => 1;
+    public static int Exact(Span<byte> value) => 2;
+    public static int MemoryOnly(Memory<byte> value) => 5;
+    public static int MemoryOnly(ReadOnlyMemory<byte> value) => 6;
+}

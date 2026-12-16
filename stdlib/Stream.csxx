@@ -52,6 +52,9 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     {
         if (!CanSeek) throw new System.ObjectDisposedException("Stream");
         CheckIdle();
+        // A wrapped array can be returned while the stream is open.
+        // Check each new operation independently of existing transfers.
+        if (data != null) Intrinsic.PoolCheck(data);
     }
 
     protected void CheckBuffer(byte[] buffer, int offset, int count, bool writing)
@@ -293,6 +296,8 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
         CheckOpen();
         if (!CanRead) throw new System.NotSupportedException("Stream is not readable.");
         if (!destination.CanWrite) throw new System.NotSupportedException("Destination is not writable.");
+        // Validate the destination before consuming any source bytes.
+        destination.CheckOpen();
         var buffer = new byte[bufferSize];
         int count = Read(buffer, 0, buffer.Length);
         while (count > 0)
@@ -419,6 +424,8 @@ public sealed class MemoryStream : Stream
 
     public byte[] ToArray()
     {
+        // ToArray also works on closed streams with live storage.
+        Intrinsic.PoolCheck(data);
         byte[] copy = new byte[(int)Length];
         Intrinsic.Copy(data, 0, copy, 0, copy.Length);
         return copy;

@@ -173,7 +173,7 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
-        if let Some(prefer) = a.prefers_view(b) {
+        if let Some(prefer) = a.prefers_view(b, value.map(|v| &v.ty)) {
             return prefer;
         }
         // Signed targets win ties against an unsigned target of equal or greater width.

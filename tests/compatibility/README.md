@@ -57,10 +57,11 @@ to regain write access. Separate [native tests](../writable_views.rs) check
 compiler-specific allocation budgets and lifetime restrictions. The shared
 programs initialize stack bytes before reading them.
 
-The six `memory_` matches exercise slicing and bounds, overlapping copies,
-retention in fields and arrays, pooled owners and memory-based asynchronous
-stream transfers with cancellation. The six rejections cover stack storage,
-read-only conversion and mutation, invalid read destinations, and spans
+The `memory_` matches exercise slicing and bounds, overlapping copies,
+overload selection, array inference, retention in fields and arrays,
+pooled owners and asynchronous stream transfers with cancellation.
+The rejections cover stack storage, ambiguous calls, read-only
+conversion and mutation, invalid read destinations, and spans
 retained across suspension. See the [native memory tests](../byte_memory.rs)
 for GC pressure and the pool's disposal checks.
 

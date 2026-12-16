@@ -30,8 +30,18 @@ impl Type {
 
     // C# 14 prefers a read-only view when neither parameter exactly
     // matches the argument. This is distinct from implicit conversion.
-    pub(crate) fn prefers_view(&self, other: &Type) -> Option<bool> {
-        (self.byte_view() && other.byte_view()).then(|| !self.writable_view())
+    pub(crate) fn prefers_view(&self, other: &Type, source: Option<&Type>) -> Option<bool> {
+        if self.byte_view() && other.byte_view() {
+            return Some(!self.writable_view());
+        }
+        // A typed byte array uses a standard span conversion before a
+        // Memory conversion. Untyped null and default have no such preference.
+        if matches!(source, Some(Type::Array(t)) if **t == Byte)
+            && (self.byte_view() && other.byte_memory() || self.byte_memory() && other.byte_view())
+        {
+            return Some(self.byte_view());
+        }
+        None
     }
 
     pub(crate) fn view_of(&self, source: &Type) -> bool {

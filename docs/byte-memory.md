@@ -37,6 +37,10 @@ Import `System`. The two types share the following operations.
 | `ToArray()` | Copy the visible bytes into a new array. |
 | `CopyTo(destination)`, `TryCopyTo(destination)` | Copy into writable memory with overlap safety in either direction. A short destination stays unchanged. The first call throws `ArgumentException` and the second returns `false`. |
 
+An exact overload wins. For a `byte[]` argument, C# 14 span conversions
+take priority over conversion to memory. An inferred array containing both
+writable and read-only memory uses the read-only element type.
+
 Bounds checks validate the starting offset before subtracting it from the
 available length. Slices never rely on an unchecked sum of two user inputs.
 
@@ -77,6 +81,8 @@ Slice to the requested size and pass only initialized bytes to a writer.
 After return or disposal, stop using **all** aliases. A retained descriptor
 can still report its length or describe a subrange. New borrows, element
 access through the returned array and new stream transfers are rejected.
+This also applies to a `MemoryStream` opened over the array before return.
+You can still close the stream.
 A span already obtained or a transfer already admitted can still hold the
 storage. Return neither revokes an existing lease nor synchronously erases
 its bytes. The runtime waits for unreachable managed aliases to be collected

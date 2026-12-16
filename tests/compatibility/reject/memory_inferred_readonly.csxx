@@ -1,0 +1,6 @@
+using System;
+
+Memory<byte> write = new byte[2];
+ReadOnlyMemory<byte> read = write;
+var buffers = new[] { read, write };
+buffers[1].Span[0] = 1;

@@ -1,0 +1,9 @@
+using System;
+
+Pick.Call(null);
+
+static class Pick
+{
+    public static void Call(Memory<byte> value) {}
+    public static void Call(Span<byte> value) {}
+}

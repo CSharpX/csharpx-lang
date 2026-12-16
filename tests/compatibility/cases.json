@@ -3,6 +3,7 @@
     "memory_async": { "stdout": "3 9 9 9 297\n0\n0\ncanceled read\ncanceled write\n0\n" },
     "memory_bounds": { "stdout": "True True 0 0\nnull\nnegative\noverflow\npast\nlength\nTrue 3\n" },
     "memory_copy": { "stdout": "112345\nTrue\n123455\nFalse\nshort\n123455\nTrue\n2347\n" },
+    "memory_overloads": { "stdout": "2 3 4 5 6\n7 8 7\n" },
     "memory_pool": { "stdout": "True\n17 42 42\n99\n" },
     "memory_storage": { "stdout": "1 42 True\n" },
     "memory_views": { "stdout": "2 2 99 42\n4 99 10 42\n2 20 25\nTrue 0 True\n5 1 True\n" },
@@ -131,6 +132,8 @@
   },
   "reject": {
     "memory_across_await": { "roslyn": "CS4007", "csxx": "CSXX2028" },
+    "memory_ambiguous": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "memory_inferred_readonly": { "roslyn": "CS8331", "csxx": "CSXX2028" },
     "memory_from_span": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "memory_read_target": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "memory_readonly_span": { "roslyn": "CS8331", "csxx": "CSXX2028" },

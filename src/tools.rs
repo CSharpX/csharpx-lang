@@ -143,6 +143,20 @@ fn link(
     if !release && !cfg!(windows) {
         clang.arg("-gline-tables-only");
     }
+    // The embedded C translation unit defines helpers for all programs.
+    // Retain only reachable sections for self-contained Release builds.
+    // User-supplied C may have entry points outside our static call graph.
+    if release && sources.is_empty() {
+        if cfg!(target_os = "macos") {
+            clang.arg("-Wl,-dead_strip");
+        } else if cfg!(target_os = "linux") {
+            clang.args([
+                "-ffunction-sections",
+                "-fdata-sections",
+                "-Wl,--gc-sections",
+            ]);
+        }
+    }
     clang
         .args([
             "-x",
@@ -539,6 +553,38 @@ pub fn format(project: &Project, check: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_trim_standalone_release_programs_on_supported_linkers() -> Result<()> {
+        let dir = tempdir()?;
+        for (release, native) in [(true, false), (true, true), (false, false), (false, true)] {
+            let sources = native.then(|| dir.path().join("extra.c"));
+            link(
+                &dir.path().join("program.ll"),
+                &dir.path().join("program"),
+                release,
+                sources.as_slice(),
+                Runtime::default(),
+                |command| {
+                    let has = |flag: &str| command.get_args().any(|arg| arg == flag);
+                    let standalone = release && !native;
+                    assert_eq!(
+                        has("-Wl,-dead_strip"),
+                        standalone && cfg!(target_os = "macos")
+                    );
+                    for flag in [
+                        "-ffunction-sections",
+                        "-fdata-sections",
+                        "-Wl,--gc-sections",
+                    ] {
+                        assert_eq!(has(flag), standalone && cfg!(target_os = "linux"));
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn private_toolchain_requires_the_sdk_layout_and_exact_tools() -> Result<()> {

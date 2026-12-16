@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.20.0.vsix
+code --install-extension target/sdk/csharpx-0.21.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,13 +21,14 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.20 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.21 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
 - Use Signature Help inside `int.TryParse`. The second argument accepts `out int`. If you change the declaration to `out var id`, the editor still infers `int`.
 - Hover over `id` in `var id = 0xFFFF_FFFF;` to see `uint`. Try `id.ToString("X8")` for format signatures and `ulong.TryParse` for `out ulong`. Completion includes `checked` and `unchecked`.
-- With `using System;`, declare `byte[] data = [1, 2, 3]; ReadOnlySpan<byte> view = data;`. Try `view.Slice(1, ` for the length parameter or `view.Slice(1)[0].` for byte members. The built-in view is restricted to byte elements.
+- With `using System;`, declare `byte[] data = [1, 2, 3]; ReadOnlySpan<byte> view = data;`. Try `view.Slice(1, ` for the length parameter or `view.Slice(1)[0].` for byte members. The built-in views are restricted to byte elements.
+- Type `data.AsSpan(1, ` for a writable array slice or `Span<byte> block = stackalloc byte[16];` for a stack buffer and try `block.Slice(2).Fill(`. Use `block.Slice(0, 8).CopyTo(block.Slice(1));` to move bytes within the same buffer. Both span types offer `CopyTo` and `TryCopyTo`. Only writable spans offer `Fill` and `Clear`.
 - In a scratch buffer, type `"a,b".Trim().Split(",")[0].` to see string members. Inside `Substring(0, ` the editor selects the two-argument signature.
 - Type `$"Hello, {name.Trim()}"` after declaring a string called `name`. Completion, Signature Help and **F12** work inside the expression. Double the braces to include them as text. Verbatim interpolation accepts both `$@"..."` and `@$"..."`.
 - For `string[,] cells = new string[2, 3];`, trigger suggestions after `cells.` to see `Length`, `Rank` and `GetLength(int dimension)`. After `cells[0, 1].` the editor offers string members.

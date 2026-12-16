@@ -126,6 +126,11 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/FileHash --release
 {command} run examples/ByteViews --release
 {command} run examples/FrameInspector --release
+{command} run examples/PacketEditor --release
+{command} test examples/PacketEditor
+{command} emit-header examples/AbiProbe
+{command} abi examples/AbiProbe --struct Packet
+{command} run examples/AbiProbe --release
 {command} run examples/AsyncCopy --release
 {command} run examples/BoundedQueue --release
 {command} run examples/Channels --release
@@ -146,6 +151,9 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
 [unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
+[PacketEditor](examples/PacketEditor/README.md) frames and unframes a message
+with `stackalloc` and overlapping `Span<byte>` copies.
+[AbiProbe](examples/AbiProbe/README.md) checks [native C calls and layout](docs/native-abi.md).
 [FileHash](examples/FileHash/README.md) reads binary files with a reusable buffer.
 [AsyncCopy](examples/AsyncCopy/README.md) uses [asynchronous disposal](docs/async-disposal.md)
 and stream transfers to copy a file to a fresh path.
@@ -324,7 +332,7 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "bounded-queue", "byte", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "numerics", "roadmap",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

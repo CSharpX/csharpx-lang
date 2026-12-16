@@ -1,0 +1,21 @@
+using System;
+
+Span<byte> work = stackalloc byte[2 * 4];
+for (int i = 0; i < work.Length; i++) work[i] = (byte)(i + 1);
+var head = work.Slice(0, 6);
+ReadOnlySpan<byte> watch = head;
+watch.CopyTo(work.Slice(2));
+Console.WriteLine($"{work[0]} {work[1]} {work[2]} {work[6]} {work[7]}");
+Console.WriteLine(work.Slice(2).TryCopyTo(head));
+Console.WriteLine($"{watch[0]} {watch[1]} {watch[5]}");
+byte[] data = new byte[9];
+Span<byte> saved = data;
+work.CopyTo(saved.Slice(1));
+work.Fill(42);
+Console.WriteLine($"{data[0]} {data[1]} {data[8]} {watch[1]}");
+saved.Slice(2, 4).CopyTo(work.Slice(1));
+Console.WriteLine($"{work[0]} {work[1]} {work[4]} {work[5]}");
+ReadOnlySpan<byte> readonlyStack = stackalloc byte[2];
+Console.WriteLine(readonlyStack.Length);
+Span<byte> empty = stackalloc byte[0];
+Console.WriteLine(empty.TryCopyTo(work.Slice(work.Length)));

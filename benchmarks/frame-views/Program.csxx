@@ -1,0 +1,62 @@
+using System;
+using System.IO;
+
+byte[] batch = File.ReadAllBytes(args[0]);
+ReadOnlySpan<byte> data = batch;
+ulong total = 0;
+for (int pos = 0; pos < data.Length; pos += 33)
+{
+    var header = data.Slice(pos, 33);
+    total = checked(total + Png.Inspect(header));
+}
+Console.WriteLine(total);
+
+static class Png
+{
+    public static ulong Inspect(ReadOnlySpan<byte> header)
+    {
+        if (header.Length < 33) throw new FormatException("Truncated PNG header.");
+        if (Word(header, 0) != 0x89504E47u || Word(header, 4) != 0x0D0A1A0Au ||
+            Word(header, 8) != 13u || Word(header, 12) != 0x49484452u)
+            throw new FormatException("Expected the PNG signature and an IHDR chunk.");
+
+        uint crc = Crc32(header.Slice(12, 17));
+        if (crc != Word(header, 29))
+            throw new FormatException("Invalid IHDR checksum.");
+
+        uint width = Word(header, 16);
+        uint height = Word(header, 20);
+        if (width == 0u || height == 0u || width > 0x7FFFFFFFu || height > 0x7FFFFFFFu)
+            throw new FormatException("Invalid image dimensions.");
+
+        // The product may exceed ulong even though each dimension fits in an int.
+        ulong bytes = Rgba16Bytes(width, height);
+        return bytes;
+    }
+
+    private static ulong Rgba16Bytes(uint width, uint height)
+    {
+        return checked((ulong)width * height * 8UL);
+    }
+
+    private static uint Word(ReadOnlySpan<byte> bytes, int offset)
+    {
+        return ((uint)bytes[offset] << 24) | ((uint)bytes[offset + 1] << 16)
+            | ((uint)bytes[offset + 2] << 8) | bytes[offset + 3];
+    }
+
+    private static uint Crc32(ReadOnlySpan<byte> bytes)
+    {
+        uint crc = uint.MaxValue;
+        foreach (byte value in bytes)
+        {
+            crc ^= value;
+            for (int i = 0; i < 8; i++)
+            {
+                uint polynomial = (crc & 1u) == 0u ? 0u : 0xEDB88320u;
+                crc = (crc >> 1) ^ polynomial;
+            }
+        }
+        return ~crc;
+    }
+}

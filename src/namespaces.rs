@@ -282,17 +282,23 @@ impl Resolver<'_> {
                     }
                     *name = resolved;
                 }
-                if name == stdlib::READONLY_SPAN {
+                if matches!(name.as_str(), stdlib::READONLY_SPAN | stdlib::SPAN) {
+                    let writable = name == stdlib::SPAN;
+                    let layout = if writable {
+                        stdlib::WRITABLE_VIEW
+                    } else {
+                        stdlib::BYTE_VIEW
+                    };
                     if let Type::Generic(_, args) = ty
                         && let [t] = args.as_mut_slice()
                     {
                         self.ty(loc, t)?;
                         if *t == Type::Byte {
-                            *ty = Type::Struct(stdlib::BYTE_VIEW.into());
+                            *ty = Type::Struct(layout.into());
                             return Ok(());
                         }
                     }
-                    bail!("{loc}: error CSXX2028: only System.ReadOnlySpan<byte> is supported");
+                    bail!("{loc}: error CSXX2028: only {layout} is supported");
                 }
                 if matches!(
                     name.as_str(),
@@ -498,6 +504,19 @@ impl Resolver<'_> {
         Ok(Some(E::ScalarConstant(ty.clone(), *value)))
     }
 
+    fn span_extension(&mut self, method: &str) -> Option<Qualifier> {
+        if method == "AsSpan"
+            && (self.namespace == "System"
+                || self.namespace.starts_with("System.")
+                || self.imports.iter().any(|i| i.path == "System"))
+        {
+            self.required.insert(stdlib::SPAN.into());
+            Some(Qualifier::SpanExtension)
+        } else {
+            None
+        }
+    }
+
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         let loc = &e.loc;
         let generic = matches!(e.kind, E::GenericCall(..));
@@ -587,6 +606,10 @@ impl Resolver<'_> {
                 self.expr(a)?;
                 self.expr(b)?;
             }
+            E::StackAlloc(element, count) => {
+                self.ty(loc, element)?;
+                self.expr(count)?;
+            }
             E::NewArray(ty, size, values) => {
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
@@ -608,7 +631,10 @@ impl Resolver<'_> {
                     self.expr(arg)?;
                 }
             }
-            E::Invoke(receiver, _, args) => {
+            E::Invoke(receiver, method, args) => {
+                if let Some(q) = self.span_extension(method) {
+                    e.qualifier = Some(q);
+                }
                 self.expr(receiver)?;
                 for arg in args {
                     self.expr(arg)?;
@@ -682,7 +708,7 @@ impl Resolver<'_> {
                     ) {
                         e.qualifier = Some(Qualifier::Predefined);
                     } else if self.values.iter().any(|scope| scope.contains(first)) {
-                        e.qualifier = Some(Qualifier::Value);
+                        e.qualifier = self.span_extension(method).or(Some(Qualifier::Value));
                     } else if let Some(resolved) = self.lookup(loc, owner)? {
                         if resolved.starts_with("System.") {
                             self.required.insert(resolved.clone());
@@ -695,6 +721,8 @@ impl Resolver<'_> {
                             resolved.as_str()
                         };
                         *name = format!("{owner}.{method}");
+                    } else if let Some(q) = self.span_extension(method) {
+                        e.qualifier = Some(q);
                     }
                 }
                 // Load the stream factories only for resolved System.IO calls.

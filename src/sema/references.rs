@@ -32,8 +32,9 @@ impl Checker<'_> {
 
     fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
         ensure!(
-            !target.ty.byte_view(),
-            "{loc}: error CSXX2028: pass ReadOnlySpan<byte> by value, without ref or out"
+            !target.ty.byte_view()
+                && !matches!(&target.kind, E::Index(base, _) if base.ty.byte_view()),
+            "{loc}: error CSXX2028: pass byte views and their elements by value, without ref or out"
         );
         ensure!(
             !matches!(target.kind, E::Item { .. }),

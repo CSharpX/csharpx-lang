@@ -206,6 +206,7 @@ impl Uses {
             E::Group(v)
             | E::ByRef(v, _)
             | E::Cast(_, v)
+            | E::StackAlloc(_, v)
             | E::Unary(_, v)
             | E::Member(v, _)
             | E::Increment(v, ..) => self.expr(v),

@@ -1,0 +1,4 @@
+using System;
+
+ReadOnlySpan<byte> read = new byte[1];
+Span<byte> write = read;

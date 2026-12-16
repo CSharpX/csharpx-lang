@@ -256,6 +256,7 @@ pub enum Qualifier {
     TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
     Collection, // A target-typed collection argument, not an inferred new[].
     Value,
+    SpanExtension, // The receiver is a value and System is in scope here.
     Predefined,
     Type(Box<str>), // Original spelling before namespace expansion.
 }
@@ -310,6 +311,7 @@ pub enum ExprKind {
     Index(Box<Expr>, Box<Expr>),
     Cell(Box<Expr>, Box<Expr>, Box<Expr>),
     NewMatrix(Type, Box<Expr>, Box<Expr>, Vec<Expr>),
+    StackAlloc(Type, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
     CollectionInit(Box<Expr>, Initializers),

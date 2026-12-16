@@ -15,6 +15,7 @@ pub struct Program {
 pub struct Function {
     pub source: Option<(String, crate::ast::Loc)>,
     pub external: Option<String>,
+    pub separate_frame: bool, // synchronous stack region before suspension
     pub ret: Type,
     pub param_count: usize, // params occupy the first N local slots
     pub locals: Vec<Type>,
@@ -136,6 +137,11 @@ pub enum ChannelOp {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
+    StackBytes(u32),
+    ViewArray,
+    ViewCast,
+    ViewCopy,
+    ViewFill,
     ChannelInit,
     ChannelBind,
     ChannelComplete,

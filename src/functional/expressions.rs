@@ -81,6 +81,10 @@ impl Context<'_> {
                 Some(t.clone())
             }
             E::Group(x) => self.expr(x, expected)?,
+            E::StackAlloc(_, count) => {
+                self.expr(count, Some(&Int))?;
+                Some(Type::Struct(stdlib::WRITABLE_VIEW.into()))
+            }
             E::NewArray(ty, size, values) => {
                 if let Some(n) = size {
                     self.expr(n, None)?;
@@ -780,7 +784,12 @@ impl Context<'_> {
 fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
     use Type::*;
     match (plain(owner), name) {
+        (Array(element), "AsSpan") if **element == Byte => {
+            Some(Struct(stdlib::WRITABLE_VIEW.into()))
+        }
         (ty, "Slice") if ty.byte_view() => Some(ty.clone()),
+        (ty, "TryCopyTo") if ty.byte_view() => Some(Type::Bool),
+        (ty, "CopyTo" | "Fill" | "Clear") if ty.byte_view() => Some(Type::Void),
         (String, "StartsWith" | "EndsWith" | "Contains" | "Equals") => Some(Bool),
         (String, "IndexOf") => Some(Int),
         (

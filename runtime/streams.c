@@ -164,15 +164,5 @@ void csxx_stream_write(void *value, Array *array, int32_t offset, int32_t count,
 void csxx_copy_bytes(Array *source, int32_t start, Array *target, int32_t offset, int32_t count) {
     if (!byte_range(source, start, count) || !byte_range(target, offset, count) || !count) return;
     Array *src = byte_storage(source), *dst = byte_storage(target);
-    if (!bytes_shared(src) && !bytes_shared(dst)) {
-        memmove(dst->data + offset, src->data + start, (size_t)count);
-        return;
-    }
-    // Preserve memmove semantics for overlapping slices of a shared array.
-    int backwards = src == dst && offset > start;
-    for (int32_t i = 0; i < count; ++i) {
-        int32_t k = backwards ? count - i - 1 : i;
-        unsigned char b = __atomic_load_n(src->data + start + k, __ATOMIC_RELAXED);
-        __atomic_store_n(dst->data + offset + k, b, __ATOMIC_RELAXED);
-    }
+    csxx_span_move(src, src->data + start, dst, dst->data + offset, count);
 }

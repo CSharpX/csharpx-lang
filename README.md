@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.20 from source
+## Try 0.21 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -67,16 +67,29 @@ below from this checkout.
 
 ```sh
 cargo build --release --locked
-target/release/csxx run examples/FrameInspector --release
-target/release/csxx test examples/FrameInspector
+target/release/csxx run examples/PacketEditor --release
+target/release/csxx test examples/PacketEditor
+target/release/csxx emit-header examples/AbiProbe
+target/release/csxx abi examples/AbiProbe --struct Packet
+target/release/csxx run examples/AbiProbe --release
 ```
+
+[PacketEditor](examples/PacketEditor/README.md) writes and validates a sensor
+frame in one `stackalloc` buffer. It uses [`Span<byte>` and `ReadOnlySpan<byte>`](docs/byte-views.md)
+to move overlapping bytes in both directions. The compiler diagnoses escaping
+stack views and keeps the synchronous work before `await` in a separate frame.
+
+[AbiProbe](examples/AbiProbe/README.md) shows how to include a generated
+[C header](docs/native-abi.md), exercise scalar calls and compare a numeric
+record's size, alignment and field offsets between C and LLVM.
 
 [FrameInspector](examples/FrameInspector/README.md) reads a PNG header,
 verifies its CRC32 and checks a 64-bit buffer size. It uses
 [`uint`, `ulong` and checked arithmetic](docs/numerics.md) with an
 [array-backed `ReadOnlySpan<byte>`](docs/byte-views.md). The
 [ByteViews example](examples/ByteViews/Program.csxx) shows how a slice
-reflects later writes to the original array.
+reflects later writes to the original array. The [PNG benchmark](benchmarks/README.md)
+compares two compiler builds on the same validated headers.
 
 ## What's in the preview
 

@@ -1,0 +1,118 @@
+using System;
+
+// Edit a sensor frame in one buffer. The payload occupies the first N bytes.
+Span<byte> buffer = stackalloc byte[255 + 4];
+int count = args.Length;
+if (count > 255)
+{
+    Console.Error.WriteLine("Supply at most 255 payload bytes.");
+    return 2;
+}
+if (count == 0)
+{
+    byte[] sample = [0, 1, 127, 128, 254, 255];
+    ReadOnlySpan<byte> input = sample;
+    input.CopyTo(buffer);
+    count = sample.Length;
+}
+else
+{
+    for (int i = 0; i < count; i++)
+    {
+        if (!byte.TryParse(args[i], out var value))
+        {
+            Console.Error.WriteLine($"Invalid decimal byte at position {i + 1}.");
+            return 2;
+        }
+        buffer[i] = value;
+    }
+}
+
+int size = Packet.Wrap(buffer, count);
+Console.Write("Frame ");
+Packet.Print(buffer.Slice(0, size));
+int decoded = Packet.Unwrap(buffer.Slice(0, size));
+Console.Write("Payload ");
+Packet.Print(buffer.Slice(0, decoded));
+return 0;
+
+static class Packet
+{
+    public static int Wrap(Span<byte> bytes, int length)
+    {
+        if (length < 0 || length > 255 || length > bytes.Length - 4)
+            throw new ArgumentOutOfRangeException();
+
+        // Make room for the header. Source and destination can overlap.
+        bytes.Slice(0, length).CopyTo(bytes.Slice(3));
+        bytes[0] = 0x43;
+        bytes[1] = 0x58;
+        bytes[2] = (byte)length;
+        bytes[3 + length] = Checksum(bytes.Slice(0, 3 + length));
+        return length + 4;
+    }
+
+    public static int Unwrap(Span<byte> frame)
+    {
+        if (frame.Length < 4 || frame[0] != 0x43 || frame[1] != 0x58 ||
+            frame[2] != frame.Length - 4 || Checksum(frame) != 0)
+            throw new FormatException("Invalid sensor frame.");
+
+        int length = frame[2];
+        ReadOnlySpan<byte> payload = frame.Slice(3, length);
+        payload.CopyTo(frame);
+        frame.Slice(length).Clear();
+        return length;
+    }
+
+    private static byte Checksum(ReadOnlySpan<byte> data)
+    {
+        int sum = 0;
+        foreach (byte value in data) sum += value;
+        return unchecked((byte)-sum);
+    }
+
+    public static void Print(ReadOnlySpan<byte> data)
+    {
+        foreach (byte value in data) Console.Write(value.ToString("X2"));
+        Console.WriteLine();
+    }
+
+    public static bool TestRoundTrip()
+    {
+        Span<byte> bytes = stackalloc byte[259];
+        for (int i = 0; i < 255; i++) bytes[i] = (byte)i;
+        if (Wrap(bytes, 255) != 259 || Unwrap(bytes) != 255) return false;
+        for (int i = 0; i < 255; i++)
+            if (bytes[i] != i) return false;
+        foreach (byte tail in bytes.Slice(255))
+            if (tail != 0) return false;
+        return true;
+    }
+
+    public static bool TestEmpty()
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        return Wrap(bytes, 0) == 4 && bytes[3] == 0x65 && Unwrap(bytes) == 0;
+    }
+
+    public static bool TestTooSmall()
+    {
+        Span<byte> bytes = stackalloc byte[4];
+        bytes.Fill(42);
+        try { Wrap(bytes, 1); }
+        catch (ArgumentOutOfRangeException) { return bytes[0] == 42; }
+        return false;
+    }
+
+    public static bool TestCorrupt()
+    {
+        Span<byte> bytes = stackalloc byte[8];
+        bytes.Fill(42);
+        Wrap(bytes, 4);
+        bytes[3]++;
+        try { Unwrap(bytes); }
+        catch (FormatException) { return bytes[0] == 0x43 && bytes[3] == 43; }
+        return false;
+    }
+}

@@ -1,0 +1,28 @@
+using System;
+
+byte[] bytes = [1, 2, 3, 4, 5, 6];
+Span<byte> a = bytes;
+Span<byte> b = new Span<byte>(bytes, 1, 5);
+a.Slice(0, 5).CopyTo(b);
+Output.Digits(a);
+ReadOnlySpan<byte> tail = b;
+Console.WriteLine(tail.TryCopyTo(a));
+Output.Digits(a);
+a.CopyTo(a);
+Output.Digits(a);
+Console.WriteLine(a.TryCopyTo(b));
+try { a.CopyTo(b); }
+catch (ArgumentException) { Console.WriteLine("short"); }
+Output.Digits(a);
+byte[] spare = [9, 9, 9, 9];
+b.Slice(0, 3).CopyTo(spare);
+Output.Digits(spare);
+
+static class Output
+{
+    public static void Digits(ReadOnlySpan<byte> values)
+    {
+        foreach (byte b in values) Console.Write(b);
+        Console.WriteLine();
+    }
+}

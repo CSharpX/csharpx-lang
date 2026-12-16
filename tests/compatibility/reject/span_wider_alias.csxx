@@ -1,0 +1,8 @@
+using System;
+
+Span<byte> wider = new byte[16];
+{
+    Span<byte> temp = stackalloc byte[32];
+    var alias = temp.Slice(1, 16);
+    wider = alias;
+}

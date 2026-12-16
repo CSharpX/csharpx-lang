@@ -112,8 +112,11 @@ impl Contracts {
 impl Checker<'_> {
     pub(super) fn convert(&self, loc: &Loc, value: Expr, ty: Type) -> Result<Expr> {
         if ty.view_of(&value.ty) {
+            if value.ty.byte_view() {
+                return Ok(spans::cast_view(value, ty));
+            }
             let array = convert(loc, value, Type::Array(Box::new(Byte)))?;
-            return self.view_call(loc, "FromArray", vec![array]);
+            return Ok(spans::array_view(array, ty));
         }
         if self.contracts.accepts(&ty, &value.ty) {
             return Ok(Expr {
@@ -231,6 +234,7 @@ pub(super) fn dispatch(owner: &str, method: &Method, targets: Vec<(&str, usize)>
     Function {
         source: None,
         external: None,
+        separate_frame: false,
         ret: method.ret.clone(),
         param_count: locals.len(),
         locals,

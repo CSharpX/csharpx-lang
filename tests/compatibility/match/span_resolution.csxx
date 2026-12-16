@@ -1,0 +1,35 @@
+using System;
+
+byte[] data = [1, 2];
+Span<byte> writable = data;
+ReadOnlySpan<byte> read = data;
+Console.WriteLine(Pick.Kind(data));
+Console.WriteLine(Pick.Kind(null));
+Console.WriteLine(Pick.Kind(default));
+Console.WriteLine(Pick.Kind(writable));
+Console.WriteLine(Pick.Kind(read));
+Console.WriteLine(Pick.Reverse(data));
+Span<byte> local = stackalloc byte[2];
+ReadOnlySpan<byte> alias = local;
+{
+    Span<byte> nested = stackalloc byte[4];
+    nested.Fill(7);
+    local = nested;
+    alias = nested.Slice(1);
+}
+Console.WriteLine($"{local.Length} {alias.Length} {alias[0]}");
+Span<byte> heap = default;
+{
+    Span<byte> nested = new byte[4];
+    nested.Fill(6);
+    heap = nested;
+}
+Console.WriteLine(heap[0]);
+
+static class Pick
+{
+    public static string Kind(Span<byte> data) => "writable";
+    public static string Kind(ReadOnlySpan<byte> data) => "readonly";
+    public static string Reverse(ReadOnlySpan<byte> data) => "readonly";
+    public static string Reverse(Span<byte> data) => "writable";
+}

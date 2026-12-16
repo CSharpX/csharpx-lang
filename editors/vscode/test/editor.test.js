@@ -1766,6 +1766,18 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     const slice = (await receive()).result;
     assert.equal(slice.signatures[slice.activeSignature].label, 'ReadOnlySpan<byte> Slice(int start, int length)');
 
+    const packet = 'using System; Span<byte> work = stackalloc byte[8]; work.Slice(2).TryCopyTo(';
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 15 }, contentChanges: [{ text: packet }] }),
+        frame(40, 'textDocument/signatureHelp', at(packet.length))
+    ]));
+    const copy = (await receive()).result;
+    assert.equal(copy.signatures[copy.activeSignature].label, 'bool TryCopyTo(Span<byte> destination)');
+    server.stdin.write(frame(41, 'textDocument/hover', at(packet.indexOf('work'))));
+    assert.equal((await receive()).result.contents.value, 'Span<byte> work');
+    server.stdin.write(frame(42, 'textDocument/definition', at(packet.indexOf('TryCopyTo'))));
+    assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../System.txt')).href);
+
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));
     assert.deepEqual((await receive()).params, { uri, diagnostics: [] });
@@ -1862,7 +1874,7 @@ test('worker overloads use signed and unsigned conversions independently', () =>
 
 test('ReadOnlySpan<byte> retains read-only slice and index signatures across receiver chains', async () => {
     const source = 'using System; byte[] data = [1,2,3]; ReadOnlySpan<byte> bytes = data; ';
-    const members = ['Length', 'IsEmpty', 'Slice'];
+    const members = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo'];
     const create = source + 'new ReadOnlySp';
     assert.equal(complete(create, create.length)[0].detail, 'ReadOnlySpan<byte>()');
     assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.'), ['Empty']);
@@ -1892,4 +1904,74 @@ test('ReadOnlySpan<byte> retains read-only slice and index signatures across rec
     assert.equal(path.basename(target.file), 'System.txt');
     assert.match((await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line],
         /Slice\(int start, int length\)/);
+});
+
+test('byte spans keep mutability, copy destinations and element types across slices', async () => {
+    const source = 'using System; Span<byte> work = stackalloc byte[16]; ReadOnlySpan<byte> watch = work; ';
+    const read = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo'];
+    const write = [...read, 'Fill', 'Clear'];
+    assert.deepEqual(labels('stacka'), ['stackalloc']);
+    assert.deepEqual(labels(source + 'Span<byte>.'), ['Empty']);
+    assert.deepEqual(labels(source + 'Span<byte>.Empty.'), write);
+    assert.deepEqual(labels(source + 'work.'), write);
+    assert.deepEqual(labels(source + 'work.Slice(1).Slice(0, 1).'), write);
+    assert.deepEqual(labels(source + 'watch.Slice(2).'), read);
+    assert.deepEqual(labels(source + 'new System.Span<byte>(data).'), write);
+    assert.deepEqual(labels(source + 'var tail = work.Slice(2); tail[0].'), ['ToString']);
+    assert.deepEqual(labels(source + 'foreach (var item in work) { item.'), ['ToString']);
+    assert.deepEqual(labels(source + 'Span<int> other; other.'), []);
+    assert.deepEqual(labels(source + 'Span<string> wrong; wrong[0].'), []);
+    assert.deepEqual(labels('using System; struct Span<T> { public T Own; } Span<int> custom; custom.'), ['Own']);
+    const create = source + 'new Spa';
+    assert.equal(complete(create, create.length)[0].detail, 'Span<byte>()');
+    const invalid = source + 'new Span<int>(';
+    assert.equal(signatureHelp(invalid, invalid.length), null);
+    for (const [use, signature] of [
+        ['new Span<byte>(data)', 'Span<byte>(byte[] array)'],
+        ['new Span<byte>(data, 1, 2)', 'Span<byte>(byte[] array, int start, int length)'],
+        ['work[0]', 'byte this[int index]'],
+        ['work.Slice(1)', 'Span<byte> Slice(int start)'],
+        ['work.Slice(0, 1)', 'Span<byte> Slice(int start, int length)'],
+        ['work.Slice(1).Fill(42)', 'void Fill(byte value)'],
+        ['work.Clear()', 'void Clear()'],
+        ['work.CopyTo(work.Slice(1))', 'void CopyTo(Span<byte> destination)'],
+        ['watch.Slice(2).TryCopyTo(work)', 'bool TryCopyTo(Span<byte> destination)']
+    ]) {
+        const code = source + use;
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info?.signatures[info.activeSignature].label, signature, use);
+    }
+    const call = source + 'work.Slice(0, 1).Fill(42)';
+    const pos = call.lastIndexOf('Fill');
+    assert.equal(hover(call, pos), 'void Fill(byte value)');
+    const target = await location(definition(call, pos), call, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'System.txt');
+    assert.match((await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line], /void Fill\(T value\)/);
+});
+
+test('byte array AsSpan binds only with System and navigates to the selected overload', async () => {
+    const source = 'using System; byte[] data = [1, 2]; ';
+    assert.deepEqual(labels('byte[] data; data.'), arrayMembers);
+    assert.deepEqual(labels('using System; int[] other; other.'), arrayMembers);
+    assert.deepEqual(labels('using System; byte[,] grid; grid.'), arrayMembers);
+    assert.deepEqual(labels('using System; struct Byte {} Byte[] other; other.'), arrayMembers);
+    assert.deepEqual(labels('using System; MemoryExt'), []);
+    assert.deepEqual(labels('namespace System.Sensors; byte[] data; data.'), [...arrayMembers, 'AsSpan']);
+    for (const type of ['byte', 'Byte', 'System.Byte']) {
+        assert.deepEqual(labels('using System; ' + type + '[] other; other.'), [...arrayMembers, 'AsSpan']);
+    }
+    assert.deepEqual(labels(source + 'data.AsSpan(1).'), labels(source + 'Span<byte>.Empty.'));
+    assert.deepEqual(labels(source + 'var part = data.AsSpan(0, 2); part[0].'), ['ToString']);
+    for (const [args, params] of [['', ''], ['1', 'int start'], ['0, 2', 'int start, int length']]) {
+        const call = source + 'data.AsSpan(' + args + ')';
+        const info = signatureHelp(call, call.length - 1);
+        const signature = 'Span<byte> AsSpan(' + params + ')';
+        assert.equal(info?.signatures[info.activeSignature].label, signature);
+        const pos = call.lastIndexOf('AsSpan');
+        assert.equal(hover(call, pos), signature);
+        const target = await location(definition(call, pos), call, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'System.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.endsWith('AsSpan(this byte[] array' + (params && ', ' + params) + ');'), line);
+    }
 });

@@ -190,7 +190,13 @@ fn compile(clang: &mut Command) -> Result<()> {
     Ok(())
 }
 
-pub fn build(project: &Project, ir: &str, release: bool, features: Runtime) -> Result<PathBuf> {
+pub fn build(
+    project: &Project,
+    ir: &str,
+    release: bool,
+    features: Runtime,
+    header: Option<&str>,
+) -> Result<PathBuf> {
     let profile = if release { "Release" } else { "Debug" };
     let obj = project.directory.join("obj").join(profile);
     let bin = project.directory.join("bin").join(profile);
@@ -204,13 +210,27 @@ pub fn build(project: &Project, ir: &str, release: bool, features: Runtime) -> R
     let name = format!("{}{}", project.name, env::consts::EXE_SUFFIX);
     let executable = bin.join(&name);
     let staged = work.path().join(name);
+    // Keep the include directory private to this invocation. An unrelated
+    // build must never race us to replace the prototypes used by Clang.
+    let include = if let Some(text) = header {
+        let dir = tempdir_in(&obj)?;
+        fs::write(dir.path().join("csxx.h"), text)?;
+        Some(dir)
+    } else {
+        None
+    };
     link(
         ll.path(),
         &staged,
         release,
         &project.native_sources,
         features,
-        compile,
+        |command| {
+            if let Some(dir) = &include {
+                command.arg("-I").arg(dir.path());
+            }
+            compile(command)
+        },
     )?;
     if cfg!(target_os = "macos") && !release {
         // Clang runs dsymutil before discarding its temporary object files.
@@ -221,6 +241,12 @@ pub fn build(project: &Project, ir: &str, release: bool, features: Runtime) -> R
         if symbols.is_dir() {
             install_symbols(&symbols, &bin.join(bundle))?;
         }
+    }
+    if let Some(dir) = include {
+        fs::rename(
+            dir.path().join("csxx.h"),
+            obj.join(format!("{}.h", project.name)),
+        )?;
     }
     ll.persist(obj.join(format!("{}.ll", project.name)))?;
     fs::rename(staged, &executable)?;
@@ -351,6 +377,28 @@ impl ToolInfo {
             println!("{name} unavailable ({impact}): {error}");
         }
     }
+}
+
+/// Link and run only compiler-generated layout code in an isolated directory.
+/// Project inputs (including NativeCompile files and project names) never
+/// enter this command or its include path.
+pub(super) fn probe_layout(ir: &str, c: &str) -> Result<String> {
+    let work = tempdir()?;
+    let root = work.path();
+    fs::write(root.join("layout.ll"), ir)?;
+    fs::write(root.join("layout.c"), c)?;
+    let name = format!("layout{}", env::consts::EXE_SUFFIX);
+    let clang = selected_path(&tool("CSXX_CLANG", "clang"));
+    probe(Command::new(clang).current_dir(root).args([
+        "-Wno-override-module",
+        "-std=c11",
+        "layout.ll",
+        "layout.c",
+        "-o",
+        &name,
+    ]))
+    .context("compiling the C and LLVM ABI probe with Clang 15+ (set CSXX_CLANG to its path)")?;
+    probe(Command::new(root.join(name)).current_dir(root)).context("running the host ABI probe")
 }
 
 fn check_headers() -> Result<()> {

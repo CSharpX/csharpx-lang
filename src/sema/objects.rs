@@ -234,6 +234,17 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
+        if name == "AsSpan" && matches!(&receiver.ty, Type::Array(item) if **item == Byte) {
+            let view =
+                spans::array_view(receiver, Type::Struct(crate::stdlib::WRITABLE_VIEW.into()));
+            return match args.len() {
+                0 => Ok(view),
+                1 | 2 => self.slice_view(loc, view, "Slice", args),
+                _ => {
+                    bail!("{loc}: error CSXX2028: byte[].AsSpan expects zero, one or two arguments")
+                }
+            };
+        }
         if receiver.ty.byte_view() {
             return self.slice_view(loc, receiver, name, args);
         }

@@ -18,7 +18,9 @@ def verify_sdk(path, host):
     exe = "csxx.exe" if host == "windows" else "csxx"
     with ZipFile(path) as archive:
         for file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "examples/Hello/Program.csxx",
-                     "examples/StoreApi/Program.csxx", "docs/memory.md", "Cargo.lock"):
+                     "examples/StoreApi/Program.csxx", "examples/PacketEditor/Program.csxx",
+                     "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
+                     "docs/memory.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
             if not data or (file != "THIRD-PARTY-NOTICES.md" and data != (ROOT / file).read_bytes()):
                 raise ValueError(f"Unexpected {file} in {path}")

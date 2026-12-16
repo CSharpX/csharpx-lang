@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.20 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.21 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -55,7 +55,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | [`byte`](byte.md) | `i8` | Unsigned extension and a one-byte array stride |
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
 | [`uint`, `ulong`](numerics.md) | `i32`, `i64` | Zero extension, unsigned comparisons, division, remainder and checked arithmetic intrinsics |
-| [`ReadOnlySpan<byte>`](byte-views.md) | Named aggregate | GC-traced array, 32-bit start and count. The private layout cannot escape through user fields or calls to native code. |
+| [Byte views](byte-views.md) | `%csxx.span` | Traced array owner or null, 32-bit start and count, untraced 64-bit address. Slices share the stable address. Stack storage is confined to a synchronous frame. |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
 | `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
 | Arrays | `ptr` | Reference identity, checked indexing, zero-filled elements with target-dependent stride |
@@ -166,11 +166,11 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.20 preview is an implementation milestone. The last column records work that remains open.
+The 0.21 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, checked arithmetic, unsigned integers, read-only byte views, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, checked arithmetic, unsigned integers, byte views and bounded stack buffers, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
@@ -178,7 +178,7 @@ The 0.20 preview is an implementation milestone. The last column records work th
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
 | Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |
-| Memory and C interoperability | [Tracing GC](memory.md), scoped scalar pointers and statically linked C calls | Longer [soak runs](soak.md), native buffers and ABI validation |
+| Memory and C interoperability | [Tracing GC](memory.md), scoped scalar pointers, linked C calls, [headers and layout checks](native-abi.md) | Longer [soak runs](soak.md), native buffers and by-value struct calling conventions |
 | Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
 | Reuse and libraries | Namespaces, generic method inference, constraints, variance, generic virtual dispatch and source libraries | More contextual overloads and additional constraint forms |
 | Functions and queries | Named and multicast delegates, closures, worker lambdas, deferred LINQ, hash grouping, joins and multi-key sorting | Events, general async delegates and asynchronous streams |

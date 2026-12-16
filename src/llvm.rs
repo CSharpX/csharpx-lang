@@ -15,6 +15,7 @@ mod library;
 mod numbers;
 mod objects;
 mod shared;
+mod spans;
 mod tasks;
 
 pub fn emit(program: &Program, debug: bool) -> String {
@@ -53,17 +54,13 @@ pub fn emit(program: &Program, debug: bool) -> String {
             s.name.clone(),
             s.fields.iter().map(|(_, t, _)| t.clone()).collect(),
         );
-        let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
-        if fields.is_empty() {
-            fields.push("i8".to_owned());
+        if Type::Struct(s.name.clone()).byte_view() {
+            // Both closed view types lower to %csxx.span. Their different
+            // write permissions are enforced before code generation.
+            spans::validate_layout(s);
+        } else {
+            writeln!(ir.globals, "{}", struct_declaration(s)).unwrap();
         }
-        writeln!(
-            ir.globals,
-            "{} = type {{ {} }}",
-            ty(&Type::Struct(s.name.clone())),
-            fields.join(", ")
-        )
-        .unwrap();
     }
     for (id, f) in program.functions.iter().enumerate() {
         if let Some(name) = &f.external {
@@ -136,7 +133,20 @@ entry:{faults}
     )
 }
 
-fn ty(t: &Type) -> String {
+// The standalone C ABI probe must use exactly the same LLVM record type.
+pub(super) fn struct_declaration(s: &crate::ast::Struct) -> String {
+    let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
+    if fields.is_empty() {
+        fields.push("i8".to_owned());
+    }
+    format!(
+        "{} = type {{ {} }}",
+        ty(&Type::Struct(s.name.clone())),
+        fields.join(", ")
+    )
+}
+
+pub(super) fn ty(t: &Type) -> String {
     match t {
         Type::Void => "void",
         Type::Bool => "i1",
@@ -155,6 +165,7 @@ fn ty(t: &Type) -> String {
         Type::Annotated(_) | Type::Generic(..) => {
             unreachable!("generic types must be specialized before lowering")
         }
+        Type::Struct(_) if t.byte_view() => "%csxx.span",
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
         | Type::Matrix(_)
@@ -212,6 +223,7 @@ struct Emitter {
     externals: HashMap<usize, String>,
     globals: String,
     code: String,
+    stack_slots: String,
     debug: debug::DebugInfo,
     gc: gc::Collector,
     exceptions: exceptions::Exceptions,
@@ -262,6 +274,9 @@ impl Emitter {
         };
         let attr = if self.gc.suspends(id) {
             " presplitcoroutine"
+        } else if function.separate_frame {
+            // Keep bounded stack storage out of the coroutine frame.
+            " noinline"
         } else {
             ""
         };
@@ -299,6 +314,10 @@ impl Emitter {
         self.finish_exceptions(&function.ret);
         self.finish_coroutine();
         self.finish_frame(entry);
+        if !self.stack_slots.is_empty() {
+            self.code.insert_str(entry, &self.stack_slots);
+            self.stack_slots.clear();
+        }
         self.code.push_str("}\n");
     }
 
@@ -634,6 +653,8 @@ impl Emitter {
                 }
                 if op.is_none()
                     && let ExprKind::Index(array, index) = &target.kind
+                    // A span indexer acquires the checked address before the RHS.
+                    && !array.ty.byte_view()
                 {
                     let base = self.expr(array);
                     let ix = self.expr(index);
@@ -778,7 +799,11 @@ impl Emitter {
             ExprKind::Index(array, index) => {
                 let base = self.expr(array);
                 let ix = self.expr(index);
-                self.array_slot(&base, &ix, &target.ty)
+                if array.ty.byte_view() {
+                    self.span_slot(&base, &ix)
+                } else {
+                    self.array_slot(&base, &ix, &target.ty)
+                }
             }
             _ => unreachable!("assignment target checked during binding"),
         }

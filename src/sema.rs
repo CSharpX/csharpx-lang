@@ -227,10 +227,7 @@ pub fn check(
         symbols.entry(key).or_default().push((index, m));
         if m.external {
             ensure!(
-                m.name.is_ascii()
-                    && !m.name.starts_with("csxx_")
-                    && m.name != "main"
-                    && externals.insert(&m.name),
+                crate::native_abi::valid_symbol(&m.name) && externals.insert(&m.name),
                 "{}: error CSXX2011: invalid, reserved or duplicate native symbol '{}'",
                 m.loc,
                 m.name
@@ -271,6 +268,14 @@ pub fn check(
         return Err(pending.into());
     }
     functions.extend(wrappers);
+    if layouts.contains_key(crate::stdlib::BYTE_VIEW) {
+        for (i, def) in definitions.iter().enumerate() {
+            let id = functions.len();
+            if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id)? {
+                functions.push(helper);
+            }
+        }
+    }
     match mode {
         Mode::Validation => {}
         Mode::Tests(files) => {
@@ -338,6 +343,7 @@ struct Checker<'a> {
     locals: Vec<Type>,
     scopes: Vec<Scope>,
     loop_depth: usize,
+    stack_budget: spans::StackBudget,
     unsafe_depth: usize,
     overflow: Overflow,
     tracked: Vec<(usize, Loc, String)>,
@@ -366,6 +372,7 @@ impl<'a> Checker<'a> {
             locals: vec![],
             scopes: vec![Scope::default()],
             loop_depth: 0,
+            stack_budget: spans::StackBudget::default(),
             unsafe_depth: 0,
             overflow: Overflow::Default,
             tracked: vec![],
@@ -400,11 +407,6 @@ impl<'a> Checker<'a> {
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
-        if layouts.contains_key(crate::stdlib::BYTE_VIEW)
-            && (method.is_async || def.class.is_empty())
-        {
-            spans::validate_suspension(method, &checker.locals, &mut body)?;
-        }
         let name = if def.class.is_empty() {
             "Program.Main".to_owned()
         } else {
@@ -413,6 +415,7 @@ impl<'a> Checker<'a> {
         let function = Function {
             source: Some((name, method.loc.clone())),
             external: method.external.then(|| method.name.clone()),
+            separate_frame: false,
             ret: method.result().clone(),
             param_count: method.params.len() + usize::from(method.instance),
             locals: checker.locals,
@@ -542,7 +545,11 @@ impl<'a> Checker<'a> {
                 block
             }
             S::Local(ty, name, value) | S::Using(ty, name, value, _) => {
+                let initializer = &value.loc;
                 let value = match ty {
+                    Some(ty) if ty.byte_view() && matches!(value.kind, A::StackAlloc(..)) => {
+                        self.stack_bytes(value, ty.clone())?
+                    }
                     Some(ty) if matches!(value.kind, A::Default(None)) => {
                         self.value_as(value, ty.clone())?
                     }
@@ -577,7 +584,11 @@ impl<'a> Checker<'a> {
                     );
                     self.readonly.insert(id, "using resource");
                 }
-                Stmt::Expr(store(id, self.convert(loc, value, ty)?))
+                let value = self.convert(loc, value, ty)?;
+                if value.ty.byte_view() {
+                    self.stack_budget.initialize(id, initializer, &value);
+                }
+                Stmt::Expr(store(id, value))
             }
             S::Expr(expr) => Stmt::Expr(self.statement_expr(expr)?),
             S::If(cond, yes, no) => {
@@ -626,6 +637,19 @@ impl<'a> Checker<'a> {
                     value.is_some() == (ret != Void),
                     "{loc}: error CSXX2004: return does not match '{ret}'"
                 );
+                if ret.byte_view()
+                    && self.definition.class != crate::stdlib::BYTE_VIEW_OPS
+                    && let Some(v) = value
+                {
+                    if matches!(v.kind, A::StackAlloc(..)) {
+                        bail!(
+                            "{loc}: error CSXX2028: returning a stack-backed span would escape the method\n  origin: stackalloc at {}\n  help: pass a destination buffer from the caller",
+                            v.loc
+                        );
+                    }
+                    let result = self.value_as(v, ret.clone())?;
+                    return Err(self.stack_budget.return_error(&v.loc, &result));
+                }
                 Stmt::Return(value.as_ref().map(|v| self.value_as(v, ret)).transpose()?)
             }
             S::Break | S::Continue => {
@@ -693,6 +717,9 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, node: &ast::Expr) -> Result<Expr> {
         let loc = &node.loc;
         match &node.kind {
+            A::StackAlloc(..) => bail!(
+                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<byte> or ReadOnlySpan<byte> local initializer"
+            ),
             A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
             A::Cast(ty, value) if ty.byte_view() => self.value_as(value, ty.clone()),
             A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone(), self.overflow),
@@ -847,6 +874,7 @@ impl<'a> Checker<'a> {
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
                 }
                 let receiver = self.expr(base)?;
+                spans::check_extension(loc, &receiver.ty, name, node.qualifier.as_ref())?;
                 self.invoke(
                     loc,
                     receiver,
@@ -940,6 +968,9 @@ impl<'a> Checker<'a> {
                         "{loc}: error CSXX2007: ??= requires reference storage"
                     );
                     let value = self.value_as(rhs, target.ty.clone())?;
+                    if target.ty.byte_view() {
+                        self.stack_budget.check_store(loc, &target, &value)?;
+                    }
                     Ok(assign(
                         target,
                         (op == "??=").then(|| "??".into()),
@@ -1022,6 +1053,7 @@ impl<'a> Checker<'a> {
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );
+            spans::check_extension(loc, &receiver.ty, method, qualifier)?;
             return self.invoke(loc, receiver, method, args, false, type_args);
         }
         ensure!(

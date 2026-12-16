@@ -8,7 +8,7 @@ pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
         ty.byte_view() || !ty.contains_byte_view(),
-        "{loc}: error CSXX2028: ReadOnlySpan<byte> cannot be stored in arrays, tasks or indirect storage"
+        "{loc}: error CSXX2028: '{ty}' cannot be stored in arrays, tasks or indirect storage"
     );
     match ty {
         Void | Null | Type::Annotated(_) | Type::Generic(..) => {
@@ -63,7 +63,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
             );
             ensure!(
                 !ty.byte_view(),
-                "{loc}: error CSXX2028: a field cannot store or capture a ReadOnlySpan<byte>"
+                "{loc}: error CSXX2028: a field cannot store or capture '{ty}'"
             );
             validate(loc, ty, &layouts)?;
         }
@@ -200,9 +200,9 @@ impl Checker<'_> {
         if ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
             ensure!(
                 fields.is_empty(),
-                "{loc}: error CSXX2028: ReadOnlySpan<byte> has no writable fields"
+                "{loc}: error CSXX2028: '{ty}' has no writable fields"
             );
-            return self.construct_view(loc, args);
+            return self.construct_view(loc, ty, args);
         }
         if stdlib::is_pair(name) {
             ensure!(
@@ -280,7 +280,7 @@ impl Checker<'_> {
         );
         ensure!(
             !element.byte_view(),
-            "{loc}: error CSXX2028: arrays cannot contain ReadOnlySpan<byte>"
+            "{loc}: error CSXX2028: arrays cannot contain '{element}'"
         );
         self.validate_type(loc, &element)?;
         let values = values
@@ -333,7 +333,7 @@ impl Checker<'_> {
         let base = self.expr(base)?;
         if base.ty.byte_view() {
             let index = self.value_as(index, Int)?;
-            return self.view_call(loc, "Read", vec![base, index]);
+            return Ok(spans::index(base, index));
         }
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
@@ -383,12 +383,9 @@ impl Checker<'_> {
 
     pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
         let target = self.expr(expr)?;
-        if let E::Call(index, _) = &target.kind
-            && let Some([(read, _)]) = self
-                .symbols
-                .get(&(stdlib::BYTE_VIEW_OPS, "Read"))
-                .map(Vec::as_slice)
-            && read == index
+        if let E::Index(base, _) = &target.kind
+            && base.ty.byte_view()
+            && !base.ty.writable_view()
         {
             bail!(
                 "{}: error CSXX2028: a ReadOnlySpan<byte> index is read-only",
@@ -404,7 +401,7 @@ impl Checker<'_> {
         while let E::Field(object, _) = &base.kind {
             ensure!(
                 !object.ty.byte_view(),
-                "{}: error CSXX2028: ReadOnlySpan<byte> properties are read-only",
+                "{}: error CSXX2028: byte view properties are read-only",
                 expr.loc
             );
             ensure!(
@@ -471,7 +468,7 @@ impl Checker<'_> {
         let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
         let (item, first, cond, step) = match &ty_source {
             ty if ty.byte_view() => {
-                let item = self.view_call(loc, "Read", vec![receiver(), index()])?;
+                let item = spans::index(receiver(), index());
                 let length = self.view_property(loc, receiver(), "Length")?;
                 indexed(item, length)?
             }
@@ -518,7 +515,7 @@ impl Checker<'_> {
                 (item, -1, cond, None)
             }
             _ => bail!(
-                "{loc}: error CSXX2010: foreach requires an array, ReadOnlySpan<byte> or an iterable collection"
+                "{loc}: error CSXX2010: foreach requires an array, byte view or iterable collection"
             ),
         };
         self.scopes.push(Scope::default());

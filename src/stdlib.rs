@@ -4,6 +4,8 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const SPAN: &str = "System.Span";
+pub const WRITABLE_VIEW: &str = "System.Span<byte>";
 pub const READONLY_SPAN: &str = "System.ReadOnlySpan";
 pub const BYTE_VIEW: &str = "System.ReadOnlySpan<byte>";
 // '#' cannot appear in a source identifier.
@@ -93,6 +95,7 @@ pub fn types() -> HashSet<String> {
         "System.Int32",
         "System.Int64",
         READONLY_SPAN,
+        SPAN,
         FILE_MODE,
         DISPOSABLE,
         ASYNC_DISPOSABLE,
@@ -358,10 +361,10 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/BlockingCollection.csxx"),
         ),
     ] {
+        let views = required.contains(READONLY_SPAN) || required.contains(SPAN);
         if !(required.contains(name)
-            || name == EXCEPTION
-                && (required.contains(READONLY_SPAN)
-                    || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
+            || name == READONLY_SPAN && views
+            || name == EXCEPTION && (views || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)

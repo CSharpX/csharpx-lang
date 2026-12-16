@@ -1,0 +1,3 @@
+using System;
+
+var data = new Span<byte>[1];

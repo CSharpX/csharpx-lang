@@ -1,0 +1,6 @@
+using System;
+
+class Container
+{
+    public Span<byte> Buffer;
+}

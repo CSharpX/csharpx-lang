@@ -283,6 +283,10 @@ impl<'a> Rewrite<'a> {
                 self.expr(a)?;
                 self.expr(b)?;
             }
+            E::StackAlloc(element, count) => {
+                self.ty(loc, element)?;
+                self.expr(count)?;
+            }
             E::NewArray(ty, size, values) => {
                 if let Some(t) = ty {
                     self.ty(loc, t)?;
@@ -372,7 +376,7 @@ impl<'a> Rewrite<'a> {
                         bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
                     }
                     Some(Qualifier::Collection) => unreachable!("collection cannot qualify a call"),
-                    Some(Qualifier::Value) => {
+                    Some(Qualifier::Value | Qualifier::SpanExtension) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
                             for ty in types {
                                 self.ty(loc, ty)?;

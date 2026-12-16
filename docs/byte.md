@@ -37,7 +37,7 @@ This prints `386`, `130`, `True` and `255`, each on its own line. The explicit c
 
 Struct fields, generic methods, collections, task results and array elements preserve the byte type. Worker tasks can share a byte array. Individual loads and stores of shared elements use one-byte atomics. A compound update such as `buffer[i]++` still performs a separate load and store. Use disjoint ranges or explicit synchronization to coordinate writers. Wait for worker completion before consuming a complete buffer.
 
-The current subset omits `sbyte`, byte-backed enum declarations, writable `Span<T>`, byte parameters in native imports, custom format strings and culture-specific parsing. An explicit integral cast between an existing enum and a byte is supported. Use [read-only byte views](byte-views.md) to inspect a buffer without copying its payload.
+The current subset omits `sbyte`, byte-backed enum declarations, spans over other element types, byte parameters in native imports, custom format strings and culture-specific parsing. An explicit integral cast between an existing enum and a byte is supported. Use [read-only and writable byte views](byte-views.md) to inspect or edit a buffer without copying its payload.
 
 ## Verification
 

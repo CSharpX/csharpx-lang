@@ -1,0 +1,5 @@
+using System;
+
+Span<byte> data = stackalloc byte[8];
+Func<int> later = () => data.Length;
+Console.WriteLine(later());

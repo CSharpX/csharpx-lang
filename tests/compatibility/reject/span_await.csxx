@@ -1,0 +1,6 @@
+using System;
+using System.Threading.Tasks;
+
+Span<byte> data = stackalloc byte[8];
+await Task.Delay(1);
+Console.WriteLine(data.Length);

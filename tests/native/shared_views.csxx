@@ -1,0 +1,94 @@
+using System;
+using System.Threading.Tasks;
+
+await Task.Delay(1);
+Console.WriteLine(Views.Run());
+
+static class Views
+{
+    // No local array holds these owners while an index, RHS or destination
+    // allocates. The in-flight view must keep the array alive at every poll.
+    private static byte[] Temporary()
+    {
+        byte[] data = new byte[65536];
+        data[0] = 41;
+        return data;
+    }
+
+    private static byte Pressure(int value)
+    {
+        for (int i = 0; i < 16; i++)
+        {
+            byte[] trash = new byte[65536];
+            if (trash[0] != 0) throw new Exception("Unexpected byte in a new array.");
+        }
+        return (byte)(value + 1);
+    }
+
+    private static bool Live()
+    {
+        if (new Span<byte>(Temporary())[Pressure(0) - 1] != 41) return false;
+        Span<byte> view = Temporary();
+        if ((view[0] += Pressure((view = default).Length)) != 42) return false;
+        Span<byte> destination = stackalloc byte[1];
+        new ReadOnlySpan<byte>(Temporary()).Slice(0, 1).CopyTo(destination.Slice(Pressure(0) - 1));
+        return destination[0] == 41;
+    }
+
+    public static int Run()
+    {
+        if (!Live()) return -9;
+        // Construct a view before the array becomes shared. The original
+        // payload must stay in place while the owner gains worker proxies.
+        byte[] data = new byte[1025];
+        Span<byte> before = data;
+        byte[] alias = data;
+        before[0] = 42;
+        var task = Task.Run(() => Views.Worker(data, alias));
+        Span<byte> local = stackalloc byte[256];
+        for (int j = 0; j < 300; j++)
+        {
+            local.Fill((byte)j);
+            local.CopyTo(before.Slice(512));
+            before.Slice(512, 256).CopyTo(before.Slice(513));
+            before.Slice(513, 256).CopyTo(before.Slice(512));
+            // Both threads touch bytes 769..1024 concurrently. Only the
+            // disjoint portions have a deterministic value to assert.
+            before.Slice(769).Fill((byte)j);
+            before[1024] = (byte)(j + 1);
+            before.Slice(769).CopyTo(local);
+            byte[] trash = new byte[32768];
+            if (trash[0] != 0 || before[512] != (byte)j || before[768] != (byte)j)
+                throw new Exception("Unexpected change in the caller's region.");
+        }
+        int code = task.Result;
+        if (code != 42 || before[511] != 254) return -5;
+        return code;
+    }
+
+    public static int Worker(byte[] data, byte[] alias)
+    {
+        // Two captured arrays give this worker separate GC headers for
+        // the same backing allocation. Copy in both overlap directions.
+        Span<byte> a = data;
+        Span<byte> b = alias;
+        int result = a[0];
+        Span<byte> local = stackalloc byte[512];
+        for (int j = 0; j < 300; j++)
+        {
+            for (int i = 0; i < 512; i++) local[i] = (byte)i;
+            local.CopyTo(b);
+            a.Slice(0, 511).CopyTo(b.Slice(1));
+            for (int i = 1; i < 512; i++) if (a[i] != (byte)(i - 1)) return -1;
+            b.Slice(1, 511).CopyTo(a);
+            for (int i = 0; i < 511; i++) if (a[i] != (byte)i) return -2;
+            b.Slice(769).Fill(5);
+            a.Slice(769).CopyTo(local);
+            b.Slice(769, 255).CopyTo(a.Slice(770));
+            a[1024] = 7;
+            byte[] trash = new byte[32768];
+            if (trash[0] != 0 || !a.Slice(510, 2).TryCopyTo(b.Slice(0, 2))) return -3;
+        }
+        return result;
+    }
+}

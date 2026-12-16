@@ -18,7 +18,7 @@ const declarations = new RegExp(
     String.raw`(?<params>${generic})?\s*\((?<args>[^();{}]*)\)\s*;`, 'gu');
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
-const reserved = new Set(('using namespace new return if else for foreach while in break continue ref out checked unchecked ' +
+const reserved = new Set(('using namespace new stackalloc return if else for foreach while in break continue ref out checked unchecked ' +
     'try catch finally throw await switch case default do is delegate from where select group by orderby ascending descending let join on equals into').split(' '));
 
 // Keep a quote as the receiver token for a string. Inside an interpolation,

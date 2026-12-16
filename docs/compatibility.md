@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.20
+# C# source compatibility in CSharpX 0.21
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -19,7 +19,8 @@ if the whole range must represent a single point in time.
 | Programs | Top-level statements or a static `Main` with optional `string[]`, positional calls, blocks, loops including `do`, switch statements and expressions, early exits | One entry point. Switch expressions need a final discard arm. Local functions and records are outside the subset. |
 | Values | `bool`, [`byte`](byte.md), signed `int` and `long`, [`uint` and `ulong`](numerics.md), `float`, `double`, `string`, structs, vectors and rectangular `T[,]` arrays | No `decimal`, `short`, `ushort`, `sbyte`, boxing, nullable value types, jagged arrays or rank above two. Reference annotations do not provide nullability warnings. Struct copies preserve references in their fields. |
 | Expressions | Left-to-right evaluation, short-circuit logic, `?:`, `??`, `??=`, conditional access, literal and relational patterns, `checked` and `unchecked` expressions and blocks | Integer division, remainder, indexing and null access have [catchable checks](runtime-faults.md). The default checks integer constants and wraps runtime addition, subtraction and multiplication. |
-| [Byte views](byte-views.md) | Synchronous `ReadOnlySpan<byte>` locals, by-value parameters, slicing, indexing and iteration over a `byte[]` | No view returns, storage in fields, capture, async use, writable spans, stack allocation or non-byte elements. |
+| [Byte views](byte-views.md) | `Span<byte>`, `ReadOnlySpan<byte>`, `byte[].AsSpan`, checked slices, indexing, iteration, fill and overlapping copies | No view returns, fields, capture, elements by reference, cross-suspension use or other element types. A restricted prefix before the first await is supported. |
+| Stack storage | Explicit local view initialized with `stackalloc byte[N]` | Constant lengths up to 16 KiB per site. A method has a 32 KiB aligned budget and at most 64 sites. No loop bodies, initializers with elements or pointer form. |
 | Text | Ordinal equality, interpolation without format or alignment clauses, concatenation, embedded NUL, UTF-16 `Length` and substring indexes | Storage is UTF-8. Unpaired surrogates and slices splitting a surrogate pair are rejected. No culture-sensitive formatting contract. |
 | Objects | Single class inheritance, constructors, access checks, auto-properties, abstract and virtual methods, interfaces | No custom accessors, interface inheritance, arbitrary static fields, reflection or dynamic binding. `internal` covers the compiled source graph. |
 | Methods | Overloads, numeric widening, `ref` and `out` parameters and definite assignment | The supported overload rules are in the [language guide](language.md#overloads). [Generic inference](generic-inference.md) covers constrained methods, virtual dispatch and invariant interface methods. Some contextual overloads still require explicit types. Variance applies to supported reference arguments. |
@@ -36,7 +37,7 @@ if the whole range must represent a single point in time.
 | [Streams and disposal](streams.md) | `MemoryStream`, `FileMode`, synchronous and async transfers, `using` and [`await using`](async-disposal.md) | Seekable streams only. An async operation reserves the stream. `DisposeAsync` returns `Task`. No `ValueTask`, pattern-only disposal or disposable value types. |
 | [Task composition](task-composition.md) | `WhenAll`, `WhenAny`, input snapshots, repeated waits and `Task<T>` to `Task` conversion | No mutable task array covariance, spans or `AggregateException`. `WhenAll` selects one failure in input order with fault priority over cancellation. |
 | Tasks | Static `async Task` and `async Task<T>` methods, top-level `await`, named static `Task.Run` targets and [worker closures](tasks.md#worker-closures), cooperative cancellation and explicit waits | Jobs queue the entire body on isolated heaps. `await` releases the worker while pending. Top-level code resumes on the initial thread. Explicit waits are synchronous. `CancellationToken` is a sealed wrapper around shared native cancellation state. Live captures use native storage for scalar data. No arbitrary cross-heap references. See [tasks](tasks.md). |
-| Native interop | Scoped scalar pointers in unsafe blocks, statically linked C functions with numeric parameters | No CLR marshaling, dynamic assembly loading or implicit ABI verification. See [storage and native calls](language.md#storage-and-native-calls). |
+| [Native interop](native-abi.md) | Scoped scalar pointers in unsafe blocks, linked numeric C functions, generated prototypes and host layout checks | C definitions need to include `<csxx.h>` for prototype checks. No struct or pointer arguments, managed marshaling or dynamic library loading. |
 
 ## Check a program
 
@@ -47,6 +48,7 @@ to interpret failures.
 | Input | Diagnostic | Supported approach |
 | --- | --- | --- |
 | `uint x = checked(uint.MaxValue + 1u);` | `CSXX2009` for a constant overflow | Use `unchecked` for intentional wrapping or validate a runtime input. |
+| `Span<byte> s = stackalloc byte[n];` with runtime `n` | `CSXX2029` for unsupported stack allocation | Use a bounded constant or allocate an array. |
 | `static ReadOnlySpan<byte> Leak(byte[] b) => b;` | `CSXX2028` for an escaping view | Return the array and construct a view in the caller. |
 | `Func<int> f = static () => x;` | `CSXX2025` for a static capture | Use an ordinary lambda to capture the local in the same job. |
 | `intArray.First<string>()` | `CSXX2026` for the inconsistent source type | Use `intArray.First()` to infer the element type. |

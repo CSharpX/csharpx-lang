@@ -147,6 +147,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             op.starts_with("checked") || matches!(op.as_str(), "/" | "%")
         }
         Builtin(Op::ScalarText, args) => args.len() == 2,
+        Builtin(Op::ViewCopy, _) => e.ty == Type::Void,
         Builtin(op, _) => matches!(
             op,
             Op::Spawn(_)

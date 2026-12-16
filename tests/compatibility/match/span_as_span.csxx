@@ -1,0 +1,21 @@
+using System;
+
+byte[] data = [1, 2, 3, 4];
+var all = data.AsSpan();
+int i = 0;
+var head = data.AsSpan(i++, ++i);
+head.Fill(42);
+data.AsSpan(1).CopyTo(all);
+Console.WriteLine($"{i} {data[0]} {data[1]} {data[2]} {data[3]}");
+Console.WriteLine(data.AsSpan(data.Length).IsEmpty);
+ReadOnlySpan<byte> watch = data.AsSpan(1, 2);
+data[2] = 5;
+Console.WriteLine(watch[1]);
+byte[] missing = null;
+Console.WriteLine(missing.AsSpan().Length);
+Console.WriteLine(missing.AsSpan(0).Length);
+Console.WriteLine(missing.AsSpan(0, 0).Length);
+try { missing.AsSpan(1).Clear(); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("null range"); }
+try { data.AsSpan(2, int.MaxValue).Clear(); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("overflow"); }

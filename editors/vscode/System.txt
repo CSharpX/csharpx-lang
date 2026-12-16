@@ -87,6 +87,34 @@ public struct ReadOnlySpan<T>
     public T this[int index] { get; }
     public ReadOnlySpan<T> Slice(int start);
     public ReadOnlySpan<T> Slice(int start, int length);
+    public void CopyTo(Span<T> destination);
+    public bool TryCopyTo(Span<T> destination);
+}
+
+// Only byte elements are supported.
+public struct Span<T>
+{
+    public Span();
+    public Span(T[] array);
+    public Span(T[] array, int start, int length);
+    public static Span<T> Empty { get; }
+    public int Length { get; }
+    public bool IsEmpty { get; }
+    public T this[int index] { get; set; }
+    public Span<T> Slice(int start);
+    public Span<T> Slice(int start, int length);
+    public void CopyTo(Span<T> destination);
+    public bool TryCopyTo(Span<T> destination);
+    public void Fill(T value);
+    public void Clear();
+}
+
+// Exposed only as instance calls on byte arrays with using System.
+public static class MemoryExtensions
+{
+    public static Span<byte> AsSpan(this byte[] array);
+    public static Span<byte> AsSpan(this byte[] array, int start);
+    public static Span<byte> AsSpan(this byte[] array, int start, int length);
 }
 
 public class Exception

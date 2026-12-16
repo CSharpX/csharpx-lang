@@ -144,6 +144,7 @@ def main():
                 ("StoreApi", None),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
+                ("shared_views", b"42\n"),
             ]:
                 verify_generated(args, sources, Path(directory), flags, env, name, expected)
     print("Native heap, listener and task checks passed")

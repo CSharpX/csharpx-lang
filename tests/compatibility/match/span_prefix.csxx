@@ -1,0 +1,19 @@
+using System;
+using System.Threading.Tasks;
+
+int answer = await Prefix.ReadAsync(40);
+Console.WriteLine(answer);
+
+static class Prefix
+{
+    public static async Task<int> ReadAsync(int value)
+    {
+        Span<byte> work = stackalloc byte[4];
+        var pair = work.Slice(1, 2);
+        pair[0] = (byte)value;
+        pair[1] = 2;
+        int sum = pair[0] + pair[1];
+        await Task.Delay(1);
+        return sum;
+    }
+}

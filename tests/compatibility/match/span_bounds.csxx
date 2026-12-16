@@ -1,0 +1,25 @@
+using System;
+
+byte[] missing = null;
+Span<byte> a = missing;
+Span<byte> b = default;
+Span<byte> c = new Span<byte>(null, 0, 0);
+Console.WriteLine($"{a.IsEmpty} {b.IsEmpty} {c.IsEmpty} {Span<byte>.Empty.Length}");
+b.Fill(5);
+a.Clear();
+a.CopyTo(c);
+Console.WriteLine(Span<byte>.Empty.TryCopyTo(default));
+Console.WriteLine(new Span<byte>().IsEmpty);
+int errors = 0;
+Span<byte> bytes = stackalloc byte[2];
+bytes.Fill(7);
+try { a[0] = 9; } catch (IndexOutOfRangeException) { errors++; }
+try { bytes[-1] = 4; } catch (IndexOutOfRangeException) { errors++; }
+try { bytes[2]++; } catch (IndexOutOfRangeException) { errors++; }
+try { bytes.Slice(2)[0] = 3; } catch (IndexOutOfRangeException) { errors++; }
+try { bytes.Slice(1, 2147483647).Clear(); } catch (ArgumentOutOfRangeException) { errors++; }
+try { bytes.Slice(-1, 0).Clear(); } catch (ArgumentOutOfRangeException) { errors++; }
+try { bytes.Slice(2147483647).Clear(); } catch (ArgumentOutOfRangeException) { errors++; }
+try { new Span<byte>(null, 1, 0).Fill(4); } catch (ArgumentOutOfRangeException) { errors++; }
+try { bytes.CopyTo(a); } catch (ArgumentException) { errors++; }
+Console.WriteLine($"{errors} {bytes[0]} {bytes[1]}");

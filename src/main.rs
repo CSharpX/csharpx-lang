@@ -4,6 +4,7 @@ mod generics;
 mod hir;
 mod llvm;
 mod namespaces;
+mod native_abi;
 mod packages;
 mod parser;
 mod project;
@@ -68,6 +69,16 @@ enum Action {
     Symbols(Input),
     /// Print unoptimized LLVM IR to stdout.
     EmitIr(Input),
+    /// Print a C header for the project's scalar native imports.
+    EmitHeader(Input),
+    /// Verify the host C and LLVM layout of a flat numeric struct and print JSON.
+    Abi {
+        #[command(flatten)]
+        input: Input,
+        /// Fully qualified name of a non-generic struct.
+        #[arg(long = "struct", value_name = "NAME")]
+        name: String,
+    },
     /// Build a native executable for the host.
     Build(Build),
     /// Run public static bool TestName() methods in a separate executable.
@@ -117,7 +128,7 @@ impl Input {
     }
 }
 
-fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
+fn resolve(project: &Project) -> Result<Vec<ast::File>> {
     let mut files = Vec::new();
     for path in &project.files {
         let source =
@@ -138,6 +149,14 @@ fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
         }
     }
     namespaces::resolve(&mut files)?;
+    Ok(files)
+}
+
+fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
+    check_files(resolve(project)?, mode)
+}
+
+fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Program> {
     functional::lower(&mut files)?;
     let mut program = generics::check(files, mode)?;
     if std::env::var_os("CSXX_SPLIT_VIEWS").is_none_or(|v| v != "0") {
@@ -171,7 +190,12 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
     };
     let ir = llvm::emit(&program, !options.release && !cfg!(windows));
-    tools::build(&project, &ir, options.release, features)
+    let header = if project.native_sources.is_empty() {
+        None
+    } else {
+        Some(native_abi::header(&program)?)
+    };
+    tools::build(&project, &ir, options.release, features, header.as_deref())
 }
 
 fn execute() -> Result<ExitCode> {
@@ -236,6 +260,31 @@ fn execute() -> Result<ExitCode> {
                 "{}",
                 llvm::emit(&analyze(&project, sema::Mode::Application)?, false)
             );
+        }
+        Action::EmitHeader(input) => {
+            let project = Project::load_for_check(input.path.as_deref())?;
+            let program = analyze(&project, sema::Mode::Validation)?;
+            print!("{}", native_abi::header(&program)?);
+        }
+        Action::Abi { input, name } => {
+            let project = Project::load_for_check(input.path.as_deref())?;
+            let files = resolve(&project)?;
+            // After binding, classes also have payload layouts. Only allow
+            // declared, non-generic value types in the isolated probe.
+            anyhow::ensure!(
+                files
+                    .iter()
+                    .flat_map(|file| &file.structs)
+                    .any(|s| s.name == name && s.type_params.is_empty()),
+                "error CSXX2011: expected a non-generic struct, found '{name}'"
+            );
+            let program = check_files(files, sema::Mode::Validation)?;
+            let layout = program
+                .structs
+                .iter()
+                .find(|s| s.name == name)
+                .context("missing checked struct for ABI probe")?;
+            println!("{}", native_abi::layout(layout)?);
         }
         Action::Build(options) => {
             let path = compile(options, false)?;

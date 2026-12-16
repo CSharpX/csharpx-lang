@@ -1,0 +1,3 @@
+using System;
+
+Span<byte> data = stackalloc byte[-1];

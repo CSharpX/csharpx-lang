@@ -1791,6 +1791,44 @@ static int bytes_shared(Array *array) {
 #endif
 }
 
+// The view retains its original heap-local owner. A worker proxy and its
+// backing array share the same stable payload, including after a handoff.
+void *csxx_span_data(Array *owner) {
+    return byte_storage(owner)->data;
+}
+
+// The compiler checks both spans before obtaining the addresses. A null
+// owner denotes local stack storage. Check sharing here because a worker
+// can acquire the array after its view was constructed.
+void csxx_span_move(Array *source, const unsigned char *src,
+                    Array *target, unsigned char *dst, int32_t count) {
+    if (!count || dst == src) return;
+    Array *from = source ? byte_storage(source) : NULL;
+    Array *to = target ? byte_storage(target) : NULL;
+    if (!(from && bytes_shared(from)) && !(to && bytes_shared(to))) {
+        memmove(dst, src, (size_t)count);
+        return;
+    }
+    // Compare positions only within the same physical array. Multiple
+    // worker proxies may point to it through distinct owner headers.
+    int backwards = from == to && dst > src;
+    for (int32_t i = 0; i < count; ++i) {
+        int32_t k = backwards ? count - i - 1 : i;
+        unsigned char b = __atomic_load_n(src + k, __ATOMIC_RELAXED);
+        __atomic_store_n(dst + k, b, __ATOMIC_RELAXED);
+    }
+}
+
+void csxx_span_fill(Array *target, unsigned char *dst, int32_t count, int32_t value) {
+    if (!count) return;
+    if (!target || !bytes_shared(byte_storage(target))) {
+        memset(dst, value, (size_t)count);
+        return;
+    }
+    for (int32_t i = 0; i < count; ++i)
+        __atomic_store_n(dst + i, (unsigned char)value, __ATOMIC_RELAXED);
+}
+
 static void load_bytes(unsigned char *dest, Array *src, size_t offset, size_t n) {
     if (!bytes_shared(src)) {
         memcpy(dest, src->data + offset, n);

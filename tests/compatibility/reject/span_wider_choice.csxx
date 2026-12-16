@@ -1,0 +1,5 @@
+using System;
+
+ReadOnlySpan<byte> wider = default;
+Span<byte> temp = stackalloc byte[32];
+wider = args.Length > 0 ? temp.Slice(8) : new byte[8];

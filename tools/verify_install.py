@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -138,6 +139,14 @@ def verify(folder, archive, with_llvm):
         if result != "GET /first\nPOST /second\n":
             raise SystemExit(f"Private toolchain failed the HTTP smoke test: {result!r}")
         print("Verified private LLVM-MinGW and the native HTTP client and listener.")
+        # No host Clang or C development tools are available on this PATH.
+        abi = json.loads(run([*prefix, "abi", "examples/AbiProbe", "--struct", "Packet"], sdk, env))
+        offsets = [field["offset"] for field in abi["fields"]]
+        if (abi["size"], abi["alignment"], offsets) != (32, 8, [0, 4, 8, 16, 20, 24]):
+            raise SystemExit(f"Unexpected private toolchain ABI measurements: {abi!r}")
+        if run([*prefix, "run", "examples/AbiProbe", "--release"], sdk, env) != "ABI calls passed\n":
+            raise SystemExit("Private toolchain failed the native ABI calls")
+        print("Verified host ABI measurements and scalar C calls with private LLVM-MinGW.")
     print("Verified checksum rejection, repeat installation and csxx new/run HelloWorld.")
 
 

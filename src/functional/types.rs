@@ -308,7 +308,7 @@ impl Catalog {
     // The source catalog precedes specialization. Compare nominal types
     // through their declared bases while keeping value arguments invariant.
     pub fn implicit(&self, from: &Type, to: &Type, depth: usize) -> bool {
-        if from == to {
+        if from == to || to.view_of(from) {
             return true;
         }
         if *from == Type::Null {

@@ -69,7 +69,8 @@ def fixtures(folder):
     draft = build.build()
     assert "/releases/download/" not in draft["index.html"] + draft["download/index.html"]
     assert "Development" in draft["releases/index.html"]
-    assert "ReadOnlySpan&lt;byte&gt;" in draft["releases/index.html"]
+    for feature in ("ReadOnlySpan&lt;byte&gt;", "Span&lt;byte&gt;", "stackalloc", "csxx emit-header", "csxx abi"):
+        assert feature in draft["releases/index.html"]
     assert "Not measured" in draft["benchmarks/index.html"]
     assert "Unverified" in draft["compatibility/index.html"]
     manifest = folder / "release.json"

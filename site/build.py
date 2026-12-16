@@ -307,6 +307,10 @@ def compatibility(preview):
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
     "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
+    "PacketEditor": ("Edit a binary packet in place", "Add and remove a header using overlapping byte spans in a stack buffer.",
+                     "Frame 43580600017F80FEFF62\nPayload 00017F80FEFF"),
+    "AbiProbe": ("Call C from a native executable", "Checks signed and unsigned limits, mixed arguments and floating-point results.",
+                 "ABI calls passed"),
     "FrameInspector": ("Check a PNG header", "Checks CRC32 and estimates RGBA16 storage. Pass a PNG path after -- to inspect a file.",
                        "1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes"),
     "FileHash": ("Hash a byte stream", "The default input is nine bytes in memory. Pass paths after -- for files.", "300286872"),
@@ -344,10 +348,13 @@ def releases(preview):
         <code>checked</code> arithmetic and conversions report overflow, while
         <code>unchecked</code> allows integer wraparound. Try
         {link(preview.source + "/examples/FrameInspector/Program.csxx", "FrameInspector")}.</p>
-        <p>Read regions of a byte array with
-        {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}.
-        Slices share the array without copying its bytes. This preview restricts views
-        to locals and by-value parameters in synchronous code.</p>
+        <p>Use {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}
+        and <code>Span&lt;byte&gt;</code> to slice arrays or bounded <code>stackalloc</code>
+        buffers. Try overlap-safe copying in <a href="../examples/#PacketEditor">PacketEditor</a>.
+        Both view types are limited to synchronous code.</p>
+        <p>Generate scalar C prototypes with <code>csxx emit-header</code> and compare
+        C and LLVM record layouts on the host with <code>csxx abi</code>.
+        See the {link(preview.source + "/docs/native-abi.md", "native ABI guide")}.</p>
         <p>Language behavior, runtime interfaces and source packages can change. Review the
         <a href="../compatibility/">known differences</a> and rebuild applications and native
         dependencies together. Use VS Code extension version {h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])}.</p>

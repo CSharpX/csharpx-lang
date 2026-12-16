@@ -1,4 +1,4 @@
-# CSharpX 0.20 preview language guide
+# CSharpX 0.21 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -95,7 +95,7 @@ or collection local can supply the type to `new`, for example
 | [`byte`](byte.md) | Unsigned integer from 0 to 255, one byte per array element |
 | `int`, `long` | Signed 32-bit and 64-bit integers |
 | [`uint`, `ulong`](numerics.md) | Unsigned 32-bit and 64-bit integers |
-| [`ReadOnlySpan<byte>`](byte-views.md) | Synchronous read-only view of a byte array with a tracked owner |
+| [`Span<byte>` and `ReadOnlySpan<byte>`](byte-views.md) | Synchronous byte views over a tracked array or a bounded `stackalloc byte[N]` buffer. Both support `Slice`, `CopyTo` and `TryCopyTo`. A writable view adds index assignment, `Fill` and `Clear`. |
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
@@ -494,7 +494,7 @@ System.Console.WriteLine(count);
 
 Inside an `unsafe` block, a pointer local can take the address of a mutable `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float` or `double` local or value parameter. Its type must be explicit and match the target. The pointer can read and write the target. Rebinding, arithmetic on addresses, pointer fields, returning pointers and passing them across the C boundary are unsupported.
 
-The [Native example](../examples/Native) binds `[DllImport("__Internal")] public static extern double Scale(double value, int factor);` to a linked C function. Import `System.Runtime.InteropServices` and list the C file in `NativeCompile`. The C implementation must match the declaration. Use `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float` and `double` for numeric arguments and results, or `void` for a function with no result. The compiler cannot verify the C implementation's ABI. Only build and run trusted native code. This preview does not load dynamic libraries.
+The [Native example](../examples/Native) binds `[DllImport("__Internal")] public static extern double Scale(double value, int factor);` to a linked C function. Import `System.Runtime.InteropServices` and list the C file in `NativeCompile`. The C implementation must match the declaration. Use `int32_t`, `uint32_t`, `int64_t`, `uint64_t`, `float` and `double` for numeric arguments and results, or `void` for a function with no result. Include `<csxx.h>` in the C implementation so Clang checks its signature. Use `csxx emit-header` to inspect the declarations and `csxx abi --struct Name` for a separate [C and LLVM record layout check](native-abi.md). Definitions without the header still require independent verification. Only build and run trusted native code. This preview does not load dynamic libraries.
 
 ## Projects and tests
 

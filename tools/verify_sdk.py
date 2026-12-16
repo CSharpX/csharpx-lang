@@ -98,6 +98,20 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/PacketEditor", "--release",
+        expected="Frame 43580600017F80FEFF62\nPayload 00017F80FEFF\n")
+    run("test", "examples/PacketEditor",
+        expected="PASS Packet.TestRoundTrip\nPASS Packet.TestEmpty\n"
+                 "PASS Packet.TestTooSmall\nPASS Packet.TestCorrupt\n")
+    probe = "examples/AbiProbe"
+    if "int64_t SignedValue(int32_t);" not in run("emit-header", probe).splitlines():
+        raise SystemExit("AbiProbe header is missing the expected fixed-width signature")
+    layout = json.loads(run("abi", probe, "--struct", "Packet"))
+    if (layout["name"], layout["size"], layout["alignment"],
+            [f["offset"] for f in layout["fields"]]) != ("Packet", 32, 8, [0, 4, 8, 16, 20, 24]):
+        raise SystemExit(f"Unexpected Packet layout: {layout}")
+    run("run", probe, "--release", "--", "--layout", expected="32 8 0 4 8 16 20 24\n")
+    run("run", probe, expected="ABI calls passed\n")
     run("run", "examples/ByteViews", "--release", expected="63\n65\nTrue\n")
     run("run", "examples/FrameInspector", "--release",
         expected="1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes\n")

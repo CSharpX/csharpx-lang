@@ -374,7 +374,10 @@ impl Catalog {
         let mut better = false;
         let mut identical = true;
         let prefers = |value: &Type, x: &Type, y: &Type| {
-            value == x || (value != y && self.implicit(x, y, 0) && !self.implicit(y, x, 0))
+            value == x
+                || (value != y
+                    && x.prefers_view(y)
+                        .unwrap_or_else(|| self.implicit(x, y, 0) && !self.implicit(y, x, 0)))
         };
         for (i, (x, y)) in a.0.params.iter().zip(&b.0.params).enumerate() {
             let (Some(x), Some(y)) = (ready(x, a), ready(y, b)) else {

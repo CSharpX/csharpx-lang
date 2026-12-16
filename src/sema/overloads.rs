@@ -172,6 +172,9 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
+        if let Some(prefer) = a.prefers_view(b) {
+            return prefer;
+        }
         // Signed targets win ties against an unsigned target of equal or greater width.
         matches!((a, b), (Int, UInt | ULong) | (Long, ULong))
             || self.implicit(a, b) && !self.implicit(b, a)

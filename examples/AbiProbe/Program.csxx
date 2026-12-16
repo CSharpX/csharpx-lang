@@ -1,0 +1,56 @@
+using System;
+using System.Runtime.InteropServices;
+
+if (args.Length == 1 && args[0] == "--layout")
+{
+    // Compare these independent C results to csxx abi --struct Packet.
+    Console.Write($"{Probe.PacketSize()} {Probe.PacketAlignment()}");
+    for (int i = 0; i < 6; i++)
+        Console.Write(" " + Probe.PacketOffset(i));
+    Console.WriteLine();
+    return 0;
+}
+
+Probe.SetSequence(uint.MaxValue);
+if (Probe.GetSequence() != uint.MaxValue || Probe.SignedValue(int.MinValue) != long.MinValue ||
+    Probe.UnsignedValue(ulong.MaxValue) != ulong.MaxValue || Probe.Half(-1.5f) != -0.75f ||
+    Probe.Mixed(-7, 11u, -13L, 17UL, 1.25f, -2.5, 19, 23u, -29L, 31UL) != -1.25)
+{
+    Console.Error.WriteLine("Native call mismatch");
+    return 1;
+}
+Console.WriteLine("ABI calls passed");
+return 0;
+
+struct Packet
+{
+    public byte Tag;
+    public uint Sequence;
+    public double Elapsed;
+    public float Gain;
+    public int Delta;
+    public ulong Bytes;
+}
+
+static class Probe
+{
+    [DllImport("__Internal")]
+    public static extern int PacketSize();
+    [DllImport("__Internal")]
+    public static extern int PacketAlignment();
+    [DllImport("__Internal")]
+    public static extern int PacketOffset(int field);
+    [DllImport("__Internal")]
+    public static extern void SetSequence(uint value);
+    [DllImport("__Internal")]
+    public static extern uint GetSequence();
+    [DllImport("__Internal")]
+    public static extern long SignedValue(int value);
+    [DllImport("__Internal")]
+    public static extern ulong UnsignedValue(ulong value);
+    [DllImport("__Internal")]
+    public static extern float Half(float value);
+    [DllImport("__Internal")]
+    public static extern double Mixed(int a, uint b, long c, ulong d, float e, double f, int g, uint h, long i,
+                                      ulong j);
+}

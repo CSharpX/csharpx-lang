@@ -804,6 +804,21 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(node)),
             },
             "element_access_expression" => self.index(node)?,
+            "stackalloc_expression" => {
+                let invalid = || {
+                    anyhow!(
+                        "{loc}: error CSXX2029: use stackalloc byte[N] with a constant count and no initializer"
+                    )
+                };
+                let [_, array] = parts(node)[..] else {
+                    return Err(invalid());
+                };
+                let (element, size) = self.array_type(array).map_err(|_| invalid())?;
+                E::StackAlloc(element, self.operand(size.ok_or_else(invalid)?)?)
+            }
+            "implicit_stackalloc_expression" => {
+                bail!("{loc}: error CSXX2029: use an explicit stackalloc byte[N]")
+            }
             "array_creation_expression" | "implicit_array_creation_expression" => {
                 self.new_array(node)?
             }

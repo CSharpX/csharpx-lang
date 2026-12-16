@@ -1,0 +1,12 @@
+using System;
+
+return 0;
+
+static class Lifetime
+{
+    public static Span<byte> Escape()
+    {
+        Span<byte> data = stackalloc byte[8];
+        return data;
+    }
+}

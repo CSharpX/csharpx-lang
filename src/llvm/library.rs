@@ -6,6 +6,7 @@ pub(super) const DECLARATIONS: &str = r#"
 %csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
 %csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
 %csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
+%csxx.span = type { ptr, i32, i32, i64 }
 @csxx_gc_due = external thread_local global i32
 @csxx_pending = external thread_local global ptr
 declare void @csxx_unhandled(ptr) noreturn
@@ -107,6 +108,11 @@ declare i32 @csxx_rank(ptr)
 declare i32 @csxx_dimension(ptr,i32)
 declare ptr @csxx_array(i32, i64, ptr)
 declare ptr @csxx_at(ptr, i32, i64)
+declare ptr @csxx_span_data(ptr)
+declare void @csxx_span_move(ptr, ptr, ptr, ptr, i32)
+declare void @csxx_span_fill(ptr, ptr, i32, i32)
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
 declare i32 @csxx_length(ptr)
 declare ptr @csxx_args(i32, ptr)
 declare void @csxx_fail(ptr) noreturn
@@ -269,6 +275,11 @@ impl Emitter {
             }
         }
         let operand = match op {
+            StackBytes(count) => self.stack_bytes(count),
+            ViewArray => self.array_view(result, &values[0]),
+            ViewCast => values[0].clone(),
+            ViewCopy => self.copy_view(result, &values[0], &values[1]),
+            ViewFill => self.fill_view(&values[0], &values[1]),
             NumericCast | CheckedNumericCast => self.numeric_cast(
                 &args[0].ty,
                 result,

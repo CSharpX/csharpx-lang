@@ -236,18 +236,38 @@ impl Build<'_> {
         } else {
             "ir"
         };
-        let key = self
-            .toolchain
-            .as_ref()
-            .map(|driver| cache::key(&[driver.as_bytes(), language.as_bytes(), runtime, source]));
+        let key = self.toolchain.as_ref().map(|driver| {
+            let kind = if stage == "runtime" {
+                "expanded-c-v2"
+            } else {
+                language
+            };
+            cache::key(&[driver.as_bytes(), kind.as_bytes(), runtime, source])
+        });
         if let Some(bytes) = key.as_ref().and_then(|id| cache::get(stage, id)) {
             fs::write(&output, bytes)?;
             trace(stage, "hit", start);
             return Ok(output);
         }
+        // -dD captures even unused header definitions for cache invalidation.
+        // Clang processes those directives again with -x cpp-output. Replaying
+        // them can expand a self-referencing field macro twice (glibc's
+        // sa_handler, for example). Retain line markers, pragmas and offsets.
+        let mut snapshot;
+        let input = if stage == "runtime" {
+            snapshot = source.to_vec();
+            for line in snapshot.split_mut(|byte| *byte == b'\n') {
+                if line.starts_with(b"#define ") || line.starts_with(b"#undef ") {
+                    line.fill(b' ');
+                }
+            }
+            snapshot.as_slice()
+        } else {
+            source
+        };
         let quiet = check(pipe(
             self.flags.compiler(language).arg("-o").arg(&output),
-            source,
+            input,
         )?)?;
         if quiet && let Some(id) = &key {
             cache::put(stage, id, &fs::read(&output)?);

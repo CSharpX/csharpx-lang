@@ -119,6 +119,25 @@ fn reprocess_the_header_graph_even_when_source_and_search_path_do_not_change() {
     let edited = success(&mut command(), "1\n");
     assert!(traced(&edited, "runtime", "miss"));
     assert!(traced(&edited, "object", "hit"));
+    // Reproduce a libc field alias on any host. Retaining the macro in
+    // the compilation input would turn "fields.callback" into
+    // "fields.fields.callback" on the second pass.
+    fs::write(
+        &header,
+        r#"#include_next <time.h>
+#ifndef CSXX_ALIAS_TEST
+#define CSXX_ALIAS_TEST
+struct AliasProbe { struct { int csxx_callback; } fields; };
+#define csxx_callback fields.csxx_callback
+int read_alias(struct AliasProbe *p) { return p->csxx_callback; }
+#endif
+"#,
+    )
+    .unwrap();
+    let alias = success(&mut command(), "1\n");
+    assert!(traced(&alias, "runtime", "miss"));
+    let warm = success(&mut command(), "1\n");
+    assert!(traced(&warm, "runtime", "hit"));
     fs::write(&header, "#error invalid runtime header\n").unwrap();
     let bad = command().output().unwrap();
     assert!(!bad.status.success() && bad.stdout.is_empty());

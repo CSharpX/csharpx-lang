@@ -28,21 +28,26 @@ esac
               "-o","UserKnownHostsFile="+home+"/known_hosts","-o","GlobalKnownHostsFile=/dev/null",
               "-o","HostKeyAlgorithms=ssh-ed25519","-o","StrictHostKeyChecking=ask",
               "-o","ExitOnForwardFailure=yes","-o","ConnectTimeout=12","-o","ServerAliveInterval=5",
-              "-R",f"80:127.0.0.1:{port}","nokey@localhost.run"]
+              "-R",f"80:127.0.0.1:{port}","nokey@localhost.run", "--", "--output", "json"]
         ready=Queue()
         def read_output(stream):
             for line in stream:
-                # The greeting can include links to the provider's web console.
-                # Accept only the assigned public domain in the tunnel event.
-                match = re.search(r"https://([a-z0-9-]{8,63}\.lhr\.life)\b", line)
-                if match and "tunneled" in line.lower():
-                    ready.put(match[1])
+                # Read the assigned endpoint from the registration event only.
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    event = None
+                if isinstance(event, dict) and event.get("type") == "run.localhost.tunnel.registered":
+                    domain = event.get("data", {}).get("address", "")
+                    if re.fullmatch(r"[a-z0-9-]{1,63}\.(?:app\.)?lhr\.life", domain):
+                        ready.put(domain)
+                    else:
+                        print("Unexpected public suffix in registration event.", flush=True)
+                        ready.put(None)
                 for message in ("Host key verification failed", "Permission denied",
                                 "Connection timed out", "Connection refused", "Connection closed",
                                 "Could not resolve hostname", "forwarding failed"):
                     if message in line: print(message,flush=True)
-                if "https://" in line and not match:
-                    print("Ignoring a non-endpoint URL from relay banner.", flush=True)
             ready.put(None)
         with subprocess.Popen(args,cwd=home,env=dict(PATH=os.defpath,HOME=home,SSH_ASKPASS=str(pin),SSH_ASKPASS_REQUIRE="force"),text=True,
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL) as proc:

@@ -54,7 +54,7 @@ def build(compiler, source, work):
     return binary, dict(sources_sha256=sources, binary_sha256=digest(binary), samples=[])
 
 
-def measure(pool, exe, db, rows, warm, args, name, profile=None):
+def measure(pool, exe, db, rows, warm, args, name, work, profile=None):
     # Reserve a final probe so the service keeps all timed sockets open.
     budget = 4 * (len(rows) + len(warm)) + 1
     trace = backend_soak.SqliteTrace() if args.sqlite_tail and profile is None else None
@@ -62,7 +62,8 @@ def measure(pool, exe, db, rows, warm, args, name, profile=None):
     config = argparse.Namespace(workers=args.workers, slots=args.slots, process_reuse_bytes=None,
                                 deadline_seconds=None,
                                 passive_checkpoint=args.passive_checkpoint and name == "candidate")
-    with backend_soak.serve(exe, db, budget, config, "normal", {}, profile, trace) as (_, port):
+    with backend_soak.serve(exe, db, budget, config, "normal", {}, profile, trace,
+                            service_work=work) as (_, port):
         warmup = bench.traffic(pool, port, warm, args.clients, True, 0, trace_clock=clock)
         result = bench.traffic(pool, port, rows, args.clients, True, len(warm), trace_clock=clock)
         with closing(bench.client(port)) as probe:
@@ -320,8 +321,13 @@ def check_routes(variants):
         raise ValueError("Copy the current routing library into the baseline before comparing StoreApi")
 
 
-def verify(report, baseline, compiler=None):
+def verify(report, baseline, compiler=None, *, database_dir=None):
     """Recompute statistics from integer timings and check source identity offline."""
+    location = report.get("database_location")
+    if not backend_soak.valid_database_location(location):
+        raise ValueError("Invalid database location")
+    if database_dir is not None and backend_soak.database_location(database_dir) != location:
+        raise ValueError("Report used a different database location")
     clients, records = report["clients"], report["records"]
     rounds, profiles = report["rounds"], report["sqlite_samples"]
     expected = settings(clients, report["workers"], report["slots"], records, rounds, profiles,
@@ -370,6 +376,7 @@ def compare(args, work):
                       args.sqlite_tail, args.passive_checkpoint)
     compiler = args.compiler.resolve(strict=True)
     report = dict(**config, platform=platform.platform(), python=platform.python_version(),
+                  database_location=backend_soak.database_location(args.database_dir),
                   compiler=subprocess.check_output([compiler, "--version"], text=True, timeout=20).strip(),
                   compiler_sha256=digest(compiler), variants={}, order=alternating(args.rounds),
                   sqlite_order=alternating(args.sqlite_samples))
@@ -379,17 +386,19 @@ def compare(args, work):
     for name, source in (("baseline", args.baseline.resolve()), ("candidate", ROOT)):
         binaries[name], report["variants"][name] = build(compiler, source, work / name)
     check_routes(report["variants"])
-    with ThreadPoolExecutor(args.clients) as pool:
+    with backend_soak.database_workspace(args.database_dir, work) as databases, \
+            ThreadPoolExecutor(args.clients) as pool:
         for turn, order in enumerate(report["order"]):
             for name in order:
-                result = measure(pool, binaries[name], work / f"{turn}-{name}.db", rows, warm, args, name)
+                result = measure(pool, binaries[name], databases / f"{turn}-{name}.db", rows, warm, args, name, work)
                 report["variants"][name]["samples"].append(result)
         # Separate processes after all timing pairs. Include startup and warmup
         # in the SQL counters, and keep profiled times out of the medians.
         for turn, order in enumerate(report["sqlite_order"]):
             for name in order:
-                db = work / f"sql-{turn}-{name}.db"
-                groups = measure(pool, binaries[name], db, rows, warm, args, name, db.with_suffix(".json"))
+                db = databases / f"sql-{turn}-{name}.db"
+                profile = work / f"sql-{turn}-{name}.json"
+                groups = measure(pool, binaries[name], db, rows, warm, args, name, work, profile)
                 report["variants"][name].setdefault("sqlite_profiles", []).append(groups)
     report.update(summarize(report["variants"], len(warm), len(rows)))
     for name, variant in report["variants"].items():
@@ -446,6 +455,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="Baseline checkout or extracted SDK root")
     parser.add_argument("--compiler", type=Path, help="Use this compiler or check its digest during replay")
+    parser.add_argument("--database-dir", type=Path,
+                        help="Existing parent for fresh, isolated databases in both arms")
     parser.add_argument("--clients", type=int, default=8)
     parser.add_argument("--slots", type=int, default=32)
     parser.add_argument("--workers", type=int, default=4)
@@ -465,6 +476,8 @@ def main():
     action.add_argument("--verify", type=Path, help="Recompute statistics from a saved report and verify source hashes")
     args = parser.parse_args()
     limits = (args.max_write_p99_ms, args.max_write_p999_ms)
+    if not args.verify and args.database_dir is not None and not args.database_dir.is_dir():
+        parser.error("--database-dir must name an existing directory")
     if not args.verify and (args.write_summary or any(v is not None for v in limits)):
         parser.error("Use --verify for write summaries and latency limits")
     try:
@@ -473,7 +486,7 @@ def main():
             if ((args.sqlite_tail and not report["sqlite_tail"]) or
                     (args.passive_checkpoint and not report["candidate_passive_checkpoint"])):
                 raise ValueError("Report does not contain the requested SQLite options")
-            verify(report, args.baseline, args.compiler)
+            verify(report, args.baseline, args.compiler, database_dir=args.database_dir)
             if args.write_summary:
                 print(write_summary(report))
             check_write_limits(report, *limits)

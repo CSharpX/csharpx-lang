@@ -30,6 +30,7 @@ def report():
                               samples=rows, sqlite_profiles=[sql(6, 3), sql(6, 2)])
     return dict(**compare.settings(2, 2, 4, 2, 2, 2), compiler_sha256=compare.digest(Path(__file__)),
                 order=compare.alternating(2), sqlite_order=compare.alternating(2),
+                database_location=compare.backend_soak.database_location(None),
                 variants=variants, **compare.summarize(variants, 4, 2))
 
 
@@ -181,6 +182,7 @@ class TestStoreCompare(unittest.TestCase):
                                  samples=[row, row])
         data = dict(**compare.settings(1, 1, 4, 1, 2, 0, sqlite_tail=True, passive_checkpoint=True),
                     compiler_sha256="b" * 64, order=compare.alternating(2), sqlite_order=[],
+                    database_location=compare.backend_soak.database_location(None),
                     variants=variants, **compare.summarize(variants, 2, 1))
         compare.verify(data, compare.ROOT)
         with self.assertRaisesRegex(ValueError, "Unexpected background"):
@@ -188,6 +190,18 @@ class TestStoreCompare(unittest.TestCase):
         candidate["sqlite_tail"]["peak_and_slow_writes"][0]["commit_overlap_ns"] += 1
         with self.assertRaisesRegex(ValueError, "Statistics"):
             compare.verify(data, compare.ROOT)
+
+    def test_database_location_is_portable_but_checked_when_requested(self):
+        data = report()
+        with self.assertRaisesRegex(ValueError, "different database location"):
+            compare.verify(data, compare.ROOT, database_dir=compare.ROOT)
+        data["database_location"] = dict(custom=True, drive="D:")
+        compare.verify(data, compare.ROOT)
+        data["database_location"] = compare.backend_soak.database_location(compare.ROOT)
+        compare.verify(data, compare.ROOT, database_dir=compare.ROOT)
+        for bad in (None, {}, dict(custom=1, drive="D:"), dict(custom=True, drive="private/path")):
+            with self.assertRaisesRegex(ValueError, "Invalid database location"):
+                compare.verify(dict(data, database_location=bad), compare.ROOT)
 
     def test_artifact_replay(self):
         original = json.loads(json.dumps(report()))

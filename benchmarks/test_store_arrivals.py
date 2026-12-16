@@ -1,13 +1,16 @@
 """Deterministic schedule, accounting, replay and durability checks."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stderr, redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 from pathlib import Path
 from queue import Queue
 import sqlite3
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import store_arrivals as fixed
 from store_arrivals import NS, Row, backend
@@ -31,8 +34,15 @@ def sample():
                   input_sha256=fixed.inputs(2), compiler_sha256="a" * 64, binary_sha256="b" * 64,
                   summary=fixed.summarize(rows, settings()), verified=True, complete=True,
                   timing_gate=fixed.timing_gate({}, {}), checkpoint_required=False,
+                  database_location=backend.database_location(None),
                   drained_requests=5, sqlite=dict(rows=4, integrity="ok"))
     return json.loads(json.dumps(report)), project
+
+
+def invoke(*args):
+    with patch.object(sys, "argv", ["store_arrivals.py", *map(str, args)]), \
+            redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+        fixed.main()
 
 
 class Arrivals(unittest.TestCase):
@@ -181,6 +191,71 @@ class Arrivals(unittest.TestCase):
                 sql.commit()
                 with self.assertRaises(backend.Failure):
                     fixed.audit(db, 2, pair())
+
+    def test_placement_validation_does_not_require_original_host(self):
+        report, project = sample()
+        report["database_location"] = dict(custom=True, drive="D:")
+        fixed.verify(report, project)
+        for value in (None, dict(custom=1, drive="D:"), dict(custom=True, drive="D:/private"),
+                      dict(custom=True, drive="", path="/private")):
+            with self.assertRaises(backend.Failure):
+                fixed.verify({**report, "database_location": value}, project)
+
+    def test_invalid_database_parent_and_offline_replay_create_nothing(self):
+        with TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing"
+            saved = Path(folder) / "trial.json"
+            report, _ = sample()
+            saved.write_text(json.dumps(report))
+            for invalid in (missing, saved):
+                with self.assertRaises(SystemExit):
+                    invoke("--output", missing / "result.json", "--database-dir", invalid)
+            with self.assertRaisesRegex(backend.Failure, "Different database placement"):
+                invoke("--verify", saved, "--database-dir", missing)
+            report["database_location"] = backend.database_location(missing)
+            saved.write_text(json.dumps(report))
+            invoke("--verify", saved, "--database-dir", missing)
+            self.assertFalse(missing.exists())
+
+    def test_isolated_database_cleanup_and_gate_failure(self):
+        with TemporaryDirectory() as folder:
+            parent = Path(folder, "private directory")
+            parent.mkdir()
+            old = parent / "notes.db"
+            old.write_bytes(b"untouched")
+
+            def simulate(args, work, report, storage):
+                self.assertEqual(storage.parent, parent.resolve())
+                self.assertFalse(work.is_relative_to(parent.resolve()))
+                for suffix in ("", "-wal", "-shm"):
+                    (storage / ("notes.db" + suffix)).write_bytes(b"temporary")
+                if args.output.stem == "error":
+                    raise OSError(f"Failed to open {storage}")
+                trial, _ = sample()
+                trial["compiler_sha256"] = fixed.digest(args.compiler)
+                trial["timing_gate"] = fixed.timing_gate(trial["summary"], args.limits)
+                trial["database_location"] = report["database_location"]
+                report.update(trial)
+
+            for outcome in ("success", "error", "gate"):
+                saved = Path(folder, outcome + ".json")
+                args = ("--output", saved, "--database-dir", parent, "--compiler", sys.executable)
+                with patch.object(fixed, "measure", simulate):
+                    if outcome == "error":
+                        with self.assertRaises(backend.Failure):
+                            invoke(*args)
+                    elif outcome == "gate":
+                        with self.assertRaises(SystemExit):
+                            invoke(*args, "--max-p999-ms", 1)
+                        with self.assertRaises(SystemExit):
+                            invoke("--verify", saved, "--database-dir", parent)
+                    else:
+                        invoke(*args)
+                        invoke("--verify", saved, "--database-dir", parent)
+                self.assertNotIn(parent.name, saved.read_text())
+                self.assertEqual(json.loads(saved.read_bytes())["database_location"], backend.database_location(parent))
+                self.assertEqual(list(parent.iterdir()), [old])
+                self.assertEqual(old.read_bytes(), b"untouched")
 
     def test_settings_bounds(self):
         fixed.validate(settings())

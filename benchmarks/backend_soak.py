@@ -8,7 +8,7 @@ import ctypes
 import hashlib
 from http.client import HTTPException
 import json
-from math import ceil
+from math import ceil, isfinite
 import os
 from pathlib import Path
 import platform
@@ -18,7 +18,7 @@ import sqlite3
 from statistics import median
 import subprocess
 import sys
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import gettempdir, NamedTemporaryFile, TemporaryDirectory
 from threading import Barrier, Event, Timer
 from time import perf_counter, perf_counter_ns, process_time_ns, sleep
 
@@ -52,6 +52,30 @@ class Failure(RuntimeError):
 def require(test, category, message):
     if not test:
         raise Failure(category, message)
+
+
+def database_location(parent):
+    """Identify a local Windows volume without exposing paths or UNC shares."""
+    directory = Path(gettempdir()) if parent is None else parent
+    drive = directory.resolve().drive.upper()
+    return dict(custom=parent is not None, drive=drive if re.fullmatch("[A-Z]:", drive) else "")
+
+
+def valid_database_location(value):
+    """Replay may run on a different host."""
+    return (isinstance(value, dict) and set(value) == {"custom", "drive"} and
+            type(value["custom"]) is bool and isinstance(value["drive"], str) and
+            (not value["drive"] or re.fullmatch("[A-Z]:", value["drive"]) is not None))
+
+
+@contextmanager
+def database_workspace(parent, default):
+    """Own only the new child. The caller owns both the parent and default."""
+    if parent is None:
+        yield default
+        return
+    with TemporaryDirectory(dir=parent.resolve(strict=True), prefix="csxx-db-") as directory:
+        yield Path(directory)
 
 
 class Progress:
@@ -182,7 +206,7 @@ def check_growth(samples, args):
 
 
 @contextmanager
-def serve(exe, db, budget, args, mode, result, profile=None, trace=None):
+def serve(exe, db, budget, args, mode, result, profile=None, trace=None, *, service_work=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("CSXX_")}
     env.update(CSXX_WORKERS=str(args.workers), CSXX_GC_STRESS=str(int(mode == "stress")),
                CSXX_GC_STATS="1")
@@ -192,12 +216,13 @@ def serve(exe, db, budget, args, mode, result, profile=None, trace=None):
         env["CSXX_SQLITE_TAIL"] = "1"
     if args.process_reuse_bytes is not None:
         env["CSXX_GC_PROCESS_REUSE_BYTES"] = str(args.process_reuse_bytes)
-    out, err = db.with_suffix(".out"), db.with_suffix(".err")
+    work = db.parent if service_work is None else service_work
+    out, err = work / (db.stem + ".out"), work / (db.stem + ".err")
     cmd = [exe, db, "0", str(budget), str(args.slots)]
     if getattr(args, "passive_checkpoint", False):
         cmd.append("--passive-checkpoint")
     with out.open("wb") as stdout, err.open("wb") as stderr, ExitStack() as guard:
-        proc = subprocess.Popen(cmd, env=env, cwd=db.parent, stdout=stdout, stderr=stderr)
+        proc = subprocess.Popen(cmd, env=env, cwd=work, stdout=stdout, stderr=stderr)
         try:
             guard.enter_context(deadline(proc, args.deadline_seconds))
             startup = perf_counter() + 20
@@ -497,12 +522,37 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
         result["diagnostic_load" if args.profile_load else "load"] = stats
         result.update(slow_waves=late, warmup_requests=warmup * (8 * len(clients) + 2),
                       connections=sum(ceil(c.count / 1000) for c in clients))
-        if args.max_p99_ms:
-            require(stats["p99_us"] <= args.max_p99_ms * 1000, "latency", "p99 exceeded budget")
-        if args.min_requests_per_second:
-            require(stats["requests_per_second"] >= args.min_requests_per_second, "throughput",
-                    "Checked request rate below budget")
     return survivor
+
+
+def check_timing_limits(args, runs):
+    """Apply caller budgets after all modes have drained and passed their restart audits."""
+    limits = (("p99_us", args.max_write_p99_ms), ("p999_us", args.max_write_p999_ms))
+    require(all(v is None or (isfinite(v) and v > 0) for _, v in limits),
+            "settings", "Write latency limits must be finite and positive")
+    if not (args.max_p99_ms or args.min_requests_per_second or any(v is not None for _, v in limits)):
+        return
+    modes = ["normal", "stress"] if args.gc == "both" else [args.gc]
+    timed = [r for r in runs if r["workload"] == "load" and not r["profiled"]]
+    require([r["mode"] for r in timed] == modes, "accounting", "Missing timed GC mode")
+    latency, throughput = [], []
+    for row in timed:
+        mode, load = row["mode"], row.get("load", {})
+        writes = load.get("writes", {})
+        for key, limit in limits:
+            if limit is None:
+                continue
+            value = writes.get(key)
+            require(writes.get("requests") == args.seconds * args.waves_per_second * (1 + 3 * args.clients)
+                    and type(value) is int and value >= 0, "accounting", f"Missing {mode} write {key}")
+            if value / 1000 > limit:
+                latency.append(f"{mode} write {key} upper bound {value} us exceeds {limit} ms")
+        if args.max_p99_ms and load["p99_us"] > args.max_p99_ms * 1000:
+            latency.append(f"{mode} p99 exceeded budget")
+        if args.min_requests_per_second and load["requests_per_second"] < args.min_requests_per_second:
+            throughput.append(f"{mode} checked request rate below budget")
+    if latency or throughput:
+        raise Failure("latency" if latency else "throughput", ", ".join(latency + throughput))
 
 
 def check_summary(report, mode, process_limit=None):
@@ -709,11 +759,11 @@ def check_sqlite_profile(report, clients, waves):
                 "sqlite", f"Unexpected {name} statement reuse")
 
 
-def run(args, exe, mode, result, progress, summary=False):
+def run(args, exe, mode, result, progress, summary=False, *, db_root=None):
     workload = "summary" if summary else "profile-load" if args.profile_load else "load"
     result.update(mode=mode, profiled=summary or args.profile_load, workload=workload)
-    db = exe.parent / f"{mode}-{summary}.db"
-    profile = db.with_suffix(".json") if result["profiled"] else None
+    db = (exe.parent if db_root is None else db_root) / f"{mode}-{summary}.db"
+    profile = exe.parent / f"{db.stem}.json" if result["profiled"] else None
     trace = SqliteTrace() if args.sqlite_tail and not summary else None
     waves = SUMMARY_WAVES if summary else (args.seconds + args.warmup_seconds) * args.waves_per_second
     budget = waves * (8 * args.clients + 2) + 2
@@ -721,7 +771,7 @@ def run(args, exe, mode, result, progress, summary=False):
                      target_waves=SUMMARY_WAVES if summary else args.seconds * args.waves_per_second,
                      completed_waves=0, checked_requests=0, warmup_waves=0)
     start = perf_counter()
-    with serve(exe, db, budget, args, mode, result, profile, trace) as (pid, port):
+    with serve(exe, db, budget, args, mode, result, profile, trace, service_work=exe.parent) as (pid, port):
         with ExitStack() as stack, ThreadPoolExecutor(args.clients) as pool:
             clock = trace_clock if trace else perf_counter_ns
             clients = [stack.enter_context(closing(Session(port, clock))) for _ in range(args.clients)]
@@ -756,7 +806,8 @@ def run(args, exe, mode, result, progress, summary=False):
         # inspect every remaining row and the auto-increment high water mark.
         progress.publish(phase="restart")
         restart = result["restart"] = {}
-        with serve(exe, db, 2, args, mode, restart) as (_, port), closing(Session(port)) as probe:
+        with serve(exe, db, 2, args, mode, restart, service_work=exe.parent) as (_, port), \
+             closing(Session(port)) as probe:
             probe.send("GET", "/notes/1", {200: survivor})
             probe.send("GET", "/health", {200: HEALTH}, last=True)
     with closing(sqlite3.connect(db)) as sql:
@@ -795,7 +846,8 @@ def bench(args, result, progress):
                 print(f"Running {mode} GC, summary={summary}, profile_load={args.profile_load}", flush=True)
                 current = {}
                 result["runs"].append(current)
-                run(args, exe, mode, current, progress, summary)
+                with database_workspace(args.database_dir, exe.parent) as db_root:
+                    run(args, exe, mode, current, progress, summary, db_root=db_root)
                 if args.profile_load:
                     print(f"Profiled {current['diagnostic_load']['requests']} checked requests, "
                           f"{current['profile_bytes']} GC summary bytes", flush=True)
@@ -810,6 +862,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release" / ("csxx" + EXE))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--database-dir", type=Path,
+                        help="Create a private database subdirectory under this existing directory")
     parser.add_argument("--store-project", type=Path,
                         help="Use another StoreApi project with this checkout's routing library")
     parser.add_argument("--smoke", action="store_true", help="Use a short, fixed CI workload")
@@ -837,8 +891,12 @@ def parse_args(argv=None):
     parser.add_argument("--max-growth-mib", type=int, default=24)
     parser.add_argument("--max-handle-growth", type=int, default=32)
     parser.add_argument("--max-p99-ms", type=int, help="Optional measured latency ceiling")
+    parser.add_argument("--max-write-p99-ms", type=float, help="Successful write P99 ceiling in each timed mode")
+    parser.add_argument("--max-write-p999-ms", type=float, help="Successful write P99.9 ceiling in each timed mode")
     parser.add_argument("--min-requests-per-second", type=int, help="Optional measured request rate floor")
     args = parser.parse_args(argv)
+    if args.database_dir is not None and not args.database_dir.is_dir():
+        parser.error("--database-dir must name an existing directory")
     if args.store_project and not (args.store_project / "StoreApi.csxxproj").is_file():
         parser.error("--store-project must name a directory containing StoreApi.csxxproj")
     if args.smoke:
@@ -854,7 +912,10 @@ def parse_args(argv=None):
         parser.error("Use a positive RSS limit and nonnegative growth limits")
     if any(x is not None and x < 1 for x in (args.max_p99_ms, args.min_requests_per_second)):
         parser.error("Use positive latency and throughput limits")
-    if args.profile_load and (args.max_p99_ms or args.min_requests_per_second):
+    limits = (args.max_write_p99_ms, args.max_write_p999_ms)
+    if any(x is not None and (not isfinite(x) or x <= 0) for x in limits):
+        parser.error("Write latency limits must be finite and positive")
+    if args.profile_load and (args.max_p99_ms or args.min_requests_per_second or any(limits)):
         parser.error("Use timing gates only with unprofiled load")
     if args.profile_load and args.sqlite_tail:
         parser.error("Use --sqlite-tail separately from --profile-load")
@@ -879,14 +940,22 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     args.output.parent.mkdir(exist_ok=True, parents=True)
-    result = dict(schema=1, verified=False, settings=vars(args))
+    # Reports may be published even on failure. Other paths (for example
+    # --output) may also be under the selected database parent.
+    settings = {k: v.name if args.database_dir is not None and isinstance(v, Path) else v
+                for k, v in vars(args).items() if k != "database_dir"}
+    result = dict(schema=1, verified=False, settings=settings, database_location=database_location(args.database_dir))
     progress = None
     try:
         progress = Progress(args.progress)
         bench(args, result, progress)
+        check_timing_limits(args, result["runs"])
         result["verified"] = True
     except (Exception, KeyboardInterrupt) as error:
-        result["failure"] = dict(category=getattr(error, "category", type(error).__name__), message=str(error))
+        category = getattr(error, "category", type(error).__name__)
+        # File and process errors can contain the full database path.
+        safe = args.database_dir is None or category in ("latency", "throughput")
+        result["failure"] = dict(category=category, message=str(error) if safe else category)
         print(f"FAILED {result['failure']}", file=sys.stderr)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(result, output, default=str, indent=2)

@@ -112,12 +112,14 @@ def exercise(host, port, context):
         with closing(HTTPSConnection(host, port, context=context, timeout=8)) as client:
             client.connect()
             protocol = client.sock.version()
-            client.request("GET", "/stock", headers={"Cache-Control": "no-cache"})
+            client.request("GET", "/stock", headers={"Cache-Control": "no-cache",
+                           "Accept": "application/json", "User-Agent": "CSharpX-StockVerification/0.29"})
             response = client.getresponse()
             raw = response.read(1024)
             if response.status >= 500:
                 raise ConnectionError(f"Relay unavailable ({response.status})")
             check(response.status, 200)
+            check(response.getheader("Content-Type", "").split(";")[0], "application/json")
             check(json.loads(raw), {"available": 64})
             return protocol
 

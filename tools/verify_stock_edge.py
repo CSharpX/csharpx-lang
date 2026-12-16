@@ -32,12 +32,17 @@ esac
         ready=Queue()
         def read_output(stream):
             for line in stream:
-                m=re.search(r"https://([a-zA-Z0-9-]+\.(?:lhr\.life|localhost\.run))\b",line)
-                if m: ready.put(m[1])
+                # The greeting can include links to the provider's web console.
+                # Accept only the assigned public domain in the tunnel event.
+                match = re.search(r"https://([a-z0-9-]{8,63}\.lhr\.life)\b", line)
+                if match and "tunneled" in line.lower():
+                    ready.put(match[1])
                 for message in ("Host key verification failed", "Permission denied",
                                 "Connection timed out", "Connection refused", "Connection closed",
                                 "Could not resolve hostname", "forwarding failed"):
                     if message in line: print(message,flush=True)
+                if "https://" in line and not match:
+                    print("Ignoring a non-endpoint URL from relay banner.", flush=True)
             ready.put(None)
         with subprocess.Popen(args,cwd=home,env=dict(PATH=os.defpath,HOME=home,SSH_ASKPASS=str(pin),SSH_ASKPASS_REQUIRE="force"),text=True,
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL) as proc:

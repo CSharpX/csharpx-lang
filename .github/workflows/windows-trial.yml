@@ -1,4 +1,4 @@
-name: Windows recovery comparison
+name: Windows small batch comparison
 on:
   push:
     branches: [codex/write-trials]
@@ -28,6 +28,7 @@ jobs:
       - name: Build and check both writers
         run: |
           cargo +stable build --locked --release
+          cargo +stable test --release --locked --test store_writer
           python -B benchmarks/test_backend_soak.py
           python -B benchmarks/test_store_arrivals.py
           python -B benchmarks/test_store_compare.py
@@ -50,9 +51,11 @@ jobs:
               done
             done
           done
-      - name: Compare the recovery policy under contention
+      - name: Compare the small batch policy under contention
         run: |
-          for n in 8 32; do
+          levels=(8 32)
+          if [[ "${{ matrix.order }}" == reverse ]]; then levels=(32 8); fi
+          for n in "${levels[@]}"; do
             slots=32
             records=1024
             if [[ "$n" == 32 ]]; then slots=64; records=3072; fi
@@ -62,6 +65,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: recovery-${{ matrix.order }}
+          name: merge-${{ matrix.order }}
           path: target/data/*.json
           if-no-files-found: error

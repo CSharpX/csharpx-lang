@@ -1565,7 +1565,9 @@ int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
 
 static int number_word(const char *s, const char *word) {
     while (*word) {
-        if (tolower((unsigned char)*s++) != *word++) return 0;
+        if (tolower((unsigned char)*s) != *word) return 0;
+        ++s;
+        ++word;
     }
     return end_of_number(s);
 }

@@ -61,7 +61,9 @@ static int http_append(HttpTransfer *transfer, const char *data, size_t size) {
 
 static int http_prefix(const char *text, const char *prefix) {
     while (*prefix) {
-        if (tolower((unsigned char)*text++) != *prefix++) return 0;
+        if (tolower((unsigned char)*text) != *prefix) return 0;
+        ++text;
+        ++prefix;
     }
     return 1;
 }

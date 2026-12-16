@@ -30,7 +30,7 @@ def sample():
                   sources_sha256={key: fixed.digest(p) for key, p in fixed.sources(project).items()},
                   input_sha256=fixed.inputs(2), compiler_sha256="a" * 64, binary_sha256="b" * 64,
                   summary=fixed.summarize(rows, settings()), verified=True, complete=True,
-                  timing_gate=fixed.timing_gate({}, {}),
+                  timing_gate=fixed.timing_gate({}, {}), checkpoint_required=False,
                   drained_requests=5, sqlite=dict(rows=4, integrity="ok"))
     return json.loads(json.dumps(report)), project
 
@@ -93,6 +93,17 @@ class Arrivals(unittest.TestCase):
         with self.assertRaises(backend.Failure):
             fixed.verify(report, project)
 
+    def test_numeric_flags_cannot_replace_boolean_verdicts(self):
+        report, project = sample()
+        for key in ("complete", "verified", "checkpoint_required"):
+            with self.assertRaises(backend.Failure):
+                fixed.verify({**report, key: int(report[key])}, project)
+        for limit in (1, 1000):
+            gate = fixed.timing_gate(report["summary"], dict(max_p999_ms=limit))
+            gate["passed"] = int(gate["passed"])
+            with self.assertRaises(backend.Failure):
+                fixed.verify({**report, "timing_gate": gate}, project)
+
     def test_reject_invalid_intervals_and_ids(self):
         a, b = pair()
         for cases in ([a], [a, b._replace(note_id=a.note_id)], [a, b._replace(due_ns=2)],
@@ -116,6 +127,33 @@ class Arrivals(unittest.TestCase):
         groups["commit"]["slowest"][0][2] = 199
         with self.assertRaises(backend.Failure):
             fixed.overlap(trace, [100, 110], 200, rows, 2)
+
+    def test_checkpoint_evidence_is_opt_in_and_survives_replay(self):
+        report, project = sample()
+        with self.assertRaises(backend.Failure):
+            fixed.verify(report, project, require_checkpoint=True)
+        config = dict(settings(1, 1, trace=True), passive_checkpoint=True)
+        rows = [Row(0, 0, 0, 12, 0, "ok", 2)]
+        groups = {k: dict(calls=0, first_ns=0, total_ns=0, over_100ms=0, slowest=[])
+                  for k in backend.SQL_KINDS}
+        for kind, first, calls in [("begin", 101, [[101, 1], [201, 1]]),
+                                   ("write", 102, [[102, 1], [202, 1]]),
+                                   ("commit", 103, [[103, 1, 101, 1], [205, 1, 201, 1]])]:
+            groups[kind].update(calls=2, first_ns=first, total_ns=2, slowest=calls)
+        report.update(settings=config, rows=rows, input_sha256=fixed.inputs(1), drained_requests=3,
+                      summary=fixed.summarize(rows, config), sqlite=dict(integrity="ok", rows=2),
+                      sqlite_trace=dict(schema=1, groups=groups), seed_ns=[100, 110], epoch_ns=200,
+                      overlap_ns=dict(commit=[1]))
+        fixed.verify(report, project)
+        with self.assertRaisesRegex(backend.Failure, "No passive checkpoint"):
+            fixed.verify(report, project, require_checkpoint=True)
+        report["checkpoint_required"] = True
+        with self.assertRaisesRegex(backend.Failure, "No passive checkpoint"):
+            fixed.verify(report, project)
+        # A maintenance call can finish after the final measured reply.
+        groups["checkpoint"] = dict(calls=1, first_ns=209, total_ns=9, over_100ms=0, slowest=[[209, 9]])
+        report["overlap_ns"]["checkpoint"] = [3]
+        fixed.verify(report, project)
 
     def test_offline_replay_rejects_modified_inputs_and_summaries(self):
         raw, project = sample()

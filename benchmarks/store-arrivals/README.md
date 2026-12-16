@@ -26,7 +26,11 @@ For a controlled comparison, use the same compiler and options on one host.
 Add `--project /path/to/examples/StoreApi` to measure or replay a different
 application source directory with the current router. Use
 `--passive-checkpoint` to opt into background maintenance in an application
-that supports it. Keep `--sqlite-tail` consistent across runs. Alternate
+that supports it. With `--sqlite-tail`, add `--require-checkpoint` to
+require at least one recorded maintenance call across the service lifetime.
+Replay enforces this requirement even without the switch. It checks that
+the task ran, without asserting success or the number of frames copied.
+Keep `--sqlite-tail` consistent across runs. Alternate
 the run order, retain every trial and compare the same arrival rates.
 Choose at most 250,000 offers per report. A short smoke test checks the
 driver and has too few observations to characterize P99.9.

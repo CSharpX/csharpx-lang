@@ -244,7 +244,9 @@ jobs:
           else
             measure smoke 128 2
           fi
-          measure maintenance 400 5 --passive-checkpoint
+          # Even at 16 inserts per transaction, 4,400 offers force
+          # at least 256 changed commits before shutdown.
+          measure maintenance 400 11 --passive-checkpoint --require-checkpoint
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('target/fixed/*.json') != ''
         with:
@@ -267,7 +269,7 @@ jobs:
             if [[ "$clients" == 32 ]]; then slots=64; records=3072; fi
             report=target/store-paired-$clients.json
             "${compare[@]}" --clients "$clients" --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --sqlite-tail --output "$report"
-            "${compare[@]}" --verify "$report"
+            "${compare[@]}" --sqlite-tail --verify "$report" --write-summary >> "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'

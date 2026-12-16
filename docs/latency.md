@@ -98,11 +98,7 @@ do not contribute a timing sample.
 
 The writer can request one 2 ms delay before `BEGIN` to let more
 producers enqueue changes. It skips this delay when at least 12 commands
-are ready. It also skips the delay for 50 ms after a group of 12 or more
-or a successful COMMIT that took at least 16 ms, even for a singleton.
-The 16 ms threshold is a recovery heuristic, eight times the optional
-delay. It prevents extra timer waits while clearing recent backlog.
-It places no upper bound on SQLite or the time to resume a worker.
+are ready. It also skips the delay for 50 ms after a group of 12 or more.
 Otherwise it needs at least two complete commands or a multi-command
 commit within the past 50 ms. Each group has at most 16 commands.
 A singleton commit clears that recent activity hint. If the timer is
@@ -174,7 +170,7 @@ under both GC modes. Independent profiles cannot diagnose the two bursts.
 ## Checkpoint and wait experiments
 
 [Two Windows jobs](https://github.com/CSharpX/csharpx-lang/actions/runs/49872356019)
-tested four policies before adding the 50 ms stall recovery rule. Each job
+tested four policies before exploring a 50 ms stall recovery rule. Each job
 compared the default writer to the same source with
 [passive checkpoints](../examples/StoreApi/README.md#optional-wal-maintenance)
 in six alternating pairs with 32 clients. Each side recorded 55,296
@@ -207,8 +203,65 @@ offers per job. At 1,200/s some trials dropped writes.
 
 The runner order was reversed between hosts at each rate. Storage load
 can change even during a single run. None of the policies sustained
-1,200/s without drops on both hosts. The new recovery rule targets only
-the optional wait after a stall. It cannot shorten a durable flush itself.
+1,200/s without drops on both hosts.
+
+### Rejected change after a slow commit
+
+[A second experiment](https://github.com/CSharpX/csharpx-lang/actions/runs/49874160816)
+compared the same default (`256d88e`) with a policy that skipped the
+optional wait for 50 ms after **any** commit taking at least 16 ms.
+Both used the same 0.29 compiler and four workers. The table pools the
+writes from eight alternating pairs per host at each concurrency, with
+24,576 writes per side at eight clients and 73,728 at 32 clients.
+
+| Host | Clients | Write P99 ms, default → experiment | Write P99.9 ms, default → experiment |
+| --- | ---: | ---: | ---: |
+| Forward | 8 | 171.717 → 257.394 | 317.024 → 611.302 |
+| Reverse | 8 | 156.816 → 205.638 | 380.024 → 506.247 |
+| Forward | 32 | 22.038 → 21.885 | 37.042 → 47.585 |
+| Reverse | 32 | 19.422 → 20.853 | 36.656 → 38.935 |
+
+Every paired median interval for these two percentiles included zero.
+At eight clients the retained slow transactions sometimes alternated
+between three and five writes or seven and one. A request could wait
+through two expensive commits. Only the slowest 32 calls survive in
+each profile, so these groups cannot estimate the overall batch mix.
+
+Four 15-second insert pairs per host at 400/s all completed, but pooled
+scheduled P99.9 moved from 35.865 to 73.930 ms on one host and from
+102.114 to 75.219 ms on the other. At 1,200/s with a 128-entry backlog,
+the experiment dropped 6,252 of 144,000 offers across both hosts, down
+from 12,804. Both arms were incomplete. The lower drop count does not
+justify suppressing grouping after every long flush.
+
+### Consecutive small commits
+
+[A third comparison](https://github.com/CSharpX/csharpx-lang/actions/runs/49877366843)
+used the same development control and sample sizes on two new hosts. The
+experiment allowed the 2 ms wait after two consecutive changed commits
+of at least 16 ms if their sizes summed to fewer than 12 commands and
+the next commit started within 5 ms of the preceding one finishing.
+It suppressed waiting when the previous slow group and the new queue
+together reached 12. The two jobs reversed the order of the concurrency
+levels and the initial order of scheduled insert trials.
+
+| Host | Load | Pooled P99 ms, default → experiment | Pooled P99.9 ms, default → experiment |
+| --- | --- | ---: | ---: |
+| Forward | 8 clients, CRUD writes | 52.004 → 96.787 | 163.394 → 492.229 |
+| Reverse | 8 clients, CRUD writes | 190.005 → 205.768 | 462.358 → 587.709 |
+| Forward | 32 clients, CRUD writes | 223.479 → 231.190 | 538.356 → 422.080 |
+| Reverse | 32 clients, CRUD writes | 107.367 → 26.072 | 476.613 → 88.734 |
+| Forward | 400 scheduled inserts/s | 23.671 → 65.514 | 40.582 → 94.418 |
+| Reverse | 400 scheduled inserts/s | 20.782 → 63.181 | 37.395 → 98.183 |
+
+The candidate had lower eight-client write P99.9 in 6 of 8 and 7 of 8
+pairs, yet a worse pooled P99.9 on both hosts. All paired median
+intervals for write P99 and P99.9 included zero. Both arms again dropped
+inserts at 1,200/s, 607 for the control and 328 for the experiment across
+144,000 offers per arm. The 32-client P99.9 results do not offset the
+risk at lower concurrency. Neither recovery experiment is enabled.
+The production gate still needs repeatable results on the intended
+Windows storage with explicit budgets and no missing requests.
 
 ## Fixed-rate writes
 
@@ -224,8 +277,10 @@ and 0.28 application in that order at each of 400 writes/s for 30 seconds
 and 1,200 writes/s for 15 seconds. Each uses four workers, 32 HTTP clients,
 64 server slots and one second of pending queue capacity. The other SDK
 hosts run the candidate at the lower rate. Each host also exercises the
-optional passive checkpoint path at 400 writes/s for five seconds. This
-last trial checks integration and cannot establish a latency improvement.
+optional passive checkpoint path at 400 writes/s for 11 seconds. With
+at most 16 inserts per commit, 4,400 inserts cross the 256-commit trigger.
+CI requires an observed checkpoint call. This checks integration and
+cannot establish a latency improvement or verify WAL frame transfer.
 Look for the `store-arrivals-<host>` artifacts. Pull requests run a short
 smoke workload.
 
@@ -274,7 +329,13 @@ revision and checks intentional errors. Both include client scheduling.
 
 The Windows job on main compares StoreApi at `345729d` with the candidate
 at both client counts. In the `store-paired-windows` artifact, inspect
-`store-paired-8.json` and `store-paired-32.json` separately.
+`store-paired-8.json` and `store-paired-32.json` separately. Replaying
+with `--write-summary` prints the same comparison as the Windows job
+summary. Add `--max-write-p99-ms` or `--max-write-p999-ms` to the
+`--verify` command to enforce a positive, finite millisecond budget
+on **every candidate round**. A single over-budget round fails replay.
+The baseline remains a reference. The shared CI hosts report timings
+without imposing a deployment budget.
 
 The Windows job also runs the paced workload on the baseline project.
 Compare `store-paced-baseline.json` against `backend-soak.json` from the

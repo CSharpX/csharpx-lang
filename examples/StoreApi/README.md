@@ -111,8 +111,6 @@ missing records leave this history unchanged.
 When 12 or more complete commands are ready, the writer drains the queue
 immediately up to the 16-command limit. Committing a group of 12 or more
 also disables waiting for 50 ms, even if the next group is smaller.
-A successful commit lasting at least 16 ms starts the same 50 ms recovery
-period, including a single slow write. Further stalls extend recovery.
 Otherwise, the writer needs at least two complete commands or a previous
 multi-command commit less than 50 ms ago. A single-command commit clears
 that burst hint. The optional `await Task.Delay(2)` releases the worker.

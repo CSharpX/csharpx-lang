@@ -234,9 +234,13 @@ def dependencies():
                                         ROOT / "tools/verify_store_api.py")}
 
 
-def verify(report, project, compiler=None):
+def verify(report, project, compiler=None, *, require_checkpoint=False):
     config = report["settings"]
     validate(config)
+    require(type(report["checkpoint_required"]) is bool, "replay", "Invalid checkpoint requirement")
+    require_checkpoint = require_checkpoint or report["checkpoint_required"]
+    require(not require_checkpoint or (config["sqlite_tail"] and config["passive_checkpoint"]),
+            "replay", "Checkpoint verification requires a traced maintenance run")
     rows = [Row(*r) for r in report["rows"]]
     require(report["schema"] == 1 and report["flags"] == FLAGS and report["columns"] == list(Row._fields)
             and report["runner_sha256"] == digest(Path(__file__)) and report["drivers_sha256"] == dependencies() and
@@ -247,10 +251,12 @@ def verify(report, project, compiler=None):
             "replay", "Source, compiler or input changed")
     summary = summarize(rows, config)
     gate = report["timing_gate"]
-    require(gate == timing_gate(summary, gate["limits"]), "replay", "Incorrect timing gate result")
+    expected_gate = timing_gate(summary, gate["limits"])
+    require(gate == expected_gate and gate["passed"] is expected_gate["passed"],
+            "replay", "Incorrect timing gate result")
     writes = config["clients"] + summary["completed"]
     require(not summary["faults"] and summary == report["summary"] and
-            report["complete"] == report["verified"] == (summary["dropped"] == 0) and
+            report["complete"] is report["verified"] is (summary["dropped"] == 0) and
             report["sqlite"] == dict(integrity="ok", rows=writes) and
             report["drained_requests"] == config["clients"] + len(rows) + 1,
             "replay", "Invalid summary or incomplete verification")
@@ -258,6 +264,7 @@ def verify(report, project, compiler=None):
         expected = overlap(report["sqlite_trace"], report["seed_ns"], report["epoch_ns"], rows, writes)
         checkpoints = report["sqlite_trace"]["groups"].get("checkpoint", {}).get("calls", 0)
         require(config["passive_checkpoint"] or checkpoints == 0, "replay", "Unexpected background checkpoint")
+        require(not require_checkpoint or checkpoints > 0, "sqlite", "No passive checkpoint call was recorded")
         require(report["overlap_ns"] == expected, "replay", "Invalid SQL overlap")
     else:
         require("overlap_ns" not in report and "sqlite_trace" not in report, "replay", "Unexpected trace")
@@ -308,6 +315,8 @@ def main():
         parser.add_argument("--" + name, type=int)
     parser.add_argument("--sqlite-tail", action="store_true")
     parser.add_argument("--passive-checkpoint", action="store_true")
+    parser.add_argument("--require-checkpoint", action="store_true",
+                        help="Require a traced passive checkpoint call during the service lifetime")
     parser.add_argument("--allow-drops", action="store_true", help="Allow an explicitly incomplete overload trial")
     for name, (series, metric) in GATES.items():
         parser.add_argument("--" + name.replace("_", "-"), type=float,
@@ -326,7 +335,7 @@ def main():
 
     if args.verify:
         report = json.loads(args.verify.read_bytes())
-        verify(report, args.project, args.compiler)
+        verify(report, args.project, args.compiler, require_checkpoint=args.require_checkpoint)
         for name in defaults:
             if vars(args)[name] is not None and report["settings"][name] != vars(args)[name]:
                 parser.error(f"Report has a different --{name}")
@@ -344,6 +353,8 @@ def main():
         return
     if sys.platform == "win32" and sys.version_info < (3, 11):
         parser.error("Use Python 3.11+ for high-resolution sleep on Windows")
+    if args.require_checkpoint and not (args.sqlite_tail and args.passive_checkpoint):
+        parser.error("--require-checkpoint requires --sqlite-tail and --passive-checkpoint")
     for name, value in defaults.items():
         if vars(args)[name] is None:
             setattr(args, name, value)
@@ -354,6 +365,7 @@ def main():
     validate(settings)
     args.compiler = (args.compiler or ROOT / "target/release" / ("csxx" + backend.EXE)).resolve(strict=True)
     report = dict(schema=1, settings=settings, flags=FLAGS, columns=list(Row._fields), verified=False,
+                  checkpoint_required=args.require_checkpoint,
                   runner_sha256=digest(Path(__file__)), drivers_sha256=dependencies(),
                   platform=platform.platform(), python=platform.python_version())
     args.output.parent.mkdir(exist_ok=True, parents=True)

@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
-from math import ceil, comb
+from math import ceil, comb, isfinite
 import os
 from pathlib import Path
 import platform
@@ -404,6 +404,44 @@ def compare(args, work):
     return report
 
 
+def check_write_limits(report, p99_ms=None, p999_ms=None):
+    """Require every candidate round to meet caller-supplied latency limits."""
+    failures = []
+    for key, limit in (("p99_ms", p99_ms), ("p999_ms", p999_ms)):
+        if limit is None:
+            continue
+        if not isfinite(limit) or limit <= 0:
+            raise ValueError("Write latency limits must be finite and positive")
+        for i, row in enumerate(report["variants"]["candidate"]["samples"], 1):
+            value = row["writes"][key]
+            if value > limit:
+                failures.append(f"round {i} write {key} {value} > {limit}")
+    if failures:
+        raise ValueError("Write latency limit exceeded in " + ", ".join(failures))
+
+
+def write_summary(report):
+    lines = [f"### Closed-loop CRUD writes with {report['clients']} clients",
+             "| Variant | Writes | P99 ms | P99.9 ms | Worst round P99 ms | Worst round P99.9 ms | Over 50 ms | Over 100 ms |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for name in VARIANTS:
+        variant = report["variants"][name]
+        w = variant["pooled"]["writes"]
+        worst = [max(s["writes"][key] for s in variant["samples"]) for key in ("p99_ms", "p999_ms")]
+        lines.append(f"| {name} | {w['requests']} | {w['p99_ms']:.3f} | {w['p999_ms']:.3f} | "
+                     f"{worst[0]:.3f} | {worst[1]:.3f} | {w['over_50ms']} | {w['over_100ms']} |")
+    lines.append("")
+    for metric, title in (("p99_ms", "P99"), ("p999_ms", "P99.9")):
+        change = report["paired_" + metric]["writes"]
+        interval = change["median_interval_95"]
+        bounds = (f"95% interval [{interval['low']:.3f}, {interval['high']:.3f}] ms"
+                  if interval else "too few pairs for a 95% interval")
+        lines.append(f"- {title} median paired difference (candidate minus baseline) "
+                     f"{change['median']:+.3f} ms, {bounds}. Candidate lower in "
+                     f"{change['lower_rounds']} of {report['rounds']} pairs.")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", type=Path, required=True, help="Baseline checkout or extracted SDK root")
@@ -419,10 +457,16 @@ def main():
                         help="Trace retained native SQL spans in both timed services")
     parser.add_argument("--passive-checkpoint", action="store_true",
                         help="Use passive background checkpoints in the candidate only")
+    parser.add_argument("--write-summary", action="store_true", help="Print a Markdown write comparison on replay")
+    parser.add_argument("--max-write-p99-ms", type=float, help="On replay, cap candidate write P99 in every round")
+    parser.add_argument("--max-write-p999-ms", type=float, help="On replay, cap candidate write P99.9 in every round")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--verify", type=Path, help="Recompute statistics from a saved report and verify source hashes")
     args = parser.parse_args()
+    limits = (args.max_write_p99_ms, args.max_write_p999_ms)
+    if not args.verify and (args.write_summary or any(v is not None for v in limits)):
+        parser.error("Use --verify for write summaries and latency limits")
     try:
         if args.verify:
             report = json.loads(args.verify.read_bytes())
@@ -430,7 +474,11 @@ def main():
                     (args.passive_checkpoint and not report["candidate_passive_checkpoint"])):
                 raise ValueError("Report does not contain the requested SQLite options")
             verify(report, args.baseline, args.compiler)
-            print("Verified source hashes, input, pairing, tail statistics and SQL summaries.")
+            if args.write_summary:
+                print(write_summary(report))
+            check_write_limits(report, *limits)
+            if not args.write_summary:
+                print("Verified source hashes, input, pairing, tail statistics and SQL summaries.")
         elif args.output.exists():
             parser.error("Use a fresh output file")
         else:

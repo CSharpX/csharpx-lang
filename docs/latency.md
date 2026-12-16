@@ -263,6 +263,72 @@ risk at lower concurrency. Neither recovery experiment is enabled.
 The production gate still needs repeatable results on the intended
 Windows storage with explicit budgets and no missing requests.
 
+## Validate the data volume
+
+The native service accepts a database filename. Latency depends on the
+storage used for that file and its WAL. Test a writable local directory on
+the intended deployment volume with spare capacity and isolated test data.
+Confirm durability independently, including the behavior of the volume
+after restart or host replacement. A fast temporary disk can lose data.
+
+`backend_soak.py`, `store_arrivals.py` and `store_compare.py` accept
+`--database-dir PATH`. The path must already exist. Only the test database
+and sidecars move into a new private subdirectory. The executable, working
+directory and service logs stay in the original temporary workspace.
+The drivers remove their own subdirectories on exit. Existing files in
+the parent are left alone. The paired driver uses the same volume for
+both arms. Ordinary CI still measures the default location. The separate
+placement smoke checks cleanup, sentinel files, restart and budget failure.
+
+The following PowerShell examples assume a release compiler in `target`,
+an existing local test directory and fresh report names. The example
+limits illustrate the switches. Use the service's actual latency budgets.
+
+```powershell
+$data = 'E:\CSharpX-Bench'
+python -B benchmarks/backend_soak.py --database-dir $data --gc both --seconds 120 --sqlite-tail --max-write-p99-ms 20 --max-write-p999-ms 50 --output target/paced-volume.json
+python -B benchmarks/store_arrivals.py --database-dir $data --clients 32 --slots 64 --backlog 400 --rate 400 --seconds 30 --sqlite-tail --max-p99-ms 20 --max-p999-ms 50 --output target/fixed-volume.json
+```
+
+Inspect the exit status and keep the report for each invocation. A
+failed write budget, missing response or incomplete arrival schedule
+blocks acceptance. Repeat under representative sustained load. Compare
+orders A/B/B/A and B/A/A/B on the same machine to expose drift. Hold the
+binary, GC mode, clients, write mix, arrival rate and queue limits fixed.
+
+The report's `database_location` contains `custom` and `drive`. The latter
+is a Windows drive letter with a colon, or an empty string if unavailable.
+It cannot identify a physical device or distinguish two paths on the same
+drive. For fixed and paired replay, omit `--database-dir` when reviewing
+a report on a different machine. Supplying it checks the recorded placement
+metadata only. The drivers do not require access to old database files.
+
+### Windows storage observations
+
+An [initial placement experiment](https://github.com/CSharpX/csharpx-lang/actions/runs/49886031589)
+failed the no-drop/no-fault assertion on the first system-volume trial on
+both hosts. It stopped before writing complete counts. A
+[follow-up experiment](https://github.com/CSharpX/csharpx-lang/actions/runs/49887123870)
+preserved the counts and failed one job. Each host used one StoreApi binary
+from `460c366` throughout. Each turn measured 15,000 successful paced
+writes with normal GC followed by 8,000 scheduled inserts at 400/s.
+The experiment also moved the working directory and service output
+files. The current drivers keep those fixed.
+
+| Windows volume | Scheduled drops / 32,000 | Paced P99.9 upper bounds across four turns | Longest paced COMMIT |
+| --- | ---: | ---: | ---: |
+| User temp (C) | 631 | 24–955 ms | 1,073.334 ms |
+| Job temp (D) | 0 | 5.255–15 ms | 14.436 ms |
+
+All 631 drops occurred on the first C turn of the reverse-order host.
+The 400-entry client queue filled. All 7,369 acknowledged scheduled writes
+and 32 warmups matched SQLite. Of the drops, 622 were released during
+retained commits longer than 100 ms. The longest fixed-load commit took
+1,016.598 ms. A separate thread polling every 10 ms never went longer
+than 16.756 ms between polls in this turn. This observation cannot rule
+out scheduling delays on an individual worker. Neither the volume letter
+nor these two hosts establish the cause or a production latency bound.
+
 ## Fixed-rate writes
 
 The [insert driver](../benchmarks/store-arrivals/README.md) offers requests

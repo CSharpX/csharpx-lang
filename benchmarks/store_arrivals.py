@@ -234,9 +234,15 @@ def dependencies():
                                         ROOT / "tools/verify_store_api.py")}
 
 
-def verify(report, project, compiler=None, *, require_checkpoint=False):
+def verify(report, project, compiler=None, *, require_checkpoint=False, database_dir=None):
     config = report["settings"]
     validate(config)
+    # Cross-host replay has no access to the original filesystem. Compare
+    # the redacted placement only when a caller explicitly requests one.
+    location = report.get("database_location")
+    require(backend.valid_database_location(location), "replay", "Invalid database location metadata")
+    if database_dir is not None:
+        require(location == backend.database_location(database_dir), "replay", "Different database placement")
     require(type(report["checkpoint_required"]) is bool, "replay", "Invalid checkpoint requirement")
     require_checkpoint = require_checkpoint or report["checkpoint_required"]
     require(not require_checkpoint or (config["sqlite_tail"] and config["passive_checkpoint"]),
@@ -270,7 +276,7 @@ def verify(report, project, compiler=None, *, require_checkpoint=False):
         require("overlap_ns" not in report and "sqlite_trace" not in report, "replay", "Unexpected trace")
 
 
-def measure(args, work, report):
+def measure(args, work, report, database_root):
     config = report["settings"]
     paths = sources(args.project)
     for name, path in paths.items():
@@ -283,12 +289,12 @@ def measure(args, work, report):
     exe = work / "StoreApi/bin/Release" / ("StoreApi" + backend.EXE)
     bodies = [payload(i) for i in range(args.rate * args.seconds)]
     report.update(binary_sha256=digest(exe), input_sha256=inputs(len(bodies)))
-    db = work / "notes.db"
+    db = database_root / "notes.db"
     trace = backend.SqliteTrace() if args.sqlite_tail else None
     budget = args.clients + len(bodies) + 1
     args.process_reuse_bytes = None
     args.deadline_seconds = 120 + 2 * args.seconds
-    with backend.serve(exe, db, budget, args, "normal", report, trace=trace) as (_, port):
+    with backend.serve(exe, db, budget, args, "normal", report, trace=trace, service_work=work) as (_, port):
         rows, seed, epoch = traffic(port, config, bodies)
         report.update(rows=rows, seed_ns=seed, epoch_ns=epoch)
         summary = summarize(rows, config)
@@ -310,6 +316,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--project", type=Path, default=ROOT / "examples/StoreApi")
+    parser.add_argument("--database-dir", type=Path,
+                        help="Existing parent for a private, temporary database and its sidecars")
     defaults = dict(rate=400, seconds=30, clients=32, slots=64, workers=4, backlog=None)
     for name in defaults:
         parser.add_argument("--" + name, type=int)
@@ -335,7 +343,8 @@ def main():
 
     if args.verify:
         report = json.loads(args.verify.read_bytes())
-        verify(report, args.project, args.compiler, require_checkpoint=args.require_checkpoint)
+        verify(report, args.project, args.compiler, require_checkpoint=args.require_checkpoint,
+               database_dir=args.database_dir)
         for name in defaults:
             if vars(args)[name] is not None and report["settings"][name] != vars(args)[name]:
                 parser.error(f"Report has a different --{name}")
@@ -355,6 +364,8 @@ def main():
         parser.error("Use Python 3.11+ for high-resolution sleep on Windows")
     if args.require_checkpoint and not (args.sqlite_tail and args.passive_checkpoint):
         parser.error("--require-checkpoint requires --sqlite-tail and --passive-checkpoint")
+    if args.database_dir is not None and not args.database_dir.is_dir():
+        parser.error("--database-dir must name an existing directory")
     for name, value in defaults.items():
         if vars(args)[name] is None:
             setattr(args, name, value)
@@ -365,6 +376,7 @@ def main():
     validate(settings)
     args.compiler = (args.compiler or ROOT / "target/release" / ("csxx" + backend.EXE)).resolve(strict=True)
     report = dict(schema=1, settings=settings, flags=FLAGS, columns=list(Row._fields), verified=False,
+                  database_location=backend.database_location(args.database_dir),
                   checkpoint_required=args.require_checkpoint,
                   runner_sha256=digest(Path(__file__)), drivers_sha256=dependencies(),
                   platform=platform.platform(), python=platform.python_version())
@@ -372,11 +384,17 @@ def main():
     with args.output.open("x", encoding="utf-8") as output:
         try:
             with TemporaryDirectory(prefix="CSharpX fixed arrivals ") as temp:
-                measure(args, Path(temp).resolve(), report)
+                work = Path(temp).resolve()
+                with backend.database_workspace(args.database_dir, work) as storage:
+                    measure(args, work, report, storage)
             report["verified"] = report["complete"]
-            verify(report, args.project, args.compiler)
+            verify(report, args.project, args.compiler, database_dir=args.database_dir)
         except Exception as exc:
-            report.update(verified=False, error=str(exc))
+            # Filesystem exceptions may include the user's database path.
+            error = str(exc) if args.database_dir is None else getattr(exc, "category", type(exc).__name__)
+            report.update(verified=False, error=error)
+            if args.database_dir is not None and isinstance(exc, OSError):
+                raise backend.Failure("storage", f"Temporary workspace failed ({error})") from None
             raise
         finally:
             json.dump(report, output, allow_nan=False)

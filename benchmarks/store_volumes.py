@@ -30,7 +30,8 @@ def inserts(exe, root, seconds, result):
     bodies = [fixed.payload(i) for i in range(400 * seconds)]
     db = root / "fixed.db"
     trace = backend.SqliteTrace()
-    with backend.serve(exe, db, 33 + len(bodies), config, "normal", result, trace=trace) as (_, port):
+    with backend.serve(exe, db, 33 + len(bodies), config, "normal", result,
+                       trace=trace, service_work=exe.parent) as (_, port):
         rows, seed, epoch = fixed.traffic(port, cfg, bodies)
         summary = fixed.summarize(rows, cfg)
         result.update(rows=rows, seed_ns=seed, epoch_ns=epoch, summary=summary,
@@ -74,18 +75,20 @@ def main():
             record = dict(drive=roots[name].drive, build=build, compiler_sha256=paired.digest(args.compiler),
                           harness_sha256=paired.digest(Path(__file__)), paced={})
             print(index, name, record["drive"], flush=True)
-            with tempfile.TemporaryDirectory(dir=roots[name]) as location:
-                base = Path(location)
+            # The selected volume contains only test data. Service logs,
+            # executables, and working directories stay next to the build.
+            with backend.database_workspace(roots[name], exe.parent) as base:
                 gaps = []
                 stop = Event()
                 observer = Thread(target=monitor, args=(stop, gaps))
                 observer.start()
                 try:
+                    record["paced"]["service_start_ns"] = backend.trace_clock()
                     backend.run(options, exe, "normal", record["paced"], backend.Progress(None), db_root=base)
                     record['fixed'] = {}
                     inserts(exe, base, 2 if args.smoke else 20, record['fixed'])
                 except Exception as error:
-                    record["failure"] = str(error)
+                    record["failure"] = getattr(error, "category", type(error).__name__)
                     with (args.out / f"{index}-{name}-failed.json").open("x", encoding="utf-8") as stream:
                         json.dump(record, stream, allow_nan=False)
                     raise

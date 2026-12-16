@@ -66,7 +66,9 @@ and [adaptive SQLite grouping](docs/latency.md#adaptive-grouping-in-029).
 The Windows comparison measures write P99 and P99.9 against the 0.28
 application on the same host. A [fixed-rate insert test](benchmarks/store-arrivals/README.md)
 includes client queueing, counts dropped requests and checks every
-acknowledged row against SQLite after shutdown.
+acknowledged row against SQLite after shutdown. Use
+[`--database-dir` and write budgets](docs/latency.md#validate-the-data-volume)
+to test the intended deployment volume.
 See the [deployment check](docs/service-operations.md#verify-a-read-only-deployment)
 for the six-request HTTPS stock example.
 

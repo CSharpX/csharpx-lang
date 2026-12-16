@@ -32,6 +32,23 @@ and the separate GC summary. `--gc both` runs normal GC followed by stress GC.
 For a 0.25 baseline omit `--summary`. For comparisons keep the sources,
 host, client count, worker count, listener slots and pacing identical.
 
+## Test the intended database volume
+
+Pass `--database-dir PATH` to use a new private subdirectory of an
+existing local directory for each database and its SQLite sidecars. The
+build, working directory, stdout, stderr and GC profiles stay in the
+original temporary workspace. The runner cleans up the private directory
+when it exits normally or catches an error. Reports identify the choice
+and a local Windows drive letter where available. They omit the data path.
+
+Set `--max-write-p99-ms` and `--max-write-p999-ms` to enforce finite,
+positive budgets on the histogram upper bounds for successful writes.
+The driver checks every timed GC mode after checking persistence and
+restart. A miss fails the command and keeps the report. Summary passes
+are excluded and `--profile-load` cannot be combined with timing gates.
+See [storage validation](../../docs/latency.md#validate-the-data-volume)
+for examples and limitations.
+
 ## Watch a long run
 
 Use separate, fresh file paths for progress and final results. The following

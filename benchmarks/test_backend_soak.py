@@ -47,6 +47,94 @@ def sqlite_trace():
 
 
 class Validation(unittest.TestCase):
+    def test_database_workspace_owns_only_its_child(self):
+        with TemporaryDirectory() as directory:
+            parent = Path(directory).resolve()
+            marker = parent / "notes.db"
+            marker.write_text("existing")
+            with soak.database_workspace(None, parent) as work:
+                self.assertEqual(work, parent)
+            with self.assertRaises(KeyboardInterrupt):
+                with soak.database_workspace(parent, parent) as storage:
+                    self.assertEqual(storage.parent, parent)
+                    self.assertFalse(any(storage.iterdir()))
+                    for suffix in ("", "-wal", "-shm"):
+                        (storage / ("notes.db" + suffix)).touch()
+                    raise KeyboardInterrupt()
+            self.assertEqual(list(parent.iterdir()), [marker])
+            self.assertEqual(marker.read_text(), "existing")
+            with redirect_stderr(StringIO()):
+                for invalid in (marker, parent / "absent"):
+                    with self.assertRaises(SystemExit):
+                        soak.parse_args(["--output", str(parent / "report"), "--database-dir", str(invalid)])
+
+    def test_database_location_is_portable_and_private(self):
+        self.assertFalse(soak.database_location(None)["custom"])
+        parent = Mock()
+        for drive, expected in [("d:", "D:"), ("", ""), (r"\\private\share", "")]:
+            parent.resolve.return_value.drive = drive
+            location = soak.database_location(parent)
+            self.assertEqual(location, dict(custom=True, drive=expected))
+            self.assertTrue(soak.valid_database_location(location))
+        for bad in (None, {}, {"custom": 1, "drive": "C:"}, {"custom": True, "drive": "/secret"},
+                    {"custom": False, "drive": "", "directory": "hidden"}):
+            self.assertFalse(soak.valid_database_location(bad))
+
+    def test_custom_database_failure_reports_hide_paths(self):
+        with TemporaryDirectory() as directory, redirect_stderr(StringIO()) as err:
+            parent = Path(directory)
+            out, status = parent / "result.json", parent / "status.json"
+            argv = ["soak", "--output", str(out), "--progress", str(status), "--database-dir", directory]
+            with patch.object(soak.sys, "argv", argv), \
+                 patch.object(soak, "bench", side_effect=PermissionError(directory)):
+                self.assertEqual(soak.main(), 1)
+            result = json.loads(out.read_bytes())
+            self.assertEqual(result["database_location"], soak.database_location(parent))
+            self.assertNotIn("database_dir", result["settings"])
+            self.assertEqual(result["failure"]["category"], "PermissionError")
+            for data in (str(result), str(json.loads(status.read_bytes())), err.getvalue()):
+                self.assertNotIn(parent.name, data)
+
+    def test_write_gates_cover_each_timed_mode_only(self):
+        with TemporaryDirectory() as directory:
+            args = soak.parse_args(["--smoke", "--summary", "--output", str(Path(directory) / "out"),
+                                    "--max-write-p99-ms", "1.25", "--max-write-p999-ms", "11"])
+        # Upper bounds are inclusive. A distinct diagnostic summary has no
+        # timings and contributes nothing to the gate.
+        runs = [dict(workload="load", mode=mode, profiled=False,
+                     load=dict(writes=dict(requests=104, p99_us=1250, p999_us=11000)))
+                for mode in ("normal", "stress")]
+        runs.append(dict(workload="summary", mode="normal", profiled=True))
+        soak.check_timing_limits(args, runs)
+        with self.assertRaisesRegex(soak.Failure, "Missing timed"):
+            soak.check_timing_limits(args, runs[:1])
+        writes = runs[1]["load"]["writes"]
+        writes["p999_us"] = None
+        with self.assertRaisesRegex(soak.Failure, "Missing stress write"):
+            soak.check_timing_limits(args, runs)
+        writes["p999_us"] = 12000
+        runs[0]["load"]["writes"]["p99_us"] = 1251
+        with self.assertRaisesRegex(soak.Failure, "normal.*1251 us.*stress.*12000 us"):
+            soak.check_timing_limits(args, runs)
+
+    def test_write_gate_failure_preserves_checked_results(self):
+        with TemporaryDirectory() as directory, redirect_stderr(StringIO()):
+            out = Path(directory) / "result.json"
+            argv = ["soak", "--output", str(out), "--smoke", "--gc", "normal", "--max-write-p999-ms", "0.1"]
+
+            def measured(args, result, progress):
+                result["runs"] = [dict(workload="load", mode="normal", profiled=False,
+                                       load=dict(writes=dict(requests=104, p999_us=101)),
+                                       restart=dict(drained_requests=2), sqlite=dict(integrity="ok"))]
+
+            with patch.object(soak.sys, "argv", argv), patch.object(soak, "bench", side_effect=measured):
+                self.assertEqual(soak.main(), 1)
+            result = json.loads(out.read_bytes())
+            self.assertFalse(result["verified"])
+            self.assertEqual(result["failure"]["category"], "latency")
+            self.assertEqual(result["runs"][0]["sqlite"]["integrity"], "ok")
+            self.assertEqual(result["runs"][0]["restart"]["drained_requests"], 2)
+
     def test_alternate_store_requires_a_project(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -406,6 +494,12 @@ class Validation(unittest.TestCase):
         with TemporaryDirectory() as directory, redirect_stderr(StringIO()):
             output = Path(directory, "result.json")
             args = ["--output", str(output)]
+            for option in ("--max-write-p99-ms", "--max-write-p999-ms"):
+                for value in ("0", "-1", "nan", "inf"):
+                    with self.assertRaises(SystemExit):
+                        soak.parse_args(args + [option, value])
+                with self.assertRaises(SystemExit):
+                    soak.parse_args(args + ["--profile-load", option, "1"])
             for flags in [["--seconds", "0"], ["--slots", "2"], ["--workers", "0"], ["--clients", "1"],
                           ["--waves-per-second", "0"], ["--seconds", "86400", "--waves-per-second", "1000"],
                           ["--progress", str(output)], ["--progress", str(output / "inner.json")],

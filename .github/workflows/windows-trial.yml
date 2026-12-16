@@ -1,4 +1,4 @@
-name: Windows storage placement comparison
+name: Windows database-only placement comparison
 on:
   push:
     branches: [codex/write-trials]

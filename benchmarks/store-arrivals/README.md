@@ -35,6 +35,13 @@ the run order, retain every trial and compare the same arrival rates.
 Choose at most 250,000 offers per report. A short smoke test checks the
 driver and has too few observations to characterize P99.9.
 
+Use `--database-dir PATH` for a [specific data volume](../../docs/latency.md#validate-the-data-volume).
+The runner owns a temporary child of that existing directory. The executable
+and logs remain in the normal workspace. Omit the flag to replay a report
+on a different host. Supplying it to `--verify` checks the custom placement
+flag and drive label, without opening a database. The report cannot identify
+an exact directory or physical device.
+
 ## Read the report
 
 A fresh database receives one serialized warmup write per client. The

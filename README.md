@@ -63,7 +63,10 @@ Run `csxx doctor` to check native linking. Projects need Clang 15+ with host hea
 
 The development build adds [monotonic timing](docs/tasks.md#measure-elapsed-time)
 and [adaptive SQLite grouping](docs/latency.md#adaptive-grouping-in-029).
-The Windows comparison records raw request latencies against the 0.28 source.
+The Windows comparison measures write P99 and P99.9 against the 0.28
+application on the same host. A [fixed-rate insert test](benchmarks/store-arrivals/README.md)
+includes client queueing, counts dropped requests and checks every
+acknowledged row against SQLite after shutdown.
 See the [deployment check](docs/service-operations.md#verify-a-read-only-deployment)
 for the six-request HTTPS stock example.
 

@@ -36,9 +36,9 @@ def sqlite_trace():
         "other": [[30, 8]],
         "read": [[220, 40]] + [[410 + i, 1] for i in range(7)],
         "write": [[125, 1]] + [[340 + i, 1] for i in range(10)],
-        "begin": [[110, 1], [210, 1], [275, 1]] + [[330 + i, 1] for i in range(4)],
+        "begin": [[110, 1], [210, 1], [275, 1]] + [[330 + 10 * i, 1] for i in range(4)],
         "commit": [[230, 40, 210, 2], [285, 35, 275, 2], [130, 10, 110, 1]] +
-                  [[370 + i, 1, 330 + i, n] for i, n in enumerate([2, 2, 1, 1])],
+                  [[335 + 10 * i, 1, 330 + 10 * i, n] for i, n in enumerate([2, 2, 1, 1])],
         "control": [[390 + i, 1] for i in range(8)],
     }.items():
         groups[kind] = dict(calls=len(rows), first_ns=min(r[0] for r in rows),
@@ -205,6 +205,10 @@ class Validation(unittest.TestCase):
         with self.assertRaisesRegex(soak.Failure, "Status mix"):
             soak.metrics(latency, statuses, 2, clients=2, waves=2)
 
+    def test_rare_tail_rank_is_not_the_maximum(self):
+        self.assertEqual(soak.tail([(5, 999), (10, 1)], 1000)["p999_us"], 5)
+        self.assertEqual(soak.tail([(5, 998), (10, 1)], 999)["p999_us"], 10)
+
     def test_window_preserves_a_clustered_tail_and_separates_client_gaps(self):
         def rows(start, n):
             return [(200, 5, start + 10_000 * i, start + 10_000 * i + 5_000) for i in range(n)]
@@ -222,7 +226,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(result["p99_us"], 5)
         self.assertEqual((result["max_us"], result["over_100ms"], result["slow_waves"]), (101_000, 1, 1))
         self.assertEqual(result["phases"]["invalid"],
-                         dict(requests=20, p99_us=101_000, max_us=101_000, over_100ms=1))
+                         dict(requests=20, p99_us=101_000, p999_us=101_000, max_us=101_000, over_100ms=1))
         self.assertEqual(result["phases"]["health"]["requests"], 10)
         self.assertEqual((result["max_dispatch_us"], result["max_start_skew_us"]), (1, 3))
         self.assertEqual((result["max_client_gap_us"], result["max_probe_gap_us"]), (5, 20))
@@ -234,7 +238,7 @@ class Validation(unittest.TestCase):
     def test_slow_wave_and_sampling_do_not_shift_the_next_wave_budget(self):
         # Three measured waves at 4/s. Sampling after work takes 10 ms.
         # Only wave 2 exceeds its budget. It also retains a 100 ms outlier.
-        args = SimpleNamespace(waves_per_second=4, warmup_seconds=1, seconds=1,
+        args = SimpleNamespace(waves_per_second=4, warmup_seconds=3, seconds=1,
                                max_wal_mib=None, profile_load=False,
                                max_p99_ms=None, min_requests_per_second=None)
         clients = [Mock(timings=[], count=0), Mock(timings=[], count=0)]
@@ -255,16 +259,18 @@ class Validation(unittest.TestCase):
                 if not i:
                     codes.extend([200, 200])
                 for code in codes:
-                    us = 100_000 if index == 5 and code == 204 else 10
+                    us = 100_000 if index == 13 and code == 204 else 10
                     client.timings.append((code, us, 0, us * 1000))
-            advance(0.30 if index == 5 else 0.245)
+            advance(0.30 if index == 13 else 0.245)
 
-        with patch.object(soak, "monotonic", side_effect=lambda: now), \
+        with patch.object(soak, "perf_counter", side_effect=lambda: now), \
              patch.object(soak, "sleep", side_effect=advance), patch.object(soak, "wave", side_effect=wave), \
              patch.object(soak, "sample", side_effect=sample):
             soak.load(args, None, clients, 0, report, False, 0, None, Mock())
         self.assertEqual(report["slow_waves"], 1)
         self.assertEqual(report["load"]["requests"], 72)
+        self.assertEqual(report["load"]["writes"]["requests"], 28)
+        self.assertEqual(report["load"]["writes"]["p999_us"], 100_000)
         self.assertEqual(report["load"]["over_100ms"], 0)
         self.assertEqual(report["load"]["p99_us"], 100_000)
         self.assertAlmostEqual(report["load"]["seconds"], 3 * 0.255 + 0.31)
@@ -307,6 +313,19 @@ class Validation(unittest.TestCase):
             peak_phase="race", request_ns=100, request_offset_ns=10, retained_overlap_ns=77,
             retained_commits=2, commit_overlap_ns=65))
 
+    def test_background_checkpoint_crosses_a_window_without_charging_foreground(self):
+        trace = sqlite_trace()
+        trace.spans.append((540, 650, dict(create=(50, 550, 600))))
+        trace.report["groups"]["checkpoint"] = dict(calls=1, first_ns=190, total_ns=380,
+                                                    over_100ms=0, slowest=[[190, 380]])
+        windows = [dict(first_wave=1), dict(first_wave=2)]
+        trace.correlate(windows, 2, 1)
+        self.assertEqual(windows[0]["sqlite_tail"]["retained_overlap_ns"], 77)
+        self.assertEqual(windows[0]["sqlite_tail"]["checkpoint_overlap_ns"], 100)
+        self.assertEqual(windows[1]["sqlite_tail"]["checkpoint_overlap_ns"], 20)
+        self.assertEqual(windows[1]["sqlite_tail"]["retained_overlap_ns"], 0)
+        self.assertFalse(soak.valid_sql_kinds(dict.fromkeys(soak.SQL_KINDS | {"unexpected"})))
+
     def test_sqlite_tail_rejects_mismatched_clocks_counts_and_unknown_payloads(self):
         rows = sqlite_trace().report["groups"]["commit"]["slowest"]
         for change in [
@@ -315,6 +334,8 @@ class Validation(unittest.TestCase):
             dict(slowest=[[461, 40, 210, 2], *rows[1:]]),  # Outside measured windows
             dict(slowest=[[230, 40, 150, 2], *rows[1:]]),  # Crosses the boundary
             dict(slowest=[[230, 40, 210, 17], *rows[1:]]),  # Oversized group
+            dict(slowest=[[230, 40, 210, 3], *rows[1:]]),  # One more write than issued
+            dict(slowest=[[239, 40, 210, 2], *rows[1:]]),  # Overlapping transactions
             dict(slowest=[[230, 40, 210, 2, 10], *rows[1:]]),
         ]:
             trace = sqlite_trace()

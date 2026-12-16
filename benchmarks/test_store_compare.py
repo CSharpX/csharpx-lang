@@ -30,7 +30,29 @@ def report():
                               samples=rows, sqlite_profiles=[sql(6, 3), sql(6, 2)])
     return dict(**compare.settings(2, 2, 4, 2, 2, 2), compiler_sha256=compare.digest(Path(__file__)),
                 order=compare.alternating(2), sqlite_order=compare.alternating(2),
-                variants=variants, paired_p99_ms=compare.summarize(variants, 4, 2))
+                variants=variants, **compare.summarize(variants, 4, 2))
+
+
+def traced_sample(ms=1_000_000):
+    """One client creates two warmup records and one timed record."""
+    def trace(events):
+        events = sorted(events, key=lambda row: row[1], reverse=True)
+        return dict(calls=len(events), first_ns=min((row[0] for row in events), default=0) * ms,
+                    total_ns=sum(row[1] for row in events) * ms, over_100ms=0,
+                    slowest=[[n * ms for n in row[:3]] + row[3:] for row in events])
+
+    # All retained foreground SQL times inside DELETE round to zero.
+    # Its only overlap is with a checkpoint extending beyond the timed load.
+    commits = [[n, 1, n - 2, 1] for n in (4, 14, 34, 44, 54, 74)]
+    commits.extend([[110, 50, 108, 1], [200, 0, 198, 1], [390, 0, 388, 1]])
+    groups = dict(read=trace([[25, 1], [65, 1], [270, 1]]), other=trace([[1, 0]]),
+                  begin=trace([[row[2], 0] for row in commits]), control=trace([]),
+                  write=trace([[row[2] + 1, int(row[0] != 390)] for row in commits]),
+                  commit=trace(commits), checkpoint=trace([[130, 50], [397, 30]]))
+    raw = dict(warmup_ns=[ms, 90 * ms], start_ns=100 * ms, sql=dict(schema=1, groups=groups),
+               offsets_ns=dict(POST=[0], PUT=[80 * ms], GET=[145 * ms], DELETE=[245 * ms]))
+    durations = dict(POST=[80 * ms], PUT=[65 * ms], GET=[100 * ms], DELETE=[53 * ms])
+    return compare.sample(durations, 298 * ms, 1, 1, raw)
 
 
 class TestStoreCompare(unittest.TestCase):
@@ -39,7 +61,7 @@ class TestStoreCompare(unittest.TestCase):
         values[100] = 100_000_001
         self.assertEqual(compare.distribution(reversed(values)),
                          dict(requests=1000, p50_ms=500.5, p95_ms=950, p99_ms=990,
-                              p999_ms=999, max_ms=1000, over_100ms=900))
+                              p999_ms=999, max_ms=1000, over_50ms=950, over_100ms=900))
 
     def test_duration_constraints(self):
         groups = {verb: [1] for verb in compare.VERBS}
@@ -61,7 +83,7 @@ class TestStoreCompare(unittest.TestCase):
 
     def test_order_and_ties(self):
         pairs = [(dict(p99_ms=10), dict(p99_ms=x)) for x in [8, 12, 8, 10]]
-        result = compare.paired_p99(pairs)
+        result = compare.paired_change(pairs, "p99_ms")
         self.assertEqual(result["candidate_minus_baseline"], [-2, 2, -2, 0])
         self.assertEqual(result["lower_rounds"], 2)
         self.assertEqual(result["median"], -1)
@@ -85,15 +107,78 @@ class TestStoreCompare(unittest.TestCase):
         with self.assertRaises(compare.backend_soak.Failure):
             compare.sqlite_summary([invalid], 12)
 
+    def test_sql_correlation_and_writes(self):
+        sample = traced_sample()
+        self.assertEqual(sample["p999_ms"], 100)
+        self.assertEqual(sample["writes"]["p999_ms"], 80)
+        self.assertEqual(sample["writes"]["over_50ms"], 3)
+        peak, put, delete = sample["sqlite_tail"]["peak_and_slow_writes"]
+        self.assertEqual([peak["method"], put["method"], delete["method"]], ["POST", "PUT", "DELETE"])
+        self.assertEqual(peak["commit_indices"], [0])
+        self.assertEqual(peak["commit_overlap_ns"], 50_000_000)
+        self.assertEqual(peak["checkpoint_overlap_ns"], 50_000_000)
+        self.assertEqual(peak["retained_overlap_ns"], 71_000_000)
+        self.assertEqual(put["other_sql_overlap_ns"], 1_000_000)
+        self.assertEqual(put["commit_overlap_ns"], 0)
+        self.assertEqual(delete["checkpoint_overlap_ns"], 1_000_000)
+        self.assertEqual(delete["commit_overlap_ns"], 0)
+        self.assertEqual(len(traced_sample(1)["sqlite_tail"]["peak_and_slow_writes"]), 1)
+
+    def test_reject_impossible_trace(self):
+        sample = traced_sample()
+        raw = sample["sqlite_tail"]["raw"]
+
+        def replay(trace):
+            return compare.sample(sample["latency_ns"], sample["elapsed_ns"], 1, 1, trace)
+
+        changed = deepcopy(raw)
+        changed["sql"]["groups"].pop("checkpoint")
+        self.assertEqual(replay(changed)["sqlite_tail"]["peak_and_slow_writes"][-1]["retained_overlap_ns"], 0)
+        changed["sql"]["groups"]["commit"]["slowest"][0][3] = 17
+        with self.assertRaisesRegex(compare.backend_soak.Failure, "writer transactions"):
+            replay(changed)
+        changed["sql"]["groups"]["commit"]["slowest"][0][3] = 2
+        with self.assertRaisesRegex(compare.backend_soak.Failure, "number of writes"):
+            replay(changed)
+        with self.assertRaisesRegex(ValueError, "clocks disagree"):
+            replay(dict(raw, warmup_ns=[10_000_000, 90_000_000]))
+        with self.assertRaisesRegex(ValueError, "outside"):
+            replay(dict(raw, start_ns=120_000_000))
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            replay(dict(raw, offsets_ns=dict(raw["offsets_ns"], PUT=[79_999_999])))
+
+    def test_replay_checks_overlap_and_checkpoint_arm(self):
+        candidate = traced_sample()
+        raw = deepcopy(candidate["sqlite_tail"]["raw"])
+        raw["sql"]["groups"].pop("checkpoint")
+        base = compare.sample(candidate["latency_ns"], candidate["elapsed_ns"], 1, 1, raw)
+        variants = report()["variants"]
+        for key, row in [("baseline", base), ("candidate", candidate)]:
+            variants[key] = dict(sources_sha256=variants[key]["sources_sha256"], binary_sha256="a" * 64,
+                                 samples=[row, row])
+        data = dict(**compare.settings(1, 1, 4, 1, 2, 0, sqlite_tail=True, passive_checkpoint=True),
+                    compiler_sha256="b" * 64, order=compare.alternating(2), sqlite_order=[],
+                    variants=variants, **compare.summarize(variants, 2, 1))
+        compare.verify(data, compare.ROOT)
+        with self.assertRaisesRegex(ValueError, "Unexpected background"):
+            compare.verify(dict(data, candidate_passive_checkpoint=False), compare.ROOT)
+        candidate["sqlite_tail"]["peak_and_slow_writes"][0]["commit_overlap_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "Statistics"):
+            compare.verify(data, compare.ROOT)
+
     def test_artifact_replay(self):
         original = json.loads(json.dumps(report()))
         compare.verify(original, compare.ROOT, Path(__file__))
         self.assertEqual(original["variants"]["candidate"]["pooled"]["requests"], 16)
+        self.assertEqual(original["variants"]["candidate"]["pooled"]["writes"]["requests"], 12)
+        self.assertEqual(original["paired_p999_ms"]["writes"]["candidate_minus_baseline"], [0.000001] * 2)
         with self.assertRaisesRegex(ValueError, "Compiler hash"):
             compare.verify(original, compare.ROOT, Path(compare.__file__))
         for key, value in (("input_sha256", "a" * 64), ("flags", []), ("order", []),
                            ("sqlite_order", [["candidate", "baseline"]] * 2),
-                           ("paired_p99_ms", {}), ("variants.baseline.sqlite_profiles", []),
+                           ("paired_p99_ms", {}), ("paired_p999_ms.writes", {}), ("sqlite_tail", True),
+                           ("variants.candidate.pooled.writes.p999_ms", 100),
+                           ("variants.baseline.sqlite_profiles", []),
                            ("variants.baseline.samples", []), ("variants.candidate.pooled.p99_ms", 10),
                            ("variants.candidate.samples.0.latency_ns.GET", [50, 50]),
                            ("variants.candidate.sources_sha256", {})):

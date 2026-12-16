@@ -33,9 +33,11 @@ internal sealed class CommitWindow
     {
         // Forget a burst on the first solitary commit or after 50 ms idle.
         busyUntil = count > 1 ? end + Stopwatch.Frequency / 20 : 0;
-        // A busy writer already amortizes its flush across many commands.
-        // Keep draining even if the next group briefly has fewer entries.
-        if (count >= 12) saturatedUntil = busyUntil;
+        // A slow flush can leave the next group waiting even when only
+        // one entry is visible. Drain without a fill timer for one burst
+        // after a 16 ms stall or a group that already fills most slots.
+        if (count >= 12 || end - start >= 16 * Stopwatch.Frequency / 1000)
+            saturatedUntil = end + Stopwatch.Frequency / 20;
         // A transaction containing only conflicts or misses can skip the flush.
         if (!changed) return;
         // Each low bit records one changed commit, newest first. Evict the
@@ -194,10 +196,43 @@ static class Notes
         return new RouteResult(200, Note(id, text, revision + 1));
     }
 
-    public static async Task ProcessAsync(string path, ChannelReader<string> commands, ChannelWriter<long> replies)
+    // A separate task owns this connection. PASSIVE can leave work for the
+    // next checkpoint when a reader pins a snapshot. Never spin on a busy
+    // database or disable the writer's automatic checkpoint threshold.
+    internal static async Task CheckpointAsync(string path, ChannelReader<int> requests)
     {
+        using var db = new SqliteConnection(path);
+        db.BusyTimeoutMilliseconds = 0;
+        while (await requests.WaitToReadAsync())
+        {
+            if (!requests.TryRead(out var signal)) continue;
+            try
+            {
+                if (!db.IsOpen) db.Open();
+                db.ExecuteScalar("PRAGMA wal_checkpoint(PASSIVE)");
+            }
+            catch (SqliteException error)
+            {
+                db.Close();
+            }
+        }
+    }
+
+    public static async Task ProcessAsync(string path, ChannelReader<string> commands,
+        ChannelWriter<long> replies, bool passiveCheckpoint)
+    {
+        Task maintenance = null;
+        Channel<int> requests = null;
         try
         {
+            if (passiveCheckpoint)
+            {
+                requests = Channel.CreateBounded<int>(1);
+                // If there is no spare task slot, keep automatic checkpoints.
+                try { maintenance = CheckpointAsync(path, requests.Reader); }
+                catch (InvalidOperationException error) { requests.Writer.TryComplete(); }
+            }
+            int commits = 0;
             // This task alone owns the connection, even if a continuation
             // resumes on another thread. No handle crosses a heap boundary.
             using var db = new SqliteConnection(path);
@@ -253,6 +288,7 @@ static class Notes
                         long start = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
                         window.Committed(start, Stopwatch.GetTimestamp(), count, changed);
+                        if (maintenance != null && changed) commits++;
                     }
                 }
                 catch (SqliteException error)
@@ -264,9 +300,24 @@ static class Notes
                 }
                 for (int i = 0; i < count; i++)
                     if (!replies.TryWrite(results[i])) throw new InvalidOperationException("Writer reply unavailable.");
+                // Coalesce work after acknowledging a durable group. A full
+                // channel already holds a request for the same database.
+                if (commits == 256)
+                {
+                    requests.Writer.TryWrite(1);
+                    commits = 0;
+                }
             }
         }
-        finally { replies.TryComplete(); }
+        finally
+        {
+            replies.TryComplete();
+            if (maintenance != null)
+            {
+                requests.Writer.TryComplete();
+                await maintenance;
+            }
+        }
     }
 
     // Preserve earlier successes if a later statement fails. Losing the

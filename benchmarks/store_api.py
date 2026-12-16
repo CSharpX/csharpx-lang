@@ -34,9 +34,10 @@ def records(count):
     return result
 
 
-def traffic(pool, port, rows, clients, reuse, previous):
+def traffic(pool, port, rows, clients, reuse, previous, *, trace_clock=None):
+    clock = trace_clock or perf_counter_ns
     started = []
-    barrier = Barrier(clients, action=lambda: started.append(perf_counter_ns()), timeout=30)
+    barrier = Barrier(clients, action=lambda: started.append(clock()), timeout=30)
     headers = {"Content-Type": "application/json", "Connection": "keep-alive" if reuse else "close"}
 
     def session(index):
@@ -46,11 +47,11 @@ def traffic(pool, port, rows, clients, reuse, previous):
 
         def send(verb, path, body=None):
             nonlocal first_socket
-            begin = perf_counter_ns()
+            begin = clock()
             conn.request(verb, path, body, headers)
             response = conn.getresponse()
             payload = response.read()
-            end = perf_counter_ns()
+            end = clock()
             if reuse:
                 if first_socket is None:
                     first_socket = conn.sock
@@ -88,11 +89,19 @@ def traffic(pool, port, rows, clients, reuse, previous):
 
     samples = [row for times, _ in sessions for row in times]
     delays = sorted(n for _, _, n in samples)
-    return dict(elapsed_ns=elapsed, requests_per_second=len(samples) * 1e9 / elapsed,
-                p50_ms=median(delays) / 1e6, p95_ms=delays[ceil(len(samples) * 0.95) - 1] / 1e6,
-                connections=clients if reuse else len(samples),
-                latency_ns={verb: [n for method, _, n in samples if method == verb]
-                            for verb in ("POST", "PUT", "GET", "DELETE")})
+    result = dict(elapsed_ns=elapsed, requests_per_second=len(samples) * 1e9 / elapsed,
+                  p50_ms=median(delays) / 1e6, p95_ms=delays[ceil(len(samples) * 0.95) - 1] / 1e6,
+                  connections=clients if reuse else len(samples),
+                  latency_ns={verb: [n for method, _, n in samples if method == verb]
+                              for verb in ("POST", "PUT", "GET", "DELETE")})
+    if trace_clock:
+        # Align each method's latency with its start without sampling the clock
+        # a second time on the hot path. Preserve the pool.map client ordering.
+        result["start_ns"] = started[0]
+        result["offsets_ns"] = {
+            verb: [end - n - started[0] for method, end, n in samples if method == verb]
+            for verb in result["latency_ns"]}
+    return result
 
 
 def measure(args, work, exe):

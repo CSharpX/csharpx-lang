@@ -20,7 +20,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Barrier, Event, Timer
-from time import monotonic, perf_counter_ns, process_time_ns, sleep
+from time import perf_counter, perf_counter_ns, process_time_ns, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -60,14 +60,14 @@ class Progress:
     def __init__(self, path):
         self.path = path
         self.previous = None
-        self.started = monotonic()
+        self.started = perf_counter()
         self.latest = dict(schema=1, state="running", phase="build")
         self.publish()
 
     def publish(self, **fields):
         if not self.path:
             return
-        self.latest.update(fields, elapsed_seconds=monotonic() - self.started)
+        self.latest.update(fields, elapsed_seconds=perf_counter() - self.started)
         payload = (json.dumps(self.latest, allow_nan=False) + "\n").encode()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # Use the same directory for an atomic rename. The initial link is
@@ -157,7 +157,7 @@ def sample(result, pid, start, phase, args, db, waves=0):
     rss = resident_bytes(pid)
     handles = handle_count(pid)
     samples = result["samples"]
-    samples.append(dict(phase=phase, seconds=monotonic() - start, rss_bytes=rss,
+    samples.append(dict(phase=phase, seconds=perf_counter() - start, rss_bytes=rss,
                         handles=handles, waves=waves, **disk_sizes(db, args, result["disk"])))
     require(0 < rss <= args.max_rss_mib * MIB, "rss", f"RSS outside budget at {rss} bytes")
     require(handles > 0, "handles", "Missing process handles")
@@ -194,13 +194,15 @@ def serve(exe, db, budget, args, mode, result, profile=None, trace=None):
         env["CSXX_GC_PROCESS_REUSE_BYTES"] = str(args.process_reuse_bytes)
     out, err = db.with_suffix(".out"), db.with_suffix(".err")
     cmd = [exe, db, "0", str(budget), str(args.slots)]
+    if getattr(args, "passive_checkpoint", False):
+        cmd.append("--passive-checkpoint")
     with out.open("wb") as stdout, err.open("wb") as stderr, ExitStack() as guard:
         proc = subprocess.Popen(cmd, env=env, cwd=db.parent, stdout=stdout, stderr=stderr)
         try:
             guard.enter_context(deadline(proc, args.deadline_seconds))
-            startup = monotonic() + 20
+            startup = perf_counter() + 20
             while not (banner := out.read_bytes()).endswith(b"\n"):
-                if proc.poll() is not None or monotonic() >= startup:
+                if proc.poll() is not None or perf_counter() >= startup:
                     raise Failure("start", f"No listening port, stderr={err.read_bytes()!r}")
                 sleep(0.01)
             match = re.fullmatch(rb"Listening on http://127\.0\.0\.1:(\d+)\r?\n", banner)
@@ -316,22 +318,19 @@ def upper_us(us):
     return us if us <= 10000 else ceil(us / 1000) * 1000
 
 
-def percentiles(ordered, count, levels):
-    result = {}
-    for percentile in levels:
-        rank = ceil(count * percentile / 100)
-        for us, frequency in ordered:
-            rank -= frequency
-            if rank <= 0:
-                result[f"p{percentile}_us"] = us
-                break
-    return result
+def nearest_rank(ordered, count, per_mille):
+    rank = (count * per_mille + 999) // 1000
+    for us, frequency in ordered:
+        rank -= frequency
+        if rank <= 0:
+            return us
+    raise Failure("accounting", "Incomplete latency histogram")
 
 
 def tail(ordered, count):
     return dict(requests=count, max_us=ordered[-1][0],
                 over_100ms=sum(n for us, n in ordered if us > 100_000),
-                **percentiles(ordered, count, (99,)))
+                p99_us=nearest_rank(ordered, count, 990), p999_us=nearest_rank(ordered, count, 999))
 
 
 class Window:
@@ -408,7 +407,8 @@ def metrics(timings, statuses, elapsed, clients, waves):
     return dict(seconds=elapsed, statuses=dict(statuses),
                 requests_per_second=count / elapsed,
                 success_per_second=sum(n for code, n in statuses.items() if code < 300) / elapsed,
-                latency_upper_us=ordered, **percentiles(ordered, count, (50, 95)), **tail(ordered, count))
+                latency_upper_us=ordered, p50_us=nearest_rank(ordered, count, 500),
+                p95_us=nearest_rank(ordered, count, 950), **tail(ordered, count))
 
 
 def load(args, pool, clients, pid, result, summary, start, db, progress, trace=None):
@@ -424,7 +424,7 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
     if trace:
         trace.seed = clients[0].timings[0][2:]
     clients[0].timings.clear()
-    timings, statuses = Counter(), Counter()
+    timings, statuses, writes = Counter(), Counter(), Counter()
     # At most 600 intervals, normally once per second. Short smokes need
     # enough observations for a rolling median too.
     every = max(ceil(waves / 600), min(per_second, waves // 6))
@@ -434,15 +434,15 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
     if not summary:
         result["windows"] = windows
     window = Window(1, trace)
-    heartbeat = monotonic() + 10
+    heartbeat = perf_counter() + 10
     for i in range(warmup + waves):
         if i == warmup:
             if not summary:
                 sample(result, pid, start, "warm", args, db)
                 progress.publish(phase="warm", sample=samples[-1])
             cpu_start = process_time_ns()
-            window_start = begin = monotonic()
-        tick = monotonic()
+            window_start = begin = perf_counter()
+        tick = perf_counter()
         dispatch = trace_clock() if trace else perf_counter_ns()
         survivor = wave(pool, clients, i)
         done = i + 1 - warmup
@@ -452,13 +452,18 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
         batches = []
         for c in clients:
             if i >= warmup:
-                for status, us, _, _ in c.timings:
+                for phase, (status, us, _, _) in enumerate(c.timings):
                     statuses[status] += 1
-                    timings[upper_us(us)] += 1
+                    bucket = upper_us(us)
+                    timings[bucket] += 1
+                    # Include the winner of the shared revision race, inserts,
+                    # updates and deletes. Failed attempts remain in totals.
+                    if phase in (0, 1, 3, 5) and status < 300:
+                        writes[bucket] += 1
                 batches.append(c.timings)
             c.timings = []
         if not summary and done > 0:
-            work = monotonic() - tick
+            work = perf_counter() - tick
             late += work > period
             # Keep window diagnostics outside the original late-wave check.
             window.record(batches, dispatch, work, period)
@@ -466,20 +471,24 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
             sample(result, pid, start, "load", args, db, done)
             snapshot = window.finish(len(clients), done)
             window = Window(done + 1, trace)
-        if not summary and (take_sample or (progress.path and monotonic() >= heartbeat)):
+        if not summary and (take_sample or (progress.path and perf_counter() >= heartbeat)):
             progress.publish(phase="load" if done > 0 else "warmup", sample=samples[-1],
                              completed_waves=max(done, 0), warmup_waves=min(i + 1, warmup),
                              checked_requests=sum(statuses.values()))
-            heartbeat = monotonic() + 10
+            heartbeat = perf_counter() + 10
         if period:
-            sleep(max(0, tick + period - monotonic()))
+            sleep(max(0, tick + period - perf_counter()))
         if take_sample:
-            end = monotonic()
+            end = perf_counter()
             cpu_end = process_time_ns()
             windows.append(dict(snapshot, seconds=end - window_start, client_cpu_ns=cpu_end - cpu_start))
             window_start, cpu_start = end, cpu_end
-    stats = metrics(timings, statuses, (monotonic() if summary else end) - begin, len(clients), waves)
+    stats = metrics(timings, statuses, (perf_counter() if summary else end) - begin, len(clients), waves)
     if not summary:
+        write_count = waves * (1 + 3 * len(clients))
+        require(sum(writes.values()) == write_count, "accounting", "Missing successful write timings")
+        ordered = sorted(writes.items())
+        stats["writes"] = dict(latency_upper_us=ordered, **tail(ordered, write_count))
         require(len(windows) <= 600 and sum(w["requests"] for w in windows) == stats["requests"] and
                 sum(w["over_100ms"] for w in windows) == stats["over_100ms"] and
                 sum(w["slow_waves"] for w in windows) == late and
@@ -575,6 +584,26 @@ def covered_ns(intervals):
     return total
 
 
+def valid_sql_kinds(groups):
+    """The trace may contain a separate group for explicit PASSIVE maintenance."""
+    return isinstance(groups, dict) and set(groups) in (SQL_KINDS, SQL_KINDS | {"checkpoint"})
+
+
+def validate_transactions(groups):
+    """One StoreApi writer owns all committed groups, even on different workers."""
+    committed = groups["commit"]
+    remaining = groups["write"]["calls"]
+    last_end = groups["begin"]["first_ns"]
+    for start, duration, begin, count in sorted(committed["slowest"], key=lambda row: row[2]):
+        require(0 < last_end <= begin <= start and 1 <= count <= 16,
+                "sqlite", "Invalid or overlapping writer transactions")
+        remaining -= count
+        last_end = start + duration
+    unseen = committed["calls"] - len(committed["slowest"])
+    require(unseen <= remaining <= 16 * unseen,
+            "sqlite", "Retained transactions disagree with the number of writes")
+
+
 class SqliteTrace:
     """Join bounded server intervals to the same process's client workload."""
 
@@ -605,13 +634,13 @@ class SqliteTrace:
 
     def correlate(self, windows, clients, waves):
         require(isinstance(self.report, dict) and set(self.report) == {"schema", "groups"} and
-                self.report["schema"] == 1 and isinstance(self.report["groups"], dict) and
-                set(self.report["groups"]) == SQL_KINDS and
+                self.report["schema"] == 1 and valid_sql_kinds(self.report["groups"]) and
                 len(self.spans) == len(windows) > 0, "sqlite", "Incomplete SQLite trace")
         groups = self.report["groups"]
         for name, group in groups.items():
             self.validate(name, group)
         check_sqlite_counts(groups, clients, waves)
+        validate_transactions(groups)
         # No concurrent requests during the seed. Fail closed if the child
         # clock has a different origin, scale or suspend behavior.
         a, b = self.seed
@@ -620,6 +649,7 @@ class SqliteTrace:
                 "sqlite", "Native and client clocks disagree on the seed request")
         origin = self.spans[0][0]
         overlap = [[] for _ in windows]
+        maintenance = [[] for _ in windows]
         result = {}
         for name, group in groups.items():
             retained = []
@@ -632,11 +662,19 @@ class SqliteTrace:
                 retained.append(sample)
                 if name == "commit":
                     begin, writes = batch
-                    require(0 < begin <= start and 1 <= writes <= 16,
-                            "sqlite", "Invalid StoreApi transaction")
                     sample.update(before_commit_ns=start - begin, writes=writes)
                 if start < origin and end <= origin:
                     continue  # Initialization, seed and warmup are outside measured traffic.
+                if name == "checkpoint":
+                    # A checkpoint runs on a separate connection and may cross
+                    # a sample boundary or drain after the final response.
+                    for i, (lo, hi, peaks) in enumerate(self.spans):
+                        if lo <= start < hi:
+                            sample["window_first_wave"] = windows[i]["first_wave"]
+                        _, a, b = peaks[max(peaks, key=peaks.get)]
+                        if min(end, b) > max(start, a):
+                            maintenance[i].append((max(a, start), min(b, end)))
+                    continue
                 index = next((i for i, (lo, hi, _) in enumerate(self.spans) if lo <= start and end <= hi), None)
                 require(index is not None, "sqlite", "Native call outside measured windows")
                 lo, _, peaks = self.spans[index]
@@ -656,6 +694,9 @@ class SqliteTrace:
                                          request_offset_ns=peaks[peak][1] - origin,
                                          retained_overlap_ns=covered_ns((a, b) for a, b, _ in calls),
                                          retained_commits=len(commits), commit_overlap_ns=covered_ns(commits))
+        if "checkpoint" in groups:
+            for window, intervals in zip(windows, maintenance):
+                window["sqlite_tail"]["checkpoint_overlap_ns"] = covered_ns(intervals)
         return dict(schema=1, limit_per_kind=SQL_TAIL_LIMIT, groups=result)
 
 
@@ -679,7 +720,7 @@ def run(args, exe, mode, result, progress, summary=False):
     progress.publish(mode=mode, workload=workload, phase="start", sample=None,
                      target_waves=SUMMARY_WAVES if summary else args.seconds * args.waves_per_second,
                      completed_waves=0, checked_requests=0, warmup_waves=0)
-    start = monotonic()
+    start = perf_counter()
     with serve(exe, db, budget, args, mode, result, profile, trace) as (pid, port):
         with ExitStack() as stack, ThreadPoolExecutor(args.clients) as pool:
             clock = trace_clock if trace else perf_counter_ns
@@ -697,7 +738,7 @@ def run(args, exe, mode, result, progress, summary=False):
             progress.publish(phase="drain", completed_waves=waves, checked_requests=budget - 2)
         with closing(Session(port)) as probe:
             probe.send("GET", "/health", {200: HEALTH}, last=True)
-    result["process_seconds"] = monotonic() - start
+    result["process_seconds"] = perf_counter() - start
     if trace:
         result["sqlite_tail"] = trace.correlate(result["windows"], args.clients, waves)
     gc = result["gc_stats"]
@@ -778,6 +819,8 @@ def parse_args(argv=None):
     profiles.add_argument("--profile-load", action="store_true", help="Profile the entire paced load instead of timing it")
     parser.add_argument("--check-sqlite-profile", action="store_true",
                         help="Check SQL command counts, durations and statement reuse on profiled processes")
+    parser.add_argument("--passive-checkpoint", action="store_true",
+                        help="Run StoreApi with bounded background WAL maintenance")
     parser.add_argument("--sqlite-tail", action="store_true",
                         help="Correlate bounded native SQLite intervals with paced load windows (0.29+)")
     parser.add_argument("--process-reuse-bytes", type=int, help="Set the process-wide GC free-list budget")

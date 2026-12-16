@@ -164,6 +164,10 @@ JSON with six groups based on the first uppercase keyword. SELECT maps to
 `read`, INSERT, UPDATE and DELETE to `write`, BEGIN and COMMIT to `begin`
 and `commit`, and SAVEPOINT, RELEASE and ROLLBACK to `control`. Unrecognized
 forms, including leading comments or lowercase keywords, go to `other`.
+The trace has one optional group, `checkpoint`, for calls using the exact
+text `PRAGMA wal_checkpoint(PASSIVE)`. Automatic checkpoints inside SQLite
+remain part of the enclosing call. The GC summary still groups this PRAGMA
+under `other` and the statement cache still excludes it.
 
 Each group stores a count, earliest monotonic start, cumulative time,
 count over 100 ms and up to 32 intervals ordered by descending duration.

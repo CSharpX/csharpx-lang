@@ -91,15 +91,16 @@ matter when assessing a change to grouping.
 
 ## Adaptive grouping in 0.29
 
-The StoreApi writer tracks commit time locally. Its score starts at zero,
-rises by one for a commit taking at least 3 ms and falls by one for a
-faster commit. The score stays between zero and four. Transactions with
-no changes leave it alone.
+The StoreApi writer times commits that actually changed the database.
+It waits for 16 samples before considering a delay. At least 12 of the
+latest 16 must have taken 3 ms or longer. Transactions with no changes
+do not contribute a timing sample.
 
-At a score of two or higher, the writer can request one 2 ms delay before
-`BEGIN` to let more producers enqueue changes. It skips the delay when a
-full group of 16 commands is ready. Otherwise it needs at least two
-complete commands or a multi-command commit within the past 50 ms.
+The writer can request one 2 ms delay before `BEGIN` to let more
+producers enqueue changes. It skips this delay when at least 12 commands
+are ready or a group of 12 or more finished within the past 50 ms.
+Otherwise it needs at least two complete commands or a multi-command
+commit within the past 50 ms. Each group has at most 16 commands.
 A singleton commit clears that recent activity hint. If the timer is
 rejected or resumption takes at least 4 ms, the writer skips the delay
 for the next 64 turns.
@@ -111,9 +112,11 @@ The writer never waits for more commands inside a transaction.
 
 [Run A](https://github.com/CSharpX/csharpx-lang/actions/runs/49846029842)
 and [run B](https://github.com/CSharpX/csharpx-lang/actions/runs/49849541422)
-used identical compiler, runtime and StoreApi sources on separate Windows
-runners. The Windows job passed in both. Run A lost its Apple Silicon job
-while waiting for a runner. Run B passed the full matrix. Each cell below
+were followed by [run C](https://github.com/CSharpX/csharpx-lang/actions/runs/49857145198).
+All three used identical compiler, runtime and StoreApi sources on separate
+Windows runners. These runs tested an **earlier** policy that could wait
+after two slow commits. Run A lost its Apple Silicon job while waiting for
+a runner. The Windows job passed in all three runs. Each row below
 compares the 0.28 StoreApi with the candidate built by the same 0.29
 compiler on the same host.
 
@@ -123,12 +126,21 @@ compiler on the same host.
 | A | 32 | 4,544 → 4,633 | 14.83 → 16.00 | 14.44 → 16.44 | 5 of 12 |
 | B | 8 | 1,341 → 1,280 | 17.94 → 16.31 | 18.50 → 16.64 | 10 of 12 |
 | B | 32 | 3,290 → 3,247 | 24.06 → 23.57 | 23.76 → 23.76 | 5 of 12 |
+| C | 8 | 2,041 → 2,028 | 8.16 → 9.33 | 8.24 → 9.11 | 1 of 12 |
+| C | 32 | 7,071 → 7,143 | 9.83 → 10.12 | 10.08 → 10.22 | 6 of 12 |
 
 At eight clients, rounds 9 and 10 in A had candidate P99s of 35.67 and
 29.71 ms. Reporting only the median would hide the pooled regression.
 Only the eight-client comparison in B had a paired median interval
 entirely below zero (−4.076 to −0.076 ms). The 32-client change remains
 inconclusive. Throughput also fell on both loads in B.
+
+In C the eight-client paired median increased by 1.008 ms, with an
+interval of 0.698 to 1.505 ms. The two separate candidate profiles
+averaged 2.65 ms per commit. The paced trial also recorded a 612 ms
+request overlapping a 608 ms commit. The rolling window above is intended
+to ignore isolated slow commits on faster storage. It cannot cap the
+time spent inside a durable commit.
 
 The paced run in B checked 79,200 responses per GC mode and application.
 Normal P99 stayed at a histogram upper bound of 18 ms. Forced-GC P99

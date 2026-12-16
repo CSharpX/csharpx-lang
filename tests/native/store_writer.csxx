@@ -5,19 +5,41 @@ using System.Threading.Channels;
 
 // Drive the policy with synthetic samples. Actual WAL flush cost and
 // the scheduler's timer resolution vary across machines.
-var window = new CommitWindow();
 var pending = Channel.CreateBounded<string>(45);
 long ms = Stopwatch.Frequency / 1000;
 long now = Stopwatch.Frequency;
-for (int i = 0; i < 10; i++)
-    window.Committed(now - ms, now, 8, true);
-if (window.ShouldWait(pending.Reader, 16, now)) return 11;
-window.Committed(now - 5 * ms, now, 8, true);
+var spikes = new CommitWindow();
+for (int i = 0; i < 48; i++)
+{
+    long cost = i % 8 < 2 ? 5 * ms : 3 * ms - 1;
+    spikes.Committed(now - cost, now, 8, true);
+    if (spikes.ShouldWait(pending.Reader, 16, now)) return 11;
+}
+
+// Twelve slow commits out of fifteen are not a complete history.
+// Misses and conflicts neither fill nor evict samples.
+var window = new CommitWindow();
+for (int i = 0; i < 15; i++)
+    window.Committed(now - (i < 12 ? 3 * ms : ms), now, 8, true);
+window.Committed(now - 5 * ms, now, 8, false);
 if (window.ShouldWait(pending.Reader, 16, now)) return 12;
-window.Committed(now - 3 * ms, now, 8, true);
+window.Committed(now - ms, now, 8, true);
 window.Committed(now - ms, now, 8, false);
 if (!window.ShouldWait(pending.Reader, 16, now)) return 13;
+
+// Evicting the oldest slow sample leaves eleven. Eleven more slow commits
+// replace slow samples. The twelfth replaces a fast sample and reactivates.
+window.Committed(now - ms, now, 8, true);
+for (int i = 0; i < 12; i++)
+{
+    if (window.ShouldWait(pending.Reader, 16, now)) return 30;
+    window.Committed(now - 4 * ms, now, 8, true);
+}
+if (!window.ShouldWait(pending.Reader, 16, now + 49 * ms)) return 31;
 if (window.ShouldWait(pending.Reader, 16, now + 50 * ms)) return 14;
+now += 50 * ms;
+window.Committed(now - 5 * ms, now, 8, true);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 37;
 window.Committed(now - 5 * ms, now, 1, true);
 if (window.ShouldWait(pending.Reader, 16, now)) return 15;
 pending.Writer.TryWrite(null);
@@ -35,13 +57,29 @@ for (int i = 0; i < 2; i++)
         if (window.ShouldWait(pending.Reader, 16, now)) return 19;
     if (!window.ShouldWait(pending.Reader, 16, now)) return 20;
 }
-for (int i = 0; i < 42; i++) pending.Writer.TryWrite(null);
-if (window.ShouldWait(pending.Reader, 16, now)) return 21;
-pending.Reader.TryRead(out var field);
+// The current group already has one command. Eleven ready can wait.
+// Twelve ready and a full batch both drain immediately.
+for (int i = 0; i < 27; i++) pending.Writer.TryWrite(null);
 if (!window.ShouldWait(pending.Reader, 16, now)) return 22;
-for (int i = 0; i < 10; i++)
-    window.Committed(now - 5 * ms, now, 8, true);
-for (int i = 0; i < 3; i++)
+for (int i = 0; i < 3; i++) pending.Writer.TryWrite(null);
+if (window.ShouldWait(pending.Reader, 16, now)) return 32;
+for (int i = 0; i < 12; i++) pending.Writer.TryWrite(null);
+if (window.ShouldWait(pending.Reader, 16, now)) return 21;
+
+// A smaller group cannot erase recent saturation. A subsequent full
+// group extends the suppression period. Demand resumes after expiry.
+for (int i = 0; i < 42; i++) pending.Reader.TryRead(out var field);
+window.Committed(now - ms, now, 11, false);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 33;
+window.Committed(now - 5 * ms, now, 12, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 34;
+now += 25 * ms;
+window.Committed(now - 5 * ms, now, 16, true);
+window.Committed(now - ms, now, 2, false);
+if (window.ShouldWait(pending.Reader, 16, now + 49 * ms)) return 35;
+now += 50 * ms;
+if (!window.ShouldWait(pending.Reader, 16, now)) return 36;
+for (int i = 0; i < 16; i++)
     window.Committed(now - ms, now, 8, true);
 if (window.ShouldWait(pending.Reader, 16, now)) return 23;
 
@@ -142,5 +180,27 @@ await processing;
 if (await results.Reader.WaitToReadAsync()) return 27;
 if (db.ExecuteScalar("SELECT text FROM notes WHERE id=1") != "change 36") return 28;
 if (db.ExecuteScalar("SELECT COUNT(*) FROM audit") != "0") return 29;
+
+// Keep a live writer across at least 16 changed commits. Each pair must
+// drain before the next pair arrives, independent of actual disk latency.
+var feed = Channel.CreateBounded<string>(6);
+var completed = Channel.CreateBounded<long>(2);
+var live = Notes.ProcessAsync(path, feed.Reader, completed.Writer);
+for (int turn = 0; turn < 18; turn++)
+{
+    for (int i = 0; i < 2; i++)
+    {
+        int revision = 34 + 2 * turn + i;
+        if (!feed.Writer.TryWrite("1") || !feed.Writer.TryWrite($"live {revision}") ||
+            !feed.Writer.TryWrite($"{revision}")) return 38;
+    }
+    for (int i = 0; i < 2; i++)
+        if (await completed.Reader.ReadAsync() != 1) return 39;
+}
+feed.Writer.Complete();
+await live;
+if (await completed.Reader.WaitToReadAsync()) return 40;
+if (db.ExecuteScalar("SELECT revision FROM notes WHERE id=1") != "70") return 41;
+if (db.ExecuteScalar("SELECT text FROM notes WHERE id=1") != "live 69") return 42;
 Console.WriteLine("writer OK");
 return 0;

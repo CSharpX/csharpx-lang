@@ -103,16 +103,20 @@ connections before process exit.
 The writer can [commit up to 16 queued commands](../../docs/latency.md)
 in one `BEGIN IMMEDIATE` transaction. On slow storage, it can wait once
 before opening a transaction to let concurrent writes share one flush.
-Each commit that changed a row adds one to a score if it took at least
-3 ms or subtracts one otherwise. The score starts at zero and stays
-between zero and four. At a score of two or more, the writer uses
-`await Task.Delay(2)` if it has room for more commands and either two
-complete commands are ready or the last commit grouped multiple commands
-less than 50 ms ago. A single-command commit clears the recent burst hint.
-This wait releases the worker. A rejected timer or a wait of at least
-4 ms disables the timer for the next 64 groups. The scheduler can wake the
-writer late. An individual request can take longer even if the burst
-requires fewer commits.
+The writer measures the last 16 successful commits that changed at least
+one row. It needs a full history with at least 12 commits taking 3 ms or
+longer before it considers waiting. Groups containing only conflicts or
+missing records leave this history unchanged.
+
+When 12 or more complete commands are ready, the writer drains the queue
+immediately up to the 16-command limit. Committing a group of 12 or more
+also disables waiting for 50 ms, even if the next group is smaller.
+Otherwise, the writer needs at least two complete commands or a previous
+multi-command commit less than 50 ms ago. A single-command commit clears
+that burst hint. The optional `await Task.Delay(2)` releases the worker.
+A rejected timer or a wait of at least 4 ms disables the timer for the
+next 64 groups. The scheduler can wake the writer late. An individual
+request can take longer even if the burst requires fewer commits.
 
 The writer never waits for more work inside a transaction. Each
 subsequent command has a savepoint. A local statement

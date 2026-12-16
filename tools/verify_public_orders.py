@@ -7,14 +7,12 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.client import HTTPSConnection
-import ipaddress
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
 import shutil
-import socket
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
@@ -26,42 +24,62 @@ from verify_store_api import check
 from with_postgres import cluster
 
 
+def assigned_domain(line):
+    """The login banner contains unrelated links. Trust only the registration event."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(event, dict) or event.get("type") != "run.localhost.tunnel.registered":
+        return None
+    data = event.get("data")
+    name = data.get("address") if isinstance(data, dict) else None
+    if isinstance(name, str) and re.fullmatch(r"[a-z0-9-]{1,63}\.(?:app\.)?lhr\.life", name):
+        return name
+    raise ValueError("Unexpected relay endpoint")
+
+
 @contextmanager
-def tunnel(relay, cert, port):
-    # Keep unrelated settings, user config, and the DB password file out
-    # of the relay environment. Do not persist logs or echo its hostname.
-    with TemporaryDirectory(prefix="csxx-relay-") as home:
-        env = dict(PATH=os.defpath, HOME=home, TMPDIR=home, XDG_CONFIG_HOME=home)
-        args = [relay, "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0",
-                "--grace-period", "2s", "--origin-ca-pool", str(cert),
-                "--url", f"https://127.0.0.1:{port}"]
+def tunnel(ssh, port):
+    # No SSH agent, user configuration, database settings or credentials.
+    # Verify the Ed25519 host key published at https://localhost.run/docs/security.
+    # OpenSSH accepts the exact fingerprint as the answer to its host key prompt.
+    with TemporaryDirectory(prefix="csxx-relay-") as folder:
+        pin = Path(folder) / "confirm-host"
+        fingerprint = "SHA256:pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM"
+        pin.write_text(f"""#!/bin/sh
+case "$1" in
+  *{fingerprint}*) echo "{fingerprint}" ;;
+  *) exit 1 ;;
+esac
+""", encoding="ascii")
+        pin.chmod(0o700)
+        env = dict(PATH=os.defpath, HOME=folder, SSH_ASKPASS=str(pin), SSH_ASKPASS_REQUIRE="force")
+        args = [ssh, "-T", "-F", "/dev/null", "-o", "PreferredAuthentications=none",
+                "-o", "IdentityAgent=none", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+                "-o", "UserKnownHostsFile=" + folder + "/known_hosts", "-o", "GlobalKnownHostsFile=/dev/null",
+                "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "StrictHostKeyChecking=ask",
+                "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=5",
+                "-R", f"80:127.0.0.1:{port}", "nokey@localhost.run", "--", "--output", "json"]
         ready = Queue()
 
         def monitor(stream):
-            host = None
-            connected = False
-            for line in stream:
-                match = re.search(r"https://([a-z0-9-]+\.trycloudflare\.com)\b", line)
-                if match:
-                    host = match[1]
-                if "Registered tunnel connection" in line:
-                    connected = True
-                if host and connected:
-                    ready.put(host)
-                    host = None
-                if " ERR " in line:
-                    # Report stage only. Relay diagnostics can contain URLs.
-                    stage = next((s for s in ("x509", "handshake", "timeout", "connection refused",
-                                              "DNS", "canceled", "closed") if s in line), "transport")
-                    print(f"Relay diagnostic ({stage}).", flush=True)
-            ready.put(None)
+            assigned = False
+            try:
+                for line in stream:
+                    if not assigned and (host := assigned_domain(line)):
+                        assigned = True
+                        ready.put(host)
+            except ValueError:
+                pass
+            finally:
+                ready.put(None)
 
-        with subprocess.Popen(args, cwd=home, env=env, stdin=subprocess.DEVNULL, text=True,
+        with subprocess.Popen(args, cwd=folder, env=env, stdin=subprocess.DEVNULL, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = Thread(target=monitor, args=(proc.stdout,), daemon=True)
             reader.start()
-            opened = monotonic()
-            limit = Timer(120, proc.kill)
+            limit = Timer(100, proc.kill)
             limit.start()
             try:
                 try:
@@ -69,9 +87,9 @@ def tunnel(relay, cert, port):
                 except Empty:
                     host = None
                 if not host or proc.poll() is not None:
-                    raise RuntimeError("Public relay did not reach readiness")
-                print("Relay registered. Waiting for public DNS.", flush=True)
-                wait_for_dns(host, opened + 90)
+                    raise RuntimeError("No verified public endpoint. Check relay availability and host key.")
+                # Allow the public name and certificate to propagate.
+                sleep(8)
                 yield host
                 check(proc.poll(), None)
             finally:
@@ -80,7 +98,7 @@ def tunnel(relay, cert, port):
                 if proc.poll() is None:
                     proc.terminate()
                 try:
-                    proc.wait(timeout=6)
+                    proc.wait(timeout=4)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
@@ -89,35 +107,19 @@ def tunnel(relay, cert, port):
                 print("Relay stopped.", flush=True)
 
 
-def wait_for_dns(host, until):
-    # A registered relay can precede DNS publication. Avoid caching a
-    # negative answer immediately, then wait within the same watchdog.
-    sleep(10)
-    while True:
-        try:
-            addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        except socket.gaierror as error:
-            if error.errno not in (socket.EAI_NONAME, socket.EAI_AGAIN) or monotonic() >= until:
-                raise
-            sleep(min(5, max(0, until - monotonic())))
-            continue
-        if not addresses or not all(ipaddress.ip_address(row[4][0]).is_global for row in addresses):
-            raise RuntimeError("Public endpoint did not resolve to public addresses")
-        print("Public DNS ready. Checking HTTPS.", flush=True)
-        return
-
-
 def exercise(host, port, context):
     def query():
         with closing(HTTPSConnection(host, port, context=context, timeout=8)) as client:
             client.connect()
             protocol = client.sock.version()
-            client.request("GET", "/stock", headers={"Cache-Control": "no-cache"})
+            client.request("GET", "/stock", headers={"Cache-Control": "no-cache",
+                           "Accept": "application/json", "User-Agent": "CSharpX-StockVerification/0.29"})
             response = client.getresponse()
             raw = response.read(1024)
             if response.status >= 500:
                 raise ConnectionError(f"Relay unavailable ({response.status})")
             check(response.status, 200)
+            check(response.getheader("Content-Type", "").split(";")[0], "application/json")
             check(json.loads(raw), {"available": 64})
             return protocol
 
@@ -150,11 +152,17 @@ def run(args, root, relay):
     subprocess.run([args.compiler.resolve(), "build", app, "--release", "--no-cache"],
                    cwd=root, timeout=150, check=True)
     exe = app / "bin/Release" / ("OrdersApi" + EXE)
-    cert, key, _ = credentials(root)
+    if relay:
+        launch = [exe, "--edge"]
+        scheme = "http"
+    else:
+        cert, key, _ = credentials(root)
+        launch = [exe, cert, key]
+        scheme = "https"
     with cluster(args.bindir) as env:
         output = root / "stdout"
         with output.open("wb") as stdout, subprocess.Popen(
-                [exe, cert, key, "6"], cwd=root, env=tls_env(env), stdout=stdout,
+                launch, cwd=root, env=tls_env(env), stdout=stdout,
                 stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL) as proc:
             try:
                 until = monotonic() + 30
@@ -162,12 +170,12 @@ def run(args, root, relay):
                     if proc.poll() is not None or monotonic() >= until:
                         raise RuntimeError("Stock service failed to start")
                     sleep(0.02)
-                match = re.fullmatch(r"Listening on https://127\.0\.0\.1:(\d+)", output.read_text().strip())
+                match = re.fullmatch(rf"Listening on {scheme}://127\.0\.0\.1:(\d+)", output.read_text().strip())
                 if not match:
-                    raise RuntimeError("Expected loopback HTTPS")
+                    raise RuntimeError("Expected loopback readiness")
                 port = int(match[1])
                 if relay:
-                    with tunnel(relay, cert, port) as host:
+                    with tunnel(relay, port) as host:
                         exercise(host, 443, ssl.create_default_context())
                 else:
                     exercise("127.0.0.1", port, ssl.create_default_context(cafile=str(cert)))
@@ -187,9 +195,9 @@ def main():
     parser.add_argument("--bindir", type=Path)
     parser.add_argument("--public", action="store_true", help="Allow the temporary public HTTPS endpoint")
     args = parser.parse_args()
-    relay = shutil.which("cloudflared") if args.public else None
+    relay = shutil.which("ssh") if args.public else None
     if args.public and (not relay or os.name != "posix"):
-        parser.error("Run on a disposable Unix host with cloudflared installed")
+        parser.error("Run on a disposable Unix host with OpenSSH installed")
     with TemporaryDirectory(prefix="csxx-stock-") as directory:
         run(args, Path(directory), relay)
     print("Verified six origin log entries and clean shutdown. Temporary database removed.")

@@ -58,19 +58,22 @@ python3 -B tools/verify_public_orders.py --compiler target/release/csxx
 The manual `Read-only HTTPS trial` workflow runs this opt-in check on a
 fresh Linux host. It has no push or pull-request trigger.
 
-On a Unix test host with `cloudflared`, add `--public` to opt in to a
+On a disposable Linux test host with OpenSSH, add `--public` to opt in to a
 temporary public HTTPS hostname. This publishes a separate six-request
 [stock service](../tests/native/public_stock.csxx) with only `GET /stock`.
 It reuses the OrdersApi PostgreSQL initialization and query against fresh
 synthetic data. The relay terminates client TLS and sees the test traffic.
-The client verifies the public certificate and the relay trusts the
-temporary loopback certificate. No authorization header, management
-route, order data or writes are part of the check.
+The client verifies the public certificate. An anonymous OpenSSH connection
+forwards requests from the HTTPS edge to one HTTP loopback port. The driver
+pins the [relay host key](https://localhost.run/docs/security), disables
+agent forwarding and sends no client credentials. No management route,
+order data or writes are part of the check. The private CI path instead
+terminates TLS at the native listener with a temporary certificate.
 
 The driver sends one request and five concurrent requests. It requires
 six HTTP 200 replies with the expected inventory and six matching origin
 log entries, closes the relay and removes the database. The relay has a
-120-second watchdog. Public DNS, relay connectivity and certificate trust
+100-second watchdog. Public DNS, relay connectivity and certificate trust
 are prerequisites. This only checks temporary ingress. Exercise the full
 JWT service, writes, rotation and drain separately on loopback with
 `python3 -B tools/verify_orders_service.py --compiler target/release/csxx`.

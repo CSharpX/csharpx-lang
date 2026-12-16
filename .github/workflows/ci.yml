@@ -128,6 +128,7 @@ jobs:
           "$python" -B tools/verify_jwt.py --compiler "$compiler"
           "$python" -B tools/verify_orders_api.py --compiler "$compiler"
           "$python" -B tools/verify_orders_service.py --compiler "$compiler"
+          "$python" -B tools/test_public_orders.py
           "$python" -B tools/verify_public_orders.py --compiler "$compiler"
           "$python" -B benchmarks/orders_soak.py --compiler "$compiler" --seconds 8 --out target/orders-report
       - uses: actions/upload-artifact@v7

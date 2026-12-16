@@ -107,6 +107,44 @@ Scheduling can stretch a requested delay. Compare commit counts and
 read and write tails separately to see what the extra wait costs.
 The writer never waits for more commands inside a transaction.
 
+## Windows observations during 0.29 development
+
+[Run A](https://github.com/CSharpX/csharpx-lang/actions/runs/49846029842)
+and [run B](https://github.com/CSharpX/csharpx-lang/actions/runs/49849541422)
+used identical compiler, runtime and StoreApi sources on separate Windows
+runners. The Windows job passed in both. Run A lost its Apple Silicon job
+while waiting for a runner. Run B passed the full matrix. Each cell below
+compares the 0.28 StoreApi with the candidate built by the same 0.29
+compiler on the same host.
+
+| Run | Clients | Median requests/s | Median round P99 (ms) | Pooled P99 (ms) | Lower candidate P99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 8 | 1,228 → 1,451 | 12.09 → 10.84 | 12.17 → 28.63 | 8 of 12 |
+| A | 32 | 4,544 → 4,633 | 14.83 → 16.00 | 14.44 → 16.44 | 5 of 12 |
+| B | 8 | 1,341 → 1,280 | 17.94 → 16.31 | 18.50 → 16.64 | 10 of 12 |
+| B | 32 | 3,290 → 3,247 | 24.06 → 23.57 | 23.76 → 23.76 | 5 of 12 |
+
+At eight clients, rounds 9 and 10 in A had candidate P99s of 35.67 and
+29.71 ms. Reporting only the median would hide the pooled regression.
+Only the eight-client comparison in B had a paired median interval
+entirely below zero (−4.076 to −0.076 ms). The 32-client change remains
+inconclusive. Throughput also fell on both loads in B.
+
+The paced run in B checked 79,200 responses per GC mode and application.
+Normal P99 stayed at a histogram upper bound of 18 ms. Forced-GC P99
+rose from 17 to 19 ms. Requests over 100 ms fell from eight to zero in
+each mode. Commit counts including seed and warmup fell from 16,330 to
+8,623 and from 16,497 to 9,535. The sequential run order and changing
+storage load limit what we can attribute to grouping.
+
+In A, the paced candidate still had 23 normal and 117 forced-GC requests
+over 100 ms. Its 1,157 ms peak overlapped a 1,154 ms commit. Twelve of
+the fourteen forced-GC commits over 100 ms clustered around seconds
+43–48. The intervals include any time the OS descheduled the writer.
+This does not isolate disk, checkpoint or scheduler costs. Windows tail
+latency remains an open production gate. Keep commit-before-reply and
+reproduce on the target storage under the intended request mix.
+
 ## Reproduce a paired comparison
 
 Start from the candidate checkout with the 0.28 commit available locally.

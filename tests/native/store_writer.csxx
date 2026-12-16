@@ -3,6 +3,47 @@ using System.Data.Sqlite;
 using System.Diagnostics;
 using System.Threading.Channels;
 
+// Hold a reader on the original snapshot. A PASSIVE checkpoint must let
+// the writer finish and drain even though it cannot advance past the reader.
+if (args.Length > 0)
+{
+    string file = "checkpoint.db";
+    using var snapshot = new SqliteConnection(file);
+    Notes.Initialize(snapshot);
+    snapshot.Execute("BEGIN");
+    if (snapshot.ExecuteScalar("SELECT COUNT(*) FROM notes") != "0") return 43;
+    var queue = Channel.CreateBounded<string>(3);
+    var answers = Channel.CreateBounded<long>(1);
+    var run = Notes.ProcessAsync(file, queue.Reader, answers.Writer, args[1] == "on");
+    int total = int.Parse(args[0]);
+    // Only changed commits count. Interleave misses so a policy based on
+    // COMMIT count alone would signal too early in the 255-commit test.
+    for (int i = 0; i < total + 2; i++)
+    {
+        bool miss = i == 0 || i == 1;
+        if (!queue.Writer.TryWrite(miss ? "9999" : null) ||
+            !queue.Writer.TryWrite(miss ? null : "changed") ||
+            !queue.Writer.TryWrite(miss ? "1" : null)) return 44;
+        if (await answers.Reader.ReadAsync() != (miss ? 0 : i - 1)) return 45;
+    }
+    queue.Writer.Complete();
+    await run;
+    if (await answers.Reader.WaitToReadAsync()) return 46;
+    if (snapshot.ExecuteScalar("SELECT COUNT(*) FROM notes") != "0") return 47;
+    snapshot.Execute("ROLLBACK");
+    if (snapshot.ExecuteScalar("SELECT COUNT(*) FROM notes") != args[0]) return 48;
+    if (snapshot.ExecuteScalar("PRAGMA integrity_check") != "ok") return 49;
+    return 0;
+}
+
+// A failed maintenance connection must drain outstanding signals without
+// propagating an exception to a writer that already acknowledged its work.
+var unavailable = Channel.CreateBounded<int>(1);
+unavailable.Writer.TryWrite(1);
+unavailable.Writer.Complete();
+await Notes.CheckpointAsync("missing-directory/notes.db", unavailable.Reader);
+if (unavailable.Reader.Count != 0) return 50;
+
 // Drive the policy with synthetic samples. Actual WAL flush cost and
 // the scheduler's timer resolution vary across machines.
 var pending = Channel.CreateBounded<string>(45);
@@ -111,7 +152,7 @@ for (int i = 0; i < 35; i++)
         !commands.Writer.TryWrite(null)) return 1;
 }
 commands.Writer.Complete();
-await Notes.ProcessAsync(path, commands.Reader, replies.Writer);
+await Notes.ProcessAsync(path, commands.Reader, replies.Writer, false);
 
 // RAISE(IGNORE) and FAIL must undo their trigger side effects without
 // poisoning surrounding successful operations in the same transaction.
@@ -160,7 +201,7 @@ for (int revision = 1; revision <= 36; revision++)
         !burst.Writer.TryWrite(version)) return 24;
 }
 burst.Writer.Complete();
-var processing = Notes.ProcessAsync(path, burst.Reader, results.Writer);
+var processing = Notes.ProcessAsync(path, burst.Reader, results.Writer, true);
 for (int revision = 1; revision <= 36; revision++)
 {
     long expected = 1;
@@ -185,7 +226,7 @@ if (db.ExecuteScalar("SELECT COUNT(*) FROM audit") != "0") return 29;
 // drain before the next pair arrives, independent of actual disk latency.
 var feed = Channel.CreateBounded<string>(6);
 var completed = Channel.CreateBounded<long>(2);
-var live = Notes.ProcessAsync(path, feed.Reader, completed.Writer);
+var live = Notes.ProcessAsync(path, feed.Reader, completed.Writer, true);
 for (int turn = 0; turn < 18; turn++)
 {
     for (int i = 0; i < 2; i++)

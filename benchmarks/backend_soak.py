@@ -194,6 +194,8 @@ def serve(exe, db, budget, args, mode, result, profile=None, trace=None):
         env["CSXX_GC_PROCESS_REUSE_BYTES"] = str(args.process_reuse_bytes)
     out, err = db.with_suffix(".out"), db.with_suffix(".err")
     cmd = [exe, db, "0", str(budget), str(args.slots)]
+    if getattr(args, "passive_checkpoint", False):
+        cmd.append("--passive-checkpoint")
     with out.open("wb") as stdout, err.open("wb") as stderr, ExitStack() as guard:
         proc = subprocess.Popen(cmd, env=env, cwd=db.parent, stdout=stdout, stderr=stderr)
         try:
@@ -329,7 +331,12 @@ def percentiles(ordered, count, levels):
 
 
 def tail(ordered, count):
-    return dict(requests=count, max_us=ordered[-1][0],
+    rank = (count * 999 + 999) // 1000
+    for p999, frequency in ordered:
+        rank -= frequency
+        if rank <= 0:
+            break
+    return dict(requests=count, max_us=ordered[-1][0], p999_us=p999,
                 over_100ms=sum(n for us, n in ordered if us > 100_000),
                 **percentiles(ordered, count, (99,)))
 
@@ -424,7 +431,7 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
     if trace:
         trace.seed = clients[0].timings[0][2:]
     clients[0].timings.clear()
-    timings, statuses = Counter(), Counter()
+    timings, statuses, writes = Counter(), Counter(), Counter()
     # At most 600 intervals, normally once per second. Short smokes need
     # enough observations for a rolling median too.
     every = max(ceil(waves / 600), min(per_second, waves // 6))
@@ -452,9 +459,14 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
         batches = []
         for c in clients:
             if i >= warmup:
-                for status, us, _, _ in c.timings:
+                for phase, (status, us, _, _) in enumerate(c.timings):
                     statuses[status] += 1
-                    timings[upper_us(us)] += 1
+                    bucket = upper_us(us)
+                    timings[bucket] += 1
+                    # Include the winner of the shared revision race, inserts,
+                    # updates and deletes. Failed attempts remain in totals.
+                    if phase in (0, 1, 3, 5) and status < 300:
+                        writes[bucket] += 1
                 batches.append(c.timings)
             c.timings = []
         if not summary and done > 0:
@@ -480,6 +492,10 @@ def load(args, pool, clients, pid, result, summary, start, db, progress, trace=N
             window_start, cpu_start = end, cpu_end
     stats = metrics(timings, statuses, (monotonic() if summary else end) - begin, len(clients), waves)
     if not summary:
+        write_count = waves * (1 + 3 * len(clients))
+        require(sum(writes.values()) == write_count, "accounting", "Missing successful write timings")
+        ordered = sorted(writes.items())
+        stats["writes"] = dict(latency_upper_us=ordered, **tail(ordered, write_count))
         require(len(windows) <= 600 and sum(w["requests"] for w in windows) == stats["requests"] and
                 sum(w["over_100ms"] for w in windows) == stats["over_100ms"] and
                 sum(w["slow_waves"] for w in windows) == late and
@@ -575,6 +591,11 @@ def covered_ns(intervals):
     return total
 
 
+def valid_sql_kinds(groups):
+    """The trace may contain a separate group for explicit PASSIVE maintenance."""
+    return isinstance(groups, dict) and set(groups) in (SQL_KINDS, SQL_KINDS | {"checkpoint"})
+
+
 class SqliteTrace:
     """Join bounded server intervals to the same process's client workload."""
 
@@ -605,8 +626,7 @@ class SqliteTrace:
 
     def correlate(self, windows, clients, waves):
         require(isinstance(self.report, dict) and set(self.report) == {"schema", "groups"} and
-                self.report["schema"] == 1 and isinstance(self.report["groups"], dict) and
-                set(self.report["groups"]) == SQL_KINDS and
+                self.report["schema"] == 1 and valid_sql_kinds(self.report["groups"]) and
                 len(self.spans) == len(windows) > 0, "sqlite", "Incomplete SQLite trace")
         groups = self.report["groups"]
         for name, group in groups.items():
@@ -620,6 +640,7 @@ class SqliteTrace:
                 "sqlite", "Native and client clocks disagree on the seed request")
         origin = self.spans[0][0]
         overlap = [[] for _ in windows]
+        maintenance = [[] for _ in windows]
         result = {}
         for name, group in groups.items():
             retained = []
@@ -637,6 +658,16 @@ class SqliteTrace:
                     sample.update(before_commit_ns=start - begin, writes=writes)
                 if start < origin and end <= origin:
                     continue  # Initialization, seed and warmup are outside measured traffic.
+                if name == "checkpoint":
+                    # A checkpoint runs on a separate connection and may cross
+                    # a sample boundary or drain after the final response.
+                    for i, (lo, hi, peaks) in enumerate(self.spans):
+                        if lo <= start < hi:
+                            sample["window_first_wave"] = windows[i]["first_wave"]
+                        _, a, b = peaks[max(peaks, key=peaks.get)]
+                        if min(end, b) > max(start, a):
+                            maintenance[i].append((max(a, start), min(b, end)))
+                    continue
                 index = next((i for i, (lo, hi, _) in enumerate(self.spans) if lo <= start and end <= hi), None)
                 require(index is not None, "sqlite", "Native call outside measured windows")
                 lo, _, peaks = self.spans[index]
@@ -656,6 +687,9 @@ class SqliteTrace:
                                          request_offset_ns=peaks[peak][1] - origin,
                                          retained_overlap_ns=covered_ns((a, b) for a, b, _ in calls),
                                          retained_commits=len(commits), commit_overlap_ns=covered_ns(commits))
+        if "checkpoint" in groups:
+            for window, intervals in zip(windows, maintenance):
+                window["sqlite_tail"]["checkpoint_overlap_ns"] = covered_ns(intervals)
         return dict(schema=1, limit_per_kind=SQL_TAIL_LIMIT, groups=result)
 
 
@@ -778,6 +812,8 @@ def parse_args(argv=None):
     profiles.add_argument("--profile-load", action="store_true", help="Profile the entire paced load instead of timing it")
     parser.add_argument("--check-sqlite-profile", action="store_true",
                         help="Check SQL command counts, durations and statement reuse on profiled processes")
+    parser.add_argument("--passive-checkpoint", action="store_true",
+                        help="Run StoreApi with bounded background WAL maintenance")
     parser.add_argument("--sqlite-tail", action="store_true",
                         help="Correlate bounded native SQLite intervals with paced load windows (0.29+)")
     parser.add_argument("--process-reuse-bytes", type=int, help="Set the process-wide GC free-list budget")

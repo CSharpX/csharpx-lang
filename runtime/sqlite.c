@@ -279,8 +279,10 @@ static int sql_query(SqliteCall call, sqlite3_stmt *stmt, Array **result) {
     return rc;
 }
 
-enum { SQL_OTHER, SQL_READ, SQL_WRITE, SQL_BEGIN, SQL_COMMIT, SQL_CONTROL, SQL_KINDS };
-static const char *const sql_names[] = {"other", "read", "write", "begin", "commit", "control"};
+enum { SQL_OTHER, SQL_READ, SQL_WRITE, SQL_BEGIN, SQL_COMMIT, SQL_CONTROL, SQL_KINDS,
+       SQL_CHECKPOINT = SQL_KINDS, SQL_TAIL_KINDS };
+static const char *const sql_names[] = {"other", "read", "write", "begin", "commit", "control",
+                                        "checkpoint"};
 
 // Keep the profile independent of database size and run length. The clock
 // wraps a native call, including any lock and storage waits inside SQLite.
@@ -319,7 +321,7 @@ typedef struct {
     SqliteInterval top[SQL_TAIL_LIMIT];
 } SqliteTail;
 
-static SqliteTail sql_tail[SQL_KINDS];
+static SqliteTail sql_tail[SQL_TAIL_KINDS];
 
 static void record_sql_tail(SqliteHandle *handle, int kind, uint64_t start, uint64_t elapsed) {
     SqliteInterval interval = {start, elapsed, 0, 0};
@@ -357,8 +359,9 @@ static void record_sql_tail(SqliteHandle *handle, int kind, uint64_t start, uint
 // the runtime, independent of the GC profiler and without opening a log file.
 static void write_sql_tail(void) {
     fputs("CSharpX SQLite: {\"schema\":1,\"groups\":{", stderr);
-    for (int i = 0; i < SQL_KINDS; ++i) {
+    for (int i = 0; i < SQL_TAIL_KINDS; ++i) {
         const SqliteTail *t = &sql_tail[i];
+        if (i == SQL_CHECKPOINT && !t->calls) continue;
         fprintf(stderr, "%s\"%s\":{\"calls\":%zu,\"first_ns\":%" PRIu64
                 ",\"total_ns\":%" PRIu64 ",\"over_100ms\":%zu,\"slowest\":[",
                 i ? "," : "", sql_names[i], t->calls, t->first, t->total, t->slow);
@@ -491,7 +494,13 @@ void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode
     if (timing) {
         uint64_t ended = profile_now();
         uint64_t elapsed = started && ended > started ? ended - started : 0;
-        if (sql_tail_enabled) record_sql_tail(handle, kind, started, elapsed);
+        if (sql_tail_enabled) {
+            // This exact maintenance call can outlive a request window. Keep
+            // it uncached and leave the existing summary categories intact.
+            int trace_kind = kind == SQL_OTHER && !strcmp(sql->data, "PRAGMA wal_checkpoint(PASSIVE)")
+                             ? SQL_CHECKPOINT : kind;
+            record_sql_tail(handle, trace_kind, started, elapsed);
+        }
         if (!summary_timing) return result;
         CSXX_LOCK(profile_log);
         SqliteStats *s = &sql_summary[kind];

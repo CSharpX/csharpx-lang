@@ -1,0 +1,39 @@
+using System;
+using System.Threading.Tasks;
+
+namespace CSharpX.Routing;
+
+public delegate Task<RouteResult> RouteMiddleware(RouteRequest request, RouteNext next);
+
+// The continuation is valid only for the current call on the owner heap.
+// Invalidate it before entering the next component, even when that throws.
+public sealed class RouteNext
+{
+    private Router router;
+    private RouteRequest request;
+    private Func<RouteRequest, Task<RouteResult>> handler;
+    private int index;
+
+    internal RouteNext(Router router, RouteRequest request, Func<RouteRequest, Task<RouteResult>> handler, int index)
+    {
+        this.router = router;
+        this.request = request;
+        this.handler = handler;
+        this.index = index;
+    }
+
+    internal void Expire()
+    {
+        router = null;
+        request = null;
+        handler = null;
+    }
+
+    public Task<RouteResult> InvokeAsync()
+    {
+        if (router == null) throw new InvalidOperationException("The middleware continuation has expired.");
+        var owner = router;
+        router = null;
+        return owner.Invoke(request, handler, index);
+    }
+}

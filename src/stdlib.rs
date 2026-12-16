@@ -59,6 +59,14 @@ const STREAM_TYPES: &[&str] = &[STREAM, FILE_STREAM, STREAM_HANDLE, MEMORY_STREA
 pub const SQLITE: &str = "System.Data.Sqlite.SqliteConnection";
 pub const SQLITE_HANDLE: &str = "System.Data.Sqlite.SqliteHandle";
 const SQLITE_TYPES: &[&str] = &[SQLITE, SQLITE_HANDLE, "System.Data.Sqlite.SqliteException"];
+pub const POSTGRES: &str = "System.Data.Postgres.PostgresConnection";
+pub const POSTGRES_HANDLE: &str = "System.Data.Postgres.PostgresHandle";
+const POSTGRES_TYPES: &[&str] = &[
+    POSTGRES,
+    POSTGRES_HANDLE,
+    "System.Data.Postgres.PostgresException",
+    "System.Data.Postgres.PostgresTransaction",
+];
 
 pub const LISTENER: &str = "System.Net.HttpListener";
 pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
@@ -180,6 +188,7 @@ pub fn types() -> HashSet<String> {
             .chain(LISTENER_TYPES)
             .chain(STREAM_TYPES)
             .chain(SQLITE_TYPES)
+            .chain(POSTGRES_TYPES)
             .chain(FAULT_TYPES)
             .copied(),
     )
@@ -267,6 +276,7 @@ pub fn file_mode() -> Result<&'static crate::ast::Type> {
 
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let sqlite = SQLITE_TYPES.iter().any(|name| required.contains(*name));
+    let postgres = POSTGRES_TYPES.iter().any(|name| required.contains(*name));
     let streams = STREAM_TYPES.iter().any(|name| required.contains(*name));
     let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
         .iter()
@@ -320,6 +330,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             SQLITE,
             "stdlib/Sqlite.csxx",
             include_str!("../stdlib/Sqlite.csxx"),
+        ),
+        (
+            POSTGRES,
+            "stdlib/Postgres.csxx",
+            include_str!("../stdlib/Postgres.csxx"),
         ),
         (
             STREAM,
@@ -406,6 +421,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
+            || postgres && matches!(name, POSTGRES | DISPOSABLE | EXCEPTION)
             || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
             || channels && name == CHANNEL
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)

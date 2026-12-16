@@ -360,6 +360,7 @@ impl<'a> Rewrite<'a> {
                             | crate::stdlib::BYTE_MEMORY_OWNER
                             | crate::stdlib::MEMORY_OPS
                             | crate::stdlib::SQLITE
+                            | crate::stdlib::POSTGRES
                             | crate::stdlib::LINQ
                             | crate::stdlib::TASK
                             | crate::stdlib::HTTP_CLIENT

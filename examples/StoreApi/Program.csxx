@@ -22,15 +22,20 @@ try
     using var anchor = new SqliteConnection(path);
     Notes.Initialize(anchor);
 
-    // Only one request at a time uses the mailbox. Others suspend without
-    // blocking a compute worker or opening SQLite handles.
+    // Each slot can have one pending command. One sender at a time appends
+    // the three fields and registers its response in the same FIFO order.
     var writer = Channel.CreateBounded<int>(1);
     writer.Writer.TryWrite(1);
-    var commands = Channel.CreateBounded<string>(3);
+    var commands = Channel.CreateBounded<string>(3 * slots);
     var replies = Channel.CreateBounded<long>(1);
+    var reader = Channel.CreateBounded<int>(1);
+    reader.Writer.TryWrite(1);
+    var keys = Channel.CreateBounded<string>(slots);
+    var rows = Channel.CreateBounded<string>(1);
     var routes = new Router();
     routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
-    routes.MapGet("/notes/{id}", request => Notes.ReadAsync(path, request.Param("id")));
+    routes.MapGet("/notes/{id}", request =>
+        Notes.ReadAsync(reader, keys.Writer, rows.Reader, request.Param("id")));
     routes.MapPost("/notes", request =>
         Notes.WriteAsync(writer, commands.Writer, replies.Reader, "POST", null, request.Body, null));
     routes.MapPut("/notes/{id}", request =>
@@ -49,8 +54,14 @@ try
     var server = new RouteServer(listener, routes, slots, limit);
     Console.WriteLine($"Listening on http://127.0.0.1:{listener.Port}");
     var processing = Notes.ProcessAsync(path, commands.Reader, replies.Writer);
+    var reading = Notes.LookupAsync(path, keys.Reader, rows.Writer);
     try { while (server.Advance(out var pending)) await pending; }
-    finally { commands.Writer.TryComplete(); }
+    finally
+    {
+        commands.Writer.TryComplete();
+        keys.Writer.TryComplete();
+    }
+    await reading;
     await processing;
     return 0;
 }

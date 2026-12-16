@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.26 from source
+## Try 0.27 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -77,6 +77,18 @@ target/release/csxx abi examples/AbiProbe --struct Packet
 target/release/csxx run examples/AbiProbe --release
 ```
 
+Try [OrdersApi](examples/OrdersApi/README.md) with native [PostgreSQL](docs/postgres.md),
+[HTTPS](docs/http-server.md#https) and [bearer authentication](docs/middleware.md).
+With PostgreSQL server tools and OpenSSL 3 installed, run an isolated test
+using a temporary cluster, generated credentials and concurrent clients.
+
+```sh
+python3 -B tools/verify_orders_api.py --compiler target/release/csxx
+```
+
+See the [endurance test](docs/backend-stability.md#ordersapi-endurance)
+and [StoreApi latency measurements](docs/latency.md).
+
 Try the native [stock reservation service](examples/InventoryApi/README.md).
 Start it with a fresh database and run the client in a second terminal.
 
@@ -93,8 +105,8 @@ target/release/csxx run examples/InventoryClient --release -- 8091
 Both writes use key 7. The last command prints `{"available":61}`.
 Stop the loopback service with Ctrl+C. See [backend stability](docs/backend-stability.md)
 for contention, crash recovery and [sustained HTTP and SQLite tests](benchmarks/backend-soak/README.md).
-[StoreApi](examples/StoreApi/README.md) now reuses one task-owned SQLite
-writer connection. See [paired measurements](docs/performance.md#sqlite-writer-reuse-in-026)
+[StoreApi](examples/StoreApi/README.md) now reuses task-owned SQLite
+reader and writer connections and groups queued writes. See [paired measurements](docs/performance.md#sqlite-writer-reuse-in-026)
 for median and tail latency. [GC diagnostics](docs/gc-profile.md) include an
 optional shared budget for cached small objects across heaps.
 The SDK and examples remain alpha software.

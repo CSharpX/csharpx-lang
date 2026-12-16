@@ -226,6 +226,7 @@ impl<'a> Snapshot<'a> {
         let used = |name: &str| program.structs.iter().any(|s| s.name == name);
         let features = tools::Runtime {
             sqlite: used(stdlib::SQLITE_HANDLE),
+            postgres: used(stdlib::POSTGRES_HANDLE),
             streams: used(stdlib::STREAM_HANDLE),
             listener: used(stdlib::LISTENER),
             http: used(stdlib::HTTP_CLIENT),

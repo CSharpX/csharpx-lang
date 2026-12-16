@@ -19,7 +19,7 @@ typedef socklen_t ListenerLength;
 #define CLOSE_SOCKET close
 #endif
 
-enum { LISTENER_CAPACITY = 1024, LISTENER_SERVER = -1, REUSE_RESPONSE = 16 };
+enum { LISTENER_CAPACITY = 1024, LISTENER_SERVER = -1, REUSE_RESPONSE = 16, BEARER_CHALLENGE = 32 };
 enum { HEADER_LIMIT = 16 * 1024, MEDIA_LIMIT = 1024, PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 static const uint32_t listener_address = UINT32_C(0x7f000001); // 127.0.0.1
 
@@ -41,6 +41,8 @@ static void listener_unlock(void) {}
 typedef struct IdleConnection IdleConnection;
 typedef struct {
     ListenerSocket server;
+    TlsContext *tls_context;
+    Tls **sessions;
     int references, stopped, readers;
     int capacity, cursor, idle_ms, max_requests, max_body;
     int body_budget;
@@ -256,6 +258,25 @@ fail:
     return NULL;
 }
 
+int32_t csxx_listener_tls(void *handle, void *chain, void *key) {
+    Listener *listener = live_listener(handle);
+    if (!listener || listener->sockets->tls_context) return 0;
+    listener_lock();
+    int loaded = tls_load();
+    listener_unlock();
+    if (!loaded) return 0;
+    ListenerSockets *s = listener->sockets;
+    TlsContext *ctx = tls_context(chain, key);
+    if (!ctx) return 0;
+    s->sessions = calloc((size_t)s->capacity, sizeof *s->sessions);
+    if (!s->sessions) {
+        tls.SSL_CTX_free(ctx);
+        return 0;
+    }
+    s->tls_context = ctx;
+    return 1;
+}
+
 int32_t csxx_listener_port(void *handle) {
     Listener *listener = live_listener(handle);
     return listener ? listener->port : 0;
@@ -263,6 +284,10 @@ int32_t csxx_listener_port(void *handle) {
 
 static void listener_close_client(ListenerSockets *sockets, int slot) {
     ListenerSocket fd = sockets->clients[slot];
+    if (sockets->sessions && sockets->sessions[slot]) {
+        tls.SSL_free(sockets->sessions[slot]);
+        sockets->sessions[slot] = NULL;
+    }
     if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
     sockets->clients[slot] = NO_SOCKET;
 }
@@ -291,6 +316,8 @@ static void listener_unref(ListenerSockets *sockets) {
 #ifdef _WIN32
         WSACleanup();
 #endif
+        if (sockets->tls_context) tls.SSL_CTX_free(sockets->tls_context);
+        free(sockets->sessions);
         free(sockets);
     }
 }
@@ -422,7 +449,7 @@ static const char *listener_write(ListenerSocket fd, const char *src, int size, 
 // Headers are parsed in place. The body is a separate length-delimited byte
 // range so an embedded NUL there is valid and survives UTF-8 conversion.
 typedef struct {
-    const char *method, *target, *media;
+    const char *method, *target, *media, *authorization;
     int length, expect_continue, close;
 } ListenerRequest;
 
@@ -506,6 +533,10 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
         } else if (!strcmp(line, "content-type")) {
             if (request->media || !*value || strlen(value) > MEDIA_LIMIT) return invalid;
             request->media = value;
+        } else if (!strcmp(line, "authorization")) {
+            // Do not pick a winner between conflicting credentials.
+            if (request->authorization) return invalid;
+            request->authorization = value;
         } else if (!strcmp(line, "transfer-encoding")) {
             return "Unsupported HTTP transfer encoding.";
         } else if (!strcmp(line, "expect")) {
@@ -525,6 +556,23 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
 
 static Text *listener_text(const char *s) {
     return csxx_string(s, (int64_t)strlen(s));
+}
+
+// Return -1 for a bad server configuration, 0 for a rejected request,
+// and 1 for a match. Never format or retain either argument.
+int32_t csxx_listener_bearer(const Text *header, const Text *expected) {
+    if (!valid_bearer_token(expected)) return -1;
+    if (!header || header->bytes < 7 || header->data[6] != ' ') return 0;
+    for (int i = 0; i < 6; i++)
+        if ((header->data[i] | 32) != "bearer"[i]) return 0;
+    int start = 7;
+    while (start < header->bytes && header->data[start] == ' ') ++start;
+    if (header->bytes - start != expected->bytes) return 0;
+    // Compare all equal-length credential bytes even after a mismatch.
+    volatile unsigned int difference = 0;
+    for (int i = 0; i < expected->bytes; ++i)
+        difference |= (unsigned char)expected->data[i] ^ (unsigned char)header->data[start + i];
+    return difference == 0;
 }
 
 static const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline,
@@ -576,6 +624,7 @@ finish:
     parts[0] = listener_text(request.method);
     parts[1] = listener_text(request.target);
     parts[3] = listener_text(request.media);
+    if (request.authorization) parts[6] = listener_text(request.authorization);
     return NULL;
 }
 
@@ -588,6 +637,7 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
     int slot = listener_slot(sockets);
     int pending_reads = sockets->readers;
     listener_unlock();
+    if (sockets->tls_context) return "HTTPS requires the listener reactor.";
     if (pending_reads) return "An asynchronous HTTP accept is pending.";
     if (slot < 0) return "Close a pending HTTP response before accepting another.";
     int64_t deadline = listener_now() + timeout;
@@ -618,7 +668,7 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
 
 void *csxx_listener_accept(void *handle, int32_t timeout_ms, void *data) {
     Array *result = data;
-    if (!result || result->object.kind != GC_ARRAY || result->length != 5 ||
+    if (!result || result->object.kind != GC_ARRAY || result->length != 7 ||
         result->stride != sizeof(Text *)) FAIL("invalid listener result buffer");
     Text **parts = (Text **)result->data;
     Listener *connection = NULL;
@@ -635,6 +685,8 @@ static const char *listener_reason(int status) {
         case 204: return "No Content";
         case 304: return "Not Modified";
         case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
@@ -670,8 +722,9 @@ static const char *response_headers(int32_t status, Text *media, Text *body, int
         strcat(methods, "\r\n");
     }
     int n = snprintf(headers, size,
-                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%sConnection: %s\r\n\r\n",
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%s%sConnection: %s\r\n\r\n",
                      status, listener_reason(status), media->data, length, methods,
+                     allow & BEARER_CHALLENGE ? "WWW-Authenticate: Bearer\r\n" : "",
                      allow & REUSE_RESPONSE ? "keep-alive" : "close");
     if (n < 0 || (size_t)n >= size) return "Cannot format HTTP response.";
     *length_out = n;
@@ -684,7 +737,7 @@ static const char *listener_reply(Listener *client, int32_t status, Text *media,
     const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &n);
     if (error) return error;
     listener_lock();
-    ListenerSocket fd = client->sockets->clients[client->slot];
+    ListenerSocket fd = client->sockets->tls_context ? NO_SOCKET : client->sockets->clients[client->slot];
     listener_unlock();
     if (fd == NO_SOCKET) return "HTTP request is no longer active.";
     int64_t deadline = listener_now() + client->timeout;

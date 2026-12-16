@@ -46,9 +46,9 @@ the JSON string `"Hello Ada!"`. Stop it with Ctrl+C.
 To distribute just the library, use the [source package commands](packages.md).
 
 ```sh
-csxx pack examples/CSharpX.Routing --version 0.26.0-alpha.2 --output packages
+csxx pack examples/CSharpX.Routing --version 0.27.0-alpha.1 --output packages
 csxx new AnotherApp
-csxx add packages/CSharpX.Routing.0.26.0-alpha.2.csxxpkg --project AnotherApp
+csxx add packages/CSharpX.Routing.0.27.0-alpha.1.csxxpkg --project AnotherApp
 ```
 
 ## Selecting an endpoint
@@ -90,10 +90,11 @@ The delegate runs on the listener owner. Keep that work short. Pass the
 strings or scalars needed by a static `async` method to run work on the
 native scheduler. The request, router and listener stay on their original
 heap. The worker returns a `RouteResult`. The [Notes handlers](../examples/StoreApi/Notes.csxx)
-use a separate connection for each read. A long-lived task owns the write
-connection. Mutations take an exclusive [channel](channels.md) permit for
-one command and its reply. Pending writers suspend. Readers bypass the
-writer queue. A failed write discards the connection before the next command.
+send values to two long-lived tasks. One owns a SQLite reader and the
+other owns the writer. Each queue uses a [channel](channels.md) permit
+to pair commands with pending replies. Callers release admission before
+awaiting the result. The writer can [commit several queued mutations
+together](latency.md), with replies published only after commit.
 
 `new RouteResult(status, body)` sets the media type to `application/json`.
 Supply a third argument for another media type. `RouteResult.JsonAsync(status, body)`
@@ -121,8 +122,10 @@ budgeted requests and outstanding writes have finished. Dispose the
 listener on exit. Leave room in the [scheduler](tasks.md) for the
 outstanding accepts, application jobs and any nested operations.
 
-This library targets local experiments. It provides no authentication,
-TLS, middleware pipeline, streaming, automatic model binding or public
-network listener. A handler that blocks before returning its task can
+See [authentication, middleware and request logs](middleware.md) to
+protect routes with a bearer token, run filters and record JSON response
+events. The [listener](http-server.md) supports HTTPS on IPv4 loopback.
+Public network binding, streaming and automatic model binding remain
+unsupported. A handler or filter that blocks before returning its task can
 delay all other slots. Limit request sizes and concurrent work according
 to the memory and worker budget of the host.

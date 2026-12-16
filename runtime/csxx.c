@@ -74,7 +74,7 @@ _Noreturn void csxx_fail(const char *message) {
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
 enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER,
-       GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE };
+       GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE, GC_POSTGRES };
 typedef struct Object {
     struct Object *next, *pending;
     size_t size;
@@ -395,6 +395,10 @@ static void release_stream(Object *object);
 #ifdef CSXX_SQLITE
 void csxx_sqlite_close(void *handle);
 #endif
+#ifdef CSXX_POSTGRES
+static void postgres_discard(void *handle);
+int32_t csxx_postgres_clear_pool(void);
+#endif
 #ifdef CSXX_QUEUE
 static void release_queue(Object *object);
 #endif
@@ -504,6 +508,9 @@ static void dispose_objects(Object *list) {
 #endif
 #ifdef CSXX_SQLITE
         if (object->kind == GC_SQLITE) csxx_sqlite_close(object);
+#endif
+#ifdef CSXX_POSTGRES
+        if (object->kind == GC_POSTGRES) postgres_discard(object);
 #endif
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
@@ -662,6 +669,9 @@ static void release_heap(void) {
     trim_reuse(0);
 #ifdef CSXX_TASKS
     shutdown_tasks();
+#endif
+#ifdef CSXX_POSTGRES
+    csxx_postgres_clear_pool();
 #endif
     if (profile_log) {
         fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
@@ -1479,6 +1489,16 @@ uint32_t csxx_hash(void *value, int32_t nested) {
 static int c_string(const Text *text) {
     return text && !memchr(text->data, 0, (size_t)text->bytes);
 }
+
+#if defined(CSXX_LISTENER) || defined(CSXX_HTTP)
+// Use the same bounded token syntax for outbound and inbound HTTP.
+static int valid_bearer_token(const Text *token) {
+    if (!token || token->bytes < 32 || token->bytes > 256) return 0;
+    size_t base = strspn(token->data,
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/");
+    return base >= 32 && base + strspn(token->data + base, "=") == (size_t)token->bytes;
+}
+#endif
 
 void *csxx_from_i64(int64_t value) {
     char number[32];

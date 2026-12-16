@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 40 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 55 }}
     defaults:
       run:
         shell: bash
@@ -75,6 +75,30 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
+      - name: Provide PostgreSQL tools and OpenSSL 3 on macOS
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          if ! test -x "$(brew --prefix postgresql@17)/bin/initdb"; then
+            brew install postgresql@17
+          fi
+          echo "PGBIN=$(brew --prefix postgresql@17)/bin" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Verify native PostgreSQL transactions, authenticated HTTPS and order recovery
+        run: |
+          python=python3
+          compiler=target/release/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          "$python" -B tools/with_postgres.py -- "$python" -B tools/verify_postgres.py --compiler "$compiler"
+          "$python" -B tools/verify_orders_api.py --compiler "$compiler"
+          "$python" -B benchmarks/orders_soak.py --compiler "$compiler" --seconds 8 --out target/orders-report
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/orders-report/*.json') != ''
+        with:
+          name: orders-soak-${{ matrix.os }}
+          path: target/orders-report/*.json
       - name: Check persistent SQLite traffic, process memory and GC on loopback
         env:
           SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}

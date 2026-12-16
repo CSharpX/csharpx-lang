@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.26 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.27 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -134,7 +134,7 @@ Whole-file binary reads of ordinary nonempty files use the reported size to fill
 
 The [native text operations](../runtime/csxx.c) search the UTF-8 byte representation of validated strings. The runtime uses a bounded short-pattern search or a Knuth-Morris-Pratt prefix table for longer patterns. Splitting counts the matches to size the result array and records a tracing map for its string elements. Substring indices count UTF-16 code units. The runtime rejects a boundary inside a non-BMP scalar to keep the result valid UTF-8. `Parse` and `TryParse` share an integer decoder. The latter writes to caller storage and reports failure as a boolean.
 
-The [HTTP library](../stdlib/Http.csxx) validates requests and translates native failures into catchable exceptions. A specialized task launcher snapshots the method, URL, payload, media type, timeout and cancellation token for the [transport](../runtime/http.c). A single process-wide event loop drives libcurl multi on Unix and asynchronous WinHTTP on Windows. The private task heap remains idle until a compute worker decodes a terminal response or raises an exception. Synchronous client methods wait on this same path.
+The [HTTP library](../stdlib/Http.csxx) validates requests and translates native failures into catchable exceptions. A specialized task launcher snapshots the method, URL, payload, media type, optional bearer token, timeout and cancellation token for the [transport](../runtime/http.c). A single process-wide event loop drives libcurl multi on Unix and asynchronous WinHTTP on Windows. The private task heap remains idle until a compute worker decodes a terminal response or raises an exception. Synchronous client methods wait on this same path.
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
@@ -181,11 +181,11 @@ The shared-array path keeps atomic loads. The helper is built before GC
 and exception analysis so captured cells, nested allocations and failures
 use the normal native calling convention. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
 
-The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) gives each handler its own [SQLite connection](sqlite.md) and binds user values to SQL parameters. SQLite calls are synchronous. A conditional write and its conflict check share one transaction.
+The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) uses [separate SQLite reader and writer tasks](latency.md). Conditional writes and conflict checks share a transaction. [OrdersApi](../examples/OrdersApi/README.md) combines [HTTPS](http-server.md#https), [bearer authentication](middleware.md) and a [PostgreSQL pool](postgres.md). Both database drivers execute synchronous statements.
 
 ## Roadmap
 
-The 0.26 preview is an implementation milestone. The last column records work that remains open.
+The 0.27 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
@@ -193,7 +193,7 @@ The 0.26 preview is an implementation milestone. The last column records work th
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
-| Databases | Native SQLite, transactions, positional parameters and revision checks in StoreApi | Async commands, migrations and pooling |
+| Databases | SQLite, pooled PostgreSQL, transactions and positional parameters | Async commands, migrations and pool waiting |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
 | Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |

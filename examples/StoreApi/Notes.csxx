@@ -17,10 +17,10 @@ static class Notes
             "revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0))");
     }
 
-    private static RouteResult Note(int status, string id, string text, long revision)
+    private static string Note(string id, string text, long revision)
     {
         string quoted = JsonSerializer.Serialize(text);
-        return new RouteResult(status, $"{{\"id\":{id},\"text\":{quoted},\"revision\":{revision}}}");
+        return $"{{\"id\":{id},\"text\":{quoted},\"revision\":{revision}}}";
     }
 
     private static RouteResult Missing() => new RouteResult(404, "{\"error\":\"note not found\"}");
@@ -48,19 +48,57 @@ static class Notes
         return text;
     }
 
-    public static async Task<RouteResult> ReadAsync(string path, string id)
+    public static async Task<RouteResult> ReadAsync(Channel<int> reader, ChannelWriter<string> keys,
+        ChannelReader<string> rows, string id)
     {
         if (!Positive(id)) return Missing();
+        if (!reader.Reader.TryRead(out var permit)) permit = await reader.Reader.ReadAsync();
+        Task<string> pending;
+        try
+        {
+            if (!keys.TryWrite(id)) throw new InvalidOperationException("Reader mailbox unavailable.");
+            pending = rows.ReadAsync();
+        }
+        finally { reader.Writer.TryWrite(permit); }
+        string json = await pending;
+        if (json == null) return Missing();
+        if (json == "") return Unavailable();
+        return new RouteResult(200, json);
+    }
+
+    // A separate task owns the read connection. Null denotes a missing
+    // note and an empty string a database error. Every success is JSON.
+    public static async Task LookupAsync(string path, ChannelReader<string> keys, ChannelWriter<string> rows)
+    {
         try
         {
             using var db = new SqliteConnection(path);
             db.BusyTimeoutMilliseconds = 1000;
-            db.Open();
-            var row = db.Query("SELECT text, revision FROM notes WHERE id = ?", new string[] { id });
-            if (row.GetLength(0) == 0) return Missing();
-            return Note(200, id, row[0, 0], long.Parse(row[0, 1]));
+            while (true)
+            {
+                if (!keys.TryRead(out var id))
+                {
+                    if (!await keys.WaitToReadAsync()) break;
+                    continue;
+                }
+                string json = null;
+                try
+                {
+                    if (!db.IsOpen) db.Open();
+                    var row = db.Query("SELECT text, revision FROM notes WHERE id = ?", new string[] { id });
+                    if (row.GetLength(0) != 0)
+                        json = long.TryParse(row[0, 1], out var revision) && revision > 0
+                            ? Note(id, row[0, 0], revision) : "";
+                }
+                catch (SqliteException error)
+                {
+                    db.Close();
+                    json = "";
+                }
+                if (!rows.TryWrite(json)) throw new InvalidOperationException("Reader reply unavailable.");
+            }
         }
-        catch (SqliteException error) { return Unavailable(); }
+        finally { rows.TryComplete(); }
     }
 
     public static async Task<RouteResult> WriteAsync(Channel<int> writer, ChannelWriter<string> commands,
@@ -85,22 +123,23 @@ static class Notes
         }
 
         if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
-        long result;
+        Task<long> pending;
         try
         {
-            // The permit spans both the three fields and the reply. No other
-            // client can consume our result, including after a disconnect.
+            // Register each read before releasing admission. The channel
+            // matches waiting readers in FIFO order even across disconnects.
             if (!commands.TryWrite(id) || !commands.TryWrite(text) || !commands.TryWrite(version))
                 throw new InvalidOperationException("Writer mailbox unavailable.");
-            if (!replies.TryRead(out result)) result = await replies.ReadAsync();
+            pending = replies.ReadAsync();
         }
         finally { writer.Writer.TryWrite(permit); }
+        long result = await pending;
         if (result == -2) return Unavailable();
         if (result == -1) return new RouteResult(409, "{\"error\":\"stale revision\"}");
         if (result == 0) return Missing();
-        if (create) return Note(201, $"{result}", text, 1);
+        if (create) return new RouteResult(201, Note($"{result}", text, 1));
         if (delete) return new RouteResult(204, "");
-        return Note(200, id, text, revision + 1);
+        return new RouteResult(200, Note(id, text, revision + 1));
     }
 
     public static async Task ProcessAsync(string path, ChannelReader<string> commands, ChannelWriter<long> replies)
@@ -111,28 +150,67 @@ static class Notes
             // resumes on another thread. No handle crosses a heap boundary.
             using var db = new SqliteConnection(path);
             db.BusyTimeoutMilliseconds = 1000;
-            while (await commands.WaitToReadAsync())
+            var results = new long[16];
+            while (true)
             {
-                if (!commands.TryRead(out var id)) continue;
+                if (!commands.TryRead(out var id))
+                {
+                    if (!await commands.WaitToReadAsync()) break;
+                    continue;
+                }
                 if (!commands.TryRead(out var text)) text = await commands.ReadAsync();
                 if (!commands.TryRead(out var version)) version = await commands.ReadAsync();
-                long result;
+                int count = 1;
                 try
                 {
                     if (!db.IsOpen) db.Open();
-                    result = Change(db, id, text, version);
+                    db.Execute("BEGIN IMMEDIATE");
+                    results[0] = Change(db, id, text, version);
+                    if (results[0] == -2)
+                    {
+                        db.Execute("ROLLBACK");
+                    }
+                    else
+                    {
+                        // Only this task consumes commands. Drain complete
+                        // triples up to the limit without waiting for work or
+                        // awaiting anything while holding the write lock.
+                        while (count < results.Length && commands.Count >= 3)
+                        {
+                            commands.TryRead(out id);
+                            commands.TryRead(out text);
+                            commands.TryRead(out version);
+                            count++;
+                            results[count - 1] = IsolatedChange(db, id, text, version);
+                        }
+                        db.Execute("COMMIT");
+                    }
                 }
                 catch (SqliteException error)
                 {
-                    // Discard the connection and roll back any open transaction.
-                    // A failed mutation is never replayed automatically.
+                    // A lost transaction or failed commit invalidates every
+                    // pending result. Never replay ambiguous writes.
                     db.Close();
-                    result = -2;
+                    for (int i = 0; i < count; i++) results[i] = -2;
                 }
-                if (!replies.TryWrite(result)) throw new InvalidOperationException("Writer reply unavailable.");
+                for (int i = 0; i < count; i++)
+                    if (!replies.TryWrite(results[i])) throw new InvalidOperationException("Writer reply unavailable.");
             }
         }
         finally { replies.TryComplete(); }
+    }
+
+    // Preserve earlier successes if a later statement fails. Losing the
+    // transaction itself also loses this savepoint and fails the group.
+    private static long IsolatedChange(SqliteConnection db, string id, string text, string version)
+    {
+        db.Execute("SAVEPOINT item");
+        long result;
+        try { result = Change(db, id, text, version); }
+        catch (SqliteException error) { result = -2; }
+        if (result == -2) db.Execute("ROLLBACK TO item");
+        db.Execute("RELEASE item");
+        return result;
     }
 
     // Null id creates a note. Null text deletes an existing note.
@@ -147,7 +225,6 @@ static class Notes
                 return -2;
             return db.LastInsertRowId;
         }
-        db.Execute("BEGIN IMMEDIATE");
         int changed;
         if (text == null)
             changed = db.Execute("DELETE FROM notes WHERE id = ? AND revision = ?",
@@ -160,14 +237,9 @@ static class Notes
         {
             string found = db.ExecuteScalar("SELECT revision FROM notes WHERE id = ?", new string[] { id });
             // A matching revision with no affected row is a storage failure.
-            if (found == version)
-            {
-                db.Execute("ROLLBACK");
-                return -2;
-            }
+            if (found == version) return -2;
             result = found == null ? 0 : -1;
         }
-        db.Execute("COMMIT");
         return result;
     }
 }

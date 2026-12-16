@@ -1,7 +1,8 @@
-# Backend verification in 0.26
+# Backend verification in 0.27
 
 CSharpX compiles these programs through LLVM and Clang to native executables.
-The services listen on IPv4 loopback and use the host SQLite library. These
+The services listen on IPv4 loopback. InventoryApi and StoreApi use SQLite.
+OrdersApi uses PostgreSQL and OpenSSL 3. These
 checks target a development preview. They do not certify a public deployment.
 
 ## What each check establishes
@@ -46,6 +47,34 @@ the packaged InventoryApi with 64 concurrent uploads and runs its native
 client. The backend JSON is attached separately from the SDKs. Select
 120 or 1,800 seconds in the CI workflow to extend **each** GC mode in
 **both** soak tests. Allow over two hours for the longer selection.
+
+## OrdersApi endurance
+
+Follow [the service setup](../examples/OrdersApi/README.md). From a source
+checkout, use a new output directory for every run. Use `--bindir PATH`
+if the PostgreSQL tools are outside the usual installation directories.
+
+```sh
+python3 -Bu benchmarks/orders_soak.py --compiler target/release/csxx --seconds 86400 --out target/orders-day
+```
+
+The driver runs one service against its own temporary PostgreSQL cluster.
+Four persistent HTTPS clients race each reservation and cancellation.
+The driver verifies replays, stock totals, rollback, authentication,
+body limits and access logs. Each wave has 17 requests. A day targets
+1,468,800 checked responses plus three drain and restart responses.
+Each wave takes at least one second. Scheduling and slow requests can
+extend the run. This measures endurance at a paced load, not capacity.
+
+Inspect `status.json` every ten seconds and `samples.json` every minute
+during a day run. Watch service RSS (128 MiB maximum, 24 MiB growth),
+handles (growth of 32), database size and backend sessions (at most eight).
+RSS excludes the database, client and driver. The summary in `gc.json`
+is checked after drain. Success requires `verified: true` after restart,
+an independent SQL audit and clean shutdown. A stale heartbeat warrants
+investigation. To stop at the next wave, create an empty `STOP` file in
+the output directory. Interrupted results do not establish a pass.
+CI runs eight waves per platform, separately from the full-day trial.
 
 ## Full-lifetime diagnostic pass
 
@@ -109,11 +138,12 @@ python3 -B benchmarks/backend_soak.py --seconds 1800 --profile-load --process-re
 
 ## Open release risks
 
-Both examples use a one-slot channel for write admission within one process.
-Waiting writers suspend, while active SQLite calls occupy workers. SQLite
-allows a single writer. Another process can still cause a busy timeout. The
-example has no authentication, TLS, automatic failover, quota, key expiry
-or live migration. A process kill exercises WAL recovery, not power loss
+InventoryApi uses a one-slot channel for write admission. StoreApi has
+[separate reader and writer queues](latency.md) and groups up to 16 writes.
+Waiting handlers suspend, while active SQLite calls occupy workers. SQLite
+allows a single writer. Another process can still cause a busy timeout. The SQLite
+examples have no authentication or TLS. None of these examples provides
+automatic failover, quota, key expiry or live migration. A process kill exercises WAL recovery, not power loss
 or disk failure. A short CI run cannot establish day-scale stability,
 capacity on a production network or ABI compatibility. Follow the
 [beta gates](roadmap.md) for those decisions.

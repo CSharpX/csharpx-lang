@@ -82,25 +82,28 @@ The listener uses 15-second read, write and idle timeouts and accepts up to
 1,000 requests per persistent connection.
 
 The [entry point](Program.csxx) holds an anchor connection for the lifetime
-of the service. Each read opens its own connection. A single long-lived
-[writer task](Notes.csxx) opens a private connection on demand and reuses
-it across writes. A suspended task can move to a different worker without
-giving any other task access to the handle.
+of the service. Two long-lived [tasks](Notes.csxx) open their own
+connections on demand. One handles reads and the other handles writes.
+A suspended task can move to a different worker without sharing its
+connection. A slow lookup can delay other reads. Readers bypass the
+writer queue and see the last committed version.
 
-A one-slot channel grants one mutation at a time access to the command
-and reply channels. The handler sends three nullable strings (ID, text and
-revision), waits for the matching result and returns its permit in
-`finally`. Other handlers suspend. Reads bypass the queue. No task awaits
-another task inside a SQLite transaction. Closing admission after the last
-request lets the writer dispose its connection before process exit.
+Each queue has a one-slot permit. A writer sends three nullable strings
+(ID, text and revision), registers the matching reply and returns the
+permit in `finally` before awaiting the result. A reader does the same
+with an ID. The queues have room for one command per listener slot.
+Closing admission after the final request lets both tasks dispose their
+connections before process exit.
 
-Conditional writes and the missing-record check share a short
-`BEGIN IMMEDIATE` transaction. A SQLite error closes the connection to
-roll back any pending transaction. The next request opens a new connection.
-The failing write is never automatically retried. An external process can
-still hold the database lock. Each SQLite call is synchronous on a worker
-with a 1,000 ms busy timeout. Waiting requests consume listener slots.
-Total queue time can exceed the busy timeout.
+The writer can [commit up to 16 queued commands](../../docs/latency.md)
+in one `BEGIN IMMEDIATE` transaction. It never waits for more work inside
+a transaction. Each subsequent command has a savepoint. A local statement
+failure can return 503 without aborting its neighbors. Losing the transaction
+or failing the final commit fails all replies in that group with 503 and
+discards the connection. The service never retries a failed write.
+An external process can still hold the database lock. Each SQLite call
+is synchronous on a worker with a 1,000 ms busy timeout. Waiting requests
+consume listener slots. Total queue time can exceed the busy timeout.
 
 Keep the database and its SQLite side files on a writable local filesystem.
 Use a new database dedicated to this example. The service has no schema

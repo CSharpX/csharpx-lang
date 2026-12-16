@@ -52,6 +52,18 @@ if (first.IsCompleted) return 16;
 Console.WriteLine("second");
 context.Response.Close("ready");
 Console.WriteLine((await first).Body);
+string token = "local-test-abcdefghijklmnopqrstuvwxyz=";
+var authorized = new HttpRequestMessage(HttpMethod.Get, url + "/authorized");
+authorized.BearerToken = token;
+var pendingAuth = client.SendAsync(authorized);
+var authContext = server.GetContext();
+if (!HttpListenerRequest.MatchesBearerToken(authContext.Request.Authorization, token)) return 17;
+try { authContext.Response.AddHeader("WWW-Authenticate", "Bearer\r\nx: y"); return 18; }
+catch (HttpListenerException error) {}
+authContext.Response.StatusCode = 401;
+authContext.Response.AddHeader("WWW-Authenticate", "Bearer");
+authContext.Response.Close("");
+if ((await pendingAuth).StatusCode != 401) return 19;
 for (int i = 0; i < 4; i++) {
     string json = JsonSerializer.Serialize("caf\u00e9 \U0001F680 " + i);
     var post = client.PostAsync(url + "/echo", new StringContent(json, Encoding.UTF8, "application/json"));

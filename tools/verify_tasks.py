@@ -44,6 +44,7 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
 #endif
 #include "streams.c"
 #ifdef CSXX_LISTENER
+#include "tls.c"
 #include "listener.c"
 #endif
 #include "tasks.c"

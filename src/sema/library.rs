@@ -96,6 +96,7 @@ impl Checker<'_> {
         let stream = || Type::Class(crate::stdlib::STREAM_HANDLE.into());
         let cursor = || Type::Array(Box::new(Long));
         let database = || Type::Class(crate::stdlib::SQLITE_HANDLE.into());
+        let postgres = || Type::Class(crate::stdlib::POSTGRES_HANDLE.into());
         let strings = || Type::Array(Box::new(Type::String));
         let status = || Type::Array(Box::new(Int));
         let native = match (self.definition.class.as_str(), name) {
@@ -125,6 +126,22 @@ impl Checker<'_> {
                 B::SqliteRun,
                 Type::Matrix(Box::new(Type::String)),
                 vec![database(), string, strings(), Int, status(), strings()],
+            )),
+            (crate::stdlib::POSTGRES, "Intrinsic.Open") => Some((
+                B::PostgresOpen,
+                postgres(),
+                vec![string, Int, status(), strings()],
+            )),
+            (crate::stdlib::POSTGRES, "Intrinsic.Close") => {
+                Some((B::PostgresClose, Void, vec![postgres()]))
+            }
+            (crate::stdlib::POSTGRES, "Intrinsic.ClearPool") => {
+                Some((B::PostgresClearPool, Bool, vec![]))
+            }
+            (crate::stdlib::POSTGRES, "Intrinsic.Run") => Some((
+                B::PostgresRun,
+                Type::Matrix(Box::new(Type::String)),
+                vec![postgres(), string, strings(), Int, status(), strings()],
             )),
             (crate::stdlib::STREAM, "Intrinsic.Busy") => {
                 Some((B::StreamBusy, Bool, vec![cursor()]))
@@ -184,6 +201,11 @@ impl Checker<'_> {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
             (LISTENER, "Intrinsic.Listen") => Some((B::Listen, handle(), vec![Int; 7])),
+            (LISTENER, "Intrinsic.EnableTls") => Some((
+                B::ListenTls,
+                Bool,
+                vec![handle(), Type::String, Type::String],
+            )),
             (LISTENER, "Intrinsic.Port") => Some((B::ListenPort, Int, vec![handle()])),
             (LISTENER, "Intrinsic.Stop") => Some((B::ListenStop, Void, vec![handle()])),
             (LISTENER, "Intrinsic.Accept") => Some((
@@ -196,6 +218,9 @@ impl Checker<'_> {
                 handle(),
                 vec![handle(), Type::Array(Box::new(string))],
             )),
+            ("System.Net.HttpListenerRequest", "Intrinsic.Bearer") => {
+                Some((B::ListenBearer, Int, vec![string; 2]))
+            }
             (LISTENER_RESPONSE, "Intrinsic.ReplyAsync") => Some((
                 B::ListenReplyAsync,
                 Type::Task(Box::new(Void)),

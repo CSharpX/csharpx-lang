@@ -2,6 +2,7 @@
 // tools/verify_tasks.py runs this fixture on macOS and Linux under sanitizers.
 #define CSXX_LISTENER 1
 #include "../../runtime/csxx.c"
+#include "../../runtime/tls.c"
 #include "../../runtime/listener.c"
 #include <assert.h>
 #include <pthread.h>
@@ -29,14 +30,20 @@ static const char *parse(const char *input, int size, Text **parts) {
 static void framing(void) {
     static const char good[] = "POST /item?a=1 HTTP/1.1\r\nHost: localhost\r\n"
                                "Content-Type: text/plain\r\ncOntent-Length:\t3 \r\n\r\na\0b";
-    Text *parts[6] = {0};
+    Text *parts[7] = {0};
     assert(!parse(good, sizeof good - 1, parts));
     assert(!strcmp(parts[0]->data, "POST") && !strcmp(parts[1]->data, "/item?a=1"));
     assert(parts[2]->bytes == 3 && !memcmp(parts[2]->data, "a\0b", 3));
     assert(!strcmp(parts[3]->data, "text/plain"));
+    assert(!parts[6]);
+    static const char bearer[] = "GET / HTTP/1.1\r\nHost: local\r\n"
+                                 "aUthOrization:   BeArEr abc \t\r\n\r\n";
+    assert(!parse(bearer, sizeof bearer - 1, parts));
+    assert(!strcmp(parts[6]->data, "BeArEr abc"));
     static const char *invalid[] = {
         "GET / HTTP/1.1\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: local\r\nHost: local\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: local\r\nAuthorization:\r\nAUTHORIZATION: Bearer x\r\n\r\n",
         "GET / HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n",
         "POST / HTTP/1.1\r\nHost: local\r\n\r\n",
         "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",
@@ -74,7 +81,7 @@ static void large_body(void) {
     pair(sockets);
     pthread_t client;
     assert(!pthread_create(&client, NULL, post, sockets));
-    Text *parts[6] = {0};
+    Text *parts[7] = {0};
     assert(!listener_request(sockets[1], parts, listener_now() + 5000, &limits));
     assert(!pthread_join(client, NULL));
     assert(parts[2]->bytes == 65536);

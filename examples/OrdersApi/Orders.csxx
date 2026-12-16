@@ -1,0 +1,130 @@
+using System;
+using System.Data.Postgres;
+using System.Text.Json;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+static class Orders
+{
+    // Every operation leases its own session. Endpoint arguments cross
+    // worker boundaries as text, never as connections or transactions.
+    private static PostgresConnection Connect()
+    {
+        var db = new PostgresConnection(
+            "connect_timeout=5 options='-c statement_timeout=5000 -c lock_timeout=1500'", 8);
+        db.Open();
+        return db;
+    }
+
+    public static void Initialize()
+    {
+        using var db = Connect();
+        using var tx = db.BeginTransaction();
+        db.Execute("CREATE TABLE IF NOT EXISTS csxx_stock (" +
+            "id integer PRIMARY KEY CHECK(id = 1), available integer NOT NULL CHECK(available BETWEEN 0 AND 64))");
+        db.Execute("CREATE TABLE IF NOT EXISTS csxx_orders (" +
+            "id bigint PRIMARY KEY CHECK(id > 0), quantity integer NOT NULL CHECK(quantity BETWEEN 1 AND 64), " +
+            "cancelled boolean NOT NULL DEFAULT false)");
+        db.Execute("INSERT INTO csxx_stock VALUES (1, 64) ON CONFLICT DO NOTHING");
+        tx.Commit();
+    }
+
+    private static bool Valid(string key)
+        => long.TryParse(key, out var id) && id > 0 && key == $"{id}";
+
+    private static RouteResult Missing() => new RouteResult(404, "{\"error\":\"order not found\"}");
+    private static RouteResult Invalid() => new RouteResult(400, "{\"error\":\"invalid quantity\"}");
+    private static RouteResult Unavailable() => new RouteResult(503, "{\"error\":\"database unavailable\"}");
+
+    private static RouteResult Record(int status, string key, string quantity, bool cancelled)
+    {
+        string state = cancelled ? "cancelled" : "reserved";
+        return new RouteResult(status, $"{{\"id\":{key},\"quantity\":{quantity},\"state\":\"{state}\"}}");
+    }
+
+    public static async Task<RouteResult> StockAsync()
+    {
+        try
+        {
+            using var db = Connect();
+            string count = db.ExecuteScalar("SELECT available FROM csxx_stock WHERE id = 1");
+            if (count == null) return Unavailable();
+            return new RouteResult(200, $"{{\"available\":{count}}}");
+        }
+        catch (PostgresException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> ReadAsync(string key)
+    {
+        if (!Valid(key)) return Missing();
+        try
+        {
+            using var db = Connect();
+            var row = db.Query("SELECT quantity, cancelled FROM csxx_orders WHERE id = $1", new string[] { key });
+            if (row.GetLength(0) == 0) return Missing();
+            return Record(200, key, row[0, 0], row[0, 1] == "t");
+        }
+        catch (PostgresException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> PutAsync(string key, string body)
+    {
+        if (!Valid(key)) return Missing();
+        try
+        {
+            var input = JsonElement.Parse(body);
+            if (input.GetPropertyNames().Length != 1) return Invalid();
+            int quantity = input["quantity"].GetInt32();
+            if (quantity is < 1 or > 64) return Invalid();
+            string amount = $"{quantity}";
+            using var db = Connect();
+            using var tx = db.BeginTransaction();
+            // Let the primary key decide which concurrent request can debit.
+            int inserted = db.Execute("INSERT INTO csxx_orders(id, quantity) VALUES ($1, $2) " +
+                "ON CONFLICT (id) DO NOTHING", new string[] { key, amount });
+            if (inserted == 0)
+            {
+                var row = db.Query("SELECT quantity, cancelled FROM csxx_orders WHERE id = $1 FOR UPDATE",
+                    new string[] { key });
+                if (row.GetLength(0) == 0) return Unavailable();
+                if (row[0, 0] != amount) return new RouteResult(409, "{\"error\":\"key already used\"}");
+                return Record(200, key, amount, row[0, 1] == "t");
+            }
+            if (db.Execute("UPDATE csxx_stock SET available = available - $1 WHERE id = 1 AND available >= $1",
+                new string[] { amount }) != 1)
+            {
+                // Dispose rolls the insert back on both failure paths.
+                if (db.ExecuteScalar("SELECT 1 FROM csxx_stock WHERE id = 1 AND available < $1",
+                    new string[] { amount }) == null) return Unavailable();
+                return new RouteResult(409, "{\"error\":\"insufficient stock\"}");
+            }
+            tx.Commit();
+            return Record(201, key, amount, false);
+        }
+        catch (JsonException error) { return Invalid(); }
+        catch (PostgresException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> CancelAsync(string key)
+    {
+        if (!Valid(key)) return Missing();
+        try
+        {
+            using var db = Connect();
+            using var tx = db.BeginTransaction();
+            var ids = new string[] { key };
+            var row = db.Query("SELECT quantity, cancelled FROM csxx_orders WHERE id = $1 FOR UPDATE", ids);
+            if (row.GetLength(0) == 0) return Missing();
+            if (row[0, 1] == "f")
+            {
+                if (db.Execute("UPDATE csxx_orders SET cancelled = true WHERE id = $1", ids) != 1)
+                    return Unavailable();
+                if (db.Execute("UPDATE csxx_stock SET available = available + $1 WHERE id = 1",
+                    new string[] { row[0, 0] }) != 1) return Unavailable();
+                tx.Commit();
+            }
+            return new RouteResult(204, "");
+        }
+        catch (PostgresException error) { return Unavailable(); }
+    }
+}

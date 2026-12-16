@@ -186,6 +186,11 @@ In a second terminal, run `{command} run examples/InventoryClient --release -- 8
 twice. Both replies describe the same three units. Omit `7 3` to see 61 left.
 See [backend stability](docs/backend-stability.md) for recovery tests and resource limits.
 
+[OrdersApi](examples/OrdersApi/README.md) uses the optional native OpenSSL 3
+and [PostgreSQL](docs/postgres.md) libraries. It authenticates HTTPS requests
+and commits stock changes in transactions. See [middleware](docs/middleware.md)
+for the access log format and limitations.
+
 Run `{command} run examples/StoreApi --release -- notes.db 8090`.
 In another terminal, post a note and load it by ID. Stop with Ctrl+C
 and start the same command again to read the committed row.
@@ -197,7 +202,8 @@ curl http://127.0.0.1:8090/notes/1
 
 [StoreApi](examples/StoreApi/README.md) uses HTTP/1.1 persistent connections,
 [route templates](docs/routing.md), SQLite WAL and conditional updates.
-One task reuses the writer connection. Read about [writer latency](docs/performance.md#sqlite-writer-reuse-in-026)
+Separate tasks reuse reader and writer connections. See [grouped commits](docs/latency.md)
+and [writer latency](docs/performance.md#sqlite-writer-reuse-in-026)
 and [process-wide cache limits](docs/gc-profile.md).
 It listens on IPv4 loopback without authentication. Use disposable test data.
 Run `{command} run examples/NotesClient --release -- 8090` against the running

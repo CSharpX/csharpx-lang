@@ -18,6 +18,8 @@ struct ListenerOp {
     CancelToken *token;
     ListenerSockets *sockets;
     ListenerSocket fd;
+    Tls *ssl;
+    int want;
     ListenerPhase phase;
     int64_t deadline;
     const char *error;
@@ -77,6 +79,12 @@ static int listener_send_some(ListenerOp *op, const char *data, int size) {
     if (op->sent >= size) return 1;
     int remaining = size - op->sent;
     if (remaining > 65536) remaining = 65536;
+    if (op->ssl) {
+        int written = tls_io(op->ssl, NULL, data + op->sent, remaining, 0, &op->want);
+        if (written > 0) op->sent += written;
+        else if (!written) op->error = "Could not write HTTPS response.";
+        return op->sent == size;
+    }
 #ifdef _WIN32
     int n = send(op->fd, data + op->sent, remaining, 0);
 #else
@@ -90,6 +98,12 @@ static int listener_send_some(ListenerOp *op, const char *data, int size) {
 static int listener_receive_some(ListenerOp *op, char *data, int size, int *count) {
     int remaining = size - *count;
     if (remaining > 65536) remaining = 65536;
+    if (op->ssl) {
+        int received = tls_io(op->ssl, data + *count, NULL, remaining, 0, &op->want);
+        if (received > 0) *count += received;
+        else if (!received) op->error = "HTTPS handshake or read failed.";
+        return received > 0;
+    }
     int n = (int)recv(op->fd, data + *count, remaining, 0);
     if (n > 0) *count += n;
     else if (!n || !listener_retry()) op->error = "Incomplete HTTP request.";
@@ -139,6 +153,13 @@ static void listener_progress(ListenerOp *op) {
             !listener_configure(op->fd)) {
             op->error = "Expected a loopback HTTP connection.";
             return;
+        }
+        if (op->sockets->tls_context) {
+            op->ssl = tls_begin(op->sockets->tls_context, (int)op->fd);
+            if (!op->ssl) {
+                op->error = "Cannot create TLS session.";
+                return;
+            }
         }
     }
     if (op->phase == ACCEPTING) {
@@ -213,7 +234,8 @@ struct IdleConnection {
     ListenerSockets *sockets;
     ListenerSocket fd;
     int64_t deadline;
-    int index, requests, readable;
+    Tls *ssl;
+    int index, requests, readable, want;
 };
 
 static IdleConnection *parked;
@@ -224,7 +246,11 @@ static void listener_unpark(IdleConnection *idle, ListenerOp *op) {
     if (op) {
         op->fd = idle->fd;
         op->requests = idle->requests;
-    } else CLOSE_SOCKET(idle->fd);
+        op->ssl = idle->ssl;
+    } else {
+        if (idle->ssl) tls.SSL_free(idle->ssl);
+        CLOSE_SOCKET(idle->fd);
+    }
     --idle->sockets->parked;
     listener_unref(idle->sockets);
     free(idle);
@@ -236,6 +262,8 @@ static void listener_park(ListenerOp *op) {
     IdleConnection *idle = calloc(1, sizeof *idle);
     if (!idle) return; // Reuse is optional even after a successful write.
     idle->fd = op->fd;
+    idle->ssl = op->ssl;
+    op->ssl = NULL;
     op->fd = NO_SOCKET;
     idle->sockets = s;
     idle->requests = op->requests;
@@ -267,8 +295,9 @@ static void listener_idle_events(ListenerPoll *set, int failed) {
             // EOF between requests is normal. Never deliver it as a failed
             // GetContextAsync or consume an outstanding accept for it.
             char byte;
-            int n = (int)recv(i->fd, &byte, 1, MSG_PEEK);
-            if (!n || (n < 0 && !listener_retry())) {
+            int n = i->ssl ? tls_io(i->ssl, &byte, NULL, 1, 1, &i->want)
+                           : (int)recv(i->fd, &byte, 1, MSG_PEEK);
+            if (!n || (n < 0 && !i->ssl && !listener_retry())) {
                 listener_unpark(i, NULL);
                 continue;
             }
@@ -355,11 +384,23 @@ static void listener_publish(ListenerOp *op) {
             if (!--sockets->readers && sockets->stopped) listener_stop_sockets(sockets);
             if (op->done && !op->error && !op->canceled) {
                 sockets->clients[op->slot] = op->fd;
+                if (op->ssl) {
+                    sockets->sessions[op->slot] = op->ssl;
+                    op->ssl = NULL;
+                }
                 op->fd = NO_SOCKET;
             }
         }
     }
     if (op->trace) listener_trace_publish(op);
+    if (op->ssl) {
+        // A completed final write can send close_notify. Never wait for
+        // the peer here, or attempt further I/O after a fatal TLS error.
+        if (op->phase == REPLY && op->done && !op->error && !op->canceled)
+            tls.SSL_shutdown(op->ssl);
+        tls.SSL_free(op->ssl);
+        op->ssl = NULL;
+    }
     if (op->fd != NO_SOCKET) CLOSE_SOCKET(op->fd);
     if (op->phase == REPLY && sockets) listener_unref(sockets);
     op->job->external_result = op;
@@ -380,6 +421,15 @@ static unsigned __stdcall listener_reactor(void *context) {
 static void *listener_reactor(void *context) {
 #endif
     (void)context;
+#ifndef _WIN32
+    // OpenSSL writes through a socket BIO without MSG_NOSIGNAL. Keep a
+    // disconnected client from signaling the process. Only this thread
+    // performs TLS I/O, and the caller's signal policy remains unchanged.
+    sigset_t blocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) FAIL("cannot block reactor SIGPIPE");
+#endif
     ListenerOp *active = NULL, **tail = &active;
     ListenerPoll *set = NULL;
     int capacity = 0, failed = 0;
@@ -443,6 +493,16 @@ static void *listener_reactor(void *context) {
             }
             short events = op->phase == REPLY || op->phase == CONTINUE_WRITE
                 ? LISTENER_OUT : LISTENER_IN;
+            if (op->ssl) {
+                // TLS reads may write handshake records and vice versa.
+                // Decrypted bytes already in OpenSSL need no socket event.
+                if (op->want) events = op->want == TLS_WANT_WRITE ? LISTENER_OUT : LISTENER_IN;
+                else if (events == LISTENER_IN && tls.SSL_pending(op->ssl)) {
+                    timeout = 0;
+                    op->index = -1;
+                    continue;
+                }
+            }
             listener_poll_reserve(&set, &capacity, count + 1);
             op->index = count;
             set[count++] = (ListenerPoll){fd, events, 0};
@@ -452,9 +512,15 @@ static void *listener_reactor(void *context) {
             if (timeout < 0 || left < timeout) timeout = left > 0 ? (int)left : 0;
             i->index = -1;
             if (i->readable) continue;
+            if (i->ssl && !i->want && tls.SSL_pending(i->ssl)) {
+                i->readable = 1;
+                timeout = 0;
+                continue;
+            }
             listener_poll_reserve(&set, &capacity, count + 1);
             i->index = count;
-            set[count++] = (ListenerPoll){i->fd, LISTENER_IN, 0};
+            short events = i->want == TLS_WANT_WRITE ? LISTENER_OUT : LISTENER_IN;
+            set[count++] = (ListenerPoll){i->fd, events, 0};
         }
 #ifdef _WIN32
         int n = WSAPoll(set, (ULONG)count, timeout);
@@ -562,7 +628,7 @@ void *csxx_listener_take(void *handle, void *data) {
     Listener *server = live_listener(handle);
     Array *result = data;
     if (!op || !server || op->sockets != server->sockets || !result ||
-        result->length != 6 || result->stride != sizeof(Text *)) FAIL("invalid HTTP completion");
+        result->length != 8 || result->stride != sizeof(Text *)) FAIL("invalid HTTP completion");
     running_job->external_result = NULL;
     Text **parts = (Text **)result->data;
     Listener *client = NULL;
@@ -586,6 +652,8 @@ void *csxx_listener_take(void *handle, void *data) {
             parts[0] = listener_text(op->request.method);
             parts[1] = listener_text(op->request.target);
             parts[3] = listener_text(op->request.media);
+            if (op->sockets->tls_context) parts[7] = parts[0];
+            if (op->request.authorization) parts[6] = listener_text(op->request.authorization);
             client = allocate(sizeof(Listener), GC_LISTENER);
             client->class_tag = server->class_tag;
             client->slot = op->slot;
@@ -704,6 +772,11 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
         op->slot = client->slot;
         op->fd = op->sockets->clients[op->slot];
         op->sockets->clients[op->slot] = NO_SOCKET;
+        if (op->sockets->sessions) {
+            op->ssl = op->sockets->sessions[op->slot];
+            op->sockets->sessions[op->slot] = NULL;
+            if (!op->ssl) op->error = "HTTPS request is no longer active.";
+        }
         op->sockets->reserved[op->slot] = 1;
         client->sockets = NULL; // Transfer the client's reference to the loop.
     }

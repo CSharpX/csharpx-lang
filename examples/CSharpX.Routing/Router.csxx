@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading.Tasks;
 
 namespace CSharpX.Routing;
@@ -80,8 +81,38 @@ internal sealed class Endpoint
 public sealed class Router
 {
     private List<Endpoint> endpoints;
+    private List<RouteMiddleware> middleware;
+    private string bearerToken;
+    internal bool LogRequests { get; private set; }
 
     public Router() { endpoints = new List<Endpoint>(); }
+
+    public void UseBearerToken(string token)
+    {
+        if (!HttpListenerRequest.IsValidBearerToken(token))
+            throw new ArgumentException("Expected a 32 to 256 character bearer token.");
+        if (bearerToken != null)
+            throw new InvalidOperationException("Bearer authentication is already configured.");
+        bearerToken = token;
+    }
+
+    public void UseRequestLogging() { LogRequests = true; }
+
+    public void Use(RouteMiddleware component)
+    {
+        if (component == null) throw new ArgumentNullException("component");
+        if (middleware == null) middleware = new List<RouteMiddleware>();
+        middleware.Add(component);
+    }
+
+    internal Task<RouteResult> Invoke(RouteRequest request, Func<RouteRequest, Task<RouteResult>> handler, int index)
+    {
+        if (middleware == null || index == middleware.Count) return handler(request);
+        var component = middleware[index];
+        var next = new RouteNext(this, request, handler, index + 1);
+        try { return component(request, next); }
+        finally { next.Expire(); }
+    }
 
     private void Map(string method, string template, Func<RouteRequest, Task<RouteResult>> handler)
     {
@@ -107,7 +138,14 @@ public sealed class Router
         => RouteResult.JsonAsync(400, "{\"error\":\"invalid request target\"}");
 
     public Task<RouteResult> DispatchAsync(string method, string target, string body)
+        => DispatchAsync(method, target, body, null);
+
+    public Task<RouteResult> DispatchAsync(string method, string target, string body, string authorization)
     {
+        // Authenticate before resolving routes. Keep credentials out of
+        // handler inputs, including captured middleware and worker arguments.
+        if (bearerToken != null && !HttpListenerRequest.MatchesBearerToken(authorization, bearerToken))
+            return RouteResult.JsonAsync(401, "{\"error\":\"unauthorized\"}");
         if (target == null || target.Length == 0 || target.Contains("#") || target.Contains(" "))
             return BadTarget();
         string path = target;
@@ -128,8 +166,7 @@ public sealed class Router
         {
             if (exact.Literal == path && exact.Method == method)
             {
-                var handler = exact.Handler;
-                return handler(request);
+                return Invoke(request, exact.Handler, 0);
             }
         }
         var segments = path.Split("/");
@@ -173,7 +210,6 @@ public sealed class Router
         }
         for (int i = 1; i < segments.Length; i++)
             if (match.Names[i] != null) request.Bind(match.Names[i], segments[i]);
-        var invoke = match.Handler;
-        return invoke(request);
+        return Invoke(request, match.Handler, 0);
     }
 }

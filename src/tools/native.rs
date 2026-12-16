@@ -30,7 +30,7 @@ struct Flags {
 impl Flags {
     fn new(release: bool, native: bool, features: Runtime) -> Self {
         let mut compile = vec![if release { "-O2" } else { "-O0" }];
-        if (features.tasks || features.queue) && cfg!(unix) {
+        if (features.tasks || features.queue || features.postgres) && cfg!(unix) {
             compile.push("-pthread");
         }
         let mut link = compile.clone();
@@ -73,6 +73,9 @@ impl Flags {
         }
         if features.sqlite && cfg!(unix) {
             link.push("-lsqlite3");
+        }
+        if (features.listener || features.postgres) && cfg!(target_os = "linux") {
+            link.push("-ldl");
         }
         if mingw {
             link.push("-lshell32");

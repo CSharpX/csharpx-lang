@@ -31,12 +31,26 @@ catch (OperationCanceledException error)
 return 0;
 ```
 
+## Bearer authentication
+
+Set `request.BearerToken` to the token alone, then call `SendAsync(request)`
+or `Send(request)`. The default `null` omits the Authorization header.
+An empty or malformed token raises `HttpRequestException`. The
+[authentication example](middleware.md#send-a-request) shows token
+loading and the accepted format.
+
+Use a trusted HTTPS URL. For local tests only, an authenticated request
+can use plain HTTP with the literal host `127.0.0.1` and an optional
+decimal port from 1 to 65535. This exception bypasses the HTTP proxy.
+Redirects are returned to the caller without sending another request.
+Reusing a request sends its token again unless you first clear it.
+
 ## What happens during a request
 
 1. The client checks the request shape and positive timeout synchronously.
-   It snapshots the method, URL, content, media type and timeout in a
-   private task heap. The transfer checks the atomic flag in the token's
-   shared native state.
+   It snapshots the method, URL, content, media type, optional bearer
+   token and timeout in a private task heap. The transfer checks the
+   atomic flag in the cancellation token's shared native state.
 2. One process-wide loop handles pending transfers. On macOS and Linux,
    it drives the [libcurl multi interface](https://curl.se/libcurl/c/libcurl-multi.html)
    and reuses its connection cache.

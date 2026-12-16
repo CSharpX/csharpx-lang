@@ -1,0 +1,165 @@
+namespace System.Data.Postgres;
+
+public sealed class PostgresException : System.SystemException
+{
+    public string SqlState { get; }
+
+    public PostgresException(string message, string sqlState) : base(message)
+    {
+        SqlState = sqlState;
+    }
+}
+
+internal sealed class PostgresHandle
+{
+    private PostgresHandle() {}
+}
+
+public sealed class PostgresTransaction : System.IDisposable
+{
+    private PostgresConnection owner;
+
+    internal PostgresTransaction(PostgresConnection owner)
+    {
+        this.owner = owner;
+    }
+
+    public void Commit() => owner.Finish(this, true, false);
+    public void Rollback() => owner.Finish(this, false, false);
+    public void Dispose() => owner.Finish(this, false, true);
+}
+
+public sealed class PostgresConnection : System.IDisposable
+{
+    private string configuration;
+    private int capacity;
+    private PostgresHandle handle;
+    private PostgresTransaction current;
+    private bool disposed;
+    private int[] status;
+    private string[] output;
+    private string[] empty;
+
+    public bool IsOpen { get; private set; }
+
+    public PostgresConnection(string connectionString)
+    {
+        Initialize(connectionString);
+    }
+
+    public PostgresConnection(string connectionString, int maxPoolSize)
+    {
+        if (maxPoolSize < 1 || maxPoolSize > 128)
+            throw new System.ArgumentOutOfRangeException("maxPoolSize");
+        Initialize(connectionString);
+        capacity = maxPoolSize;
+    }
+
+    private void Initialize(string connectionString)
+    {
+        if (connectionString == null) throw new System.ArgumentNullException("connectionString");
+        configuration = connectionString;
+        status = new int[2];
+        output = new string[2];
+        empty = new string[0];
+    }
+
+    private void CheckResult()
+    {
+        if (output[1] != null)
+        {
+            string message = output[0];
+            string state = output[1];
+            output[0] = null;
+            output[1] = null;
+            if (status[1] != 0) Close();
+            throw new PostgresException(message, state);
+        }
+    }
+
+    private void RequireOpen()
+    {
+        if (disposed) throw new System.ObjectDisposedException("PostgresConnection");
+        if (handle == null) throw new System.InvalidOperationException("Open the database first.");
+    }
+
+    public void Open()
+    {
+        if (disposed) throw new System.ObjectDisposedException("PostgresConnection");
+        if (handle != null) throw new System.InvalidOperationException("Database already open.");
+        handle = Intrinsic.Open(configuration, capacity, status, output);
+        CheckResult();
+        IsOpen = true;
+    }
+
+    public void Close()
+    {
+        if (handle != null)
+        {
+            Intrinsic.Close(handle);
+            handle = null;
+            current = null;
+            IsOpen = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        Close();
+        disposed = true;
+    }
+
+    public static bool ClearPool() => Intrinsic.ClearPool();
+
+    public PostgresTransaction BeginTransaction()
+    {
+        RequireOpen();
+        if (current != null) throw new System.InvalidOperationException("Transaction already active.");
+        Run("", empty, 3);
+        current = new PostgresTransaction(this);
+        return current;
+    }
+
+    // An expired scope cannot commit a later transaction on a reopened connection.
+    internal void Finish(PostgresTransaction scope, bool commit, bool disposing)
+    {
+        if (current == null || current != scope)
+        {
+            if (disposing) return;
+            throw new System.InvalidOperationException("Transaction already closed.");
+        }
+        current = null;
+        Run("", empty, commit ? 4 : 5);
+    }
+
+    private string[,] Run(string sql, string[] parameters, int mode)
+    {
+        RequireOpen();
+        if (sql == null) throw new System.ArgumentNullException("sql");
+        if (parameters == null) throw new System.ArgumentNullException("parameters");
+        string[,] result = Intrinsic.Run(handle, sql, parameters, mode, status, output);
+        CheckResult();
+        return result;
+    }
+
+    public int Execute(string sql) => Execute(sql, empty);
+
+    public int Execute(string sql, string[] parameters)
+    {
+        Run(sql, parameters, 0);
+        return status[0];
+    }
+
+    public string ExecuteScalar(string sql) => ExecuteScalar(sql, empty);
+
+    public string ExecuteScalar(string sql, string[] parameters)
+    {
+        Run(sql, parameters, 1);
+        string value = output[0];
+        output[0] = null;
+        return value;
+    }
+
+    public string[,] Query(string sql) => Query(sql, empty);
+    public string[,] Query(string sql, string[] parameters) => Run(sql, parameters, 2);
+}

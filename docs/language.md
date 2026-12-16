@@ -1,4 +1,4 @@
-# CSharpX 0.26 preview language guide
+# CSharpX 0.27 preview language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
@@ -453,6 +453,7 @@ catch (HttpRequestException error)
 ```
 
 - `Send(request)` follows the synchronous [HttpClient.Send](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.send?view=net-10.0) calling style. CSharpX adds `client.Get(url)` and `client.Post(url, content)` as shortcuts. The supported methods are `HttpMethod.Get`, `HttpMethod.Post`, `HttpMethod.Put` and `HttpMethod.Delete`.
+- `HttpRequestMessage.BearerToken` sets a credential for that request. A null value omits the Authorization header. Authenticated requests require HTTPS except for literal IPv4 loopback tests. See [bearer authentication](http-async.md#bearer-authentication).
 - `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET and DELETE take no body. POST and PUT require a non-null string.
 - `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
 - Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
@@ -461,9 +462,17 @@ catch (HttpRequestException error)
 
 macOS and Linux applications link libcurl. On Ubuntu, install `libcurl4-openssl-dev` when building them. Windows applications link WinHTTP. The client is compiled into programs that use the HTTP library. Source checking and unrelated applications do not need the HTTP development libraries.
 
+## PostgreSQL
+
+`System.Data.Postgres` provides [native connections and transactions](postgres.md)
+via libpq. Lease a connection per operation. Complete all database calls
+synchronously on the owning thread before returning the lease.
+
 ## Local HTTP server
 
 `System.Net.HttpListener` handles HTTP/1.1 GET, POST, PUT and DELETE on `127.0.0.1`.
+Use [StartHttps](http-server.md#https) for TLS and the [routing middleware](middleware.md)
+for bearer checks and JSON access logs.
 Use `Start(0)` to select a free port and `Stop()` to release it. Set
 `MaxConnections` (1–1,024 active slots, default 16) and `KeepAlive`
 (default false) before starting. Idle reusable sockets have a separate

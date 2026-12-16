@@ -1,0 +1,81 @@
+using System;
+using System.Net;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+// Synthetic token shared only by the test driver and this loopback server.
+string token = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+string minimum = "abcdefghijklmnopqrstuvwxyz-._~+/";
+string max = minimum + minimum + minimum + minimum;
+max += max;
+if (!HttpListenerRequest.IsValidBearerToken(minimum) ||
+    !HttpListenerRequest.MatchesBearerToken("Bearer " + max, max) ||
+    HttpListenerRequest.IsValidBearerToken(max + "=") ||
+    HttpListenerRequest.IsValidBearerToken(minimum.Substring(1) + "=")) return 9;
+var routes = new Router();
+string[] invalid = [null, "", "short", token + " ", token + "\0", token + "\n", token + "=x"];
+foreach (string bad in invalid)
+{
+    try { routes.UseBearerToken(bad); return 1; }
+    catch (ArgumentException error) {}
+}
+routes.UseBearerToken(token);
+try { routes.UseBearerToken(token); return 2; }
+catch (InvalidOperationException error) {}
+try { routes.Use(null); return 3; }
+catch (ArgumentNullException error) {}
+routes.UseRequestLogging();
+string order = "";
+RouteNext saved = null;
+routes.Use((request, next) => {
+    order += "A";
+    saved = next;
+    if (request.Query("deny") != null) return RouteResult.JsonAsync(403, "{}");
+    var result = next.InvokeAsync();
+    order += "C";
+    return result;
+});
+routes.Use((request, next) => {
+    order += "B";
+    var result = next.InvokeAsync();
+    try { next.InvokeAsync(); throw new Exception("Duplicate invocation."); }
+    catch (InvalidOperationException error) {}
+    return result;
+});
+routes.MapPost("/write/{id}", request => {
+    order += "W";
+    return RouteResult.JsonAsync(201, request.Param("id"));
+});
+routes.MapGet("/sync", request => { throw new Exception("private sync error"); });
+routes.MapGet("/async", request => Faults.Fail());
+routes.MapGet("/ok", request => RouteResult.JsonAsync(200, "{}"));
+
+string auth = "bEaReR  " + token;
+string[] rejected = [null, "", token, "Bearer", "Bearer  ", "Basic " + token,
+    "Bearer " + token + "x", "Bearer " + token.Substring(0, token.Length - 1) + "z"];
+foreach (string header in rejected)
+    if ((await routes.DispatchAsync("POST", "/write/7", "", header)).StatusCode != 401) return 4;
+if ((await routes.DispatchAsync("GET", "/missing", "")).StatusCode != 401 || order != "") return 5;
+if ((await routes.DispatchAsync("POST", "/write/7?deny", "", auth)).StatusCode != 403 || order != "A") return 6;
+try { saved.InvokeAsync(); return 7; }
+catch (InvalidOperationException error) {}
+order = "";
+if ((await routes.DispatchAsync("POST", "/write/7", "", auth)).Body != "7" || order != "ABWC") return 8;
+
+using var listener = new HttpListener();
+listener.KeepAlive = true;
+listener.TimeoutMilliseconds = 15000;
+listener.Start(0);
+var server = new RouteServer(listener, routes, 2, 7);
+Console.WriteLine(listener.Port);
+while (server.Advance(out var pending)) await pending;
+return 0;
+
+static class Faults
+{
+    public static async Task<RouteResult> Fail()
+    {
+        await Task.Delay(1);
+        throw new Exception("private async error");
+    }
+}

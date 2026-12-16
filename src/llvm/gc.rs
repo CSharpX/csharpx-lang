@@ -227,6 +227,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::JsonQuote
             | Op::SqliteOpen
             | Op::SqliteRun
+            | Op::PostgresOpen
+            | Op::PostgresRun
             | Op::Listen
             | Op::ListenAccept
             | Op::ListenReply

@@ -43,6 +43,21 @@ public sealed class HttpListener : System.IDisposable
         MaxBufferedBytes = 67108864;
     }
 
+    public bool IsSecure { get; private set; }
+
+    public void StartHttps(int port, string certificateChainFile, string privateKeyFile)
+    {
+        if (certificateChainFile == null || privateKeyFile == null)
+            throw new System.ArgumentNullException("HTTPS requires a certificate and private key.");
+        Start(port);
+        if (!Intrinsic.EnableTls(handle, certificateChainFile, privateKeyFile))
+        {
+            Stop();
+            throw new HttpListenerException("Cannot initialize HTTPS. Check OpenSSL 3 and the PEM certificate and key.");
+        }
+        IsSecure = true;
+    }
+
     public void Start(int port)
     {
         if (IsListening)
@@ -82,8 +97,8 @@ public sealed class HttpListener : System.IDisposable
             throw new HttpListenerException("Start the listener and use a positive timeout.");
         }
         // Both entry points use one readiness queue when reuse is enabled.
-        if (reuseConnections) return GetContextAsync().Result;
-        string[] data = new string[5];
+        if (reuseConnections || IsSecure) return GetContextAsync().Result;
+        string[] data = new string[7];
         ListenerHandle connection = Intrinsic.Accept(handle, TimeoutMilliseconds, data);
         if (connection == null)
         {
@@ -109,7 +124,7 @@ public sealed class HttpListener : System.IDisposable
     private static async Task<HttpListenerContext> AcceptCoreAsync(
         ListenerHandle server, int timeout, CancellationToken token)
     {
-        string[] data = new string[6];
+        string[] data = new string[8];
         ListenerHandle connection = Intrinsic.TakeRequest(server, data);
         if (connection == null)
         {
@@ -126,6 +141,7 @@ public sealed class HttpListener : System.IDisposable
             Intrinsic.Stop(handle);
             handle = null;
             IsListening = false;
+            IsSecure = false;
             Port = 0;
         }
     }
@@ -149,25 +165,34 @@ public sealed class HttpListenerContext
     internal HttpListenerContext(ListenerHandle owner, ListenerHandle connection, string[] data)
     {
         Request = new HttpListenerRequest(data);
-        Response = new HttpListenerResponse(owner, connection, Request.KeepAlive);
+        Response = new HttpListenerResponse(owner, connection, Request.KeepAlive, Request.IsSecureConnection);
     }
 }
 
 public sealed class HttpListenerRequest
 {
+    public bool IsSecureConnection { get; }
     public string HttpMethod { get; }
     public string RawUrl { get; }
     public string Body { get; }
     public bool KeepAlive { get; }
     public string ContentType { get; }
+    public string Authorization { get; }
+
+    public static bool IsValidBearerToken(string token) => Intrinsic.Bearer(null, token) >= 0;
+
+    public static bool MatchesBearerToken(string authorization, string expected)
+        => Intrinsic.Bearer(authorization, expected) == 1;
 
     internal HttpListenerRequest(string[] data)
     {
+        IsSecureConnection = data.Length > 7 && data[7] != null;
         HttpMethod = data[0];
         RawUrl = data[1];
         Body = data[2];
         ContentType = data[3];
-        KeepAlive = data.Length > 5 && data[5] != null;
+        KeepAlive = data[5] != null;
+        Authorization = data[6];
     }
 }
 
@@ -177,13 +202,17 @@ public sealed class HttpListenerResponse
     private ListenerHandle owner;
     private ListenerHandle connection;
     private int allow;
+    private bool challenge;
     public int StatusCode { get; set; }
     public string ContentType { get; set; }
 
     public bool KeepAlive { get; set; }
 
-    internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive)
+    private bool secure;
+
+    internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive, bool https)
     {
+        secure = https;
         KeepAlive = keepAlive;
         owner = server;
         connection = client;
@@ -191,11 +220,17 @@ public sealed class HttpListenerResponse
         ContentType = "text/plain; charset=utf-8";
     }
 
-    // The preview supports the standard Allow field for a 405 reply.
+    // Only prevalidated fields can reach the native response formatter.
     public void AddHeader(string name, string value)
     {
         if (connection == null) throw new HttpListenerException("Response already closed.");
-        if (name != "Allow") throw new System.NotSupportedException("Only Allow is supported.");
+        if (name == "WWW-Authenticate")
+        {
+            if (value != "Bearer") throw new HttpListenerException("Expected a Bearer challenge.");
+            challenge = true;
+            return;
+        }
+        if (name != "Allow") throw new System.NotSupportedException("Unsupported response header.");
         if (value == "GET") allow = 1;
         else if (value == "POST") allow = 2;
         else if (value == "GET, POST") allow = 3;
@@ -222,8 +257,8 @@ public sealed class HttpListenerResponse
     public Task CloseAsync(string body, CancellationToken cancellationToken)
     {
         if (connection == null) throw new HttpListenerException("Response already closed.");
-        // Bits 0..3 hold the validated Allow methods. Bit 4 requests reuse.
-        int options = KeepAlive ? allow + 16 : allow;
+        // Bits 0..3 hold Allow methods, 4 requests reuse, 5 a Bearer challenge.
+        int options = allow + (KeepAlive ? 16 : 0) + (challenge ? 32 : 0);
         Task task = Intrinsic.ReplyAsync(owner, connection, StatusCode, ContentType, body, options, cancellationToken);
         connection = null;
         owner = null;
@@ -236,12 +271,12 @@ public sealed class HttpListenerResponse
         {
             throw new HttpListenerException("Response already closed.");
         }
-        if (KeepAlive)
+        if (KeepAlive || secure)
         {
             CloseAsync(body).Wait();
             return;
         }
-        string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body, allow);
+        string error = Intrinsic.Reply(owner, connection, StatusCode, ContentType, body, allow + (challenge ? 32 : 0));
         connection = null;
         owner = null;
         if (error != null)

@@ -79,6 +79,7 @@ struct Request {
     method: String,
     path: String,
     content_type: String,
+    authorization: Option<String>,
     body: Vec<u8>,
 }
 
@@ -98,6 +99,7 @@ fn read_request(socket: &mut TcpStream) -> io::Result<Request> {
     let method = first.next().unwrap_or_default().to_owned();
     let path = first.next().unwrap_or_default().to_owned();
     let mut content_type = String::new();
+    let mut authorization = None;
     let mut length = 0;
     for (name, value) in lines.filter_map(|line| line.split_once(':')) {
         if name.eq_ignore_ascii_case("Content-Length") {
@@ -109,6 +111,9 @@ fn read_request(socket: &mut TcpStream) -> io::Result<Request> {
                 .ok_or_else(|| io::Error::other("unexpected Content-Length"))?;
         } else if name.eq_ignore_ascii_case("Content-Type") {
             content_type = value.trim().to_ascii_lowercase().replace(' ', "");
+        } else if name.eq_ignore_ascii_case("Authorization") {
+            assert!(authorization.is_none());
+            authorization = Some(value.trim().to_owned());
         } else if name.eq_ignore_ascii_case("Expect")
             && value.trim().eq_ignore_ascii_case("100-continue")
         {
@@ -124,6 +129,7 @@ fn read_request(socket: &mut TcpStream) -> io::Result<Request> {
         method,
         path,
         content_type,
+        authorization,
         body,
     })
 }
@@ -322,6 +328,52 @@ fn post_get_status_and_catchable_failures_over_loopback() {
             ]
         );
     }
+}
+
+#[test]
+fn bearer_is_request_scoped_snapshotted_and_not_forwarded() {
+    let source = r#"using System;
+using System.Net.Http;
+
+string root = "http://" + args[0];
+string token = "test-token-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+var client = new HttpClient();
+var post = new HttpRequestMessage(HttpMethod.Post, root + "/echo");
+post.Content = new StringContent("body");
+post.BearerToken = token;
+var pending = client.SendAsync(post);
+post.BearerToken = null;
+if ((await pending).Body != "body" || client.Send(post).Body != "body") return 1;
+
+var redirect = new HttpRequestMessage(HttpMethod.Get, root + "/redirect");
+redirect.BearerToken = token;
+if ((await client.SendAsync(redirect)).StatusCode != 307) return 2;
+
+var local = new HttpRequestMessage(HttpMethod.Get, root + "/bad");
+string[] invalid = ["", "short", token + "\r\nAnother: x", token + "\0", token + "=x", token + " "];
+foreach (var value in invalid)
+{
+    local.BearerToken = value;
+    try { await client.SendAsync(local); return 3; }
+    catch (HttpRequestException e) { if (e.Message != "Invalid bearer token.") return 4; }
+}
+var insecure = new HttpRequestMessage(HttpMethod.Get, "http://127.0.0.10/invalid");
+insecure.BearerToken = token;
+try { client.Send(insecure); return 5; }
+catch (HttpRequestException e) { if (!e.Message.Contains("require HTTPS")) return 6; }
+return 0;
+"#;
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Client.csxx"), source).unwrap();
+    let (output, requests) = run_client(dir.path(), "Release");
+    assert!(output.stderr.is_empty() && output.stdout.is_empty());
+    assert_eq!(requests.len(), 3);
+    let token = Some("Bearer test-token-0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    assert_eq!(requests[0].authorization.as_deref(), token);
+    assert_eq!(requests[0].content_type, "text/plain;charset=utf-8");
+    assert!(requests[1].authorization.is_none());
+    assert_eq!(requests[2].authorization.as_deref(), token);
+    assert_eq!(requests[2].path, "/redirect");
 }
 
 #[test]

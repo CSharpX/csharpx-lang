@@ -69,13 +69,19 @@ declare ptr @csxx_sqlite_open(ptr, i32, ptr, ptr, i64)
 declare void @csxx_sqlite_close(ptr)
 declare i64 @csxx_sqlite_last_id(ptr)
 declare ptr @csxx_sqlite_run(ptr, ptr, ptr, i32, ptr, ptr)
+declare ptr @csxx_postgres_open(ptr, i32, ptr, ptr, i64)
+declare void @csxx_postgres_close(ptr)
+declare i32 @csxx_postgres_clear_pool()
+declare ptr @csxx_postgres_run(ptr, ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_listen(i32, i32, i32, i32, i32, i32, i32, i64)
 declare i32 @csxx_listener_port(ptr)
+declare i32 @csxx_listener_tls(ptr, ptr, ptr)
 declare void @csxx_listener_stop(ptr)
 declare ptr @csxx_listener_accept(ptr, i32, ptr)
 declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr, i32)
 declare ptr @csxx_task_start_accept(ptr, i32, ptr, i64, i32)
 declare ptr @csxx_listener_take(ptr, ptr)
+declare i32 @csxx_listener_bearer(ptr, ptr)
 declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
@@ -673,6 +679,28 @@ impl Emitter {
                 "call ptr @csxx_sqlite_run(ptr {}, ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
                 values[0], values[1], values[2], values[3], values[4], values[5]
             )),
+            PostgresOpen => {
+                let tag = self.class_tags[crate::stdlib::POSTGRES_HANDLE];
+                self.value(format_args!(
+                    "call ptr @csxx_postgres_open(ptr {}, i32 {}, ptr {}, ptr {}, i64 {tag})",
+                    values[0], values[1], values[2], values[3]
+                ))
+            }
+            PostgresClose => {
+                self.line(format_args!(
+                    "call void @csxx_postgres_close(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            PostgresClearPool => {
+                let ok = self.value("call i32 @csxx_postgres_clear_pool()");
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
+            PostgresRun => self.value(format_args!(
+                "call ptr @csxx_postgres_run(ptr {}, ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5]
+            )),
             ReadBytes => self.value(format_args!("call ptr @csxx_read_bytes(ptr {})", values[0])),
             StreamBusy => {
                 let busy = self.value(format_args!(
@@ -771,6 +799,13 @@ impl Emitter {
                     values[0], values[1], values[2], values[3], values[4], values[5], values[6]
                 ))
             }
+            ListenTls => {
+                let enabled = self.value(format_args!(
+                    "call i32 @csxx_listener_tls(ptr {}, ptr {}, ptr {})",
+                    values[0], values[1], values[2]
+                ));
+                self.value(format_args!("icmp ne i32 {enabled}, 0"))
+            }
             ListenPort => self.value(format_args!(
                 "call i32 @csxx_listener_port(ptr {})",
                 values[0]
@@ -788,6 +823,10 @@ impl Emitter {
             )),
             ListenTakeRequest => self.value(format_args!(
                 "call ptr @csxx_listener_take(ptr {}, ptr {})",
+                values[0], values[1]
+            )),
+            ListenBearer => self.value(format_args!(
+                "call i32 @csxx_listener_bearer(ptr {}, ptr {})",
                 values[0], values[1]
             )),
             ListenReplyAsync => {

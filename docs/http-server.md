@@ -7,6 +7,28 @@ service. It accepts multiple requests, computes summaries
 on workers and publishes events over a bounded [channel](channels.md).
 See [asynchronous requests](#asynchronous-requests) for the programming model.
 
+## HTTPS
+
+Call `listener.StartHttps(port, chainPath, keyPath)` in place of `Start(port)`.
+Use a PEM certificate chain with the leaf first and a matching unencrypted
+PEM private key. Protect the key with filesystem permissions. A bad key,
+certificate or missing TLS provider fails startup. There is no HTTP fallback.
+A client must still validate the certificate and address.
+
+The server loads OpenSSL 3 when requested. Set `CSXX_LIBSSL` to the absolute
+path of the trusted library. Windows requires this setting and a matching
+libcrypto beside the DLL. On Unix the loader otherwise looks for
+`libssl.so.3` or `libssl.3.dylib`. The minimum protocol is TLS 1.2.
+The reactor handles nonblocking handshakes and encrypted HTTP/1.1 I/O.
+Synchronous calls wait for the reactor. OpenSSL session buffers and native
+allocator overhead are outside `MaxBufferedBytes`. Connections during a
+handshake consume listener slots. Size the timeout and slot budget accordingly.
+
+[OrdersApi](../examples/OrdersApi/README.md) combines HTTPS, [request
+authentication](middleware.md) and [PostgreSQL transactions](postgres.md).
+The listener remains loopback-only. This preview has no client certificate
+authentication, live certificate rotation or HTTP/2.
+
 ## Sequential example
 
 The [Api project](../examples/Api/Program.csxx) runs a small, sequential
@@ -50,6 +72,9 @@ raw path including any query. No URL decoding takes place.
 2. `GetContext()` blocks until a complete request is available. A single
    deadline covers accepting a connection and reading its headers and body.
    Read `context.Request.HttpMethod`, `RawUrl`, `ContentType` and `Body`.
+   `Authorization` contains the header value with surrounding whitespace
+   trimmed or null if absent. Duplicate fields close the connection.
+   Keep credentials out of logs. See [bearer authentication](middleware.md).
 3. Set `context.Response.StatusCode` and `ContentType`. Defaults are 200
    and `text/plain; charset=utf-8`. Call `Close(string body)` once to send
    the response. By default the connection closes after the reply. Each response uses the timeout
@@ -130,12 +155,14 @@ await Task.WhenAll(sending, b.Response.CloseAsync(b.Request.RawUrl));
   can occupy a slot for the entire read deadline. When all slots are busy,
   a further async accept faults with `HttpListenerException`.
 - `CloseAsync(string body)` returns `Task`. It captures status, content
-  type, optional `Allow` and body at submission. A successful await means
+  type, supported headers and body at submission. A successful await means
   that the transport accepted the reply. The peer may still disconnect.
   For method diagnostics use `AddHeader("Allow", "GET, PUT, DELETE")`.
   List any nonempty subset of GET, POST, PUT and DELETE in that order,
-  separated by comma and space. A repeated call replaces this field. Other names
-  raise `NotSupportedException`. Invalid values raise `HttpListenerException`.
+  separated by comma and space. For a 401 challenge use
+  `AddHeader("WWW-Authenticate", "Bearer")`. A repeated call replaces the
+  same field. Other names raise `NotSupportedException`. Invalid values
+  raise `HttpListenerException`.
 - Both async methods accept a trailing `CancellationToken`. Cancellation
   wakes the socket loop. Await the canceled task to observe
   `OperationCanceledException`. A write can already have sent a prefix.
@@ -297,7 +324,8 @@ recovery measurements.
   the wire count bytes. A null response body is empty. Status codes must
   be 200 through 599. Codes 204, 205 and 304 require empty bodies.
 - This preview is for local tools and tests. Other local processes may
-  connect. It provides no authentication, TLS, general header API, streaming,
+  connect. Plain `Start` has no transport protection. Authentication requires
+  explicit middleware. There is no general header API, streaming,
   WebSockets or public network binding. Avoid serving
   sensitive data or privileged operations. The API differs from the .NET
   `HttpListener` prefix, stream and asynchronous APIs.

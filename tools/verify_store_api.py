@@ -261,6 +261,35 @@ def check_writer_replies(exe, database):
         check(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
 
 
+def check_reader_replies(exe, database):
+    # A private reader serves many callers. An undecodable field closes
+    # its connection. The next lookup must see its own committed version.
+    size = 16
+    gate = Barrier(size, timeout=20)
+    keys = range(1, size + 1)
+
+    def fetch(key):
+        with closing(client(port)) as conn:
+            gate.wait()
+            path = f"/notes/{key}"
+            if revision == 1 and key % 4 == 0:
+                check(request(conn, "GET", path, status=503), {"error": "database unavailable"})
+            else:
+                check(request(conn, "GET", path), dict(id=key, text=f"note {key}", revision=revision))
+
+    with serve(exe, database, 2 * size, size, 4) as port, ThreadPoolExecutor(size) as pool:
+        with closing(sqlite3.connect(database)) as db:
+            db.executemany("INSERT INTO notes VALUES (?, ?, 1)", [(i, f"note {i}") for i in keys])
+            db.execute("UPDATE notes SET text = CAST(X'FF' AS TEXT) WHERE id % 4 = 0")
+            db.commit()
+            revision = 1
+            list(pool.map(fetch, keys))
+            db.execute("UPDATE notes SET text = 'note ' || id, revision = 2")
+            db.commit()
+            revision = 2
+            list(pool.map(fetch, keys))
+
+
 def verify_native_client(exe, program):
     # Exact budgets ensure each native server drains without SIGTERM. Read
     # the same record from a fresh process before deleting its last revision.
@@ -294,6 +323,7 @@ def verify_store_api(executable):
         check_reuse(exe, database)
         check_ignored_writes(exe, Path(temp, "ignored.db"))
         check_writer_replies(exe, Path(temp, "replies.db"))
+        check_reader_replies(exe, Path(temp, "reader.db"))
         check_concurrency(exe, database)
         check_contention(exe, Path(temp, "contention.db"))
     print("Verified StoreApi Keep-Alive, routing, optimistic writes, lock recovery, WAL recovery and persistence.")

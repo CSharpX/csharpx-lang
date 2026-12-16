@@ -16,7 +16,7 @@ typedef struct HttpTransfer HttpTransfer;
 struct HttpTransfer {
     HttpTransfer *next;
     Job *job;
-    Text *url, *payload, *type;
+    Text *url, *payload, *type, *bearer;
     CancelToken *token;
     int64_t deadline;
     Buffer body;
@@ -81,8 +81,31 @@ static int http_valid_url(Text *url) {
     return length && *authority != ':' && !memchr(authority, '@', length);
 }
 
+// The development listener binds the literal IPv4 loopback address only.
+// Require that exact authority (with an optional decimal port) for HTTP.
+static int http_literal_loopback(const char *url) {
+    static const char local[] = "http://127.0.0.1";
+    if (!http_prefix(url, local)) return 0;
+    const char *p = url + sizeof local - 1;
+    if (*p == ':') {
+        ++p;
+        int port = 0;
+        while (*p >= '0' && *p <= '9') {
+            port = port * 10 + *p++ - '0';
+            if (port > 65535) return 0;
+        }
+        if (!port) return 0;
+    }
+    return !*p || *p == '/' || *p == '?' || *p == '#';
+}
+
 static const char *http_validate(HttpTransfer *t) {
     if (!http_valid_url(t->url)) return http_bad_url;
+    if (t->bearer) {
+        if (!valid_bearer_token(t->bearer)) return "Invalid bearer token.";
+        if (!http_prefix(t->url->data, "https://") && !http_literal_loopback(t->url->data))
+            return "Bearer requests require HTTPS or the literal HTTP loopback address.";
+    }
     const Text *method = (Text *)(uintptr_t)t->job->args[0];
     const Text *type = t->type;
     if (!c_string(method)) return "Invalid HTTP method.";
@@ -217,6 +240,10 @@ static void http_begin(HttpTransfer *t, int timeout) {
                      WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(t->request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof disabled))
         goto failed;
+    if (t->bearer && parts.nScheme == INTERNET_SCHEME_HTTP) {
+        WINHTTP_PROXY_INFO direct = { WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL };
+        if (!WinHttpSetOption(t->request, WINHTTP_OPTION_PROXY, &direct, sizeof direct)) goto failed;
+    }
     DWORD_PTR context = (DWORD_PTR)t;
     if (!WinHttpSetOption(t->request, WINHTTP_OPTION_CONTEXT_VALUE, &context, sizeof context))
         goto failed;
@@ -227,14 +254,24 @@ static void http_begin(HttpTransfer *t, int timeout) {
         WINHTTP_INVALID_STATUS_CALLBACK) goto failed;
     t->registered = 1;
     DWORD size = t->payload ? (DWORD)t->payload->bytes : 0;
-    DWORD header_length = 0;
-    if (t->type) {
-        header_length = (DWORD)t->type->bytes + 14;
+    DWORD header_length = t->type ? (DWORD)t->type->bytes + 14 : 0;
+    if (t->bearer) header_length += (t->type ? 2 : 0) + 22 + (DWORD)t->bearer->bytes;
+    if (header_length) {
         t->header = malloc(((size_t)header_length + 1) * sizeof(wchar_t));
         if (!t->header) FAIL("out of memory preparing HTTP request");
-        wmemcpy(t->header, L"Content-Type: ", 14);
-        for (int32_t i = 0; i < t->type->bytes; ++i) t->header[14 + i] = (wchar_t)t->type->data[i];
-        t->header[header_length] = 0;
+        wchar_t *p = t->header;
+        if (t->type) {
+            wmemcpy(p, L"Content-Type: ", 14);
+            p += 14;
+            for (int32_t i = 0; i < t->type->bytes; ++i) *p++ = (wchar_t)t->type->data[i];
+        }
+        if (t->bearer) {
+            if (t->type) { *p++ = L'\r'; *p++ = L'\n'; }
+            wmemcpy(p, L"Authorization: Bearer ", 22);
+            p += 22;
+            for (int32_t i = 0; i < t->bearer->bytes; ++i) *p++ = (wchar_t)t->bearer->data[i];
+        }
+        *p = 0;
     }
     if (!WinHttpSendRequest(t->request, t->header, header_length,
                             size ? t->payload->data : NULL, size, size, context))
@@ -392,10 +429,22 @@ static void http_begin(HttpTransfer *t, int timeout) {
             t->error = "Out of memory preparing HTTP request.";
             return;
         }
-        HTTP_SET(CURLOPT_HTTPHEADER, t->headers);
         HTTP_SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->payload->bytes);
         HTTP_SET(CURLOPT_POSTFIELDS, t->payload->data);
     }
+    if (t->bearer) {
+        if (http_literal_loopback(t->url->data)) HTTP_SET(CURLOPT_NOPROXY, "127.0.0.1");
+        HTTP_SET(CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE);
+        char header[sizeof "Authorization: Bearer " + 256];
+        snprintf(header, sizeof header, "Authorization: Bearer %s", t->bearer->data);
+        struct curl_slist *headers = curl_slist_append(t->headers, header);
+        if (!headers) {
+            t->error = "Out of memory preparing HTTP request.";
+            return;
+        }
+        t->headers = headers;
+    }
+    if (t->headers) HTTP_SET(CURLOPT_HTTPHEADER, t->headers);
     if (t->put) HTTP_SET(CURLOPT_CUSTOMREQUEST, "PUT");
     if (t->delete_request) HTTP_SET(CURLOPT_CUSTOMREQUEST, "DELETE");
 #undef HTTP_SET
@@ -541,10 +590,10 @@ static void http_stop(void) {
 // native job even when its final managed handle is collected before the reply.
 void *csxx_task_start_http(TaskEntry entry, int32_t argc, const uint64_t *args,
                            uint64_t text_mask, int32_t result_ref) {
-    if (argc != 6 || text_mask != 15 || !result_ref || !args || (int32_t)args[4] <= 0)
+    if (argc != 7 || text_mask != 31 || !result_ref || !args || (int32_t)args[5] <= 0)
         FAIL("invalid HTTP task arguments");
-    int64_t deadline = task_now() + (int32_t)args[4];
-    Task *task = start_job(entry, argc, args, text_mask, UINT64_C(32), 0, result_ref, 1);
+    int64_t deadline = task_now() + (int32_t)args[5];
+    Task *task = start_job(entry, argc, args, text_mask, UINT64_C(64), 0, result_ref, 1);
     if (!task) return NULL;
     Job *job = task->job;
     HttpTransfer *t = calloc(1, sizeof *t);
@@ -553,7 +602,8 @@ void *csxx_task_start_http(TaskEntry entry, int32_t argc, const uint64_t *args,
     t->url = (Text *)(uintptr_t)job->args[1];
     t->payload = (Text *)(uintptr_t)job->args[2];
     t->type = (Text *)(uintptr_t)job->args[3];
-    t->token = (CancelToken *)(uintptr_t)job->args[5];
+    t->bearer = (Text *)(uintptr_t)job->args[4];
+    t->token = (CancelToken *)(uintptr_t)job->args[6];
     t->deadline = deadline;
     lock_pool();
     if (!pool.stop_external) {

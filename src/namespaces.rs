@@ -38,6 +38,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Linq".to_owned(),
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),
+        "System.Data.Postgres".to_owned(),
         "System.Threading".to_owned(),
         "System.Threading.Tasks".to_owned(),
         "System.Threading.Channels".to_owned(),

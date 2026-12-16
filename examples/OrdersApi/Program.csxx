@@ -1,0 +1,50 @@
+using System;
+using System.Data.Postgres;
+using System.IO;
+using System.Net;
+using CSharpX.Routing;
+
+int port = 0;
+int limit = 0;
+if (args.Length < 3 || args.Length > 5 ||
+    (args.Length > 3 && (!int.TryParse(args[3], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 4 && (!int.TryParse(args[4], out limit) || limit < 0)))
+{
+    Console.Error.WriteLine("Usage: OrdersApi CHAIN.pem KEY.pem TOKEN_FILE [port [request-count]]");
+    return 2;
+}
+
+try
+{
+    var routes = new Router();
+    routes.UseBearerToken(File.ReadAllText(args[2]).Trim());
+    routes.UseRequestLogging();
+    routes.Use((request, next) => request.Body.Length > 256
+        ? RouteResult.JsonAsync(413, "{\"error\":\"payload too large\"}")
+        : next.InvokeAsync());
+    routes.MapGet("/stock", request => Orders.StockAsync());
+    routes.MapGet("/orders/{id}", request => Orders.ReadAsync(request.Param("id")));
+    routes.MapPut("/orders/{id}", request => Orders.PutAsync(request.Param("id"), request.Body));
+    routes.MapDelete("/orders/{id}", request => Orders.CancelAsync(request.Param("id")));
+
+    using var listener = new HttpListener();
+    listener.MaxConnections = 32;
+    listener.MaxRequestBodyBytes = 4096;
+    listener.MaxBufferedBytes = 1048576;
+    listener.TimeoutMilliseconds = 15000;
+    listener.KeepAlive = true;
+    listener.KeepAliveTimeoutMilliseconds = 15000;
+    listener.MaxRequestsPerConnection = 1000;
+    listener.StartHttps(port, args[0], args[1]);
+    Orders.Initialize();
+    var server = new RouteServer(listener, routes, 32, limit);
+    Console.WriteLine($"Listening on https://127.0.0.1:{listener.Port}");
+    while (server.Advance(out var pending)) await pending;
+    if (!PostgresConnection.ClearPool()) throw new InvalidOperationException("Outstanding database lease.");
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine("OrdersApi failed. Check the TLS files, token and PostgreSQL configuration.");
+    return 1;
+}

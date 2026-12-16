@@ -55,6 +55,7 @@ public sealed class HttpRequestMessage
     public HttpMethod Method { get; }
     public string RequestUri { get; }
     public StringContent Content { get; set; }
+    public string BearerToken { get; set; }
 
     public HttpRequestMessage(HttpMethod method, string requestUri)
     {
@@ -161,7 +162,8 @@ public sealed class HttpClient
         GetContent(request, out string payload, out string media);
         // Snapshot the request at submission. The transport owns a private
         // job until a response, timeout or cancellation makes it runnable.
-        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media, TimeoutMilliseconds, cancellationToken);
+        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media,
+            request.BearerToken, TimeoutMilliseconds, cancellationToken);
     }
 
     public HttpResponseMessage Send(HttpRequestMessage request)
@@ -200,7 +202,7 @@ public sealed class HttpClient
     // This private entry's parameters form the native HTTP request packet.
     // It runs only once the reactor has released every transport handle.
     private static async Task<HttpResponseMessage> SendCoreAsync(
-        string method, string url, string payload, string media, int timeout, CancellationToken token)
+        string method, string url, string payload, string media, string bearer, int timeout, CancellationToken token)
     {
         string[] result = Intrinsic.TakeResponse();
         if (result.Length == 0) throw new System.OperationCanceledException();

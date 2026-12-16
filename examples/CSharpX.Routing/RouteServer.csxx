@@ -12,6 +12,8 @@ internal sealed class RequestSlot
     public Task<HttpListenerContext> Accept;
     private HttpListenerResponse response;
     private Task<RouteResult> handler;
+    private long logId;
+    private string logMethod;
 
     public Task Begin(HttpListener listener)
     {
@@ -25,6 +27,14 @@ internal sealed class RequestSlot
         response.StatusCode = result.StatusCode;
         response.ContentType = result.ContentType;
         if (result.Allow != null) response.AddHeader("Allow", result.Allow);
+        if (result.StatusCode == 401) response.AddHeader("WWW-Authenticate", "Bearer");
+        if (logMethod != null)
+        {
+            // The parser admits only GET, POST, PUT and DELETE. Never log
+            // raw targets, credentials, application data or exception text.
+            Console.Error.WriteLine($"{{\"event\":\"http.response\",\"id\":{logId},\"method\":\"{logMethod}\",\"status\":{result.StatusCode}}}");
+            logMethod = null;
+        }
         var writing = response.CloseAsync(result.Body);
         response = null;
         return writing;
@@ -32,15 +42,20 @@ internal sealed class RequestSlot
 
     private static RouteResult Failure() => new RouteResult(500, "{\"error\":\"handler failed\"}");
 
-    public Task Dispatch(Router router, HttpListenerContext context, bool last)
+    public Task Dispatch(Router router, HttpListenerContext context, bool last, long requestId)
     {
         Accept = null;
         response = context.Response;
         if (last) response.KeepAlive = false;
         var request = context.Request;
+        if (router.LogRequests)
+        {
+            logId = requestId;
+            logMethod = request.HttpMethod;
+        }
         try
         {
-            handler = router.DispatchAsync(request.HttpMethod, request.RawUrl, request.Body);
+            handler = router.DispatchAsync(request.HttpMethod, request.RawUrl, request.Body, request.Authorization);
             if (handler != null) return handler;
         }
         catch (Exception error) {}
@@ -72,6 +87,7 @@ public sealed class RouteServer
     private int remaining;
     private int accepting;
     private int cursor;
+    private long requestId;
 
     public RouteServer(HttpListener listener, Router router, int slots, int requestLimit)
     {
@@ -122,7 +138,8 @@ public sealed class RouteServer
                     accepting--;
                     var context = slot.Accept.Result;
                     if (limited) remaining--;
-                    next = slot.Dispatch(router, context, limited && remaining == 0);
+                    requestId++;
+                    next = slot.Dispatch(router, context, limited && remaining == 0, requestId);
                 }
                 else next = slot.Finish(pending[cursor]);
             }

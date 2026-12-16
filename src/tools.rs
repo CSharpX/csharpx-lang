@@ -46,6 +46,7 @@ fn tool(variable: &str, default: &str) -> Command {
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub sqlite: bool,
+    pub postgres: bool,
     pub streams: bool,
     pub listener: bool,
     pub http: bool,
@@ -68,6 +69,9 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
     if features.listener {
         runtime.extend_from_slice(b"#define CSXX_LISTENER 1\n");
     }
+    if features.http {
+        runtime.extend_from_slice(b"#define CSXX_HTTP 1\n");
+    }
     if features.channels {
         runtime.extend_from_slice(b"#define CSXX_CHANNELS 1\n");
     }
@@ -80,16 +84,25 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
     if features.sqlite {
         runtime.extend_from_slice(b"#define CSXX_SQLITE 1\n");
     }
+    if features.postgres {
+        runtime.extend_from_slice(b"#define CSXX_POSTGRES 1\n");
+    }
     runtime.extend_from_slice(include_bytes!("../runtime/csxx.c"));
     if features.sqlite {
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/sqlite.c"));
+    }
+    if features.postgres {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/postgres.c"));
     }
     if features.streams {
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/streams.c"));
     }
     if features.listener {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/tls.c"));
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/listener.c"));
     }

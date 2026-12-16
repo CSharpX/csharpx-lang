@@ -1,6 +1,6 @@
 [package]
 name = "csxx"
-version = "0.26.0-alpha.2"
+version = "0.27.0-alpha.1"
 edition = "2024"
 description = "CSharpX native compiler and project driver"
 license = "MIT"

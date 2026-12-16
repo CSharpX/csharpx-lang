@@ -187,8 +187,8 @@ twice. Both replies describe the same three units. Omit `7 3` to see 61 left.
 See [backend stability](docs/backend-stability.md) for recovery tests and resource limits.
 
 [OrdersApi](examples/OrdersApi/README.md) uses the optional native OpenSSL 3
-and [PostgreSQL](docs/postgres.md) libraries. It authenticates HTTPS requests
-and commits stock changes in transactions. See [middleware](docs/middleware.md)
+and [PostgreSQL](docs/postgres.md) libraries. See [service operations](docs/service-operations.md) for asynchronous transactions,
+JWT permissions, HTTPS rotation, metrics and graceful shutdown. See [middleware](docs/middleware.md)
 for the access log format and limitations.
 
 Run `{command} run examples/StoreApi --release -- notes.db 8090`.
@@ -368,7 +368,7 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

@@ -180,6 +180,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::WriteBytes
                 | Op::StreamOpen
                 | Op::StreamTransfer
+                | Op::PostgresAsync
                 | Op::StreamCompleted
                 | Op::StreamLength
                 | Op::StreamRead
@@ -229,6 +230,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::SqliteRun
             | Op::PostgresOpen
             | Op::PostgresRun
+            | Op::PostgresNew
+            | Op::PostgresAsync
+            | Op::PostgresCompleted
             | Op::Listen
             | Op::ListenAccept
             | Op::ListenReply

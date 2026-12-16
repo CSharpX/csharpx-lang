@@ -1,7 +1,7 @@
-# Backend verification in 0.27
+# Backend verification in 0.28
 
 CSharpX compiles these programs through LLVM and Clang to native executables.
-The services listen on IPv4 loopback. InventoryApi and StoreApi use SQLite.
+The tests use IPv4 loopback. InventoryApi and StoreApi use SQLite.
 OrdersApi uses PostgreSQL and OpenSSL 3. These
 checks target a development preview. They do not certify a public deployment.
 
@@ -12,6 +12,7 @@ checks target a development preview. They do not certify a public deployment.
 | [InventoryApi](../examples/InventoryApi/README.md) with [its verifier](../tools/verify_inventory_api.py) | Every PUT peer reaches HTTP 100 before any client uploads its body. A duplicate wave commits once. Concurrent orders exhaust 64 units without overselling. Cancelling the same order repeatedly releases four units once. |
 | SQLite faults | A failing insert after the stock update rolls the entire transaction back. Killing a process with a committed WAL and starting it again preserves acknowledged writes. Independent SQLite checks require integrity and the original sum of free and reserved units. |
 | [StoreApi](../examples/StoreApi/README.md) under [sustained traffic](../benchmarks/backend-soak/README.md) | One winning update per shared revision, exact per-client CRUD results, expected 4xx outcomes, socket rotation, one surviving row after restart and bounded sampled process resources. |
+| [OrdersApi controls](service-operations.md) | A locked transaction leaves one worker available for monitoring. Drain preserves the accepted order. Startup, TLS rotation, permissions, rate limiting, log redaction and session cleanup are checked in isolation. |
 | [Native task soak](soak.md) | Isolated heaps, file operations, transfers, cancellation, task faults and recovery with ordinary and forced collections. |
 | [Scheduled HTTP](listener-capacity.md) | Keep planned, submitted, successful, rejected and late requests separate. Check recovery after load. A configured client limit says nothing about achieved simultaneous connections. |
 
@@ -59,6 +60,9 @@ python3 -Bu benchmarks/orders_soak.py --compiler target/release/csxx --seconds 8
 ```
 
 The driver runs one service against its own temporary PostgreSQL cluster.
+It uses shared-token mode. Exercise [JWT and service controls](service-operations.md)
+separately. Record the commit and executable for each endurance run. A
+previous version's ongoing run cannot qualify the new asynchronous driver.
 Four persistent HTTPS clients race each reservation and cancellation.
 The driver verifies replays, stock totals, rollback, authentication,
 body limits and access logs. Each wave has 17 requests. A day targets

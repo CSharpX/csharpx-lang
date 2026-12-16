@@ -15,6 +15,7 @@ enum { TLS_WANT_READ = 2, TLS_WANT_WRITE = 3, TLS_MIN_VERSION = 123, TLS_12 = 0x
 #define CSXX_TLS_FUNCTIONS(F) \
     F(const TlsMethod *, TLS_server_method, (void)) \
     F(TlsContext *, SSL_CTX_new, (const TlsMethod *)) \
+    F(int, SSL_CTX_up_ref, (TlsContext *)) \
     F(void, SSL_CTX_free, (TlsContext *)) \
     F(long, SSL_CTX_ctrl, (TlsContext *, int, long, void *)) \
     F(uint64_t, SSL_CTX_set_options, (TlsContext *, uint64_t)) \
@@ -36,6 +37,7 @@ enum { TLS_WANT_READ = 2, TLS_WANT_WRITE = 3, TLS_MIN_VERSION = 123, TLS_12 = 0x
 #define TLS_FIELD(ret, name, args) ret (*name) args;
 static struct {
     CSXX_TLS_FUNCTIONS(TLS_FIELD)
+    void *crypto;
     void (*clear)(void);
     unsigned int (*major)(void);
 } tls;
@@ -82,6 +84,7 @@ static int tls_load(void) {
 #undef TLS_SYMBOL
 #undef CSXX_TLS_FUNCTIONS
     if (tls.major() != 3) goto invalid;
+    tls.crypto = (void *)crypto;
     ready = 1;
     return 1;
 invalid:

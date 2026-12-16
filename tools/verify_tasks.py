@@ -46,6 +46,7 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
 #ifdef CSXX_LISTENER
 #include "tls.c"
 #include "listener.c"
+#include "jwt.c"
 #endif
 #include "tasks.c"
 #include "groups.c"

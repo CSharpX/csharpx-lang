@@ -44,21 +44,44 @@ public sealed class HttpListener : System.IDisposable
     }
 
     public bool IsSecure { get; private set; }
+    public bool IsDraining { get; private set; }
 
-    public void StartHttps(int port, string certificateChainFile, string privateKeyFile)
+    public static void EnableShutdownSignals()
     {
-        if (certificateChainFile == null || privateKeyFile == null)
-            throw new System.ArgumentNullException("HTTPS requires a certificate and private key.");
-        Start(port);
-        if (!Intrinsic.EnableTls(handle, certificateChainFile, privateKeyFile))
-        {
-            Stop();
-            throw new HttpListenerException("Cannot initialize HTTPS. Check OpenSSL 3 and the PEM certificate and key.");
-        }
-        IsSecure = true;
+        if (!Intrinsic.Signal(1))
+            throw new HttpListenerException("Cannot install shutdown signal handlers.");
     }
 
-    public void Start(int port)
+    public static bool IsShutdownRequested() => Intrinsic.Signal(0);
+
+    public int GetBufferedBytes() => Intrinsic.Buffered(handle);
+
+    public void BeginDrain()
+    {
+        if (!IsListening || IsDraining) return;
+        IsDraining = true;
+        Intrinsic.BeginDrain(handle);
+    }
+
+    public void ReloadCertificate(string certificateChainFile, string privateKeyFile)
+    {
+        if (!IsSecure || IsDraining || !Intrinsic.EnableTls(handle, certificateChainFile, privateKeyFile))
+            throw new HttpListenerException("Cannot replace the active TLS certificate and key.");
+    }
+
+    public void StartHttps(int port, string certificateChainFile, string privateKeyFile)
+        => StartHttps("127.0.0.1", port, certificateChainFile, privateKeyFile);
+
+    public void StartHttps(string address, int port, string certificateChainFile, string privateKeyFile)
+    {
+        if (address == null || certificateChainFile == null || privateKeyFile == null)
+            throw new System.ArgumentNullException("HTTPS requires an IPv4 address, certificate and private key.");
+        StartCore(address, port, certificateChainFile, privateKeyFile);
+    }
+
+    public void Start(int port) => StartCore(null, port, null, null);
+
+    private void StartCore(string address, int port, string certificateChainFile, string privateKeyFile)
     {
         if (IsListening)
         {
@@ -81,18 +104,21 @@ public sealed class HttpListener : System.IDisposable
         reuseConnections = KeepAlive;
         handle = Intrinsic.Listen(port, MaxConnections,
             reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection, MaxRequestBodyBytes,
-            MaxBufferedBytes, ListenBacklog);
+            MaxBufferedBytes, ListenBacklog, address, certificateChainFile, privateKeyFile);
         if (handle == null)
         {
+            if (address != null)
+                throw new HttpListenerException("Cannot initialize HTTPS. Check the IPv4 address, port, OpenSSL 3 and PEM files.");
             throw new HttpListenerException("Could not listen on the requested loopback port.");
         }
+        IsSecure = address != null;
         Port = Intrinsic.Port(handle);
         IsListening = true;
     }
 
     public HttpListenerContext GetContext()
     {
-        if (!IsListening || TimeoutMilliseconds < 1)
+        if (!IsListening || IsDraining || TimeoutMilliseconds < 1)
         {
             throw new HttpListenerException("Start the listener and use a positive timeout.");
         }
@@ -114,7 +140,7 @@ public sealed class HttpListener : System.IDisposable
 
     public Task<HttpListenerContext> GetContextAsync(CancellationToken cancellationToken)
     {
-        if (!IsListening || TimeoutMilliseconds < 1)
+        if (!IsListening || IsDraining || TimeoutMilliseconds < 1)
             throw new HttpListenerException("Start the listener and use a positive timeout.");
         return AcceptCoreAsync(handle, TimeoutMilliseconds, cancellationToken);
     }
@@ -142,6 +168,7 @@ public sealed class HttpListener : System.IDisposable
             handle = null;
             IsListening = false;
             IsSecure = false;
+            IsDraining = false;
             Port = 0;
         }
     }

@@ -105,6 +105,10 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
         runtime.extend_from_slice(include_bytes!("../runtime/tls.c"));
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/listener.c"));
+        if features.json {
+            runtime.extend_from_slice(b"\n");
+            runtime.extend_from_slice(include_bytes!("../runtime/jwt.c"));
+        }
     }
     if features.tasks {
         runtime.extend_from_slice(b"\n");
@@ -113,6 +117,10 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
         runtime.extend_from_slice(include_bytes!("../runtime/groups.c"));
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/files.c"));
+        if features.postgres {
+            runtime.extend_from_slice(b"\n");
+            runtime.extend_from_slice(include_bytes!("../runtime/postgres_async.c"));
+        }
         if features.listener {
             runtime.extend_from_slice(b"\n");
             runtime.extend_from_slice(include_bytes!("../runtime/listener_async.c"));

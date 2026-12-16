@@ -313,6 +313,11 @@ typedef struct {
     int result_ref, group;
     uint64_t result;
     void *error;
+#ifdef CSXX_POSTGRES
+    // An async BEGIN resolves to a transaction referencing its owner.
+    // It stays on this heap even while the job is outstanding.
+    Object *owner_result;
+#endif
 #ifdef CSXX_LISTENER
     ListenerTrace *listener_trace;
 #endif
@@ -379,6 +384,13 @@ static Object *join_task(Task *task, Object *next, int keep) {
         task->result_ref = job->result_ref;
         task->result = job->result;
         task->error = job->error;
+#ifdef CSXX_POSTGRES
+        if (task->owner_result && !job->error) {
+            task->result_ref = 1;
+            task->result = (uintptr_t)task->owner_result;
+        }
+        task->owner_result = NULL;
+#endif
     }
     task->job = NULL;
     free_job(job);
@@ -421,7 +433,12 @@ static void mark_task(Object *object) {
     // A retained handle can outlive its worker indefinitely. Reap completed
     // workers before the sweep and trace their cache without raising errors
     // until an explicit wait. A running worker still owns its entire graph.
-    if (!task_ready(task->job)) return;
+    if (!task_ready(task->job)) {
+#ifdef CSXX_POSTGRES
+        mark(task->owner_result);
+#endif
+        return;
+    }
     heap = join_task(task, heap, 1);
     mark(task->error);
     if (task->result_ref) mark((Object *)(uintptr_t)task->result);
@@ -681,6 +698,9 @@ void csxx_cancel(void *value) {
 #ifdef CSXX_LISTENER
     listener_wake();
 #endif
+#ifdef CSXX_POSTGRES
+    pg_wake();
+#endif
     unlock_pool();
 }
 
@@ -872,6 +892,9 @@ static void shutdown_files(void);
 
 static void shutdown_tasks(void) {
     lock_pool();
+#ifdef CSXX_POSTGRES
+    pg_stop();
+#endif
 #ifdef CSXX_CHANNELS
     shutdown_channels();
 #endif
@@ -884,6 +907,9 @@ static void shutdown_tasks(void) {
     wake_all(&work);
     unlock_pool();
     if (pool.stop_external) pool.stop_external();
+#ifdef CSXX_POSTGRES
+    pg_join();
+#endif
 #ifdef CSXX_LISTENER
     listener_shutdown();
 #endif

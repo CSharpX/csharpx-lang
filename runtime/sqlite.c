@@ -24,6 +24,8 @@ enum {
     F(int, exec, (sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **)) \
     F(int, prepare_v2, (sqlite3 *, const char *, int, sqlite3_stmt **, const char **)) \
     F(int, finalize, (sqlite3_stmt *)) \
+    F(int, reset, (sqlite3_stmt *)) \
+    F(int, clear_bindings, (sqlite3_stmt *)) \
     F(int, bind_parameter_count, (sqlite3_stmt *)) \
     F(const char *, bind_parameter_name, (sqlite3_stmt *, int)) \
     F(int, bind_null, (sqlite3_stmt *, int)) \
@@ -63,13 +65,28 @@ static BOOL CALLBACK load_sqlite(PINIT_ONCE once, PVOID parameter, PVOID *contex
 #endif
 
 enum { SQL_TEXT_LIMIT = 8 * 1024 * 1024, SQL_QUERY_LIMIT = 1024 * 1024, SQL_CELLS = 65536 };
-enum { SQL_EXECUTE, SQL_SCALAR, SQL_QUERY };
+enum { SQL_EXECUTE, SQL_SCALAR, SQL_QUERY, SQL_CACHED = 4 };
+enum { SQL_CACHE_SLOTS = 12, SQL_CACHE_KEY_LIMIT = 256 };
+
+// Entries belong to a single connection. No keys or bound values point into
+// a managed heap when control returns to CSharpX.
+typedef struct {
+    sqlite3_stmt *stmt;
+    int length;
+    char key[SQL_CACHE_KEY_LIMIT];
+} SqliteEntry;
+
+typedef struct {
+    SqliteEntry entries[SQL_CACHE_SLOTS];
+    unsigned next;
+} SqliteCache;
 
 typedef struct {
     Object object;
     const int64_t *layout;
     uint64_t class_tag;
     sqlite3 *db;
+    SqliteCache *cache;
 } SqliteHandle;
 
 _Static_assert(offsetof(SqliteHandle, db) == offsetof(Instance, data), "SQLite handle ABI mismatch");
@@ -130,12 +147,22 @@ void *csxx_sqlite_open(void *path, int32_t timeout, void *status, void *output, 
     SqliteHandle *handle = allocate(sizeof *handle, GC_SQLITE);
     handle->class_tag = tag;
     handle->db = db;
+    handle->cache = NULL;
     return handle;
+}
+
+static void sql_flush(SqliteHandle *handle) {
+    if (!handle->cache) return;
+    for (int i = 0; i < SQL_CACHE_SLOTS; ++i)
+        sqlite3_finalize(handle->cache->entries[i].stmt);
+    free(handle->cache);
+    handle->cache = NULL;
 }
 
 void csxx_sqlite_close(void *value) {
     SqliteHandle *handle = value;
     if (handle && handle->object.kind == GC_SQLITE && handle->db) {
+        sql_flush(handle);
         sqlite3_close_v2(handle->db);
         handle->db = NULL;
     }
@@ -151,8 +178,8 @@ int64_t csxx_sqlite_last_id(void *value) {
     return sqlite3_last_insert_rowid(sql_connection(value));
 }
 
-// Statements live entirely inside one native call. Input text is immutable
-// and remains rooted until sqlite3_finalize, so SQLite may borrow its bytes.
+// Input text stays rooted until finalize or clear_bindings, so SQLite can
+// borrow its bytes during this call, including on the failure path.
 static int sql_bind(SqliteCall call, sqlite3_stmt *stmt, Array *args) {
     if (sqlite3_bind_parameter_count(stmt) != args->length) {
         sql_error(call, SQLITE_RANGE, "Expected one parameter per '?' placeholder.");
@@ -244,12 +271,82 @@ static int sql_query(SqliteCall call, sqlite3_stmt *stmt, Array **result) {
     return rc;
 }
 
+enum { SQL_OTHER, SQL_READ, SQL_WRITE, SQL_BEGIN, SQL_COMMIT, SQL_CONTROL, SQL_KINDS };
+
+// Keep the profile independent of database size and run length. The clock
+// wraps a native call, including any lock and storage waits inside SQLite.
+typedef struct {
+    DurationHistogram duration;
+    size_t calls, hits;
+    uint64_t total_ns;
+} SqliteStats;
+
+static SqliteStats sql_summary[SQL_KINDS];
+
+static void write_sql_summary(void) {
+    static const char *names[] = {"other", "read", "write", "begin", "commit", "control"};
+    fputs(",\"sqlite\":{", profile_log);
+    for (int i = 0; i < SQL_KINDS; ++i) {
+        const SqliteStats *s = &sql_summary[i];
+        fprintf(profile_log, "%s\"%s\":{\"calls\":%zu,\"cache_hits\":%zu,\"total_ns\":%" PRIu64,
+                i ? "," : "", names[i], s->calls, s->hits, s->total_ns);
+        write_histogram("duration_ns", &s->duration);
+        fputc('}', profile_log);
+    }
+    fputc('}', profile_log);
+}
+
+// This is a conservative eligibility filter, not an SQL parser. Leave
+// schema changes, PRAGMAs and unknown commands on the uncached path.
+static int sql_kind(const char *text) {
+    size_t n = 0;
+    while (n < 10 && text[n] >= 'A' && text[n] <= 'Z') ++n;
+    if (text[n] && text[n] != ';' && !isspace((unsigned char)text[n])) return SQL_OTHER;
+#define SQL_IS(word) (n == sizeof(word) - 1 && !memcmp(text, word, n))
+    if (SQL_IS("SELECT")) return SQL_READ;
+    if (SQL_IS("INSERT") || SQL_IS("UPDATE") || SQL_IS("DELETE")) return SQL_WRITE;
+    if (SQL_IS("BEGIN")) return SQL_BEGIN;
+    if (SQL_IS("COMMIT")) return SQL_COMMIT;
+    if (SQL_IS("SAVEPOINT") || SQL_IS("RELEASE") || SQL_IS("ROLLBACK")) return SQL_CONTROL;
+#undef SQL_IS
+    return SQL_OTHER;
+}
+
+static SqliteEntry *sql_find(SqliteHandle *handle, const Text *sql) {
+    if (!handle->cache) return NULL;
+    for (int i = 0; i < SQL_CACHE_SLOTS; ++i) {
+        SqliteEntry *entry = &handle->cache->entries[i];
+        if (entry->stmt && entry->length == sql->bytes &&
+            !memcmp(entry->key, sql->data, (size_t)sql->bytes)) return entry;
+    }
+    return NULL;
+}
+
+static void sql_keep(SqliteHandle *handle, const Text *sql, sqlite3_stmt *stmt) {
+    if (!handle->cache) {
+        handle->cache = calloc(1, sizeof *handle->cache);
+        if (!handle->cache) {
+            sqlite3_finalize(stmt);
+            return;
+        }
+    }
+    SqliteCache *cache = handle->cache;
+    SqliteEntry *entry = &cache->entries[cache->next];
+    cache->next = (cache->next + 1) % SQL_CACHE_SLOTS;
+    sqlite3_finalize(entry->stmt);
+    entry->stmt = stmt;
+    entry->length = sql->bytes;
+    memcpy(entry->key, sql->data, (size_t)sql->bytes);
+}
+
 void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode,
                       void *status, void *output) {
     sqlite3 *db = sql_connection(value);
     SqliteCall call = sql_call(status, output);
     Text *sql = command;
     Array *args = parameters;
+    int caching = mode & SQL_CACHED;
+    mode &= ~SQL_CACHED;
     if (!sql || !args || args->stride != sizeof(Text *) || mode < SQL_EXECUTE || mode > SQL_QUERY)
         FAIL("invalid SQLite command");
     if (sql->bytes > SQL_QUERY_LIMIT || memchr(sql->data, 0, (size_t)sql->bytes)) {
@@ -257,13 +354,23 @@ void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode
         return NULL;
     }
 
-    sqlite3_stmt *stmt = NULL;
+    SqliteHandle *handle = value;
+    int timing = profile && profile_summary;
+    uint64_t started = timing ? profile_now() : 0;
+    int kind = caching || timing ? sql_kind(sql->data) : SQL_OTHER;
+    int eligible = caching && kind != SQL_OTHER && sql->bytes <= SQL_CACHE_KEY_LIMIT &&
+                   (kind >= SQL_BEGIN || args->length > 0);
+    if (!caching || kind == SQL_OTHER) sql_flush(handle);
+    SqliteEntry *entry = eligible ? sql_find(handle, sql) : NULL;
+    sqlite3_stmt *stmt = entry ? entry->stmt : NULL;
+    if (entry) entry->stmt = NULL;
     const char *tail = NULL;
     Array *result = NULL;
-    int rc = sqlite3_prepare_v2(db, sql->data, sql->bytes + 1, &stmt, &tail);
+    int rc = SQLITE_OK;
+    if (!stmt) rc = sqlite3_prepare_v2(db, sql->data, sql->bytes + 1, &stmt, &tail);
     if (rc == SQLITE_OK) {
-        while (*tail && isspace((unsigned char)*tail)) ++tail;
-        if (!stmt || *tail) {
+        while (tail && *tail && isspace((unsigned char)*tail)) ++tail;
+        if (!stmt || (tail && *tail)) {
             sql_error(call, SQLITE_MISUSE, "Expected a single SQL statement.");
         } else if ((mode == SQL_EXECUTE) != (sqlite3_column_count(stmt) == 0)) {
             sql_error(call, SQLITE_MISUSE, "Use Execute for commands and ExecuteScalar or Query for rows.");
@@ -290,7 +397,29 @@ void *csxx_sqlite_run(void *value, void *command, void *parameters, int32_t mode
     }
     // Preserve the first failure before finalize resets the connection error.
     if (rc != SQLITE_OK && !call.status[0]) sql_error(call, rc, sqlite3_errmsg(db));
+    if (eligible && !call.status[0]) {
+        // Reset can report an error even after step returned a row.
+        // A reset alone would leave SQLITE_STATIC references behind.
+        rc = sqlite3_reset(stmt);
+        if (rc == SQLITE_OK) rc = sqlite3_clear_bindings(stmt);
+        if (rc == SQLITE_OK) {
+            if (entry) entry->stmt = stmt;
+            else sql_keep(handle, sql, stmt);
+            stmt = NULL;
+        } else sql_error(call, rc, sqlite3_errmsg(db));
+    }
     rc = sqlite3_finalize(stmt);
     if (rc != SQLITE_OK && !call.status[0]) sql_error(call, rc, sqlite3_errmsg(db));
+    if (timing) {
+        uint64_t ended = profile_now();
+        uint64_t elapsed = started && ended > started ? ended - started : 0;
+        CSXX_LOCK(profile_log);
+        SqliteStats *s = &sql_summary[kind];
+        ++s->calls;
+        if (entry) ++s->hits;
+        s->total_ns += elapsed;
+        record_duration(&s->duration, elapsed);
+        CSXX_UNLOCK(profile_log);
+    }
     return result;
 }

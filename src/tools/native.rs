@@ -52,7 +52,7 @@ impl Flags {
                 || Path::new(clang().get_program())
                     .file_name()
                     .is_some_and(|n| n == MINGW_CLANG));
-        if features.listener && cfg!(windows) {
+        if (features.listener || features.postgres) && cfg!(windows) {
             if mingw {
                 link.push("-lws2_32");
             } else {

@@ -37,6 +37,20 @@ pub fn emit(program: &Program, debug: bool) -> String {
             .any(|s| s.name.starts_with("#Shared<"));
     ir.gc.analyze(program);
     for (ordinal, s) in program.structs.iter().enumerate() {
+        if s.name == crate::stdlib::POSTGRES {
+            let field = |name: &str| s.fields.iter().position(|(_, _, n)| n == name).unwrap();
+            ir.postgres_property = Some((field("IsOpen"), field("handle")));
+        }
+        if s.name == crate::stdlib::POSTGRES_EXCEPTION {
+            // Native database jobs construct both fields on the completion heap.
+            assert!(
+                matches!(&s.fields[..],
+                    [(_, Type::String, message), (_, Type::String, state)]
+                    if message == "Message" && state == "SqlState"
+                ),
+                "invalid PostgresException layout"
+            );
+        }
         if ir.stream_classes.contains(&s.name) {
             // Stream property access in objects.rs relies on this shared prefix.
             assert!(
@@ -216,6 +230,7 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    postgres_property: Option<(usize, usize)>,
     stream_classes: std::collections::HashSet<String>,
     shared_arrays: bool,
     shared_references: bool,
@@ -535,6 +550,19 @@ impl Emitter {
             }
             ExprKind::Address(i) => format!("%slot{i}"),
             ExprKind::Borrow(_) => unreachable!("borrow retains its target's owner"),
+            ExprKind::ObjectField(obj, index)
+                if matches!(&obj.ty, Type::Class(name) if name == crate::stdlib::POSTGRES)
+                    && self
+                        .postgres_property
+                        .is_some_and(|(property, _)| property == *index) =>
+            {
+                // An async completion updates only the native, retained lease.
+                let receiver = self.expr(obj);
+                let slot = self.object_field(&obj.ty, &receiver, self.postgres_property.unwrap().1);
+                let handle = self.value(format_args!("load ptr, ptr {slot}"));
+                let state = self.value(format_args!("call i32 @csxx_postgres_state(ptr {handle})"));
+                self.value(format_args!("trunc i32 {state} to i1"))
+            }
             ExprKind::ObjectField(obj, _) if obj.ty.shared_cell() && expr.ty == Type::String => {
                 let receiver = self.expr(obj);
                 self.value(format_args!(

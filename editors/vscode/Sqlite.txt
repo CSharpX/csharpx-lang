@@ -5,6 +5,7 @@ namespace System.Data.Sqlite
     {
         public SqliteConnection(string path);
         public int BusyTimeoutMilliseconds { get; set; }
+        public bool CacheStatements { get; set; }
         public bool IsOpen { get; private set; }
         public long LastInsertRowId { get; private set; }
         public void Open();

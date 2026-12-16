@@ -88,6 +88,24 @@ peak and zero outstanding reservations at exit requires a summary from a
 compiler with this option. Stress GC forces the effective limit to zero.
 Live allocations, the byte pool and process RSS have different scopes.
 
+Add `--check-sqlite-profile` to `--profile-load` or `--summary` on 0.28+
+to require a matching `gc_summary.sqlite`. Every group records `calls`,
+`cache_hits`, `total_ns` and a `duration_ns` histogram with an exact
+maximum. Groups cover SELECT, data modifications, BEGIN, COMMIT, savepoint
+operations and other SQL. They use the first uppercase keyword. Durations
+include time spent in the native command bridge, including lock waits
+and storage synchronization. They exclude waiting for the actor to run,
+opening connections and preparing the HTTP reply. Threads can overlap.
+The profile contains no SQL, bound values or file names.
+
+The check counts five mutations and four reads per client per wave,
+including conflicts and the shared survivor check. It includes warmup and
+one seed insert. Each group must have one BEGIN, one COMMIT and two
+savepoint commands per additional mutation. The check verifies one cache
+miss per distinct eligible template in this fixed workload. SQL counters
+span the profiled process only. The separate `--summary` processes run
+eight waves and have no timing windows.
+
 ## Workload and failure conditions
 
 * One client creates a shared note. A barrier releases all writers against
@@ -157,3 +175,32 @@ The first observed excess fails the run with category `wal`. A file can
 shrink or disappear during checkpointing. These observations exclude the
 shared-memory file and filesystem allocation overhead. A limit on sampled
 WAL size cannot enforce a disk quota.
+
+## Latency windows
+
+Since 0.28 each full process records `windows` aligned with the resource
+sample wave numbers. At most 600 windows cover every measured wave,
+including the final partial interval. No window or slow request is
+discarded. Window numbers exclude warmup. The driver verifies total
+request and late-wave counts, requests over 100 ms and the maximum
+against the whole run. Use the whole histogram for overall percentiles.
+Percentiles from individual windows cannot be averaged to recover them.
+
+| Field | Interpretation |
+| --- | --- |
+| `first_wave`, `last_wave` | Inclusive one-based range. |
+| `seconds` | Wall time including sampling, status publication and pacing through the final sleep. |
+| `work_seconds`, `max_work_seconds`, `slow_waves` | Sum, maximum and over-budget count at the existing late-wave check, before sampling and sleep. |
+| `client_cpu_ns` | Total driver process CPU time across threads. Excludes the native server process. |
+| `max_dispatch_us`, `max_start_skew_us` | Largest wave dispatch to first HTTP start, and largest spread of initial starts within one wave. These include client scheduling, barrier and setup costs. |
+| `max_client_gap_us` | Largest gap between a final response byte and the next request on one concurrent client, including validation and encoding. |
+| `max_probe_gap_us` | Largest gap from the last concurrent response to the survivor request or from that response to the health request. |
+| `requests`, `p99_us`, `max_us`, `over_100ms` | Count, upper bounds for nearest-rank P99 and maximum, and count strictly above 100 ms, for the window and each entry under `phases`. |
+
+The concurrent phases follow the requests in order. Each client runs
+`race`, `create`, `read`, `update`, `stale`, `delete`, `missing` and
+`invalid`. Then `survivor` and `health` run once per wave. Gaps are outside
+the measured HTTP intervals. CPU and wall times can overlap, and maxima
+can come from different waves. Never subtract one maximum from another
+to infer a server duration. See [StoreApi latency](../../docs/latency.md)
+for the paired Windows comparison.

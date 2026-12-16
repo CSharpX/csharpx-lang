@@ -1,6 +1,6 @@
 # OrdersApi
 
-This native loopback service reserves and cancels stock. A transaction
+This native HTTPS service reserves and cancels stock. A transaction
 inserts an order and conditionally debits the stock row. Replaying an ID
 with the same quantity returns its stored state. Concurrent cancellations
 lock the order and credit the stock exactly once.
@@ -13,6 +13,7 @@ From the source checkout, install PostgreSQL server tools (including
 ```sh
 cargo build --release --locked
 python3 -B tools/verify_orders_api.py --compiler target/release/csxx
+python3 -B tools/verify_orders_service.py --compiler target/release/csxx
 ```
 
 Use `--bindir PATH` for an unlisted PostgreSQL bin directory. The test creates
@@ -56,7 +57,11 @@ from 1 to 64. Send the token on every request. [Middleware](../../docs/middlewar
 rejects unauthorized requests and bodies over 256 bytes. The listener
 caps bodies at 4 KiB before dispatch. Access logs go to standard error.
 
-The process caps leases at eight and uses synchronous database calls.
-A busy pool or database fault yields 503. Read the stored state before
-retrying an uncertain commit. This preview has a single shared token,
-no key expiry or migration engine, and no public listener. Use test data.
+The process uses asynchronous PostgreSQL commands and up to eight leases.
+Waiting for a lease suspends the caller. A timeout or database fault can
+yield 503. Read the stored state before retrying an uncertain commit.
+
+The shared-token command stays on loopback. See [service operations](../../docs/service-operations.md)
+for the `--jwt` command, per-route permissions, rate limits, explicit
+HTTPS interfaces, certificate replacement, `/metrics` and graceful shutdown.
+Use test data. The sample has no schema migration engine.

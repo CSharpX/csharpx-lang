@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.27 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.28 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -138,7 +138,7 @@ The [HTTP library](../stdlib/Http.csxx) validates requests and translates native
 
 The linker includes the HTTP runtime only for programs using that library. macOS and Linux use libcurl. Windows uses WinHTTP. The [integration tests](../tests/http.rs) run a local TCP server and check actual request bytes, status handling, timeouts and recovery. [SDK verification](../tools/verify_apps.py) sends the native applications to a loopback receiver and checks that Taskbook sends only counts.
 
-The [loopback listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 1–1,024 active slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop. The loop either closes it or retains just an idle descriptor, native table reference, request count and deadline. Only readable connections compete with fresh accepts. A rotating cursor selects active slots. The reactor polls each listening descriptor once per turn and stops attempting accepts on it after the first would-block result. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. [Buffer accounting](http-server.md#buffer-budgets) reserves header space per slot and charges shared body capacity before the transport accepts an upload or snapshots a response. Asynchronous replies combine headers and payload into one native allocation. A single cursor advances across short writes. [Per-request timing](listener-profile.md) follows completion through task delivery and response. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
+The [native listener](http-server.md) uses a [socket transport](../runtime/listener.c) and a [process-wide poll loop](../runtime/listener_async.c). Submission reserves one of 1–1,024 active slots per server and creates an isolated job. A private handle retains the native socket table until completion. Stop marks the table closed and wakes the loop. A pending accept retains the listening descriptor until the loop removes it from polling. A reply transfers its connection to the loop. The loop either closes it or retains just an idle descriptor, native table reference, request count and deadline. Only readable connections compete with fresh accepts. A rotating cursor selects active slots. The reactor polls each listening descriptor once per turn and stops attempting accepts on it after the first would-block result. No reactor traverses a caller's managed objects. Workers decode complete UTF-8 requests and construct managed response handles on their private heaps. [Buffer accounting](http-server.md#buffer-budgets) reserves header space per slot and charges shared body capacity before the transport accepts an upload or snapshots a response. Asynchronous replies combine headers and payload into one native allocation. A single cursor advances across short writes. [Per-request timing](listener-profile.md) follows completion through task delivery and response. The [concurrent API](../examples/ConcurrentApi/README.md) keeps handlers independent by registering several accepts and tracking the resulting tasks.
 
 The [channel implementation](../runtime/channels.c) shares native data between private endpoint wrappers. Waiting readers and writers use scheduler promises. The same lock serializes delivery, cancellation and completion. Pending operations do not occupy compute workers. A zero-capacity channel pairs a reader and a writer directly. See the [channel guide](channels.md) for restrictions.
 
@@ -181,11 +181,11 @@ The shared-array path keeps atomic loads. The helper is built before GC
 and exception analysis so captured cells, nested allocations and failures
 use the normal native calling convention. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
 
-The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) uses [separate SQLite reader and writer tasks](latency.md). Conditional writes and conflict checks share a transaction. [OrdersApi](../examples/OrdersApi/README.md) combines [HTTPS](http-server.md#https), [bearer authentication](middleware.md) and a [PostgreSQL pool](postgres.md). Both database drivers execute synchronous statements.
+The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) uses [separate SQLite reader and writer tasks](latency.md). Conditional writes and conflict checks share a transaction. [OrdersApi](../examples/OrdersApi/README.md) combines [HTTPS](http-server.md#https), [bearer authentication](middleware.md) and a [PostgreSQL pool](postgres.md). PostgreSQL also supports asynchronous statements on a libpq socket loop. SQLite statements execute synchronously.
 
 ## Roadmap
 
-The 0.27 preview is an implementation milestone. The last column records work that remains open.
+The 0.28 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |
@@ -193,7 +193,7 @@ The 0.27 preview is an implementation milestone. The last column records work th
 | Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
-| Databases | SQLite, pooled PostgreSQL, transactions and positional parameters | Async commands, migrations and pool waiting |
+| Databases | SQLite, pooled PostgreSQL, async PostgreSQL commands and pool waits, transactions and positional parameters | Migrations and streaming rows |
 | JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
 | Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |

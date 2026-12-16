@@ -1,0 +1,63 @@
+// PostgreSQL subset for CSharpX editor navigation.
+namespace System.Data.Postgres
+{
+    using System.Threading;
+    using System.Threading.Tasks;
+
+    public sealed class PostgresConnection : System.IDisposable, System.IAsyncDisposable
+    {
+        public PostgresConnection(string connectionString);
+        public PostgresConnection(string connectionString, int maxPoolSize);
+        public bool IsOpen { get; }
+        public void Open();
+        public Task OpenAsync();
+        public Task OpenAsync(int timeout);
+        public Task OpenAsync(CancellationToken token);
+        public Task OpenAsync(int timeout, CancellationToken token);
+        public void Close();
+        public Task CloseAsync();
+        public void Dispose();
+        public Task DisposeAsync();
+        public static bool ClearPool();
+        public PostgresTransaction BeginTransaction();
+        public Task<PostgresTransaction> BeginTransactionAsync();
+        public Task<PostgresTransaction> BeginTransactionAsync(CancellationToken token);
+        public int Execute(string sql);
+        public int Execute(string sql, string[] parameters);
+        public string ExecuteScalar(string sql);
+        public string ExecuteScalar(string sql, string[] parameters);
+        public string[,] Query(string sql);
+        public string[,] Query(string sql, string[] parameters);
+        public Task<int> ExecuteAsync(string sql);
+        public Task<int> ExecuteAsync(string sql, string[] parameters);
+        public Task<int> ExecuteAsync(string sql, CancellationToken token);
+        public Task<int> ExecuteAsync(string sql, string[] parameters, CancellationToken token);
+        public Task<string> ExecuteScalarAsync(string sql);
+        public Task<string> ExecuteScalarAsync(string sql, string[] parameters);
+        public Task<string> ExecuteScalarAsync(string sql, CancellationToken token);
+        public Task<string> ExecuteScalarAsync(string sql, string[] parameters, CancellationToken token);
+        public Task<string[,]> QueryAsync(string sql);
+        public Task<string[,]> QueryAsync(string sql, string[] parameters);
+        public Task<string[,]> QueryAsync(string sql, CancellationToken token);
+        public Task<string[,]> QueryAsync(string sql, string[] parameters, CancellationToken token);
+    }
+
+    public sealed class PostgresTransaction : System.IDisposable, System.IAsyncDisposable
+    {
+        internal PostgresTransaction(PostgresConnection owner);
+        public void Commit();
+        public void Rollback();
+        public void Dispose();
+        public Task CommitAsync();
+        public Task CommitAsync(CancellationToken token);
+        public Task RollbackAsync();
+        public Task RollbackAsync(CancellationToken token);
+        public Task DisposeAsync();
+    }
+
+    public sealed class PostgresException : System.SystemException
+    {
+        public PostgresException(string message, string sqlState);
+        public string SqlState { get; }
+    }
+}

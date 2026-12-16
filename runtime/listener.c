@@ -1,4 +1,4 @@
-// Optional System.Net loopback server. Each accepted client gets a separate
+// Optional System.Net server. Plain HTTP is loopback-only. Each accepted client gets a separate
 // handle and keeps its own write timeout. No process-wide socket table is needed.
 #include <stdatomic.h>
 #ifdef _WIN32
@@ -8,7 +8,9 @@ typedef int ListenerLength;
 #define CLOSE_SOCKET closesocket
 #else
 #include <fcntl.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <time.h>
@@ -43,7 +45,7 @@ typedef struct {
     ListenerSocket server;
     TlsContext *tls_context;
     Tls **sessions;
-    int references, stopped, readers;
+    int references, stopped, readers, draining, remote;
     int capacity, cursor, idle_ms, max_requests, max_body;
     int body_budget;
     atomic_int buffered, peak_buffered;
@@ -228,22 +230,55 @@ static int listener_configure(ListenerSocket fd) {
 #endif
 }
 
+// Explicit bind addresses are accepted only for TLS. Literal IPv4 avoids
+// DNS and keeps the implicit HTTP and HTTPS endpoints on loopback.
+static int listener_bind_address(Text *host, struct in_addr *ip) {
+    if (!host) {
+        ip->s_addr = htonl(listener_address);
+        return 1;
+    }
+    if (!host->bytes || host->bytes > 15 || !c_string(host)) return 0;
+#ifdef _WIN32
+    return InetPtonA(AF_INET, host->data, ip) == 1;
+#else
+    return inet_pton(AF_INET, host->data, ip) == 1;
+#endif
+}
+
+static int listener_peer_allowed(const ListenerSockets *s, const struct sockaddr_in *peer) {
+    return peer->sin_family == AF_INET &&
+           (peer->sin_addr.s_addr == htonl(listener_address) || (s->remote && s->sessions));
+}
+
+static TlsContext *listener_context(Text *chain, Text *key) {
+    listener_lock();
+    int loaded = tls_load();
+    listener_unlock();
+    return loaded ? tls_context(chain, key) : NULL;
+}
+
 void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
                   int32_t max_body, int32_t max_buffered, int32_t backlog,
-                  int64_t handle_class_tag) {
+                  void *host, void *chain, void *key, int64_t handle_class_tag) {
     if (port < 0 || port > 65535 || capacity < 1 || capacity > LISTENER_CAPACITY ||
         idle_ms < 0 || max_requests < 1 || max_body < 0 || max_body > PAYLOAD_LIMIT ||
         max_buffered < capacity * HEADER_LIMIT || backlog < 0 || backlog > 65535) return NULL;
+    if ((host && !chain) || (!chain && key)) return NULL;
+    TlsContext *ctx = chain ? listener_context(chain, key) : NULL;
+    if (chain && !ctx) return NULL;
     if (!backlog) backlog = capacity < 16 ? 16 : capacity;
 #ifdef _WIN32
     WSADATA data;
-    if (WSAStartup(MAKEWORD(2, 2), &data)) return NULL;
+    if (WSAStartup(MAKEWORD(2, 2), &data)) {
+        if (ctx) tls.SSL_CTX_free(ctx);
+        return NULL;
+    }
 #endif
     ListenerSocket fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     struct sockaddr_in address = {0};
     address.sin_family = AF_INET;
     address.sin_port = htons((uint16_t)port);
-    address.sin_addr.s_addr = htonl(listener_address);
+    if (!listener_bind_address(host, &address.sin_addr)) goto fail;
     ListenerLength length = sizeof address;
     if (fd == NO_SOCKET || !listener_configure(fd)) goto fail;
 #ifdef _WIN32
@@ -253,10 +288,19 @@ void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_r
 #endif
     if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, backlog) ||
         getsockname(fd, (struct sockaddr *)&address, &length)) goto fail;
-    return listener_new(fd, ntohs(address.sin_port), (uint64_t)handle_class_tag,
-                        capacity, idle_ms, max_requests, max_body, max_buffered);
+    Listener *owner = listener_new(fd, ntohs(address.sin_port), (uint64_t)handle_class_tag,
+                                   capacity, idle_ms, max_requests, max_body, max_buffered);
+    ListenerSockets *s = owner->sockets;
+    s->remote = address.sin_addr.s_addr != htonl(listener_address);
+    if (ctx) {
+        s->sessions = calloc((size_t)capacity, sizeof *s->sessions);
+        if (!s->sessions) FAIL("cannot allocate TLS session table");
+        s->tls_context = ctx;
+    }
+    return owner;
 
 fail:
+    if (ctx) tls.SSL_CTX_free(ctx);
     if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
 #ifdef _WIN32
     WSACleanup();
@@ -266,20 +310,22 @@ fail:
 
 int32_t csxx_listener_tls(void *handle, void *chain, void *key) {
     Listener *listener = live_listener(handle);
-    if (!listener || listener->sockets->tls_context) return 0;
-    listener_lock();
-    int loaded = tls_load();
-    listener_unlock();
-    if (!loaded) return 0;
+    if (!listener || !listener->sockets->sessions) return 0;
     ListenerSockets *s = listener->sockets;
-    TlsContext *ctx = tls_context(chain, key);
+    // Parse the whole replacement off the scheduler lock. A failed
+    // rotation leaves both the active context and live sessions alone.
+    TlsContext *ctx = listener_context(chain, key);
     if (!ctx) return 0;
-    s->sessions = calloc((size_t)s->capacity, sizeof *s->sessions);
-    if (!s->sessions) {
+    listener_lock();
+    if (s->stopped || s->draining) {
+        listener_unlock();
         tls.SSL_CTX_free(ctx);
         return 0;
     }
+    TlsContext *old = s->tls_context;
     s->tls_context = ctx;
+    listener_unlock();
+    tls.SSL_CTX_free(old);
     return 1;
 }
 
@@ -300,12 +346,28 @@ static void listener_close_client(ListenerSockets *sockets, int slot) {
 
 // Called under the scheduler lock. An in-progress accept still polls the
 // listening descriptor. The last such operation closes it after Stop.
-static void listener_stop_sockets(ListenerSockets *sockets) {
-    sockets->stopped = 1;
+static void listener_stop_accepting(ListenerSockets *sockets) {
+    sockets->draining = 1;
     if (!sockets->readers && sockets->server != NO_SOCKET) {
         CLOSE_SOCKET(sockets->server);
         sockets->server = NO_SOCKET;
     }
+}
+
+void csxx_listener_drain(void *handle) {
+    Listener *owner = live_listener(handle);
+    if (!owner) return;
+    listener_lock();
+    listener_stop_accepting(owner->sockets);
+#ifdef CSXX_TASKS
+    listener_wake();
+#endif
+    listener_unlock();
+}
+
+static void listener_stop_sockets(ListenerSockets *sockets) {
+    sockets->stopped = 1;
+    listener_stop_accepting(sockets);
     for (int i = 0; i < sockets->capacity; ++i) listener_close_client(sockets, i);
 }
 
@@ -364,6 +426,59 @@ static void listener_release(void *handle) {
 
 void csxx_listener_stop(void *handle) {
     listener_drop(handle, 1);
+}
+
+// Explicitly installed, process-wide shutdown notification. Signal handlers
+// only publish a sticky bit. The application decides when and how to drain.
+#ifdef _WIN32
+static volatile LONG listener_requested;
+static BOOL WINAPI listener_interrupt(DWORD kind) {
+    if (kind != CTRL_C_EVENT && kind != CTRL_BREAK_EVENT) return FALSE;
+    InterlockedExchange(&listener_requested, 1);
+    return TRUE;
+}
+#else
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "shutdown requires lock-free signal storage");
+static atomic_int listener_requested;
+static void listener_interrupt(int kind) {
+    (void)kind;
+    atomic_store_explicit(&listener_requested, 1, memory_order_relaxed);
+}
+#endif
+
+int32_t csxx_listener_signal(int32_t install) {
+    if (install) {
+        static int enabled;
+        listener_lock();
+        if (!enabled) {
+#ifdef _WIN32
+            enabled = SetConsoleCtrlHandler(listener_interrupt, TRUE) != 0;
+#else
+            struct sigaction action = {0}, old;
+            action.sa_handler = listener_interrupt;
+            action.sa_flags = SA_RESTART;
+            sigemptyset(&action.sa_mask);
+            if (!sigaction(SIGINT, &action, &old)) {
+                if (!sigaction(SIGTERM, &action, NULL)) enabled = 1;
+                else sigaction(SIGINT, &old, NULL);
+            }
+#endif
+        }
+        int result = enabled;
+        listener_unlock();
+        return result;
+    }
+#ifdef _WIN32
+    return InterlockedCompareExchange(&listener_requested, 0, 0) != 0;
+#else
+    return atomic_load_explicit(&listener_requested, memory_order_relaxed);
+#endif
+}
+
+int32_t csxx_listener_buffered(void *handle) {
+    Listener *owner = live_listener(handle);
+    if (!owner) return 0;
+    return atomic_load_explicit(&owner->sockets->buffered, memory_order_relaxed);
 }
 
 static int listener_slot(ListenerSockets *sockets) {
@@ -643,7 +758,7 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
     int slot = listener_slot(sockets);
     int pending_reads = sockets->readers;
     listener_unlock();
-    if (sockets->tls_context) return "HTTPS requires the listener reactor.";
+    if (sockets->sessions) return "HTTPS requires the listener reactor.";
     if (pending_reads) return "An asynchronous HTTP accept is pending.";
     if (slot < 0) return "Close a pending HTTP response before accepting another.";
     int64_t deadline = listener_now() + timeout;
@@ -657,7 +772,7 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
             if (listener_retry()) continue;
             return "Could not accept HTTP connection.";
         }
-        if (address.sin_family != AF_INET || address.sin_addr.s_addr != htonl(listener_address) ||
+        if (!listener_peer_allowed(sockets, &address) ||
             !listener_configure(fd)) {
             CLOSE_SOCKET(fd);
             return "Expected a loopback HTTP connection.";
@@ -696,6 +811,8 @@ static const char *listener_reason(int status) {
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
+        case 413: return "Content Too Large";
+        case 429: return "Too Many Requests";
         case 500: return "Internal Server Error";
         case 503: return "Service Unavailable";
         default: return "Response";
@@ -743,7 +860,7 @@ static const char *listener_reply(Listener *client, int32_t status, Text *media,
     const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &n);
     if (error) return error;
     listener_lock();
-    ListenerSocket fd = client->sockets->tls_context ? NO_SOCKET : client->sockets->clients[client->slot];
+    ListenerSocket fd = client->sockets->sessions ? NO_SOCKET : client->sockets->clients[client->slot];
     listener_unlock();
     if (fd == NO_SOCKET) return "HTTP request is no longer active.";
     int64_t deadline = listener_now() + client->timeout;

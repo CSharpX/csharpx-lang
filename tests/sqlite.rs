@@ -54,6 +54,74 @@ fn a_file_survives_process_exit_and_parameters_remain_data() {
 }
 
 #[test]
+fn cached_templates_release_values_locks_and_stale_shapes() {
+    profiles(
+        r#"using System;
+using System.Data.Sqlite;
+
+using var db = new SqliteConnection("store.db");
+if (db.CacheStatements) return 1;
+db.CacheStatements = true;
+db.BusyTimeoutMilliseconds = 0;
+db.Open();
+db.Execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT UNIQUE)");
+string insert = "INSERT INTO t(v) VALUES (?)";
+string lookup = "SELECT * FROM t WHERE id = ?";
+for (int i = 0; i < 30; i++)
+{
+    if (db.Execute(insert, [$"value {i}"]) != 1 || db.LastInsertRowId != i + 1) return 2;
+    if (db.Query(lookup, [$"{i+1}"])[0, 1] != $"value {i}") return 3;
+}
+try { db.Execute(insert, ["value 1"]); return 4; }
+catch (SqliteException e) { if (e.SqliteErrorCode != 19) return 5; }
+if (db.Execute(insert, [null]) != 1 || db.Query(lookup, ["31"])[0, 1] != null) return 6;
+if (db.ExecuteScalar(lookup, ["2"]) != "2") return 7;
+try { db.Execute(lookup, ["2"]); return 8; } catch (SqliteException e) {}
+if (db.Query(lookup, ["3"])[0, 1] != "value 2") return 9;
+try { db.Query(lookup, []); return 10; } catch (SqliteException e) {}
+try { db.Query(lookup + "; DELETE FROM t", ["2"]); return 11; } catch (SqliteException e) {}
+if (db.Query(lookup, ["1"]).GetLength(1) != 2) return 12;
+
+using var other = new SqliteConnection("store.db");
+other.BusyTimeoutMilliseconds = 0;
+other.Open();
+// A first-row read must have released its cursor before a schema change.
+if (db.ExecuteScalar("SELECT v FROM t WHERE id >= ?", ["1"]) != "value 0") return 13;
+other.Execute("ALTER TABLE t ADD COLUMN extra TEXT DEFAULT 'added'");
+var expanded = db.Query(lookup, ["1"]);
+if (expanded.GetLength(1) != 3 || expanded[0, 2] != "added") return 14;
+db.Execute("BEGIN IMMEDIATE");
+db.Execute("COMMIT");
+other.Execute("BEGIN IMMEDIATE");
+try { db.Execute("BEGIN IMMEDIATE"); return 15; }
+catch (SqliteException e) { if (e.SqliteErrorCode != 5) return 16; }
+other.Execute("ROLLBACK");
+db.Execute("BEGIN IMMEDIATE");
+db.Execute(insert, ["pending"]);
+db.Close();
+db.Open();
+if (db.ExecuteScalar("SELECT COUNT(*) FROM t") != "31") return 17;
+for (int round = 0; round < 2; round++)
+{
+    for (int i = 0; i < 24; i++)
+    {
+        if (db.ExecuteScalar($"SELECT ? || '{i}'", ["A"]) != $"A{i}") return 18;
+    }
+}
+db.CacheStatements = false;
+if (db.ExecuteScalar(lookup, ["7"]) != "7") return 19;
+db.CacheStatements = true;
+if (db.ExecuteScalar(lookup, ["8"]) != "8") return 20;
+Console.Write("cache OK");
+return 0;"#,
+        |binary| {
+            let root = tempfile::tempdir().unwrap();
+            run(binary, root.path(), "1", &[], "cache OK");
+        },
+    );
+}
+
+#[test]
 fn concurrent_private_connections_survive_suspension_and_roll_back_on_throw() {
     profiles(include_str!("native/sqlite.csxx"), |binary| {
         for workers in ["1", "4"] {

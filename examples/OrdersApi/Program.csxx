@@ -2,11 +2,42 @@ using System;
 using System.Data.Postgres;
 using System.IO;
 using System.Net;
+using System.Threading;
+using System.Threading.Tasks;
 using CSharpX.Routing;
 
 int port = 0;
 int limit = 0;
-if (args.Length < 3 || args.Length > 5 ||
+int rate = 300;
+string address = "127.0.0.1";
+string control = null;
+bool jwt = args.Length >= 3 && args[2] == "--jwt";
+if (jwt)
+{
+    if (args.Length < 6)
+    {
+        Console.Error.WriteLine("Expected CHAIN.pem KEY.pem --jwt PUBLIC.pem ISSUER AUDIENCE [--bind ADDRESS] [--port PORT] [--rate RPS] [--control PATH]");
+        return 2;
+    }
+    for (int i = 6; i < args.Length; i += 2)
+    {
+        if (i + 1 >= args.Length) return 2;
+        string value = args[i + 1];
+        if (value.Trim().Length == 0) return 2;
+        if (args[i] == "--bind") address = value;
+        else if (args[i] == "--control") control = value;
+        else if (args[i] == "--port")
+        {
+            if (!int.TryParse(value, out port) || port is < 0 or > 65535) return 2;
+        }
+        else if (args[i] == "--rate")
+        {
+            if (!int.TryParse(value, out rate) || rate < 1) return 2;
+        }
+        else return 2;
+    }
+}
+else if (args.Length < 3 || args.Length > 5 ||
     (args.Length > 3 && (!int.TryParse(args[3], out port) || port is < 0 or > 65535)) ||
     (args.Length > 4 && (!int.TryParse(args[4], out limit) || limit < 0)))
 {
@@ -16,16 +47,32 @@ if (args.Length < 3 || args.Length > 5 ||
 
 try
 {
+    var shutdown = new CancellationTokenSource();
+    var token = shutdown.Token;
     var routes = new Router();
-    routes.UseBearerToken(File.ReadAllText(args[2]).Trim());
+    if (jwt)
+    {
+        routes.UseJwtBearer(File.ReadAllText(args[3]), args[4], args[5]);
+        routes.UseRateLimit(rate, 1000);
+        routes.MapGet("/stock", "orders.read", request => Orders.StockAsync(token));
+        routes.MapGet("/orders/{id}", "orders.read", request => Orders.ReadAsync(request.Param("id"), token));
+        routes.MapPut("/orders/{id}", "orders.write", request => Orders.PutAsync(request.Param("id"), request.Body, token));
+        routes.MapDelete("/orders/{id}", "orders.write", request => Orders.CancelAsync(request.Param("id"), token));
+        HttpListener.EnableShutdownSignals();
+    }
+    else
+    {
+        // Compatibility mode stays on loopback and accepts no address option.
+        routes.UseBearerToken(File.ReadAllText(args[2]).Trim());
+        routes.MapGet("/stock", request => Orders.StockAsync(token));
+        routes.MapGet("/orders/{id}", request => Orders.ReadAsync(request.Param("id"), token));
+        routes.MapPut("/orders/{id}", request => Orders.PutAsync(request.Param("id"), request.Body, token));
+        routes.MapDelete("/orders/{id}", request => Orders.CancelAsync(request.Param("id"), token));
+    }
     routes.UseRequestLogging();
     routes.Use((request, next) => request.Body.Length > 256
         ? RouteResult.JsonAsync(413, "{\"error\":\"payload too large\"}")
         : next.InvokeAsync());
-    routes.MapGet("/stock", request => Orders.StockAsync());
-    routes.MapGet("/orders/{id}", request => Orders.ReadAsync(request.Param("id")));
-    routes.MapPut("/orders/{id}", request => Orders.PutAsync(request.Param("id"), request.Body));
-    routes.MapDelete("/orders/{id}", request => Orders.CancelAsync(request.Param("id")));
 
     using var listener = new HttpListener();
     listener.MaxConnections = 32;
@@ -35,16 +82,73 @@ try
     listener.KeepAlive = true;
     listener.KeepAliveTimeoutMilliseconds = 15000;
     listener.MaxRequestsPerConnection = 1000;
-    listener.StartHttps(port, args[0], args[1]);
-    Orders.Initialize();
+    listener.StartHttps(address, port, args[0], args[1]);
+    await Orders.InitializeAsync(token);
+    if (jwt && (HttpListener.IsShutdownRequested() ||
+        (control != null && File.Exists(control + ".stop"))))
+    {
+        // Initialization may have taken longer than the supervisor allowed.
+        // Do not advertise readiness or submit accepts after a stop request.
+        if (!PostgresConnection.ClearPool()) return 1;
+        Console.Error.WriteLine("{\"event\":\"server.start_canceled\"}");
+        return 0;
+    }
     var server = new RouteServer(listener, routes, 32, limit);
-    Console.WriteLine($"Listening on https://127.0.0.1:{listener.Port}");
-    while (server.Advance(out var pending)) await pending;
+    if (jwt)
+        routes.MapGet("/metrics", "metrics.read", request => RouteResult.JsonAsync(200, server.GetMetricsJson()));
+    Console.WriteLine($"Listening on https://{address}:{listener.Port}");
+
+    // Only the owner observes management commands and mutates routes or TLS.
+    string generation = "";
+    int grace = 20;
+    Task tick = null;
+    if (jwt) tick = Task.Delay(250);
+    while (server.Advance(out var pending))
+    {
+        if (!jwt) await pending;
+        else
+        {
+            do
+            {
+                if (!pending.IsCompleted) await Task.WhenAny(pending, tick);
+                if (tick.IsCompleted)
+                {
+                    if (listener.IsDraining)
+                    {
+                        if (grace > 0 && --grace == 0) shutdown.Cancel();
+                    }
+                    else if (HttpListener.IsShutdownRequested() ||
+                        (control != null && File.Exists(control + ".stop")))
+                    {
+                        server.BeginDrain();
+                        Console.Error.WriteLine("{\"event\":\"server.draining\"}");
+                    }
+                    else if (control != null && File.Exists(control + ".reload"))
+                    {
+                        try
+                        {
+                            string next = File.ReadAllText(control + ".reload").Trim();
+                            if (next.Length > 0 && next != generation)
+                            {
+                                generation = next;
+                                listener.ReloadCertificate(args[0], args[1]);
+                                Console.Error.WriteLine("{\"event\":\"tls.reloaded\"}");
+                            }
+                        }
+                        catch (Exception error) { Console.Error.WriteLine("{\"event\":\"tls.reload_failed\"}"); }
+                    }
+                    tick = Task.Delay(250);
+                }
+            }
+            while (!pending.IsCompleted);
+        }
+    }
     if (!PostgresConnection.ClearPool()) throw new InvalidOperationException("Outstanding database lease.");
+    if (jwt) Console.Error.WriteLine($"{{\"event\":\"server.stopped\",\"metrics\":{server.GetMetricsJson()}}}");
     return 0;
 }
 catch (Exception error)
 {
-    Console.Error.WriteLine("OrdersApi failed. Check the TLS files, token and PostgreSQL configuration.");
+    Console.Error.WriteLine("OrdersApi failed. Check the TLS files, credentials and PostgreSQL configuration.");
     return 1;
 }

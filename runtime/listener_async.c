@@ -149,13 +149,22 @@ static void listener_progress(ListenerOp *op) {
             if (!listener_retry()) op->error = "Could not accept HTTP connection.";
             return;
         }
-        if (address.sin_family != AF_INET || address.sin_addr.s_addr != htonl(listener_address) ||
+        if (!listener_peer_allowed(op->sockets, &address) ||
             !listener_configure(op->fd)) {
-            op->error = "Expected a loopback HTTP connection.";
+            op->error = "HTTP peer rejected or socket setup failed.";
             return;
         }
-        if (op->sockets->tls_context) {
-            op->ssl = tls_begin(op->sockets->tls_context, (int)op->fd);
+        if (op->sockets->sessions) {
+            // The owner may rotate the context while we are off the lock.
+            // Only the small reference acquisition needs serialization.
+            lock_pool();
+            TlsContext *ctx = op->sockets->tls_context;
+            int pinned = tls.SSL_CTX_up_ref(ctx);
+            unlock_pool();
+            if (pinned == 1) {
+                op->ssl = tls_begin(ctx, (int)op->fd);
+                tls.SSL_CTX_free(ctx);
+            }
             if (!op->ssl) {
                 op->error = "Cannot create TLS session.";
                 return;
@@ -258,7 +267,7 @@ static void listener_unpark(IdleConnection *idle, ListenerOp *op) {
 
 static void listener_park(ListenerOp *op) {
     ListenerSockets *s = op->sockets;
-    if (!op->requests || s->stopped || listener_exiting || s->parked >= s->capacity) return;
+    if (!op->requests || s->draining || listener_exiting || s->parked >= s->capacity) return;
     IdleConnection *idle = calloc(1, sizeof *idle);
     if (!idle) return; // Reuse is optional even after a successful write.
     idle->fd = op->fd;
@@ -286,7 +295,7 @@ static void listener_idle_events(ListenerPoll *set, int failed) {
     for (IdleConnection *i = parked, *next; i; i = next) {
         next = i->next;
         ListenerSockets *s = i->sockets;
-        if (failed || listener_exiting || s->stopped || s->references == s->parked ||
+        if (failed || listener_exiting || s->draining || s->references == s->parked ||
             now >= i->deadline) {
             listener_unpark(i, NULL);
             continue;
@@ -323,7 +332,7 @@ static void listener_dispatch(ListenerOp *op, int ready) {
             if (op->error || op->phase != ACCEPTING) return;
             s->drained = 1;
         }
-        if (!s->readable || s->stopped) return;
+        if (!s->readable || s->draining) return;
         IdleConnection *idle = s->readable;
         s->readable = idle->ready_next;
         listener_unpark(idle, op);
@@ -381,7 +390,7 @@ static void listener_publish(ListenerOp *op) {
             if (op->requests) --sockets->parking;
             if (op->done && !op->error && !op->canceled) listener_park(op);
         } else {
-            if (!--sockets->readers && sockets->stopped) listener_stop_sockets(sockets);
+            if (!--sockets->readers && sockets->draining) listener_stop_accepting(sockets);
             if (op->done && !op->error && !op->canceled) {
                 sockets->clients[op->slot] = op->fd;
                 if (op->ssl) {
@@ -459,11 +468,17 @@ static void *listener_reactor(void *context) {
                 if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
                 else if (op->sockets->stopped || listener_exiting)
                     op->error = "HTTP listener is stopped.";
+                else if (op->phase != REPLY && op->sockets->draining)
+                    op->error = "HTTP listener is draining.";
                 else if (task_now() >= op->deadline) op->error = listener_timeout_error;
                 else if (failed) op->error = "HTTP listener socket error.";
                 else {
                     listener_dispatch(op, op->index < 0 || set[op->index].revents);
+                    // Progress ran without the scheduler lock. Recheck the
+                    // drain boundary before publishing any new request.
                     if (op->sockets->stopped) op->error = "HTTP listener is stopped.";
+                    else if (op->phase != REPLY && op->sockets->draining)
+                        op->error = "HTTP listener is draining.";
                 }
             }
             if (op->done || op->error || op->canceled) {
@@ -652,7 +667,7 @@ void *csxx_listener_take(void *handle, void *data) {
             parts[0] = listener_text(op->request.method);
             parts[1] = listener_text(op->request.target);
             parts[3] = listener_text(op->request.media);
-            if (op->sockets->tls_context) parts[7] = parts[0];
+            if (op->sockets->sessions) parts[7] = parts[0];
             if (op->request.authorization) parts[6] = listener_text(op->request.authorization);
             client = allocate(sizeof(Listener), GC_LISTENER);
             client->class_tag = server->class_tag;
@@ -756,7 +771,7 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
             // Reserve an idle slot before the first byte reaches the wire.
             // A full pool must advertise close even for concurrent writes.
             ListenerSockets *s = op->sockets;
-            if (s->parked + s->parking < s->capacity) {
+            if (!s->draining && s->parked + s->parking < s->capacity) {
                 ++s->parking;
                 op->requests = client->requests;
             } else {

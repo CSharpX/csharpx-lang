@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.27.0.vsix
+code --install-extension target/sdk/csharpx-0.28.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.27 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.28 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -209,12 +209,18 @@ Console.WriteLine(string.Join(" ", words));
   has overloads with and without a cancellation token. Use the `AllText`
   methods for a string and the `AllLines` methods for a string array.
 
-### Explore the HTTP API
+### Explore HTTP and database APIs
 
-The extension bundles declarations for `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
+The extension bundles declarations for `System.Net`, `System.Net.Http` and `System.Text.Encoding` in `Http.txt`. Exploring them in the editor sends no requests.
 
 - After `var reply = await client.PostAsync(url, payload);`, type `reply.` to see response members. The editor also follows `GetAsync` and `SendAsync` through `await` or `Result`.
 - With `using System.Net;`, type `var listener = new HttpListener();` and trigger suggestions after `listener.GetContext().Request.` to explore request fields. Signature Help distinguishes `listener.Close()` from `context.Response.Close(string body)`.
+- In `examples/OrdersApi/Program.csxx`, use Signature Help on `listener.StartHttps`
+  to compare the two overloads. In `examples/CSharpX.Routing/Router.csxx`, press
+  **F12** on `JwtBearer` to inspect `Authenticate`, `JwtIdentity` and `HttpRateLimit`.
+- In `examples/OrdersApi/Orders.csxx`, press **F12** on `db.QueryAsync` to open
+  `Postgres.txt`. Complete `tx.` after `await using var tx = await db.BeginTransactionAsync(token);`
+  to explore asynchronous commit and rollback.
 - In `examples/CapacityApi/Program.csxx`, complete `listener.MaxBufferedBytes`
   and `listener.ListenBacklog` before `Start`. Both have type `int`.
 - Open `examples/StoreApi/Program.csxx` and inspect `listener.MaxConnections`,

@@ -9,7 +9,10 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const declarationsByFile = ['Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'IO.txt', 'Http.txt', 'Sqlite.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'].flatMap(filename => {
+const declarationsByFile = [
+    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'IO.txt', 'Http.txt',
+    'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'
+].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -333,8 +336,9 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     function constructor(owner, args, throughBase = false) {
         const [first, ...overloads] = owner.constructors
-            // Runtime factories own native handles and internal modes.
-            .filter(row => !(row.access === 'internal' && ['System.Net', 'System.IO'].includes(row.namespace)))
+            // Listener, transaction and stream resources are created by their owners.
+            .filter(row => !(row.access === 'internal' &&
+                ['System.Net', 'System.IO', 'System.Data.Postgres'].includes(row.namespace)))
             .filter(row => accessible(row, owner, [], throughBase))
             .map(row => {
                 const { name, typeParams } = owner.row;

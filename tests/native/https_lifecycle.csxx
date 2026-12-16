@@ -1,0 +1,52 @@
+using System;
+using System.Net;
+
+// No address here is publicly routable. Exercise the explicit bind overload
+// and reject malformed endpoints without opening a real public socket.
+using var server = new HttpListener();
+server.KeepAlive = true;
+server.MaxConnections = 4;
+server.TimeoutMilliseconds = 10000;
+if (server.IsDraining || server.GetBufferedBytes() != 0) return 1;
+try { server.ReloadCertificate(args[0], args[1]); return 2; }
+catch (HttpListenerException error) {}
+foreach (var ip in new string[] { "", "localhost", "127.1", "127.0.0.1:0", "127.0.0.256", "::1" })
+{
+    try { server.StartHttps(ip, 0, args[0], args[1]); return 3; }
+    catch (HttpListenerException error) {}
+    if (server.IsListening || server.IsSecure) return 4;
+}
+
+server.StartHttps("127.0.0.1", 0, args[0], args[1]);
+Console.WriteLine(server.Port);
+var initial = await server.GetContextAsync();
+if (!initial.Request.IsSecureConnection) return 5;
+try { server.ReloadCertificate(args[2], args[1]); return 6; }
+catch (HttpListenerException error) {}
+await initial.Response.CloseAsync("unchanged");
+
+var retry = await server.GetContextAsync();
+server.ReloadCertificate(args[2], args[3]);
+await retry.Response.CloseAsync("rotated");
+var fresh = await server.GetContextAsync();
+await fresh.Response.CloseAsync("fresh");
+var previous = await server.GetContextAsync();
+var unused = server.GetContextAsync();
+server.BeginDrain();
+server.BeginDrain();
+if (!server.IsDraining || !server.IsListening) return 7;
+try { await unused; return 8; }
+catch (HttpListenerException error) {}
+try { server.GetContextAsync(); return 9; }
+catch (HttpListenerException error) {}
+try { server.ReloadCertificate(args[0], args[1]); return 10; }
+catch (HttpListenerException error) {}
+await previous.Response.CloseAsync("drained");
+if (server.GetBufferedBytes() != 0) return 11;
+server.Stop();
+if (server.IsDraining || server.IsListening || server.IsSecure) return 12;
+server.Start(0);
+server.BeginDrain();
+server.Stop();
+Console.WriteLine("clean");
+return 0;

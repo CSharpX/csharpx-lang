@@ -10,6 +10,7 @@ fn postgres_is_optional_and_open_errors_are_catchable() {
         r#"using System;
 using System.Data.Postgres;
 using System.Data.Sqlite;
+using System.Threading;
 try { new PostgresConnection(null); return 1; } catch (ArgumentNullException e) {}
 try { new PostgresConnection("", 0); return 2; } catch (ArgumentOutOfRangeException e) {}
 try { new PostgresConnection("", 129); return 3; } catch (ArgumentOutOfRangeException e) {}
@@ -24,9 +25,27 @@ catch (PostgresException e)
     if (e.SqlState != "08001" || !e.Message.Contains("CSXX_LIBPQ") || e.Message.Contains("private-value")) return 9;
 }
 if (db.IsOpen || !PostgresConnection.ClearPool()) return 10;
+try { await db.OpenAsync(); return 13; }
+catch (PostgresException e)
+{
+    if (e.SqlState != "08001" || !e.Message.Contains("CSXX_LIBPQ") || e.Message.Contains("private-value")) return 14;
+}
+try { await db.OpenAsync(0); return 15; } catch (ArgumentOutOfRangeException e) {}
+try { await db.OpenAsync(1, null); return 16; } catch (ArgumentNullException e) {}
+try { await db.BeginTransactionAsync(); return 17; } catch (InvalidOperationException e) {}
+try { await db.ExecuteAsync("DELETE FROM t"); return 18; } catch (InvalidOperationException e) {}
+try { await new PostgresConnection("bad\0name").OpenAsync(); return 19; }
+catch (PostgresException e) { if (e.SqlState != "22023") return 20; }
+var stop = new CancellationTokenSource();
+stop.Cancel();
+try { await db.OpenAsync(stop.Token); return 21; } catch (OperationCanceledException e) {}
+if (db.IsOpen || !PostgresConnection.ClearPool()) return 22;
+await db.CloseAsync();
 db.Close();
 db.Dispose();
 try { db.Open(); return 11; } catch (ObjectDisposedException e) {}
+try { await db.OpenAsync(); return 23; } catch (ObjectDisposedException e) {}
+await db.DisposeAsync();
 using var local = new SqliteConnection(":memory:");
 local.Open();
 if (local.ExecuteScalar("SELECT 42") != "42") return 12;
@@ -61,6 +80,12 @@ fn postgres_handles_and_lease_owners_cannot_cross_worker_heaps() {
         ("var h = db.handle;", "CSXX2017"),
         ("var h = new PostgresHandle();", "CSXX2008"),
         ("db.Query(123);", "CSXX2003"),
+        ("await db.OpenAsync(\"timeout\");", "CSXX2003"),
+        ("await db.QueryAsync(\"SELECT 1\", new int[1]);", "CSXX2003"),
+        (
+            "var job = Task.Run(async () => { await db.OpenAsync(); });",
+            "CSXX2027",
+        ),
         ("db.Execute(\"DELETE FROM t\", new int[1]);", "CSXX2003"),
         ("db.IsOpen = true;", "CSXX2017"),
         (

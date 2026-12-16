@@ -42,6 +42,7 @@ namespace System.Net.Http
         public HttpMethod Method { get; }
         public string RequestUri { get; }
         public StringContent Content { get; set; }
+        public string BearerToken { get; set; }
     }
 
     public sealed class HttpMethod
@@ -80,6 +81,9 @@ namespace System.Net.Http
 
 namespace System.Net
 {
+    using System.Threading;
+    using System.Threading.Tasks;
+
     public sealed class HttpListener : System.IDisposable
     {
         public HttpListener();
@@ -93,7 +97,16 @@ namespace System.Net
         public int MaxRequestBodyBytes { get; set; }
         public int MaxBufferedBytes { get; set; }
         public int ListenBacklog { get; set; }
+        public bool IsSecure { get; private set; }
+        public bool IsDraining { get; private set; }
         public void Start(int port);
+        public void StartHttps(int port, string certificateChainFile, string privateKeyFile);
+        public void StartHttps(string address, int port, string certificateChainFile, string privateKeyFile);
+        public void ReloadCertificate(string certificateChainFile, string privateKeyFile);
+        public void BeginDrain();
+        public int GetBufferedBytes();
+        public static void EnableShutdownSignals();
+        public static bool IsShutdownRequested();
         public HttpListenerContext GetContext();
         public Task<HttpListenerContext> GetContextAsync();
         public Task<HttpListenerContext> GetContextAsync(CancellationToken cancellationToken);
@@ -114,6 +127,10 @@ namespace System.Net
         internal HttpListenerRequest(string[] data);
         public string HttpMethod { get; }
         public string RawUrl { get; }
+        public string Authorization { get; }
+        public bool IsSecureConnection { get; }
+        public static bool IsValidBearerToken(string token);
+        public static bool MatchesBearerToken(string authorization, string expected);
         public string Body { get; }
         public string ContentType { get; }
         public bool KeepAlive { get; }
@@ -121,7 +138,7 @@ namespace System.Net
 
     public sealed class HttpListenerResponse
     {
-        internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive);
+        internal HttpListenerResponse(ListenerHandle server, ListenerHandle client, bool keepAlive, bool https);
         public int StatusCode { get; set; }
         public string ContentType { get; set; }
         public bool KeepAlive { get; set; }
@@ -134,5 +151,25 @@ namespace System.Net
     public class HttpListenerException : System.SystemException
     {
         public HttpListenerException(string message);
+    }
+
+    public sealed class JwtBearer
+    {
+        public JwtBearer(string publicKeyPem, string issuer, string audience);
+        public static bool IsValidScope(string value);
+        public JwtIdentity Authenticate(string authorization);
+    }
+
+    public sealed class JwtIdentity
+    {
+        internal JwtIdentity(string subject, string[] scopes);
+        public string Subject { get; }
+        public bool HasScope(string scope);
+    }
+
+    public sealed class HttpRateLimit
+    {
+        public HttpRateLimit(int maxRequests, int windowMilliseconds);
+        public bool TryAcquire();
     }
 }

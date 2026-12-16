@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.27 from source
+## Try 0.28 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -78,12 +78,15 @@ target/release/csxx run examples/AbiProbe --release
 ```
 
 Try [OrdersApi](examples/OrdersApi/README.md) with native [PostgreSQL](docs/postgres.md),
-[HTTPS](docs/http-server.md#https) and [bearer authentication](docs/middleware.md).
+[HTTPS](docs/http-server.md#https) and [JWT permissions](docs/middleware.md#signed-tokens-and-permissions).
+The [operator guide](docs/service-operations.md) covers asynchronous transactions,
+rate limits, TLS rotation, metrics and graceful shutdown.
 With PostgreSQL server tools and OpenSSL 3 installed, run an isolated test
 using a temporary cluster, generated credentials and concurrent clients.
 
 ```sh
 python3 -B tools/verify_orders_api.py --compiler target/release/csxx
+python3 -B tools/verify_orders_service.py --compiler target/release/csxx
 ```
 
 See the [endurance test](docs/backend-stability.md#ordersapi-endurance)
@@ -178,7 +181,7 @@ The 0.18 alpha introduced [asynchronous HTTP serving](docs/http-server.md#asynch
 
 The 0.17 alpha introduced [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
 
-The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [loopback listener](docs/http-server.md) with 16 active slots by default and a configurable limit of 1,024. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
+The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [native HTTP listener](docs/http-server.md) with 16 active slots by default and a configurable limit of 1,024. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
 
 Use [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and the [native scheduler](docs/performance.md) to process files concurrently. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
 

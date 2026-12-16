@@ -70,10 +70,17 @@ declare void @csxx_sqlite_close(ptr)
 declare i64 @csxx_sqlite_last_id(ptr)
 declare ptr @csxx_sqlite_run(ptr, ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_postgres_open(ptr, i32, ptr, ptr, i64)
+declare ptr @csxx_postgres_new(i64)
+declare i32 @csxx_postgres_state(ptr)
+declare ptr @csxx_postgres_completed()
+declare ptr @csxx_postgres_async(ptr, i32, ptr, ptr, i32, i32, ptr, ptr, i64, i64)
 declare void @csxx_postgres_close(ptr)
 declare i32 @csxx_postgres_clear_pool()
 declare ptr @csxx_postgres_run(ptr, ptr, ptr, i32, ptr, ptr)
-declare ptr @csxx_listen(i32, i32, i32, i32, i32, i32, i32, i64)
+declare ptr @csxx_listen(i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr, i64)
+declare i32 @csxx_listener_signal(i32)
+declare void @csxx_listener_drain(ptr)
+declare i32 @csxx_listener_buffered(ptr)
 declare i32 @csxx_listener_port(ptr)
 declare i32 @csxx_listener_tls(ptr, ptr, ptr)
 declare void @csxx_listener_stop(ptr)
@@ -82,6 +89,9 @@ declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr, i32)
 declare ptr @csxx_task_start_accept(ptr, i32, ptr, i64, i32)
 declare ptr @csxx_listener_take(ptr, ptr)
 declare i32 @csxx_listener_bearer(ptr, ptr)
+declare i64 @csxx_jwt_verify(ptr, ptr, ptr)
+declare i32 @csxx_jwt_text(ptr, i32)
+declare i64 @csxx_rate_clock()
 declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
@@ -679,6 +689,34 @@ impl Emitter {
                 "call ptr @csxx_sqlite_run(ptr {}, ptr {}, ptr {}, i32 {}, ptr {}, ptr {})",
                 values[0], values[1], values[2], values[3], values[4], values[5]
             )),
+            PostgresNew => {
+                let tag = self.class_tags[crate::stdlib::POSTGRES_HANDLE];
+                self.value(format_args!("call ptr @csxx_postgres_new(i64 {tag})"))
+            }
+            PostgresState => self.value(format_args!(
+                "call i32 @csxx_postgres_state(ptr {})",
+                values[0]
+            )),
+            PostgresCompleted => self.value("call ptr @csxx_postgres_completed()"),
+            PostgresAsync => {
+                let error = self.class_tags[crate::stdlib::POSTGRES_EXCEPTION];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let params = args
+                    .iter()
+                    .zip(&values)
+                    .map(|(a, v)| format!("{} {v}", ty(&a.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let task = self.value(format_args!(
+                    "call ptr @csxx_postgres_async({params}, i64 {error}, i64 {canceled})"
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
             PostgresOpen => {
                 let tag = self.class_tags[crate::stdlib::POSTGRES_HANDLE];
                 self.value(format_args!(
@@ -795,10 +833,29 @@ impl Emitter {
             Listen => {
                 let tag = self.class_tags[crate::stdlib::LISTENER_HANDLE];
                 self.value(format_args!(
-                    "call ptr @csxx_listen(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {tag})",
-                    values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+                    "call ptr @csxx_listen(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {}, i64 {tag})",
+                    values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+                    values[7], values[8], values[9]
                 ))
             }
+            ListenSignal => {
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_listener_signal(i32 {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
+            ListenDrain => {
+                self.line(format_args!(
+                    "call void @csxx_listener_drain(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            ListenBuffered => self.value(format_args!(
+                "call i32 @csxx_listener_buffered(ptr {})",
+                values[0]
+            )),
             ListenTls => {
                 let enabled = self.value(format_args!(
                     "call i32 @csxx_listener_tls(ptr {}, ptr {}, ptr {})",
@@ -829,6 +886,15 @@ impl Emitter {
                 "call i32 @csxx_listener_bearer(ptr {}, ptr {})",
                 values[0], values[1]
             )),
+            JwtVerify => self.value(format_args!(
+                "call i64 @csxx_jwt_verify(ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2]
+            )),
+            JwtText => self.value(format_args!(
+                "call i32 @csxx_jwt_text(ptr {}, i32 {})",
+                values[0], values[1]
+            )),
+            RateClock => self.value("call i64 @csxx_rate_clock()"),
             ListenReplyAsync => {
                 let fault = self.class_tags["System.Net.HttpListenerException"];
                 let canceled = self.class_tags[crate::stdlib::CANCELED];

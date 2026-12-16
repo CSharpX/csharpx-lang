@@ -40,6 +40,7 @@ process working directory. The constructor rejects null or empty paths.
 | --- | --- |
 | `Open()` | Opens the database, sets a busy timeout and enables foreign keys. |
 | `BusyTimeoutMilliseconds` | Read at open. The default is 5,000. Zero disables waiting on a busy database. Negative values fail at open. |
+| `CacheStatements` | Optional per-connection statement reuse since 0.28. Defaults to false. Read on each command. |
 | `IsOpen` | True after opening until close or disposal. |
 | `Execute(sql)` | Accepts a statement with no result columns. Returns the number of direct row changes for an INSERT, UPDATE or DELETE. Ordinary schema and transaction commands return zero. |
 | `LastInsertRowId` | The connection's last insert row ID after a successful statement, as a signed 64-bit value. Closing resets the property to zero. A row ID alone does not confirm a commit. |
@@ -60,9 +61,30 @@ as separate values. Convert BLOBs explicitly, for example with `hex(data)`.
 Use trusted SQL templates and bind all external values. Parameters cannot
 supply identifiers or SQL syntax. Each call accepts one statement with
 an optional terminal semicolon and trailing whitespace. This check is
-not a sandbox for untrusted SQL. A prepared statement is finalized before
-the call returns, including on failure. Query cells remain valid after
-closing because each result is copied to the calling heap.
+not a sandbox for untrusted SQL. By default a prepared statement is
+finalized before the call returns, including on failure. Query cells remain
+valid after closing because each result is copied to the calling heap.
+
+## Reusing prepared statements
+
+For a connection that runs a small set of trusted templates repeatedly,
+set `db.CacheStatements = true;`. The cache holds up to 12 prepared
+statements per connection, replacing entries in insertion order. Keys
+match the complete SQL text, including whitespace, up to 256 UTF-8 bytes.
+The bridge recognizes an initial uppercase `SELECT`, `INSERT`, `UPDATE`
+or `DELETE` with bound parameters and the transaction keywords `BEGIN`,
+`COMMIT`, `SAVEPOINT`, `RELEASE` and `ROLLBACK`. Other leading keywords,
+including schema changes and pragmas, flush the cache and run uncached.
+Use parameters even when the cache is enabled. Literal text in templates
+can remain in memory until eviction or close.
+
+Each execution checks the requested result shape and binds fresh values.
+Before reuse the bridge resets the cursor and clears every binding. A
+failed statement is discarded. The next command with caching disabled or
+closing the connection releases cached statements. Closing also rolls back
+uncommitted changes. The entry and key limits do not cap the memory SQLite
+can use to compile a statement. The [StoreApi measurements](latency.md)
+use a separate summary profile to check reuse and SQL call durations.
 
 ## Transactions and concurrency
 

@@ -33,7 +33,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#ifdef CSXX_LISTENER
+#if defined(CSXX_LISTENER) || defined(CSXX_POSTGRES)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
@@ -203,6 +203,10 @@ static void write_histogram(const char *name, const DurationHistogram *histogram
         fprintf(profile_log, "%s%zu", i ? "," : "", histogram->counts[i]);
     fprintf(profile_log, "],\"max\":%" PRIu64 "}", histogram->max);
 }
+
+#ifdef CSXX_SQLITE
+static void write_sql_summary(void);
+#endif
 
 static uint64_t profile_now(void) {
 #ifdef _WIN32
@@ -514,7 +518,10 @@ static void dispose_objects(Object *list) {
         if (object->kind == GC_SQLITE) csxx_sqlite_close(object);
 #endif
 #ifdef CSXX_POSTGRES
-        if (object->kind == GC_POSTGRES) postgres_discard(object);
+        if (object->kind == GC_POSTGRES) {
+            postgres_discard(object);
+            continue;
+        }
 #endif
 #ifdef CSXX_TASKS
         if (object->kind == GC_TASK) list = discard_task(object, list);
@@ -696,6 +703,9 @@ static void release_heap(void) {
                     atomic_load(&process_reuse.denied));
             write_histogram("pause_ns", &summary.pauses);
             write_histogram("safepoint_wait_ns", &summary.waits);
+#ifdef CSXX_SQLITE
+            write_sql_summary();
+#endif
         }
         fprintf(profile_log, ",\"byte_pool\":{\"rent_count\":%zu,\"return_count\":%zu,"
                 "\"hit_count\":%zu,\"hit_bytes\":%zu,\"cached_count\":%zu,"

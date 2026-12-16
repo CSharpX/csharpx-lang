@@ -115,7 +115,10 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
           "$python" -B tools/with_postgres.py -- "$python" -B tools/verify_postgres.py --compiler "$compiler"
           "$python" -B tools/verify_https.py --compiler "$compiler"
+          "$python" -B tools/verify_lifecycle.py --compiler "$compiler"
+          "$python" -B tools/verify_jwt.py --compiler "$compiler"
           "$python" -B tools/verify_orders_api.py --compiler "$compiler"
+          "$python" -B tools/verify_orders_service.py --compiler "$compiler"
           "$python" -B benchmarks/orders_soak.py --compiler "$compiler" --seconds 8 --out target/orders-report
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('target/orders-report/*.json') != ''
@@ -136,7 +139,7 @@ jobs:
             --max-wal-mib 32 --deadline-seconds "$((300 + 4 * SOAK_SECONDS))" \
             --progress target/backend-status.json --output target/backend-soak.json
           # Independently check bounded diagnostics throughout a whole service lifetime.
-          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" --smoke --profile-load \
+          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" --smoke --profile-load --check-sqlite-profile \
             --process-reuse-bytes 8192 --max-wal-mib 32 --deadline-seconds 90 \
             --progress target/backend-profile-status.json --output target/backend-profile.json
       - uses: actions/upload-artifact@v7
@@ -144,11 +147,11 @@ jobs:
         with:
           name: backend-soak-${{ matrix.os }}
           path: target/backend-*.json
-      - name: Fetch the pinned 0.26 StoreApi baseline on Windows
+      - name: Fetch the pinned 0.27 StoreApi baseline on Windows
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         uses: actions/checkout@v6
         with:
-          ref: bed63dc0903123ca367b81461e09b64b4289ee69
+          ref: 7804c70dc77659f035acdc37e609f320e742c35f
           sparse-checkout: examples/StoreApi
           path: target/store-baseline
           persist-credentials: false
@@ -156,7 +159,7 @@ jobs:
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
           cp -R examples/CSharpX.Routing target/store-baseline/examples/
-          python -B benchmarks/store_compare.py --baseline target/store-baseline --clients 8 --slots 32 --records 512 --rounds 12 --output target/store-paired.json
+          python -B benchmarks/store_compare.py --baseline target/store-baseline --clients 8 --slots 32 --records 512 --rounds 12 --sqlite-samples 2 --output target/store-paired.json
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         with:

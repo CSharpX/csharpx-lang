@@ -14,6 +14,7 @@ internal sealed class RequestSlot
     private Task<RouteResult> handler;
     private long logId;
     private string logMethod;
+    public int Status { get; private set; }
 
     public Task Begin(HttpListener listener)
     {
@@ -24,6 +25,7 @@ internal sealed class RequestSlot
     private Task Send(RouteResult result)
     {
         if (result == null) result = Failure();
+        Status = result.StatusCode;
         response.StatusCode = result.StatusCode;
         response.ContentType = result.ContentType;
         if (result.Allow != null) response.AddHeader("Allow", result.Allow);
@@ -89,10 +91,34 @@ public sealed class RouteServer
     private int cursor;
     private long requestId;
 
+    public long Completed { get; private set; }
+    public long ServerErrors { get; private set; }
+    public long WriteFailures { get; private set; }
+    public long AcceptFailures { get; private set; }
+
+    // Call on the owner, including while awaiting the task from Advance.
+    // Existing handlers and writes remain live. Unfinished reads and idle
+    // sessions are released by the listener reactor.
+    public void BeginDrain() => listener.BeginDrain();
+
+    public string GetMetricsJson()
+    {
+        int inFlight = pending.Count - accepting;
+        int buffered = listener.GetBufferedBytes();
+        int draining = listener.IsDraining ? 1 : 0;
+        long unauthorized = router.UnauthorizedCount;
+        long forbidden = router.ForbiddenCount;
+        long rejected = router.RateLimitedCount;
+        return $"{{\"requests\":{requestId},\"completed\":{Completed},\"in_flight\":{inFlight}," +
+            $"\"accept_failures\":{AcceptFailures},\"write_failures\":{WriteFailures},\"server_errors\":{ServerErrors}," +
+            $"\"unauthorized\":{unauthorized},\"forbidden\":{forbidden},\"rate_limited\":{rejected}," +
+            $"\"buffered_bytes\":{buffered},\"draining\":{draining}}}";
+    }
+
     public RouteServer(HttpListener listener, Router router, int slots, int requestLimit)
     {
         if (listener == null || router == null) throw new ArgumentNullException();
-        if (!listener.IsListening) throw new InvalidOperationException("Start the listener first.");
+        if (!listener.IsListening || listener.IsDraining) throw new InvalidOperationException("Start the listener first.");
         if (slots < 1 || slots > listener.MaxConnections || requestLimit < 0)
             throw new ArgumentOutOfRangeException("Invalid request budget or slot count.");
         this.listener = listener;
@@ -115,8 +141,16 @@ public sealed class RouteServer
     public bool Advance(out Task wait)
     {
         wait = null;
+        // Bound an owner turn even when a busy socket is always ready.
+        // The caller can inspect its timer or shutdown flag between turns.
+        int budget = pending.Count * 4;
         while (pending.Count > 0)
         {
+            if (budget-- == 0)
+            {
+                wait = Task.WhenAny(pending);
+                return true;
+            }
             int scanned = 0;
             while (scanned < pending.Count && !pending[cursor].IsCompleted)
             {
@@ -141,14 +175,24 @@ public sealed class RouteServer
                     requestId++;
                     next = slot.Dispatch(router, context, limited && remaining == 0, requestId);
                 }
-                else next = slot.Finish(pending[cursor]);
+                else
+                {
+                    next = slot.Finish(pending[cursor]);
+                    if (next == null)
+                    {
+                        Completed++;
+                        if (slot.Status >= 500) ServerErrors++;
+                    }
+                }
             }
             catch (HttpListenerException error)
             {
                 // Only fully decoded requests count toward the budget.
                 // A lost write can follow a committed change. Never retry it.
+                if (slot.Accept == null) WriteFailures++;
+                else if (!listener.IsDraining) AcceptFailures++;
             }
-            if (next == null && (!limited || remaining > accepting))
+            if (next == null && !listener.IsDraining && listener.IsListening && (!limited || remaining > accepting))
             {
                 next = slot.Begin(listener);
                 accepting++;

@@ -1,0 +1,97 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+string key = File.ReadAllText(args[0]);
+var samples = File.ReadAllText(args[1]).Trim().Split("\n");
+string issuer = "https://issuer.example";
+string audience = "sample-api";
+var routes = new Router();
+try { routes.UseJwtBearer("", issuer, audience); return 1; }
+catch (ArgumentException error) {}
+try { routes.UseJwtBearer(key, issuer, ""); return 2; }
+catch (ArgumentException error) {}
+try { routes.UseJwtBearer(key + key, issuer, audience); return 3; }
+catch (ArgumentException error) {}
+try { routes.MapGet("/users", "read", r => RouteResult.JsonAsync(200, "{}")); return 4; }
+catch (InvalidOperationException error) {}
+routes.UseJwtBearer(key, issuer, audience);
+try { routes.UseBearerToken(samples[2]); return 5; }
+catch (InvalidOperationException error) {}
+try { routes.MapGet("/users", null, r => RouteResult.JsonAsync(200, "{}")); return 6; }
+catch (ArgumentException error) {}
+try { routes.MapGet("/users", "read write", r => RouteResult.JsonAsync(200, "{}")); return 7; }
+catch (ArgumentException error) {}
+var shared = new Router();
+shared.UseBearerToken(samples[2]);
+try { shared.UseJwtBearer(key, issuer, audience); return 8; }
+catch (InvalidOperationException error) {}
+
+var verifier = new JwtBearer(key, issuer, audience);
+string full = "BeArEr  " + samples[0];
+// Alternate two issuers' keys in the native cache. Neither verifier can
+// accept a signature made with the other key, even for identical claims.
+var other = new JwtBearer(File.ReadAllText(args[4]), issuer, audience);
+if (other.Authenticate("Bearer " + samples[3]) == null || other.Authenticate(full) != null) return 20;
+var identity = verifier.Authenticate(full);
+if (identity == null || identity.Subject != "client-7" || !identity.HasScope("notes.read") ||
+    identity.HasScope("read") || identity.HasScope("notes.Read")) return 9;
+if (verifier.Authenticate("Basic " + samples[0]) != null) return 10;
+for (int i = 2; i < samples.Length; i++)
+    if (verifier.Authenticate("Bearer " + samples[i]) != null) return 100 + i;
+
+// Ensure the CSharpX client carries a long signed token byte-for-byte.
+// The temporary test token is valid only for this disposable test service.
+using var local = new HttpListener();
+local.TimeoutMilliseconds = 10000;
+local.Start(0);
+var message = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{local.Port}/client");
+message.BearerToken = samples[0];
+var client = new HttpClient();
+var pending = client.SendAsync(message);
+var context = await local.GetContextAsync();
+if (context.Request.Authorization != "Bearer " + samples[0]) return 11;
+await context.Response.CloseAsync("{}");
+if ((await pending).StatusCode != 200) return 12;
+message.BearerToken = samples[0] + "\r\nbad: field";
+try { await client.SendAsync(message); return 13; }
+catch (HttpRequestException error) { if (error.Message != "Invalid bearer token.") return 14; }
+local.Stop();
+
+var limits = new HttpRateLimit(1, 250);
+if (!limits.TryAcquire() || limits.TryAcquire()) return 15;
+await Task.Delay(300);
+if (!limits.TryAcquire()) return 16;
+try { routes.UseRateLimit(0, 100); return 17; }
+catch (ArgumentOutOfRangeException error) {}
+routes.UseRateLimit(7, 60000);
+try { routes.UseRateLimit(2, 1000); return 18; }
+catch (InvalidOperationException error) {}
+int reached = 0;
+routes.Use((request, next) => {
+    if (request.Subject != "client-7") throw new Exception("Missing identity.");
+    reached++;
+    return next.InvokeAsync();
+});
+routes.UseRequestLogging();
+routes.MapGet("/who", r => RouteResult.JsonAsync(200, "{}"));
+routes.MapGet("/notes", "notes.read", r => RouteResult.JsonAsync(200, "{}"));
+routes.MapPut("/notes/{id}", "notes.write", r => RouteResult.JsonAsync(
+    r.HasScope("notes.read") && r.Param("id") == "7" ? 200 : 400, "{}"));
+routes.MapPost("/notes", "notes.write", r => RouteResult.JsonAsync(201, "{}"));
+routes.MapDelete("/notes/{id}", "notes.delete", r => RouteResult.JsonAsync(204, ""));
+
+using var listener = new HttpListener();
+listener.KeepAlive = true;
+listener.MaxConnections = 2;
+listener.TimeoutMilliseconds = 15000;
+listener.StartHttps(0, args[2], args[3]);
+var server = new RouteServer(listener, routes, 2, 8);
+Console.WriteLine(listener.Port);
+while (server.Advance(out var ready)) await ready;
+if (reached != 3 || routes.RequestCount != 8 || routes.RateLimitedCount != 1 ||
+    routes.ForbiddenCount != 2 || routes.UnauthorizedCount != 2) return 19;
+return 0;

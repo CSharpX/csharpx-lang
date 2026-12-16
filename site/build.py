@@ -194,7 +194,7 @@ def downloads(preview):
         <p>Compare the archive’s SHA-256 with the checksum list using <code>shasum -a 256</code> on macOS,
         <code>sha256sum</code> on Linux or <code>Get-FileHash</code> on Windows. A matching checksum
         can detect damage. This preview has no independent publisher signature.</p>
-        <p>{link(preview.source + "/docs/install.md", "Offline setup and removal")} ·
+        <p>{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")} ·
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
@@ -240,8 +240,10 @@ def guides(preview):
         terms = sorted(set(re.findall(r"CSXX\d{4}", doc)))
         summary = " · ".join(topics[:4] + terms).replace("`", "")
         rel = path.relative_to(ROOT).as_posix()
+        # Public installer pins move on main after a release is verified.
+        source = REPO + "/blob/main" if rel == "docs/install.md" else preview.source
         cards.append(f'<article data-row data-keywords="{h(" ".join(topics[4:]))}">'
-                     f'<h3>{link(preview.source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>')
+                     f'<h3>{link(source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>')
     branch = f'<p>{preview.provenance()} · {link(REPO + "/tree/main/docs", "Development docs (main)")}</p>'
     if preview.published:
         branch += (f'<div class="switch" role="group" aria-label="Documentation links" hidden '
@@ -290,7 +292,7 @@ def compatibility(preview):
     return f"""<p>CSharpX supports a subset of C# 14 source syntax. Projects use native libraries
         and cannot load CLR assemblies or NuGet packages. Records and blocking queue waits remain
         outside the subset. See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
-        <h2>Roslyn comparisons</h2><p>{counts}</p><p>{preview.provenance()}</p>
+        <h2>Roslyn comparisons</h2><p>{len(rows)} cases · {counts}</p><p>{preview.provenance()}</p>
         <p>Verification checks a fixture’s expected behavior. A verified difference still describes
         an unsupported construct. Shared rejections list both compilers’ diagnostic codes.</p>
         {controls("Search features, examples or codes", {**labels, "boundary": "Language and library limits"})}
@@ -346,12 +348,25 @@ def examples(preview):
             On Ubuntu install the libcurl development headers for the client. {"The server also needs SQLite headers." if name in ("StoreApi", "InventoryApi") else ""}</p>
             {code(f'csxx run examples/{name} --release -- {app}')}{code(f'csxx run examples/{client}')}
             <p>{result} {link(f"{REPO}/tree/{preview.commit}/examples/{name}", f"{name} source")}</p></article>""")
+    parts.append(f"""<article id="OrdersApi"><h2>Run an HTTPS order service</h2>
+        <p>Build a native service with PostgreSQL transactions, scoped JWTs and rate limits.
+        Running it needs OpenSSL 3, libpq, a test database and TLS files.</p>
+        {code("csxx build examples/OrdersApi --release")}
+        <p>See the {link(preview.source + "/examples/OrdersApi/README.md", "setup and isolated tests")}
+        and the {link(preview.source + "/docs/service-operations.md", "operator guide")}.</p></article>""")
     return "".join(parts)
 
 
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p><a href="../examples/#OrdersApi">OrdersApi</a> now awaits
+        {link(preview.source + "/docs/postgres.md", "PostgreSQL queries, transactions and pool leases")}.
+        Try scoped JWT permissions, fixed-window limits, TLS certificate rotation,
+        JSON metrics and graceful shutdown. See the
+        {link(preview.source + "/docs/service-operations.md", "operator guide")}
+        for the limits of this preview. StoreApi adds a prepared statement cache and
+        {link(preview.source + "/docs/latency.md", "Windows latency diagnostics")}.</p>
         <p>Retry a reservation with <a href="../examples/#InventoryApi">InventoryApi</a>.
         <a href="../examples/#StoreApi">StoreApi</a> reuses a private SQLite writer connection.
         See the {link(preview.source + "/docs/performance.md#sqlite-writer-reuse-in-026", "paired latency measurements")}.

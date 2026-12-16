@@ -1,0 +1,139 @@
+using System;
+using System.Text.Json;
+
+namespace System.Net;
+
+public sealed class JwtIdentity
+{
+    public string Subject { get; }
+    private string[] scopes;
+
+    internal JwtIdentity(string subject, string[] scopes)
+    {
+        Subject = subject;
+        this.scopes = scopes;
+    }
+
+    public bool HasScope(string scope)
+    {
+        if (scopes == null || scope == null) return false;
+        foreach (var item in scopes)
+            if (item == scope) return true;
+        return false;
+    }
+}
+
+public sealed class JwtBearer
+{
+    private string key;
+    private string issuer;
+    private string audience;
+
+    public JwtBearer(string publicKeyPem, string issuer, string audience)
+    {
+        if (Intrinsic.ValidText(issuer, 0) != 1 || Intrinsic.ValidText(audience, 0) != 1)
+            throw new ArgumentException("Expected a nonempty ASCII issuer and audience.");
+        if (Intrinsic.Verify(publicKeyPem, null, null) != 0)
+            throw new ArgumentException("Expected OpenSSL 3 and an RSA public key of 2048 to 4096 bits.");
+        key = publicKeyPem;
+        this.issuer = issuer;
+        this.audience = audience;
+    }
+
+    public static bool IsValidScope(string value) => Intrinsic.ValidText(value, 1) == 1;
+
+    // JsonElement preserves duplicate keys. Check every decoded name before
+    // reading values so escaped duplicates cannot override policy fields.
+    private static bool Allowed(JsonElement value, bool header)
+    {
+        if (value.ValueKind != "Object") return false;
+        var names = value.GetPropertyNames();
+        if (header && names.Length != 2 || names.Length > 7) return false;
+        for (int i = 0; i < names.Length; i++)
+        {
+            string name = names[i];
+            for (int j = 0; j < i; j++)
+                if (name == names[j]) return false;
+            if (header)
+            {
+                if (name != "alg" && name != "typ") return false;
+            }
+            else if (name != "iss" && name != "aud" && name != "sub" && name != "exp" &&
+                     name != "iat" && name != "nbf" && name != "scope") return false;
+        }
+        return true;
+    }
+
+    public JwtIdentity Authenticate(string authorization)
+    {
+        if (authorization == null) return null;
+        var parts = new string[2];
+        long now = Intrinsic.Verify(key, authorization, parts);
+        if (now <= 0) return null;
+        try
+        {
+            var header = JsonElement.Parse(parts[0]);
+            if (!Allowed(header, true) || header.GetProperty("alg").GetString() != "RS256" ||
+                header.GetProperty("typ").GetString() != "JWT") return null;
+            var claims = JsonElement.Parse(parts[1]);
+            if (!Allowed(claims, false) || claims.GetProperty("iss").GetString() != issuer ||
+                claims.GetProperty("aud").GetString() != audience ||
+                claims.GetProperty("exp").GetInt64() <= now) return null;
+            string subject = claims.GetProperty("sub").GetString();
+            if (Intrinsic.ValidText(subject, 0) != 1) return null;
+            if (claims.TryGetProperty("nbf", out var start))
+            {
+                long nbf = start.GetInt64();
+                if (nbf < 0 || nbf > now) return null;
+            }
+            if (claims.TryGetProperty("iat", out var issued))
+            {
+                long iat = issued.GetInt64();
+                if (iat < 0 || iat > now) return null;
+            }
+            string[] scopes = null;
+            if (claims.TryGetProperty("scope", out var scope))
+            {
+                string text = scope.GetString();
+                if (text == null || text.Length < 1 || text.Length > 512) return null;
+                scopes = text.Split(" ");
+                if (scopes.Length > 16) return null;
+                foreach (var part in scopes)
+                    if (!IsValidScope(part)) return null;
+            }
+            return new JwtIdentity(subject, scopes);
+        }
+        catch (JsonException error) { return null; }
+    }
+}
+
+// One router owns this fixed window. A monotonic clock keeps expiry
+// independent of wall-clock changes used when verifying JWTs.
+public sealed class HttpRateLimit
+{
+    private int capacity;
+    private int duration;
+    private int used;
+    private long started;
+
+    public HttpRateLimit(int maxRequests, int windowMilliseconds)
+    {
+        if (maxRequests < 1 || windowMilliseconds < 1)
+            throw new ArgumentOutOfRangeException("Expected positive request and window limits.");
+        capacity = maxRequests;
+        duration = windowMilliseconds;
+    }
+
+    public bool TryAcquire()
+    {
+        long now = Intrinsic.Now();
+        if (used == 0 || now - started >= duration)
+        {
+            started = now;
+            used = 0;
+        }
+        if (used >= capacity) return false;
+        used++;
+        return true;
+    }
+}

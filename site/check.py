@@ -109,6 +109,10 @@ def fixtures(folder):
     files = build.build(manifest)
     assert "brew install" in files["index.html"]
     assert "Verified" in files["compatibility/index.html"]
+    cases = json.loads((build.ROOT / "tests/compatibility/cases.json").read_bytes())
+    assert f"{sum(map(len, cases.values()))} cases" in files["compatibility/index.html"]
+    assert 'id="OrdersApi"' in files["examples/index.html"]
+    assert "/blob/main/docs/install.md" in files["download/index.html"]
     assert all(build.DOWNLOAD + "/" + name in files["download/index.html"] for name in names)
     assert build.HELLO in files["index.html"] and build.HELLO in files["start/index.html"]
 

@@ -175,7 +175,31 @@ static void pending_responses(void) {
     close(server[1]);
 }
 
+static void binding(void) {
+    struct sockaddr_in peer = { .sin_family = AF_INET };
+    ListenerSockets sockets = {0};
+    assert(listener_bind_address(NULL, &peer.sin_addr));
+    assert(listener_peer_allowed(&sockets, &peer));
+    Text *all = listener_text("0.0.0.0");
+    assert(listener_bind_address(all, &peer.sin_addr) && peer.sin_addr.s_addr == INADDR_ANY);
+    assert(!csxx_listen(0, 1, 0, 1, 0, HEADER_LIMIT, 0, all, NULL, NULL, 0));
+    assert(!listener_bind_address(listener_text("localhost"), &peer.sin_addr));
+    assert(!listener_bind_address(listener_text("::1"), &peer.sin_addr));
+    assert(!listener_bind_address(listener_text("10.0.0.256"), &peer.sin_addr));
+    assert(listener_bind_address(listener_text("192.0.2.1"), &peer.sin_addr));
+    assert(!listener_peer_allowed(&sockets, &peer));
+    sockets.remote = 1;
+    assert(!listener_peer_allowed(&sockets, &peer));
+    Tls *session = NULL;
+    sockets.sessions = &session;
+    assert(listener_peer_allowed(&sockets, &peer));
+    peer.sin_family = AF_INET6;
+    assert(!listener_peer_allowed(&sockets, &peer));
+    csxx_gc_collect(NULL);
+}
+
 int main(void) {
+    binding();
     framing();
     large_body();
     ownership();

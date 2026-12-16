@@ -1,3 +1,6 @@
+using System.Threading;
+using System.Threading.Tasks;
+
 namespace System.Data.Postgres;
 
 public sealed class PostgresException : System.SystemException
@@ -15,7 +18,7 @@ internal sealed class PostgresHandle
     private PostgresHandle() {}
 }
 
-public sealed class PostgresTransaction : System.IDisposable
+public sealed class PostgresTransaction : System.IDisposable, System.IAsyncDisposable
 {
     private PostgresConnection owner;
 
@@ -27,9 +30,25 @@ public sealed class PostgresTransaction : System.IDisposable
     public void Commit() => owner.Finish(this, true, false);
     public void Rollback() => owner.Finish(this, false, false);
     public void Dispose() => owner.Finish(this, false, true);
+
+    public Task CommitAsync() => owner.FinishAsync(this, true, false, null);
+    public Task RollbackAsync() => owner.FinishAsync(this, false, false, null);
+    public Task DisposeAsync() => owner.FinishAsync(this, false, true, null);
+
+    public Task CommitAsync(CancellationToken token)
+    {
+        if (token == null) throw new System.ArgumentNullException("token");
+        return owner.FinishAsync(this, true, false, token);
+    }
+
+    public Task RollbackAsync(CancellationToken token)
+    {
+        if (token == null) throw new System.ArgumentNullException("token");
+        return owner.FinishAsync(this, false, false, token);
+    }
 }
 
-public sealed class PostgresConnection : System.IDisposable
+public sealed class PostgresConnection : System.IDisposable, System.IAsyncDisposable
 {
     private string configuration;
     private int capacity;
@@ -40,7 +59,8 @@ public sealed class PostgresConnection : System.IDisposable
     private string[] output;
     private string[] empty;
 
-    public bool IsOpen { get; private set; }
+    // The compiler reads bit 0 of the native state for this property.
+    public bool IsOpen { get; }
 
     public PostgresConnection(string connectionString)
     {
@@ -77,30 +97,77 @@ public sealed class PostgresConnection : System.IDisposable
         }
     }
 
+    private void CheckIdle()
+    {
+        int state = Intrinsic.State(handle);
+        if ((state & 2) != 0) throw new System.InvalidOperationException("PostgreSQL operation in progress.");
+        if ((state & 1) == 0) handle = null;
+        if ((state & 4) == 0) current = null;
+    }
+
     private void RequireOpen()
     {
         if (disposed) throw new System.ObjectDisposedException("PostgresConnection");
+        CheckIdle();
         if (handle == null) throw new System.InvalidOperationException("Open the database first.");
+    }
+
+    private void CheckClosed()
+    {
+        if (disposed) throw new System.ObjectDisposedException("PostgresConnection");
+        CheckIdle();
+        if (handle != null) throw new System.InvalidOperationException("Database already open.");
     }
 
     public void Open()
     {
-        if (disposed) throw new System.ObjectDisposedException("PostgresConnection");
-        if (handle != null) throw new System.InvalidOperationException("Database already open.");
+        CheckClosed();
         handle = Intrinsic.Open(configuration, capacity, status, output);
         CheckResult();
-        IsOpen = true;
     }
+
+    private CancellationToken Required(CancellationToken token)
+    {
+        if (token == null) throw new System.ArgumentNullException("token");
+        return token;
+    }
+
+    private Task StartOpen(int timeout, CancellationToken token)
+    {
+        CheckClosed();
+        if (timeout < 1) throw new System.ArgumentOutOfRangeException("timeout");
+        handle = Intrinsic.New();
+        return Intrinsic.Start(handle, 6, configuration, empty, capacity, timeout, token, null);
+    }
+
+    public Task OpenAsync() => StartOpen(15000, null);
+    public Task OpenAsync(int timeout) => StartOpen(timeout, null);
+    public Task OpenAsync(CancellationToken token) => StartOpen(15000, Required(token));
+    public Task OpenAsync(int timeout, CancellationToken token) => StartOpen(timeout, Required(token));
 
     public void Close()
     {
+        CheckIdle();
         if (handle != null)
         {
             Intrinsic.Close(handle);
             handle = null;
             current = null;
-            IsOpen = false;
         }
+    }
+
+    public Task CloseAsync()
+    {
+        CheckIdle();
+        if (handle == null) return Intrinsic.Completed();
+        return Intrinsic.Start(handle, 7, "", empty, 0, 0, null, null);
+    }
+
+    public Task DisposeAsync()
+    {
+        var task = CloseAsync();
+        disposed = true;
+        return task;
     }
 
     public void Dispose()
@@ -120,9 +187,35 @@ public sealed class PostgresConnection : System.IDisposable
         return current;
     }
 
+    private Task<PostgresTransaction> StartTransaction(CancellationToken token)
+    {
+        RequireOpen();
+        if (current != null) throw new System.InvalidOperationException("Transaction already active.");
+        var scope = new PostgresTransaction(this);
+        var task = Intrinsic.Begin(handle, 3, "", empty, 0, 0, token, scope);
+        current = scope;
+        return task;
+    }
+
+    public Task<PostgresTransaction> BeginTransactionAsync() => StartTransaction(null);
+    public Task<PostgresTransaction> BeginTransactionAsync(CancellationToken token)
+        => StartTransaction(Required(token));
+
+    internal Task FinishAsync(PostgresTransaction scope, bool commit, bool disposing, CancellationToken token)
+    {
+        if (current == scope) CheckIdle();
+        if (current == null || current != scope)
+        {
+            if (disposing) return Intrinsic.Completed();
+            throw new System.InvalidOperationException("Transaction already closed.");
+        }
+        return Intrinsic.Start(handle, commit ? 4 : 5, "", empty, 0, 0, token, null);
+    }
+
     // An expired scope cannot commit a later transaction on a reopened connection.
     internal void Finish(PostgresTransaction scope, bool commit, bool disposing)
     {
+        if (current == scope) CheckIdle();
         if (current == null || current != scope)
         {
             if (disposing) return;
@@ -132,11 +225,16 @@ public sealed class PostgresConnection : System.IDisposable
         Run("", empty, commit ? 4 : 5);
     }
 
-    private string[,] Run(string sql, string[] parameters, int mode)
+    private void Validate(string sql, string[] parameters)
     {
         RequireOpen();
         if (sql == null) throw new System.ArgumentNullException("sql");
         if (parameters == null) throw new System.ArgumentNullException("parameters");
+    }
+
+    private string[,] Run(string sql, string[] parameters, int mode)
+    {
+        Validate(sql, parameters);
         string[,] result = Intrinsic.Run(handle, sql, parameters, mode, status, output);
         CheckResult();
         return result;
@@ -162,4 +260,40 @@ public sealed class PostgresConnection : System.IDisposable
 
     public string[,] Query(string sql) => Query(sql, empty);
     public string[,] Query(string sql, string[] parameters) => Run(sql, parameters, 2);
+
+    private Task<int> StartExecute(string sql, string[] parameters, CancellationToken token)
+    {
+        Validate(sql, parameters);
+        return Intrinsic.Execute(handle, 0, sql, parameters, 0, 0, token, null);
+    }
+
+    private Task<string> StartScalar(string sql, string[] parameters, CancellationToken token)
+    {
+        Validate(sql, parameters);
+        return Intrinsic.Scalar(handle, 1, sql, parameters, 0, 0, token, null);
+    }
+
+    private Task<string[,]> StartQuery(string sql, string[] parameters, CancellationToken token)
+    {
+        Validate(sql, parameters);
+        return Intrinsic.Query(handle, 2, sql, parameters, 0, 0, token, null);
+    }
+
+    public Task<int> ExecuteAsync(string sql) => StartExecute(sql, empty, null);
+    public Task<int> ExecuteAsync(string sql, string[] parameters) => StartExecute(sql, parameters, null);
+    public Task<int> ExecuteAsync(string sql, CancellationToken token) => StartExecute(sql, empty, Required(token));
+    public Task<int> ExecuteAsync(string sql, string[] parameters, CancellationToken token)
+        => StartExecute(sql, parameters, Required(token));
+
+    public Task<string> ExecuteScalarAsync(string sql) => StartScalar(sql, empty, null);
+    public Task<string> ExecuteScalarAsync(string sql, string[] parameters) => StartScalar(sql, parameters, null);
+    public Task<string> ExecuteScalarAsync(string sql, CancellationToken token) => StartScalar(sql, empty, Required(token));
+    public Task<string> ExecuteScalarAsync(string sql, string[] parameters, CancellationToken token)
+        => StartScalar(sql, parameters, Required(token));
+
+    public Task<string[,]> QueryAsync(string sql) => StartQuery(sql, empty, null);
+    public Task<string[,]> QueryAsync(string sql, string[] parameters) => StartQuery(sql, parameters, null);
+    public Task<string[,]> QueryAsync(string sql, CancellationToken token) => StartQuery(sql, empty, Required(token));
+    public Task<string[,]> QueryAsync(string sql, string[] parameters, CancellationToken token)
+        => StartQuery(sql, parameters, Required(token));
 }

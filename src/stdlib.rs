@@ -61,16 +61,21 @@ pub const SQLITE_HANDLE: &str = "System.Data.Sqlite.SqliteHandle";
 const SQLITE_TYPES: &[&str] = &[SQLITE, SQLITE_HANDLE, "System.Data.Sqlite.SqliteException"];
 pub const POSTGRES: &str = "System.Data.Postgres.PostgresConnection";
 pub const POSTGRES_HANDLE: &str = "System.Data.Postgres.PostgresHandle";
+pub const POSTGRES_EXCEPTION: &str = "System.Data.Postgres.PostgresException";
+pub const POSTGRES_TRANSACTION: &str = "System.Data.Postgres.PostgresTransaction";
 const POSTGRES_TYPES: &[&str] = &[
     POSTGRES,
     POSTGRES_HANDLE,
-    "System.Data.Postgres.PostgresException",
-    "System.Data.Postgres.PostgresTransaction",
+    POSTGRES_EXCEPTION,
+    POSTGRES_TRANSACTION,
 ];
 
 pub const LISTENER: &str = "System.Net.HttpListener";
 pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
 pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
+pub const JWT: &str = "System.Net.JwtBearer";
+pub const RATE_LIMIT: &str = "System.Net.HttpRateLimit";
+const ACCESS_TYPES: &[&str] = &[JWT, RATE_LIMIT, "System.Net.JwtIdentity"];
 const LISTENER_TYPES: &[&str] = &[
     LISTENER,
     LISTENER_HANDLE,
@@ -186,6 +191,7 @@ pub fn types() -> HashSet<String> {
             .iter()
             .chain(JSON_TYPES)
             .chain(LISTENER_TYPES)
+            .chain(ACCESS_TYPES)
             .chain(STREAM_TYPES)
             .chain(SQLITE_TYPES)
             .chain(POSTGRES_TYPES)
@@ -283,16 +289,18 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         .any(|name| required.contains(*name));
     let memory =
         pools || streams || required.contains(MEMORY) || required.contains(READONLY_MEMORY);
-    let listener = LISTENER_TYPES.iter().any(|name| required.contains(*name));
+    let access = ACCESS_TYPES.iter().any(|name| required.contains(*name));
+    let listener = access || LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
         .any(|name| required.contains(*name));
-    let json = JSON_TYPES.iter().any(|name| required.contains(*name));
+    let json = access || JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
         .iter()
         .any(|name| required.contains(*name));
     let tasks = http
+        || postgres
         || listener
         || channels
         || streams
@@ -371,6 +379,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             "stdlib/Listener.csxx",
             include_str!("../stdlib/Listener.csxx"),
         ),
+        (JWT, "stdlib/Jwt.csxx", include_str!("../stdlib/Jwt.csxx")),
         (
             HTTP_CLIENT,
             "stdlib/Http.csxx",
@@ -421,8 +430,9 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
-            || postgres && matches!(name, POSTGRES | DISPOSABLE | EXCEPTION)
+            || postgres && matches!(name, POSTGRES | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
+            || access && name == JWT
             || channels && name == CHANNEL
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)

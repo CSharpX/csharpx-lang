@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Net;
 
 namespace CSharpX.Routing;
 
@@ -7,18 +8,24 @@ public sealed class RouteRequest
     public string Method { get; }
     public string Path { get; }
     public string Body { get; }
+    public string Subject { get; }
+    private JwtIdentity identity;
 
     private string firstName;
     private string firstValue;
     private Dictionary<string, string> parameters;
     private Dictionary<string, string> query;
 
-    internal RouteRequest(string method, string path, string body)
+    internal RouteRequest(string method, string path, string body, JwtIdentity identity)
     {
         Method = method;
         Path = path;
         Body = body;
+        this.identity = identity;
+        if (identity != null) Subject = identity.Subject;
     }
+
+    public bool HasScope(string scope) => identity != null && identity.HasScope(scope);
 
     public string Param(string name)
     {

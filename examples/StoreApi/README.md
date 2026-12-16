@@ -88,6 +88,11 @@ A suspended task can move to a different worker without sharing its
 connection. A slow lookup can delay other reads. Readers bypass the
 writer queue and see the last committed version.
 
+Both tasks opt into [prepared statement reuse](../../docs/sqlite.md#reusing-prepared-statements).
+Each connection keeps its own bounded cache. Values are bound for each call
+and cleared before reuse. The WAL, synchronization settings and transaction
+boundaries stay the same.
+
 Each queue has a one-slot permit. A writer sends three nullable strings
 (ID, text and revision), registers the matching reply and returns the
 permit in `finally` before awaiting the result. A reader does the same

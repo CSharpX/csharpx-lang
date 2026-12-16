@@ -1,0 +1,195 @@
+using System;
+using System.Data.Postgres;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Each connection belongs to its caller. The test server is disposable.
+// A single compute worker must be enough to unblock independently parked I/O.
+string config = "options='-c statement_timeout=12000'";
+await using var first = new PostgresConnection(config, 1);
+await using var second = new PostgresConnection(config, 1);
+await using var third = new PostgresConnection(config, 1);
+var canceled = new CancellationTokenSource();
+canceled.Cancel();
+try { await first.OpenAsync(canceled.Token); return 1; } catch (OperationCanceledException e) {}
+if (first.IsOpen) return 2;
+await first.OpenAsync();
+if (!first.IsOpen || PostgresConnection.ClearPool()) return 3;
+string pid = await first.ExecuteScalarAsync("SELECT pg_backend_pid()");
+await first.ExecuteAsync("CREATE TEMP TABLE items (id int PRIMARY KEY, label text)");
+string label = "owner's row 🚀";
+var parameters = new string[] { "7", label };
+var saved = first.ExecuteAsync("INSERT INTO items VALUES ($1, $2)", parameters);
+parameters[0] = "-1";
+parameters[1] = "mutated";
+if (await saved != 1 || await saved != 1) return 4;
+var table = await first.QueryAsync("SELECT id, label, NULL::text FROM items");
+if (table.GetLength(0) != 1 || table.GetLength(1) != 3 ||
+    table[0, 0] != "7" || table[0, 1] != label || table[0, 2] != null) return 5;
+var empty = await first.QueryAsync("SELECT * FROM items WHERE FALSE");
+if (empty.GetLength(0) != 0 || empty.GetLength(1) != 2) return 6;
+if (await first.ExecuteScalarAsync("SELECT $1::text", new string[] { null }) != null ||
+    await first.ExecuteScalarAsync("SELECT ''") != "") return 7;
+try { await first.ExecuteAsync("DELETE FROM items RETURNING id"); return 8; }
+catch (PostgresException e) { if (e.SqlState != "07005") return 9; }
+try { await first.QueryAsync("DELETE FROM items"); return 10; } catch (PostgresException e) {}
+try { await first.ExecuteAsync("DELETE FROM items WHERE id=$1"); return 11; }
+catch (PostgresException e) { if (e.SqlState != "07001") return 12; }
+try { await first.ExecuteAsync("DELETE FROM items; SELECT 1"); return 13; }
+catch (PostgresException e) { if (e.SqlState != "42601") return 14; }
+try { await first.ExecuteAsync("DELETE FROM items WHERE label=$1", ["a\0b"]); return 15; }
+catch (PostgresException e) { if (e.SqlState != "22023") return 16; }
+if (!first.IsOpen || first.ExecuteScalar("SELECT count(*) FROM items") != "1") return 17;
+
+try { await first.BeginTransactionAsync(canceled.Token); return 18; } catch (OperationCanceledException e) {}
+await using (var tx = await first.BeginTransactionAsync())
+{
+    try { await first.BeginTransactionAsync(); return 19; } catch (InvalidOperationException e) {}
+    await first.ExecuteAsync("UPDATE items SET label='committed'");
+    try { await tx.CommitAsync(canceled.Token); return 20; } catch (OperationCanceledException e) {}
+    await tx.CommitAsync();
+    try { await tx.RollbackAsync(); return 21; } catch (InvalidOperationException e) {}
+}
+try
+{
+    await using var rollback = await first.BeginTransactionAsync();
+    await first.ExecuteAsync("DELETE FROM items");
+    throw new InvalidOperationException("test unwind");
+}
+catch (InvalidOperationException e) {}
+if (await first.ExecuteScalarAsync("SELECT label FROM items") != "committed") return 22;
+await using (var tx = await first.BeginTransactionAsync())
+{
+    try { await first.ExecuteAsync("INSERT INTO items VALUES (7, 'private value')"); return 23; }
+    catch (PostgresException e)
+    {
+        if (e.SqlState != "23505" || e.Message.Contains("private value")) return 24;
+    }
+    try { await tx.CommitAsync(); return 25; }
+    catch (PostgresException e) { if (e.SqlState != "25P02") return 26; }
+}
+await using (var mixed = first.BeginTransaction())
+{
+    await first.ExecuteAsync("DELETE FROM items");
+    await mixed.RollbackAsync();
+}
+
+// Waiting for a lease never takes a compute worker. A synchronous return
+// must also wake queued asynchronous borrowers. Preserve admission order.
+var next = second.OpenAsync(10000);
+var last = third.OpenAsync(10000);
+await using var timeout = new PostgresConnection(config, 1);
+try { await timeout.OpenAsync(50); return 27; }
+catch (PostgresException e) { if (e.SqlState != "53300") return 28; }
+if (timeout.IsOpen || next.IsCompleted || last.IsCompleted) return 29;
+var source = new CancellationTokenSource();
+var waiting = timeout.OpenAsync(source.Token);
+await Task.Delay(30);
+source.Cancel();
+try { await waiting; return 30; } catch (OperationCanceledException e) {}
+if (timeout.IsOpen || PostgresConnection.ClearPool()) return 31;
+await first.CloseAsync();
+await next;
+if (!second.IsOpen || first.IsOpen || last.IsCompleted ||
+    await second.ExecuteScalarAsync("SELECT pg_backend_pid()") != pid ||
+    await second.ExecuteScalarAsync("SELECT to_regclass('pg_temp.items')") != null) return 32;
+second.Close();
+await last;
+if (third.ExecuteScalar("SELECT pg_backend_pid()") != pid) return 33;
+
+// Bound the wait list separately from the global task scheduler.
+var backlog = new Task[128];
+var release = new CancellationTokenSource();
+for (int i = 0; i < backlog.Length; i++)
+    backlog[i] = new PostgresConnection(config, 1).OpenAsync(release.Token);
+try { await timeout.OpenAsync(10000); return 34; }
+catch (PostgresException e)
+{
+    if (e.SqlState != "53300" || !e.Message.Contains("exhausted")) return 35;
+}
+release.Cancel();
+for (int i = 0; i < backlog.Length; i++)
+{
+    try { await backlog[i]; return 36; } catch (OperationCanceledException e) {}
+}
+
+// Hold a server lock, then observe an independent query waiting for it.
+// Cancel while that query is definitely in flight. A lost connection
+// must retire the lease and release the transaction's other lock.
+await using var observer = new PostgresConnection(config);
+await observer.OpenAsync();
+await observer.ExecuteScalarAsync("SELECT pg_advisory_lock(773541)");
+var interrupted = await third.BeginTransactionAsync();
+await third.ExecuteScalarAsync("SELECT pg_advisory_xact_lock(773542)");
+var stop = new CancellationTokenSource();
+var blocked = third.ExecuteScalarAsync("SELECT pg_advisory_xact_lock(773541)", stop.Token);
+if (!await Checks.WaitForLock(pid) || blocked.IsCompleted) return 37;
+try { third.Close(); return 38; } catch (InvalidOperationException e) {}
+try { third.Execute("DELETE FROM items"); return 39; } catch (InvalidOperationException e) {}
+try { await third.QueryAsync("SELECT 1"); return 40; } catch (InvalidOperationException e) {}
+stop.Cancel();
+try { await blocked; return 41; } catch (OperationCanceledException e) {}
+if (third.IsOpen) return 42;
+await interrupted.DisposeAsync();
+// A libpq 17+ client should interrupt the server before the blocker is
+// released. Legacy clients only disconnect and may need the lock released.
+if (args.Length == 0) await observer.ExecuteScalarAsync("SELECT pg_advisory_unlock(773541)");
+bool released = false;
+for (int i = 0; i < 200; i++)
+{
+    if (await observer.ExecuteScalarAsync("SELECT pg_try_advisory_xact_lock(773542)") == "t")
+    {
+        released = true;
+        break;
+    }
+    await Task.Delay(10);
+}
+if (!released) return 43;
+await observer.CloseAsync();
+await third.OpenAsync();
+if (await third.ExecuteScalarAsync("SELECT pg_backend_pid()") == pid) return 44;
+await using (var fresh = await third.BeginTransactionAsync())
+{
+    try { await interrupted.CommitAsync(); return 45; } catch (InvalidOperationException e) {}
+    fresh.Commit();
+}
+var rows = await third.QueryAsync("SELECT n, n + 1 FROM generate_series(1, 4096) AS i(n)");
+if (rows[4095, 1] != "4097" || table[0, 1] != label) return 46;
+try { await third.QueryAsync("SELECT i FROM generate_series(1,65537) AS g(i)"); return 47; }
+catch (PostgresException e) { if (e.SqlState != "54000" || third.IsOpen) return 48; }
+await third.OpenAsync();
+try { await third.ExecuteScalarAsync("SELECT repeat('x',8388609)"); return 49; }
+catch (PostgresException e) { if (e.SqlState != "54000" || third.IsOpen) return 50; }
+if (!PostgresConnection.ClearPool()) return 51;
+
+// A GC or parent job exit may abandon the task and its handle before I/O
+// completes. The reactor retains the session and frees it on completion.
+await Checks.Abandon();
+for (int i = 0; i < 200 && !PostgresConnection.ClearPool(); i++) await Task.Delay(10);
+if (!PostgresConnection.ClearPool()) return 52;
+Console.WriteLine("postgres async OK");
+return 0;
+
+static class Checks
+{
+    public static async Task<bool> WaitForLock(string pid)
+    {
+        await using var observer = new PostgresConnection("");
+        await observer.OpenAsync();
+        for (int i = 0; i < 200; i++)
+        {
+            var wait = await observer.ExecuteScalarAsync(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid=$1", new string[] { pid });
+            if (wait == "Lock") return true;
+            await Task.Delay(10);
+        }
+        return false;
+    }
+
+    public static async Task Abandon()
+    {
+        var db = new PostgresConnection("", 1);
+        await db.OpenAsync();
+        var ignored = db.ExecuteScalarAsync("SELECT pg_sleep(0.05)");
+    }
+}

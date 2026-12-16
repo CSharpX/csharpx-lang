@@ -1,4 +1,4 @@
-# Native loopback HTTP services
+# Native HTTP and HTTPS services
 
 [StoreApi](../examples/StoreApi/README.md) combines [persistent connections](#persistent-connections),
 [route handlers](routing.md) and [native SQLite](sqlite.md) in a local notes service.
@@ -26,8 +26,19 @@ handshake consume listener slots. Size the timeout and slot budget accordingly.
 
 [OrdersApi](../examples/OrdersApi/README.md) combines HTTPS, [request
 authentication](middleware.md) and [PostgreSQL transactions](postgres.md).
-The listener remains loopback-only. This preview has no client certificate
-authentication, live certificate rotation or HTTP/2.
+Both default overloads bind to `127.0.0.1`. The HTTPS-only overload
+`StartHttps(address, port, chainPath, keyPath)` accepts a literal IPv4 address,
+including `0.0.0.0` for all interfaces. Choose it explicitly. Plain HTTP always
+stays on loopback. Client certificates and HTTP/2 are unsupported.
+
+`ReloadCertificate(chainPath, keyPath)` loads a replacement context. A
+failure throws `HttpListenerException` and preserves the old context.
+Existing TLS sessions continue. `BeginDrain()` stops new work and retires
+pending reads while keeping response handles valid. `IsDraining` remains
+true until `Stop()`. `GetBufferedBytes()` reports the current listener
+buffer charge. `HttpListener.EnableShutdownSignals()` installs process-wide
+handlers and `HttpListener.IsShutdownRequested()` exposes a sticky flag.
+See [service operations](service-operations.md) for signal and lifetime details.
 
 ## Sequential example
 
@@ -68,7 +79,7 @@ raw path including any query. No URL decoding takes place.
 
 1. Construct `HttpListener`, set `TimeoutMilliseconds` if needed and call
    `Start(int port)`. A positive timeout defaults to 5,000 ms. `Port` and
-   `IsListening` are read-only. Only `127.0.0.1` can be bound.
+   `IsListening` are read-only. This overload binds `127.0.0.1`.
 2. `GetContext()` blocks until a complete request is available. A single
    deadline covers accepting a connection and reading its headers and body.
    Read `context.Request.HttpMethod`, `RawUrl`, `ContentType` and `Body`.
@@ -326,6 +337,6 @@ recovery measurements.
 - This preview is for local tools and tests. Other local processes may
   connect. Plain `Start` has no transport protection. Authentication requires
   explicit middleware. There is no general header API, streaming,
-  WebSockets or public network binding. Avoid serving
+  WebSockets or IPv6 binding. Avoid serving
   sensitive data or privileged operations. The API differs from the .NET
   `HttpListener` prefix, stream and asynchronous APIs.

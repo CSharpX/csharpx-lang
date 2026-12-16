@@ -132,6 +132,43 @@ impl Checker<'_> {
                 postgres(),
                 vec![string, Int, status(), strings()],
             )),
+            (crate::stdlib::POSTGRES, "Intrinsic.New") => {
+                Some((B::PostgresNew, postgres(), vec![]))
+            }
+            (crate::stdlib::POSTGRES, "Intrinsic.State") => {
+                Some((B::PostgresState, Int, vec![postgres()]))
+            }
+            (crate::stdlib::POSTGRES, "Intrinsic.Completed") => {
+                Some((B::PostgresCompleted, Type::Task(Box::new(Void)), vec![]))
+            }
+            (
+                crate::stdlib::POSTGRES,
+                "Intrinsic.Start" | "Intrinsic.Begin" | "Intrinsic.Execute" | "Intrinsic.Scalar"
+                | "Intrinsic.Query",
+            ) => {
+                let scope = Type::Class(crate::stdlib::POSTGRES_TRANSACTION.into());
+                let result = match name {
+                    "Intrinsic.Begin" => scope.clone(),
+                    "Intrinsic.Execute" => Int,
+                    "Intrinsic.Scalar" => Type::String,
+                    "Intrinsic.Query" => Type::Matrix(Box::new(Type::String)),
+                    _ => Void,
+                };
+                Some((
+                    B::PostgresAsync,
+                    Type::Task(Box::new(result)),
+                    vec![
+                        postgres(),
+                        Int,
+                        string,
+                        strings(),
+                        Int,
+                        Int,
+                        Type::Class(TOKEN.into()),
+                        scope,
+                    ],
+                ))
+            }
             (crate::stdlib::POSTGRES, "Intrinsic.Close") => {
                 Some((B::PostgresClose, Void, vec![postgres()]))
             }
@@ -200,7 +237,25 @@ impl Checker<'_> {
             (TOKEN_SOURCE, "Intrinsic.Cancel") => {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
-            (LISTENER, "Intrinsic.Listen") => Some((B::Listen, handle(), vec![Int; 7])),
+            (LISTENER, "Intrinsic.Listen") => Some((
+                B::Listen,
+                handle(),
+                vec![
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Type::String,
+                    Type::String,
+                    Type::String,
+                ],
+            )),
+            (LISTENER, "Intrinsic.Signal") => Some((B::ListenSignal, Bool, vec![Int])),
+            (LISTENER, "Intrinsic.BeginDrain") => Some((B::ListenDrain, Void, vec![handle()])),
+            (LISTENER, "Intrinsic.Buffered") => Some((B::ListenBuffered, Int, vec![handle()])),
             (LISTENER, "Intrinsic.EnableTls") => Some((
                 B::ListenTls,
                 Bool,
@@ -221,6 +276,13 @@ impl Checker<'_> {
             ("System.Net.HttpListenerRequest", "Intrinsic.Bearer") => {
                 Some((B::ListenBearer, Int, vec![string; 2]))
             }
+            (crate::stdlib::JWT, "Intrinsic.Verify") => {
+                Some((B::JwtVerify, Long, vec![string.clone(), string, strings()]))
+            }
+            (crate::stdlib::JWT, "Intrinsic.ValidText") => {
+                Some((B::JwtText, Int, vec![string, Int]))
+            }
+            (crate::stdlib::RATE_LIMIT, "Intrinsic.Now") => Some((B::RateClock, Long, vec![])),
             (LISTENER_RESPONSE, "Intrinsic.ReplyAsync") => Some((
                 B::ListenReplyAsync,
                 Type::Task(Box::new(Void)),

@@ -15,16 +15,34 @@ static void pg_unlock(void) { ReleaseSRWLockExclusive(&pg_mutex); }
 
 typedef struct pg_conn PgConn;
 typedef struct pg_result PgResult;
+typedef struct pg_cancel_conn PgCancel;
 typedef void (*PgNotice)(void *, const char *);
 
 enum { PG_OK = 0, PG_COMMAND = 1, PG_ROWS = 2, PG_SINGLE = 9 };
 enum { PG_IDLE = 0, PG_IN_TX = 2, PG_FAILED_TX = 3 };
-enum { PG_EXECUTE, PG_SCALAR, PG_QUERY, PG_BEGIN, PG_COMMIT, PG_ROLLBACK };
+enum { PG_EXECUTE, PG_SCALAR, PG_QUERY, PG_BEGIN, PG_COMMIT, PG_ROLLBACK, PG_OPEN, PG_CLOSE };
+enum { PG_CONNECTED = 1, PG_BUSY = 2, PG_TRANSACTION = 4 };
 enum { PG_MAX_POOL = 128, PG_MAX_CELLS = 65536, PG_BYTES = 8 * 1024 * 1024 };
+
+// Scheduler hooks are defined after tasks.c in postgres_async.c.
+static void pg_wake(void);
+static void pg_wake_waiters(void);
+static void pg_stop(void);
+static void pg_join(void);
 
 #define CSXX_PQ_API(F) \
     F(int, isthreadsafe, (void)) \
     F(PgConn *, connectdb, (const char *)) \
+    F(PgConn *, connectStart, (const char *)) \
+    F(int, connectPoll, (PgConn *)) \
+    F(int, socket, (const PgConn *)) \
+    F(int, setnonblocking, (PgConn *, int)) \
+    F(int, sendQuery, (PgConn *, const char *)) \
+    F(int, sendPrepare, (PgConn *, const char *, const char *, int, const unsigned int *)) \
+    F(int, sendDescribePrepared, (PgConn *, const char *)) \
+    F(int, flush, (PgConn *)) \
+    F(int, consumeInput, (PgConn *)) \
+    F(int, isBusy, (PgConn *)) \
     F(void, finish, (PgConn *)) \
     F(int, status, (const PgConn *)) \
     F(int, transactionStatus, (const PgConn *)) \
@@ -48,9 +66,18 @@ enum { PG_MAX_POOL = 128, PG_MAX_CELLS = 65536, PG_BYTES = 8 * 1024 * 1024 };
     F(char *, cmdStatus, (PgResult *)) \
     F(void, clear, (PgResult *))
 
+#define CSXX_PQ_CANCEL_API(F) \
+    F(PgCancel *, cancelCreate, (PgConn *)) \
+    F(int, cancelStart, (PgCancel *)) \
+    F(int, cancelPoll, (PgCancel *)) \
+    F(int, cancelSocket, (const PgCancel *)) \
+    F(void, cancelFinish, (PgCancel *))
+
 #define PG_FIELD(ret, name, args) ret (*name) args;
 static struct {
     CSXX_PQ_API(PG_FIELD)
+    CSXX_PQ_CANCEL_API(PG_FIELD)
+    int async_cancel;
 } pq;
 #undef PG_FIELD
 
@@ -83,6 +110,17 @@ static int pg_load(void) {
     }
     CSXX_PQ_API(PG_LOAD)
 #undef PG_LOAD
+    // PostgreSQL 17 introduced the nonblocking cancel protocol. Older
+    // clients can still cancel locally by retiring the session.
+    pq.async_cancel = 1;
+#define PG_OPTIONAL(ret, name, args) { \
+        PG_ADDR("PQ" #name); \
+        if (!addr) pq.async_cancel = 0; \
+        memcpy(&pq.name, &addr, sizeof addr); \
+    }
+    CSXX_PQ_CANCEL_API(PG_OPTIONAL)
+#undef PG_OPTIONAL
+#undef CSXX_PQ_CANCEL_API
 #undef PG_ADDR
 #undef CSXX_PQ_API
     if (!pq.isthreadsafe()) goto invalid;
@@ -103,20 +141,27 @@ typedef struct {
     uint64_t class_tag;
     PgConn *db;
     int pooled, broken;
+    atomic_int owners, state;
 } PostgresHandle;
 
 _Static_assert(offsetof(PostgresHandle, db) == offsetof(Instance, data), "PostgreSQL handle ABI mismatch");
 
 typedef struct {
+    const char *message;
+    char state[6];
+} PgError;
+
+typedef struct {
     int32_t *status; // Affected rows and an unusable-connection flag.
     Text **output;   // Scalar or diagnostic, then SQLSTATE on failure.
+    PgError *native; // The reactor never allocates into a managed heap.
 } PgCall;
 
 static PgCall pg_call(Array *status, Array *output) {
     if (!status || status->length != 2 || status->stride != sizeof(int32_t) ||
         !output || output->length != 2 || output->stride != sizeof(Text *))
         FAIL("invalid PostgreSQL result slots");
-    PgCall call = {(int32_t *)status->data, (Text **)output->data};
+    PgCall call = {(int32_t *)status->data, (Text **)output->data, NULL};
     call.status[0] = call.status[1] = 0;
     call.output[0] = call.output[1] = NULL;
     return call;
@@ -130,6 +175,11 @@ static void pg_ignore_notice(void *context, const char *message) {
 }
 
 static void pg_error(PgCall call, const char *state, const char *message) {
+    if (call.native) {
+        call.native->message = message;
+        memcpy(call.native->state, state, 5);
+        return;
+    }
     call.output[0] = csxx_string(message, (int32_t)strlen(message));
     call.output[1] = csxx_string(state, 5);
 }
@@ -149,25 +199,32 @@ static void pg_failure(PgCall call, PgResult *result) {
 // calls occur outside the mutex. An exhausted pool rejects a borrower instead
 // of parking a worker that another lease may need to finish.
 static struct {
-    int capacity, total, idle, clearing;
+    int capacity, total, idle, clearing, waiting;
     char key[65536];
     PgConn *sessions[PG_MAX_POOL];
 } pg_pool;
 
-static void pg_drop(PgConn *db, int pooled) {
-    if (db) pq.finish(db);
-    if (!pooled) return;
+static void pg_release_slot(PgConn *db) {
     pg_lock();
-    if (--pg_pool.total == 0 && !pg_pool.clearing) {
+    if (db) pg_pool.sessions[pg_pool.idle++] = db;
+    else --pg_pool.total;
+    int wake = pg_pool.waiting;
+    if (!pg_pool.total && !pg_pool.clearing && !wake) {
         pg_pool.capacity = 0;
         memset(pg_pool.key, 0, sizeof pg_pool.key);
     }
     pg_unlock();
+    if (wake) pg_wake_waiters();
+}
+
+static void pg_drop(PgConn *db, int pooled) {
+    if (db) pq.finish(db);
+    if (pooled) pg_release_slot(NULL);
 }
 
 int32_t csxx_postgres_clear_pool(void) {
     pg_lock();
-    if (pg_pool.clearing || pg_pool.total != pg_pool.idle) {
+    if (pg_pool.clearing || pg_pool.waiting || pg_pool.total != pg_pool.idle) {
         pg_unlock();
         return 0;
     }
@@ -185,43 +242,79 @@ static int pg_utf8(PgConn *db) {
     return encoding && !strcmp(encoding, "UTF8");
 }
 
-void *csxx_postgres_open(void *configuration, int32_t capacity, void *status, void *output, uint64_t tag) {
-    PgCall call = pg_call(status, output);
-    Text *config = configuration;
+static int pg_validate_config(PgCall call, Text *config, int capacity) {
     if (!config || capacity < 0 || capacity > PG_MAX_POOL) FAIL("invalid PostgreSQL open");
     if (config->bytes >= (int32_t)sizeof pg_pool.key || memchr(config->data, 0, (size_t)config->bytes)) {
         pg_error(call, "22023", "Expected a connection string under 64 KiB with no NUL.");
-        return NULL;
+        return 0;
     }
-    PgConn *db = NULL;
+    return 1;
+}
+
+// Return 1 for a reservation, -1 for a queued asynchronous borrower,
+// and zero for an error. The reactor presents queued borrowers in FIFO order.
+static int pg_acquire(PgCall call, const char *config, int capacity, PgConn **session, int *waiting) {
     pg_lock();
     if (!pg_load()) {
         pg_unlock();
         pg_error(call, "08001", "Cannot load thread-safe libpq. Set CSXX_LIBPQ to its absolute path.");
-        return NULL;
+        return 0;
     }
     if (capacity) {
         if (pg_pool.clearing || (pg_pool.capacity && (pg_pool.capacity != capacity ||
-            strcmp(config->data, pg_pool.key)))) {
+            strcmp(config, pg_pool.key)))) {
             pg_unlock();
             pg_error(call, "55000", "Clear the idle PostgreSQL pool before reconfiguring it.");
-            return NULL;
+            return 0;
         }
-        if (pg_pool.idle) {
-            db = pg_pool.sessions[--pg_pool.idle];
-        } else if (pg_pool.total == capacity) {
+        if ((!pg_pool.idle && pg_pool.total == capacity) ||
+            (pg_pool.waiting && (!waiting || !*waiting))) {
+            if (waiting && (*waiting || pg_pool.waiting < PG_MAX_POOL)) {
+                if (!*waiting) ++pg_pool.waiting;
+                *waiting = 1;
+                pg_unlock();
+                return -1;
+            }
             pg_unlock();
             pg_error(call, "53300", "PostgreSQL connection pool exhausted.");
-            return NULL;
+            return 0;
+        }
+        if (waiting && *waiting) {
+            *waiting = 0;
+            --pg_pool.waiting;
+        }
+        if (pg_pool.idle) {
+            *session = pg_pool.sessions[--pg_pool.idle];
         } else {
             if (!pg_pool.capacity) {
                 pg_pool.capacity = capacity;
-                memcpy(pg_pool.key, config->data, (size_t)config->bytes + 1);
+                strcpy(pg_pool.key, config);
             }
             pg_pool.total++;
         }
     }
     pg_unlock();
+    return 1;
+}
+
+void *csxx_postgres_new(uint64_t tag) {
+    PostgresHandle *h = allocate(sizeof *h, GC_POSTGRES);
+    h->class_tag = tag;
+    atomic_init(&h->owners, 1);
+    atomic_init(&h->state, 0);
+    return h;
+}
+
+int32_t csxx_postgres_state(PostgresHandle *h) {
+    return h ? atomic_load_explicit(&h->state, memory_order_acquire) : 0;
+}
+
+void *csxx_postgres_open(void *configuration, int32_t capacity, void *status, void *output, uint64_t tag) {
+    PgCall call = pg_call(status, output);
+    Text *config = configuration;
+    PgConn *db = NULL;
+    if (!pg_validate_config(call, config, capacity) ||
+        !pg_acquire(call, config->data, capacity, &db, NULL)) return NULL;
     if (!db) {
         db = pq.connectdb(config->data);
         if (db) pq.setNoticeProcessor(db, pg_ignore_notice, NULL);
@@ -231,19 +324,19 @@ void *csxx_postgres_open(void *configuration, int32_t capacity, void *status, vo
         pg_error(call, "08001", "Could not open a UTF-8 PostgreSQL connection.");
         return NULL;
     }
-    PostgresHandle *handle = allocate(sizeof *handle, GC_POSTGRES);
-    handle->class_tag = tag;
+    PostgresHandle *handle = csxx_postgres_new(tag);
     handle->db = db;
     handle->pooled = capacity;
+    atomic_store(&handle->state, PG_CONNECTED);
     return handle;
 }
 
 // A forgotten lease is dropped, never handed directly to a new borrower.
 static void postgres_discard(void *value) {
     PostgresHandle *h = value;
-    if (h && h->object.kind == GC_POSTGRES && h->db) {
-        pg_drop(h->db, h->pooled);
-        h->db = NULL;
+    if (atomic_fetch_sub_explicit(&h->owners, 1, memory_order_acq_rel) == 1) {
+        if (h->db) pg_drop(h->db, h->pooled);
+        free(h);
     }
 }
 
@@ -259,16 +352,15 @@ void csxx_postgres_close(void *value) {
     PostgresHandle *h = value;
     if (!h || h->object.kind != GC_POSTGRES || !h->db) return;
     PgConn *db = h->db;
+    h->db = NULL;
+    atomic_store(&h->state, 0);
     if (!h->pooled || h->broken || pq.status(db) != PG_OK ||
         (pq.transactionStatus(db) != PG_IDLE && !pg_reset(db, "ROLLBACK")) ||
         !pg_reset(db, "DISCARD ALL")) {
-        postgres_discard(h);
+        pg_drop(db, h->pooled);
         return;
     }
-    h->db = NULL;
-    pg_lock();
-    pg_pool.sessions[pg_pool.idle++] = db;
-    pg_unlock();
+    pg_release_slot(db);
 }
 
 static void pg_control(PgCall call, PgConn *db, int mode) {
@@ -314,7 +406,7 @@ static int pg_statement(const char *sql) {
 
 // Use the unnamed statement, replaced on the next preparation. Describe it
 // before executing so a method/shape mismatch cannot commit a mutation.
-static int pg_prepare(PgCall call, PgConn *db, Text *sql, Array *args, int mode) {
+static int pg_validate(PgCall call, Text *sql, Array *args) {
     if (sql->bytes > 1024 * 1024 || memchr(sql->data, 0, (size_t)sql->bytes) ||
         !pg_statement(sql->data)) {
         pg_error(call, "22023", "Expected one supported statement under 1 MiB starting with a keyword.");
@@ -334,6 +426,18 @@ static int pg_prepare(PgCall call, PgConn *db, Text *sql, Array *args, int mode)
         }
         remaining -= arg->bytes;
     }
+    return 1;
+}
+
+static void pg_described(PgCall call, PgResult *result, int count, int mode) {
+    if (pq.nparams(result) != count)
+        pg_error(call, "07001", "Incorrect PostgreSQL parameter count.");
+    else if ((mode == PG_EXECUTE) != (pq.nfields(result) == 0))
+        pg_error(call, "07005", "Use Execute for commands or ExecuteScalar and Query for rows.");
+}
+
+static int pg_prepare(PgCall call, PgConn *db, Text *sql, Array *args, int mode) {
+    if (!pg_validate(call, sql, args)) return 0;
     PgResult *result = pq.prepare(db, "", sql->data, 0, NULL);
     if (result && pq.resultStatus(result) == PG_COMMAND) {
         pq.clear(result);
@@ -341,11 +445,7 @@ static int pg_prepare(PgCall call, PgConn *db, Text *sql, Array *args, int mode)
     }
     if (!result || pq.resultStatus(result) != PG_COMMAND) {
         pg_failure(call, result);
-    } else if (pq.nparams(result) != args->length) {
-        pg_error(call, "07001", "Incorrect PostgreSQL parameter count.");
-    } else if ((mode == PG_EXECUTE) != (pq.nfields(result) == 0)) {
-        pg_error(call, "07005", "Use Execute for commands or ExecuteScalar and Query for rows.");
-    }
+    } else pg_described(call, result, args->length, mode);
     if (result) pq.clear(result);
     return !call.output[1];
 }
@@ -473,5 +573,7 @@ void *csxx_postgres_run(void *value, void *command, void *parameters, int32_t mo
         if (!call.output[1]) pg_failure(call, NULL);
     }
     h->broken = call.status[1];
+    int tx = pq.transactionStatus(h->db);
+    atomic_store(&h->state, PG_CONNECTED | ((tx == PG_IN_TX || tx == PG_FAILED_TX) ? PG_TRANSACTION : 0));
     return matrix;
 }

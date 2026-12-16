@@ -46,9 +46,9 @@ the JSON string `"Hello Ada!"`. Stop it with Ctrl+C.
 To distribute just the library, use the [source package commands](packages.md).
 
 ```sh
-csxx pack examples/CSharpX.Routing --version 0.27.0-alpha.1 --output packages
+csxx pack examples/CSharpX.Routing --version 0.28.0-alpha.1 --output packages
 csxx new AnotherApp
-csxx add packages/CSharpX.Routing.0.27.0-alpha.1.csxxpkg --project AnotherApp
+csxx add packages/CSharpX.Routing.0.28.0-alpha.1.csxxpkg --project AnotherApp
 ```
 
 ## Selecting an endpoint
@@ -124,7 +124,8 @@ outstanding accepts, application jobs and any nested operations.
 
 See [authentication, middleware and request logs](middleware.md) to
 protect routes with a bearer token, run filters and record JSON response
-events. The [listener](http-server.md) supports HTTPS on IPv4 loopback.
+events. The [listener](http-server.md) defaults to IPv4 loopback. See [service operations](service-operations.md)
+for explicit HTTPS binding, `RouteServer.BeginDrain()` and `GetMetricsJson()`.
 Public network binding, streaming and automatic model binding remain
 unsupported. A handler or filter that blocks before returning its task can
 delay all other slots. Limit request sizes and concurrent work according

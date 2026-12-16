@@ -21,6 +21,7 @@ FILES = (
     "IO.txt",
     "Http.txt",
     "Sqlite.txt",
+    "Postgres.txt",
     "Json.txt",
     "Tasks.txt",
     "Functional.txt",

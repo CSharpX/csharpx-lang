@@ -74,6 +74,7 @@ static class Notes
         {
             using var db = new SqliteConnection(path);
             db.BusyTimeoutMilliseconds = 1000;
+            db.CacheStatements = true;
             while (true)
             {
                 if (!keys.TryRead(out var id))
@@ -150,6 +151,7 @@ static class Notes
             // resumes on another thread. No handle crosses a heap boundary.
             using var db = new SqliteConnection(path);
             db.BusyTimeoutMilliseconds = 1000;
+            db.CacheStatements = true;
             var results = new long[16];
             while (true)
             {

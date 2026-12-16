@@ -7,7 +7,7 @@
 #include <curl/curl.h>
 #endif
 
-enum { HTTP_BODY_LIMIT = 8 * 1024 * 1024, HTTP_TOKEN_INTERVAL_MS = 10 };
+enum { HTTP_BODY_LIMIT = 8 * 1024 * 1024, HTTP_TOKEN_INTERVAL_MS = 10, HTTP_JWT_LIMIT = 8192 };
 static const char http_too_large[] = "HTTP response exceeds the 8 MiB limit.";
 static const char http_timeout[] = "HTTP request timed out.";
 static const char http_bad_url[] = "Expected an absolute HTTP or HTTPS URL without credentials.";
@@ -99,10 +99,26 @@ static int http_literal_loopback(const char *url) {
     return !*p || *p == '/' || *p == '?' || *p == '#';
 }
 
+// Allow the larger RS256 wire format independently of the shared secret
+// limit. Only the receiving service can authenticate the signed contents.
+static int http_compact_jwt(const Text *token) {
+    if (token->bytes <= 256 || token->bytes > HTTP_JWT_LIMIT || !c_string(token)) return 0;
+    const char *p = token->data;
+    for (int i = 0; i < 3; i++) {
+        size_t n = strspn(p, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_");
+        if (!n || n % 4 == 1) return 0;
+        p += n;
+        if (i == 2) return !*p && n >= 342 && n <= 683;
+        if (*p++ != '.') return 0;
+    }
+    return 0;
+}
+
 static const char *http_validate(HttpTransfer *t) {
     if (!http_valid_url(t->url)) return http_bad_url;
     if (t->bearer) {
-        if (!valid_bearer_token(t->bearer)) return "Invalid bearer token.";
+        if (!valid_bearer_token(t->bearer) && !http_compact_jwt(t->bearer))
+            return "Invalid bearer token.";
         if (!http_prefix(t->url->data, "https://") && !http_literal_loopback(t->url->data))
             return "Bearer requests require HTTPS or the literal HTTP loopback address.";
     }
@@ -435,7 +451,7 @@ static void http_begin(HttpTransfer *t, int timeout) {
     if (t->bearer) {
         if (http_literal_loopback(t->url->data)) HTTP_SET(CURLOPT_NOPROXY, "127.0.0.1");
         HTTP_SET(CURLOPT_HEADEROPT, (long)CURLHEADER_SEPARATE);
-        char header[sizeof "Authorization: Bearer " + 256];
+        char header[sizeof "Authorization: Bearer " + HTTP_JWT_LIMIT];
         snprintf(header, sizeof header, "Authorization: Bearer %s", t->bearer->data);
         struct curl_slist *headers = curl_slist_append(t->headers, header);
         if (!headers) {

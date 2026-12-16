@@ -8,6 +8,7 @@ namespace CSharpX.Routing;
 internal sealed class Endpoint
 {
     public string Method;
+    public string Scope;
     public Func<RouteRequest, Task<RouteResult>> Handler;
     public int Priority;
     public string Literal;
@@ -83,6 +84,12 @@ public sealed class Router
     private List<Endpoint> endpoints;
     private List<RouteMiddleware> middleware;
     private string bearerToken;
+    private JwtBearer jwt;
+    private HttpRateLimit limit;
+    public long RequestCount { get; private set; }
+    public long UnauthorizedCount { get; private set; }
+    public long ForbiddenCount { get; private set; }
+    public long RateLimitedCount { get; private set; }
     internal bool LogRequests { get; private set; }
 
     public Router() { endpoints = new List<Endpoint>(); }
@@ -91,9 +98,22 @@ public sealed class Router
     {
         if (!HttpListenerRequest.IsValidBearerToken(token))
             throw new ArgumentException("Expected a 32 to 256 character bearer token.");
-        if (bearerToken != null)
+        if (bearerToken != null || jwt != null)
             throw new InvalidOperationException("Bearer authentication is already configured.");
         bearerToken = token;
+    }
+
+    public void UseJwtBearer(string publicKeyPem, string issuer, string audience)
+    {
+        if (bearerToken != null || jwt != null)
+            throw new InvalidOperationException("Bearer authentication is already configured.");
+        jwt = new JwtBearer(publicKeyPem, issuer, audience);
+    }
+
+    public void UseRateLimit(int maxRequests, int windowMilliseconds)
+    {
+        if (limit != null) throw new InvalidOperationException("Rate limiting is already configured.");
+        limit = new HttpRateLimit(maxRequests, windowMilliseconds);
     }
 
     public void UseRequestLogging() { LogRequests = true; }
@@ -114,25 +134,55 @@ public sealed class Router
         finally { next.Expire(); }
     }
 
-    private void Map(string method, string template, Func<RouteRequest, Task<RouteResult>> handler)
+    private void Map(string method, string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
     {
         var entry = new Endpoint(method, template, handler);
+        entry.Scope = scope;
         foreach (var other in endpoints)
             if (entry.SameRoute(other)) throw new ArgumentException("Duplicate route for this method.");
         endpoints.Add(entry);
     }
 
+    private void MapScoped(string method, string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+    {
+        if (jwt == null) throw new InvalidOperationException("Configure JWT authentication before mapping a scoped route.");
+        if (!JwtBearer.IsValidScope(scope)) throw new ArgumentException("Expected one valid permission scope.");
+        Map(method, template, scope, handler);
+    }
+
     public void MapGet(string template, Func<RouteRequest, Task<RouteResult>> handler)
-        => Map("GET", template, handler);
+        => Map("GET", template, null, handler);
 
     public void MapPost(string template, Func<RouteRequest, Task<RouteResult>> handler)
-        => Map("POST", template, handler);
+        => Map("POST", template, null, handler);
 
     public void MapPut(string template, Func<RouteRequest, Task<RouteResult>> handler)
-        => Map("PUT", template, handler);
+        => Map("PUT", template, null, handler);
 
     public void MapDelete(string template, Func<RouteRequest, Task<RouteResult>> handler)
-        => Map("DELETE", template, handler);
+        => Map("DELETE", template, null, handler);
+
+    public void MapGet(string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+        => MapScoped("GET", template, scope, handler);
+
+    public void MapPost(string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+        => MapScoped("POST", template, scope, handler);
+
+    public void MapPut(string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+        => MapScoped("PUT", template, scope, handler);
+
+    public void MapDelete(string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+        => MapScoped("DELETE", template, scope, handler);
+
+    private Task<RouteResult> Run(RouteRequest request, Endpoint match)
+    {
+        if (match.Scope != null && !request.HasScope(match.Scope))
+        {
+            ForbiddenCount++;
+            return RouteResult.JsonAsync(403, "{\"error\":\"forbidden\"}");
+        }
+        return Invoke(request, match.Handler, 0);
+    }
 
     private static Task<RouteResult> BadTarget()
         => RouteResult.JsonAsync(400, "{\"error\":\"invalid request target\"}");
@@ -142,10 +192,22 @@ public sealed class Router
 
     public Task<RouteResult> DispatchAsync(string method, string target, string body, string authorization)
     {
-        // Authenticate before resolving routes. Keep credentials out of
-        // handler inputs, including captured middleware and worker arguments.
-        if (bearerToken != null && !HttpListenerRequest.MatchesBearerToken(authorization, bearerToken))
+        RequestCount++;
+        if (limit != null && !limit.TryAcquire())
+        {
+            RateLimitedCount++;
+            return RouteResult.JsonAsync(429, "{\"error\":\"too many requests\"}");
+        }
+        // Authenticate once on the owner before resolving routes. Keep the
+        // compact token out of middleware, handler inputs and worker heaps.
+        JwtIdentity identity = null;
+        if (jwt != null) identity = jwt.Authenticate(authorization);
+        if ((jwt != null && identity == null) ||
+            (bearerToken != null && !HttpListenerRequest.MatchesBearerToken(authorization, bearerToken)))
+        {
+            UnauthorizedCount++;
             return RouteResult.JsonAsync(401, "{\"error\":\"unauthorized\"}");
+        }
         if (target == null || target.Length == 0 || target.Contains("#") || target.Contains(" "))
             return BadTarget();
         string path = target;
@@ -157,7 +219,7 @@ public sealed class Router
             path = parts[0];
             query = parts[1];
         }
-        var request = new RouteRequest(method, path, body);
+        var request = new RouteRequest(method, path, body, identity);
         if (query != null && !request.ParseQuery(query)) return BadTarget();
 
         // An exact literal always wins. A verb mismatch must still collect
@@ -166,7 +228,7 @@ public sealed class Router
         {
             if (exact.Literal == path && exact.Method == method)
             {
-                return Invoke(request, exact.Handler, 0);
+                return Run(request, exact);
             }
         }
         var segments = path.Split("/");
@@ -210,6 +272,6 @@ public sealed class Router
         }
         for (int i = 1; i < segments.Length; i++)
             if (match.Names[i] != null) request.Bind(match.Names[i], segments[i]);
-        return Invoke(request, match.Handler, 0);
+        return Run(request, match);
     }
 }

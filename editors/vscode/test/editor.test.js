@@ -239,13 +239,13 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     const response = ['StatusCode', 'Body', 'IsSuccessStatusCode', 'EnsureSuccessStatusCode'];
     assert.deepEqual(labels('HttpClie'), []);
     assert.deepEqual(labels('System.Net.'), ['Http', 'HttpListener', 'HttpListenerContext', 'HttpListenerRequest',
-        'HttpListenerResponse', 'HttpListenerException']);
+        'HttpListenerResponse', 'HttpListenerException', 'JwtBearer', 'JwtIdentity', 'HttpRateLimit']);
     assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
     assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post', 'Put', 'Delete']);
     assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
     assert.deepEqual(labels(source + 'client.'), ['TimeoutMilliseconds', 'Get', 'Post', 'Send', 'GetAsync', 'PostAsync', 'PutAsync', 'DeleteAsync', 'SendAsync']);
     assert.deepEqual(labels(source + 'HttpClient.'), []);
-    assert.deepEqual(labels(source + 'request.'), ['Method', 'RequestUri', 'Content']);
+    assert.deepEqual(labels(source + 'request.'), ['Method', 'RequestUri', 'Content', 'BearerToken']);
     assert.deepEqual(labels(source + 'request.Content.'), ['Body', 'MediaType']);
     assert.deepEqual(labels(source + 'request.Method.'), ['Method']);
     assert.deepEqual(labels(source + 'HttpMethod.Get.'), ['Method']);
@@ -324,15 +324,25 @@ test('listener completion and navigation follow request and response types witho
     }
     assert.deepEqual(labels(prefix + 'listener.'),
         ['Port', 'IsListening', 'TimeoutMilliseconds', 'KeepAlive', 'MaxConnections',
-            'KeepAliveTimeoutMilliseconds', 'MaxRequestsPerConnection', 'MaxRequestBodyBytes', 'MaxBufferedBytes', 'ListenBacklog', 'Start', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
+            'KeepAliveTimeoutMilliseconds', 'MaxRequestsPerConnection', 'MaxRequestBodyBytes', 'MaxBufferedBytes',
+            'ListenBacklog', 'IsSecure', 'IsDraining', 'Start', 'StartHttps', 'ReloadCertificate', 'BeginDrain',
+            'GetBufferedBytes', 'GetContext', 'GetContextAsync', 'Stop', 'Close', 'Dispose']);
+    assert.deepEqual(labels(prefix + 'HttpListener.'), ['EnableShutdownSignals', 'IsShutdownRequested']);
+    assert.deepEqual(labels(prefix + 'HttpListenerRequest.'), ['IsValidBearerToken', 'MatchesBearerToken']);
     assert.deepEqual(labels(prefix + 'context.'), ['Request', 'Response']);
-    assert.deepEqual(labels(prefix + 'context.Request.'), ['HttpMethod', 'RawUrl', 'Body', 'ContentType', 'KeepAlive']);
+    assert.deepEqual(labels(prefix + 'context.Request.'),
+        ['HttpMethod', 'RawUrl', 'Authorization', 'IsSecureConnection', 'Body', 'ContentType', 'KeepAlive']);
     assert.deepEqual(labels(prefix + 'listener.GetContext().Response.'), ['StatusCode', 'ContentType', 'KeepAlive', 'AddHeader', 'Close', 'CloseAsync']);
     assert.deepEqual(labels('new System.Net.HttpListener().GetContext().Request.RawUrl.'), stringMembers);
     assert.deepEqual(labels(prefix + 'try {} catch (HttpListenerException error) { error.'), ['Message']);
     for (const [expr, expected] of [
         ['new HttpListener()', 'HttpListener()'],
         ['listener.Start(0)', 'void Start(int port)'],
+        ['listener.StartHttps(0, chain, key)', 'void StartHttps(int port, string certificateChainFile, string privateKeyFile)'],
+        ['listener.StartHttps(address, 0, chain, key)', 'void StartHttps(string address, int port, string certificateChainFile, string privateKeyFile)'],
+        ['listener.ReloadCertificate(chain, key)', 'void ReloadCertificate(string certificateChainFile, string privateKeyFile)'],
+        ['listener.BeginDrain()', 'void BeginDrain()'],
+        ['listener.GetBufferedBytes()', 'int GetBufferedBytes()'],
         ['listener.GetContext()', 'HttpListenerContext GetContext()'],
         ['context.Response.Close("ok")', 'void Close(string body)'],
         ['listener.GetContextAsync()', 'Task<HttpListenerContext> GetContextAsync()'],
@@ -353,6 +363,20 @@ test('listener completion and navigation follow request and response types witho
         const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
         assert.ok(line.includes(expected), line);
     }
+});
+
+test('JWT identity is returned by Authenticate and rate limits expose TryAcquire', async () => {
+    const prefix = 'using System.Net; var auth = new JwtBearer(pem, issuer, audience); ';
+    assert.deepEqual(labels(prefix + 'new Jwt'), ['JwtBearer']);
+    assert.deepEqual(labels(prefix + 'JwtBearer.'), ['IsValidScope']);
+    assert.deepEqual(labels(prefix + 'auth.'), ['Authenticate']);
+    assert.deepEqual(labels(prefix + 'auth.Authenticate(header).'), ['Subject', 'HasScope']);
+    assert.deepEqual(labels(prefix + 'new HttpRateLimit(10, 1000).'), ['TryAcquire']);
+    const code = prefix + 'var identity = auth.Authenticate(header); if (identity != null) identity.HasScope(scope)';
+    const info = signatureHelp(code, code.length - 1);
+    assert.equal(info.signatures[info.activeSignature].label, 'bool HasScope(string scope)');
+    const target = await location(definition(code, code.indexOf('HasScope')), code, 'Program.csxx');
+    assert.equal(path.basename(target.file), 'Http.txt');
 });
 
 test('JSON chains infer object entries, array elements, out variables and typed deserialization', () => {
@@ -1840,7 +1864,7 @@ test('async listener and channel completion follow awaited and constructed types
 test('SQLite member types, signatures and definition targets', async () => {
     const prefix = 'using System.Data.Sqlite; using var db = new SqliteConnection("test.db"); ';
     assert.deepEqual(labels('System.Data.Sqlite.'), ['SqliteConnection', 'SqliteException']);
-    assert.deepEqual(labels(prefix + 'db.'), ['BusyTimeoutMilliseconds', 'IsOpen', 'LastInsertRowId',
+    assert.deepEqual(labels(prefix + 'db.'), ['BusyTimeoutMilliseconds', 'CacheStatements', 'IsOpen', 'LastInsertRowId',
         'Open', 'Close', 'Dispose', 'Execute', 'ExecuteScalar', 'Query']);
     assert.deepEqual(labels(prefix + 'db.ExecuteScalar(sql).'), stringMembers);
     assert.deepEqual(labels(prefix + 'db.Query(sql).'), arrayMembers);
@@ -1850,6 +1874,46 @@ test('SQLite member types, signatures and definition targets', async () => {
     const symbol = definition(code, code.indexOf('Execute'));
     const target = await location(symbol, code, 'Program.csxx');
     assert.equal(path.basename(target.file), 'Sqlite.txt');
+});
+
+test('PostgreSQL connections, awaited queries and transactions resolve to the matching overload', async () => {
+    const prefix = [
+        'using System.Data.Postgres; using System.Threading;',
+        'CancellationToken token = source.Token; string[] values = args;',
+        'await using var db = new PostgresConnection(dsn, 8);',
+        'await using var tx = await db.BeginTransactionAsync(token); '
+    ].join('\n');
+    assert.deepEqual(labels(prefix + 'new Postgres'), ['PostgresConnection', 'PostgresException']);
+    assert.deepEqual(labels(prefix + 'await using Postgres'), ['PostgresConnection', 'PostgresTransaction']);
+    assert.deepEqual(labels(prefix + 'PostgresConnection.'), ['ClearPool']);
+    assert.deepEqual(labels(prefix + 'db.'), ['IsOpen', 'Open', 'OpenAsync', 'Close', 'CloseAsync', 'Dispose',
+        'DisposeAsync', 'BeginTransaction', 'BeginTransactionAsync', 'Execute', 'ExecuteScalar', 'Query',
+        'ExecuteAsync', 'ExecuteScalarAsync', 'QueryAsync']);
+    assert.deepEqual(labels(prefix + 'db.Query(sql).'), arrayMembers);
+    assert.deepEqual(labels(prefix + '(await db.QueryAsync(sql, token)).'), arrayMembers);
+    assert.deepEqual(labels(prefix + '(await db.ExecuteScalarAsync(sql)).'), stringMembers);
+    assert.deepEqual(labels(prefix + 'tx.'),
+        ['Commit', 'Rollback', 'Dispose', 'CommitAsync', 'RollbackAsync', 'DisposeAsync']);
+    assert.deepEqual(labels(prefix + 'try {} catch (PostgresException e) { e.'), ['SqlState', 'Message']);
+    for (const [call, signature] of [
+        ['db.OpenAsync(500)', 'Task OpenAsync(int timeout)'],
+        ['db.OpenAsync(token)', 'Task OpenAsync(CancellationToken token)'],
+        ['db.OpenAsync(500, token)', 'Task OpenAsync(int timeout, CancellationToken token)'],
+        ['db.QueryAsync(sql, values)', 'Task<string[,]> QueryAsync(string sql, string[] parameters)'],
+        ['db.QueryAsync(sql, token)', 'Task<string[,]> QueryAsync(string sql, CancellationToken token)'],
+        ['db.QueryAsync(sql, values, token)', 'Task<string[,]> QueryAsync(string sql, string[] parameters, CancellationToken token)'],
+        ['tx.CommitAsync(token)', 'Task CommitAsync(CancellationToken token)'],
+        ['tx.RollbackAsync()', 'Task RollbackAsync()']
+    ]) {
+        const code = prefix + call;
+        const info = signatureHelp(code, code.length - 1);
+        assert.equal(info.signatures[info.activeSignature].label, signature);
+        const symbol = definition(code, prefix.length + call.indexOf('.') + 1);
+        const target = await location(symbol, code, 'Program.csxx');
+        assert.equal(path.basename(target.file), 'Postgres.txt');
+        const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
+        assert.ok(line.includes(signature), line);
+    }
 });
 
 test('unsigned literal widths drive hover, definitions and overload hints without JS rounding', async () => {

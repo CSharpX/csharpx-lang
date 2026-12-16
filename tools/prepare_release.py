@@ -24,6 +24,7 @@ def verify_sdk(path, host):
                      "examples/OrdersApi/Program.csxx", "examples/OrdersApi/Orders.csxx",
                      "examples/OrdersApi/README.md", "examples/OrdersApi/OrdersApi.csxxproj",
                      "examples/CSharpX.Routing/RouteNext.csxx", "stdlib/Postgres.csxx",
+                     "stdlib/Jwt.csxx", "docs/service-operations.md",
                      "docs/postgres.md", "docs/middleware.md", "docs/latency.md",
                      "examples/StoreApi/Program.csxx", "examples/StoreApi/Notes.csxx",
                      "examples/PacketEditor/Program.csxx", "docs/gc-profile.md",

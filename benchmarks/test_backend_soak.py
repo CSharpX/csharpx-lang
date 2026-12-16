@@ -174,6 +174,91 @@ class Validation(unittest.TestCase):
         with self.assertRaisesRegex(soak.Failure, "Status mix"):
             soak.metrics(latency, statuses, 2, clients=2, waves=2)
 
+    def test_window_preserves_a_clustered_tail_and_separates_client_gaps(self):
+        def rows(start, n):
+            return [(200, 5, start + 10_000 * i, start + 10_000 * i + 5_000) for i in range(n)]
+
+        window = soak.Window(11)
+        first, other = rows(1_000, 8), rows(4_000, 8)
+        other[7] = (400, 100_001, 74_000, 100_075_000)
+        first.extend(rows(100_095_000, 2))
+        window.record([first, other], 0, 0.12, 0.10)
+        for _ in range(9):
+            window.record([rows(1_000, 10), rows(4_000, 8)], 0, 0.01, 0.10)
+        result = window.finish(2, 20)
+        self.assertEqual((result["first_wave"], result["last_wave"]), (11, 20))
+        self.assertEqual(result["requests"], 180)
+        self.assertEqual(result["p99_us"], 5)
+        self.assertEqual((result["max_us"], result["over_100ms"], result["slow_waves"]), (101_000, 1, 1))
+        self.assertEqual(result["phases"]["invalid"],
+                         dict(requests=20, p99_us=101_000, max_us=101_000, over_100ms=1))
+        self.assertEqual(result["phases"]["health"]["requests"], 10)
+        self.assertEqual((result["max_dispatch_us"], result["max_start_skew_us"]), (1, 3))
+        self.assertEqual((result["max_client_gap_us"], result["max_probe_gap_us"]), (5, 20))
+        with self.assertRaisesRegex(soak.Failure, "Missing race"):
+            window.finish(2, 21)
+        with self.assertRaisesRegex(soak.Failure, "Incomplete"):
+            window.record([first, other[:-1]], 0, 0.01, 0.10)
+
+    def test_slow_wave_and_sampling_do_not_shift_the_next_wave_budget(self):
+        # Three measured waves at 4/s. Sampling after work takes 10 ms.
+        # Only wave 2 exceeds its budget. It also retains a 100 ms outlier.
+        args = SimpleNamespace(waves_per_second=4, warmup_seconds=1, seconds=1,
+                               max_wal_mib=None, profile_load=False,
+                               max_p99_ms=None, min_requests_per_second=None)
+        clients = [Mock(timings=[], count=0), Mock(timings=[], count=0)]
+        report = {}
+        now = 0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def sample(*_):
+            report["samples"].append({})
+            advance(0.01)
+
+        def wave(pool, clients, index):
+            for i, client in enumerate(clients):
+                codes = [409 if i else 200, 201, 200, 200, 409, 204, 404, 400]
+                if not i:
+                    codes.extend([200, 200])
+                for code in codes:
+                    us = 100_000 if index == 5 and code == 204 else 10
+                    client.timings.append((code, us, 0, us * 1000))
+            advance(0.30 if index == 5 else 0.245)
+
+        with patch.object(soak, "monotonic", side_effect=lambda: now), \
+             patch.object(soak, "sleep", side_effect=advance), patch.object(soak, "wave", side_effect=wave), \
+             patch.object(soak, "sample", side_effect=sample):
+            soak.load(args, None, clients, 0, report, False, 0, None, Mock())
+        self.assertEqual(report["slow_waves"], 1)
+        self.assertEqual(report["load"]["requests"], 72)
+        self.assertEqual(report["load"]["over_100ms"], 0)
+        self.assertEqual(report["load"]["p99_us"], 100_000)
+        self.assertAlmostEqual(report["load"]["seconds"], 3 * 0.255 + 0.31)
+        self.assertAlmostEqual(sum(w["seconds"] for w in report["windows"]), report["load"]["seconds"])
+
+    def test_sql_profile_requires_matching_calls_hits_and_histograms(self):
+        case = summary()
+        groups = case["sqlite"] = {}
+        for name, calls, misses in [("other", 2, 2), ("read", 8, 2), ("write", 11, 3), ("begin", 7, 1),
+                                    ("commit", 7, 1), ("control", 8, 2)]:
+            h = dict(case["pause_ns"], counts=[0, calls, 0], max=10)
+            groups[name] = dict(calls=calls, cache_hits=calls - misses, total_ns=10 * calls, duration_ns=h)
+        soak.check_sqlite_profile(case, 2, 1)
+        with self.assertRaisesRegex(soak.Failure, "totals"):
+            soak.check_sqlite_profile(case, 3, 1)
+        groups["commit"]["cache_hits"] = 0
+        with self.assertRaisesRegex(soak.Failure, "reuse"):
+            soak.check_sqlite_profile(case, 2, 1)
+        groups["commit"]["duration_ns"]["max"] = 0
+        with self.assertRaisesRegex(soak.Failure, "duration"):
+            soak.check_sqlite_profile(case, 2, 1)
+        groups["commit"]["duration_ns"]["counts"][0] = 1
+        with self.assertRaisesRegex(soak.Failure, "counts"):
+            soak.check_sqlite_profile(case, 2, 1)
+
     def test_multiple_winners_and_duplicate_ids_fail_even_if_replies_look_valid(self):
         class Writer:
             def __init__(self, winner, row):
@@ -227,7 +312,8 @@ class Validation(unittest.TestCase):
                           ["--waves-per-second", "0"], ["--seconds", "86400", "--waves-per-second", "1000"],
                           ["--progress", str(output)], ["--progress", str(output / "inner.json")],
                           ["--progress", directory], ["--deadline-seconds", "0"], ["--max-wal-mib", "0"],
-                          ["--profile-load", "--summary"], ["--profile-load", "--max-p99-ms", "1"],
+                          ["--profile-load", "--summary"], ["--check-sqlite-profile"],
+                          ["--profile-load", "--max-p99-ms", "1"],
                           ["--profile-load", "--min-requests-per-second", "1"],
                           ["--process-reuse-bytes", "-1"], ["--process-reuse-bytes", "16777217"],
                           ["--max-growth-mib", "-1"], ["--min-requests-per-second", "0"]]:

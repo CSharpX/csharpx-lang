@@ -20,7 +20,7 @@ import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Barrier, Event, Timer
-from time import monotonic, perf_counter_ns, sleep
+from time import monotonic, perf_counter_ns, process_time_ns, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -232,7 +232,8 @@ class Session:
             raise Failure("timeout", f"{verb} {path} timed out") from exc
         except (OSError, HTTPException) as exc:
             raise Failure("transport", f"{verb} {path} failed with {exc}") from exc
-        us = ceil((perf_counter_ns() - begin) / 1000)
+        end = perf_counter_ns()
+        us = ceil((end - begin) / 1000)
         require(us <= 20_000_000, "timeout", f"{verb} {path} took {us} us")
         status = response.status
         require(status in expected, "status", f"{verb} {path} returned {status}, expected {list(expected)}")
@@ -255,7 +256,7 @@ class Session:
                    all(type(value[k]) is type(v) for k, v in wanted.items()))
         require(matches, "content",
                 f"{verb} {path} expected {wanted!r}, received {value!r}")
-        self.timings.append((status, us))
+        self.timings.append((status, us, begin, end))
         return status, value
 
 
@@ -292,6 +293,79 @@ def wave(pool, clients, index):
     return winners[0]
 
 
+def upper_us(us):
+    # The 20 second request deadline bounds each histogram, even for day runs.
+    return us if us <= 10000 else ceil(us / 1000) * 1000
+
+
+def percentiles(ordered, count, levels):
+    result = {}
+    for percentile in levels:
+        rank = ceil(count * percentile / 100)
+        for us, frequency in ordered:
+            rank -= frequency
+            if rank <= 0:
+                result[f"p{percentile}_us"] = us
+                break
+    return result
+
+
+def tail(ordered, count):
+    return dict(requests=count, max_us=ordered[-1][0],
+                over_100ms=sum(n for us, n in ordered if us > 100_000),
+                **percentiles(ordered, count, (99,)))
+
+
+class Window:
+    # The first eight phases run concurrently per client. The coordinator
+    # issues the last two sequentially only after all clients have returned.
+    phases = ("race", "create", "read", "update", "stale", "delete", "missing",
+              "invalid", "survivor", "health")
+
+    def __init__(self, first):
+        self.first = first
+        self.histograms = [Counter() for _ in self.phases]
+        self.slow = self.dispatch = self.skew = self.gap = self.probe_gap = 0
+        self.work = self.longest = 0.0
+
+    def record(self, batches, start, work, period):
+        self.work += work
+        self.longest = max(self.longest, work)
+        self.slow += work > period
+        earliest = latest = None
+        last = 0
+        for index, rows in enumerate(batches):
+            require(len(rows) == (10 if index == 0 else 8), "accounting", "Incomplete client wave")
+            if index == 0:
+                earliest = latest = rows[0][2]
+            else:
+                earliest = min(earliest, rows[0][2])
+                latest = max(latest, rows[0][2])
+            last = max(last, rows[7][3])
+            for i, (_, us, begin, _) in enumerate(rows):
+                self.histograms[i][upper_us(us)] += 1
+                if 0 < i < 8:
+                    self.gap = max(self.gap, begin - rows[i - 1][3])
+        probes = batches[0]
+        self.dispatch = max(self.dispatch, earliest - start)
+        self.skew = max(self.skew, latest - earliest)
+        self.probe_gap = max(self.probe_gap, probes[8][2] - last, probes[9][2] - probes[8][3])
+
+    def finish(self, clients, done):
+        waves = done - self.first + 1
+        combined, phases = Counter(), {}
+        for i, (name, histogram) in enumerate(zip(self.phases, self.histograms)):
+            count = waves * (clients if i < 8 else 1)
+            require(sum(histogram.values()) == count, "accounting", f"Missing {name} timings")
+            phases[name] = tail(sorted(histogram.items()), count)
+            combined.update(histogram)
+        return dict(first_wave=self.first, last_wave=done, slow_waves=self.slow,
+                    work_seconds=self.work, max_work_seconds=self.longest,
+                    max_dispatch_us=ceil(self.dispatch / 1000), max_start_skew_us=ceil(self.skew / 1000),
+                    max_client_gap_us=ceil(self.gap / 1000), max_probe_gap_us=ceil(self.probe_gap / 1000),
+                    phases=phases, **tail(sorted(combined.items()), waves * (8 * clients + 2)))
+
+
 def metrics(timings, statuses, elapsed, clients, waves):
     expected = {200: 2 * clients + 3, 201: clients, 204: clients,
                 400: clients, 404: clients, 409: 2 * clients - 1}
@@ -299,18 +373,10 @@ def metrics(timings, statuses, elapsed, clients, waves):
     count = sum(statuses.values())
     require(sum(timings.values()) == count, "accounting", "Missing latency samples")
     ordered = sorted(timings.items())
-    percentiles = {}
-    for percentile in (50, 95, 99):
-        rank = ceil(count * percentile / 100)
-        for us, frequency in ordered:
-            rank -= frequency
-            if rank <= 0:
-                percentiles[f"p{percentile}_us"] = us
-                break
-    return dict(seconds=elapsed, requests=count, statuses=dict(statuses),
+    return dict(seconds=elapsed, statuses=dict(statuses),
                 requests_per_second=count / elapsed,
                 success_per_second=sum(n for code, n in statuses.items() if code < 300) / elapsed,
-                latency_upper_us=ordered, **percentiles)
+                latency_upper_us=ordered, **percentiles(ordered, count, (50, 95)), **tail(ordered, count))
 
 
 def load(args, pool, clients, pid, result, summary, start, db, progress):
@@ -330,31 +396,42 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
     every = max(ceil(waves / 600), min(per_second, waves // 6))
     period = 0 if summary else 1 / per_second
     late = 0
+    windows = []
+    if not summary:
+        result["windows"] = windows
+    window = Window(1)
     heartbeat = monotonic() + 10
     for i in range(warmup + waves):
         if i == warmup:
             if not summary:
                 sample(result, pid, start, "warm", args, db)
                 progress.publish(phase="warm", sample=samples[-1])
-            begin = monotonic()
+            cpu_start = process_time_ns()
+            window_start = begin = monotonic()
         tick = monotonic()
+        dispatch = perf_counter_ns()
         survivor = wave(pool, clients, i)
         done = i + 1 - warmup
         take_sample = not summary and done > 0 and (done % every == 0 or done == waves)
         if args.max_wal_mib is not None and not take_sample:
             disk_sizes(db, args, disk)
+        batches = []
         for c in clients:
             if i >= warmup:
-                for status, us in c.timings:
+                for status, us, _, _ in c.timings:
                     statuses[status] += 1
-                    # Round up beyond 10 ms, keeping the histogram bounded by
-                    # the request deadline even for a day of traffic.
-                    timings[us if us <= 10000 else ceil(us / 1000) * 1000] += 1
-            c.timings.clear()
+                    timings[upper_us(us)] += 1
+                batches.append(c.timings)
+            c.timings = []
         if not summary and done > 0:
-            late += monotonic() - tick > period
+            work = monotonic() - tick
+            late += work > period
+            # Keep window diagnostics outside the original late-wave check.
+            window.record(batches, dispatch, work, period)
         if take_sample:
             sample(result, pid, start, "load", args, db, done)
+            snapshot = window.finish(len(clients), done)
+            window = Window(done + 1)
         if not summary and (take_sample or (progress.path and monotonic() >= heartbeat)):
             progress.publish(phase="load" if done > 0 else "warmup", sample=samples[-1],
                              completed_waves=max(done, 0), warmup_waves=min(i + 1, warmup),
@@ -362,8 +439,18 @@ def load(args, pool, clients, pid, result, summary, start, db, progress):
             heartbeat = monotonic() + 10
         if period:
             sleep(max(0, tick + period - monotonic()))
-    stats = metrics(timings, statuses, monotonic() - begin, len(clients), waves)
+        if take_sample:
+            end = monotonic()
+            cpu_end = process_time_ns()
+            windows.append(dict(snapshot, seconds=end - window_start, client_cpu_ns=cpu_end - cpu_start))
+            window_start, cpu_start = end, cpu_end
+    stats = metrics(timings, statuses, (monotonic() if summary else end) - begin, len(clients), waves)
     if not summary:
+        require(len(windows) <= 600 and sum(w["requests"] for w in windows) == stats["requests"] and
+                sum(w["over_100ms"] for w in windows) == stats["over_100ms"] and
+                sum(w["slow_waves"] for w in windows) == late and
+                max(w["max_us"] for w in windows) == stats["max_us"],
+                "accounting", "Latency windows did not balance")
         result["diagnostic_load" if args.profile_load else "load"] = stats
         result.update(slow_waves=late, warmup_requests=warmup * (8 * len(clients) + 2),
                       connections=sum(ceil(c.count / 1000) for c in clients))
@@ -416,6 +503,41 @@ def check_summary(report, mode, process_limit=None):
                 "gc", f"Inconsistent {key} maximum or total")
 
 
+def sqlite_groups(report):
+    groups = report.get("sqlite")
+    require(isinstance(groups, dict) and
+            set(groups) == {"read", "write", "begin", "commit", "control", "other"},
+            "sqlite", "Missing SQL summary")
+    for name, group in groups.items():
+        h = group["duration_ns"]
+        bounds, counts = h["upper_bounds"], h["counts"]
+        calls, hits, total = group["calls"], group["cache_hits"], group["total_ns"]
+        require(bounds == report["pause_ns"]["upper_bounds"] and len(counts) == len(bounds) and
+                all(type(n) is int and n >= 0 for n in [calls, hits, total, h["max"], *counts]) and
+                calls == sum(counts) and hits <= calls, "sqlite", f"Invalid {name} counts")
+        last = max((i for i, count in enumerate(counts) if count), default=0)
+        require((bounds[last - 1] if last else -1) < h["max"] <= bounds[last] and
+                h["max"] <= total <= calls * h["max"], "sqlite", f"Invalid {name} duration")
+    return groups
+
+
+def check_sqlite_profile(report, clients, waves):
+    groups = sqlite_groups(report)
+    # Include the seed and warmup, as the SQL counters span the process.
+    # Each rejected conditional write issues a revision lookup. The writer
+    # makes a savepoint and releases it for each additional grouped change.
+    writes = 1 + 5 * clients * waves
+    begins = groups["begin"]["calls"]
+    require(ceil(writes / 16) <= begins <= writes and groups["commit"]["calls"] == begins and
+            groups["control"]["calls"] == 2 * (writes - begins) and
+            groups["read"]["calls"] == 4 * clients * waves and groups["write"]["calls"] == writes,
+            "sqlite", "Statement totals did not match verified waves")
+    for name, templates in (("read", 2), ("write", 3), ("begin", 1), ("commit", 1), ("control", 2)):
+        group = groups[name]
+        require(group["cache_hits"] == max(0, group["calls"] - templates),
+                "sqlite", f"Unexpected {name} statement reuse")
+
+
 def run(args, exe, mode, result, progress, summary=False):
     workload = "summary" if summary else "profile-load" if args.profile_load else "load"
     result.update(mode=mode, profiled=summary or args.profile_load, workload=workload)
@@ -452,6 +574,8 @@ def run(args, exe, mode, result, progress, summary=False):
         require(0 < result["profile_bytes"] <= 65536, "gc", "Empty or oversized GC summary")
         result["gc_summary"] = json.loads(profile.read_bytes())
         check_summary(result["gc_summary"], mode, args.process_reuse_bytes)
+        if args.check_sqlite_profile:
+            check_sqlite_profile(result["gc_summary"], args.clients, waves)
     if not summary:
         # Check persisted state through a new process, then independently
         # inspect every remaining row and the auto-increment high water mark.
@@ -515,6 +639,8 @@ def parse_args(argv=None):
     profiles = parser.add_mutually_exclusive_group()
     profiles.add_argument("--summary", action="store_true", help="Also check schema 2 GC summaries (0.26+)")
     profiles.add_argument("--profile-load", action="store_true", help="Profile the entire paced load instead of timing it")
+    parser.add_argument("--check-sqlite-profile", action="store_true",
+                        help="Check SQL command counts, durations and statement reuse on profiled processes")
     parser.add_argument("--process-reuse-bytes", type=int, help="Set the process-wide GC free-list budget")
     parser.add_argument("--deadline-seconds", type=int, help="Wall clock limit per native server process")
     parser.add_argument("--max-wal-mib", type=int, help="Fail when the SQLite WAL exceeds this limit")
@@ -546,6 +672,8 @@ def parse_args(argv=None):
         parser.error("Use positive latency and throughput limits")
     if args.profile_load and (args.max_p99_ms or args.min_requests_per_second):
         parser.error("Use timing gates only with unprofiled load")
+    if args.check_sqlite_profile and not (args.profile_load or args.summary):
+        parser.error("Use --check-sqlite-profile with --profile-load or --summary")
     if args.process_reuse_bytes is not None and not 0 <= args.process_reuse_bytes <= 16777216:
         parser.error("Use 0..16777216 bytes for the process reuse limit")
     if args.deadline_seconds is not None and not 1 <= args.deadline_seconds <= 604800:

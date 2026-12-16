@@ -17,8 +17,10 @@ from time import monotonic, sleep
 
 
 @contextmanager
-def serve(exe, database, budget, slots, workers, stress=True):
+def serve(exe, database, budget, slots, workers, stress=True, profile=None):
     env = dict(os.environ, CSXX_WORKERS=str(workers), CSXX_GC_STRESS=str(int(stress)), CSXX_GC_STATS="0")
+    if profile is not None:
+        env.update(CSXX_GC_PROFILE=str(profile.resolve()), CSXX_GC_PROFILE_MODE="summary")
     with TemporaryDirectory(prefix="CSharpX store ") as temp:
         out, err = Path(temp, "out"), Path(temp, "err")
         with out.open("wb") as stdout, err.open("wb") as stderr:

@@ -27,6 +27,7 @@ public sealed class SqliteConnection : System.IDisposable
     private string[] empty;
 
     public int BusyTimeoutMilliseconds { get; set; }
+    public bool CacheStatements { get; set; }
     public bool IsOpen { get; private set; }
     public long LastInsertRowId { get; private set; }
 
@@ -90,7 +91,8 @@ public sealed class SqliteConnection : System.IDisposable
         RequireOpen();
         if (sql == null) throw new System.ArgumentNullException("sql");
         if (parameters == null) throw new System.ArgumentNullException("parameters");
-        string[,] result = Intrinsic.Run(handle, sql, parameters, mode, status, output);
+        // The native bridge reserves bit 2 for a per-connection cache.
+        string[,] result = Intrinsic.Run(handle, sql, parameters, CacheStatements ? mode + 4 : mode, status, output);
         CheckResult();
         LastInsertRowId = Intrinsic.LastInsertRowId(handle);
         return result;

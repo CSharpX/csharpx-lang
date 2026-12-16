@@ -188,6 +188,7 @@ def verify(root):
     run("run", "examples/Channels", "--release", expected="Processed 1000 items, sum 500500\n")
     for visit in (1, 2):
         run("run", "examples/Sqlite", "--", "people ★.db", expected=f"sample = {visit}\n")
+    run("build", "examples/OrdersApi", "--release")
     run("build", "examples/StoreApi", "--release")
     run("build", "examples/InventoryApi", "--release")
     run("build", "examples/InventoryClient", "--release")

@@ -8,8 +8,8 @@ permissions:
 
 jobs:
   stock:
-    if: github.ref == 'refs/heads/main' && github.repository == 'CSharpX/csharpx-lang'
-    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/codex/stock-macos' && github.repository == 'CSharpX/csharpx-lang'
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
@@ -17,12 +17,23 @@ jobs:
           persist-credentials: false
       - name: Build the native compiler
         run: cargo +stable build --release --locked
-      - name: Verify the pinned Linux relay client
+      - name: Set up the disposable database on macOS
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          test "$RUNNER_ARCH" = ARM64
+          if [[ ! -x "$(brew --prefix postgresql@17)/bin/initdb" ]]; then brew install postgresql@17; fi
+          if [[ ! -f "$(brew --prefix openssl@3)/lib/libssl.3.dylib" ]]; then brew install openssl@3; fi
+          echo "PGBIN=$(brew --prefix postgresql@17)/bin" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+      - name: Verify the pinned macOS relay client
         run: |
           mkdir "$RUNNER_TEMP/relay"
           cd "$RUNNER_TEMP/relay"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64 -o cloudflared
-          echo "55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef  cloudflared" | sha256sum -c -
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-darwin-arm64.tgz -o relay.tgz
+          echo "898c3fbb9660b56c1badc03e9cb978e9c503c206dc9ce611126da681de726d60  relay.tgz" | shasum -a 256 -c -
+          tar -xzf relay.tgz
           chmod 700 cloudflared
           echo "$RUNNER_TEMP/relay" >> "$GITHUB_PATH"
       - name: Verify six public GET requests against an isolated synthetic database

@@ -1,14 +1,18 @@
 # Memory management in CSharpX
 
-All CSharpX 0.25 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+All CSharpX 0.26 applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
 
-| Profile | Audience | Status in 0.25 |
+| Profile | Audience | Status in 0.26 |
 | --- | --- | --- |
 | Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
 | Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |
 | Freestanding | Embedded and low-level systems | Design target. There is no GC-free mode, bare-metal startup or freestanding library yet. |
 
 These names describe a roadmap. There is no project switch to select a different collector or disable GC. A Release build still includes the runtime.
+
+See [managed heap profiles](gc-profile.md) for per-heap reuse limits,
+trimming before a wait and the bounded summary format. Check [process
+resources](backend-stability.md) independently of heap accounting.
 
 ## What to use today
 

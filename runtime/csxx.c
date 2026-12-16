@@ -132,6 +132,10 @@ static _Thread_local Object *heap, *pending;
 static const size_t min_interval = 1024 * 1024;
 static _Thread_local size_t threshold, bytes, peak, collections, reclaimed;
 static _Thread_local int stress, stats;
+static size_t task_reuse_limit;
+#ifdef CSXX_TASKS
+static int trim_on_wait;
+#endif
 _Thread_local int32_t csxx_gc_due;
 _Thread_local void *csxx_pending;
 
@@ -147,6 +151,7 @@ typedef struct {
 typedef struct {
     GcCounts counts;
     size_t id;
+    size_t trimmed_bytes;
     uint64_t requested_ns;
 #ifdef CSXX_FILES
     // Only profiled operations pay for timing. No paths or payloads.
@@ -161,7 +166,42 @@ static GcProfile main_profile;
 static GcCounts profile_totals;
 static FILE *profile_log;
 static size_t profile_heaps;
-static int profile_has_event;
+static int profile_has_event, profile_summary;
+
+// Each bound is inclusive. Count every collection, even when the clock
+// reads zero or a task waited longer than the largest finite time band.
+static const uint64_t duration_bounds[] = {
+    0, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000,
+    250000, 500000, 1000000, 2500000, 5000000, 10000000, 25000000,
+    50000000, 100000000, 250000000, 500000000, 1000000000, UINT64_MAX
+};
+enum { DURATION_BINS = sizeof duration_bounds / sizeof duration_bounds[0] };
+typedef struct {
+    size_t counts[DURATION_BINS];
+    uint64_t max;
+} DurationHistogram;
+
+static struct {
+    DurationHistogram pauses, waits;
+    size_t max_heap, max_live, max_retained, max_task_retained, trimmed;
+} summary;
+
+static void record_duration(DurationHistogram *histogram, uint64_t ns) {
+    size_t i = 0;
+    while (ns > duration_bounds[i]) ++i;
+    ++histogram->counts[i];
+    if (ns > histogram->max) histogram->max = ns;
+}
+
+static void write_histogram(const char *name, const DurationHistogram *histogram) {
+    fprintf(profile_log, ",\"%s\":{\"upper_bounds\":[", name);
+    for (size_t i = 0; i < DURATION_BINS; ++i)
+        fprintf(profile_log, "%s%" PRIu64, i ? "," : "", duration_bounds[i]);
+    fputs("],\"counts\":[", profile_log);
+    for (size_t i = 0; i < DURATION_BINS; ++i)
+        fprintf(profile_log, "%s%zu", i ? "," : "", histogram->counts[i]);
+    fprintf(profile_log, "],\"max\":%" PRIu64 "}", histogram->max);
+}
 
 static uint64_t profile_now(void) {
 #ifdef _WIN32
@@ -183,6 +223,15 @@ static void profile_start(void) {
     // The CRT's narrow main() environment can lose Unicode path characters.
     DWORD capacity = GetEnvironmentVariableW(L"CSXX_GC_PROFILE", NULL, 0);
     if (capacity <= 1) return;
+#else
+    const char *path = getenv("CSXX_GC_PROFILE");
+    if (!path || !*path) return;
+#endif
+    const char *mode = getenv("CSXX_GC_PROFILE_MODE");
+    int bounded = mode && !strcmp(mode, "summary");
+    if (mode && !bounded && strcmp(mode, "events"))
+        FAIL("CSXX_GC_PROFILE_MODE must be events or summary");
+#ifdef _WIN32
     wchar_t *path = malloc((size_t)capacity * sizeof *path);
     DWORD len = path ? GetEnvironmentVariableW(L"CSXX_GC_PROFILE", path, capacity) : 0;
     if (len && len < capacity) {
@@ -192,8 +241,6 @@ static void profile_start(void) {
     }
     free(path);
 #else
-    const char *path = getenv("CSXX_GC_PROFILE");
-    if (!path || !*path) return;
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd >= 0 && !(profile_log = fdopen(fd, "wb"))) close(fd);
 #endif
@@ -203,7 +250,9 @@ static void profile_start(void) {
     }
     profile = &main_profile;
     profile_heaps = 1;
-    fprintf(profile_log, "{\"schema\":1,\"object_header_bytes\":%zu,\"events\":[", sizeof(Object));
+    profile_summary = bounded;
+    fprintf(profile_log, "{\"schema\":%d,\"object_header_bytes\":%zu,\"events\":[",
+            bounded ? 2 : 1, sizeof(Object));
 }
 
 static void profile_event(const char *type, size_t id) {
@@ -226,10 +275,7 @@ static void profile_counts(const GcCounts *c) {
             c->collections, c->roots_scanned, c->pause_ns, c->safepoint_wait_ns);
 }
 
-static void profile_finish(GcProfile *p, size_t high, size_t live) {
-    GcCounts *c = &p->counts;
-    c->disposed_bytes = live - c->transferred_out;
-    CSXX_LOCK(profile_log);
+static void profile_heap_event(const GcProfile *p, size_t high) {
     profile_event("heap", p->id);
 #ifdef CSXX_FILES
     if (p->io_kind) {
@@ -244,7 +290,17 @@ static void profile_finish(GcProfile *p, size_t high, size_t live) {
     }
 #endif
     fprintf(profile_log, "\"peak_bytes\":%zu,", high);
-    profile_counts(c);
+    profile_counts(&p->counts);
+}
+
+static void profile_finish(GcProfile *p, size_t high, size_t live) {
+    GcCounts *c = &p->counts;
+    c->disposed_bytes = live - c->transferred_out;
+    CSXX_LOCK(profile_log);
+    if (profile_summary) {
+        if (high > summary.max_heap) summary.max_heap = high;
+        summary.trimmed += p->trimmed_bytes;
+    } else profile_heap_event(p, high);
     GcCounts *sum = &profile_totals;
     sum->allocated_bytes += c->allocated_bytes;
     sum->alloc_count += c->alloc_count;
@@ -261,7 +317,7 @@ static void profile_finish(GcProfile *p, size_t high, size_t live) {
     CSXX_UNLOCK(profile_log);
 }
 
-static void profile_collection(uint64_t start, size_t slots) {
+static void profile_collection(uint64_t start, size_t slots, size_t retained) {
     uint64_t end = profile_now();
     uint64_t pause = end > start && start ? end - start : 0;
     uint64_t request = profile->requested_ns;
@@ -275,11 +331,21 @@ static void profile_collection(uint64_t start, size_t slots) {
     c->pause_ns += pause;
     c->safepoint_wait_ns += wait;
     CSXX_LOCK(profile_log);
-    profile_event("collection", profile->id);
-    fprintf(profile_log,
-            "\"live_after_gc\":%zu,\"reclaimed_bytes\":%zu,\"roots_scanned\":%zu,"
-            "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64 "}",
-            bytes, freed, slots, pause, wait);
+    if (profile_summary) {
+        record_duration(&summary.pauses, pause);
+        record_duration(&summary.waits, wait);
+        if (bytes > summary.max_live) summary.max_live = bytes;
+        // Free lists only grow while sweeping. Sample once after each sweep.
+        if (retained > summary.max_retained) summary.max_retained = retained;
+        if (profile != &main_profile && retained > summary.max_task_retained)
+            summary.max_task_retained = retained;
+    } else {
+        profile_event("collection", profile->id);
+        fprintf(profile_log,
+                "\"live_after_gc\":%zu,\"reclaimed_bytes\":%zu,\"roots_scanned\":%zu,"
+                "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64 "}",
+                bytes, freed, slots, pause, wait);
+    }
     CSXX_UNLOCK(profile_log);
 }
 
@@ -470,15 +536,24 @@ static void dispose_objects(Object *list) {
     }
 }
 
-// The main heap can reuse small allocations after a sweep. Keep exact sizes
-// (including the header), at most one collection interval in total. Workers
-// start with their own initialized heap and never enable these lists.
+// Reuse exact sizes including headers. A worker can opt in during a single
+// run of one job. No free list may follow a suspended job or its OS thread.
 enum { MAX_REUSE = 128 };
 static _Thread_local struct {
     Object *heads[MAX_REUSE + 1];
-    size_t retained;
+    size_t retained, limit;
     int enabled;
 } reuse;
+
+static void trim_reuse(int during_execution) {
+    if (!reuse.retained) return;
+    if (during_execution && profile_summary) profile->trimmed_bytes += reuse.retained;
+    for (int i = 0; i <= MAX_REUSE; ++i) {
+        dispose_objects(reuse.heads[i]);
+        reuse.heads[i] = NULL;
+    }
+    reuse.retained = 0;
+}
 
 enum { ZEROED, COPYING_TEXT, RENT_BUFFER };
 static Object *new_object(size_t size, uint16_t kind, int mode) {
@@ -508,24 +583,24 @@ static Object *new_object(size_t size, uint16_t kind, int mode) {
     return calloc(1, size);
 }
 
+static int reusable_array(Array *array) {
+    // Only the unshared owner can take an array out of circulation.
+    // Proxies and rented storage must follow their regular release path.
+    if (pool_state(array)) return 0;
+#ifdef CSXX_TASKS
+    return !array->storage &&
+        atomic_load_explicit(&array->owners, memory_order_acquire) == 1;
+#else
+    return 1;
+#endif
+}
+
 static void reclaim(Object *object) {
     size_t size = object->size;
-    if (object->kind == GC_ARRAY) {
-        Array *array = (Array *)object;
-        int private = !pool_state(array);
-#ifdef CSXX_TASKS
-        private = private && !array->storage &&
-            atomic_load_explicit(&array->owners, memory_order_acquire) == 1;
-#endif
-        if (!private) {
-            object->next = NULL;
-            dispose_objects(object);
-            return;
-        }
-    }
-    // Tasks and cancellation tokens always take their normal disposal path.
+    // Skip ownership probes when the cache is disabled, full or too small.
     if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
-        reuse.retained <= min_interval - size) {
+        size <= reuse.limit - reuse.retained &&
+        (object->kind != GC_ARRAY || reusable_array((Array *)object))) {
         object->next = reuse.heads[size];
         reuse.heads[size] = object;
         reuse.retained += size;
@@ -547,14 +622,24 @@ static void release_heap(void) {
     dispose_objects(heap);
     heap = NULL;
     bytes = 0;
-    for (int i = 0; i <= MAX_REUSE; ++i) dispose_objects(reuse.heads[i]);
-    memset(&reuse, 0, sizeof reuse);
+    // Final disposal is separate from trims during execution.
+    trim_reuse(0);
 #ifdef CSXX_TASKS
     shutdown_tasks();
 #endif
     if (profile_log) {
         fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
         profile_counts(&profile_totals);
+        if (profile_summary) {
+            fprintf(profile_log, ",\"max_heap_bytes\":%zu,\"max_live_after_gc\":%zu,"
+                    "\"max_retained_bytes\":%zu,\"max_task_retained_bytes\":%zu,"
+                    "\"trimmed_bytes\":%zu,\"reuse_limit_bytes\":%zu,"
+                    "\"task_reuse_limit_bytes\":%zu",
+                    summary.max_heap, summary.max_live, summary.max_retained,
+                    summary.max_task_retained, summary.trimmed, reuse.limit, task_reuse_limit);
+            write_histogram("pause_ns", &summary.pauses);
+            write_histogram("safepoint_wait_ns", &summary.waits);
+        }
         fprintf(profile_log, ",\"byte_pool\":{\"rent_count\":%zu,\"return_count\":%zu,"
                 "\"hit_count\":%zu,\"hit_bytes\":%zu,\"cached_count\":%zu,"
                 "\"retained_bytes\":%zu,\"peak_retained_bytes\":%zu}}\n",
@@ -568,6 +653,25 @@ static void release_heap(void) {
     drain_byte_pool();
 }
 
+static int pool_setting(const char *name, int fallback, int min, int max) {
+    const char *value = getenv(name);
+    if (!value) return fallback;
+    int limit = 0;
+    if (*value) {
+        while (*value >= '0' && *value <= '9') {
+            // All limits fit within 1,048,576. Check after every digit so
+            // arbitrarily long configuration strings cannot overflow.
+            limit = limit * 10 + (*value++ - '0');
+            if (limit > max) break;
+        }
+        if (!*value && limit >= min && limit <= max) return limit;
+    }
+    char message[128];
+    snprintf(message, sizeof message, "CSharpX runtime error: %s must be between %d and %d",
+             name, min, max);
+    csxx_fail(message);
+}
+
 static int enabled(const char *name) {
     const char *value = getenv(name);
     return value && strcmp(value, "1") == 0;
@@ -576,6 +680,11 @@ static int enabled(const char *name) {
 // Allocation requests a collection. Only compiler-inserted safepoints run one.
 static void *allocate_storage(size_t size, uint16_t kind, int mode) {
     if (!threshold) {
+        reuse.limit = pool_setting("CSXX_GC_REUSE_BYTES", min_interval, 0, min_interval);
+        task_reuse_limit = pool_setting("CSXX_GC_TASK_REUSE_BYTES", 0, 0, 65536);
+#ifdef CSXX_TASKS
+        trim_on_wait = pool_setting("CSXX_GC_TRIM_ON_WAIT", 0, 0, 1);
+#endif
         if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
         threshold = min_interval;
         stress = enabled("CSXX_GC_STRESS");
@@ -583,7 +692,8 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
         profile_start();
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.
-        reuse.enabled = !stress;
+        if (stress) reuse.limit = task_reuse_limit = 0;
+        reuse.enabled = reuse.limit != 0;
         // A worker may release proxies after detaching its thread-local heap.
         byte_pool.enabled = !stress;
     }
@@ -698,7 +808,7 @@ static Object *collect_heap(const Frame *frame) {
 #ifdef CSXX_TASKS
     task_pressure = 0;
 #endif
-    if (profile) profile_collection(start, slots);
+    if (profile) profile_collection(start, slots, reuse.retained);
     return last;
 }
 

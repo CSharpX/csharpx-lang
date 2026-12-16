@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.25 from source
+## Try 0.26 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -77,7 +77,25 @@ target/release/csxx abi examples/AbiProbe --struct Packet
 target/release/csxx run examples/AbiProbe --release
 ```
 
-The second command for RewardPoints reuses the first build. Trace events on
+Try the native [stock reservation service](examples/InventoryApi/README.md).
+Start it with a fresh database and run the client in a second terminal.
+
+```sh
+target/release/csxx run examples/InventoryApi --release -- stock.db 8091
+```
+
+```sh
+target/release/csxx run examples/InventoryClient --release -- 8091 7 3
+target/release/csxx run examples/InventoryClient --release -- 8091 7 3
+target/release/csxx run examples/InventoryClient --release -- 8091
+```
+
+Both writes use key 7. The last command prints `{"available":61}`.
+Stop the loopback service with Ctrl+C. See [backend stability](docs/backend-stability.md)
+for contention, crash recovery and [sustained HTTP and SQLite tests](benchmarks/backend-soak/README.md).
+The SDK and examples remain alpha software.
+
+The `run` command for RewardPoints reuses its first build. Trace events on
 stderr show which phases ran and which results came from the cache. Use
 `--no-cache` to force a fresh compile. See [incremental builds and linking](docs/incremental-builds.md),
 [clean-build comparisons](benchmarks/incremental-build/README.md) and

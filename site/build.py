@@ -336,12 +336,14 @@ def examples(preview):
         ("ConcurrentApi", "Summarize a batch of readings", "8090 1",
          'Http -- http://127.0.0.1:8090/reports "[7,-2,12]"',
          'The response contains a count of 3 and a sum of 17. This in-memory service exits after one request.'),
+        ("InventoryApi", "Reserve stock once across retries", "stock.db 8091", "InventoryClient --release -- 8091 7 3",
+         "Start with a new file. Repeat the client command, then omit 7 3 to see 61 units available. Cancel with 8091 7 --cancel. Stop the service with Ctrl+C."),
         ("StoreApi", "Race eight edits on a note", "notes.db 8090", "NotesClient --release -- 8090",
          "One edit commits. Seven return HTTP 409. Stop with Ctrl+C and restart with the same database to recover the note."),
     ]:
         parts.append(f"""<article id="{name}"><h2>{heading}</h2><p>Start the server, then run the client
             in another terminal. Use disposable data on IPv4 loopback. There is no TLS or authentication.
-            On Ubuntu install the libcurl development headers for the client. {"StoreApi also needs SQLite headers." if name == "StoreApi" else ""}</p>
+            On Ubuntu install the libcurl development headers for the client. {"The server also needs SQLite headers." if name in ("StoreApi", "InventoryApi") else ""}</p>
             {code(f'csxx run examples/{name} --release -- {app}')}{code(f'csxx run examples/{client}')}
             <p>{result} {link(f"{REPO}/tree/{preview.commit}/examples/{name}", f"{name} source")}</p></article>""")
     return "".join(parts)
@@ -350,6 +352,10 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Retry a reservation with <a href="../examples/#InventoryApi">InventoryApi</a>.
+        Use <code>CSXX_GC_PROFILE_MODE=summary</code> with a fresh profile path to bound diagnostic storage.
+        See the {link(preview.source + "/docs/backend-stability.md", "backend test guide")}
+        for concurrency, rollback, restart and memory checks.</p>
         <p>Repeat a build to reuse parsed files, checked methods and native objects.
         Use <code>CSXX_BUILD_TRACE=1</code> to inspect reuse or <code>--no-cache</code>
         to compare a fresh compile. See the {link(preview.source + "/docs/incremental-builds.md", "cache and linking guide")}.

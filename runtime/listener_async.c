@@ -28,6 +28,9 @@ struct ListenerOp {
     int charged, budget_denied, response_bytes;
     char *wire;
     ListenerTrace *trace;
+    // One private request fragment or an immutable response. No pointers
+    // into this storage escape the completion job.
+    char small[256];
 };
 
 static struct {
@@ -35,6 +38,8 @@ static struct {
     ListenerOp *head, *tail;
     ListenerSocket signal[2];
     int started, notified;
+    // Only the reactor reads sockets. Never publish this shared scratch.
+    char scratch[HEADER_LIMIT];
 } listener_loop;
 
 // Notifications coalesce under pool_lock. A cancellation cannot get lost
@@ -91,6 +96,26 @@ static int listener_receive_some(ListenerOp *op, char *data, int size, int *coun
     return n > 0;
 }
 
+// Keep the full receive window even on the small path. A shorter recv
+// could hide extra bytes after a request or split a coalesced upload.
+static int listener_receive_headers(ListenerOp *op) {
+    if (op->headers != op->small)
+        return listener_receive_some(op, op->headers, HEADER_LIMIT, &op->used);
+    int start = op->used;
+    if (!listener_receive_some(op, listener_loop.scratch, HEADER_LIMIT, &op->used)) return 0;
+    if ((size_t)op->used > sizeof op->small) {
+        op->headers = malloc(HEADER_LIMIT);
+        if (!op->headers) {
+            op->error = "Cannot allocate HTTP headers.";
+            return 0;
+        }
+        if (op->trace) op->trace->read_buffer_bytes += HEADER_LIMIT;
+        memcpy(op->headers, op->small, (size_t)start);
+    }
+    memcpy(op->headers + start, listener_loop.scratch + start, (size_t)(op->used - start));
+    return 1;
+}
+
 // Limit work per ready socket. A peer transferring a large body must
 // yield to other accepts, reads, writes and deadline notifications.
 static void listener_progress(ListenerOp *op) {
@@ -122,16 +147,12 @@ static void listener_progress(ListenerOp *op) {
             op->trace->accepted = profile_now();
             op->trace->request_number = op->requests;
         }
-        op->headers = malloc(HEADER_LIMIT);
-        if (!op->headers) {
-            op->error = "Cannot allocate HTTP headers.";
-            return;
-        }
+        op->headers = op->small;
         op->end = 3;
         op->phase = HEADERS;
     }
     if (op->phase == HEADERS) {
-        if (!listener_receive_some(op, op->headers, HEADER_LIMIT, &op->used)) return;
+        if (!listener_receive_headers(op)) return;
         while (op->end < op->used && memcmp(op->headers + op->end - 3, "\r\n\r\n", 4))
             ++op->end;
         if (op->end >= op->used) {
@@ -160,12 +181,17 @@ static void listener_progress(ListenerOp *op) {
             op->done = 1;
             return;
         }
-        op->body = malloc((size_t)op->request.length);
-        if (!op->body) {
-            op->error = "Cannot allocate HTTP request body.";
-            return;
+        // The full body stays charged even if it fits after the headers.
+        size_t capacity = op->headers == op->small ? sizeof op->small : HEADER_LIMIT;
+        if ((size_t)(op->end + op->request.length) > capacity) {
+            op->body = malloc((size_t)op->request.length);
+            if (!op->body) {
+                op->error = "Cannot allocate HTTP request body.";
+                return;
+            }
+            if (op->trace) op->trace->read_buffer_bytes += op->request.length;
+            memcpy(op->body, op->headers + op->end, (size_t)op->received);
         }
-        memcpy(op->body, op->headers + op->end, (size_t)op->received);
         op->phase = !op->received && op->request.expect_continue ? CONTINUE_WRITE : BODY;
     }
     if (op->phase == CONTINUE_WRITE) {
@@ -173,8 +199,11 @@ static void listener_progress(ListenerOp *op) {
         if (!listener_send_some(op, interim, sizeof interim - 1)) return;
         op->phase = BODY;
     }
-    if (op->phase == BODY && listener_receive_some(op, op->body, op->request.length, &op->received))
-        op->done = op->received == op->request.length;
+    if (op->phase == BODY) {
+        char *body = op->body ? op->body : op->headers + op->end;
+        if (listener_receive_some(op, body, op->request.length, &op->received))
+            op->done = op->received == op->request.length;
+    }
 }
 
 // Only the reactor owns idle descriptors. Each entry holds a native table
@@ -279,11 +308,9 @@ static void listener_dispatch(ListenerOp *op, int ready) {
 // A successful read retains its input until the decoder has copied the
 // strings. Return all other storage before making the slot available again.
 static void listener_release_buffers(ListenerOp *op) {
-    if (op->phase == REPLY) free(op->wire);
-    else {
-        free(op->headers);
-        free(op->body);
-    }
+    char *buffer = op->phase == REPLY ? op->wire : op->headers;
+    if (buffer != op->small) free(buffer);
+    free(op->body);
     listener_refund(op->sockets, op->charged);
     op->wire = op->headers = op->body = NULL;
     op->charged = 0;
@@ -501,7 +528,7 @@ void *csxx_task_start_accept(TaskEntry entry, int32_t argc, const uint64_t *args
     op->token = (CancelToken *)(uintptr_t)job->args[2];
     op->fd = NO_SOCKET;
     op->deadline = task_now() + (int32_t)args[1];
-    if (job->profile) {
+    if (job->profile && !profile_summary) {
         ListenerTrace *trace = calloc(1, sizeof *trace);
         if (!trace) FAIL("cannot allocate HTTP request profile");
         atomic_init(&trace->references, 2);
@@ -637,10 +664,12 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
             error = listener_budget_error;
         } else {
             op->charged = op->request.length;
-            op->wire = malloc((size_t)size + (size_t)op->charged);
+            size_t bytes = (size_t)size + (size_t)op->charged;
+            op->wire = bytes <= sizeof op->small ? op->small : malloc(bytes);
             if (!op->wire) {
                 error = "Cannot allocate HTTP response buffer.";
             } else {
+                if (op->trace && op->wire != op->small) op->trace->write_buffer_bytes = (int)bytes;
                 op->headers = op->wire;
                 op->used = size;
                 memcpy(op->wire, headers, (size_t)size);

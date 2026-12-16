@@ -12,6 +12,9 @@ routes.MapPost("/teams/{name}/jobs/{id}", r => RouteResult.JsonAsync(201, r.Para
 routes.MapDelete("/teams/{name}/jobs/{id}", r => RouteResult.JsonAsync(204, ""));
 routes.MapGet("/teams/{team}/jobs/new", Jobs.New);
 routes.MapGet("/", r => RouteResult.JsonAsync(200, "true"));
+routes.MapPut("/items/{key}", r => RouteResult.JsonAsync(200, r.Param("key")));
+routes.MapGet("/items/status", r => RouteResult.JsonAsync(200, r.Path + r.Query("view")));
+routes.MapDelete("/items/status", r => RouteResult.JsonAsync(204, ""));
 routes.MapGet("/sync", Jobs.Fail);
 routes.MapGet("/async", r => Jobs.FailAsync());
 
@@ -43,6 +46,11 @@ foreach (string template in badTemplates)
 }
 try { routes.MapGet("/null", null); return 12; }
 catch (ArgumentNullException error) {}
+if ((await routes.DispatchAsync("GET", "/items/status?view=full", "")).Body != "/items/statusfull") return 16;
+if ((await routes.DispatchAsync("PUT", "/items/status", "")).Allow != "GET, DELETE") return 17;
+if ((await routes.DispatchAsync("PUT", "/items/Status", "")).Body != "Status") return 18;
+if ((await routes.DispatchAsync("GET", "/items/status?view=a&view=b", "")).StatusCode != 400) return 19;
+if ((await routes.DispatchAsync("GET", "/items/status/", "")).StatusCode != 404) return 20;
 Console.WriteLine("dispatch");
 
 using var listener = new HttpListener();

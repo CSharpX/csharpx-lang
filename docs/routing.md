@@ -46,9 +46,9 @@ the JSON string `"Hello Ada!"`. Stop it with Ctrl+C.
 To distribute just the library, use the [source package commands](packages.md).
 
 ```sh
-csxx pack examples/CSharpX.Routing --version 0.25.0-alpha.1 --output packages
+csxx pack examples/CSharpX.Routing --version 0.26.0-alpha.1 --output packages
 csxx new AnotherApp
-csxx add packages/CSharpX.Routing.0.25.0-alpha.1.csxxpkg --project AnotherApp
+csxx add packages/CSharpX.Routing.0.26.0-alpha.1.csxxpkg --project AnotherApp
 ```
 
 ## Selecting an endpoint

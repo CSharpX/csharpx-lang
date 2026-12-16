@@ -66,7 +66,7 @@ typedef struct {
     uint64_t submitted, accepted, read_end, decoding, decoded, delivered;
     uint64_t reply, writing, finished;
     int capacity, active, slot, request_number, status, sent, parked;
-    int budget, peak;
+    int budget, peak, read_buffer_bytes, write_buffer_bytes;
     const char *delivery, *outcome;
 } ListenerTrace;
 
@@ -110,11 +110,12 @@ static void listener_trace_finish(ListenerTrace *trace) {
     fprintf(profile_log,
             "\"delivery\":\"%s\",\"outcome\":\"%s\",\"capacity\":%d,\"active_slots\":%d,"
             "\"slot\":%d,\"request_number\":%d,\"parked\":%s,\"status\":%d,"
-            "\"response_bytes\":%d,\"body_budget\":%d,\"peak_buffered\":%d}",
+            "\"response_bytes\":%d,\"body_budget\":%d,\"peak_buffered\":%d,"
+            "\"read_buffer_bytes\":%d,\"write_buffer_bytes\":%d}",
             trace->delivery ? trace->delivery : "none", trace->outcome,
             trace->capacity, trace->active, trace->slot, trace->request_number,
             trace->parked ? "true" : "false", trace->status, trace->sent,
-            trace->budget, trace->peak);
+            trace->budget, trace->peak, trace->read_buffer_bytes, trace->write_buffer_bytes);
     CSXX_UNLOCK(profile_log);
     listener_trace_release(trace);
 }

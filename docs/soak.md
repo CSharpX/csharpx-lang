@@ -6,6 +6,9 @@ heap growth, task leaks and missed wakeups can accumulate across iterations.
 It requires the CSharpX compiler, Clang and Python 3.9 or newer. No network
 service or .NET installation is required.
 
+For a separate test with persistent HTTP clients, conflicting edits, SQLite
+restarts and descriptor budgets, see [backend stability](backend-stability.md).
+
 ## Run in CI
 
 Pushes and pull requests run ten seconds per mode on macOS, Linux and

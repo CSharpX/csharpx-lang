@@ -57,6 +57,7 @@ fn exercise(source: &str, run: impl FnOnce(SocketAddr)) -> Vec<Value> {
         Command::new(app)
             .current_dir(dir.path())
             .env("CSXX_GC_PROFILE", &profile)
+            .env("CSXX_GC_PROFILE_MODE", "events")
             .env("CSXX_WORKERS", "1")
             .env("CSXX_GC_STRESS", "1")
             .stdout(Stdio::piped())
@@ -190,6 +191,116 @@ return 0;
         assert!(row["reply_heap_id"].is_null());
         assert_eq!(row["response_bytes"], next_bytes);
     }
+}
+
+#[test]
+fn concurrent_reuse_keeps_inline_and_large_transfers_private() {
+    let source = r#"using System;
+using System.Net;
+using System.Threading.Tasks;
+
+using var server = new HttpListener();
+server.MaxConnections = 32;
+server.MaxBufferedBytes = 32 * 16384 + 32 * 1024;
+server.KeepAlive = true;
+server.MaxRequestsPerConnection = 3;
+server.TimeoutMilliseconds = 15000;
+server.KeepAliveTimeoutMilliseconds = 15000;
+server.Start(0);
+Console.WriteLine(server.Port);
+for (int round = 0; round < 3; round++) {
+    var reads = new Task<HttpListenerContext>[32];
+    for (int i = 0; i < reads.Length; i++) reads[i] = server.GetContextAsync();
+    var contexts = await Task.WhenAll(reads);
+    var writes = new Task[32];
+    for (int i = 0; i < contexts.Length; i++) {
+        var ctx = contexts[i];
+        if (!ctx.Request.Body.Contains(ctx.Request.RawUrl)) return 1;
+        writes[i] = ctx.Response.CloseAsync(ctx.Request.Body);
+    }
+    await Task.WhenAll(writes);
+}
+try { await server.GetContextAsync(); return 2; }
+catch (HttpListenerException error) {
+    if (!error.Message.Contains("16 KiB")) return 3;
+}
+var recovered = await server.GetContextAsync();
+recovered.Response.KeepAlive = false;
+await recovered.Response.CloseAsync(recovered.Request.RawUrl);
+return 0;
+"#;
+    let mut rows = exercise(source, |addr| {
+        let mut peers: Vec<_> = (0..32).map(|_| connect(addr)).collect();
+        for round in 1..=3 {
+            let size = if round == 2 { 1024 } else { 16 };
+            let path = |i| format!("/private-{round}-{i:02}");
+            let body = |i| format!("{:x<width$}", path(i), width = size);
+            let mut tails = Vec::new();
+            for (i, peer) in peers.iter_mut().enumerate() {
+                let n = if round == 2 {
+                    [256, 257, 16384, 128][i % 4]
+                } else {
+                    128
+                };
+                let mut packet = format!(
+                    "POST {} HTTP/1.1\r\nHost: local\r\nContent-Length: {size}\r\nExpect: 100-continue\r\nX-Pad: ",
+                    path(i)
+                );
+                packet.push_str(&"p".repeat(n - packet.len() - 4));
+                packet.push_str("\r\n\r\n");
+                let tail = packet.split_off(100);
+                peer.write_all(packet.as_bytes()).unwrap();
+                tails.push(tail);
+            }
+            // Hold all the body credits before completing any upload.
+            // Returning bodies in reverse order also exercises the handoff
+            // from the reactor to a single completion worker under GC stress.
+            for (peer, tail) in peers.iter_mut().zip(tails) {
+                peer.write_all(tail.as_bytes()).unwrap();
+            }
+            for peer in &mut peers {
+                let mut interim = [0; 25];
+                peer.read_exact(&mut interim).unwrap();
+                assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+            }
+            for (i, peer) in peers.iter_mut().enumerate().rev() {
+                peer.write_all(body(i).as_bytes()).unwrap();
+            }
+            for (i, peer) in peers.iter_mut().enumerate() {
+                let policy = if round == 3 { "close" } else { "keep-alive" };
+                response(peer, &body(i), policy);
+            }
+        }
+        // The exact limit succeeded above. No delimiter at the limit
+        // must release both the large buffer and the listener slot.
+        let mut invalid = connect(addr);
+        invalid.write_all(&[b'x'; 16384]).unwrap();
+        assert_eq!(invalid.read(&mut [0]).unwrap(), 0);
+        let mut recovered = connect(addr);
+        recovered.write_all(GET).unwrap();
+        response(&mut recovered, "/private-route", "close");
+    });
+    assert_eq!(rows.len(), 98);
+    let failed = rows.remove(96);
+    assert_eq!(failed["outcome"], "read_error");
+    assert_eq!(failed["read_buffer_bytes"], 16384);
+    let mut large_reads = Vec::new();
+    for row in &rows {
+        assert_eq!(row["outcome"], "ok");
+        if row["request_number"] == 2 {
+            assert_eq!(row["peak_buffered"], 32 * 1024);
+            assert_eq!(row["write_buffer_bytes"], row["response_bytes"]);
+            large_reads.push(row["read_buffer_bytes"].as_u64().unwrap());
+        } else {
+            assert_eq!(row["read_buffer_bytes"], 0);
+            assert_eq!(row["write_buffer_bytes"], 0);
+        }
+    }
+    large_reads.sort_unstable();
+    assert_eq!(
+        large_reads,
+        [vec![1024; 16], vec![16384; 8], vec![17408; 8]].concat()
+    );
 }
 
 #[test]

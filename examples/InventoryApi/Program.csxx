@@ -1,0 +1,52 @@
+using System;
+using System.Data.Sqlite;
+using System.Net;
+using CSharpX.Routing;
+
+int port = 0;
+int limit = 0;
+int slots = 64;
+if (args.Length < 1 || args.Length > 4 || args[0].Trim() == "" || args[0] == ":memory:" ||
+    (args.Length > 1 && (!int.TryParse(args[1], out port) || port is < 0 or > 65535)) ||
+    (args.Length > 2 && (!int.TryParse(args[2], out limit) || limit < 0)) ||
+    (args.Length > 3 && (!int.TryParse(args[3], out slots) || slots is < 1 or > 128)))
+{
+    Console.Error.WriteLine("Usage: InventoryApi DATABASE [port [request-count [slots-from-1-to-128]]]");
+    return 2;
+}
+
+try
+{
+    string path = args[0];
+    // Keep the database open until all requests have drained. Each worker
+    // uses its own short-lived connection to this same file.
+    using var anchor = new SqliteConnection(path);
+    Inventory.Initialize(anchor);
+
+    var routes = new Router();
+    routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
+    routes.MapGet("/stock", request => Inventory.StockAsync(path));
+    routes.MapGet("/reservations/{key}", request => Inventory.ReadAsync(path, request.Param("key")));
+    routes.MapPut("/reservations/{key}", request =>
+        Inventory.ReserveAsync(path, request.Param("key"), request.Body));
+    routes.MapDelete("/reservations/{key}", request => Inventory.CancelAsync(path, request.Param("key")));
+
+    using var listener = new HttpListener();
+    listener.MaxConnections = slots;
+    listener.MaxRequestBodyBytes = 4096;
+    listener.MaxBufferedBytes = slots * 32768;
+    listener.TimeoutMilliseconds = 15000;
+    listener.KeepAlive = true;
+    listener.KeepAliveTimeoutMilliseconds = 15000;
+    listener.MaxRequestsPerConnection = 1000;
+    listener.Start(port);
+    var server = new RouteServer(listener, routes, slots, limit);
+    Console.WriteLine($"Listening on http://127.0.0.1:{listener.Port}");
+    while (server.Advance(out var pending)) await pending;
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

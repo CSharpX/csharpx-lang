@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 
 def verify_generated(args, sources, directory, flags, env, name, expected):
     """Exercise LLVM's generated resume functions with the same runtime checks."""
-    store = name == "StoreApi"
-    fixture = sources.parents[1] / "examples/StoreApi" if store else sources / f"{name}.csxx"
+    store = name in ("StoreApi", "InventoryApi")
+    fixture = sources.parents[1] / "examples" / name if store else sources / f"{name}.csxx"
     ir = subprocess.check_output([args.compiler, "emit-ir", fixture], timeout=60,
                                  encoding="utf-8")
     if "call i8 @llvm.coro.suspend(" not in ir:
@@ -69,6 +69,10 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, "-Wno-override-module",
                     "-I", sources.parents[1] / "runtime", module, runtime, *libraries, "-lm", "-o", binary],
                    check=True, timeout=90)
+    if name == "InventoryApi":
+        from verify_inventory_api import verify_inventory_api
+        verify_inventory_api(binary)
+        return
     if store:
         from verify_store_api import verify_store_api
         verify_store_api(binary)
@@ -142,6 +146,7 @@ def main():
                 ("channels", b"channels OK\n"),
                 ("sqlite", b"sqlite OK\n"),
                 ("StoreApi", None),
+                ("InventoryApi", None),
                 ("faults", b"recovered\n"),
                 ("shared", b"shared\n"),
                 ("shared_views", b"42\n"),

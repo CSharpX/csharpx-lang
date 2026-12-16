@@ -1,0 +1,94 @@
+# Backend verification in 0.26
+
+CSharpX compiles these programs through LLVM and Clang to native executables.
+The services listen on IPv4 loopback and use the host SQLite library. These
+checks target a development preview. They do not certify a public deployment.
+
+## What each check establishes
+
+| Check | Required observations |
+| --- | --- |
+| [InventoryApi](../examples/InventoryApi/README.md) with [its verifier](../tools/verify_inventory_api.py) | Every PUT peer reaches HTTP 100 before any client uploads its body. A duplicate wave commits once. Concurrent orders exhaust 64 units without overselling. Cancelling the same order repeatedly releases four units once. |
+| SQLite faults | A failing insert after the stock update rolls the entire transaction back. Killing a process with a committed WAL and starting it again preserves acknowledged writes. Independent SQLite checks require integrity and the original sum of free and reserved units. |
+| [StoreApi](../examples/StoreApi/README.md) under [sustained traffic](../benchmarks/backend-soak/README.md) | One winning update per shared revision, exact per-client CRUD results, expected 4xx outcomes, socket rotation, one surviving row after restart and bounded sampled process resources. |
+| [Native task soak](soak.md) | Isolated heaps, file operations, transfers, cancellation, task faults and recovery with ordinary and forced collections. |
+| [Scheduled HTTP](listener-capacity.md) | Keep planned, submitted, successful, rejected and late requests separate. Check recovery after load. A configured client limit says nothing about achieved simultaneous connections. |
+
+## Reproduce locally
+
+Run from a checkout with Python 3.10 or newer, Rust and the [native prerequisites](../README.md).
+Use `python` and the corresponding `.exe` paths on Windows. Choose a fresh
+output path for each measurement.
+
+```sh
+cargo build --locked --release
+target/release/csxx build examples/InventoryApi --release
+python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128
+python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128 --normal
+python3 -B benchmarks/backend_soak.py --compiler target/release/csxx --seconds 120 --clients 8 --workers 4 --waves-per-second 10 --summary --output target/backend-120.json
+python3 -B tools/verify_soak.py --compiler target/release/csxx --seconds 120
+```
+
+The backend runner starts a new long-lived service for each GC mode.
+The eight-client configuration checks 66 replies per wave. Each wave waits
+for its predecessors to finish. A slow workload stretches the duration.
+Checked throughput includes intentional conflicts, misses and invalid
+requests. Also inspect the successful response rate and late wave count.
+Latency is measured by the client. Use the scheduled HTTP test for open-loop
+capacity. Do not compare timing inside profiling or sanitizer runs.
+
+Pushes to main run 120 seconds per backend GC mode on Linux x64, macOS
+arm64 and x64, and Windows x64. Pull requests use the short smoke workload.
+Both run a separate GC summary pass. Each job also exercises
+the packaged InventoryApi with 64 concurrent uploads and runs its native
+client. The backend JSON is attached separately from the SDKs. Select
+120 or 1,800 seconds in the CI workflow to extend **each** GC mode in
+**both** soak tests. Allow over two hours for the longer selection.
+
+## Memory and diagnostics
+
+- The default process gates are 128 MiB sampled resident memory, 24 MiB
+  growth and 32 additional descriptors or handles. The growth check compares
+  rolling medians and the final idle sample against the first three steady
+  samples. Sampling can miss spikes. Windows handles and Unix descriptors
+  are different resources. Adjust thresholds for the workload and host.
+- The [GC summary](gc-profile.md) requires a fresh `CSXX_GC_PROFILE` file
+  and `CSXX_GC_PROFILE_MODE=summary`. It aggregates every heap using fixed
+  histograms and writes totals on normal exit. Use a positive request count
+  to drain first. A killed process may leave an incomplete profile.
+  The runner uses a separate short diagnostic workload for this reason.
+- Keep the default task reuse limit of zero until a workload benefits.
+  `CSXX_GC_REUSE_BYTES=0` disables small-object caching on the main heap.
+  `CSXX_GC_TRIM_ON_WAIT=1` releases that cache before waiting for pending
+  tasks. These controls do not limit live objects, the separate byte pool,
+  stacks, sockets, SQLite pages, the filesystem cache or total RSS.
+- Set [transport limits](http-server.md#buffer-budgets) before starting a
+  listener. [Request traces](listener-profile.md) report additional native
+  buffers. Inline storage and shared reactor scratch space also cost memory.
+
+## Incident and rollback checklist
+
+1. Stop sending traffic on any unexpected response, duplicate debit,
+   integrity failure, stuck shutdown, sanitizer report or resource breach.
+   Save the exact SDK checksum, options, report and exit status. Keep test
+   data separate from live databases.
+2. Reproduce with one worker, then multiple workers. Compare ordinary GC
+   with stress and both reuse limits at zero. Check listener credits, file
+   handles, SQLite lock times and worker saturation before attributing RSS
+   growth to the collector.
+3. Stop writers. Use SQLite backup facilities for a consistent snapshot.
+   A database file copied without its live WAL can omit committed changes.
+   Check integrity and stock totals on a copy. Preserve the failed files.
+4. Restore the last verified executable and compatible database snapshot
+   together. A compiler downgrade alone does not roll back stored data.
+   Recheck health, a known key, replay and cancellation on a disposable
+   copy before resuming work. Reconcile writes since the backup separately.
+
+## Open release risks
+
+SQLite has one writer. Its synchronous operations occupy workers. The
+example has no authentication, TLS, automatic failover, quota, key expiry
+or live migration. A process kill exercises WAL recovery, not power loss
+or disk failure. A short CI run cannot establish day-scale stability,
+capacity on a production network or ABI compatibility. Follow the
+[beta gates](roadmap.md) for those decisions.

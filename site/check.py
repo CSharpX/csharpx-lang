@@ -69,6 +69,10 @@ def fixtures(folder):
     draft = build.build()
     assert "/releases/download/" not in draft["index.html"] + draft["download/index.html"]
     assert "Development" in draft["releases/index.html"]
+    assert '<article id="InventoryApi">' in draft["examples/index.html"]
+    assert "InventoryClient --release -- 8091 7 3" in draft["examples/index.html"]
+    assert 'CSXX_GC_PROFILE_MODE=summary' in draft["releases/index.html"]
+    assert 'backend-stability.md' in draft["releases/index.html"]
     assert '<article id="CapacityApi">' in draft["examples/index.html"]
     assert '<article id="RewardPoints">' in draft["examples/index.html"]
     for feature in ("CSXX_BUILD_TRACE", "--no-cache", "incremental-builds.md", "RewardPoints", "OverflowException", "MaxBufferedBytes", "ListenBacklog", "CapacityApi", "Memory&lt;byte&gt;", "MemoryPool&lt;byte&gt;.Shared", "LeasedCopy", "ReadOnlySpan&lt;byte&gt;", "Span&lt;byte&gt;", "stackalloc", "csxx emit-header", "csxx abi"):

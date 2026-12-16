@@ -1,0 +1,51 @@
+using System;
+using System.Net.Http;
+using System.Text;
+
+long id = 0;
+int quantity = 0;
+bool cancel = args.Length == 3 && args[2] == "--cancel";
+if (args.Length < 1 || args.Length > 3 || !int.TryParse(args[0], out var port) ||
+    port is < 1 or > 65535 ||
+    (args.Length > 1 && (!long.TryParse(args[1], out id) || id < 1 || args[1] != $"{id}")) ||
+    (args.Length == 3 && !cancel && (!int.TryParse(args[2], out quantity) || quantity is < 1 or > 64)))
+{
+    Console.Error.WriteLine("Usage: InventoryClient PORT [id [quantity|--cancel]]");
+    return 2;
+}
+
+try
+{
+    var client = new HttpClient();
+    string url = $"http://127.0.0.1:{port}";
+    HttpResponseMessage response;
+    if (id == 0)
+    {
+        response = await client.GetAsync($"{url}/stock");
+    }
+    else
+    {
+        string reservation = $"{url}/reservations/{id}";
+        if (cancel) response = await client.DeleteAsync(reservation);
+        else if (quantity == 0) response = await client.GetAsync(reservation);
+        else
+        {
+            string json = $"{{\"quantity\":{quantity}}}";
+            var content = new StringContent(json, Encoding.UTF8, "application/json");
+            response = await client.PutAsync(reservation, content);
+        }
+    }
+    if (!response.IsSuccessStatusCode)
+    {
+        Console.Error.WriteLine($"HTTP {response.StatusCode} {response.Body}");
+        return 1;
+    }
+    if (response.StatusCode == 204) Console.WriteLine($"Cancelled reservation {id}.");
+    else Console.WriteLine(response.Body);
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}

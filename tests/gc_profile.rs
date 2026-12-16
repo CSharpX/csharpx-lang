@@ -25,6 +25,18 @@ fn n(v: &Value, key: &str) -> u64 {
         .unwrap_or_else(|| panic!("missing integer {key} in {v}"))
 }
 
+fn probe(exe: &std::path::Path) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .env_remove("CSXX_GC_PROFILE_MODE")
+        .env_remove("CSXX_GC_REUSE_BYTES")
+        .env_remove("CSXX_GC_TASK_REUSE_BYTES")
+        .env_remove("CSXX_GC_TRIM_ON_WAIT")
+        .env_remove("CSXX_GC_STATS")
+        .env("CSXX_GC_STRESS", "0");
+    command
+}
+
 fn verify(json: &Value) -> Vec<&Value> {
     assert_eq!(json["schema"], 1);
     let events = json["events"].as_array().unwrap();
@@ -86,7 +98,7 @@ fn run(source: &str, stdout: &str, scenarios: &[(u8, bool)], check: impl Fn(&[&V
     let (dir, exe) = build(source);
     for &(workers, stress) in scenarios {
         let path = dir.path().join(format!("gc ★ {workers} {stress}.json"));
-        let mut cmd = Command::new(&exe);
+        let mut cmd = probe(&exe);
         cmd.current_dir(dir.path())
             .env("CSXX_WORKERS", workers.to_string())
             .env("CSXX_GC_STRESS", if stress { "1" } else { "0" })
@@ -114,6 +126,9 @@ fn run(source: &str, stdout: &str, scenarios: &[(u8, bool)], check: impl Fn(&[&V
         }
         check(&heaps, stress);
     }
+    // Check aggregate accounting on the same graphs, including abandoned
+    // jobs, transfers, nested exceptions and canceled channel promises.
+    summary(&exe, stdout, &[("CSXX_GC_TASK_REUSE_BYTES", "65536")]);
 }
 
 #[test]
@@ -234,7 +249,7 @@ fn profile_is_optional_and_preserves_existing_files() {
     let (dir, exe) = build("System.Console.WriteLine(42);");
     let path = dir.path().join("existing.json");
     fs::write(&path, "preserve").unwrap();
-    let mut cmd = Command::new(exe);
+    let mut cmd = probe(&exe);
     cmd.current_dir(dir.path())
         .env_remove("CSXX_GC_PROFILE")
         .env_remove("CSXX_GC_STATS");
@@ -330,7 +345,7 @@ static class Work {
     let (dir, exe) = build(source);
     for stress in ["0", "1"] {
         let path = dir.path().join(format!("pool-{stress}.json"));
-        let output = Command::new(&exe)
+        let output = probe(&exe)
             .current_dir(dir.path())
             .env("CSXX_WORKERS", "4")
             .env("CSXX_GC_STRESS", stress)
@@ -360,6 +375,212 @@ static class Work {
             assert!(size > 65536);
             assert_eq!(size * hits, n(pool, "hit_bytes"));
             assert_eq!(size * (insertions - hits), final_size);
+        }
+    }
+}
+
+fn summary(exe: &std::path::Path, stdout: &str, settings: &[(&str, &str)]) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("summary ★.json");
+    let out = probe(exe)
+        .current_dir(dir.path())
+        .env("CSXX_GC_PROFILE", &path)
+        .env("CSXX_GC_PROFILE_MODE", "summary")
+        .envs(settings.iter().copied())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, stdout.as_bytes());
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let data = fs::read(path).unwrap();
+    assert!(data.len() < 4096);
+    let report: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(report["schema"], 2);
+    assert!(report["events"].as_array().unwrap().is_empty());
+    let t = &report["totals"];
+    let allocated = n(t, "allocated_bytes");
+    assert_eq!(allocated, n(t, "fresh_bytes") + n(t, "reused_bytes"));
+    assert_eq!(allocated, n(t, "reclaimed_bytes") + n(t, "disposed_bytes"));
+    assert_eq!(n(t, "transferred_in"), n(t, "transferred_out"));
+    assert!(n(&report, "max_live_after_gc") <= n(&report, "max_heap_bytes"));
+    assert!(n(&report, "max_heap_bytes") <= allocated);
+    for field in ["pause_ns", "safepoint_wait_ns"] {
+        let h = &report[field];
+        let numbers = |key: &str| {
+            h[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let bounds = numbers("upper_bounds");
+        let counts = numbers("counts");
+        let max = n(h, "max");
+        assert_eq!(bounds.len(), counts.len());
+        assert_eq!(bounds.first(), Some(&0));
+        assert_eq!(bounds.last(), Some(&u64::MAX));
+        assert!(bounds.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(counts.iter().sum::<u64>(), n(t, "collections"));
+        assert!(max <= n(t, field));
+        if let Some(last) = counts.iter().rposition(|count| *count > 0) {
+            assert_eq!(bounds.partition_point(|&bound| bound < max), last);
+        } else {
+            assert_eq!(max, 0);
+        }
+    }
+    report
+}
+
+#[test]
+fn bounded_summary_without_collections_and_invalid_configuration() {
+    let (dir, exe) = build(r#"System.Console.WriteLine("ok");"#);
+    let report = summary(&exe, "ok\n", &[]);
+    assert_eq!(n(&report, "heap_count"), 1);
+    assert_eq!(n(&report["totals"], "collections"), 0);
+    assert_eq!(n(&report, "max_live_after_gc"), 0);
+    assert_eq!(n(&report, "reuse_limit_bytes"), 1048576);
+    assert_eq!(n(&report, "task_reuse_limit_bytes"), 0);
+    for (key, bad) in [
+        ("CSXX_GC_PROFILE_MODE", "summry"),
+        ("CSXX_GC_REUSE_BYTES", "-1"),
+        ("CSXX_GC_REUSE_BYTES", "1048577"),
+        ("CSXX_GC_TASK_REUSE_BYTES", "65537"),
+        ("CSXX_GC_TASK_REUSE_BYTES", "9999999999999999999999999999"),
+        ("CSXX_GC_TASK_REUSE_BYTES", "32k"),
+    ] {
+        let path = dir.path().join("invalid.json");
+        let out = probe(&exe)
+            .env("CSXX_GC_PROFILE", &path)
+            .env(key, bad)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(key),
+            "{out:?}"
+        );
+        assert!(!path.exists());
+    }
+}
+
+#[test]
+fn main_reuse_obeys_byte_limits_and_can_trim_before_waiting() {
+    let (_dir, exe) = build(
+        r#"using System;
+using System.Threading.Tasks;
+for (int i = 0; i < 8; i++) {
+    for (int j = 0; j < 64; j++) {
+        var small = new byte[8];
+        small[0] = 42;
+    }
+    var trigger = new byte[1048576];
+}
+await Task.Delay(100);
+Console.WriteLine("ok");
+"#,
+    );
+    for (limit, trim) in [(0, false), (1, false), (4096, false), (4096, true)] {
+        let report = summary(
+            &exe,
+            "ok\n",
+            &[
+                ("CSXX_GC_REUSE_BYTES", &limit.to_string()),
+                ("CSXX_GC_TRIM_ON_WAIT", if trim { "1" } else { "0" }),
+            ],
+        );
+        let t = &report["totals"];
+        let high = n(&report, "max_retained_bytes");
+        assert_eq!(n(&report, "reuse_limit_bytes"), limit);
+        assert!(high <= limit);
+        assert_eq!(high > 0, limit == 4096);
+        assert_eq!(n(t, "reused_bytes") > 0, high > 0);
+        assert_eq!(n(&report, "trimmed_bytes") > 0, trim);
+        assert_eq!(n(t, "retained_bytes") > 0, !trim && high > 0);
+    }
+    let bad = probe(&exe)
+        .env("CSXX_GC_TRIM_ON_WAIT", "2")
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("CSXX_GC_TRIM_ON_WAIT"));
+}
+
+#[test]
+fn task_reuse_is_local_to_one_run_and_zeroes_arrays_and_cyclic_objects() {
+    let (_dir, exe) = build(
+        r#"using System;
+using System.Threading.Tasks;
+var jobs = new Task<string>[4];
+for (int i = 0; i < jobs.Length; i++) jobs[i] = Work.Run(i);
+string[] results = await Task.WhenAll(jobs);
+for (int i = 0; i < results.Length; i++) {
+    if (results[i] != "saved" + i) throw new Exception("lost result");
+}
+Console.WriteLine("ok");
+class Cell {
+    public int Tag;
+    public string Name;
+    public Cell Next;
+}
+static class Work {
+    public static void Burst(string tag) {
+        for (int round = 0; round < 4; round++) {
+            for (int i = 0; i < 96; i++) {
+                var item = new Cell();
+                byte[] small = new byte[8];
+                if (item.Tag != 0 || item.Name != null || item.Next != null || small[0] != 0)
+                    throw new Exception("reused storage was dirty");
+                item.Tag = 42;
+                item.Name = tag;
+                item.Next = item;
+                small[0] = 77;
+            }
+            var trigger = new byte[1048576];
+        }
+    }
+    public static async Task<string> Run(int index) {
+        string saved = "saved" + index;
+        Burst(saved);
+        Task.Delay(2).Wait();
+        Burst(saved);
+        await Task.Delay(2);
+        Burst(saved);
+        return saved;
+    }
+}
+"#,
+    );
+    for (workers, limit, stress) in [
+        ("1", 0, false),
+        ("1", 4096, false),
+        ("4", 65536, false),
+        ("4", 65536, true),
+    ] {
+        let report = summary(
+            &exe,
+            "ok\n",
+            &[
+                ("CSXX_WORKERS", workers),
+                ("CSXX_GC_REUSE_BYTES", "0"),
+                ("CSXX_GC_TASK_REUSE_BYTES", &limit.to_string()),
+                ("CSXX_GC_STRESS", if stress { "1" } else { "0" }),
+            ],
+        );
+        let t = &report["totals"];
+        let effective = if stress { 0 } else { limit };
+        let high = n(&report, "max_task_retained_bytes");
+        assert_eq!(n(&report, "task_reuse_limit_bytes"), effective);
+        assert_eq!(n(&report, "max_retained_bytes"), high);
+        assert!(high <= effective);
+        assert_eq!(high > 0, effective > 0);
+        assert_eq!(n(t, "reused_bytes") > 0, effective > 0);
+        assert_eq!(n(t, "retained_bytes"), 0);
+        assert_eq!(n(&report, "trimmed_bytes") > 0, effective > 0);
+        assert!(n(t, "transferred_in") > 0);
+        assert!(n(&report, "heap_count") >= 5);
+        if stress {
+            assert!(n(t, "collections") > 1000);
         }
     }
 }

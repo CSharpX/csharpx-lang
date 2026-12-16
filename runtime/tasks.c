@@ -502,6 +502,8 @@ int32_t csxx_main_status(void) {
 static void restore_heap(Job *job) {
     running_job = job;
     profile = job->profile;
+    reuse.limit = task_reuse_limit;
+    reuse.enabled = reuse.limit != 0;
     heap = job->objects;
     bytes = job->bytes;
     peak = job->peak;
@@ -519,6 +521,8 @@ static void detach_heap(Job *job) {
     // Compiler safepoints are synchronous and cannot suspend in the middle
     // of tracing. A suspended frame retains its entire heap between polls.
     if (pending) FAIL("cannot suspend a running collector");
+    trim_reuse(1);
+    reuse.enabled = 0;
     job->objects = heap;
     job->bytes = bytes;
     job->peak = peak;
@@ -556,6 +560,7 @@ static void run_task(Job *job) {
         if (state->complete) job->result = state->result;
         if (csxx_pending) job->result = 0;
         if (job->result_ref) mark((Object *)(uintptr_t)job->result);
+        reuse.enabled = 0; // No further allocations in this job.
         job->tail = collect_heap(NULL); // Also roots the pending exception.
     }
     detach_heap(job);
@@ -756,6 +761,9 @@ static _Thread_local int wait_depth;
 
 static void wait_for_job(Job *job) {
     if (task_ready(job)) return;
+    // Release dead storage before taking the scheduler lock. A worker
+    // temporarily lends its thread to other jobs during a synchronous wait.
+    if (in_worker || trim_on_wait) trim_reuse(1);
     lock_pool();
     if (in_worker) {
         // Only synchronous Wait() or Result can reach here on a worker.
@@ -792,25 +800,6 @@ static void *pool_worker(void *context) {
     while (!pool.stopping) dispatch();
     unlock_pool();
     return 0;
-}
-
-static int pool_setting(const char *name, int fallback, int min, int max) {
-    const char *value = getenv(name);
-    if (!value) return fallback;
-    int limit = 0;
-    if (*value) {
-        while (*value >= '0' && *value <= '9') {
-            // All limits fit within 65,536. Check after every digit so
-            // arbitrarily long configuration strings cannot overflow.
-            limit = limit * 10 + (*value++ - '0');
-            if (limit > max) break;
-        }
-        if (!*value && limit >= min && limit <= max) return limit;
-    }
-    char message[128];
-    snprintf(message, sizeof message, "CSharpX runtime error: %s must be between %d and %d",
-             name, min, max);
-    csxx_fail(message);
 }
 
 static int worker_limit(void) {

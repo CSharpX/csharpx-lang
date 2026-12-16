@@ -1,11 +1,12 @@
 # Profiling loopback HTTP requests
 
 Set [`CSXX_GC_PROFILE`](gc-profile.md) to a new path when starting a
-server. The optional profile records one `type = listener` event for each
+server. The default `events` mode records one `type = listener` event for each
 `GetContextAsync` admitted by the task scheduler. Use a separate run for
 profiling. The extra clocks, slot counting and event output can affect
 latency. The profile contains no request paths, headers, bodies or client
-addresses.
+addresses. Set `CSXX_GC_PROFILE_MODE=summary` for bounded GC statistics on
+long runs. That mode omits individual listener events.
 
 Build the [concurrent API](../examples/ConcurrentApi/README.md) on macOS
 or Linux. Run a single request from a second terminal using the printed
@@ -70,6 +71,34 @@ shutdown. A stopped listener can therefore have closed its socket earlier.
 | `status` | Submitted HTTP response status, including an invalid attempt. Zero if no reply was submitted. |
 | `response_bytes` | Actual bytes accepted by local writes for the final response, including headers and any partial body. Excludes interim 100 Continue. |
 | `body_budget`, `peak_buffered` | Listener-wide variable body budget after fixed headers, and highest simultaneous body charge observed so far. A peak includes other requests and can be repeated across rows. |
+| `read_buffer_bytes` | Bytes allocated separately for this async read's header buffer and any separate body buffer. |
+| `write_buffer_bytes` | Bytes allocated separately for this async response snapshot, including its headers. A synchronous reply reports zero. |
+
+## Native buffers
+
+In 0.26, each asynchronous operation includes 256 bytes of private
+storage. A short request or response that fits there can report zero
+extra buffer bytes. The reactor uses one shared 16 KiB scratch area to
+keep the full receive window while reading short requests. It copies
+received bytes to private storage before processing another connection.
+An incoming header read that exceeds 256 bytes, including any body bytes
+received with it, gets a separate 16 KiB buffer. A later body read can
+use remaining space after the headers. A larger body gets a separate
+allocation of its declared length.
+
+The two buffer fields count successful extra allocations, including
+those on requests that later fail. They exclude the operations themselves,
+the shared scratch area, managed objects, allocator overhead and kernel
+buffers. Their sum across requests measures cumulative allocation volume.
+Use OS measurements for process memory. The [buffer budget](http-server.md#buffer-budgets)
+still charges the entire declared upload or encoded response body, even
+when the operation needs no extra allocation.
+
+Run `cargo test --test listener_profile concurrent_reuse` to check 32
+persistent connections through small uploads, a wave that occupies the
+entire body budget and another round of small uploads. The test checks
+each response and the allocation counts at the 256-byte and 16 KiB
+header boundaries.
 
 ## Example analysis
 

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       soak_seconds:
-        description: Native test duration per GC mode in seconds
+        description: Duration per GC mode for native and backend tests (10 uses backend smoke)
         type: choice
         options: ['10', '120', '1800']
         default: '10'
@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 90 || 35 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 165 || 40 }}
     defaults:
       run:
         shell: bash
@@ -75,6 +75,22 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
+      - name: Check persistent SQLite traffic, process memory and GC on loopback
+        env:
+          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+        run: |
+          python=python3
+          compiler=target/release/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          "$python" -B benchmarks/test_backend_soak.py
+          duration=(--smoke)
+          if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
+          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --summary --output target/backend-soak.json
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/backend-soak.json') != ''
+        with:
+          name: backend-soak-${{ matrix.os }}
+          path: target/backend-soak.json
       - name: Compare incremental builds with clean builds after every edit
         run: |
           python=python3

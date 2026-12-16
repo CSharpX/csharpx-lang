@@ -4,6 +4,12 @@ For other workloads see the [native performance guide](../docs/performance.md),
 [request log comparison](workload/README.md) and
 [log optimization experiments](../docs/log-performance.md).
 
+## Sustained HTTP and SQLite
+
+[Run the backend workload](backend-soak/README.md) to verify concurrent
+writes, recovery, GC accounting and process resources. Schedule a separate
+[listener test](../docs/listener-capacity.md) for offered-rate latency.
+
 ## Incremental compilation
 
 The [BUILD workload](incremental-build/README.md) generates 1, 50 and 500 source files,

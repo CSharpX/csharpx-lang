@@ -46,7 +46,7 @@ def serve(exe, database, budget, slots, workers, stress=True):
                     server.kill()
                     server.wait(timeout=10)
             except Exception as error:
-                raise RuntimeError(f"StoreApi exit={server.poll()}, slots={slots}, workers={workers}, "
+                raise RuntimeError(f"{Path(exe).stem} exit={server.poll()}, slots={slots}, workers={workers}, "
                                    f"stderr={err.read_bytes()!r}") from error
             finally:
                 if server.poll() is None:

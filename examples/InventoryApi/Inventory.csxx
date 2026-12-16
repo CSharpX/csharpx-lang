@@ -1,0 +1,131 @@
+using System;
+using System.Data.Sqlite;
+using System.Text.Json;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+static class Inventory
+{
+    public static void Initialize(SqliteConnection db)
+    {
+        db.Open();
+        if (db.ExecuteScalar("PRAGMA journal_mode=WAL") != "wal")
+            throw new InvalidOperationException("A file database with WAL support is required.");
+        db.Execute("BEGIN IMMEDIATE");
+        db.Execute("CREATE TABLE IF NOT EXISTS stock (" +
+            "id INTEGER PRIMARY KEY CHECK(id = 1), available INTEGER NOT NULL CHECK(available BETWEEN 0 AND 64))");
+        db.Execute("CREATE TABLE IF NOT EXISTS reservations (" +
+            "id INTEGER PRIMARY KEY CHECK(id > 0), quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 64), " +
+            "cancelled INTEGER NOT NULL DEFAULT 0 CHECK(cancelled IN (0, 1)))");
+        db.Execute("INSERT OR IGNORE INTO stock(id, available) VALUES(1, 64)");
+        db.Execute("COMMIT");
+    }
+
+    private static void Open(SqliteConnection db)
+    {
+        db.BusyTimeoutMilliseconds = 1500;
+        db.Open();
+    }
+
+    private static bool Valid(string key)
+        => long.TryParse(key, out var id) && id > 0 && key == $"{id}";
+
+    private static RouteResult Missing() => new RouteResult(404, "{\"error\":\"reservation not found\"}");
+
+    private static RouteResult Invalid() => new RouteResult(400, "{\"error\":\"invalid quantity\"}");
+
+    private static RouteResult Unavailable() => new RouteResult(503, "{\"error\":\"database unavailable\"}");
+
+    private static RouteResult Record(int status, string key, string quantity, bool cancelled)
+    {
+        string state = cancelled ? "cancelled" : "reserved";
+        return new RouteResult(status, $"{{\"id\":{key},\"quantity\":{quantity},\"state\":\"{state}\"}}");
+    }
+
+    public static async Task<RouteResult> StockAsync(string path)
+    {
+        try
+        {
+            using var db = new SqliteConnection(path);
+            Open(db);
+            string count = db.ExecuteScalar("SELECT available FROM stock WHERE id = 1");
+            return new RouteResult(200, $"{{\"available\":{count}}}");
+        }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> ReadAsync(string path, string key)
+    {
+        if (!Valid(key)) return Missing();
+        try
+        {
+            using var db = new SqliteConnection(path);
+            Open(db);
+            var row = db.Query("SELECT quantity, cancelled FROM reservations WHERE id = ?", new string[] { key });
+            if (row.GetLength(0) == 0) return Missing();
+            return Record(200, key, row[0, 0], row[0, 1] == "1");
+        }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> ReserveAsync(string path, string key, string body)
+    {
+        if (!Valid(key)) return Missing();
+        try
+        {
+            var input = JsonElement.Parse(body);
+            if (input.GetPropertyNames().Length != 1) return Invalid();
+            int quantity = input["quantity"].GetInt32();
+            if (quantity is < 1 or > 64) return Invalid();
+            return Change(path, key, $"{quantity}", false);
+        }
+        catch (JsonException error) { return Invalid(); }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    public static async Task<RouteResult> CancelAsync(string path, string key)
+    {
+        if (!Valid(key)) return Missing();
+        try { return Change(path, key, null, true); }
+        catch (SqliteException error) { return Unavailable(); }
+    }
+
+    // Serialize the key lookup and both updates. A failed transaction rolls
+    // back when the connection closes. Only acknowledge after COMMIT.
+    private static RouteResult Change(string path, string key, string quantity, bool cancel)
+    {
+        using var db = new SqliteConnection(path);
+        Open(db);
+        db.Execute("BEGIN IMMEDIATE");
+        var ids = new string[] { key };
+        var row = db.Query("SELECT quantity, cancelled FROM reservations WHERE id = ?", ids);
+        RouteResult result;
+        if (cancel)
+        {
+            if (row.GetLength(0) == 0) result = Missing();
+            else
+            {
+                if (db.Execute("UPDATE reservations SET cancelled = 1 WHERE id = ? AND cancelled = 0", ids) == 1)
+                    db.Execute("UPDATE stock SET available = available + ? WHERE id = 1", new string[] { row[0, 0] });
+                result = new RouteResult(204, "");
+            }
+        }
+        else if (row.GetLength(0) != 0)
+        {
+            // Never resurrect a cancelled reservation on a delayed retry.
+            result = row[0, 0] == quantity
+                ? Record(200, key, quantity, row[0, 1] == "1")
+                : new RouteResult(409, "{\"error\":\"key already used\"}");
+        }
+        else if (db.Execute("UPDATE stock SET available = available - ? WHERE id = 1 AND available >= ?",
+            new string[] { quantity, quantity }) == 0)
+            result = new RouteResult(409, "{\"error\":\"insufficient stock\"}");
+        else
+        {
+            db.Execute("INSERT INTO reservations(id, quantity) VALUES(?, ?)", new string[] { key, quantity });
+            result = Record(201, key, quantity, false);
+        }
+        db.Execute("COMMIT");
+        return result;
+    }
+}

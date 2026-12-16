@@ -19,6 +19,8 @@ def verify_sdk(path, host):
     exe = "csxx.exe" if host == "windows" else "csxx"
     with ZipFile(path) as archive:
         for file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "examples/Hello/Program.csxx",
+                     "examples/InventoryApi/Program.csxx", "examples/InventoryApi/Inventory.csxx",
+                     "examples/InventoryClient/Program.csxx", "docs/backend-stability.md",
                      "examples/StoreApi/Program.csxx", "examples/PacketEditor/Program.csxx",
                      "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
                      "examples/LeasedCopy/Program.csxx", "examples/CapacityApi/Program.csxx",

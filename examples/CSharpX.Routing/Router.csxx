@@ -9,6 +9,7 @@ internal sealed class Endpoint
     public string Method;
     public Func<RouteRequest, Task<RouteResult>> Handler;
     public int Priority;
+    public string Literal;
     public string[] Names;
     private string[] literals;
 
@@ -19,6 +20,7 @@ internal sealed class Endpoint
             template.Contains("?") || template.Contains("#") || template.Contains(" "))
             throw new ArgumentException("Expected an absolute path without query or fragment.");
         Method = method;
+        Literal = template;
         Handler = handler;
         literals = template.Split("/");
         Names = new string[literals.Length];
@@ -46,6 +48,7 @@ internal sealed class Endpoint
             }
             for (int j = 1; j < i; j++)
                 if (Names[j] == name) throw new ArgumentException("Repeated parameter name.");
+            Literal = null;
             Names[i] = name;
             literals[i] = null;
         }
@@ -107,12 +110,30 @@ public sealed class Router
     {
         if (target == null || target.Length == 0 || target.Contains("#") || target.Contains(" "))
             return BadTarget();
-        var parts = target.Split("?");
-        string path = parts[0];
-        var segments = path.Split("/");
-        if (parts.Length > 2 || segments.Length < 2 || segments[0] != "") return BadTarget();
+        string path = target;
+        string query = null;
+        if (target.Contains("?"))
+        {
+            var parts = target.Split("?");
+            if (parts.Length != 2) return BadTarget();
+            path = parts[0];
+            query = parts[1];
+        }
         var request = new RouteRequest(method, path, body);
-        if (parts.Length == 2 && !request.ParseQuery(parts[1])) return BadTarget();
+        if (query != null && !request.ParseQuery(query)) return BadTarget();
+
+        // An exact literal always wins. A verb mismatch must still collect
+        // the complete Allow set, even if a parameter route matches.
+        foreach (var exact in endpoints)
+        {
+            if (exact.Literal == path && exact.Method == method)
+            {
+                var handler = exact.Handler;
+                return handler(request);
+            }
+        }
+        var segments = path.Split("/");
+        if (segments.Length < 2 || segments[0] != "") return BadTarget();
 
         // Paths take precedence over verbs. The earliest literal beats a
         // parameter, even if only the less specific route supports the verb.

@@ -8,6 +8,8 @@ public sealed class RouteRequest
     public string Path { get; }
     public string Body { get; }
 
+    private string firstName;
+    private string firstValue;
     private Dictionary<string, string> parameters;
     private Dictionary<string, string> query;
 
@@ -20,6 +22,7 @@ public sealed class RouteRequest
 
     public string Param(string name)
     {
+        if (name == firstName) return firstValue;
         if (parameters == null) return null;
         return parameters.TryGetValue(name, out var value) ? value : null;
     }
@@ -32,6 +35,12 @@ public sealed class RouteRequest
 
     internal void Bind(string name, string value)
     {
+        if (firstName == null)
+        {
+            firstName = name;
+            firstValue = value;
+            return;
+        }
         if (parameters == null) parameters = new Dictionary<string, string>();
         parameters.Add(name, value);
     }

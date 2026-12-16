@@ -180,6 +180,12 @@ file inputs and the concurrency limits in this preview.
 
 ## Run a persistent REST service
 
+Try [InventoryApi](examples/InventoryApi/README.md) with a fresh database.
+In one terminal, run `{command} run examples/InventoryApi --release -- stock.db 8091`.
+In a second terminal, run `{command} run examples/InventoryClient --release -- 8091 7 3`
+twice. Both replies describe the same three units. Omit `7 3` to see 61 left.
+See [backend stability](docs/backend-stability.md) for recovery tests and resource limits.
+
 Run `{command} run examples/StoreApi --release -- notes.db 8090`.
 In another terminal, post a note and load it by ID. Stop with Ctrl+C
 and start the same command again to read the committed row.
@@ -353,7 +359,7 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):

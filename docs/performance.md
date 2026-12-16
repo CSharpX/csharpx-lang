@@ -5,6 +5,38 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## Small-object reuse in 0.26
+
+Run the [GC reuse comparison](../benchmarks/gc_reuse.py) on macOS or Linux.
+It builds the request-log aggregator in Release twice, first on the main
+heap and then with the aggregation body inside one `Task.Run`. Within each
+pair, it uses the same executable and changes only the heap's free list
+budget. Each setting receives one warm-up. Measured rounds alternate order.
+The harness checks all 128 output groups against a Python oracle. It measures
+whole processes including startup and exit with profiling off, then takes
+a [summary profile](gc-profile.md) per setting in a separate run.
+
+```sh
+cargo build --release --locked
+python3 benchmarks/gc_reuse.py --compiler target/release/csxx --rows 100000 --rounds 12 --output target/gc-reuse.json
+```
+
+One local macOS arm64 run with Apple Clang 21.0.0 and 0.26.0-alpha.1 used
+100,000 rows (3,342,792 bytes) and 12 measured runs per setting.
+
+| Owner | Free list budget | Median elapsed | Median peak RSS | Logical allocation | Bytes reused |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Main | 0 | 17.800 ms | 2,816 KiB | 20,921,573 B | 0 |
+| Main | 1 MiB | 14.231 ms | 2,864 KiB | 20,921,573 B | 19,505,389 |
+| One task | 0 | 18.014 ms | 2,848 KiB | 20,922,133 B | 0 |
+| One task | 64 KiB | 17.673 ms | 2,848 KiB | 20,922,133 B | 1,244,756 |
+
+The main heap already enabled reuse by default in 0.25. The worker
+reused about 6% of logical allocation bytes. Its elapsed time ranges
+overlapped across settings, so this run gives limited evidence of a
+worker speedup. Task reuse remains opt-in. Measure again on the target
+host and service before changing a budget.
+
 ## SQLite, connection reuse and task GC in 0.19
 
 Build a Release compiler or use its absolute path from an extracted SDK.
@@ -155,8 +187,9 @@ and checksum work and cannot predict cold disk throughput.
   the full allocation except when copying a validated string. That path
   clears the header and writes every payload byte plus the NUL terminator
   before a GC safepoint. Arrays and instances receive fresh identities.
-  Worker heaps, resource handles and GC stress mode bypass
-  reuse. GC byte counts describe the managed heap. RSS also includes retained
+  [Worker reuse](gc-profile.md#controlling-small-object-reuse) is opt-in
+  and limited to one uninterrupted run of a task. Resource handles and GC
+  stress mode bypass reuse. GC byte counts describe the managed heap. RSS also includes retained
   blocks, allocator overhead, executable pages and other resident memory.
 
 String keys keep their existing FNV-1a hash over UTF-8 bytes. An equal hash

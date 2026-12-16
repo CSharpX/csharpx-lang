@@ -15,6 +15,7 @@ from verify_apps import verify_apps
 from verify_capacity_api import verify_capacity_api
 from verify_concurrent_api import verify_concurrent_api
 from verify_store_api import verify_store_api, verify_native_client
+from verify_inventory_api import verify_inventory_api, verify_inventory_client
 from verify_connections import exercise as verify_connections
 
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
@@ -188,11 +189,17 @@ def verify(root):
     for visit in (1, 2):
         run("run", "examples/Sqlite", "--", "people ★.db", expected=f"sample = {visit}\n")
     run("build", "examples/StoreApi", "--release")
+    run("build", "examples/InventoryApi", "--release")
+    run("build", "examples/InventoryClient", "--release")
     run("build", "examples/ConcurrentApi", "--release")
     run("build", "examples/CapacityApi", "--release")
     suffix = ".exe" if os.name == "nt" else ""
     run("build", "examples/NotesClient", "--release")
     service = root / "examples/StoreApi/bin/Release" / ("StoreApi" + suffix)
+    inventory_service = root / "examples/InventoryApi/bin/Release" / ("InventoryApi" + suffix)
+    verify_inventory_api(inventory_service, clients=64)
+    verify_inventory_client(inventory_service,
+                            root / "examples/InventoryClient/bin/Release" / ("InventoryClient" + suffix))
     verify_store_api(service)
     verify_native_client(service, root / "examples/NotesClient/bin/Release" / ("NotesClient" + suffix))
     print("Verified persistent sockets", verify_connections(service, 64, 3, 1, True))

@@ -26,6 +26,70 @@ Use a distinct path per process. Check the exit code and parse the entire
 file before interpreting results. An interrupted or failed write may leave
 an incomplete file.
 
+## Bounded profiles for long runs
+
+In 0.26, set `CSXX_GC_PROFILE_MODE=summary` alongside the output path to
+collect a fixed-size set of counters. Use a graceful shutdown so that
+the runtime can join workers and write the totals.
+
+```sh
+CSXX_GC_PROFILE=summary.json CSXX_GC_PROFILE_MODE=summary examples/Async/bin/Release/Async
+```
+
+Schema 2 keeps the same `object_header_bytes`, `heap_count`, `totals` and
+`byte_pool` as schema 1. The `events` array stays empty, including for
+asynchronous file and HTTP work. The runtime retains counters per outstanding
+heap and merges them on disposal. The output size depends only on the number
+of digits in the counters. It provides no live samples during the run.
+Omit the mode or choose `events` for the full schema 1 timeline.
+
+| Additional schema 2 field | Meaning |
+| --- | --- |
+| `max_heap_bytes` | Largest logical managed byte count observed in any **one** heap. |
+| `max_live_after_gc` | Largest survivor size of any single sweep, or zero without a collection. |
+| `max_retained_bytes` | Largest free list size of one heap, sampled after sweeps. |
+| `max_task_retained_bytes` | Same maximum limited to task heaps. |
+| `trimmed_bytes` | Sum of free list bytes released before waits and on task detach, including completion. Final disposal of the main heap is excluded. Repeated trims can exceed any individual cache limit. |
+| `reuse_limit_bytes`, `task_reuse_limit_bytes` | Effective main and task limits after stress mode overrides. |
+| `pause_ns`, `safepoint_wait_ns` | Histograms across all completed collections. The corresponding fields under `totals` still contain time sums. |
+
+Each histogram includes `upper_bounds`, `counts` and the exact `max` sample.
+Each count covers durations strictly above the previous bound through the
+current bound inclusive. The first bucket counts zeros. The final bound is
+`18446744073709551615` (unsigned 64-bit maximum). Use an integer-capable
+JSON reader. Counts sum to `totals.collections`. With no samples all counts
+and the maximum are zero. For a percentile, accumulate counts until reaching
+the desired rank. The smaller of that bucket's upper bound and `max` is an
+upper estimate. Use schema 1 to compute exact sample percentiles.
+
+## Controlling small-object reuse
+
+The runtime reads these decimal settings at initial heap setup. Invalid
+values fail with a diagnostic. All byte limits include object headers.
+
+| Variable | Default | Range and behavior |
+| --- | ---: | --- |
+| `CSXX_GC_REUSE_BYTES` | 1048576 | 0 to 1048576 bytes on the main heap. Zero disables its free lists. |
+| `CSXX_GC_TASK_REUSE_BYTES` | 0 | 0 to 65536 bytes per running task. Suspended tasks retain no free list. |
+| `CSXX_GC_TRIM_ON_WAIT` | 0 | In task-enabled programs, 1 releases the main free lists when entering a wait on a pending job. A job can finish before the thread actually sleeps. |
+
+Only swept strings, instances and private arrays up to 128 bytes qualify.
+Reallocation matches exact sizes, resets identity and initializes the new
+contents. Arrays with outstanding aliases on other heaps, array proxies,
+pooled storage and resource handles follow their normal disposal paths.
+Task free lists are local to one uninterrupted run. Workers release them
+before lending their thread during synchronous waits, on suspension and
+on completion. Live roots and transferred results retain their usual lifetime.
+Final task sweeps skip cache insertion.
+
+These knobs cap dead storage on free lists. They leave collection thresholds,
+live heaps and the [shared byte pool](#shared-byte-pool) unchanged. Waiting
+can trade extra allocator work for lower retention. There is no background
+idle timer or guaranteed RSS drop after a trim. The host allocator may keep
+pages. `CSXX_GC_STRESS=1` disables both reuse limits and the byte pool cache.
+See the [request-log comparison](performance.md#small-object-reuse-in-026)
+for a measured example.
+
 ## Schema 1
 
 The document contains `schema`, `object_header_bytes`, `heap_count`, `events`

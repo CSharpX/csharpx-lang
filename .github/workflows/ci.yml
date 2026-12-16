@@ -135,6 +135,34 @@ jobs:
         with:
           name: orders-soak-${{ matrix.os }}
           path: target/orders-report/*.json
+      - name: Rehearse StoreApi and OrdersApi rollback to the published 0.28 SDK
+        if: github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
+        run: |
+          python=python3
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) sum=b63cb64f18c97c64acbb07724f2e81c085d39a4ce750e7a05397f712a900ede7 ;;
+            macOS-X64) sum=5db535bba3945bd5403b799c30c0e706b6fbf434aaa6aba5c2367d4ff462b5dc ;;
+            macOS-ARM64) sum=8ac420d9bb693357f018c03df67012c100ea293eb4f78d7592abb738efbd7713 ;;
+            Windows-X64) sum=186685db4cbf9456af39487ba75bfdada846982a3e520d0d3fc55c74c904bd60; python=python ;;
+            *) exit 1 ;;
+          esac
+          candidate=(target/sdk/csharpx-sdk-*.zip)
+          test "${#candidate[@]}" = 1
+          name=${candidate[0]##*/}
+          version=$("$python" -B -c 'from tools.package_managers import version; print(version())')
+          old=${name/csharpx-sdk-$version-/csharpx-sdk-0.28.0-alpha.1-}
+          mkdir -p target/rollback
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            "https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/$old" -o "target/rollback/$old"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$sum  target/rollback/$old" | shasum -a 256 -c -
+          else
+            echo "$sum  target/rollback/$old" | sha256sum -c -
+          fi
+          "$python" -m zipfile -e "target/rollback/$old" target/rollback/previous
+          "$python" -m zipfile -e "$candidate" target/rollback/current
+          if [[ "$RUNNER_OS" != Windows ]]; then chmod +x target/rollback/*/*/bin/csxx; fi
+          "$python" -B tools/verify_backend_rollback.py target/rollback/previous/* target/rollback/current/*
       - name: Check persistent SQLite traffic, process memory and GC on loopback
         env:
           SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
@@ -166,6 +194,12 @@ jobs:
           sparse-checkout: examples/StoreApi
           path: target/store-baseline
           persist-credentials: false
+      - name: Measure paced Windows traffic against the same runner and pinned application
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
+        run: |
+          python -B benchmarks/backend_soak.py --compiler target/release/csxx.exe --seconds 120 \
+            --store-project target/store-baseline/examples/StoreApi --sqlite-tail \
+            --max-wal-mib 32 --deadline-seconds 780 --output target/store-paced-baseline.json
       - name: Measure Windows CRUD latency with the same compiler and router
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
@@ -183,7 +217,9 @@ jobs:
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         with:
           name: store-paired-windows
-          path: target/store-paired-*.json
+          path: |
+            target/store-paired-*.json
+            target/store-paced-baseline.json
           if-no-files-found: error
       - name: Compare incremental builds with clean builds after every edit
         run: |

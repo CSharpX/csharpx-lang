@@ -123,6 +123,29 @@ python3 -B benchmarks/backend_soak.py --seconds 1800 --profile-load --process-re
   listener. [Request traces](listener-profile.md) report additional native
   buffers. Inline storage and shared reactor scratch space also cost memory.
 
+## Rehearse an SDK rollback
+
+Main-branch CI checks the published 0.28 archive against a pinned hash
+for each native host before testing rollback from the newly built SDK.
+The test uses isolated databases and runs both binaries on the same host.
+
+Use two trusted, extracted SDKs for the current host with executable
+compilers, Clang, OpenSSL 3 and PostgreSQL server tools. Pass the previous
+SDK root first, then the candidate. Each must contain `bin` and `examples`.
+Set `PGBIN` or append `--bindir PATH` if PostgreSQL needs an explicit path.
+
+```sh
+python3 -B tools/verify_backend_rollback.py /path/to/sdk-0.28 /path/to/sdk-0.29
+```
+
+The [verifier](../tools/verify_backend_rollback.py) prints compiler versions
+and hashes and builds each SDK's own examples in a separate temporary tree.
+It kills the candidate StoreApi after an acknowledged update, then checks
+WAL recovery, stale revision rejection and integrity using the previous
+build. OrdersApi drains normally between versions. A cancellation replay
+must restore stock exactly once. Both tests use disposable databases on
+the same host. They cover the example schemas only.
+
 ## Incident and rollback checklist
 
 1. Stop sending traffic on any unexpected response, duplicate debit,

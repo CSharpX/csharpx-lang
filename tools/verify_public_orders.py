@@ -7,12 +7,14 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.client import HTTPSConnection
+import ipaddress
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
@@ -58,6 +60,7 @@ def tunnel(relay, cert, port):
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = Thread(target=monitor, args=(proc.stdout,), daemon=True)
             reader.start()
+            opened = monotonic()
             limit = Timer(120, proc.kill)
             limit.start()
             try:
@@ -67,7 +70,8 @@ def tunnel(relay, cert, port):
                     host = None
                 if not host or proc.poll() is not None:
                     raise RuntimeError("Public relay did not reach readiness")
-                print('Relay registered. Waiting for HTTPS.', flush=True)
+                print("Relay registered. Waiting for public DNS.", flush=True)
+                wait_for_dns(host, opened + 90)
                 yield host
                 check(proc.poll(), None)
             finally:
@@ -83,6 +87,24 @@ def tunnel(relay, cert, port):
                 reader.join(timeout=5)
                 check(reader.is_alive(), False)
                 print("Relay stopped.", flush=True)
+
+
+def wait_for_dns(host, until):
+    # A registered relay can precede DNS publication. Avoid caching a
+    # negative answer immediately, then wait within the same watchdog.
+    sleep(10)
+    while True:
+        try:
+            addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        except socket.gaierror as error:
+            if error.errno not in (socket.EAI_NONAME, socket.EAI_AGAIN) or monotonic() >= until:
+                raise
+            sleep(min(5, max(0, until - monotonic())))
+            continue
+        if not addresses or not all(ipaddress.ip_address(row[4][0]).is_global for row in addresses):
+            raise RuntimeError("Public endpoint did not resolve to public addresses")
+        print("Public DNS ready. Checking HTTPS.", flush=True)
+        return
 
 
 def exercise(host, port, context):

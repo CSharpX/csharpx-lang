@@ -47,6 +47,17 @@ def sqlite_trace():
 
 
 class Validation(unittest.TestCase):
+    def test_alternate_store_requires_a_project(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ["--output", str(root / "result.json")]
+            self.assertIsNone(soak.parse_args(args).store_project)
+            args += ["--store-project", str(root)]
+            with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                soak.parse_args(args)
+            (root / "StoreApi.csxxproj").touch()
+            self.assertEqual(soak.parse_args(args).store_project, root)
+
     def test_gc_accounting_and_histograms(self):
         soak.check_summary(summary(), "stress")
         for section, key, bad in [

@@ -741,7 +741,8 @@ def bench(args, result, progress):
         work = Path(directory).resolve()
         hashes = {}
         for project in ("StoreApi", "CSharpX.Routing"):
-            shutil.copytree(ROOT / "examples" / project, work / project, ignore=shutil.ignore_patterns("bin", "obj"))
+            source = args.store_project if project == "StoreApi" and args.store_project else ROOT / "examples" / project
+            shutil.copytree(source, work / project, ignore=shutil.ignore_patterns("bin", "obj"))
             for path in sorted((work / project).glob("*.csxx*")):
                 hashes[path.relative_to(work).as_posix()] = digest(path)
         subprocess.run([compiler, "build", work / "StoreApi", "--release"], cwd=work, timeout=120, check=True)
@@ -768,6 +769,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release" / ("csxx" + EXE))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--store-project", type=Path,
+                        help="Use another StoreApi project with this checkout's routing library")
     parser.add_argument("--smoke", action="store_true", help="Use a short, fixed CI workload")
     parser.add_argument("--progress", type=Path, help="Publish an atomic status snapshot at a fresh path")
     profiles = parser.add_mutually_exclusive_group()
@@ -793,6 +796,8 @@ def parse_args(argv=None):
     parser.add_argument("--max-p99-ms", type=int, help="Optional measured latency ceiling")
     parser.add_argument("--min-requests-per-second", type=int, help="Optional measured request rate floor")
     args = parser.parse_args(argv)
+    if args.store_project and not (args.store_project / "StoreApi.csxxproj").is_file():
+        parser.error("--store-project must name a directory containing StoreApi.csxxproj")
     if args.smoke:
         args.seconds, args.warmup_seconds, args.waves_per_second, args.clients = 2, 1, 4, 4
     if not (2 <= args.clients <= 128 and args.clients <= args.slots <= 1024 and 1 <= args.workers <= 128):

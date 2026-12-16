@@ -145,6 +145,23 @@ The Windows job on main compares StoreApi at `345729d` with the candidate
 at both client counts. In the `store-paired-windows` artifact, inspect
 `store-paired-8.json` and `store-paired-32.json` separately.
 
+The Windows job also runs the paced workload on the baseline project.
+Compare `store-paced-baseline.json` against `backend-soak.json` from the
+**same job** for the same GC mode. To repeat from the checkout above,
+run the command below, then repeat with a fresh output and no
+`--store-project` to measure the candidate.
+
+```sh
+python3 -B benchmarks/backend_soak.py --compiler target/release/csxx \
+  --store-project target/latency/examples/StoreApi --seconds 120 --sqlite-tail \
+  --max-wal-mib 32 --deadline-seconds 780 --output target/store-paced-baseline.json
+```
+
+Both processes use the current compiler, routing sources and SQL interval
+recorder. CI measures the candidate first. The paced runs are sequential,
+so a change in host load or disk latency can affect either side. The
+alternating pairs above provide a separate check for order effects.
+
 - `variants.<name>.samples[].latency_ns` holds measured request times by
   HTTP method. `pooled` combines all timing rounds and reports nearest-rank
   P95, P99 and P99.9, maximum latency and the count strictly over 100 ms.

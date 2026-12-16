@@ -49,17 +49,6 @@ if (unavailable.Reader.Count != 0) return 50;
 var pending = Channel.CreateBounded<string>(45);
 long ms = Stopwatch.Frequency / 1000;
 long now = Stopwatch.Frequency;
-var parts = new CommitWindow();
-parts.Committed(now - 16 * ms, now, 3, true);
-if (parts.ShouldWait(pending.Reader, 16, now)) return 51;
-now += 17 * ms;
-parts.Committed(now - 16 * ms, now, 5, true);
-if (!parts.ShouldWait(pending.Reader, 16, now)) return 52;
-if (parts.ShouldWait(pending.Reader, 16, now + 5 * ms)) return 53;
-for (int i = 0; i < 18; i++) pending.Writer.TryWrite(null);
-if (parts.ShouldWait(pending.Reader, 16, now)) return 54;
-for (int i = 0; i < 18; i++) pending.Reader.TryRead(out var piece);
-if (parts.ShouldWait(pending.Reader, 16, now)) return 55;
 var spikes = new CommitWindow();
 for (int i = 0; i < 48; i++)
 {

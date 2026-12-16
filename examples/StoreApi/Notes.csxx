@@ -16,9 +16,6 @@ internal sealed class CommitWindow
     private int cooldown;
     private long busyUntil;
     private long saturatedUntil;
-    private long smallUntil;
-    private int lastSmall;
-    private bool split;
 
     internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
     {
@@ -27,21 +24,8 @@ internal sealed class CommitWindow
             cooldown--;
             return false;
         }
-        if (now < saturatedUntil) return false;
+        if (samples < 16 || slow < 12 || now < saturatedUntil) return false;
         int ready = 1 + commands.Count / 3;
-        // Two small, expensive flushes back to back can alternate between
-        // complementary parts of one burst. Give the earlier clients one
-        // chance to rejoin it. Do not delay an idle or a deep queue.
-        if (now < smallUntil)
-        {
-            if (ready + lastSmall >= 12)
-            {
-                saturatedUntil = now + Stopwatch.Frequency / 20;
-                return false;
-            }
-            if (split && ready < capacity && (ready > 1 || lastSmall > 1)) return true;
-        }
-        if (samples < 16 || slow < 12) return false;
         return ready < capacity && ready < 12 && (ready > 1 || now < busyUntil);
     }
 
@@ -52,10 +36,6 @@ internal sealed class CommitWindow
         // A busy writer already amortizes its flush across many commands.
         // Keep draining even if the next group briefly has fewer entries.
         if (count >= 12) saturatedUntil = busyUntil;
-        bool small = changed && count < 12 && end - start >= 16 * Stopwatch.Frequency / 1000;
-        split = small && start < smallUntil && lastSmall + count < 12;
-        smallUntil = small ? end + 5 * Stopwatch.Frequency / 1000 : 0;
-        lastSmall = count;
         // A transaction containing only conflicts or misses can skip the flush.
         if (!changed) return;
         // Each low bit records one changed commit, newest first. Evict the

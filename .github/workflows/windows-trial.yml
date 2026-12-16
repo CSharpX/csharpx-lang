@@ -1,4 +1,4 @@
-name: Windows small batch comparison
+name: Windows storage placement comparison
 on:
   push:
     branches: [codex/write-trials]
@@ -19,52 +19,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: 256d88e0c030418402ec2dab2840d9f1fcc801e0
-          sparse-checkout: examples/StoreApi
-          path: target/control
-          persist-credentials: false
-      - name: Build and check both writers
+      - name: Build one compiler
+        run: cargo +stable build --locked --release
+      - name: Alternate database locations on the same machine
         run: |
-          cargo +stable build --locked --release
-          cargo +stable test --release --locked --test store_writer
-          python -B benchmarks/test_backend_soak.py
-          python -B benchmarks/test_store_arrivals.py
-          python -B benchmarks/test_store_compare.py
-          cp -R examples/CSharpX.Routing target/control/examples/
-          mkdir -p target/data
-      - name: Run matched arrival schedules on fresh databases
-        run: |
-          for rate in 400 1200; do
-            for pair in 1 2 3 4; do
-              order=(baseline candidate)
-              if [[ "$pair" == 2 || "$pair" == 4 ]]; then order=(candidate baseline); fi
-              if [[ "${{ matrix.order }}" == reverse ]]; then order=("${order[1]}" "${order[0]}"); fi
-              for name in "${order[@]}"; do
-                args=(--compiler target/release/csxx.exe --rate "$rate" --seconds 15 --clients 32 --slots 64 --workers 4 --backlog 128 --sqlite-tail --allow-drops)
-                if [[ "$name" == baseline ]]; then args+=(--project target/control/examples/StoreApi); fi
-                out="target/data/$name-$pair-$rate.json"
-                echo "Testing $name at $rate writes/s for pair $pair"
-                python -B benchmarks/store_arrivals.py "${args[@]}" --output "$out"
-                python -B benchmarks/store_arrivals.py "${args[@]}" --verify "$out"
-              done
-            done
-          done
-      - name: Compare the small batch policy under contention
-        run: |
-          levels=(8 32)
-          if [[ "${{ matrix.order }}" == reverse ]]; then levels=(32 8); fi
-          for n in "${levels[@]}"; do
-            slots=32
-            records=1024
-            if [[ "$n" == 32 ]]; then slots=64; records=3072; fi
-            python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail --records "$records" --clients "$n" --slots "$slots" --rounds 8 --output "target/data/paired-$n.json"
-            python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --verify "target/data/paired-$n.json"
-          done
+          python -Bu benchmarks/store_volumes.py --compiler target/release/csxx.exe --order ${{ matrix.order }} --out target/volume
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: merge-${{ matrix.order }}
-          path: target/data/*.json
+          name: volume-${{ matrix.order }}
+          path: target/volume/*.json
           if-no-files-found: error

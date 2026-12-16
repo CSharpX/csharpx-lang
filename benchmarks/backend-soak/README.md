@@ -221,7 +221,22 @@ seed. The server and client share a monotonic clock on one host. Windows
 uses QueryPerformanceCounter and Python's `perf_counter_ns`. macOS and
 Linux use `CLOCK_MONOTONIC`. The driver requires the first BEGIN, write
 and COMMIT to start inside the isolated seed request. A missing trace,
-clock mismatch or measured call outside a window fails verification.
+clock mismatch or measured foreground call outside a window fails verification.
+The driver rejects overlapping writer transactions and accounts for the
+possible sizes of groups omitted by the 32-interval limit.
+
+The load report includes `p999_us` and a separate `writes` histogram for
+acknowledged mutations. Each wave has one winning update plus one create,
+update and delete per client. Conflicts and intentionally invalid requests
+remain in aggregate statistics. All latency percentiles here are histogram
+upper bounds.
+
+With `--passive-checkpoint` the service also schedules background work.
+An explicit checkpoint may span several measurement windows or run during
+drain. The optional `checkpoint_overlap_ns` measures its intersection with
+a window's slowest request separately. These intervals do not contribute
+to foreground SQL overlap. For scheduled arrivals independent of response
+time, use the [fixed-rate insert driver](../store-arrivals/README.md).
 
 * `runs[].sqlite_tail.groups` contains `calls`, `total_ns`, `over_100ms` and
   `slowest` for each kind. Entries give `duration_ns` and `offset_ns` from
@@ -234,7 +249,7 @@ clock mismatch or measured call outside a window fails verification.
   `overlapping_phase_peaks` names the phases whose single longest HTTP
   request in that window overlaps this call. Other requests can overlap too.
 * Each `windows[].sqlite_tail` gives the longest request's `peak_phase`,
-  `request_offset_ns` and `request_ns`. The union of retained SQL intervals
+  `request_offset_ns` and `request_ns`. The union of retained foreground SQL intervals
   clipped to that request gives `retained_overlap_ns`. This counts time in
   concurrent reads and writes once. `retained_commits` and `commit_overlap_ns`
   describe just the intersecting COMMIT calls.

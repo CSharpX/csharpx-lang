@@ -56,6 +56,29 @@ def traced_sample(ms=1_000_000):
 
 
 class TestStoreCompare(unittest.TestCase):
+    def test_write_limits_apply_to_each_candidate_round(self):
+        data = report()
+        compare.verify(data, compare.ROOT)
+        compare.check_write_limits(data, 0.000031, 0.000031)
+        for limits in [(0.000030, None), (None, 0.000030)]:
+            with self.assertRaisesRegex(ValueError, "round 2 write"):
+                compare.check_write_limits(data, *limits)
+        for bad in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                compare.check_write_limits(data, bad)
+
+    def test_write_summary_preserves_pooled_and_paired_results(self):
+        data = report()
+        text = compare.write_summary(data)
+        for name in compare.VARIANTS:
+            self.assertIn(f"| {name} | 12 |", text)
+        self.assertIn("too few pairs", text)
+        self.assertIn("P99.9 median paired difference", text)
+        self.assertIn("lower in 0 of 2 pairs", text)
+        for metric in ("paired_p99_ms", "paired_p999_ms"):
+            data[metric]["writes"]["median_interval_95"] = dict(low=-2.3, high=4.5)
+        self.assertIn("95% interval [-2.300, 4.500] ms", compare.write_summary(data))
+
     def test_nearest_rank_and_strict_budget(self):
         values = [n * 1_000_000 for n in range(1, 1001)]
         values[100] = 100_000_001

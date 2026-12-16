@@ -173,6 +173,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
           "$python" -B benchmarks/test_backend_soak.py
           "$python" -B benchmarks/test_store_compare.py
+          "$python" -B benchmarks/test_store_arrivals.py
           duration=(--smoke)
           if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
           "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --sqlite-tail --summary \
@@ -195,6 +196,62 @@ jobs:
           sparse-checkout: examples/StoreApi
           path: target/store-baseline
           persist-credentials: false
+      - name: Verify StoreApi at fixed arrival times
+        run: |
+          python=python3
+          compiler=target/release/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          fixed=("$python" -B benchmarks/store_arrivals.py --compiler "$compiler")
+          measure() {
+            local label=$1 rate=$2 seconds=$3
+            shift 3
+            local report="target/fixed/$label-$rate.json"
+            local params=(--rate "$rate" --seconds "$seconds" --clients 32 --slots 64 --workers 4 --backlog "$rate" --sqlite-tail)
+            # The higher rate probes overload. Record all drops and flag the
+            # trial as incomplete, even when the remaining rows are correct.
+            if [[ "$rate" == 1200 ]]; then params+=(--allow-drops); fi
+            "${fixed[@]}" "${params[@]}" "$@" --output "$report"
+            "${fixed[@]}" "${params[@]}" "$@" --verify "$report"
+            "$python" -B - "$report" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          report = json.loads(path.read_bytes())
+          metrics = report["summary"]
+          if not report["complete"]:
+              print(f"::warning::{path.stem} dropped {metrics['dropped']} writes. Overload trial incomplete.")
+          timing = metrics["scheduled"]
+          values = f"{timing['p99_ms']:.3f} | {timing['p999_ms']:.3f}" if report["complete"] else "incomplete | incomplete"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as log:
+              print(f"| {path.stem} | {metrics['offered']} | {metrics['completed']} | {metrics['dropped']} | {values} |", file=log)
+          PY
+          }
+          echo '### Scheduled POST to response, including queueing' >> "$GITHUB_STEP_SUMMARY"
+          echo '| Trial and writes/s | Offered | Completed | Dropped | P99 ms | P99.9 ms |' >> "$GITHUB_STEP_SUMMARY"
+          echo '| --- | ---: | ---: | ---: | ---: | ---: |' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$RUNNER_OS" == Windows && -d target/store-baseline/examples/StoreApi ]]; then
+            for rate in 400 1200; do
+              seconds=30
+              if [[ "$rate" == 1200 ]]; then seconds=15; fi
+              baseline=(--project target/store-baseline/examples/StoreApi)
+              measure baseline-1 "$rate" "$seconds" "${baseline[@]}"
+              measure candidate-1 "$rate" "$seconds"
+              measure candidate-2 "$rate" "$seconds"
+              measure baseline-2 "$rate" "$seconds" "${baseline[@]}"
+            done
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            measure candidate-1 400 30
+          else
+            measure smoke 128 2
+          fi
+          # Even at 16 inserts per transaction, 4,400 offers force
+          # at least 256 changed commits before shutdown.
+          measure maintenance 400 11 --passive-checkpoint --require-checkpoint
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/fixed/*.json') != ''
+        with:
+          name: store-arrivals-${{ matrix.os }}
+          path: target/fixed/*.json
       - name: Measure paced Windows traffic against the same runner and pinned application
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
@@ -208,11 +265,11 @@ jobs:
           compare=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/store-baseline)
           for clients in 8 32; do
             slots=32
-            records=512
-            if [[ "$clients" == 32 ]]; then slots=64; records=1024; fi
+            records=1024
+            if [[ "$clients" == 32 ]]; then slots=64; records=3072; fi
             report=target/store-paired-$clients.json
-            "${compare[@]}" --clients "$clients" --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --output "$report"
-            "${compare[@]}" --verify "$report"
+            "${compare[@]}" --clients "$clients" --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --sqlite-tail --output "$report"
+            "${compare[@]}" --sqlite-tail --verify "$report" --write-summary >> "$GITHUB_STEP_SUMMARY"
           done
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'

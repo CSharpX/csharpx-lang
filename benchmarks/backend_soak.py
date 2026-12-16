@@ -709,10 +709,10 @@ def check_sqlite_profile(report, clients, waves):
                 "sqlite", f"Unexpected {name} statement reuse")
 
 
-def run(args, exe, mode, result, progress, summary=False):
+def run(args, exe, mode, result, progress, summary=False, db_root=None):
     workload = "summary" if summary else "profile-load" if args.profile_load else "load"
     result.update(mode=mode, profiled=summary or args.profile_load, workload=workload)
-    db = exe.parent / f"{mode}-{summary}.db"
+    db = (db_root or exe.parent) / f"{mode}-{summary}.db"
     profile = db.with_suffix(".json") if result["profiled"] else None
     trace = SqliteTrace() if args.sqlite_tail and not summary else None
     waves = SUMMARY_WAVES if summary else (args.seconds + args.warmup_seconds) * args.waves_per_second
@@ -741,6 +741,8 @@ def run(args, exe, mode, result, progress, summary=False):
     result["process_seconds"] = perf_counter() - start
     if trace:
         result["sqlite_tail"] = trace.correlate(result["windows"], args.clients, waves)
+        if db_root is not None:
+            result["load_origin_ns"] = trace.spans[0][0]
     gc = result["gc_stats"]
     require(gc["collections"] > 0 and gc["reclaimed_bytes"] > 0 and
             gc["peak_bytes"] >= gc["heap_bytes"], "gc", "Missing or inconsistent main-heap collections")

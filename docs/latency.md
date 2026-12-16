@@ -98,7 +98,7 @@ do not contribute a timing sample.
 
 The writer can request one 2 ms delay before `BEGIN` to let more
 producers enqueue changes. It skips this delay when at least 12 commands
-are ready or a group of 12 or more finished within the past 50 ms.
+are ready. It also skips the delay for 50 ms after a group of 12 or more.
 Otherwise it needs at least two complete commands or a multi-command
 commit within the past 50 ms. Each group has at most 16 commands.
 A singleton commit clears that recent activity hint. If the timer is
@@ -157,6 +157,142 @@ This does not isolate disk, checkpoint or scheduler costs. Windows tail
 latency remains an open production gate. Keep commit-before-reply and
 reproduce on the target storage under the intended request mix.
 
+[Run D](https://github.com/CSharpX/csharpx-lang/actions/runs/49862234236)
+used the longer 16-sample history. The paired P99 intervals included
+zero at both loads. At 32 clients, pooled CRUD P99 moved from 18.519 to
+18.104 ms, while P99.9 rose from 30.033 to 67.023 ms. All 64 candidate
+requests longer than 50 ms were writes split between rounds 3 and 10.
+The original pairs did not trace SQL in those processes. The separate
+paced runs showed zero requests above 100 ms in **both** variants and
+a P99 upper bound of 12 ms in the baseline and 13 ms in the candidate
+under both GC modes. Independent profiles cannot diagnose the two bursts.
+
+## Checkpoint and wait experiments
+
+[Two Windows jobs](https://github.com/CSharpX/csharpx-lang/actions/runs/49872356019)
+tested four policies before exploring a 50 ms stall recovery rule. Each job
+compared the default writer to the same source with
+[passive checkpoints](../examples/StoreApi/README.md#optional-wal-maintenance)
+in six alternating pairs with 32 clients. Each side recorded 55,296
+successful writes per job in the timed CRUD rounds.
+
+| Host | Policy | Pooled write P99 ms | Pooled write P99.9 ms | Writes over 50 ms |
+| --- | --- | ---: | ---: | ---: |
+| Forward | Default | 25.975 | 221.854 | 288 |
+| Forward | Passive | 35.717 | 87.160 | 294 |
+| Reverse | Default | 25.597 | 44.519 | 53 |
+| Reverse | Passive | 24.302 | 42.721 | 15 |
+
+All 650 writes above 50 ms overlapped retained COMMIT intervals for at
+least half the issued request time. This is temporal overlap. The intervals
+include time the OS spent running other threads. The two jobs show why
+lower P99.9 alone is insufficient to enable maintenance by default.
+
+Each job also tested 400 and 1,200 scheduled inserts per second with a
+128-entry client backlog. In addition to the two policies above, one
+variant waited 1 ms only when fewer than six commands were ready. Another
+never waited to fill a group. At 400/s all policies completed all 10,000
+offers per job. At 1,200/s some trials dropped writes.
+
+| Policy | Forward drops / 14,400 | Reverse drops / 14,400 |
+| --- | ---: | ---: |
+| Default | 512 | 0 |
+| Passive | 0 | 4,810 |
+| Shorter wait | 111 | 0 |
+| Immediate drain | 3,167 | 0 |
+
+The runner order was reversed between hosts at each rate. Storage load
+can change even during a single run. None of the policies sustained
+1,200/s without drops on both hosts.
+
+### Rejected change after a slow commit
+
+[A second experiment](https://github.com/CSharpX/csharpx-lang/actions/runs/49874160816)
+compared the same default (`256d88e`) with a policy that skipped the
+optional wait for 50 ms after **any** commit taking at least 16 ms.
+Both used the same 0.29 compiler and four workers. The table pools the
+writes from eight alternating pairs per host at each concurrency, with
+24,576 writes per side at eight clients and 73,728 at 32 clients.
+
+| Host | Clients | Write P99 ms, default → experiment | Write P99.9 ms, default → experiment |
+| --- | ---: | ---: | ---: |
+| Forward | 8 | 171.717 → 257.394 | 317.024 → 611.302 |
+| Reverse | 8 | 156.816 → 205.638 | 380.024 → 506.247 |
+| Forward | 32 | 22.038 → 21.885 | 37.042 → 47.585 |
+| Reverse | 32 | 19.422 → 20.853 | 36.656 → 38.935 |
+
+Every paired median interval for these two percentiles included zero.
+At eight clients the retained slow transactions sometimes alternated
+between three and five writes or seven and one. A request could wait
+through two expensive commits. Only the slowest 32 calls survive in
+each profile, so these groups cannot estimate the overall batch mix.
+
+Four 15-second insert pairs per host at 400/s all completed, but pooled
+scheduled P99.9 moved from 35.865 to 73.930 ms on one host and from
+102.114 to 75.219 ms on the other. At 1,200/s with a 128-entry backlog,
+the experiment dropped 6,252 of 144,000 offers across both hosts, down
+from 12,804. Both arms were incomplete. The lower drop count does not
+justify suppressing grouping after every long flush.
+
+### Consecutive small commits
+
+[A third comparison](https://github.com/CSharpX/csharpx-lang/actions/runs/49877366843)
+used the same development control and sample sizes on two new hosts. The
+experiment allowed the 2 ms wait after two consecutive changed commits
+of at least 16 ms if their sizes summed to fewer than 12 commands and
+the next commit started within 5 ms of the preceding one finishing.
+It suppressed waiting when the previous slow group and the new queue
+together reached 12. The two jobs reversed the order of the concurrency
+levels and the initial order of scheduled insert trials.
+
+| Host | Load | Pooled P99 ms, default → experiment | Pooled P99.9 ms, default → experiment |
+| --- | --- | ---: | ---: |
+| Forward | 8 clients, CRUD writes | 52.004 → 96.787 | 163.394 → 492.229 |
+| Reverse | 8 clients, CRUD writes | 190.005 → 205.768 | 462.358 → 587.709 |
+| Forward | 32 clients, CRUD writes | 223.479 → 231.190 | 538.356 → 422.080 |
+| Reverse | 32 clients, CRUD writes | 107.367 → 26.072 | 476.613 → 88.734 |
+| Forward | 400 scheduled inserts/s | 23.671 → 65.514 | 40.582 → 94.418 |
+| Reverse | 400 scheduled inserts/s | 20.782 → 63.181 | 37.395 → 98.183 |
+
+The candidate had lower eight-client write P99.9 in 6 of 8 and 7 of 8
+pairs, yet a worse pooled P99.9 on both hosts. All paired median
+intervals for write P99 and P99.9 included zero. Both arms again dropped
+inserts at 1,200/s, 607 for the control and 328 for the experiment across
+144,000 offers per arm. The 32-client P99.9 results do not offset the
+risk at lower concurrency. Neither recovery experiment is enabled.
+The production gate still needs repeatable results on the intended
+Windows storage with explicit budgets and no missing requests.
+
+## Fixed-rate writes
+
+The [insert driver](../benchmarks/store-arrivals/README.md) offers requests
+at predetermined times regardless of completions. It includes queueing
+and scheduler delays in `summary.scheduled` and separately reports
+`issued_latency` and `dispatch_lag`. The queue is bounded. Every arrival
+has a result, including drops. The database must contain exactly the rows
+acknowledged by the service, including one warmup per client.
+
+On main, each Windows job runs the 0.28 application, candidate, candidate
+and 0.28 application in that order at each of 400 writes/s for 30 seconds
+and 1,200 writes/s for 15 seconds. Each uses four workers, 32 HTTP clients,
+64 server slots and one second of pending queue capacity. The other SDK
+hosts run the candidate at the lower rate. Each host also exercises the
+optional passive checkpoint path at 400 writes/s for 11 seconds. With
+at most 16 inserts per commit, 4,400 inserts cross the 256-commit trigger.
+CI requires an observed checkpoint call. This checks integration and
+cannot establish a latency improvement or verify WAL frame transfer.
+Look for the `store-arrivals-<host>` artifacts. Pull requests run a short
+smoke workload.
+
+The 400 writes/s check rejects drops. At 1,200 writes/s the workload
+is an overload probe. A dropped arrival marks that trial incomplete,
+emits a warning and withholds the latency comparison from the CI summary.
+HTTP faults, persistence errors and invalid replays fail CI at every rate.
+A passing CI job cannot certify 1,200 writes/s. Machine-specific timing
+budgets are optional. Set them on a dedicated runner before accepting a
+deployment. Report both the worst trial and the full distribution. A
+shared host may delay the client and service at the same time.
+
 ## Reproduce a paired comparison
 
 Start from the candidate checkout with the 0.28 commit available locally.
@@ -172,8 +308,8 @@ python3 -B benchmarks/test_store_compare.py
 mkdir -p target/latency/examples/CSharpX.Routing
 git archive 345729d56dae1ed51b44c3b73cae6020f18134bb examples/StoreApi | tar -x -C target/latency
 cp examples/CSharpX.Routing/*.csxx* target/latency/examples/CSharpX.Routing/
-python3 -B benchmarks/store_compare.py --baseline target/latency --clients 8 --slots 32 --records 512 --rounds 12 --sqlite-samples 2 --output target/paired-8.json
-python3 -B benchmarks/store_compare.py --baseline target/latency --clients 32 --slots 64 --records 1024 --rounds 12 --sqlite-samples 2 --output target/paired-32.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --clients 8 --slots 32 --records 1024 --rounds 12 --sqlite-samples 2 --sqlite-tail --output target/paired-8.json
+python3 -B benchmarks/store_compare.py --baseline target/latency --clients 32 --slots 64 --records 3072 --rounds 12 --sqlite-samples 2 --sqlite-tail --output target/paired-32.json
 python3 -B benchmarks/store_compare.py --baseline target/latency --verify target/paired-8.json
 python3 -B benchmarks/store_compare.py --baseline target/latency --verify target/paired-32.json
 python3 -B benchmarks/backend_soak.py --seconds 120 --summary --sqlite-tail --max-wal-mib 32 --output target/waves.json
@@ -183,7 +319,7 @@ python3 -B benchmarks/backend_soak.py --smoke --profile-load --check-sqlite-prof
 The [paired driver](../benchmarks/store_compare.py) uses four workers,
 fresh processes and databases, and persistent sockets. It alternates which
 application starts first. Each process warms with eight requests per
-client before timing 2,048 or 4,096 operations. The driver verifies every
+client before timing 4,096 or 12,288 operations. The driver verifies every
 response, the final sequence, the empty table and database integrity.
 Clients wait for replies before sending the next request. The separate
 [paced driver](../benchmarks/backend-soak/README.md) also races a shared
@@ -193,7 +329,13 @@ revision and checks intentional errors. Both include client scheduling.
 
 The Windows job on main compares StoreApi at `345729d` with the candidate
 at both client counts. In the `store-paired-windows` artifact, inspect
-`store-paired-8.json` and `store-paired-32.json` separately.
+`store-paired-8.json` and `store-paired-32.json` separately. Replaying
+with `--write-summary` prints the same comparison as the Windows job
+summary. Add `--max-write-p99-ms` or `--max-write-p999-ms` to the
+`--verify` command to enforce a positive, finite millisecond budget
+on **every candidate round**. A single over-budget round fails replay.
+The baseline remains a reference. The shared CI hosts report timings
+without imposing a deployment budget.
 
 The Windows job also runs the paced workload on the baseline project.
 Compare `store-paced-baseline.json` against `backend-soak.json` from the
@@ -214,7 +356,9 @@ alternating pairs above provide a separate check for order effects.
 
 - `variants.<name>.samples[].latency_ns` holds measured request times by
   HTTP method. `pooled` combines all timing rounds and reports nearest-rank
-  P95, P99 and P99.9, maximum latency and the count strictly over 100 ms.
+  P95, P99 and P99.9, maximum latency and counts strictly over 50 and 100 ms.
+  Inspect `pooled.writes` for POST, PUT and DELETE without reads. Both
+  `paired_p99_ms.writes` and `paired_p999_ms.writes` use matched rounds.
   `medians` gives equal weight to each round's statistics.
 - `paired_p99_ms.candidate_minus_baseline` subtracts the baseline P99
   within each round. Negative changes favor the candidate. The median of
@@ -227,16 +371,31 @@ alternating pairs above provide a separate check for order effects.
   Fewer than six pairs yield `null`. Shared runner stalls can correlate
   pairs, so the nominal coverage may overstate precision.
 
+With `--sqlite-tail` both applications capture bounded SQL intervals during
+the timing rounds. Each `samples[].sqlite_tail.peak_and_slow_writes` lists
+the peak and every write longer than 50 ms. For each entry inspect
+`request_ns`, `commit_overlap_ns`, `checkpoint_overlap_ns` and
+`other_sql_overlap_ns`. `retained_overlap_ns` counts their union. The raw
+start offsets and SQL intervals allow replay. A checkpoint on another
+worker may overlap a request without blocking it. A commit may belong to
+a different group ahead of the request. Timings include tracing overhead.
+Keep tracing identical across comparisons.
+
+To isolate maintenance, compare `--baseline .` with
+`--passive-checkpoint` and `--sqlite-tail`. Both variants then use the
+same project. Only the candidate receives the maintenance switch. Verify
+that the candidate's checkpoint group has calls before citing an effect.
+
 With `--sqlite-samples 2`, two additional pairs run under the summary
 profiler after all timing pairs. `sqlite_profiles` contains native bridge
-durations and cache hits. Each process includes warmup, so 512 timed
-records and 16 warmup records produce 528 reads and 1,584 mutations.
+durations and cache hits. Each process includes warmup, so 1,024 timed
+records and 16 warmup records produce 1,040 reads and 3,120 mutations.
 The driver checks transaction and savepoint counts. `sqlite_summary`
 combines commits, writes per commit and commit durations across the
 profiles. Profiled processes contribute no samples to the latency results.
 
-Schema 2 reports support offline `--verify` with the matching source
-trees. It checks driver, source and input hashes, pairing and counts, then
+Schema 3 reports support offline `--verify` with the matching source
+trees. Use the original driver checkout for older reports. It checks driver, source and input hashes, pairing and counts, then
 reconstructs statistics from integer timings and SQL profiles. Pass
 `--compiler` to also check the original compiler file. Replay cannot
 validate the original network responses or recover deleted binaries.

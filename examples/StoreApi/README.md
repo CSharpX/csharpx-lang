@@ -132,6 +132,32 @@ Use a new database dedicated to this example. The service has no schema
 migration, access control, TLS, rate limiting, backups or public binding.
 Other local processes can connect. Use non-sensitive test data only.
 
+### Optional WAL maintenance
+
+To try background checkpoints, provide the port, request count and slots
+before the final switch.
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8091 0 64 --passive-checkpoint
+```
+
+After each 256 successful commits that changed the database, the writer
+publishes the replies and signals a maintenance task through a one-entry
+channel. A full channel coalesces signals. The task owns a separate SQLite
+connection with zero busy timeout and runs `PRAGMA wal_checkpoint(PASSIVE)`.
+The writer never waits for a checkpoint before acknowledging a transaction.
+On shutdown the writer completes the channel and joins the task.
+
+Normal automatic checkpoints and synchronization stay enabled. The service
+continues with those defaults if no task slot is available. A maintenance
+error closes its connection until the next signal. The task still uses
+the same worker pool. It can delay other work on a single worker. A reader
+holding an old snapshot can prevent WAL reclamation. Monitor WAL size and
+read duration even with this switch.
+
+See the [fixed-rate test](../../docs/latency.md#fixed-rate-writes)
+to compare scheduled latency with and without the option.
+
 ## Reproduce the checks
 
 From a source checkout, run the following commands. Append `.exe` to the

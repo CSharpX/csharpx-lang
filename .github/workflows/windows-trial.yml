@@ -1,4 +1,4 @@
-name: Windows write trials
+name: Windows recovery comparison
 on:
   push:
     branches: [codex/write-trials]
@@ -19,47 +19,49 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build one compiler for every trial
+      - uses: actions/checkout@v6
+        with:
+          ref: 256d88e0c030418402ec2dab2840d9f1fcc801e0
+          sparse-checkout: examples/StoreApi
+          path: target/control
+          persist-credentials: false
+      - name: Build and check both writers
         run: |
-          cargo +stable build --release --locked
+          cargo +stable build --locked --release
           python -B benchmarks/test_backend_soak.py
+          python -B benchmarks/test_store_arrivals.py
           python -B benchmarks/test_store_compare.py
+          cp -R examples/CSharpX.Routing target/control/examples/
           mkdir -p target/data
-          for name in current short drain; do
-            mkdir -p "target/$name/examples"
-            cp -R examples/{StoreApi,CSharpX.Routing} "target/$name/examples/"
-          done
-          sed -i 's/Task.Delay(2)/Task.Delay(1)/;s/ready < 12/ready < 6/' target/short/examples/StoreApi/Notes.csxx
-          sed -i 's/if (window.ShouldWait(/if (false \&\& window.ShouldWait(/' target/drain/examples/StoreApi/Notes.csxx
-      - name: Alternate fixed rates and policies without reducing durability
+      - name: Run matched arrival schedules on fresh databases
         run: |
           for rate in 400 1200; do
-            seconds=25
-            if [[ "$rate" == 1200 ]]; then seconds=12; fi
-            order=(current short drain background)
-            if [[ "$rate" == 1200 && "${{ matrix.order }}" == forward || "$rate" == 400 && "${{ matrix.order }}" == reverse ]]; then
-              order=(background drain short current)
-            fi
-            for name in "${order[@]}"; do
-              args=()
-              if [[ "$name" == background ]]; then
-                args=(--passive-checkpoint)
-              else
-                args=(--project "target/$name/examples/StoreApi")
-              fi
-              out="target/data/$name-$rate.json"
-              echo "Testing $name at $rate requests/s"
-              python -B benchmarks/store_arrivals.py --compiler target/release/csxx.exe --sqlite-tail --rate "$rate" --seconds "$seconds" --clients 32 --slots 64 --allow-drops "${args[@]}" --output "$out"
-              python -B benchmarks/store_arrivals.py --compiler target/release/csxx.exe "${args[@]}" --verify "$out"
+            for pair in 1 2 3 4; do
+              order=(baseline candidate)
+              if [[ "$pair" == 2 || "$pair" == 4 ]]; then order=(candidate baseline); fi
+              if [[ "${{ matrix.order }}" == reverse ]]; then order=("${order[1]}" "${order[0]}"); fi
+              for name in "${order[@]}"; do
+                args=(--compiler target/release/csxx.exe --rate "$rate" --seconds 15 --clients 32 --slots 64 --workers 4 --backlog 128 --sqlite-tail --allow-drops)
+                if [[ "$name" == baseline ]]; then args+=(--project target/control/examples/StoreApi); fi
+                out="target/data/$name-$pair-$rate.json"
+                echo "Testing $name at $rate writes/s for pair $pair"
+                python -B benchmarks/store_arrivals.py "${args[@]}" --output "$out"
+                python -B benchmarks/store_arrivals.py "${args[@]}" --verify "$out"
+              done
             done
           done
-      - name: Compare default and background maintenance in longer paired runs
+      - name: Compare the recovery policy under contention
         run: |
-          python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline . --passive-checkpoint --sqlite-tail --records 3072 --clients 32 --slots 64 --rounds 6 --output target/data/paired.json
-          python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline . --verify target/data/paired.json
+          for n in 8 32; do
+            slots=32
+            records=1024
+            if [[ "$n" == 32 ]]; then slots=64; records=3072; fi
+            python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail --records "$records" --clients "$n" --slots "$slots" --rounds 8 --output "target/data/paired-$n.json"
+            python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --verify "target/data/paired-$n.json"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: write-trial-${{ matrix.order }}
+          name: recovery-${{ matrix.order }}
           path: target/data/*.json
           if-no-files-found: error

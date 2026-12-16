@@ -36,9 +36,9 @@ def sqlite_trace():
         "other": [[30, 8]],
         "read": [[220, 40]] + [[410 + i, 1] for i in range(7)],
         "write": [[125, 1]] + [[340 + i, 1] for i in range(10)],
-        "begin": [[110, 1], [210, 1], [275, 1]] + [[330 + i, 1] for i in range(4)],
+        "begin": [[110, 1], [210, 1], [275, 1]] + [[330 + 10 * i, 1] for i in range(4)],
         "commit": [[230, 40, 210, 2], [285, 35, 275, 2], [130, 10, 110, 1]] +
-                  [[370 + i, 1, 330 + i, n] for i, n in enumerate([2, 2, 1, 1])],
+                  [[335 + 10 * i, 1, 330 + 10 * i, n] for i, n in enumerate([2, 2, 1, 1])],
         "control": [[390 + i, 1] for i in range(8)],
     }.items():
         groups[kind] = dict(calls=len(rows), first_ns=min(r[0] for r in rows),
@@ -263,7 +263,7 @@ class Validation(unittest.TestCase):
                     client.timings.append((code, us, 0, us * 1000))
             advance(0.30 if index == 13 else 0.245)
 
-        with patch.object(soak, "monotonic", side_effect=lambda: now), \
+        with patch.object(soak, "perf_counter", side_effect=lambda: now), \
              patch.object(soak, "sleep", side_effect=advance), patch.object(soak, "wave", side_effect=wave), \
              patch.object(soak, "sample", side_effect=sample):
             soak.load(args, None, clients, 0, report, False, 0, None, Mock())
@@ -324,7 +324,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(windows[0]["sqlite_tail"]["checkpoint_overlap_ns"], 100)
         self.assertEqual(windows[1]["sqlite_tail"]["checkpoint_overlap_ns"], 20)
         self.assertEqual(windows[1]["sqlite_tail"]["retained_overlap_ns"], 0)
-        self.assertFalse(soak.valid_sql_kinds(soak.SQL_KINDS | {"unexpected"}))
+        self.assertFalse(soak.valid_sql_kinds(dict.fromkeys(soak.SQL_KINDS | {"unexpected"})))
 
     def test_sqlite_tail_rejects_mismatched_clocks_counts_and_unknown_payloads(self):
         rows = sqlite_trace().report["groups"]["commit"]["slowest"]
@@ -334,6 +334,8 @@ class Validation(unittest.TestCase):
             dict(slowest=[[461, 40, 210, 2], *rows[1:]]),  # Outside measured windows
             dict(slowest=[[230, 40, 150, 2], *rows[1:]]),  # Crosses the boundary
             dict(slowest=[[230, 40, 210, 17], *rows[1:]]),  # Oversized group
+            dict(slowest=[[230, 40, 210, 3], *rows[1:]]),  # One more write than issued
+            dict(slowest=[[239, 40, 210, 2], *rows[1:]]),  # Overlapping transactions
             dict(slowest=[[230, 40, 210, 2, 10], *rows[1:]]),
         ]:
             trace = sqlite_trace()

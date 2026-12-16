@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, ExitStack
 import hashlib
 import json
+from math import isfinite
 from pathlib import Path
 import platform
 from queue import Full, Queue
@@ -26,6 +27,8 @@ from store_compare import distribution
 
 NS = 1_000_000_000
 FLAGS = ["--release", "--no-cache"]
+GATES = {"max_p99_ms": ("scheduled", "p99_ms"), "max_p999_ms": ("scheduled", "p999_ms"),
+         "max_dispatch_p99_ms": ("dispatch_lag", "p99_ms")}
 
 
 class Row(NamedTuple):
@@ -129,14 +132,12 @@ def overlap(trace, seed, epoch, rows, writes):
     require(groups["begin"]["calls"] == calls and calls <= writes <= 16 * calls and
             groups["write"]["calls"] == writes and groups["control"]["calls"] == 2 * (writes - calls),
             "sqlite", "SQL counters disagree with completed writes")
+    backend.validate_transactions(groups)
     windows = {}
-    last_end = seed[0]
     end = epoch + max(r.end_ns or 0 for r in rows)
-    for start, duration, begin, count in sorted(commit["slowest"]):
-        require(last_end <= begin <= start and 1 <= count <= 16 and
-                (start + duration <= epoch or epoch <= begin <= start + duration <= end),
-                "sqlite", "Overlapping or out-of-range transaction")
-        last_end = start + duration
+    for start, duration, begin, _ in commit["slowest"]:
+        require(start + duration <= epoch or epoch <= begin <= start + duration <= end,
+                "sqlite", "Out-of-range transaction")
     for key in ("commit", "checkpoint"):
         if key not in groups:
             continue
@@ -191,6 +192,22 @@ def summarize(rows, config):
                 issued_latency=distribution(r.end_ns - r.issue_ns for r in ok) if ok else None)
 
 
+def timing_gate(summary, limits):
+    failures = []
+    if limits and (summary["dropped"] or summary["faults"]):
+        failures.append(f"Incomplete load ({summary['dropped']} dropped, {summary['faults']} failed)")
+    for name, limit in limits.items():
+        require(name in GATES and type(limit) in (int, float) and isfinite(limit) and limit > 0,
+                "settings", "Latency limits must be finite and positive")
+        series, field = GATES[name]
+        actual = (summary.get(series) or {}).get(field)
+        if actual is None or not isfinite(actual):
+            failures.append(f"Missing {series}.{field} samples")
+        elif actual > limit:
+            failures.append(f"{series}.{field} {actual} > {limit} ms")
+    return dict(limits=limits, passed=not failures if limits else None, failures=failures)
+
+
 def sources(project):
     return {f"{name}/{p.name}": p for name, folder in
             (("StoreApi", project), ("CSharpX.Routing", ROOT / "examples/CSharpX.Routing"))
@@ -229,6 +246,8 @@ def verify(report, project, compiler=None):
             (compiler is None or report["compiler_sha256"] == digest(compiler)),
             "replay", "Source, compiler or input changed")
     summary = summarize(rows, config)
+    gate = report["timing_gate"]
+    require(gate == timing_gate(summary, gate["limits"]), "replay", "Incorrect timing gate result")
     writes = config["clients"] + summary["completed"]
     require(not summary["faults"] and summary == report["summary"] and
             report["complete"] == report["verified"] == (summary["dropped"] == 0) and
@@ -237,6 +256,8 @@ def verify(report, project, compiler=None):
             "replay", "Invalid summary or incomplete verification")
     if config["sqlite_tail"]:
         expected = overlap(report["sqlite_trace"], report["seed_ns"], report["epoch_ns"], rows, writes)
+        checkpoints = report["sqlite_trace"]["groups"].get("checkpoint", {}).get("calls", 0)
+        require(config["passive_checkpoint"] or checkpoints == 0, "replay", "Unexpected background checkpoint")
         require(report["overlap_ns"] == expected, "replay", "Invalid SQL overlap")
     else:
         require("overlap_ns" not in report and "sqlite_trace" not in report, "replay", "Unexpected trace")
@@ -264,7 +285,8 @@ def measure(args, work, report):
         rows, seed, epoch = traffic(port, config, bodies)
         report.update(rows=rows, seed_ns=seed, epoch_ns=epoch)
         summary = summarize(rows, config)
-        report.update(summary=summary, complete=not summary["dropped"] and not summary["faults"])
+        report.update(summary=summary, complete=not summary["dropped"] and not summary["faults"],
+                      timing_gate=timing_gate(summary, args.limits))
         require(not summary["faults"], "requests", f"Request failures {summary['counts']}")
         # Drain the exact finite request budget without retrying a dropped write.
         with closing(backend.Session(port)) as probe:
@@ -281,25 +303,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--project", type=Path, default=ROOT / "examples/StoreApi")
-    parser.add_argument("--rate", type=int, default=400)
-    parser.add_argument("--seconds", type=int, default=30)
-    parser.add_argument("--clients", type=int, default=32)
-    parser.add_argument("--slots", type=int, default=64)
-    parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--backlog", type=int)
+    defaults = dict(rate=400, seconds=30, clients=32, slots=64, workers=4, backlog=None)
+    for name in defaults:
+        parser.add_argument("--" + name, type=int)
     parser.add_argument("--sqlite-tail", action="store_true")
     parser.add_argument("--passive-checkpoint", action="store_true")
     parser.add_argument("--allow-drops", action="store_true", help="Allow an explicitly incomplete overload trial")
+    for name, (series, metric) in GATES.items():
+        parser.add_argument("--" + name.replace("_", "-"), type=float,
+                            help=f"Maximum {series}.{metric} in milliseconds")
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--output", type=Path)
     action.add_argument("--verify", type=Path)
     args = parser.parse_args()
+    args.limits = {k: vars(args)[k] for k in GATES if vars(args)[k] is not None}
+    if any(not isfinite(x) or x <= 0 for x in args.limits.values()):
+        parser.error("Latency limits must be finite and positive")
+
+    def check_gate(gate):
+        if gate["passed"] is False:
+            parser.error("Timing gate failed. " + ". ".join(gate["failures"]))
+
     if args.verify:
-        verify(json.loads(args.verify.read_bytes()), args.project, args.compiler)
+        report = json.loads(args.verify.read_bytes())
+        verify(report, args.project, args.compiler)
+        for name in defaults:
+            if vars(args)[name] is not None and report["settings"][name] != vars(args)[name]:
+                parser.error(f"Report has a different --{name}")
+        for flag in ("sqlite_tail", "passive_checkpoint"):
+            if vars(args)[flag] and not report["settings"][flag]:
+                parser.error("Report did not use --" + flag.replace("_", "-"))
+        check_gate(report["timing_gate"])
+        check_gate(timing_gate(report["summary"], args.limits))
+        if not args.allow_drops and not report["complete"]:
+            parser.error("One or more scheduled arrivals were dropped")
         print("Verified schedule, source hashes, accounting, quantiles and optional SQLite overlap.")
         return
     if sys.platform == "win32" and sys.version_info < (3, 11):
         parser.error("Use Python 3.11+ for high-resolution sleep on Windows")
+    for name, value in defaults.items():
+        if vars(args)[name] is None:
+            setattr(args, name, value)
     if args.backlog is None:
         args.backlog = 4 * args.clients
     settings = {k: vars(args)[k] for k in ("rate", "seconds", "clients", "slots", "workers", "backlog",
@@ -323,6 +367,7 @@ def main():
             json.dump(report, output, allow_nan=False)
             output.write("\n")
     print(json.dumps(report["summary"], allow_nan=False))
+    check_gate(report["timing_gate"])
     if not args.allow_drops and not report["complete"]:
         parser.error("One or more scheduled arrivals were dropped")
 

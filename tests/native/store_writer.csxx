@@ -120,6 +120,20 @@ window.Committed(now - ms, now, 2, false);
 if (window.ShouldWait(pending.Reader, 16, now + 49 * ms)) return 35;
 now += 50 * ms;
 if (!window.ShouldWait(pending.Reader, 16, now)) return 36;
+
+// A long flush with just one command still leaves a backlog. It must
+// suppress the timer even if the next few commits are fast. Check the
+// exact threshold, a renewal during recovery, and the end of the burst.
+window.Committed(now - 16 * ms + 1, now, 1, true);
+if (!window.ShouldWait(pending.Reader, 16, now)) return 51;
+window.Committed(now - 16 * ms, now, 1, true);
+if (window.ShouldWait(pending.Reader, 16, now)) return 52;
+now += 25 * ms;
+window.Committed(now - 20 * ms, now, 2, true);
+window.Committed(now - 3 * ms, now, 2, true);
+if (window.ShouldWait(pending.Reader, 16, now + 49 * ms)) return 53;
+now += 50 * ms;
+if (!window.ShouldWait(pending.Reader, 16, now)) return 54;
 for (int i = 0; i < 16; i++)
     window.Committed(now - ms, now, 8, true);
 if (window.ShouldWait(pending.Reader, 16, now)) return 23;

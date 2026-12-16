@@ -30,6 +30,7 @@ def sample():
                   sources_sha256={key: fixed.digest(p) for key, p in fixed.sources(project).items()},
                   input_sha256=fixed.inputs(2), compiler_sha256="a" * 64, binary_sha256="b" * 64,
                   summary=fixed.summarize(rows, settings()), verified=True, complete=True,
+                  timing_gate=fixed.timing_gate({}, {}),
                   drained_requests=5, sqlite=dict(rows=4, integrity="ok"))
     return json.loads(json.dumps(report)), project
 
@@ -63,6 +64,34 @@ class Arrivals(unittest.TestCase):
                 for i in range(1000)]
         timings = fixed.summarize(rows, settings(rate=1000, clients=1))["scheduled"]
         self.assertEqual((timings["p99_ms"], timings["p999_ms"]), (0.000990, 0.000999))
+
+    def test_opt_in_gates_include_queue_delay(self):
+        rows = [Row(0, 1, NS, 2 * NS, 0, "ok", 2)]
+        summary = fixed.summarize(rows, settings(1, 1))
+        self.assertIsNone(fixed.timing_gate(summary, {})["passed"])
+        limits = dict(max_p99_ms=2000, max_p999_ms=2000, max_dispatch_p99_ms=1000)
+        self.assertTrue(fixed.timing_gate(summary, limits)["passed"])
+        self.assertEqual(len(fixed.timing_gate(summary, {k: v - 1 for k, v in limits.items()})["failures"]), 3)
+        for bad in (0, -1, float("inf"), float("nan")):
+            with self.assertRaises(backend.Failure):
+                fixed.timing_gate(summary, dict(max_p99_ms=bad))
+
+    def test_gate_rejects_drops_even_if_remaining_samples_are_fast(self):
+        rows = [pair()[0]._replace(note_id=3), Row(NS // 2, NS // 2)]
+        summary = fixed.summarize(rows, settings())
+        self.assertFalse(fixed.timing_gate(summary, dict(max_p999_ms=9999))["passed"])
+        summary.update(dropped=0, scheduled=None)
+        self.assertFalse(fixed.timing_gate(summary, dict(max_p99_ms=9999))["passed"])
+
+    def test_replay_recomputes_gate_separately_from_correctness(self):
+        report, project = sample()
+        gate = fixed.timing_gate(report["summary"], dict(max_p999_ms=1))
+        report["timing_gate"] = gate
+        self.assertFalse(gate["passed"])
+        fixed.verify(report, project)
+        gate["passed"] = True
+        with self.assertRaises(backend.Failure):
+            fixed.verify(report, project)
 
     def test_reject_invalid_intervals_and_ids(self):
         a, b = pair()

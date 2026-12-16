@@ -181,28 +181,18 @@ def retained_calls(sql, records, warmup, start, end):
             groups["commit"]["first_ns"] <= hi <= start):
         raise ValueError("Client and native SQLite clocks disagree")
     calls = []
-    last_end = 0
-    retained_writes = 0
+    backend_soak.validate_transactions(groups)
     for kind, group in groups.items():
-        for index, row in sorted(enumerate(group["slowest"]), key=lambda item: item[1][0]):
-            a, duration, *batch = row
+        for index, row in enumerate(group["slowest"]):
+            a, duration = row[:2]
             b = a + duration
-            begin = a
-            if kind == "commit":
-                begin, writes = batch
-                if not (last_end <= begin <= a and 1 <= writes <= 16):
-                    raise ValueError("Invalid or overlapping writer transactions")
-                last_end = b
-                retained_writes += writes
+            begin = row[2] if kind == "commit" else a
             # Initialization and background checkpoints may outlive a request.
             if (kind not in ("other", "checkpoint") and
                     not (lo <= begin <= b <= hi or start <= begin <= b <= end)):
                 raise ValueError("SQL interval outside the measured and warmup windows")
             if b > start and a < end:
                 calls.append((a, b, kind, index))
-    unobserved = groups["commit"]["calls"] - len(groups["commit"]["slowest"])
-    if not unobserved <= 3 * records - retained_writes <= 16 * unobserved:
-        raise ValueError("Retained transactions disagree with the number of writes")
     return calls
 
 

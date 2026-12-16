@@ -135,10 +135,10 @@ class TestStoreCompare(unittest.TestCase):
         changed["sql"]["groups"].pop("checkpoint")
         self.assertEqual(replay(changed)["sqlite_tail"]["peak_and_slow_writes"][-1]["retained_overlap_ns"], 0)
         changed["sql"]["groups"]["commit"]["slowest"][0][3] = 17
-        with self.assertRaisesRegex(ValueError, "writer transactions"):
+        with self.assertRaisesRegex(compare.backend_soak.Failure, "writer transactions"):
             replay(changed)
         changed["sql"]["groups"]["commit"]["slowest"][0][3] = 2
-        with self.assertRaisesRegex(ValueError, "number of writes"):
+        with self.assertRaisesRegex(compare.backend_soak.Failure, "number of writes"):
             replay(changed)
         with self.assertRaisesRegex(ValueError, "clocks disagree"):
             replay(dict(raw, warmup_ns=[10_000_000, 90_000_000]))

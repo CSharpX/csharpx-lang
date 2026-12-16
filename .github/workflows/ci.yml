@@ -47,6 +47,11 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Check the native Windows TLS provider before the full suite
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked
+          python -B tools/verify_https.py --compiler target/debug/csxx.exe
       - name: Run unit and native integration tests
         run: cargo test --locked
       - name: Exercise workers and GC in a long-lived native process

@@ -19,7 +19,7 @@ from threading import Lock, Thread
 from time import monotonic, sleep
 
 from verify_store_api import check
-from with_postgres import EXE, cluster
+from with_postgres import EXE, cluster, programs
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
@@ -36,9 +36,29 @@ def build(compiler, work):
 def tls_env(env):
     settings = dict(env)
     if os.name == "nt":
-        dirs = [Path(env["CSXX_LIBPQ"]).parent] if "CSXX_LIBPQ" in env else []
-        dirs += [Path(os.environ["ProgramFiles"]) / f for f in ("OpenSSL-Win64/bin", "Git/mingw64/bin")]
-        options = [p for d in dirs for p in sorted(d.glob("libssl-3*.dll"))]
+        # Use the same OpenSSL distribution in the standalone HTTPS probe
+        # and in the process that loads libpq. Git's DLLs can depend on
+        # libraries outside the native loader's search directories.
+        if "CSXX_LIBSSL" in settings:
+            return settings
+        dirs = []
+        if "CSXX_LIBPQ" in env:
+            dirs.append(Path(env["CSXX_LIBPQ"]).parent)
+        else:
+            try:
+                dirs.append(programs(None))
+            except RuntimeError:
+                pass  # The standalone probe does not require PostgreSQL.
+        dirs.append(Path(os.environ["ProgramFiles"]) / "OpenSSL-Win64/bin")
+        for folder in dirs:
+            for suffix in ("-x64.dll", ".dll"):
+                library = folder / ("libssl-3" + suffix)
+                crypto = folder / ("libcrypto-3" + suffix)
+                if library.is_file() and crypto.is_file():
+                    settings["CSXX_LIBSSL"] = str(library.resolve())
+                    print(f"Using native OpenSSL pair in {folder}.", flush=True)
+                    return settings
+        raise RuntimeError("Set CSXX_LIBSSL to the absolute path of the OpenSSL 3 DLL.")
     elif sys.platform == "darwin":
         options = [Path(d) / "opt/openssl@3/lib/libssl.3.dylib" for d in ("/opt/homebrew", "/usr/local")]
     else:

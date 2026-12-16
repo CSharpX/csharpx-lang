@@ -18,8 +18,8 @@ import sqlite3
 from statistics import median
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
-from threading import Barrier
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from threading import Barrier, Event, Timer
 from time import monotonic, perf_counter_ns, sleep
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +41,78 @@ class Failure(RuntimeError):
 def require(test, category, message):
     if not test:
         raise Failure(category, message)
+
+
+class Progress:
+    """Publish one complete snapshot. Never claim a file left by a previous run."""
+
+    def __init__(self, path):
+        self.path = path
+        self.previous = None
+        self.started = monotonic()
+        self.latest = dict(schema=1, state="running", phase="build")
+        self.publish()
+
+    def publish(self, **fields):
+        if not self.path:
+            return
+        self.latest.update(fields, elapsed_seconds=monotonic() - self.started)
+        payload = (json.dumps(self.latest, allow_nan=False) + "\n").encode()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Use the same directory for an atomic rename. The initial link is
+        # exclusive even if two runners passed the CLI check simultaneously.
+        tmp = NamedTemporaryFile(dir=self.path.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(payload)
+            if self.previous is None:
+                os.link(tmp.name, self.path)
+            else:
+                require(not self.path.is_symlink() and self.path.is_file() and
+                        self.path.stat().st_size == len(self.previous) and self.path.read_bytes() == self.previous,
+                        "progress", "Progress file changed outside this run")
+                os.replace(tmp.name, self.path)
+            self.previous = payload
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+@contextmanager
+def deadline(proc, seconds):
+    """Bound each native process even when a socket read or wave is stalled."""
+    if seconds is None:
+        yield
+        return
+    expired = Event()
+
+    def stop():
+        if proc.poll() is None:
+            expired.set()
+            proc.kill()
+
+    timer = Timer(seconds, stop)
+    timer.start()
+    try:
+        yield
+    finally:
+        timer.cancel()
+        timer.join()
+        require(not expired.is_set(), "deadline", f"Native server exceeded {seconds}s deadline")
+
+
+def disk_sizes(db, args, disk):
+    try:
+        wal = db.with_name(db.name + "-wal").stat().st_size
+    except FileNotFoundError:
+        wal = 0
+    sizes = {"db_bytes": db.stat().st_size, "wal_bytes": wal}
+    for key, value in sizes.items():
+        record = disk.setdefault(key, dict(initial=value, peak=value))
+        record["peak"] = max(record["peak"], value)
+        record["max_growth"] = record["peak"] - record["initial"]
+    if args.max_wal_mib is not None:
+        require(wal <= args.max_wal_mib * MIB, "wal", f"WAL outside budget at {wal} bytes")
+    return sizes
 
 
 def handle_count(pid):
@@ -70,10 +142,12 @@ def handle_count(pid):
     return len(list(Path(f"/proc/{pid}/fd").iterdir()))
 
 
-def sample(samples, pid, start, phase, args):
+def sample(result, pid, start, phase, args, db, waves=0):
     rss = resident_bytes(pid)
     handles = handle_count(pid)
-    samples.append(dict(phase=phase, seconds=monotonic() - start, rss_bytes=rss, handles=handles))
+    samples = result["samples"]
+    samples.append(dict(phase=phase, seconds=monotonic() - start, rss_bytes=rss,
+                        handles=handles, waves=waves, **disk_sizes(db, args, result["disk"])))
     require(0 < rss <= args.max_rss_mib * MIB, "rss", f"RSS outside budget at {rss} bytes")
     require(handles > 0, "handles", "Missing process handles")
     if phase == "load" and len(samples) >= 5:
@@ -103,14 +177,17 @@ def serve(exe, db, budget, args, mode, result, profile=None):
                CSXX_GC_STATS="1")
     if profile:
         env.update(CSXX_GC_PROFILE=str(profile), CSXX_GC_PROFILE_MODE="summary")
+    if args.process_reuse_bytes is not None:
+        env["CSXX_GC_PROCESS_REUSE_BYTES"] = str(args.process_reuse_bytes)
     out, err = db.with_suffix(".out"), db.with_suffix(".err")
     cmd = [exe, db, "0", str(budget), str(args.slots)]
-    with out.open("wb") as stdout, err.open("wb") as stderr:
+    with out.open("wb") as stdout, err.open("wb") as stderr, ExitStack() as guard:
         proc = subprocess.Popen(cmd, env=env, cwd=db.parent, stdout=stdout, stderr=stderr)
         try:
-            deadline = monotonic() + 20
+            guard.enter_context(deadline(proc, args.deadline_seconds))
+            startup = monotonic() + 20
             while not (banner := out.read_bytes()).endswith(b"\n"):
-                if proc.poll() is not None or monotonic() >= deadline:
+                if proc.poll() is not None or monotonic() >= startup:
                     raise Failure("start", f"No listening port, stderr={err.read_bytes()!r}")
                 sleep(0.01)
             match = re.fullmatch(rb"Listening on http://127\.0\.0\.1:(\d+)\r?\n", banner)
@@ -236,13 +313,15 @@ def metrics(timings, statuses, elapsed, clients, waves):
                 latency_upper_us=ordered, **percentiles)
 
 
-def load(args, pool, clients, pid, result, summary, start):
+def load(args, pool, clients, pid, result, summary, start, db, progress):
     per_second = args.waves_per_second
     warmup = 0 if summary else args.warmup_seconds * per_second
     waves = SUMMARY_WAVES if summary else args.seconds * per_second
     samples = result["samples"] = []
+    disk = result["disk"] = {}
     if not summary:
-        sample(samples, pid, start, "ready", args)
+        sample(result, pid, start, "ready", args, db)
+        progress.publish(phase="ready", sample=samples[-1])
     clients[0].send("POST", "/notes", {201: dict(id=1, text="seed", revision=1)}, {"text": "seed"})
     clients[0].timings.clear()
     timings, statuses = Counter(), Counter()
@@ -251,13 +330,19 @@ def load(args, pool, clients, pid, result, summary, start):
     every = max(ceil(waves / 600), min(per_second, waves // 6))
     period = 0 if summary else 1 / per_second
     late = 0
+    heartbeat = monotonic() + 10
     for i in range(warmup + waves):
         if i == warmup:
             if not summary:
-                sample(samples, pid, start, "warm", args)
+                sample(result, pid, start, "warm", args, db)
+                progress.publish(phase="warm", sample=samples[-1])
             begin = monotonic()
         tick = monotonic()
         survivor = wave(pool, clients, i)
+        done = i + 1 - warmup
+        take_sample = not summary and done > 0 and (done % every == 0 or done == waves)
+        if args.max_wal_mib is not None and not take_sample:
+            disk_sizes(db, args, disk)
         for c in clients:
             if i >= warmup:
                 for status, us in c.timings:
@@ -266,17 +351,21 @@ def load(args, pool, clients, pid, result, summary, start):
                     # the request deadline even for a day of traffic.
                     timings[us if us <= 10000 else ceil(us / 1000) * 1000] += 1
             c.timings.clear()
-        done = i + 1 - warmup
         if not summary and done > 0:
             late += monotonic() - tick > period
-            if done % every == 0 or done == waves:
-                sample(samples, pid, start, "load", args)
-                samples[-1]["waves"] = done
+        if take_sample:
+            sample(result, pid, start, "load", args, db, done)
+        if not summary and (take_sample or (progress.path and monotonic() >= heartbeat)):
+            progress.publish(phase="load" if done > 0 else "warmup", sample=samples[-1],
+                             completed_waves=max(done, 0), warmup_waves=min(i + 1, warmup),
+                             checked_requests=sum(statuses.values()))
+            heartbeat = monotonic() + 10
         if period:
             sleep(max(0, tick + period - monotonic()))
     stats = metrics(timings, statuses, monotonic() - begin, len(clients), waves)
     if not summary:
-        result.update(load=stats, slow_waves=late, warmup_requests=warmup * (8 * len(clients) + 2),
+        result["diagnostic_load" if args.profile_load else "load"] = stats
+        result.update(slow_waves=late, warmup_requests=warmup * (8 * len(clients) + 2),
                       connections=sum(ceil(c.count / 1000) for c in clients))
         if args.max_p99_ms:
             require(stats["p99_us"] <= args.max_p99_ms * 1000, "latency", "p99 exceeded budget")
@@ -286,7 +375,7 @@ def load(args, pool, clients, pid, result, summary, start):
     return survivor
 
 
-def check_summary(report, mode):
+def check_summary(report, mode, process_limit=None):
     require(report["schema"] == 2 and report["events"] == [] and report["heap_count"] > 1,
             "gc", "Expected a bounded multi-heap summary")
     t = report["totals"]
@@ -305,6 +394,15 @@ def check_summary(report, mode):
             "gc", "Inconsistent heap or cache high-water marks")
     if mode == "stress":
         require(t["reused_bytes"] == report["max_retained_bytes"] == 0, "gc", "Reuse under stress")
+    if process_limit is not None or "process_reuse_limit_bytes" in report:
+        limit = 0 if mode == "stress" else process_limit
+        peak = report.get("peak_process_retained_bytes")
+        denied = report.get("process_reuse_denied_bytes")
+        require(report.get("process_reuse_limit_bytes") == limit and type(peak) is int and
+                type(denied) is int and denied >= 0 and (mode != "stress" or denied == 0) and
+                report["max_retained_bytes"] <= peak and (limit is None or peak <= limit) and
+                report.get("final_process_retained_bytes") == 0,
+                "gc", "Invalid aggregate reuse budget, peak or final reservation")
     for key in ("pause_ns", "safepoint_wait_ns"):
         h = report[key]
         bounds, counts = h["upper_bounds"], h["counts"]
@@ -318,34 +416,46 @@ def check_summary(report, mode):
                 "gc", f"Inconsistent {key} maximum or total")
 
 
-def run(args, exe, mode, result, summary=False):
-    result.update(mode=mode, profiled=summary)
+def run(args, exe, mode, result, progress, summary=False):
+    workload = "summary" if summary else "profile-load" if args.profile_load else "load"
+    result.update(mode=mode, profiled=summary or args.profile_load, workload=workload)
     db = exe.parent / f"{mode}-{summary}.db"
-    profile = db.with_suffix(".json") if summary else None
+    profile = db.with_suffix(".json") if result["profiled"] else None
     waves = SUMMARY_WAVES if summary else (args.seconds + args.warmup_seconds) * args.waves_per_second
     budget = waves * (8 * args.clients + 2) + 2
+    progress.publish(mode=mode, workload=workload, phase="start", sample=None,
+                     target_waves=SUMMARY_WAVES if summary else args.seconds * args.waves_per_second,
+                     completed_waves=0, checked_requests=0, warmup_waves=0)
     start = monotonic()
     with serve(exe, db, budget, args, mode, result, profile) as (pid, port):
         with ExitStack() as stack, ThreadPoolExecutor(args.clients) as pool:
             clients = [stack.enter_context(closing(Session(port))) for _ in range(args.clients)]
-            survivor = load(args, pool, clients, pid, result, summary, start)
+            survivor = load(args, pool, clients, pid, result, summary, start, db, progress)
         if not summary:
             sleep(0.25 if args.smoke else 2)
-            sample(result["samples"], pid, start, "idle", args)
-            result["memory"] = check_growth(result["samples"], args)
+            samples = result["samples"]
+            sample(result, pid, start, "idle", args, db, args.seconds * args.waves_per_second)
+            progress.publish(phase="idle", sample=samples[-1])
+            result["memory"] = check_growth(samples, args)
+            for key, value in result["disk"].items():
+                value["idle"] = samples[-1][key]
+        else:
+            progress.publish(phase="drain", completed_waves=waves, checked_requests=budget - 2)
         with closing(Session(port)) as probe:
             probe.send("GET", "/health", {200: HEALTH}, last=True)
     result["process_seconds"] = monotonic() - start
     gc = result["gc_stats"]
     require(gc["collections"] > 0 and gc["reclaimed_bytes"] > 0 and
             gc["peak_bytes"] >= gc["heap_bytes"], "gc", "Missing or inconsistent main-heap collections")
-    if summary:
-        require(profile.stat().st_size <= 65536, "gc", "Oversized GC summary")
+    if profile:
+        result["profile_bytes"] = profile.stat().st_size
+        require(0 < result["profile_bytes"] <= 65536, "gc", "Empty or oversized GC summary")
         result["gc_summary"] = json.loads(profile.read_bytes())
-        check_summary(result["gc_summary"], mode)
-    else:
+        check_summary(result["gc_summary"], mode, args.process_reuse_bytes)
+    if not summary:
         # Check persisted state through a new process, then independently
         # inspect every remaining row and the auto-increment high water mark.
+        progress.publish(phase="restart")
         restart = result["restart"] = {}
         with serve(exe, db, 2, args, mode, restart) as (_, port), closing(Session(port)) as probe:
             probe.send("GET", "/notes/1", {200: survivor})
@@ -357,13 +467,14 @@ def run(args, exe, mode, result, summary=False):
         seq = sql.execute("SELECT seq FROM sqlite_sequence WHERE name='notes'").fetchone()
         require(seq == (1 + args.clients * waves,), "sqlite", "Wrong committed note count")
         result["sqlite"] = dict(integrity="ok", survivor=survivor, sequence=seq[0])
+    progress.publish(phase="checked")
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def bench(args, result):
+def bench(args, result, progress):
     compiler = args.compiler.resolve()
     result.update(platform=platform.platform(), python=platform.python_version(),
                   compiler=subprocess.check_output([compiler, "--version"], text=True, timeout=20).strip(),
@@ -381,11 +492,14 @@ def bench(args, result):
         modes = ("normal", "stress") if args.gc == "both" else (args.gc,)
         for summary in ([False, True] if args.summary else [False]):
             for mode in modes:
-                print(f"Running {mode} GC, summary={summary}", flush=True)
+                print(f"Running {mode} GC, summary={summary}, profile_load={args.profile_load}", flush=True)
                 current = {}
                 result["runs"].append(current)
-                run(args, exe, mode, current, summary)
-                if not summary:
+                run(args, exe, mode, current, progress, summary)
+                if args.profile_load:
+                    print(f"Profiled {current['diagnostic_load']['requests']} checked requests, "
+                          f"{current['profile_bytes']} GC summary bytes", flush=True)
+                elif not summary:
                     data = current["load"]
                     print(f"{data['requests']} checked requests, {data['requests_per_second']:.2f}/s, "
                           f"p99 <= {data['p99_us']} us, sampled RSS peak "
@@ -397,7 +511,13 @@ def parse_args(argv=None):
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release" / ("csxx" + EXE))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true", help="Use a short, fixed CI workload")
-    parser.add_argument("--summary", action="store_true", help="Also check schema 2 GC summaries (0.26+)")
+    parser.add_argument("--progress", type=Path, help="Publish an atomic status snapshot at a fresh path")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--summary", action="store_true", help="Also check schema 2 GC summaries (0.26+)")
+    profiles.add_argument("--profile-load", action="store_true", help="Profile the entire paced load instead of timing it")
+    parser.add_argument("--process-reuse-bytes", type=int, help="Set the process-wide GC free-list budget")
+    parser.add_argument("--deadline-seconds", type=int, help="Wall clock limit per native server process")
+    parser.add_argument("--max-wal-mib", type=int, help="Fail when the SQLite WAL exceeds this limit")
     parser.add_argument("--gc", choices=("normal", "stress", "both"), default="both")
     parser.add_argument("--clients", type=int, default=8)
     parser.add_argument("--slots", type=int, default=32)
@@ -424,8 +544,21 @@ def parse_args(argv=None):
         parser.error("Use a positive RSS limit and nonnegative growth limits")
     if any(x is not None and x < 1 for x in (args.max_p99_ms, args.min_requests_per_second)):
         parser.error("Use positive latency and throughput limits")
-    if args.output.exists():
-        parser.error("Choose a new output file")
+    if args.profile_load and (args.max_p99_ms or args.min_requests_per_second):
+        parser.error("Use timing gates only with unprofiled load")
+    if args.process_reuse_bytes is not None and not 0 <= args.process_reuse_bytes <= 16777216:
+        parser.error("Use 0..16777216 bytes for the process reuse limit")
+    if args.deadline_seconds is not None and not 1 <= args.deadline_seconds <= 604800:
+        parser.error("Use 1..604800 seconds for the per-process deadline")
+    if args.max_wal_mib is not None and args.max_wal_mib < 1:
+        parser.error("Use a positive WAL limit")
+    for path in (args.output, args.progress):
+        if path and (path.exists() or path.is_symlink()):
+            parser.error(f"Choose a new file for {path}")
+    if args.progress:
+        a, b = args.output.resolve(), args.progress.resolve()
+        if a == b or a in b.parents or b in a.parents:
+            parser.error("Choose distinct output and progress files")
     return args
 
 
@@ -433,15 +566,22 @@ def main():
     args = parse_args()
     args.output.parent.mkdir(exist_ok=True, parents=True)
     result = dict(schema=1, verified=False, settings=vars(args))
+    progress = None
     try:
-        bench(args, result)
+        progress = Progress(args.progress)
+        bench(args, result, progress)
         result["verified"] = True
-    except Exception as error:
+    except (Exception, KeyboardInterrupt) as error:
         result["failure"] = dict(category=getattr(error, "category", type(error).__name__), message=str(error))
         print(f"FAILED {result['failure']}", file=sys.stderr)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(result, output, default=str, indent=2)
         output.write("\n")
+    if progress:
+        if result["verified"]:
+            progress.publish(state="verified", phase="complete")
+        elif result["failure"]["category"] != "progress":
+            progress.publish(state="failed", failure=result["failure"]["category"])
     return 0 if result["verified"] else 1
 
 

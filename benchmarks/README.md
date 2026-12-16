@@ -7,7 +7,10 @@ For other workloads see the [native performance guide](../docs/performance.md),
 ## Sustained HTTP and SQLite
 
 [Run the backend workload](backend-soak/README.md) to verify concurrent
-writes, recovery, GC accounting and process resources. Schedule a separate
+writes, recovery, GC accounting and process resources. Compare two StoreApi
+source trees with the [paired CRUD runner](store_compare.py) and the
+[measurement guide](../docs/performance.md#sqlite-writer-reuse-in-026).
+Schedule a separate
 [listener test](../docs/listener-capacity.md) for offered-rate latency.
 
 ## Incremental compilation

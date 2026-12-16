@@ -5,6 +5,55 @@ The 0.11 and 0.14 runtime changes target streaming text programs. The
 records, parses numbers, groups requests and writes per-route summaries.
 Its Python reference checks every output row.
 
+## SQLite writer reuse in 0.26
+
+[StoreApi](../examples/StoreApi/README.md) now reuses a private SQLite
+connection on one asynchronous writer task. Previously each admitted
+mutation opened a new connection. A one-slot channel still serializes
+writes. Readers continue to open independent connections. The primary
+question is whether avoiding the repeated open improves throughput and
+median latency without losing data or substantially increasing tail latency.
+
+The [paired runner](../benchmarks/store_compare.py) compiles both sets of
+application and routing sources with **one** compiler and `--release
+--no-cache`. Pass an extracted previous SDK or checkout as the baseline.
+The following example uses commit `577b36f` (0.26.0-alpha.1) and a fresh
+directory for its source files.
+
+```sh
+cargo build --locked --release
+mkdir -p target/store-baseline
+git archive 577b36f examples/StoreApi examples/CSharpX.Routing | tar -x -C target/store-baseline
+python3 -B benchmarks/store_compare.py --baseline target/store-baseline --output target/store-8.json
+python3 -B benchmarks/store_compare.py --baseline target/store-baseline --clients 32 --slots 64 --records 1024 --output target/store-32.json
+```
+
+Each client uses Keep-Alive to create, edit, read and delete its own notes.
+Each sample starts a new service on a fresh database, warms it with eight
+requests per client and verifies every response, the final sequence, empty
+table and database integrity. The measured interval starts at the client
+barrier and ends when the last body arrives. It includes client scheduling
+and ID extraction. Startup, warm-up, final checks and shutdown are excluded.
+
+These are medians of 12 alternating rounds per build on an Apple M5 Pro,
+macOS arm64, using the 0.26.0-alpha.2 compiler, Apple Clang 21.0.0,
+Python 3.14.6 and four workers. The 8-client samples use 32 slots and
+2,048 measured calls each. The 32-client samples use 64 slots and 4,096
+calls each. Latency columns are medians of the per-round percentiles in ms.
+
+| Clients | Writer | Requests/s | P50 | P95 | P99 |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 8 | Open per mutation | 14,943 | 0.596 | 0.775 | 1.0305 |
+| 8 | Reuse in one task | 18,081 | 0.408 | 0.743 | 1.0751 |
+| 32 | Open per mutation | 14,845 | 2.614 | 3.246 | 4.5602 |
+| 32 | Reuse in one task | 18,296 | 1.522 | 3.573 | 4.8018 |
+
+Throughput rose by 21–23% and median latency fell in both cases. P99 rose
+by 4–5% and the 32-client P95 rose by 10%. The write queue and storage
+latency remain deployment concerns. Measure on the target filesystem with
+the expected concurrency. These closed-loop results describe one local
+workload. Use [scheduled arrivals](listener-capacity.md) to study overload.
+
 ## Small-object reuse in 0.26
 
 Run the [GC reuse comparison](../benchmarks/gc_reuse.py) on macOS or Linux.

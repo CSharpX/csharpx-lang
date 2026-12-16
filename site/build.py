@@ -353,6 +353,9 @@ def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
         <p>Retry a reservation with <a href="../examples/#InventoryApi">InventoryApi</a>.
+        <a href="../examples/#StoreApi">StoreApi</a> reuses a private SQLite writer connection.
+        See the {link(preview.source + "/docs/performance.md#sqlite-writer-reuse-in-026", "paired latency measurements")}.
+        Set <code>CSXX_GC_PROCESS_REUSE_BYTES</code> to bound cached small objects across heaps.
         Use <code>CSXX_GC_PROFILE_MODE=summary</code> with a fresh profile path to bound diagnostic storage.
         See the {link(preview.source + "/docs/backend-stability.md", "backend test guide")}
         for concurrency, rollback, restart and memory checks.</p>

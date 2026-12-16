@@ -2,11 +2,12 @@
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPResponse
 import json
 import os
 from pathlib import Path
+from select import select
 import socket
 import sqlite3
 import subprocess
@@ -19,12 +20,13 @@ def record(key, quantity, state="reserved"):
     return dict(id=key, quantity=quantity, state=state)
 
 
-def burst(port, method, keys):
+@contextmanager
+def pending(port, operations):
     """Gate PUT on admission and DELETE on the final header delimiter."""
-    body = b'{"quantity":4}' if method == "PUT" else b"\r\n"
+    body = b'{"quantity":4}'
     with ExitStack() as stack:
         peers = []
-        for key in keys:
+        for method, key in operations:
             peer = stack.enter_context(socket.create_connection(("127.0.0.1", port), timeout=20))
             header = (f"{method} /reservations/{key} HTTP/1.1\r\nHost: localhost\r\n"
                       "Connection: close\r\n")
@@ -33,34 +35,113 @@ def burst(port, method, keys):
                            "Expect: 100-continue\r\n\r\n")
             peer.sendall(header.encode("ascii"))
             peers.append(peer)
-        if method == "PUT":
-            for peer in peers:
+        for (method, _), peer in zip(operations, peers):
+            if method == "PUT":
                 with peer.makefile("rb") as stream:
                     check(stream.read(25), b"HTTP/1.1 100 Continue\r\n\r\n")
-        for peer in peers:
-            peer.sendall(body)
+        for (method, _), peer in zip(operations, peers):
+            peer.sendall(body if method == "PUT" else b"\r\n")
+        yield peers
+
+
+def reply(peer):
+    with HTTPResponse(peer) as response:
+        response.begin()
+        check(response.getheader("Content-Type"), "application/json")
+        data = response.read()
+        if response.status == 204:
+            check(data, b"")
+            return 204, None
+        return response.status, json.loads(data)
+
+
+def burst(port, method, keys):
+    with pending(port, [(method, key) for key in keys]) as peers:
         statuses = []
-        for i, peer in enumerate(peers):
-            with HTTPResponse(peer) as response:
-                response.begin()
-                data = response.read()
-                statuses.append(response.status)
-                if method == "DELETE":
-                    check(response.status, 204)
-                    check(data, b"")
-                elif response.status == 409:
-                    check(json.loads(data), {"error": "insufficient stock"})
-                else:
-                    check(json.loads(data), record(keys[i], 4))
+        for key, peer in zip(keys, peers):
+            status, data = reply(peer)
+            statuses.append(status)
+            if method == "DELETE":
+                check(status, 204)
+            elif status == 409:
+                check(data, {"error": "insufficient stock"})
+            else:
+                check(data, record(key, 4))
         return statuses
 
 
-def audit(database, expected):
+def audit(database, expected, rows=None):
     with closing(sqlite3.connect(database)) as db:
         check(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
         check(db.execute("SELECT available FROM stock").fetchall(), [(expected,)])
         reserved, = db.execute("SELECT coalesce(sum(quantity), 0) FROM reservations WHERE cancelled = 0").fetchone()
         check(expected + reserved, 64)
+        if rows is not None:
+            check(db.execute("SELECT id, quantity, cancelled FROM reservations ORDER BY id").fetchall(), rows)
+
+
+def first_ready(peers):
+    ready, _, _ = select(peers, [], [], 20)
+    if not ready:
+        raise RuntimeError("No reservation response before the client deadline")
+    return ready[0]
+
+
+def check_recovery(exe, database, stress):
+    # Leave one of nine slots for reads. Only two workers are available.
+    unavailable = {"error": "database unavailable"}
+    with serve(exe, database, 0, 9, 2, stress) as port:
+        with closing(sqlite3.connect(database, isolation_level=None)) as writer, closing(client(port)) as c:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE stock SET available = 1")
+            with pending(port, [("PUT", 1)] * 8) as peers:
+                # Wait for a real lock timeout, without assuming which client
+                # acquired the writer permit or when the scheduler ran it.
+                first = first_ready(peers)
+                check(reply(first), (503, unavailable))
+                check(request(c, "GET", "/stock"), {"available": 64})
+                check(request(c, "GET", "/health"), {"ok": True})
+                writer.rollback()
+
+                # A slow host may time out more than one writer. A waiting
+                # request must still commit and another must replay it.
+                statuses = Counter()
+                for peer in peers:
+                    if peer is first:
+                        continue
+                    status, value = reply(peer)
+                    check(value, unavailable if status == 503 else record(1, 4))
+                    statuses[status] += 1
+                check(statuses[201], 1)
+                if not statuses[200] or set(statuses) - {200, 201, 503}:
+                    raise RuntimeError(f"Queued writes failed to recover: {statuses}")
+        audit(database, 60, [(1, 4, 0)])
+
+        # Discard the reply after observing the commit independently. The
+        # zero request budget makes serve kill the process with its WAL open.
+        with pending(port, [("PUT", 2)]) as peers:
+            first_ready(peers)
+            audit(database, 56, [(1, 4, 0), (2, 4, 0)])
+
+    # Reopen through the native service first. A replay concurrent with a
+    # cancellation can see either state but can never recreate the record.
+    operations = [("PUT", 2), ("DELETE", 2)] * 8
+    with serve(exe, database, len(operations) + 4, len(operations), 4, stress) as port:
+        with closing(client(port)) as c:
+            check(request(c, "PUT", "/reservations/2", {"quantity": 4}), record(2, 4))
+            check(request(c, "GET", "/stock"), {"available": 56})
+        cancelled = record(2, 4, "cancelled")
+        with pending(port, operations) as peers:
+            for (method, _), peer in zip(operations, peers):
+                result = reply(peer)
+                if method == "DELETE":
+                    check(result, (204, None))
+                elif result != (200, record(2, 4)):
+                    check(result, (200, cancelled))
+        with closing(client(port)) as c:
+            check(request(c, "PUT", "/reservations/2", {"quantity": 4}), cancelled)
+            check(request(c, "GET", "/stock"), {"available": 60})
+    audit(database, 60, [(1, 4, 0), (2, 4, 1)])
 
 
 def verify_inventory_api(executable, clients=32, stress=True):
@@ -121,8 +202,9 @@ def verify_inventory_api(executable, clients=32, stress=True):
             request(c, "DELETE", "/reservations/1", status=204)
             check(request(c, "GET", "/stock"), {"available": 4})
         audit(database, 4)
+        check_recovery(exe, Path(folder, "contention.db"), stress)
     print(f"Verified InventoryApi with {clients} simultaneous uploads, GC stress={stress}, "
-          "rollback, duplicate delivery, oversell protection and WAL recovery.")
+          "rollback, duplicate delivery, oversell protection, writer timeouts, lost replies and WAL recovery.")
 
 
 def verify_inventory_client(executable, program):

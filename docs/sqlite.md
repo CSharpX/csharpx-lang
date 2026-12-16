@@ -100,6 +100,10 @@ argument or capturing it in `Task.Run`. Pass the file path and open a
 connection in each worker. A suspended task can resume on another thread
 with its private heap. SQLite uses serialized connections. The explicit
 close path and the collector share the same idempotent native cleanup.
+[StoreApi](../examples/StoreApi/README.md) keeps one connection on a
+dedicated task between writes. It transfers only values through channels.
+On a failed transaction, closing the handle rolls back uncommitted work
+before a subsequent operation opens another connection.
 
 Keep write transactions short. Avoid waiting for other tasks while holding
 a write lock. For a file database with concurrent readers, set

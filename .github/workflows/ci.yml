@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 165 || 40 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 40 }}
     defaults:
       run:
         shell: bash
@@ -85,12 +85,18 @@ jobs:
           "$python" -B benchmarks/test_backend_soak.py
           duration=(--smoke)
           if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
-          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --summary --output target/backend-soak.json
+          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --summary \
+            --max-wal-mib 32 --deadline-seconds "$((300 + 4 * SOAK_SECONDS))" \
+            --progress target/backend-status.json --output target/backend-soak.json
+          # Independently check bounded diagnostics throughout a whole service lifetime.
+          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" --smoke --profile-load \
+            --process-reuse-bytes 8192 --max-wal-mib 32 --deadline-seconds 90 \
+            --progress target/backend-profile-status.json --output target/backend-profile.json
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('target/backend-soak.json') != ''
+        if: always() && hashFiles('target/backend-*.json') != ''
         with:
           name: backend-soak-${{ matrix.os }}
-          path: target/backend-soak.json
+          path: target/backend-*.json
       - name: Compare incremental builds with clean builds after every edit
         run: |
           python=python3
@@ -123,6 +129,8 @@ jobs:
       - name: Verify scheduled arrivals and loopback response validation
         if: runner.os == 'Linux'
         run: |
+          # Use identical trees here to exercise the comparison harness only.
+          python3 -B benchmarks/store_compare.py --baseline . --rounds 2 --records 16 --clients 4 --output target/store-smoke.json
           python3 -B benchmarks/test_listener_capacity.py
           python3 -B benchmarks/listener_capacity.py --compiler target/release/csxx --smoke --output target/listener-smoke.json
       - name: Package the VS Code extension and routing library

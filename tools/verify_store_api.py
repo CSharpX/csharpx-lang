@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from time import monotonic, sleep
 
 
@@ -204,6 +205,38 @@ def check_concurrency(exe, database):
         check(db.execute("SELECT COUNT(*), SUM(revision) FROM notes").fetchone(), (size, size + 1))
 
 
+def check_writer_replies(exe, database):
+    # On one worker every blocked channel operation must yield. Mix successful
+    # inserts with forced rollbacks so a stale reply cannot look like a
+    # successful result for the next caller. Disk reads verify the assigned IDs.
+    size = 16
+    rejected = set(range(0, size, 4))
+    gate = Barrier(size, timeout=20)
+
+    def create(number):
+        text = f"line {number}\n\u2605|\x00" if number not in rejected else "reject"
+        with closing(client(port)) as conn:
+            gate.wait()
+            if number in rejected:
+                request(conn, "POST", "/notes", {"text": text}, 503)
+                return None
+            row = request(conn, "POST", "/notes", {"text": text}, 201)
+            check(row, dict(id=row["id"], text=text, revision=1))
+            check(request(conn, "GET", f"/notes/{row['id']}"), row)
+            return row["id"], text
+
+    with serve(exe, database, 2 * size - len(rejected), size, 1) as port:
+        with closing(sqlite3.connect(database, isolation_level=None)) as db:
+            db.execute("CREATE TRIGGER refuse BEFORE INSERT ON notes WHEN NEW.text = 'reject' "
+                       "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+        with ThreadPoolExecutor(size) as pool:
+            assigned = sorted(row for row in pool.map(create, range(size)) if row)
+    check([k for k, _ in assigned], list(range(1, size - len(rejected) + 1)))
+    with closing(sqlite3.connect(database)) as db:
+        check(db.execute("SELECT id, text FROM notes ORDER BY id").fetchall(), assigned)
+        check(db.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+
+
 def verify_native_client(exe, program):
     # Exact budgets ensure each native server drains without SIGTERM. Read
     # the same record from a fresh process before deleting its last revision.
@@ -235,6 +268,7 @@ def verify_store_api(executable):
             result = subprocess.run([exe, *args], cwd=temp, capture_output=True, timeout=10)
             check(result.returncode, 2)
         check_reuse(exe, database)
+        check_writer_replies(exe, Path(temp, "replies.db"))
         check_concurrency(exe, database)
         check_contention(exe, Path(temp, "contention.db"))
     print("Verified StoreApi Keep-Alive, routing, optimistic writes, lock recovery, WAL recovery and persistence.")

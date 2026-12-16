@@ -89,14 +89,18 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
             profile = cwd / "summary.json"
             target.update(CSXX_GC_STRESS="0", CSXX_GC_PROFILE=str(profile),
                           CSXX_GC_PROFILE_MODE="summary", CSXX_GC_REUSE_BYTES="1048576",
-                          CSXX_GC_TASK_REUSE_BYTES="65536", CSXX_GC_TRIM_ON_WAIT="1")
+                          CSXX_GC_TASK_REUSE_BYTES="65536", CSXX_GC_TRIM_ON_WAIT="1",
+                          CSXX_GC_PROCESS_REUSE_BYTES="4096")
         out = subprocess.check_output([binary], cwd=cwd, env=target, timeout=30)
         if out != expected:
             raise SystemExit(f"Unexpected {name} output: {out!r}")
         if name == "task_reuse":
             report = json.loads(profile.read_bytes())
             totals = report["totals"]
-            if not (0 < report["max_task_retained_bytes"] <= 65536 and report["trimmed_bytes"] > 0
+            if not (0 < report["max_task_retained_bytes"] <= report["peak_process_retained_bytes"]
+                    <= report["process_reuse_limit_bytes"] == 4096
+                    and report["final_process_retained_bytes"] == 0
+                    and report["process_reuse_denied_bytes"] > 0 and report["trimmed_bytes"] > 0
                     and totals["reused_bytes"] > 0 and totals["retained_bytes"] == 0):
                 raise SystemExit(f"Task reuse or trim failed with {workers} workers: {report}")
 

@@ -93,6 +93,10 @@ target/release/csxx run examples/InventoryClient --release -- 8091
 Both writes use key 7. The last command prints `{"available":61}`.
 Stop the loopback service with Ctrl+C. See [backend stability](docs/backend-stability.md)
 for contention, crash recovery and [sustained HTTP and SQLite tests](benchmarks/backend-soak/README.md).
+[StoreApi](examples/StoreApi/README.md) now reuses one task-owned SQLite
+writer connection. See [paired measurements](docs/performance.md#sqlite-writer-reuse-in-026)
+for median and tail latency. [GC diagnostics](docs/gc-profile.md) include an
+optional shared budget for cached small objects across heaps.
 The SDK and examples remain alpha software.
 
 The `run` command for RewardPoints reuses its first build. Trace events on

@@ -13,6 +13,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,11 +22,7 @@
 #include <fcntl.h>
 #ifndef _WIN32
 #include <unistd.h>
-#endif
-
 #if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
-#include <stdatomic.h>
-#ifndef _WIN32
 #include <pthread.h>
 #endif
 #endif
@@ -545,6 +542,41 @@ static _Thread_local struct {
     int enabled;
 } reuse;
 
+// Lists stay thread-local. Only byte credits are shared, so these atomics
+// do not publish or synchronize object pointers. The default fast path
+// bypasses all shared accounting unless summary profiling is enabled.
+static struct {
+    size_t limit;
+    int tracked;
+    atomic_size_t held, peak, denied;
+} process_reuse;
+
+static int reserve_reuse(size_t size) {
+    if (!process_reuse.tracked) return 1;
+    size_t held = atomic_load_explicit(&process_reuse.held, memory_order_relaxed);
+    do {
+        if (size > process_reuse.limit - held) {
+            if (profile_summary)
+                atomic_fetch_add_explicit(&process_reuse.denied, size, memory_order_relaxed);
+            return 0;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(&process_reuse.held, &held, held + size,
+                                                     memory_order_relaxed, memory_order_relaxed));
+    if (profile_summary) {
+        size_t high = atomic_load_explicit(&process_reuse.peak, memory_order_relaxed);
+        while (high < held + size &&
+               !atomic_compare_exchange_weak_explicit(&process_reuse.peak, &high, held + size,
+                                                       memory_order_relaxed, memory_order_relaxed)) {}
+    }
+    return 1;
+}
+
+static void refund_reuse(size_t size) {
+    if (process_reuse.tracked &&
+        atomic_fetch_sub_explicit(&process_reuse.held, size, memory_order_relaxed) < size)
+        FAIL("unbalanced GC reuse reservation");
+}
+
 static void trim_reuse(int during_execution) {
     if (!reuse.retained) return;
     if (during_execution && profile_summary) profile->trimmed_bytes += reuse.retained;
@@ -552,6 +584,8 @@ static void trim_reuse(int during_execution) {
         dispose_objects(reuse.heads[i]);
         reuse.heads[i] = NULL;
     }
+    // Return credit only after releasing all the cached objects.
+    refund_reuse(reuse.retained);
     reuse.retained = 0;
 }
 
@@ -574,6 +608,7 @@ static Object *new_object(size_t size, uint16_t kind, int mode) {
         Object *object = reuse.heads[size];
         reuse.heads[size] = object->next;
         reuse.retained -= size;
+        refund_reuse(size);
         // Only copy_text writes the full payload before the next safepoint.
         // It appends the NUL itself. All other objects start fully zeroed.
         if (mode == COPYING_TEXT) memset(object, 0, sizeof(Text));
@@ -600,7 +635,8 @@ static void reclaim(Object *object) {
     // Skip ownership probes when the cache is disabled, full or too small.
     if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
         size <= reuse.limit - reuse.retained &&
-        (object->kind != GC_ARRAY || reusable_array((Array *)object))) {
+        (object->kind != GC_ARRAY || reusable_array((Array *)object)) &&
+        reserve_reuse(size)) {
         object->next = reuse.heads[size];
         reuse.heads[size] = object;
         reuse.retained += size;
@@ -637,6 +673,13 @@ static void release_heap(void) {
                     "\"task_reuse_limit_bytes\":%zu",
                     summary.max_heap, summary.max_live, summary.max_retained,
                     summary.max_task_retained, summary.trimmed, reuse.limit, task_reuse_limit);
+            fputs(",\"process_reuse_limit_bytes\":", profile_log);
+            if (process_reuse.limit == SIZE_MAX) fputs("null", profile_log);
+            else fprintf(profile_log, "%zu", process_reuse.limit);
+            fprintf(profile_log, ",\"peak_process_retained_bytes\":%zu,"
+                    "\"final_process_retained_bytes\":%zu,\"process_reuse_denied_bytes\":%zu",
+                    atomic_load(&process_reuse.peak), atomic_load(&process_reuse.held),
+                    atomic_load(&process_reuse.denied));
             write_histogram("pause_ns", &summary.pauses);
             write_histogram("safepoint_wait_ns", &summary.waits);
         }
@@ -659,7 +702,7 @@ static int pool_setting(const char *name, int fallback, int min, int max) {
     int limit = 0;
     if (*value) {
         while (*value >= '0' && *value <= '9') {
-            // All limits fit within 1,048,576. Check after every digit so
+            // All limits fit within 16,777,216. Check after every digit so
             // arbitrarily long configuration strings cannot overflow.
             limit = limit * 10 + (*value++ - '0');
             if (limit > max) break;
@@ -682,6 +725,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
     if (!threshold) {
         reuse.limit = pool_setting("CSXX_GC_REUSE_BYTES", min_interval, 0, min_interval);
         task_reuse_limit = pool_setting("CSXX_GC_TASK_REUSE_BYTES", 0, 0, 65536);
+        int cap = pool_setting("CSXX_GC_PROCESS_REUSE_BYTES", -1, 0, 16 * 1024 * 1024);
 #ifdef CSXX_TASKS
         trim_on_wait = pool_setting("CSXX_GC_TRIM_ON_WAIT", 0, 0, 1);
 #endif
@@ -693,6 +737,8 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.
         if (stress) reuse.limit = task_reuse_limit = 0;
+        process_reuse.limit = stress ? 0 : (size_t)cap;
+        process_reuse.tracked = cap >= 0 || profile_summary;
         reuse.enabled = reuse.limit != 0;
         // A worker may release proxies after detaching its thread-local heap.
         byte_pool.enabled = !stress;

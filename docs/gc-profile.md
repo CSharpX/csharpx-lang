@@ -51,6 +51,10 @@ Omit the mode or choose `events` for the full schema 1 timeline.
 | `max_task_retained_bytes` | Same maximum limited to task heaps. |
 | `trimmed_bytes` | Sum of free list bytes released before waits and on task detach, including completion. Final disposal of the main heap is excluded. Repeated trims can exceed any individual cache limit. |
 | `reuse_limit_bytes`, `task_reuse_limit_bytes` | Effective main and task limits after stress mode overrides. |
+| `process_reuse_limit_bytes` | Optional combined limit for small-object free lists. `null` means only the per-heap limits apply. Stress mode reports zero. |
+| `peak_process_retained_bytes` | Maximum bytes reserved simultaneously across those free lists, including insertions and trims in progress. |
+| `final_process_retained_bytes` | Outstanding reservations after the main cache is released and workers have joined. This must be zero on normal exit. |
+| `process_reuse_denied_bytes` | Cumulative size of otherwise eligible blocks freed because the combined budget lacked space. The same capacity may be denied many times. |
 | `pause_ns`, `safepoint_wait_ns` | Histograms across all completed collections. The corresponding fields under `totals` still contain time sums. |
 
 Each histogram includes `upper_bounds`, `counts` and the exact `max` sample.
@@ -71,7 +75,25 @@ values fail with a diagnostic. All byte limits include object headers.
 | --- | ---: | --- |
 | `CSXX_GC_REUSE_BYTES` | 1048576 | 0 to 1048576 bytes on the main heap. Zero disables its free lists. |
 | `CSXX_GC_TASK_REUSE_BYTES` | 0 | 0 to 65536 bytes per running task. Suspended tasks retain no free list. |
+| `CSXX_GC_PROCESS_REUSE_BYTES` | unset | 0 to 16777216 bytes shared by all small-object free lists. Zero disables caching on every heap. |
 | `CSXX_GC_TRIM_ON_WAIT` | 0 | In task-enabled programs, 1 releases the main free lists when entering a wait on a pending job. A job can finish before the thread actually sleeps. |
+
+For example, allow up to 256 KiB on the main heap and 64 KiB on each
+running task, subject to a combined 320 KiB ceiling across the process.
+
+```sh
+CSXX_GC_REUSE_BYTES=262144 CSXX_GC_TASK_REUSE_BYTES=65536 \
+CSXX_GC_PROCESS_REUSE_BYTES=327680 CSXX_GC_TRIM_ON_WAIT=1 \
+CSXX_GC_PROFILE_MODE=summary CSXX_GC_PROFILE=bounded.json \
+examples/Async/bin/Release/Async
+```
+
+Each insertion has to fit both the local and combined limits. Heaps
+reserve bytes as needed. A full budget frees the block immediately.
+The reservation ends when a block is reused or released. There is no
+minimum per heap, so an idle main heap can leave workers little room.
+The process limit and summary mode each enable atomic accounting. With
+both disabled, the runtime uses only local counters for these lists.
 
 Only swept strings, instances and private arrays up to 128 bytes qualify.
 Reallocation matches exact sizes, resets identity and initializes the new
@@ -86,7 +108,7 @@ These knobs cap dead storage on free lists. They leave collection thresholds,
 live heaps and the [shared byte pool](#shared-byte-pool) unchanged. Waiting
 can trade extra allocator work for lower retention. There is no background
 idle timer or guaranteed RSS drop after a trim. The host allocator may keep
-pages. `CSXX_GC_STRESS=1` disables both reuse limits and the byte pool cache.
+pages. `CSXX_GC_STRESS=1` disables all free lists and the byte pool cache.
 See the [request-log comparison](performance.md#small-object-reuse-in-026)
 for a measured example.
 

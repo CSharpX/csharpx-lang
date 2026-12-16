@@ -46,9 +46,9 @@ the JSON string `"Hello Ada!"`. Stop it with Ctrl+C.
 To distribute just the library, use the [source package commands](packages.md).
 
 ```sh
-csxx pack examples/CSharpX.Routing --version 0.26.0-alpha.1 --output packages
+csxx pack examples/CSharpX.Routing --version 0.26.0-alpha.2 --output packages
 csxx new AnotherApp
-csxx add packages/CSharpX.Routing.0.26.0-alpha.1.csxxpkg --project AnotherApp
+csxx add packages/CSharpX.Routing.0.26.0-alpha.2.csxxpkg --project AnotherApp
 ```
 
 ## Selecting an endpoint
@@ -90,10 +90,10 @@ The delegate runs on the listener owner. Keep that work short. Pass the
 strings or scalars needed by a static `async` method to run work on the
 native scheduler. The request, router and listener stay on their original
 heap. The worker returns a `RouteResult`. The [Notes handlers](../examples/StoreApi/Notes.csxx)
-show this pattern with one SQLite connection per operation. The mutations
-also share a one-slot [channel](channels.md). Each writer takes a permit
-before it opens a connection and returns it after disposal. Pending writers
-suspend while the permit is held. Readers bypass the writer queue.
+use a separate connection for each read. A long-lived task owns the write
+connection. Mutations take an exclusive [channel](channels.md) permit for
+one command and its reply. Pending writers suspend. Readers bypass the
+writer queue. A failed write discards the connection before the next command.
 
 `new RouteResult(status, body)` sets the media type to `application/json`.
 Supply a third argument for another media type. `RouteResult.JsonAsync(status, body)`

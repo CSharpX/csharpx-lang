@@ -66,3 +66,31 @@ There is no authentication, TLS, key expiry, disk quota or distributed lock.
 Cancelled records consume disk space indefinitely. Use a separate database
 per test. Read the [stability checks](../../docs/backend-stability.md)
 before interpreting the concurrency results.
+
+## Verify contention and recovery
+
+Run these checks from a source checkout with Python 3. On Windows use
+`python` and append `.exe` to the executable path.
+
+```sh
+csxx build examples/InventoryApi --release
+python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128
+python3 -B tools/verify_inventory_api.py examples/InventoryApi/bin/Release/InventoryApi --clients 128 --normal
+```
+
+The verifier uses temporary databases and IPv4 loopback. The first run
+forces frequent collections. The second uses the normal GC schedule.
+Both check duplicate submissions, stock exhaustion and transaction rollback.
+
+The contention check starts eight writes with two workers and leaves a
+ninth listener slot for reads. A separate SQLite connection holds a write
+lock and changes stock without committing. After a writer times out with
+503, the service must still return the committed stock and answer a health
+probe while the lock is held. Once the lock is released, one waiting
+request creates the reservation and retries return the same record.
+
+The verifier then observes a second commit through SQLite, discards the
+unread HTTP response and kills the server. A new server must recover the
+same reservation from the WAL. Sixteen concurrent retries and cancellations
+race on that key. The final audit checks both reservation states, the exact
+stock count and SQLite integrity.

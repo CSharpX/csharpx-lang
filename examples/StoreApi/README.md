@@ -78,18 +78,26 @@ slots, configurable from 1 to 1,024. Read the bound URL at startup.
 The listener uses 15-second read, write and idle timeouts and accepts up to
 1,000 requests per persistent connection.
 
-The [entry point](Program.csxx) holds an open anchor connection. Each
-[handler](Notes.csxx) opens a separate connection on a worker and binds
-data through `?` parameters. A conditional update or deletion and the
-missing-record check share a short `BEGIN IMMEDIATE` transaction.
-Connections close on success or exception. SQLite permits a single writer.
-A bounded `Channel<int>` holds a single writer permit. Concurrent POST,
-PUT and DELETE handlers wait asynchronously before opening connections.
-They return the permit in `finally` after closing the connection, including
-on errors. Reads bypass this queue. A separate process can still hold the
-database lock. Each SQLite call is synchronous on a worker with a 1,000 ms
-busy timeout. Queued requests count against the listener slot limit. Total
-queue time can exceed the busy timeout.
+The [entry point](Program.csxx) holds an anchor connection for the lifetime
+of the service. Each read opens its own connection. A single long-lived
+[writer task](Notes.csxx) opens a private connection on demand and reuses
+it across writes. A suspended task can move to a different worker without
+giving any other task access to the handle.
+
+A one-slot channel grants one mutation at a time access to the command
+and reply channels. The handler sends three nullable strings (ID, text and
+revision), waits for the matching result and returns its permit in
+`finally`. Other handlers suspend. Reads bypass the queue. No task awaits
+another task inside a SQLite transaction. Closing admission after the last
+request lets the writer dispose its connection before process exit.
+
+Conditional writes and the missing-record check share a short
+`BEGIN IMMEDIATE` transaction. A SQLite error closes the connection to
+roll back any pending transaction. The next request opens a new connection.
+The failing write is never automatically retried. An external process can
+still hold the database lock. Each SQLite call is synchronous on a worker
+with a 1,000 ms busy timeout. Waiting requests consume listener slots.
+Total queue time can exceed the busy timeout.
 
 Keep the database and its SQLite side files on a writable local filesystem.
 Use a new database dedicated to this example. The service has no schema
@@ -110,7 +118,10 @@ python3 benchmarks/store_api.py --compiler target/release/csxx --output target/s
 The verifier uses private test databases. It checks repeated requests over
 one socket, recovery after forcibly stopping its own test process, stale
 revisions, lock contention and recovery, a race between 32 updates to the
-same revision, persistence across restarts and SQLite integrity.
+same revision, persistence across restarts and SQLite integrity. A separate
+single-worker run interleaves 16 concurrent inserts with injected failures
+and checks every returned ID and text against SQLite. See the
+[performance guide](../../docs/performance.md) for the paired comparison.
 
 The benchmark compares explicit connection close with Keep-Alive on the
 same Release binary. It alternates modes over six rounds with fresh

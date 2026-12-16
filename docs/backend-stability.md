@@ -39,11 +39,24 @@ capacity. Do not compare timing inside profiling or sanitizer runs.
 
 Pushes to main run 120 seconds per backend GC mode on Linux x64, macOS
 arm64 and x64, and Windows x64. Pull requests use the short smoke workload.
-Both run a separate GC summary pass. Each job also exercises
+Both run a separate GC summary pass and a short full-lifetime
+instrumented workload with an 8 KiB aggregate small-object cache budget.
+Each job also exercises
 the packaged InventoryApi with 64 concurrent uploads and runs its native
 client. The backend JSON is attached separately from the SDKs. Select
 120 or 1,800 seconds in the CI workflow to extend **each** GC mode in
 **both** soak tests. Allow over two hours for the longer selection.
+
+## Full-lifetime diagnostic pass
+
+For a 30-minute target in each GC mode, run in a fresh output directory.
+The two service processes run consecutively by default. Give each invocation
+its own status and report paths. Check `verified` and the post-restart
+SQLite results before accepting any samples.
+
+```sh
+python3 -B benchmarks/backend_soak.py --seconds 1800 --profile-load --process-reuse-bytes 65536 --max-wal-mib 32 --progress target/diagnostic-status.json --deadline-seconds 7200 --output target/diagnostic.json
+```
 
 ## Memory and diagnostics
 
@@ -56,7 +69,17 @@ client. The backend JSON is attached separately from the SDKs. Select
   and `CSXX_GC_PROFILE_MODE=summary`. It aggregates every heap using fixed
   histograms and writes totals on normal exit. Use a positive request count
   to drain first. A killed process may leave an incomplete profile.
-  The runner uses a separate short diagnostic workload for this reason.
+  `--summary` runs a separate short diagnostic workload. To account for
+  every heap across the long run, use `--profile-load` separately. It
+  stores observations under `diagnostic_load` and excludes timing gates.
+- `--progress` publishes a replaceable snapshot at a fresh path even before
+  exit. Check its state, sample time, wave count, RSS, handle count, database
+  size and WAL size. `--max-wal-mib 32` rejects observations over 32 MiB.
+  This samples file size, so it cannot enforce a hard disk quota.
+  `--deadline-seconds` terminates a stalled native process.
+- `CSXX_GC_PROCESS_REUSE_BYTES` sets one budget across the main and worker
+  small-object caches. In a full profile, compare the combined peak to the
+  limit and check for zero outstanding reservations after shutdown.
 - Keep the default task reuse limit of zero until a workload benefits.
   `CSXX_GC_REUSE_BYTES=0` disables small-object caching on the main heap.
   `CSXX_GC_TRIM_ON_WAIT=1` releases that cache before waiting for pending

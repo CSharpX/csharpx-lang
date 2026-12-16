@@ -197,6 +197,8 @@ curl http://127.0.0.1:8090/notes/1
 
 [StoreApi](examples/StoreApi/README.md) uses HTTP/1.1 persistent connections,
 [route templates](docs/routing.md), SQLite WAL and conditional updates.
+One task reuses the writer connection. Read about [writer latency](docs/performance.md#sqlite-writer-reuse-in-026)
+and [process-wide cache limits](docs/gc-profile.md).
 It listens on IPv4 loopback without authentication. Use disposable test data.
 Run `{command} run examples/NotesClient --release -- 8090` against the running
 service to create a new note and race eight edits against its initial revision.

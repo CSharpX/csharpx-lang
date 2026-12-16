@@ -32,6 +32,62 @@ and the separate GC summary. `--gc both` runs normal GC followed by stress GC.
 For a 0.25 baseline omit `--summary`. For comparisons keep the sources,
 host, client count, worker count, listener slots and pacing identical.
 
+## Watch a long run
+
+Use separate, fresh file paths for progress and final results. The following
+example starts one 30-minute workload per GC mode. Check the progress file
+from a second terminal while it runs.
+
+```sh
+python3 -B benchmarks/backend_soak.py --seconds 1800 --summary --max-wal-mib 32 --deadline-seconds 7200 --progress target/backend-status.json --output target/backend-checked.json
+```
+
+`--progress` publishes a single JSON snapshot with `state`, `phase` and
+elapsed seconds. A new native workload resets its mode, wave counters and
+latest sample. `checked_requests` excludes warmup, seed and probe traffic.
+The independent short summary records its own counters. During a full
+load, the runner publishes after each resource sample. When samples are
+far apart, it refreshes counts at the first completed wave after ten seconds,
+including during warmup. `sample.seconds` identifies the most recent resource
+observation in the current process.
+
+Use a local filesystem that supports hard links and atomic replacement.
+The first snapshot requires an unused name. Later snapshots replace the
+previous file from the same directory. Close the file after each read.
+An interrupted process can leave a last complete snapshot marked `running`.
+Check the runner exit status and require `verified: true` in the final report.
+A snapshot is neither a resumable checkpoint nor a certification of success.
+
+`--deadline-seconds` sets a wall clock limit separately for each native
+server process from launch through exit, including warmup, idle and drain.
+The runner terminates an overdue child and reports a `deadline` failure.
+Allow margin for slow waves. Compilation and the full sequence of processes
+have separate lifetimes. The default leaves this extra limit disabled.
+
+## Profile all load waves
+
+Use a separate diagnostic pass to collect a [GC summary](../../docs/gc-profile.md)
+covering the entire paced workload. This example sets a shared 8 KiB
+small-object cache limit across heaps.
+
+```sh
+python3 -B benchmarks/backend_soak.py --seconds 120 --profile-load --process-reuse-bytes 8192 --progress target/profile-status.json --output target/backend-profile.json
+```
+
+Each full profile record has `profiled: true`, `workload: "profile-load"`,
+`diagnostic_load`, `profile_bytes` and `gc_summary`. The same restart,
+resource, database and response checks still run. Profiling changes runtime
+costs. Collect baseline timings separately. The CLI rejects combining
+`--profile-load` with `--summary` or either latency or throughput gate.
+
+The runner clears inherited `CSXX_*` variables for the service. Use
+`--process-reuse-bytes` to set `CSXX_GC_PROCESS_REUSE_BYTES` explicitly
+between 0 and 16,777,216. This setting affects the whole service for both
+plain and profiled runs. Verification of the effective limit, aggregate
+peak and zero outstanding reservations at exit requires a summary from a
+compiler with this option. Stress GC forces the effective limit to zero.
+Live allocations, the byte pool and process RSS have different scopes.
+
 ## Workload and failure conditions
 
 * One client creates a shared note. A barrier releases all writers against
@@ -91,3 +147,13 @@ at exit. It does not measure process RSS or aggregate all task heaps.
 Sampling can miss short peaks. This local test covers bounded data, orderly
 shutdown and restart. It cannot establish leak freedom, crash durability,
 public network safety or production capacity.
+
+Full runs record logical file sizes in `disk.db_bytes` and `disk.wal_bytes`
+while the server is live. Each includes the initial size, peak, growth
+above the initial size and idle size before shutdown. An absent SQLite
+write-ahead log counts as zero. `--max-wal-mib` adds a positive MiB limit
+and checks the WAL after every wave, including warmup and short summaries.
+The first observed excess fails the run with category `wal`. A file can
+shrink or disappear during checkpointing. These observations exclude the
+shared-memory file and filesystem allocation overhead. A limit on sampled
+WAL size cannot enforce a disk quota.

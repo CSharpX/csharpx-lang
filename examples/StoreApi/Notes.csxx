@@ -1,7 +1,7 @@
 using System;
 using System.Data.Sqlite;
-using System.Threading.Channels;
 using System.Text.Json;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using CSharpX.Routing;
 
@@ -48,28 +48,6 @@ static class Notes
         return text;
     }
 
-    public static async Task<RouteResult> CreateAsync(Channel<int> writer, string path, string body)
-    {
-        if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
-        try
-        {
-            string text = Parse(body, false, out var unused);
-            if (text == null) return Invalid();
-            if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
-            try
-            {
-                using var db = new SqliteConnection(path);
-                db.BusyTimeoutMilliseconds = 1000;
-                db.Open();
-                db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
-                return Note(201, $"{db.LastInsertRowId}", text, 1);
-            }
-            finally { writer.Writer.TryWrite(permit); }
-        }
-        catch (JsonException error) { return Invalid(); }
-        catch (SqliteException error) { return Unavailable(); }
-    }
-
     public static async Task<RouteResult> ReadAsync(string path, string id)
     {
         if (!Positive(id)) return Missing();
@@ -85,54 +63,102 @@ static class Notes
         catch (SqliteException error) { return Unavailable(); }
     }
 
-    public static async Task<RouteResult> UpdateAsync(Channel<int> writer, string path, string id, string body)
+    public static async Task<RouteResult> WriteAsync(Channel<int> writer, ChannelWriter<string> commands,
+        ChannelReader<long> replies, string method, string id, string body, string version)
     {
-        if (!Positive(id)) return Missing();
-        if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
+        bool create = method == "POST";
+        bool delete = method == "DELETE";
+        if (!create && !Positive(id)) return Missing();
+        long revision = 0;
+        string text = null;
+        if (delete)
+        {
+            if (!Positive(version)) return Invalid();
+        }
+        else
+        {
+            if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
+            try { text = Parse(body, !create, out revision); }
+            catch (JsonException error) { return Invalid(); }
+            if (text == null) return Invalid();
+            if (!create) version = $"{revision}";
+        }
+
+        if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
+        long result;
         try
         {
-            string text = Parse(body, true, out var revision);
-            if (text == null) return Invalid();
-            if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
-            try { return Change(path, id, text, revision); }
-            finally { writer.Writer.TryWrite(permit); }
+            // The permit spans both the three fields and the reply. No other
+            // client can consume our result, including after a disconnect.
+            if (!commands.TryWrite(id) || !commands.TryWrite(text) || !commands.TryWrite(version))
+                throw new InvalidOperationException("Writer mailbox unavailable.");
+            if (!replies.TryRead(out result)) result = await replies.ReadAsync();
         }
-        catch (JsonException error) { return Invalid(); }
-        catch (SqliteException error) { return Unavailable(); }
-    }
-
-    public static async Task<RouteResult> DeleteAsync(Channel<int> writer, string path, string id, string version)
-    {
-        if (!Positive(id)) return Missing();
-        if (!Positive(version)) return Invalid();
-        if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
-        try { return Change(path, id, null, long.Parse(version)); }
-        catch (SqliteException error) { return Unavailable(); }
         finally { writer.Writer.TryWrite(permit); }
+        if (result == -2) return Unavailable();
+        if (result == -1) return new RouteResult(409, "{\"error\":\"stale revision\"}");
+        if (result == 0) return Missing();
+        if (create) return Note(201, $"{result}", text, 1);
+        if (delete) return new RouteResult(204, "");
+        return Note(200, id, text, revision + 1);
     }
 
-    private static RouteResult Change(string path, string id, string text, long revision)
+    public static async Task ProcessAsync(string path, ChannelReader<string> commands, ChannelWriter<long> replies)
     {
-        using var db = new SqliteConnection(path);
-        db.BusyTimeoutMilliseconds = 1000;
-        db.Open();
-        // The existence check and conditional mutation share one transaction.
-        // Closing the connection rolls back a failure before COMMIT.
+        try
+        {
+            // This task alone owns the connection, even if a continuation
+            // resumes on another thread. No handle crosses a heap boundary.
+            using var db = new SqliteConnection(path);
+            db.BusyTimeoutMilliseconds = 1000;
+            while (await commands.WaitToReadAsync())
+            {
+                if (!commands.TryRead(out var id)) continue;
+                if (!commands.TryRead(out var text)) text = await commands.ReadAsync();
+                if (!commands.TryRead(out var version)) version = await commands.ReadAsync();
+                long result;
+                try
+                {
+                    if (!db.IsOpen) db.Open();
+                    result = Change(db, id, text, version);
+                }
+                catch (SqliteException error)
+                {
+                    // Discard the connection and roll back any open transaction.
+                    // A failed mutation is never replayed automatically.
+                    db.Close();
+                    result = -2;
+                }
+                if (!replies.TryWrite(result)) throw new InvalidOperationException("Writer reply unavailable.");
+            }
+        }
+        finally { replies.TryComplete(); }
+    }
+
+    // Null id creates a note. Null text deletes an existing note.
+    // Reply with a new row ID or 1 for success, 0 for a missing note,
+    // -1 for a revision conflict. ProcessAsync maps storage faults to -2.
+    private static long Change(SqliteConnection db, string id, string text, string version)
+    {
+        if (id == null)
+        {
+            db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
+            return db.LastInsertRowId;
+        }
         db.Execute("BEGIN IMMEDIATE");
         int changed;
         if (text == null)
             changed = db.Execute("DELETE FROM notes WHERE id = ? AND revision = ?",
-                new string[] { id, $"{revision}" });
+                new string[] { id, version });
         else
             changed = db.Execute("UPDATE notes SET text = ?, revision = revision + 1 WHERE id = ? AND revision = ?",
-                new string[] { text, id, $"{revision}" });
-        RouteResult result;
+                new string[] { text, id, version });
+        long result = 1;
         if (changed == 0)
         {
             string found = db.ExecuteScalar("SELECT id FROM notes WHERE id = ?", new string[] { id });
-            result = found == null ? Missing() : new RouteResult(409, "{\"error\":\"stale revision\"}");
+            result = found == null ? 0 : -1;
         }
-        else result = text == null ? new RouteResult(204, "") : Note(200, id, text, revision + 1);
         db.Execute("COMMIT");
         return result;
     }

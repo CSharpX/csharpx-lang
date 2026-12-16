@@ -41,6 +41,7 @@ def main():
     compiler = args.compiler.resolve(strict=True)
     base = dict(workload.environment(), CSXX_WORKERS="1", CSXX_GC_TRIM_ON_WAIT="0")
     base.pop("CSXX_GC_PROFILE_MODE", None)
+    base.pop("CSXX_GC_PROCESS_REUSE_BYTES", None)
     base.update(CSXX_GC_REUSE_BYTES="0", CSXX_GC_TASK_REUSE_BYTES="0")
     version = subprocess.check_output([compiler, "--version"], text=True).strip()
     clang = subprocess.check_output([base.get("CSXX_CLANG", "clang"), "--version"],
@@ -76,6 +77,7 @@ def main():
                 profile = json.loads(path.read_bytes())
                 if (profile["schema"] != 2 or profile["events"]
                         or profile["heap_count"] != (1 if name == "Main" else 2)
+                        or profile.get("process_reuse_limit_bytes") is not None
                         or profile["reuse_limit_bytes"] != int(env["CSXX_GC_REUSE_BYTES"])
                         or profile["task_reuse_limit_bytes"] != int(env["CSXX_GC_TASK_REUSE_BYTES"])):
                     raise RuntimeError(f"Unexpected GC configuration for {name} {key}")

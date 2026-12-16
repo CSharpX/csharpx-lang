@@ -31,6 +31,7 @@ fn probe(exe: &std::path::Path) -> Command {
         .env_remove("CSXX_GC_PROFILE_MODE")
         .env_remove("CSXX_GC_REUSE_BYTES")
         .env_remove("CSXX_GC_TASK_REUSE_BYTES")
+        .env_remove("CSXX_GC_PROCESS_REUSE_BYTES")
         .env_remove("CSXX_GC_TRIM_ON_WAIT")
         .env_remove("CSXX_GC_STATS")
         .env("CSXX_GC_STRESS", "0");
@@ -377,6 +378,13 @@ static class Work {
             assert_eq!(size * (insertions - hits), final_size);
         }
     }
+    let disabled = summary(&exe, "16256\n", &[("CSXX_GC_PROCESS_REUSE_BYTES", "0")]);
+    assert_eq!(n(&disabled, "peak_process_retained_bytes"), 0);
+    assert!(n(&disabled["byte_pool"], "hit_bytes") > 0);
+    assert_eq!(
+        n(&disabled["totals"], "reused_bytes"),
+        n(&disabled["byte_pool"], "hit_bytes")
+    );
 }
 
 fn summary(exe: &std::path::Path, stdout: &str, settings: &[(&str, &str)]) -> Value {
@@ -404,6 +412,15 @@ fn summary(exe: &std::path::Path, stdout: &str, settings: &[(&str, &str)]) -> Va
     assert_eq!(n(t, "transferred_in"), n(t, "transferred_out"));
     assert!(n(&report, "max_live_after_gc") <= n(&report, "max_heap_bytes"));
     assert!(n(&report, "max_heap_bytes") <= allocated);
+    let high = n(&report, "peak_process_retained_bytes");
+    assert!(high >= n(&report, "max_retained_bytes"));
+    assert_eq!(n(&report, "final_process_retained_bytes"), 0);
+    if let Some(limit) = report["process_reuse_limit_bytes"].as_u64() {
+        assert!(high <= limit);
+    } else {
+        assert_eq!(report["process_reuse_limit_bytes"], Value::Null);
+        assert_eq!(n(&report, "process_reuse_denied_bytes"), 0);
+    }
     for field in ["pause_ns", "safepoint_wait_ns"] {
         let h = &report[field];
         let numbers = |key: &str| {
@@ -441,6 +458,8 @@ fn bounded_summary_without_collections_and_invalid_configuration() {
     assert_eq!(n(&report, "max_live_after_gc"), 0);
     assert_eq!(n(&report, "reuse_limit_bytes"), 1048576);
     assert_eq!(n(&report, "task_reuse_limit_bytes"), 0);
+    assert_eq!(report.get("process_reuse_limit_bytes"), Some(&Value::Null));
+    assert_eq!(n(&report, "peak_process_retained_bytes"), 0);
     for (key, bad) in [
         ("CSXX_GC_PROFILE_MODE", "summry"),
         ("CSXX_GC_REUSE_BYTES", "-1"),
@@ -448,6 +467,10 @@ fn bounded_summary_without_collections_and_invalid_configuration() {
         ("CSXX_GC_TASK_REUSE_BYTES", "65537"),
         ("CSXX_GC_TASK_REUSE_BYTES", "9999999999999999999999999999"),
         ("CSXX_GC_TASK_REUSE_BYTES", "32k"),
+        ("CSXX_GC_PROCESS_REUSE_BYTES", "-1"),
+        ("CSXX_GC_PROCESS_REUSE_BYTES", "16777217"),
+        ("CSXX_GC_PROCESS_REUSE_BYTES", "999999999999999"),
+        ("CSXX_GC_PROCESS_REUSE_BYTES", " "),
     ] {
         let path = dir.path().join("invalid.json");
         let out = probe(&exe)
@@ -522,6 +545,7 @@ fn task_reuse_is_local_to_one_run_and_zeroes_arrays_and_cyclic_objects() {
                 ("CSXX_WORKERS", workers),
                 ("CSXX_GC_REUSE_BYTES", "0"),
                 ("CSXX_GC_TASK_REUSE_BYTES", &limit.to_string()),
+                ("CSXX_GC_PROCESS_REUSE_BYTES", "16777216"),
                 ("CSXX_GC_STRESS", if stress { "1" } else { "0" }),
             ],
         );
@@ -539,6 +563,65 @@ fn task_reuse_is_local_to_one_run_and_zeroes_arrays_and_cyclic_objects() {
         assert!(n(&report, "heap_count") >= 5);
         if stress {
             assert!(n(t, "collections") > 1000);
+            assert_eq!(n(&report, "process_reuse_limit_bytes"), 0);
+            assert_eq!(n(&report, "process_reuse_denied_bytes"), 0);
         }
     }
+}
+
+#[test]
+fn process_reuse_budget_is_shared_and_refunded_across_task_suspension() {
+    let (_dir, exe) = build(include_str!("native/task_reuse.csxx"));
+    // The fixture fills the main cache before spawning workers. Without
+    // trimming it remains charged throughout the overlapping worker bursts.
+    for (workers, limit, trim) in [
+        ("1", 6144, false),
+        ("4", 6144, false),
+        ("4", 4096, true),
+        ("4", 0, false),
+        ("1", 1, true),
+        ("4", 16777216, false),
+    ] {
+        let report = summary(
+            &exe,
+            "ok\n",
+            &[
+                ("CSXX_WORKERS", workers),
+                ("CSXX_GC_REUSE_BYTES", "4096"),
+                ("CSXX_GC_TASK_REUSE_BYTES", "65536"),
+                ("CSXX_GC_PROCESS_REUSE_BYTES", &limit.to_string()),
+                ("CSXX_GC_TRIM_ON_WAIT", if trim { "1" } else { "0" }),
+            ],
+        );
+        let high = n(&report, "peak_process_retained_bytes");
+        let denied = n(&report, "process_reuse_denied_bytes");
+        let task = n(&report, "max_task_retained_bytes");
+        assert_eq!(n(&report, "process_reuse_limit_bytes"), limit);
+        assert_eq!(denied > 0, limit < 16777216);
+        assert_eq!(n(&report["totals"], "reused_bytes") > 0, limit >= 4096);
+        if limit < 4096 {
+            assert_eq!(high, 0);
+        } else {
+            assert!(task > 0);
+            assert!(n(&report, "trimmed_bytes") > 0);
+            if workers == "1" {
+                // The same credit must be available again after each
+                // synchronous wait, suspension and final detach.
+                assert!(n(&report, "trimmed_bytes") > high);
+            }
+            if !trim {
+                assert!(high > n(&report, "max_retained_bytes"));
+            }
+        }
+    }
+    // The cap is independent of diagnostics.
+    let out = probe(&exe)
+        .env_remove("CSXX_GC_PROFILE")
+        .env("CSXX_GC_PROCESS_REUSE_BYTES", "4096")
+        .env("CSXX_GC_TASK_REUSE_BYTES", "65536")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"ok\n");
+    assert!(out.stderr.is_empty());
 }

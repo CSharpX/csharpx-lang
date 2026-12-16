@@ -68,8 +68,98 @@ class Validation(unittest.TestCase):
         args = SimpleNamespace(max_rss_mib=64)
         with patch.object(soak, "resident_bytes", return_value=64 * soak.MIB + 1), \
              patch.object(soak, "handle_count", return_value=7), \
+             patch.object(soak, "disk_sizes", return_value={}), \
              self.assertRaisesRegex(soak.Failure, "RSS"):
-            soak.sample([], 1, 0, "ready", args)
+            soak.sample(dict(samples=[], disk={}), 1, 0, "ready", args, Path("test.db"))
+
+    def test_progress_is_atomic_exclusive_and_bounded(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory, "status.json")
+            progress = soak.Progress(path)
+            with self.assertRaises(FileExistsError):
+                soak.Progress(path)
+            for i in range(10):
+                progress.publish(phase="load", completed_waves=i, sample={"rss_bytes": 100 + i})
+                self.assertEqual(json.loads(path.read_bytes())["completed_waves"], i)
+            self.assertLess(path.stat().st_size, 512)
+            previous = path.read_bytes()
+            with patch.object(soak.os, "replace", side_effect=PermissionError), self.assertRaises(PermissionError):
+                progress.publish(completed_waves=11)
+            self.assertEqual(path.read_bytes(), previous)
+            path.write_bytes(b"replaced externally")
+            with self.assertRaisesRegex(soak.Failure, "outside this run"):
+                progress.publish(completed_waves=12)
+            self.assertEqual(path.read_bytes(), b"replaced externally")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_interrupted_load_keeps_last_complete_progress(self):
+        with TemporaryDirectory() as directory, redirect_stderr(StringIO()):
+            status = Path(directory, "progress.json")
+            output = Path(directory, "report.json")
+            argv = ["runner", "--output", str(output), "--progress", str(status)]
+
+            def interrupt(args, result, progress):
+                progress.publish(phase="load", completed_waves=51)
+                raise KeyboardInterrupt()
+
+            with patch.object(soak.sys, "argv", argv), patch.object(soak, "bench", side_effect=interrupt):
+                self.assertEqual(soak.main(), 1)
+            self.assertFalse(json.loads(output.read_bytes())["verified"])
+            snapshot = json.loads(status.read_bytes())
+            self.assertEqual(snapshot["state"], "failed")
+            self.assertEqual(snapshot["completed_waves"], 51)
+            self.assertEqual(snapshot["failure"], "KeyboardInterrupt")
+
+    def test_wal_peak_includes_transient_growth_and_missing_sidecar(self):
+        args = SimpleNamespace(max_wal_mib=1)
+        disk = {}
+        with TemporaryDirectory() as directory:
+            db = Path(directory, "my.data.db")
+            wal = Path(directory, "my.data.db-wal")
+            db.write_bytes(b"1234")
+            self.assertEqual(soak.disk_sizes(db, args, disk), dict(db_bytes=4, wal_bytes=0))
+            wal.write_bytes(b"x" * soak.MIB)
+            soak.disk_sizes(db, args, disk)
+            db.write_bytes(b"12345678")
+            wal.write_bytes(b"x")
+            soak.disk_sizes(db, args, disk)
+            self.assertEqual(disk["wal_bytes"]["peak"], soak.MIB)
+            self.assertEqual(disk["db_bytes"]["max_growth"], 4)
+            wal.write_bytes(b"x" * (soak.MIB + 1))
+            with self.assertRaisesRegex(soak.Failure, "WAL outside budget"):
+                soak.disk_sizes(db, args, disk)
+            self.assertEqual(disk["wal_bytes"]["max_growth"], soak.MIB + 1)
+
+    def test_deadline_kills_only_the_running_child_and_stops_timer(self):
+        for active in (True, False):
+            child = Mock()
+            child.poll.return_value = None if active else 0
+            with patch.object(soak, "Timer") as timer:
+                if active:
+                    with self.assertRaisesRegex(soak.Failure, "deadline"):
+                        with soak.deadline(child, 5):
+                            timer.call_args.args[1]()
+                    child.kill.assert_called_once()
+                else:
+                    with soak.deadline(child, 5):
+                        timer.call_args.args[1]()
+                    child.kill.assert_not_called()
+                timer.return_value.cancel.assert_called_once()
+                timer.return_value.join.assert_called_once()
+
+    def test_process_reuse_limits(self):
+        case = summary()
+        case.update(process_reuse_limit_bytes=4096, peak_process_retained_bytes=2048,
+                    final_process_retained_bytes=0, process_reuse_denied_bytes=123)
+        soak.check_summary(case, "normal", 4096)
+        for key, value in [("process_reuse_limit_bytes", 0), ("peak_process_retained_bytes", 4097),
+                           ("final_process_retained_bytes", 1), ("process_reuse_denied_bytes", -1)]:
+            with self.subTest(key=key), self.assertRaises(soak.Failure):
+                soak.check_summary(dict(case, **{key: value}), "normal", 4096)
+        case.update(process_reuse_limit_bytes=0, peak_process_retained_bytes=0, process_reuse_denied_bytes=0)
+        soak.check_summary(case, "stress", 4096)
+        with self.assertRaises(soak.Failure):
+            soak.check_summary(summary(), "normal", 4096)
 
     def test_status_mix_rate_and_nearest_rank(self):
         statuses = {200: 14, 201: 4, 204: 4, 400: 4, 404: 4, 409: 6}
@@ -135,6 +225,11 @@ class Validation(unittest.TestCase):
             args = ["--output", str(output)]
             for flags in [["--seconds", "0"], ["--slots", "2"], ["--workers", "0"], ["--clients", "1"],
                           ["--waves-per-second", "0"], ["--seconds", "86400", "--waves-per-second", "1000"],
+                          ["--progress", str(output)], ["--progress", str(output / "inner.json")],
+                          ["--progress", directory], ["--deadline-seconds", "0"], ["--max-wal-mib", "0"],
+                          ["--profile-load", "--summary"], ["--profile-load", "--max-p99-ms", "1"],
+                          ["--profile-load", "--min-requests-per-second", "1"],
+                          ["--process-reuse-bytes", "-1"], ["--process-reuse-bytes", "16777217"],
                           ["--max-growth-mib", "-1"], ["--min-requests-per-second", "0"]]:
                 with self.assertRaises(SystemExit):
                     soak.parse_args(args + flags)

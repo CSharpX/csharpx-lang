@@ -72,6 +72,8 @@ def fixtures(folder):
     assert '<article id="InventoryApi">' in draft["examples/index.html"]
     assert "InventoryClient --release -- 8091 7 3" in draft["examples/index.html"]
     assert 'CSXX_GC_PROFILE_MODE=summary' in draft["releases/index.html"]
+    assert 'CSXX_GC_PROCESS_REUSE_BYTES' in draft["releases/index.html"]
+    assert 'sqlite-writer-reuse-in-026' in draft["releases/index.html"]
     assert 'backend-stability.md' in draft["releases/index.html"]
     assert '<article id="CapacityApi">' in draft["examples/index.html"]
     assert '<article id="RewardPoints">' in draft["examples/index.html"]

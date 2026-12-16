@@ -1,7 +1,7 @@
 using System;
 using System.Data.Sqlite;
-using System.Threading.Channels;
 using System.Net;
+using System.Threading.Channels;
 using CSharpX.Routing;
 
 int port = 0;
@@ -19,22 +19,24 @@ if (args.Length < 1 || args.Length > 4 || args[0].Trim() == "" || args[0] == ":m
 try
 {
     string path = args[0];
-    // Keep the database open until all requests have drained. Each worker
-    // uses its own short-lived connection to this same file.
     using var anchor = new SqliteConnection(path);
     Notes.Initialize(anchor);
 
-    // Admit one local SQLite writer at a time. Contenders can suspend
-    // before opening a connection and without tying up the compute pool.
+    // Only one request at a time uses the mailbox. Others suspend without
+    // blocking a compute worker or opening SQLite handles.
     var writer = Channel.CreateBounded<int>(1);
     writer.Writer.TryWrite(1);
+    var commands = Channel.CreateBounded<string>(3);
+    var replies = Channel.CreateBounded<long>(1);
     var routes = new Router();
     routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
-    routes.MapPost("/notes", request => Notes.CreateAsync(writer, path, request.Body));
     routes.MapGet("/notes/{id}", request => Notes.ReadAsync(path, request.Param("id")));
-    routes.MapPut("/notes/{id}", request => Notes.UpdateAsync(writer, path, request.Param("id"), request.Body));
+    routes.MapPost("/notes", request =>
+        Notes.WriteAsync(writer, commands.Writer, replies.Reader, "POST", null, request.Body, null));
+    routes.MapPut("/notes/{id}", request =>
+        Notes.WriteAsync(writer, commands.Writer, replies.Reader, "PUT", request.Param("id"), request.Body, null));
     routes.MapDelete("/notes/{id}", request =>
-        Notes.DeleteAsync(writer, path, request.Param("id"), request.Query("revision")));
+        Notes.WriteAsync(writer, commands.Writer, replies.Reader, "DELETE", request.Param("id"), null, request.Query("revision")));
 
     using var listener = new HttpListener();
     listener.MaxConnections = slots;
@@ -46,7 +48,10 @@ try
     listener.Start(port);
     var server = new RouteServer(listener, routes, slots, limit);
     Console.WriteLine($"Listening on http://127.0.0.1:{listener.Port}");
-    while (server.Advance(out var pending)) await pending;
+    var processing = Notes.ProcessAsync(path, commands.Reader, replies.Writer);
+    try { while (server.Advance(out var pending)) await pending; }
+    finally { commands.Writer.TryComplete(); }
+    await processing;
     return 0;
 }
 catch (Exception error)

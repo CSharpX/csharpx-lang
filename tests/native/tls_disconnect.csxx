@@ -1,0 +1,29 @@
+using System;
+using System.Net;
+
+using var server = new HttpListener();
+server.KeepAlive = true;
+server.MaxConnections = 1;
+server.TimeoutMilliseconds = 15000;
+server.StartHttps(0, args[0], args[1]);
+Console.WriteLine(server.Port);
+
+string body = "0123456789abcdef";
+for (int i = 0; i < 19; i++) body += body;
+for (int i = 0; i < 2; i++)
+{
+    var dropped = server.GetContext();
+    if (!dropped.Request.IsSecureConnection || dropped.Request.RawUrl != "/drop") return 1;
+    Console.WriteLine("writing");
+    try { dropped.Response.Close(body); return 2; }
+    catch (HttpListenerException error) {}
+}
+
+// Both requests must reuse the single slot after the abandoned writes.
+var recovered = server.GetContext();
+if (!recovered.Request.IsSecureConnection || !recovered.Request.KeepAlive) return 3;
+recovered.Response.Close(recovered.Request.Body);
+var last = server.GetContext();
+if (!last.Request.IsSecureConnection || last.Request.KeepAlive) return 4;
+last.Response.Close("done");
+return 0;

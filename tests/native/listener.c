@@ -13,6 +13,11 @@ static void pair(int sockets[2]) {
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     assert(listener_configure(sockets[0]));
     assert(listener_configure(sockets[1]));
+#ifdef __APPLE__
+    int enabled = 0;
+    socklen_t length = sizeof enabled;
+    assert(!getsockopt(sockets[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, &length) && enabled);
+#endif
 }
 
 static const char *parse(const char *input, int size, Text **parts) {

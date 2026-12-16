@@ -368,7 +368,7 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

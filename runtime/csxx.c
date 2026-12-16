@@ -1,5 +1,9 @@
 // CSharpX native runtime. Generated LLVM uses opaque pointers and i32 flags.
 // Each native thread owns a non-moving heap and its own exception state.
+// Darwin hides SO_NOSIGPIPE when only POSIX APIs are selected.
+#if defined(__APPLE__) && defined(CSXX_LISTENER) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif

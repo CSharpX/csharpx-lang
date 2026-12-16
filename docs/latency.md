@@ -72,6 +72,13 @@ driver](../benchmarks/backend-soak/README.md) also races a shared revision
 and checks intentional error responses. Its timings include client
 scheduling. CI hosts vary, so report their results separately.
 
+On pushes to main the Windows job checks out only StoreApi from `bed63dc`,
+adds the current routing library and builds both programs with the same
+compiler. The `store-paired-windows` artifact retains all 12 alternating
+pairs for eight clients. Treat these as same-run application comparisons.
+Runner load, scheduling and disk behavior still vary. A noisy throughput
+or P99 estimate does not replace correctness and durability checks.
+
 The [regression fixture](../tests/native/store_writer.csxx) preloads 35
 mutations to exercise the grouping bound independently of worker scheduling.
 It forces statement failures, silently skipped writes with trigger side

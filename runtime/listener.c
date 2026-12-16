@@ -216,6 +216,12 @@ static int listener_configure(ListenerSocket fd) {
     return !ioctlsocket(fd, FIONBIO, &enabled) &&
            SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
 #else
+#ifdef SO_NOSIGPIPE
+    // OpenSSL writes through its socket BIO. Suppress SIGPIPE on the
+    // socket itself even if a peer leaves while the response is draining.
+    int yes = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof yes)) return 0;
+#endif
     int flags = fcntl(fd, F_GETFL);
     return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 &&
            fcntl(fd, F_SETFD, FD_CLOEXEC) == 0;

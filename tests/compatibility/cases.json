@@ -1,5 +1,9 @@
 {
   "match": {
+    "sequence_outputs": { "stdout": "42\n23\n1\n16\n0\n3\n41\n8\n4\n12\narray\nlist\nsequence\nnative\n" },
+    "linq_sum_order": { "stdout": "0 0\n16\n4 3\n18\n8 5\n8 P1S1P-2P7S7\nselector P1S1P-2P5S5\npredicate P1S1P-2\n" },
+    "linq_sum_overflow": { "stdout": "int positive\nint negative\nlong positive\nlong negative\nsum 2 2\n-2\nselector\n" },
+    "linq_sum_shapes": { "stdout": "0\n0\n12\n20\nread\nkeep 2\nmap 2\nkeep 0\nkeep 3\nmap 3\n8\n" },
     "memory_async": { "stdout": "3 9 9 9 297\n0\n0\ncanceled read\ncanceled write\n0\n" },
     "memory_bounds": { "stdout": "True True 0 0\nnull\nnegative\noverflow\npast\nlength\nTrue 3\n" },
     "memory_copy": { "stdout": "112345\nTrue\n123455\nFalse\nshort\n123455\nTrue\n2347\n" },
@@ -131,6 +135,10 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "sequence_output_conflict": { "roslyn": "CS0411", "csxx": "CSXX2014" },
+    "sequence_output_constraint": { "roslyn": "CS0452", "csxx": "CSXX2014" },
+    "linq_sum_predicate": { "roslyn": "CS1929", "csxx": "CSXX2003" },
+    "linq_sum_selector": { "roslyn": "CS1929", "csxx": "CSXX2026" },
     "memory_across_await": { "roslyn": "CS4007", "csxx": "CSXX2028" },
     "memory_ambiguous": { "roslyn": "CS0121", "csxx": "CSXX2008" },
     "memory_inferred_readonly": { "roslyn": "CS8331", "csxx": "CSXX2028" },

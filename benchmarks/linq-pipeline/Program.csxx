@@ -1,0 +1,31 @@
+using System;
+
+// The runner pairs this driver with exactly one implementation of Kernel.
+int length = int.Parse(args[0]);
+int pattern = int.Parse(args[1]);
+int passes = int.Parse(args[2]);
+int[] numbers = new int[length];
+long checksum = 0;
+for (int i = 0; i < length; i++)
+{
+    int magnitude = (i * 53 + 17) % 127 + 1;
+    bool pass = pattern == 1 || (pattern == 2 && i % 97 == 0)
+        || (pattern == 3 && (i * 47 + 5) % 101 < 51);
+    int value = pass ? magnitude : 1 - magnitude;
+    numbers[i] = value;
+    checksum += (long)value * (i + 1);
+}
+
+long result = 0;
+for (int pass = 0; pass < passes; pass++)
+{
+    // Change one element without altering which indices match. This keeps
+    // the scan observable across passes even when the kernel is inlined.
+    if (length > 0)
+    {
+        int index = pass % length;
+        numbers[index] += numbers[index] > 0 ? 1 : -1;
+    }
+    result += (long)Kernel.Total(numbers) * (pass + 1);
+}
+Console.WriteLine($"{checksum} {result}");

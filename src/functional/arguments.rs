@@ -173,8 +173,7 @@ impl Context<'_> {
                     .filter(|p| !inputs.iter().any(|t| mentions(t, p)))
                     .cloned()
                     .collect();
-                self.catalog
-                    .bind(&output, &actual, &params, map, Variance::Out);
+                self.catalog.bind_value(&output, &actual, &params, map);
             }
             observed[i] = Some(actual);
         }
@@ -211,6 +210,11 @@ impl Context<'_> {
                     let formal = &s.params[deferred[0]];
                     unresolved(formal, &s.generics, map)
                         && self.catalog.contextual(formal, &s.generics, map).is_some()
+                        // A sequence output needs its element type before
+                        // lowering the body can insert FromArray or FromList.
+                        && !self.catalog.signature(formal).is_some_and(|(_, result)| {
+                            matches!(parts(&result), Some((stdlib::SEQUENCE, _)))
+                        })
                 }))
         {
             return Ok(());
@@ -310,6 +314,29 @@ impl Context<'_> {
 }
 
 impl Catalog {
+    // Expressions can adapt arrays and lists to sequence parameters or
+    // delegate results. Only project the evidence for the current candidate.
+    // Preserve the original type for competing overloads and do not apply
+    // this conversion recursively to arbitrary nested type arguments.
+    pub(super) fn bind_value(
+        &self,
+        formal: &Type,
+        actual: &Type,
+        params: &[String],
+        map: &mut SourceBounds,
+    ) {
+        let sequence;
+        let actual = if matches!(parts(formal), Some((stdlib::SEQUENCE, _)))
+            && let Some(item) = adapted_item(actual)
+        {
+            sequence = named(stdlib::SEQUENCE, vec![item.clone()]);
+            &sequence
+        } else {
+            actual
+        };
+        self.bind(formal, actual, params, map, Variance::Out);
+    }
+
     fn possible(
         &self,
         candidate: &Candidate,

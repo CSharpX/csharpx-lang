@@ -46,7 +46,7 @@ catch (InvalidOperationException) { Console.WriteLine("positive overflow"); }
 try { Console.WriteLine(low.Average()); }
 catch (InvalidOperationException) { Console.WriteLine("negative overflow"); }
 try { Console.WriteLine(high.Sum()); }
-catch (InvalidOperationException) { Console.WriteLine("sum overflow"); }
+catch (OverflowException) { Console.WriteLine("sum overflow"); }
 try { Console.WriteLine(Enumerable.Empty<double>().Average()); }
 catch (InvalidOperationException) { Console.WriteLine("empty average"); }
 "#,

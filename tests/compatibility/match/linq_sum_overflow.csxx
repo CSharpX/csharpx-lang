@@ -1,0 +1,35 @@
+using System;
+using System.Linq;
+
+int[] hi = [int.MaxValue, 1, -1];
+int[] lo = [int.MinValue, -1, 1];
+long[] big = [long.MaxValue, 1L, -1L];
+long[] small = [long.MinValue, -1L, 1L];
+
+try { Console.WriteLine(hi.Where(n => n > 0).Select(n => n).Sum()); }
+catch (OverflowException) { Console.WriteLine("int positive"); }
+var negative = lo.Where(n => n < 0).Select(n => n);
+try { Console.WriteLine(negative.Sum()); }
+catch (OverflowException) { Console.WriteLine("int negative"); }
+try { Console.WriteLine(big.Sum()); }
+catch (OverflowException) { Console.WriteLine("long positive"); }
+try { Console.WriteLine(small.Sum(n => n)); }
+catch (OverflowException) { Console.WriteLine("long negative"); }
+
+// The total would fit after the third term, but the second must fail.
+int tests = 0;
+int maps = 0;
+unchecked
+{
+    try
+    {
+        Console.WriteLine(hi.Where(n => { tests++; return true; })
+            .Select(n => { maps++; return n; }).Sum());
+    }
+    catch (OverflowException) { Console.WriteLine($"sum {tests} {maps}"); }
+}
+
+int[] one = [int.MaxValue];
+Console.WriteLine(one.Where(n => n > 0).Select(n => n * 2).Sum());
+try { Console.WriteLine(one.Where(n => n > 0).Select(n => checked(n * 2)).Sum()); }
+catch (OverflowException) { Console.WriteLine("selector"); }

@@ -138,6 +138,8 @@ pub enum ChannelOp {
 #[derive(Debug, Clone, Copy)]
 pub enum Builtin {
     StackBytes(u32),
+    // Compiler-only address within the proven range of an integral vector.
+    ArrayOffset,
     PoolShared,
     PoolRent,
     PoolReturn,

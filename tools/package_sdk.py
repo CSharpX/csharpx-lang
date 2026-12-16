@@ -126,6 +126,7 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 {command} run examples/FileHash --release
 {command} run examples/ByteViews --release
 {command} run examples/FrameInspector --release
+{command} run examples/RewardPoints --release -- 199 -100 2000
 {command} run examples/LeasedCopy --release
 {command} run examples/PacketEditor --release
 {command} test examples/PacketEditor
@@ -152,6 +153,11 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
 [unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
+[RewardPoints](examples/RewardPoints/README.md) infers the element type of
+a decoder result and sums an array query in one pass. The sample values
+above earn 42 points. See [integral sums](docs/functions.md#filtering-projection-and-integer-totals)
+for the change in overflow behavior.
+
 [LeasedCopy](examples/LeasedCopy/README.md) verifies a binary copy with
 [pooled byte memory](docs/byte-memory.md) and [async streams](docs/stream-memory.md).
 [PacketEditor](examples/PacketEditor/README.md) frames and unframes a message

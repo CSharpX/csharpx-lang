@@ -1,0 +1,9 @@
+using System;
+using System.Collections.Generic;
+
+Check.Require(() => new[] { 42 });
+
+static class Check
+{
+    public static void Require<T>(Func<IEnumerable<T>> make) where T : class {}
+}

@@ -1,0 +1,35 @@
+using System;
+using System.Linq;
+
+int[] empty = [];
+int[] none = [0, -1, -2];
+int[] all = [1, 2, 3];
+int[] sparse = [-2, 0, 1, -1, 0, 0, 0, 9];
+Console.WriteLine(empty.Where(n => n > 0).Select(n => n * 2).Sum());
+Console.WriteLine(none.Where(n => n > 0).Select(n => n * 2).Sum());
+Console.WriteLine(all.Where(n => n > 0).Select(n => n * 2).Sum());
+Console.WriteLine(sparse.Where(n => n > 0).Select(n => n * 2).Sum());
+
+// A fresh receiver runs once. An extra pass would repeat visible output.
+Console.WriteLine(Sample.Read().Where(n => Sample.Keep(n)).Select(n => Sample.Map(n)).Sum());
+
+static class Sample
+{
+    public static int[] Read()
+    {
+        Console.WriteLine("read");
+        return new int[] { 2, 0, 3 };
+    }
+
+    public static bool Keep(int n)
+    {
+        Console.WriteLine($"keep {n}");
+        return n != 0;
+    }
+
+    public static int Map(int n)
+    {
+        Console.WriteLine($"map {n}");
+        return 10 / n;
+    }
+}

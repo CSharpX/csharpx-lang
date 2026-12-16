@@ -4,6 +4,13 @@ For other workloads see the [native performance guide](../docs/performance.md),
 [request log comparison](workload/README.md) and
 [log optimization experiments](../docs/log-performance.md).
 
+## Immediate LINQ queries
+
+Compare the [array workload](linq-pipeline/README.md) with and without
+fusion and with a hand-written loop. The runner checks full process
+output on five input distributions, inspects LLVM IR before and after
+Clang optimization, and records managed allocations separately from timing.
+
 ## Loopback HTTP at scheduled arrival rates
 
 Use the [listener workload](listener_capacity.py) to measure short and

@@ -1,0 +1,56 @@
+using System;
+using System.Linq;
+
+int[] values = [1, -2, 3, 4];
+int tests = 0;
+int maps = 0;
+int minimum = 0;
+var query = values.Where(n => { tests++; return n > minimum; })
+                  .Select(n => { maps++; return n * 2; });
+Console.WriteLine($"{tests} {maps}");
+Console.WriteLine(query.Sum());
+Console.WriteLine($"{tests} {maps}");
+values[2] = 5;
+minimum = 1;
+Console.WriteLine(query.Sum());
+Console.WriteLine($"{tests} {maps}");
+
+// The selector sees the saved item. Only subsequent reads see new values.
+int[] data = [1, 2, 3];
+string log = "";
+int total = data.Where(x => {
+    log += $"P{x}";
+    if (x == 1) { data[0] = 99; data[1] = -2; }
+    return x > 0;
+}).Select(x => {
+    log += $"S{x}";
+    if (x == 1) data[2] = 7;
+    return x;
+}).Sum();
+Console.WriteLine($"{total} {log}");
+
+// Do not visit the next item after a failed predicate or selector.
+log = "";
+try
+{
+    Console.WriteLine(values.Where(x => {
+        log += $"P{x}";
+        return x > 0;
+    }).Select(x => {
+        log += $"S{x}";
+        if (x == 5) throw new InvalidOperationException("selector");
+        return x;
+    }).Sum());
+}
+catch (InvalidOperationException e) { Console.WriteLine($"{e.Message} {log}"); }
+
+log = "";
+try
+{
+    Console.WriteLine(values.Where(x => {
+        log += $"P{x}";
+        if (x == -2) throw new InvalidOperationException("predicate");
+        return x > 0;
+    }).Select(x => { log += $"S{x}"; return x; }).Sum());
+}
+catch (InvalidOperationException e) { Console.WriteLine($"{e.Message} {log}"); }

@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.23
+# C# source compatibility in CSharpX 0.24
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
@@ -11,6 +11,13 @@ byte range and reject invalid buffer arguments. In this preview malformed UTF-8
 throws `FormatException`. The .NET default decoder uses replacement characters.
 Decoding a shared buffer reads individual bytes atomically. Synchronize writers
 if the whole range must represent a single point in time.
+
+Starting in 0.24, `Sum` on `int` or `long` throws `OverflowException`
+instead of `InvalidOperationException` on arithmetic overflow. Check
+[query behavior](functions.md#filtering-projection-and-integer-totals)
+when migrating exception handlers. This change also applies to deferred
+queries. The [generic inference guide](generic-inference.md) covers array
+and list results in sequence-producing callbacks.
 
 ## What to expect when porting code
 

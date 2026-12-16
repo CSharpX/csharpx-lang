@@ -1,0 +1,9 @@
+using System;
+using System.Collections.Generic;
+
+Check.Combine(() => new[] { 1 }, () => new List<long> { 2L });
+
+static class Check
+{
+    public static void Combine<T>(Func<IEnumerable<T>> left, Func<IEnumerable<T>> right) {}
+}

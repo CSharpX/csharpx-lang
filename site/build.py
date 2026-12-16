@@ -306,6 +306,7 @@ def compatibility(preview):
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
+    "RewardPoints": ("Calculate reward points", "A generic decoder reads payments in cents. A single array pass filters and totals qualifying purchases.", "Reward points = 92"),
     "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
     "LeasedCopy": ("Copy and verify a binary stream", "Rent one buffer and verify a short final block. For files, pass a source path and a new destination after --.",
                    "Verified 131073 bytes with one pooled buffer"),
@@ -349,6 +350,12 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Infer sequence elements from a lambda or method group returning an
+        array or list. Try <a href="../examples/#RewardPoints">RewardPoints</a>
+        to see a filtered array projection and checked sum in one pass.
+        Integer <code>Sum</code> now throws <code>OverflowException</code>
+        at the first overflowing addition. See the
+        {link(preview.source + "/docs/functions.md", "query semantics")}.</p>
         <p>Configure <code>MaxBufferedBytes</code> and <code>ListenBacklog</code> on the
         {link(preview.source + "/docs/http-server.md", "loopback listener")}.
         Try <a href="../examples/#CapacityApi">CapacityApi</a> and compare

@@ -1,0 +1,9 @@
+using System.Linq;
+
+static class Kernel
+{
+    public static int Total(int[] numbers)
+    {
+        return numbers.Where(x => x > 0).Select(x => x * 2).Sum();
+    }
+}

@@ -162,6 +162,9 @@ fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Progr
     if std::env::var_os("CSXX_SPLIT_VIEWS").is_none_or(|v| v != "0") {
         split_views::optimize(&mut program);
     }
+    if std::env::var_os("CSXX_LINQ_FUSION").is_none_or(|v| v != "0") {
+        sema::linq::optimize(&mut program);
+    }
     Ok(program)
 }
 

@@ -279,6 +279,18 @@ impl Emitter {
         }
         let operand = match op {
             StackBytes(count) => self.stack_bytes(count),
+            ArrayOffset => {
+                let Type::Pointer(item) = result else {
+                    unreachable!()
+                };
+                debug_assert!(matches!(**item, Type::Int | Type::Long));
+                self.value(format_args!(
+                    "getelementptr {}, ptr {}, i32 {}",
+                    ty(item),
+                    values[0],
+                    values[1]
+                ))
+            }
             ViewArray => self.array_view(result, &values[0]),
             PoolShared => {
                 let Type::Class(name) = result else {

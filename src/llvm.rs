@@ -264,6 +264,11 @@ impl Emitter {
 
     fn function(&mut self, id: usize, function: &Function, debug: bool) {
         self.next = 0;
+        if let Some((name, _)) = &function.source
+            && name == crate::sema::linq::FUSED
+        {
+            writeln!(self.code, "; {name}").unwrap();
+        }
         self.gc.begin(id, function);
         let param_types = &function.locals[..function.param_count];
         let mut params = Vec::new();

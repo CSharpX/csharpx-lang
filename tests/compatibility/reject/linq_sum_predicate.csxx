@@ -1,0 +1,6 @@
+using System;
+using System.Linq;
+
+int[] data = [1, 2];
+Func<int, int> predicate = x => x + 1;
+Console.WriteLine(data.Where(predicate).Select(x => x * 2).Sum());

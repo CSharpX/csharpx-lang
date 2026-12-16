@@ -494,19 +494,8 @@ impl Context<'_> {
                 && let Some(actual) = &actual
             {
                 for (s, map) in &mut candidates {
-                    // Preserve the original argument until all competing
-                    // targets have contributed their own bounds.
-                    let sequence;
-                    let actual = if matches!(parts(&s.params[i]), Some((stdlib::SEQUENCE, _)))
-                        && let Some(item) = adapted_item(actual)
-                    {
-                        sequence = named(stdlib::SEQUENCE, vec![item.clone()]);
-                        &sequence
-                    } else {
-                        actual
-                    };
                     self.catalog
-                        .bind(&s.params[i], actual, &s.generics, map, Variance::Out);
+                        .bind_value(&s.params[i], actual, &s.generics, map);
                 }
             }
             values[i] = actual.map_or(Evidence::None, Evidence::Value);

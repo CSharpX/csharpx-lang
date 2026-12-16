@@ -1,0 +1,16 @@
+static class Kernel
+{
+    public static int Total(int[] numbers)
+    {
+        int total = 0;
+        foreach (int x in numbers)
+        {
+            if (x > 0)
+            {
+                int projected = x * 2;
+                total = checked(total + projected);
+            }
+        }
+        return total;
+    }
+}

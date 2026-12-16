@@ -1187,18 +1187,13 @@ namespace System.Linq
         public static int Sum(IEnumerable<int> source)
         {
             int result = 0;
-            foreach (int n in Required<int>(source))
-            {
-                if ((n > 0 && result > 2147483647 - n) || (n < 0 && result < -2147483648 - n))
-                    throw new InvalidOperationException("Integer total overflow.");
-                result += n;
-            }
+            foreach (int n in Required<int>(source)) result = checked(result + n);
             return result;
         }
         public static long Sum(IEnumerable<long> source)
         {
             long result = 0;
-            foreach (long n in Required<long>(source)) result = AddChecked(result, n);
+            foreach (long n in Required<long>(source)) result = checked(result + n);
             return result;
         }
         public static double Sum(IEnumerable<double> source)

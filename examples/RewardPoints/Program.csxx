@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+// Each positive payment earns two points per whole dollar. A partial
+// dollar cannot roll over to the next purchase. Inputs are signed cents.
+try
+{
+    int[] payments = args.Length == 0
+        ? new int[] { 1299, -500, 0, 3490, 75 }
+        : Batch.Read(args, words => Batch.Parse(words));
+
+    int total = payments.Where(cents => cents > 0)
+                        .Select(cents => (cents / 100) * 2)
+                        .Sum();
+    Console.WriteLine($"Reward points = {total}");
+    return 0;
+}
+catch (FormatException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 2;
+}
+catch (OverflowException)
+{
+    Console.Error.WriteLine("The total exceeds the 32-bit point limit.");
+    return 3;
+}
+
+static class Batch
+{
+    // An array or List<T> result can supply the element type T.
+    public static T[] Read<T>(string[] input, Func<string[], IEnumerable<T>> decoder)
+        => decoder(input).ToArray();
+
+    public static List<int> Parse(string[] input)
+    {
+        var result = new List<int>(input.Length);
+        foreach (string word in input)
+        {
+            if (!int.TryParse(word, out int cents))
+                throw new FormatException($"Invalid payment in cents '{word}'.");
+            result.Add(cents);
+        }
+        return result;
+    }
+}

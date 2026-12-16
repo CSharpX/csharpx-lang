@@ -1,0 +1,41 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+int calls = 0;
+var data = new[] { 20, 22 };
+var values = Steps.Flat(data, numbers => { calls++; return numbers; });
+Console.WriteLine(values.Sum());
+data[0] = 1;
+Console.WriteLine(values.Sum());
+Console.WriteLine(calls);
+
+Console.WriteLine(Steps.Flat("CSharpX", s => new List<int> { s.Length, 9 }).Sum());
+Console.WriteLine(Steps.Flat(0, n => new int[n]).Count());
+Console.WriteLine(Steps.Flat("Ada", Steps.Words).First().Length);
+Console.WriteLine(Steps.Flat(41, Steps.Pair).Last());
+Console.WriteLine(Steps.Chain("blue", n => n * 2, s => new[] { s.Length }));
+Console.WriteLine(Steps.Chain(7, s => s.Length, Steps.Words));
+Console.WriteLine(Steps.Custom(3, x => new[] { x * 4 }));
+Console.WriteLine(Steps.Pick(5, x => new[] { x }));
+Console.WriteLine(Steps.Pick(5, x => new List<int> { x }));
+Console.WriteLine(Steps.Pick(5, x => new[] { x }.Where(n => n > 0)));
+Console.WriteLine(Steps.Wrap("native"));
+
+delegate IEnumerable<U> Project<T, U>(T input);
+
+static class Steps
+{
+    public static IEnumerable<U> Flat<T, U>(T input, Func<T, IEnumerable<U>> make)
+        => make(input);
+    public static R Chain<T, U, R>(T input, Func<U, R> read, Func<T, IEnumerable<U>> make)
+        => read(make(input).First());
+    public static U Custom<T, U>(T input, Project<T, U> make) => make(input).First();
+    public static string[] Words(string text) => new[] { text };
+    public static List<string> Words(int value) => new List<string> { "word" };
+    public static T[] Pair<T>(T item) => new[] { item, item };
+    public static string Pick<T, U>(T input, Func<T, U[]> make) => "array";
+    public static string Pick<T, U>(T input, Func<T, List<U>> make) => "list";
+    public static string Pick<T, U>(T input, Func<T, IEnumerable<U>> make) => "sequence";
+    public static T Wrap<T>(T item) => Flat(item, x => new[] { x }).First();
+}

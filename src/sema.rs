@@ -18,6 +18,7 @@ mod flow;
 mod hierarchy;
 mod interfaces;
 mod library;
+pub(crate) mod linq;
 mod memory;
 pub(crate) mod numbers;
 use numbers::Overflow;

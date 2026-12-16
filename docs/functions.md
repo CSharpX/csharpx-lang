@@ -128,6 +128,74 @@ This prints 40, 140, `1=3` and `0=3`. Query construction stores the source
 and delegates. Enumeration reevaluates the predicate using the current
 minimum. Each enumeration gets an independent cursor.
 
+### Filtering, projection and integer totals
+
+`Where` and `Select` validate their arguments when called. They run the
+callbacks when a consumer asks for a value. For an array, each step reads
+the current element once, invokes the predicate and sends the saved value
+to the selector only for a match. Writes to later elements are visible on
+subsequent steps. Saving a query and calling `Sum()` twice runs the
+callbacks again, including any side effects.
+
+```csharp
+using System;
+using System.Linq;
+
+int[] values = [int.MaxValue, 1, -1];
+try
+{
+    Console.WriteLine(values.Where(x => x != 0).Select(x => x).Sum());
+}
+catch (OverflowException)
+{
+    Console.WriteLine("overflow on the second addition");
+}
+```
+
+Starting in 0.24, `Sum` checks every addition for `int` and `long` and
+throws `OverflowException` at the first overflowing prefix. In 0.23 this
+raised `InvalidOperationException`. Here the third element cannot cancel
+the overflow because enumeration has already stopped. An empty input or
+a filter with no matches yields zero.
+
+An enclosing `unchecked` block does not disable the check inside `Sum`.
+Arithmetic in the selector follows its own lexical context. For example,
+`x => x * 2` wraps to `-2` for `int.MaxValue` in the default context, while
+`x => checked(x * 2)` throws before that result can enter the total.
+Predicate and selector exceptions propagate immediately.
+
+### Immediate array queries
+
+Starting in 0.24, an immediate `Where(...).Select(...).Sum()` on an
+`int[]` or `long[]` can run in a single native loop. A matching
+`Where(...).Sum(selector)` has the same bound form. The projection
+must return `int` or `long`. For example, [RewardPoints](../examples/RewardPoints/README.md)
+uses this form to compute a per-purchase reward.
+
+```csharp
+int total = payments.Where(cents => cents > 0)
+                    .Select(cents => (cents / 100) * 2)
+                    .Sum();
+```
+
+The compiler matches resolved standard library calls and fresh unary
+lambda or method group wrappers. It retains any captured cells. It
+skips allocation of a callable object only if its body never uses the
+receiver and its construction has no observable work. The query still
+runs the original callbacks. Their checked and unchecked contexts are
+independent of the checked accumulation.
+
+The iterator path remains available for stored queries, lists, other
+sequence sources, indexed callbacks, delegate variables, factories,
+floating-point totals and additional operators. In particular, the
+compiler never moves a sum back to the point where a query was stored.
+
+Use `csxx emit-ir examples/RewardPoints` and look for
+`; csxx.linq.array.sum` to identify a generated loop. Set
+`CSXX_LINQ_FUSION=0` when compiling to disable this pass. The flag
+affects compilation only. The [measurement harness](../benchmarks/linq-pipeline/README.md)
+checks both paths and a hand-written loop.
+
 ### Joins and continuations
 
 Use additional `from` clauses for correlated sources. A `let` expression
@@ -202,9 +270,10 @@ individual `ascending` or `descending` directions.
   A join indexes the inner input once per enumeration after the first outer
   row is available. A right join swaps these roles. Stable merge sorting
   uses linear temporary storage per key level.
-* Invalid query arguments, invalid cardinality and checked total overflow
-  use `InvalidOperationException`. .NET uses several exception classes.
-  Predicate and selector exceptions propagate normally.
+* Null inputs to `Where`, `Select` and `Sum` still raise
+  `InvalidOperationException`. .NET uses `ArgumentNullException`.
+  Invalid cardinality and integer accumulator overflow in `Average`
+  also use `InvalidOperationException` in this preview.
 * Custom comparers, tuple-returning `Zip`, `Cast`, `OfType` and `ToHashSet`
   are outside this subset. Use a typed `Func`
   to disambiguate overloaded method groups. Unsupported overloads can
@@ -212,9 +281,10 @@ individual `ascending` or `descending` directions.
 
 ### Verification
 
-Run `cargo test --locked --test functional --test linq_values --test linq_collections`
-for native regressions. The `linq_join`, `linq_order`, `linq_report` and `linq_sets`
-[compatibility fixtures](../tests/compatibility/match) also run against Roslyn.
+Run `cargo test --locked --test functional --test linq_values --test linq_collections --test linq_semantics`
+for native regressions. The [compatibility fixtures](../tests/compatibility/match)
+also run against Roslyn. Use `python3 tools/verify_compat.py --prefix linq_sum_`
+after building the compiler for the focused callback, overflow and rejection cases.
 
 For a focused high-cardinality benchmark, run the following from a checkout.
 

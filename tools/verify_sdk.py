@@ -99,6 +99,10 @@ def verify(root):
         raise SystemExit("Unexpected UTF-8 report contents")
     run("run", "examples/Native", expected="6\n")
     run("run", "examples/Memory", expected="42\n")
+    run("run", "examples/RewardPoints", "--release", expected="Reward points = 92\n")
+    run("run", "examples/RewardPoints", "--", "199", "-100", "2000", expected="Reward points = 42\n")
+    if "; csxx.linq.array.sum" not in run("emit-ir", "examples/RewardPoints"):
+        raise SystemExit("The SDK did not fuse the immediate reward points query")
     run("run", "examples/LeasedCopy", "--release", expected="Verified 131073 bytes with one pooled buffer\n")
     run("run", "examples/PacketEditor", "--release",
         expected="Frame 43580600017F80FEFF62\nPayload 00017F80FEFF\n")

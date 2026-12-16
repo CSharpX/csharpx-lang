@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.23 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.24 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -161,13 +161,25 @@ This workload exercises integer loops, branches and remainders. Use the log work
 
 The [closure conversion pass](../src/functional.rs) runs after namespace resolution. It constructs a nominal delegate signature, a concrete class for each callable and managed cells for mutable captures. A method group saves its receiver once. Lambda calls read captured cells each time. [Multicast operations](../src/functional/multicast.rs) use typed arrays and [specialized helpers](../stdlib/Delegates.csxx). The GC traces these classes and arrays through the same descriptors as user objects. The program cannot access the private identity tokens used by invocation-list comparison.
 
-[Query translation](../src/functional/linq.rs) resolves the element and selector types before requesting a concrete operation in the [sequence library](../stdlib/Linq.csxx). Captured predicates and selectors stay reachable through the sequence. Each enumeration constructs a new cursor. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
+[Query translation](../src/functional/linq.rs) resolves the element and selector types before requesting a concrete operation in the [sequence library](../stdlib/Linq.csxx). Captured predicates and selectors stay reachable through the sequence. Each ordinary enumeration constructs a new cursor.
+
+After overload resolution and specialization, the [array query pass](../src/sema/linq.rs)
+can replace a direct integral filter, projection and sum with a typed
+helper. The helper keeps the original array rooted in its first argument.
+A nonempty check precedes a single checked address lookup, which also
+resolves worker proxies. Array length is immutable, the collector is
+nonmoving, and the index advances from zero only while it is below the
+length. Even at the maximum length the increment fits in `int`. LLVM
+therefore needs only a typed offset and the usual scalar load in the loop.
+The shared-array path keeps atomic loads. The helper is built before GC
+and exception analysis so captured cells, nested allocations and failures
+use the normal native calling convention. The [language notes](functions.md) describe materialization points, complexity and compatibility limits.
 
 The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) gives each handler its own [SQLite connection](sqlite.md) and binds user values to SQL parameters. SQLite calls are synchronous. A conditional write and its conflict check share one transaction.
 
 ## Roadmap
 
-The 0.23 preview is an implementation milestone. The last column records work that remains open.
+The 0.24 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |

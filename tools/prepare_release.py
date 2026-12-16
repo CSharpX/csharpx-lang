@@ -23,6 +23,8 @@ def verify_sdk(path, host):
                      "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
                      "examples/LeasedCopy/Program.csxx", "examples/CapacityApi/Program.csxx",
                      "examples/CapacityApi/CapacityServer.csxx", "stdlib/Listener.csxx",
+                     "examples/RewardPoints/Program.csxx", "stdlib/Linq.csxx",
+                     "docs/functions.md", "docs/generic-inference.md",
                      "docs/listener-capacity.md", "docs/listener-profile.md",
                      "docs/memory.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")

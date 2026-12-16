@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/blob/v0.19.0-alpha
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.23 from source
+## Try 0.24 from source
 
 The installers above deliver the published **0.19 preview**. To try the
 new compiler, [build from source](#build-from-source) and run the commands
@@ -67,6 +67,7 @@ below from this checkout.
 
 ```sh
 cargo build --release --locked
+target/release/csxx run examples/RewardPoints --release -- 199 -100 2000
 target/release/csxx run examples/LeasedCopy --release
 target/release/csxx run examples/PacketEditor --release
 target/release/csxx test examples/PacketEditor
@@ -74,6 +75,12 @@ target/release/csxx emit-header examples/AbiProbe
 target/release/csxx abi examples/AbiProbe --struct Packet
 target/release/csxx run examples/AbiProbe --release
 ```
+
+[RewardPoints](examples/RewardPoints/README.md) prints `Reward points = 42`.
+It infers a generic element type from a list-returning lambda and totals
+eligible payments in one pass. Integer `Sum` now throws `OverflowException`
+on the first overflowing addition. See [query semantics](docs/functions.md#filtering-projection-and-integer-totals)
+and the [array query measurements](benchmarks/linq-pipeline/README.md).
 
 For a local REST service with four handlers and Keep-Alive, start
 [CapacityApi](examples/CapacityApi/README.md). In another terminal try

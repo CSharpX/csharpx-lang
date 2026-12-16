@@ -132,6 +132,44 @@ and `Measure(Func<string, int>)`, the expression
 overload twice. The compiler checks the candidate bodies on temporary
 copies. Captured side effects run only in the chosen delegate at invocation.
 
+## Sequence results in 0.24
+
+A lambda or method group returning an array or `List<U>` can supply the
+element type of a delegate result declared as `IEnumerable<U>`. A later
+argument can establish the input of an earlier lambda.
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+Console.WriteLine(Steps.Chain("blue", n => n * 2, s => new[] { s.Length }));
+Console.WriteLine(Steps.Chain(7, s => s.Length, Steps.Words));
+
+static class Steps
+{
+    public static R Chain<T, U, R>(T input, Func<U, R> read, Func<T, IEnumerable<U>> make)
+        => read(make(input).First());
+    public static List<string> Words(int value) => new List<string> { "word" };
+}
+```
+
+The first call prints `8`. The array result fixes `U` to `int`, which
+lets the compiler type `n => n * 2`. The second call prints `4`. The
+method group returns a list of strings, so `s` is a string. Inference
+inspects the source without running either delegate. The chosen callback
+adapts its result to a sequence when invoked. A competing overload that
+accepts the exact array or list result can still win.
+
+The [matching cases](../tests/compatibility/match/sequence_outputs.csxx)
+also cover a custom delegate, a generic method group and an array changed
+between enumerations. [Conflicting value elements](../tests/compatibility/reject/sequence_output_conflict.csxx)
+and [failed constraints](../tests/compatibility/reject/sequence_output_constraint.csxx)
+produce CSXX2014. This conversion applies to the result expression.
+For an existing `Func<int, int[]>` variable named `f`, use `n => f(n)`
+when the target expects `Func<int, IEnumerable<int>>`. The preview does
+not adapt a previously constructed delegate across these types.
+
 ## Constraints and dispatch
 
 Constraints apply to classes, structs, interfaces, delegates and methods. Every explicit or inferred type argument must satisfy its declaration. A failed method constraint removes that overload from consideration. A constraint alone supplies no type argument for a call such as `Make()`.

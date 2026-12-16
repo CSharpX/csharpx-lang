@@ -30,6 +30,14 @@ fn inherited_overloads_method_groups_and_nested_lambda_probes() {
 }
 
 #[test]
+fn sequence_results_supply_bounds_before_dependent_selectors_and_overload_ranking() {
+    profiles(
+        include_str!("compatibility/match/sequence_outputs.csxx"),
+        "42\n23\n1\n16\n0\n3\n41\n8\n4\n12\narray\nlist\nsequence\nnative\n",
+    );
+}
+
+#[test]
 fn collection_overloads_preserve_direct_targets_before_sequence_adaptation() {
     profiles(
         include_str!("compatibility/match/sequence_targets.csxx"),
@@ -264,6 +272,14 @@ static class C {
 fn inference_rejects_missing_bounds_unsafe_instantiations_and_invalid_declarations() {
     let dir = tempfile::tempdir().unwrap();
     for (code, source) in [
+        (
+            "CSXX2014",
+            include_str!("compatibility/reject/sequence_output_conflict.csxx"),
+        ),
+        (
+            "CSXX2014",
+            include_str!("compatibility/reject/sequence_output_constraint.csxx"),
+        ),
         (
             "CSXX2008",
             include_str!("compatibility/reject/ambiguous_shape.csxx"),

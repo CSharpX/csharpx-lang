@@ -55,11 +55,11 @@ impl Frame {
 
 impl Project {
     pub fn load(path: Option<&Path>) -> Result<Self> {
-        Self::open(path, Some("Exe"), false)
+        crate::cache::measured("discovery", || Self::open(path, Some("Exe"), false))
     }
 
     pub fn load_for_check(path: Option<&Path>) -> Result<Self> {
-        Self::open(path, None, false)
+        crate::cache::measured("discovery", || Self::open(path, None, false))
     }
 
     fn input(path: Option<&Path>) -> Result<PathBuf> {

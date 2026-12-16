@@ -23,14 +23,7 @@ function specialize(type, parameters = [], args) {
     return type.replace(/@?[\p{L}_][\p{L}\p{N}_]*/gu, name => args[parameters.indexOf(name)] || name);
 }
 
-function hierarchy(types, visible, buffer) {
-    // A saved declaration may rely on a using directive from a different file.
-    // Keep an unqualified fallback only when there is a single candidate.
-    const unique = new Map();
-    for (const type of types.values()) {
-        const name = type.row.name;
-        unique.set(name, unique.has(name) ? null : type);
-    }
+function hierarchy({ types, unique }, visible, buffer) {
     function resolve(name, namespace) {
         return types.get(qualify(namespace, name)) || types.get(visible.get(name)?.type) || types.get(name);
     }

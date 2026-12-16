@@ -113,6 +113,9 @@ The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
+Run `{command} build HelloWorld` twice to exercise [incremental builds](docs/incremental-builds.md).
+Use `--no-cache` to bypass the build cache for one command.
+
 ## Process JSON and launch concurrent tasks
 
 ```
@@ -351,7 +354,7 @@ def main():
     files.update(examples())
     for guide in (
         "async-disposal", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "json", "language", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
+        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
     ):
         name = f"docs/{guide}.md"

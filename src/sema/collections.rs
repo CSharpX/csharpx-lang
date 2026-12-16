@@ -98,11 +98,12 @@ impl<'a> Checker<'a> {
             (check, [condition, message])
                 if condition.ty == Bool && matches!(message.kind, E::String(_)) =>
             {
+                use crate::hir::Requirement;
                 let exception = match check {
-                    "RequireRange" => "System.ArgumentOutOfRangeException",
-                    "RequireArgument" => "System.ArgumentException",
-                    "RequireKey" => "System.Collections.Generic.KeyNotFoundException",
-                    "Require" => "System.InvalidOperationException",
+                    "RequireRange" => Requirement::Range,
+                    "RequireArgument" => Requirement::Argument,
+                    "RequireKey" => Requirement::Key,
+                    "Require" => Requirement::Operation,
                     _ => bail!("{loc}: invalid collection intrinsic '{name}'"),
                 };
                 (Builtin::Require(exception), Void)

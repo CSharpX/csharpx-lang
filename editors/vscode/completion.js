@@ -171,10 +171,14 @@ function chain(text, depth = 0) {
     return parts.reverse();
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using } = {}) {
+// Top-level edits with no declarations can reuse the project index. Otherwise
+// keep only the latest scan. Imports, locals and overloads are per request.
+const indexes = new WeakMap();
+function declarations(buffer, project) {
+    const cached = indexes.get(project);
+    if (cached && (cached.rows === buffer.rows || (!cached.rows.length && !buffer.rows.length))) return cached;
     const types = new Map();
     const namespaces = new Map();
-    const visible = new Map(globals.map(entry => [entry.label, entry]));
     function add(namespace, entry) {
         if (!namespaces.has(namespace)) namespaces.set(namespace, new Map());
         namespaces.get(namespace).set(entry.label, entry);
@@ -204,6 +208,22 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (row.kind === 'constructor') owner.constructors.push(row);
         else owner.members.push(row);
     }
+    // An unqualified return type from another file may use its own imports.
+    // Resolve a short name across namespaces only when unambiguous.
+    const unique = new Map();
+    for (const type of types.values()) {
+        const name = type.row.name;
+        unique.set(name, unique.has(name) ? null : type);
+    }
+    const index = { rows: buffer.rows, types, namespaces, unique };
+    indexes.set(project, index);
+    return index;
+}
+
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using } = {}) {
+    const index = declarations(buffer, project);
+    const { types, namespaces } = index;
+    const visible = new Map(globals.map(entry => [entry.label, entry]));
     for (const ns of buffer.imports) {
         for (const [name, entry] of namespaces.get(ns) || []) {
             // A using directive imports the types in a namespace, not its child namespaces.
@@ -214,7 +234,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         }
     }
 
-    const { resolve, resultType, lineage, accessible, base } = hierarchy(types, visible, buffer);
+    const { resolve, resultType, lineage, accessible, base } = hierarchy(index, visible, buffer);
     const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
     const byteArgs = (args, namespace) => args.length === 1 && isByte(args[0], namespace);
 
@@ -683,8 +703,12 @@ function lookup(buffer, offset, project, exact) {
     return entries.filter(entry => entry.label.toLowerCase().startsWith(word.toLowerCase()));
 }
 
+function scanAt(source, offset, allowLiteral = false) {
+    return typeof source === 'string' ? scan(source, offset, allowLiteral) : source.scanAt(offset, allowLiteral);
+}
+
 function complete(source, offset, project = []) {
-    const buffer = scan(source, offset);
+    const buffer = scanAt(source, offset);
     if (!buffer) return [];
     return lookup(buffer, offset, project, false).map(({ label, kind, detail }) => item(label, kind, detail));
 }
@@ -714,13 +738,13 @@ function callOverload(options, args, buffer, project) {
 // Hover and navigation must select the same overload and declaring type,
 // including inherited members on the inferred receiver.
 function entryAt(source, offset, project) {
-    const buffer = scan(source, offset);
+    const buffer = scanAt(source, offset);
     if (!buffer) return;
     if (buffer.code[offset] === '[') {
         const target = indexer(buffer, offset, project);
         if (target) {
             const options = overloads(target);
-            const args = argumentsAt(source, buffer.code, offset);
+            const args = argumentsAt(buffer.source, buffer.code, offset);
             return options[bestOverload(options, args, buffer.locals)];
         }
     }
@@ -728,7 +752,7 @@ function entryAt(source, offset, project) {
     if (!entry?.overloads?.length) return entry;
     const suffix = /^[@\p{L}\p{N}_]*\s*(?:(<[^;()]+>)\s*)?\(/u.exec(buffer.code.slice(offset));
     if (!suffix) return entry;
-    const args = argumentsAt(source, buffer.code, offset + suffix[0].length - 1);
+    const args = argumentsAt(buffer.source, buffer.code, offset + suffix[0].length - 1);
     const options = overloads(entry, suffix[1], args);
     return options[callOverload(options, args, buffer, project)];
 }
@@ -750,7 +774,7 @@ function hover(source, offset, project = []) {
 }
 
 function signatureHelp(source, offset, project = []) {
-    const buffer = scan(source, offset, true);
+    const buffer = scanAt(source, offset, true);
     if (!buffer) return null;
     const call = activeCall(buffer.code, offset);
     if (!call) return null;
@@ -758,7 +782,7 @@ function signatureHelp(source, offset, project = []) {
         : lookup(buffer, call.end, project, true)[0];
     entry = entry?.callable || entry;
     if (!entry?.params) return null;
-    const values = argumentsAt(source, buffer.code, call.open, offset);
+    const values = argumentsAt(buffer.source, buffer.code, call.open, offset);
     const types = splitType(call.generic)[1];
     if (entry.validTypeArgs && !entry.validTypeArgs(types)) return null;
     const options = overloads(entry, call.generic, values);

@@ -11,7 +11,9 @@ pub struct Program {
     pub structs: Vec<crate::ast::Struct>,
 }
 
-#[derive(Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Function {
     pub source: Option<(String, crate::ast::Loc)>,
     pub external: Option<String>,
@@ -22,14 +24,14 @@ pub struct Function {
     pub body: Stmt,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Catch {
     pub slot: usize,
     pub classes: Vec<String>,
     pub body: Stmt,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub enum Stmt {
     Throw(Expr),
     Try {
@@ -50,13 +52,13 @@ pub enum Stmt {
     Unreachable,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Expr {
     pub ty: Type,
     pub kind: ExprKind,
 }
 
-#[derive(Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub enum ExprKind {
     Const(i64),
     Float(f64),
@@ -104,7 +106,7 @@ pub enum ExprKind {
     Builtin(Builtin, Vec<Expr>),
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum AtomicOp {
     Increment,
     Decrement,
@@ -115,7 +117,7 @@ pub enum AtomicOp {
 }
 
 // Property selectors for csxx_queue_query in runtime/queue.c.
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum QueueProperty {
     Count = 0,
     Capacity = 1,
@@ -127,7 +129,7 @@ pub enum QueueProperty {
 
 // Operations in runtime/channels.c. Read and Write reserve an item or slot.
 // The other two operations only observe readiness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelOp {
     Read = 0,
     Write = 1,
@@ -135,7 +137,7 @@ pub enum ChannelOp {
     Writable = 3,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub enum Builtin {
     StackBytes(u32),
     // Compiler-only address within the proven range of an integral vector.
@@ -193,7 +195,7 @@ pub enum Builtin {
     Hash,
     Equal,
     DefaultValue,
-    Require(&'static str),
+    Require(Requirement),
     Print { newline: bool, stderr: bool },
     ReadLine,
     Parse,
@@ -233,4 +235,23 @@ pub enum Builtin {
     Abs,
     Min,
     Max,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy)]
+pub enum Requirement {
+    Range,
+    Argument,
+    Key,
+    Operation,
+}
+
+impl Requirement {
+    pub fn exception(self) -> &'static str {
+        match self {
+            Self::Range => "System.ArgumentOutOfRangeException",
+            Self::Argument => "System.ArgumentException",
+            Self::Key => "System.Collections.Generic.KeyNotFoundException",
+            Self::Operation => "System.InvalidOperationException",
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.24 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.25 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -31,6 +31,12 @@ flowchart TD
 3. [Semantic analysis](../src/sema.rs) works with [generic specialization](../src/generics.rs) to resolve method type arguments from checked expressions. It collects type and method signatures across all files before binding parameters, locals and calls. It checks entry points, visibility, override signatures, types, scope and return paths. The [definite assignment pass](../src/sema/flow.rs) intersects assigned slots at reachable control-flow joins. A normal call assigns its `out` arguments after the last argument has been evaluated. The [typed high-level intermediate representation (HIR)](../src/hir.rs) assigns function indices and local slots within each build. It represents widening conversions, assignments, side effects and control flow explicitly. `csxx check` stops here.
 4. The [code generator](../src/llvm.rs) emits [LLVM IR](https://llvm.org/docs/LangRef.html) directly. It allocates mutable locals in the entry block so LLVM can promote them to static single assignment (SSA) values. Branches and `phi` nodes implement short-circuit evaluation. Loop conditions, updates and exits use separate control-flow targets. `csxx emit-ir` prints the resulting text.
 5. The [build driver](../src/tools.rs) invokes [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) with `-x ir` for generated code and `-x c` for the [embedded runtime](../runtime/csxx.c) and any explicit native sources. It uses `-O0` by default and `-O2` for `--release`. When a Release project has no `NativeCompile` sources, macOS uses `-Wl,-dead_strip` and Linux uses `-ffunction-sections -fdata-sections -Wl,--gc-sections` to discard unreachable runtime code. Debug builds, Windows targets and projects with linked C sources keep their previous linker settings. The driver stages the executable in a temporary directory and replaces the previous binary only after linking succeeds. The generated `.ll` file is a build artifact. The executable runs independently of it.
+
+An [incremental build](incremental-builds.md) can reuse unbound trees,
+typed methods, whole-program IR and compiled objects. Every command still
+discovers files and validates dependencies. A change to the order or shape
+of declarations invalidates typed bodies because calls refer to numeric
+symbol indices. The linker runs again whenever its inputs cannot be verified.
 
 ## Implementation choices
 
@@ -179,7 +185,7 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.24 preview is an implementation milestone. The last column records work that remains open.
+The 0.25 preview is an implementation milestone. The last column records work that remains open.
 
 | Area | Available in the preview | Next steps |
 | --- | --- | --- |

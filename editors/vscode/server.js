@@ -3,9 +3,8 @@
 
 // Standalone LSP 3.x server. Keep stdout exclusively for UTF-8 JSON-RPC frames.
 const { fileURLToPath, pathToFileURL } = require('node:url');
-const { complete, definition, hover, signatureHelp } = require('./completion');
-const { ProjectSymbols, location } = require('./symbols');
-const { ProjectChecks, contains } = require('./checks');
+const { Editor, Snapshot } = require('./documents');
+const { contains } = require('./checks');
 
 function send(message) {
     const json = JSON.stringify({ jsonrpc: '2.0', ...message });
@@ -14,47 +13,38 @@ function send(message) {
 
 const kinds = { Method: 2, Constructor: 4, Field: 5, Variable: 6, Class: 7, Interface: 8,
     Module: 9, Property: 10, Enum: 13, Keyword: 14, EnumMember: 20, Struct: 22, Function: 3 };
-const documents = new Map();
-const symbols = new ProjectSymbols();
-const checks = new ProjectChecks((file, diagnostics) =>
-    send({ method: 'textDocument/publishDiagnostics', params: { uri: pathToFileURL(file).href, diagnostics } }));
+const editor = new Editor((file, diagnostics, version) =>
+    send({ method: 'textDocument/publishDiagnostics', params: { uri: pathToFileURL(file).href, diagnostics, version } }));
+const pending = new Map();
 
 let roots = [];
 let options;
 let shutdown = false;
 
-function check(uri) {
-    if (options.checkOnSave === false || !uri.startsWith('file:')) return;
-    const file = fileURLToPath(uri);
-    if (/\.csxx(proj)?$/.test(file)) {
-        const root = roots.find(folder => contains(folder, file));
-        checks.check(file, root, options.compilerPath || 'csxx');
-    }
+function project(file) {
+    if (options.checkOnSave === false) return;
+    const root = roots.find(folder => contains(folder, file));
+    return { root, compiler: options.compilerPath || 'csxx' };
 }
 
-async function lookup(uri, position, method) {
-    const text = documents.get(uri);
-    const empty = method === 'textDocument/completion' ? [] : null;
-    if (!text || !uri.endsWith('.csxx') || !uri.startsWith('file:')) return empty;
-    let start = 0;
-    for (let i = 0; i < position.line; i++) {
-        start = text.indexOf('\n', start) + 1;
-        if (start === 0) return empty;
-    }
-    const offset = start + position.character;
-    const file = fileURLToPath(uri);
-    const root = roots.find(folder => contains(folder, file));
-    const rows = options.checkOnSave === false ? [] : await symbols.read(file, root, options.compilerPath || 'csxx');
-    if (method === 'textDocument/signatureHelp') return signatureHelp(text, offset, rows);
-    if (method === 'textDocument/hover') {
-        const value = hover(text, offset, rows);
-        return value ? { contents: { kind: 'plaintext', value } } : null;
-    }
-    if (method === 'textDocument/definition') {
-        const target = await location(definition(text, offset, rows), text, file);
-        return target && { uri: pathToFileURL(target.file).href, range: target.range };
-    }
-    return complete(text, offset, rows).map(entry => ({ ...entry, kind: kinds[entry.kind] }));
+function check(doc) {
+    editor.update(doc);
+    const settings = project(doc.file);
+    if (settings) editor.checks.check(doc.file, settings.root, settings.compiler);
+}
+
+async function lookup(file, position, method, token) {
+    const doc = editor.documents.get(file);
+    const empty = method === 'completion' ? [] : null;
+    if (!doc || !file.endsWith('.csxx')) return empty;
+    const offset = doc.offsetAt(position);
+    if (offset === undefined) return empty;
+    const value = await editor.lookup(doc, offset, method, project(file), token);
+    if (!value) return empty;
+    if (method === 'signatureHelp') return value;
+    if (method === 'hover') return { contents: { kind: 'plaintext', value } };
+    if (method === 'definition') return { uri: pathToFileURL(value.file).href, range: value.range };
+    return value.map(entry => ({ ...entry, kind: kinds[entry.kind] }));
 }
 
 function dispatch({ id, method, params = {} }) {
@@ -64,14 +54,15 @@ function dispatch({ id, method, params = {} }) {
     };
 
     if (method === 'exit') {
-        symbols.dispose();
-        checks.dispose();
+        editor.dispose();
         process.exit(shutdown ? 0 : 1);
     }
     if (shutdown) return reject(-32600, 'Server shut down');
     if (!options && method !== 'initialize') return reject(-32002, 'Server not initialized');
 
     const uri = params?.textDocument?.uri;
+    const file = uri?.startsWith('file:') ? fileURLToPath(uri) : undefined;
+    const doc = editor.documents.get(file);
     switch (method) {
         case 'initialize': {
             if (options) return reject(-32600, 'Already initialized');
@@ -81,7 +72,7 @@ function dispatch({ id, method, params = {} }) {
                 .map(folder => fileURLToPath(folder.uri)).sort((a, b) => b.length - a.length);
             return result({
                 capabilities: {
-                    textDocumentSync: { openClose: true, change: 1, save: { includeText: false } },
+                    textDocumentSync: { openClose: true, change: 2, save: { includeText: false } },
                     completionProvider: { triggerCharacters: ['.'] },
                     signatureHelpProvider: { triggerCharacters: ['(', ',', '['] },
                     definitionProvider: true,
@@ -92,28 +83,59 @@ function dispatch({ id, method, params = {} }) {
             });
         }
         case 'textDocument/didOpen':
-            documents.set(uri, params.textDocument.text);
-            return check(uri);
-        case 'textDocument/didChange':
-            for (const change of params.contentChanges) documents.set(uri, change.text);
+            if (file && /\.csxx(proj)?$/.test(file)) {
+                check(new Snapshot(file, params.textDocument.text, params.textDocument.version));
+            }
             return;
+        case 'textDocument/didChange': {
+            if (!doc) return;
+            const next = doc.edit(params.textDocument.version, params.contentChanges);
+            if (next !== doc) editor.update(next);
+            return;
+        }
         case 'textDocument/didSave':
-            symbols.dispose();
-            return check(uri);
-        case 'textDocument/didClose':
-            documents.delete(uri);
-            if (uri.startsWith('file:')) checks.close(fileURLToPath(uri));
+            editor.invalidate();
+            if (doc) check(new Snapshot(file, params.text ?? doc.text, doc.version));
             return;
+        case 'textDocument/didClose':
+            if (doc) editor.close(file);
+            return;
+        case 'workspace/didChangeWatchedFiles':
+            editor.watched(params.changes.filter(change => change.uri.startsWith('file:'))
+                .map(({ uri, type }) => ({ file: fileURLToPath(uri), type })));
+            return;
+        case 'workspace/didRenameFiles':
+            editor.renamed(params.files.filter(change => change.oldUri.startsWith('file:'))
+                .map(({ oldUri }) => fileURLToPath(oldUri)));
+            return;
+        case '$/cancelRequest': {
+            const token = pending.get(params.id);
+            if (token) {
+                token.isCancellationRequested = true;
+                pending.delete(params.id);
+                send({ id: params.id, error: { code: -32800, message: 'Request cancelled' } });
+            }
+            return;
+        }
         case 'textDocument/completion':
         case 'textDocument/hover':
         case 'textDocument/signatureHelp':
-        case 'textDocument/definition':
-            return lookup(uri, params.position, method)
-                .then(result, error => reject(-32603, error.message));
+        case 'textDocument/definition': {
+            const token = { isCancellationRequested: false };
+            pending.set(id, token);
+            const generation = editor.generation;
+            const finish = respond => {
+                if (pending.get(id) !== token) return;
+                pending.delete(id);
+                if (generation !== editor.generation) return reject(-32801, 'Content modified');
+                respond();
+            };
+            return lookup(file, params.position, method.slice('textDocument/'.length), token)
+                .then(value => finish(() => result(value)), error => finish(() => reject(-32603, error.message)));
+        }
         case 'shutdown':
             shutdown = true;
-            symbols.dispose();
-            checks.dispose();
+            editor.dispose();
             return result(null);
         default:
             reject(-32601, 'Unknown method');
@@ -146,6 +168,5 @@ process.stdin.on('data', chunk => {
     }
 });
 process.stdin.on('end', () => {
-    symbols.dispose();
-    checks.dispose();
+    editor.dispose();
 });

@@ -457,7 +457,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
 }
 
 // The discriminants match the mode argument in runtime/files.c.
-#[derive(Debug, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone, Copy)]
 pub enum FileOp {
     ReadText = 0,
     WriteText,

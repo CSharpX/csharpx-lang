@@ -1,8 +1,12 @@
 //! Emit source-level declarations, even while a sibling file is being edited.
-use crate::{ast::Loc, parser, project::Project};
-use anyhow::{Context, Result};
+use crate::{ast::Loc, cache, frontend::Snapshot, project::Project};
+use anyhow::Result;
 use serde_json::{Value, json};
-use std::{fs, io, path::Path};
+use std::{
+    io::{self, Write},
+    path::Path,
+    time::Instant,
+};
 
 fn display_path(file: &Path) -> String {
     let path = file.to_string_lossy();
@@ -18,12 +22,19 @@ fn display_path(file: &Path) -> String {
 }
 
 pub fn print(project: &Project) -> Result<()> {
+    let snapshot = Snapshot::load(project)?;
+    let start = Instant::now();
+    if let Some(json) = cache::get("symbols", &snapshot.id) {
+        cache::trace("symbols", "hit", start);
+        io::stdout().lock().write_all(&json)?;
+        return Ok(());
+    }
     let mut entries = vec![];
-    for path in &project.files {
-        let source =
-            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    for (input, result) in snapshot.sources.iter().zip(snapshot.trees()) {
+        let path = input.path;
+        let source = &input.text;
         // An unfinished statement in the open document should not hide library declarations.
-        let Ok(units) = parser::parse_units(path, &source) else {
+        let Ok(units) = result else {
             continue;
         };
         let lines: Vec<_> = source.split('\n').collect();
@@ -135,6 +146,13 @@ pub fn print(project: &Project) -> Result<()> {
             }
         }
     }
-    serde_json::to_writer(io::stdout().lock(), &entries)?;
+    let bytes = serde_json::to_vec(&entries)?;
+    cache::put("symbols", &snapshot.id, &bytes);
+    cache::trace(
+        "symbols",
+        if cache::enabled() { "miss" } else { "disabled" },
+        start,
+    );
+    io::stdout().lock().write_all(&bytes)?;
     Ok(())
 }

@@ -4,6 +4,12 @@ For other workloads see the [native performance guide](../docs/performance.md),
 [request log comparison](workload/README.md) and
 [log optimization experiments](../docs/log-performance.md).
 
+## Incremental compilation
+
+The [BUILD workload](incremental-build/README.md) generates 1, 50 and 500 source files,
+changes one input at a time and compares each result against a clean compilation.
+The [editor latency test](../editors/vscode/README.md) measures stdio round trips separately.
+
 ## Immediate LINQ queries
 
 Compare the [array workload](linq-pipeline/README.md) with and without

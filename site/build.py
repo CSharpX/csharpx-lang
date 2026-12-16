@@ -350,6 +350,10 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
+        <p>Repeat a build to reuse parsed files, checked methods and native objects.
+        Use <code>CSXX_BUILD_TRACE=1</code> to inspect reuse or <code>--no-cache</code>
+        to compare a fresh compile. See the {link(preview.source + "/docs/incremental-builds.md", "cache and linking guide")}.
+        The editor tracks document versions and discards stale results.</p>
         <p>Infer sequence elements from a lambda or method group returning an
         array or list. Try <a href="../examples/#RewardPoints">RewardPoints</a>
         to see a filtered array projection and checked sum in one pass.

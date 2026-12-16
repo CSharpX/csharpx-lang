@@ -19,6 +19,7 @@ mod rewrite;
 mod tests;
 use rewrite::Rewrite;
 
+#[derive(serde::Serialize)]
 enum Declaration {
     Method {
         class: usize,
@@ -29,6 +30,7 @@ enum Declaration {
     Class(Class),
 }
 
+#[derive(serde::Serialize)]
 struct Template {
     file: usize,
     declaration: Declaration,
@@ -72,9 +74,9 @@ pub(crate) struct Expansion {
 }
 
 pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> {
-    let mut expansion = expand(&mut files)?;
+    let mut expansion = crate::cache::measured("generics", || expand(&mut files))?;
     if expansion.templates.is_empty() {
-        return sema::check(files, mode, &expansion);
+        return crate::cache::measured("check", || sema::check(files, mode, &expansion));
     }
     let program = expansion.bind(&mut files, mode)?;
     expansion.validate(files)?;
@@ -110,6 +112,19 @@ fn simple_name(name: &str) -> &str {
 impl Expansion {
     // Only the first identifier of a dotted call can be shadowed by a
     // method. The regular binder handles all candidate and argument checks.
+    // Open templates, including unused overloads, affect inference even
+    // when the current round emits the very same closed signatures.
+    pub(crate) fn dependencies(&self) -> Option<Vec<u8>> {
+        let mut instances = self
+            .instances
+            .iter()
+            .map(|entry| postcard::to_allocvec(&entry))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        instances.sort_unstable();
+        postcard::to_allocvec(&(&self.templates, instances)).ok()
+    }
+
     fn shadows(&self, loc: &Loc, class: &str, name: &str) -> Result<bool> {
         let owner = class.split_once('<').map_or(class, |(base, _)| base);
         let chain = std::iter::successors(Some(owner), |owner| {
@@ -462,6 +477,7 @@ impl Expansion {
     fn validate(mut self, mut files: Vec<File>) -> Result<()> {
         let mut checked = 0;
         while checked < self.templates.len() {
+            let start = std::time::Instant::now();
             let end = self.templates.len();
             for id in checked..end {
                 let t = &self.templates[id];
@@ -478,6 +494,7 @@ impl Expansion {
                 self.request(id, types, &loc)?;
             }
             self.emit(&mut files)?;
+            crate::cache::trace("generics", "measured", start);
             self.bind(&mut files, sema::Mode::Validation)?;
             checked = end;
         }

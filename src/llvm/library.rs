@@ -634,7 +634,7 @@ impl Emitter {
                 let failed = self.value(format_args!("xor i1 {}, true", values[0]));
                 let prefix = "CSharpX runtime error: ";
                 let reason = message.strip_prefix(prefix).unwrap_or(message);
-                self.fault_if(&failed, exception, reason);
+                self.fault_if(&failed, exception.exception(), reason);
                 String::new()
             }
             Print { newline, stderr } => {

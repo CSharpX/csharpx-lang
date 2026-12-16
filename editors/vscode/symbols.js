@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { readFile } = require('node:fs/promises');
 const execute = require('node:util').promisify(require('node:child_process').execFile);
-const { targetFor } = require('./checks');
+const { targetFor, keyOf, canonicalKey } = require('./checks');
 
 async function query(target, compiler, signal) {
     const { stdout } = await execute(compiler, ['symbols', target], {
@@ -17,27 +17,56 @@ async function query(target, compiler, signal) {
         && typeof row.type === 'string' && Array.isArray(row.typeParams) && Array.isArray(row.params));
 }
 
-// Read project membership and ProjectReference edges from the compiler. Share
-// in-flight requests while typing. Expiry picks up edits made outside the editor.
+function cached(map, key, create) {
+    const now = Date.now();
+    const prior = map.get(key);
+    if (prior?.expires > now) return prior.value;
+    for (const [name, entry] of map) if (entry.expires <= now) map.delete(name);
+    if (map.size >= 64) map.delete(map.keys().next().value);
+    const value = create();
+    map.set(key, { expires: now + 5000, value });
+    return value;
+}
+
+// Share one compiler query per project, including concurrent reads. Keep one
+// filtered view per query so opening many files does not multiply project size.
 class ProjectSymbols {
     constructor() {
+        this.targets = new Map();
         this.cache = new Map();
         this.controller = new AbortController();
     }
 
-    async read(file, root, compiler) {
+    async read(file, root, compiler, documents = new Map(), token) {
         const { signal } = this.controller;
         try {
-            const target = await targetFor(file, root);
-            if (signal.aborted) return [];
-            let entry = this.cache.get(target);
-            if (!entry || entry.compiler !== compiler || entry.expires < Date.now()) {
-                entry = { compiler, expires: Date.now() + 5000, rows: query(target, compiler, signal) };
-                this.cache.set(target, entry);
+            const target = await cached(this.targets, JSON.stringify([file, root]), () => targetFor(file, root));
+            if (signal.aborted || token?.isCancellationRequested) return [];
+            const entry = await cached(this.cache, JSON.stringify([target, compiler]), async () => {
+                const rows = await query(target, compiler, signal);
+                return { rows, files: new Set(rows.map(row => keyOf(row.file))) };
+            });
+            if (signal.aborted || token?.isCancellationRequested) return [];
+            let active = keyOf(file);
+            if (!entry.files.has(active) && documents.has(file)) active = await canonicalKey(documents.get(file));
+            const overlays = new Map();
+            for (const doc of documents.values()) {
+                if (!doc.dirty || doc.file === file) continue;
+                // The compiler decides which files belong to this project.
+                let key = keyOf(doc.file);
+                if (!entry.files.has(key)) key = await canonicalKey(doc);
+                if (key !== active && entry.files.has(key)) overlays.set(key, doc.declarations());
             }
-            const rows = await entry.rows;
-            // Unsaved declarations in this document are authoritative.
-            return rows.filter(row => path.relative(file, row.file) !== '');
+            const view = entry.view;
+            if (view?.active === active && view.overlays.size === overlays.size &&
+                [...overlays].every(([key, rows]) => view.overlays.get(key) === rows)) return view.rows;
+            const rows = entry.rows.filter(row => {
+                const key = keyOf(row.file);
+                return key !== active && !overlays.has(key);
+            });
+            for (const declarations of overlays.values()) rows.push(...declarations);
+            entry.view = { active, overlays, rows };
+            return rows;
         } catch {
             // Missing compiler, unsupported command, or incomplete manifest.
             return [];
@@ -47,14 +76,20 @@ class ProjectSymbols {
     dispose() {
         this.controller.abort();
         this.controller = new AbortController();
+        this.targets.clear();
         this.cache.clear();
     }
 }
 
-async function location(symbol, source, file) {
+async function location(symbol, source, file, documents) {
     if (!symbol) return null;
     let line, character;
     if (symbol.offset !== undefined) {
+        if (symbol.file) {
+            file = symbol.file;
+            source = documents?.get(file)?.text;
+            if (source === undefined) return null;
+        }
         const prefix = source.slice(0, symbol.offset);
         line = prefix.split('\n').length - 1;
         character = prefix.length - prefix.lastIndexOf('\n') - 1;

@@ -1,4 +1,6 @@
 mod ast;
+mod cache;
+mod frontend;
 mod functional;
 mod generics;
 mod hir;
@@ -16,9 +18,9 @@ mod tools;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
+use frontend::Snapshot;
 use project::Project;
 use std::{
-    fs,
     path::PathBuf,
     process::{Command, ExitCode},
 };
@@ -26,6 +28,9 @@ use std::{
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Bypass all build cache reads and writes for this command.
+    #[arg(long, global = true)]
+    no_cache: bool,
     #[command(subcommand)]
     command: Action,
 }
@@ -128,43 +133,10 @@ impl Input {
     }
 }
 
-fn resolve(project: &Project) -> Result<Vec<ast::File>> {
-    let mut files = Vec::new();
-    for path in &project.files {
-        let source =
-            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        for file in parser::parse_units(path, &source)? {
-            if !project.own_files.contains(path)
-                && (!file.top_level.is_empty()
-                    || file.classes.iter().any(|c| {
-                        c.type_params.is_empty() && c.methods.iter().any(ast::Method::entry_point)
-                    }))
-            {
-                anyhow::bail!(
-                    "{}: error CSXX2012: referenced libraries cannot define an entry point",
-                    file.loc
-                );
-            }
-            files.push(file);
-        }
-    }
-    namespaces::resolve(&mut files)?;
-    Ok(files)
-}
-
-fn analyze(project: &Project, mode: sema::Mode) -> Result<hir::Program> {
-    check_files(resolve(project)?, mode)
-}
-
 fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Program> {
-    functional::lower(&mut files)?;
+    cache::measured("lower", || functional::lower(&mut files))?;
     let mut program = generics::check(files, mode)?;
-    if std::env::var_os("CSXX_SPLIT_VIEWS").is_none_or(|v| v != "0") {
-        split_views::optimize(&mut program);
-    }
-    if std::env::var_os("CSXX_LINQ_FUSION").is_none_or(|v| v != "0") {
-        sema::linq::optimize(&mut program);
-    }
+    cache::measured("optimize", || frontend::optimize(&mut program));
     Ok(program)
 }
 
@@ -180,29 +152,26 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
     } else {
         sema::Mode::Application
     };
-    let program = analyze(&project, mode)?;
-    let used = |name: &str| program.structs.iter().any(|s| s.name == name);
-    let features = tools::Runtime {
-        sqlite: used(stdlib::SQLITE_HANDLE),
-        streams: used(stdlib::STREAM_HANDLE),
-        listener: used(stdlib::LISTENER),
-        http: used(stdlib::HTTP_CLIENT),
-        json: used(stdlib::JSON_ELEMENT),
-        tasks: program.tasks,
-        queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
-        channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
-    };
-    let ir = llvm::emit(&program, !options.release && !cfg!(windows));
-    let header = if project.native_sources.is_empty() {
-        None
-    } else {
-        Some(native_abi::header(&program)?)
-    };
-    tools::build(&project, &ir, options.release, features, header.as_deref())
+    let product = Snapshot::load(&project)?.product(
+        mode,
+        options.release,
+        !project.native_sources.is_empty(),
+    )?;
+    tools::build(
+        &project,
+        &product.ir,
+        options.release,
+        product.features,
+        product.header.as_deref(),
+    )
 }
 
 fn execute() -> Result<ExitCode> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    if cli.no_cache {
+        cache::disable();
+    }
+    match cli.command {
         Action::New { directory, lib } => {
             if lib {
                 Project::create_library(&directory)?;
@@ -217,7 +186,7 @@ fn execute() -> Result<ExitCode> {
             output,
         } => {
             let project = Project::load_for_check(input.path.as_deref())?;
-            analyze(&project, sema::Mode::Library)?;
+            Snapshot::load(&project)?.analyze(sema::Mode::Library)?;
             packages::pack(&project, &version, output.as_deref())?;
         }
         Action::Restore(input) => {
@@ -243,14 +212,7 @@ fn execute() -> Result<ExitCode> {
         }
         Action::Check(input) => {
             let project = Project::load_for_check(input.path.as_deref())?;
-            analyze(
-                &project,
-                if project.is_library {
-                    sema::Mode::Library
-                } else {
-                    sema::Mode::Application
-                },
-            )?;
+            Snapshot::load(&project)?.check(project.is_library)?;
             eprintln!(
                 "Checked {} ({} source files)",
                 project.name,
@@ -261,17 +223,19 @@ fn execute() -> Result<ExitCode> {
             let project = input.load()?;
             print!(
                 "{}",
-                llvm::emit(&analyze(&project, sema::Mode::Application)?, false)
+                Snapshot::load(&project)?
+                    .product(sema::Mode::Application, true, false)?
+                    .ir
             );
         }
         Action::EmitHeader(input) => {
             let project = Project::load_for_check(input.path.as_deref())?;
-            let program = analyze(&project, sema::Mode::Validation)?;
+            let program = Snapshot::load(&project)?.analyze(sema::Mode::Validation)?;
             print!("{}", native_abi::header(&program)?);
         }
         Action::Abi { input, name } => {
             let project = Project::load_for_check(input.path.as_deref())?;
-            let files = resolve(&project)?;
+            let files = Snapshot::load(&project)?.resolve()?;
             // After binding, classes also have payload layouts. Only allow
             // declared, non-generic value types in the isolated probe.
             anyhow::ensure!(

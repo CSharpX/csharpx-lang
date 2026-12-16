@@ -68,12 +68,20 @@ jobs:
           export CSXX_TEST_COMPILER=target/debug/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then export CSXX_TEST_COMPILER=target/debug/csxx.exe; fi
           node --test editors/vscode/test/editor.test.js
+          node editors/vscode/test/latency.js --samples 5
       - name: Build and verify the preview SDK in a fresh user directory
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
+      - name: Compare incremental builds with clean builds after every edit
+        run: |
+          python=python3
+          compiler=target/release/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          "$python" -B benchmarks/incremental-build/test_build.py
+          "$python" -B benchmarks/incremental-build/measure.py --compiler "$compiler" --smoke --output target/build-smoke.json
       - name: Verify installers and first run with a clean user profile
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then

@@ -64,6 +64,21 @@ def verify_documentation(root):
                 raise SystemExit(f"{guide.relative_to(root)} links outside the SDK or to a missing file: {link}")
 
 
+def verify_incremental(compiler, consumer):
+    env = dict(os.environ, CSXX_BUILD_TRACE="1")
+    for clean in (False, True):
+        cmd = [compiler, "run", str(consumer)] + (["--no-cache"] if clean else [])
+        result = subprocess.run(cmd, cwd=consumer.parent, env=env, capture_output=True,
+                                encoding="utf-8", check=True, timeout=120)
+        stages = [json.loads(line.removeprefix("csxx-trace ")) for line in result.stderr.splitlines()
+                  if line.startswith("csxx-trace ")]
+        status = "disabled" if clean else "hit"
+        if (result.stdout != "Hello, CSharpX!\n"
+                or not any(s["stage"] == "frontend" and s["status"] == status for s in stages)
+                or (clean and any(s["status"] == "hit" for s in stages))):
+            raise SystemExit(f"Unexpected SDK rebuild: {result!r}")
+
+
 def verify(root):
     verify_documentation(root)
     executable = "csxx.exe" if os.name == "nt" else "csxx"
@@ -87,6 +102,7 @@ def verify(root):
     consumer = root.parent / "Clean consumer"
     subprocess.run([compiler, "new", consumer.name], cwd=root.parent, check=True, timeout=30)
     run("run", str(consumer), expected="Hello, CSharpX!\n")
+    verify_incremental(compiler, consumer)
     greeting = "Hello, CSharpX!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
@@ -259,7 +275,7 @@ def main():
         for key in list(os.environ):
             if key.upper().startswith(("CSXX_", "CARGO_", "RUSTUP_", "DOTNET_", "NUGET_", "XDG_")):
                 del os.environ[key]
-        os.environ.update(HOME=str(home), USERPROFILE=str(home), XDG_CACHE_HOME=str(home / ".cache"),
+        os.environ.update(HOME=str(home), USERPROFILE=str(home), LOCALAPPDATA=str(home), XDG_CACHE_HOME=str(home / ".cache"),
                           PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
         verify(root)
     print(f"Verified {archive.name}")

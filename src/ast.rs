@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Loc {
     pub file: PathBuf,
     pub line: usize,
@@ -14,7 +16,7 @@ impl fmt::Display for Loc {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
     Bool,
@@ -39,7 +41,7 @@ pub enum Type {
     Null,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Import {
     pub loc: Loc,
     pub scope: String,
@@ -47,7 +49,7 @@ pub struct Import {
 }
 
 /// A source unit represents one lexical namespace scope within a file.
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct File {
     pub loc: Loc,
     pub namespace: String,
@@ -60,7 +62,7 @@ pub struct File {
     pub enums: Vec<EnumDecl>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct EnumDecl {
     pub loc: Loc,
     pub name: String,
@@ -69,7 +71,7 @@ pub struct EnumDecl {
     pub members: Vec<(Loc, String, Option<Expr>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EnumType {
     pub name: String,
     pub wide: bool,
@@ -77,7 +79,7 @@ pub struct EnumType {
     pub members: Vec<(String, i64)>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Variance {
     #[default]
     Invariant,
@@ -85,7 +87,7 @@ pub enum Variance {
     Out,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParameterRule {
     pub name: String,
     pub variance: Variance,
@@ -94,7 +96,7 @@ pub struct ParameterRule {
     pub bounds: Vec<Type>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
@@ -103,7 +105,7 @@ pub struct Struct {
     pub fields: Vec<(Loc, Type, String)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Class {
     pub delegate: bool,
     pub loc: Loc,
@@ -119,7 +121,7 @@ pub struct Class {
     pub methods: Vec<Method>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Setter {
     Public,
     Protected,
@@ -127,7 +129,7 @@ pub enum Setter {
     Constructor,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Access {
     #[default]
     Private,
@@ -143,7 +145,7 @@ impl Access {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ClassField {
     pub loc: Loc,
     pub name: String,
@@ -153,7 +155,7 @@ pub struct ClassField {
     pub setter: Setter,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Dispatch {
     #[default]
     Normal,
@@ -163,7 +165,7 @@ pub enum Dispatch {
     SealedOverride,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Method {
     pub is_async: bool,
     pub dispatch: Dispatch,
@@ -204,13 +206,13 @@ impl Method {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Stmt {
     pub loc: Loc,
     pub kind: StmtKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Catch {
     pub loc: Loc,
     pub ty: Option<Type>,
@@ -218,13 +220,13 @@ pub struct Catch {
     pub body: Stmt,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 pub enum Disposal {
     Sync,
     Async,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum StmtKind {
     Throw(Option<Expr>),
     Try {
@@ -251,7 +253,7 @@ pub enum StmtKind {
 }
 
 /// A dotted call is ambiguous until the lexical scopes have been collected.
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Qualifier {
     TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
     Collection, // A target-typed collection argument, not an inferred new[].
@@ -262,20 +264,20 @@ pub enum Qualifier {
     Type(Box<str>), // Original spelling before namespace expansion.
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Expr {
     pub loc: Loc,
     pub qualifier: Option<Qualifier>,
     pub kind: ExprKind,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Initializers {
     pub by_index: bool,
     pub entries: Vec<Vec<Expr>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Lambda {
     pub params: Vec<(Loc, Option<Type>, String)>,
     pub body: Stmt,
@@ -283,7 +285,7 @@ pub struct Lambda {
     pub is_static: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum ExprKind {
     Lambda(Box<Lambda>),
     ScalarConstant(Type, i64),

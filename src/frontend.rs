@@ -1,0 +1,259 @@
+//! Content-addressed snapshots for command-line and editor invocations.
+//! Read each source once. Parsing, the graph key and symbol locations must
+//! describe the same bytes even if an editor saves mid-build.
+use crate::{
+    ast, cache, hir, llvm, namespaces, native_abi, parser, project::Project, sema, stdlib, tools,
+};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::Instant,
+};
+
+pub struct Source<'a> {
+    pub path: &'a Path,
+    pub text: String,
+    own: bool,
+    stamp: Stamp,
+}
+
+type Units = Vec<ast::File>;
+type Stamp = [u8; 32];
+
+fn read<'a>(paths: &'a [PathBuf], owned: &HashSet<&PathBuf>) -> Result<Vec<Source<'a>>> {
+    paths
+        .iter()
+        .map(|path| {
+            let text =
+                fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let stamp = if cache::enabled() {
+                cache::digest(&[path.as_os_str().as_encoded_bytes(), text.as_bytes()])
+            } else {
+                [0; 32]
+            };
+            Ok(Source {
+                path,
+                text,
+                stamp,
+                own: owned.contains(path),
+            })
+        })
+        .collect()
+}
+
+pub struct Snapshot<'a> {
+    pack: String,
+    pub sources: Vec<Source<'a>>,
+    pub id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Product {
+    pub ir: String,
+    pub features: tools::Runtime,
+    pub header: Option<String>,
+}
+
+fn miss() -> &'static str {
+    if cache::enabled() { "miss" } else { "disabled" }
+}
+
+pub fn parse(path: &Path, text: &str, stamp: &[u8; 32]) -> Result<Vec<ast::File>> {
+    let start = Instant::now();
+    let key = cache::key(&[stamp]);
+    if let Some(units) = cache::read("syntax", &key) {
+        cache::trace_file("hit", path, start);
+        return Ok(units);
+    }
+    // Only cache the unbound tree. Imports, generated declarations and
+    // enum constants must be rebound in the context of the current graph.
+    let result = parser::parse_uncached(path, text);
+    if let Ok(units) = &result {
+        cache::write("syntax", &key, units);
+    }
+    cache::trace_file(miss(), path, start);
+    result
+}
+
+fn optimization(name: &str) -> bool {
+    std::env::var_os(name).is_none_or(|value| value != "0")
+}
+
+impl<'a> Snapshot<'a> {
+    pub fn load(project: &'a Project) -> Result<Self> {
+        cache::measured("sources", || {
+            let owned: HashSet<_> = project.own_files.iter().collect();
+            let paths = &project.files;
+            let sources = if paths.len() < 128 {
+                read(paths, &owned)?
+            } else {
+                // Bound parallel I/O. Join in discovery order so scheduling
+                // never determines source positions or diagnostic priority.
+                thread::scope(|scope| -> Result<Vec<_>> {
+                    let workers: Vec<_> = paths
+                        .chunks(paths.len().div_ceil(4))
+                        .map(|part| scope.spawn(|| read(part, &owned)))
+                        .collect();
+                    let mut sources = Vec::with_capacity(paths.len());
+                    for worker in workers {
+                        sources.extend(worker.join().unwrap()?);
+                    }
+                    Ok(sources)
+                })?
+            };
+            let mut graph = Vec::with_capacity(33 * sources.len());
+            for source in &sources {
+                graph.push(u8::from(source.own));
+                graph.extend_from_slice(&source.stamp);
+            }
+            let options = [
+                project.is_library,
+                optimization("CSXX_LINQ_FUSION"),
+                optimization("CSXX_SPLIT_VIEWS"),
+            ]
+            .map(u8::from);
+            let id = cache::key(&[&graph, &options]);
+            let pack = cache::key(&[
+                project.directory.as_os_str().as_encoded_bytes(),
+                project.name.as_bytes(),
+            ]);
+            Ok(Self { sources, id, pack })
+        })
+    }
+
+    // Amortize filesystem work for larger projects. The pack is just
+    // a lookup table. Each tree still needs an exact path+content match.
+    pub fn trees(&self) -> Vec<Result<Units>> {
+        if self.sources.len() < 8 || !cache::enabled() {
+            return self
+                .sources
+                .iter()
+                .map(|s| parse(s.path, &s.text, &s.stamp))
+                .collect();
+        }
+        let mut old: HashMap<_, _> = cache::measured("unpack", || {
+            cache::read::<Vec<(Stamp, Units)>>("trees", &self.pack)
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        });
+        let mut changed = old.len() != self.sources.len();
+        let trees: Vec<_> = self
+            .sources
+            .iter()
+            .map(|source| {
+                let start = Instant::now();
+                if let Some(units) = old.remove(&source.stamp) {
+                    cache::trace_file("hit", source.path, start);
+                    return Ok(units);
+                }
+                changed = true;
+                let result = parser::parse_uncached(source.path, &source.text);
+                cache::trace_file("miss", source.path, start);
+                result
+            })
+            .collect();
+        if changed {
+            let entries: Vec<_> = self
+                .sources
+                .iter()
+                .zip(&trees)
+                .filter_map(|(s, t)| Some((s.stamp, t.as_ref().ok()?)))
+                .collect();
+            cache::measured("pack", || cache::write("trees", &self.pack, &entries));
+        }
+        trees
+    }
+
+    pub fn resolve(&self) -> Result<Vec<ast::File>> {
+        let mut files = Vec::new();
+        for (source, units) in self.sources.iter().zip(self.trees()) {
+            for file in units? {
+                if !source.own
+                    && (!file.top_level.is_empty()
+                        || file.classes.iter().any(|c| {
+                            c.type_params.is_empty()
+                                && c.methods.iter().any(ast::Method::entry_point)
+                        }))
+                {
+                    anyhow::bail!(
+                        "{}: error CSXX2012: referenced libraries cannot define an entry point",
+                        file.loc
+                    );
+                }
+                files.push(file);
+            }
+        }
+        cache::measured("resolve", || namespaces::resolve(&mut files))?;
+        Ok(files)
+    }
+
+    pub fn analyze(&self, mode: sema::Mode) -> Result<hir::Program> {
+        crate::check_files(self.resolve()?, mode)
+    }
+
+    pub fn check(&self, library: bool) -> Result<()> {
+        let start = Instant::now();
+        if cache::get("checked", &self.id).as_deref() == Some(b"ok") {
+            cache::trace("frontend", "hit", start);
+            return Ok(());
+        }
+        cache::trace("frontend", miss(), start);
+        self.analyze(if library {
+            sema::Mode::Library
+        } else {
+            sema::Mode::Application
+        })?;
+        cache::put("checked", &self.id, b"ok");
+        Ok(())
+    }
+
+    pub fn product(&self, mode: sema::Mode, release: bool, native: bool) -> Result<Product> {
+        let start = Instant::now();
+        let tests = matches!(mode, sema::Mode::Tests(_));
+        let options = [tests, release, native].map(u8::from);
+        let key = cache::key(&[self.id.as_bytes(), &options]);
+        if let Some(product) = cache::read("frontend", &key) {
+            cache::trace("frontend", "hit", start);
+            return Ok(product);
+        }
+        cache::trace("frontend", miss(), start);
+        let program = self.analyze(mode)?;
+        let used = |name: &str| program.structs.iter().any(|s| s.name == name);
+        let features = tools::Runtime {
+            sqlite: used(stdlib::SQLITE_HANDLE),
+            streams: used(stdlib::STREAM_HANDLE),
+            listener: used(stdlib::LISTENER),
+            http: used(stdlib::HTTP_CLIENT),
+            json: used(stdlib::JSON_ELEMENT),
+            tasks: program.tasks,
+            queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
+            channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
+        };
+        let ir = cache::measured("ir", || llvm::emit(&program, !release && !cfg!(windows)));
+        let header = native.then(|| native_abi::header(&program)).transpose()?;
+        let product = Product {
+            ir,
+            features,
+            header,
+        };
+        cache::write("frontend", &key, &product);
+        if !tests {
+            cache::put("checked", &self.id, b"ok");
+        }
+        Ok(product)
+    }
+}
+
+pub fn optimize(program: &mut hir::Program) {
+    if optimization("CSXX_SPLIT_VIEWS") {
+        crate::split_views::optimize(program);
+    }
+    if optimization("CSXX_LINQ_FUSION") {
+        sema::linq::optimize(program);
+    }
+}

@@ -36,14 +36,16 @@ impl Expansion {
         // both specialization count and nested type growth. The normal checker
         // sees the resulting layouts, interfaces, overloads and dispatchers.
         loop {
-            match sema::check(files.to_vec(), mode, self) {
+            match crate::cache::measured("check", || sema::check(files.to_vec(), mode, self)) {
                 Ok(program) => return Ok(program),
                 Err(error) => {
                     let needed = error.downcast::<Required>()?;
+                    let start = std::time::Instant::now();
                     for (loc, id, types) in needed.0 {
                         self.request(id, types, &loc)?;
                     }
                     self.emit(files)?;
+                    crate::cache::trace("generics", "measured", start);
                 }
             }
         }

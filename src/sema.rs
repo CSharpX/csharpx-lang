@@ -16,6 +16,7 @@ pub(crate) mod enums;
 mod exceptions;
 mod flow;
 mod hierarchy;
+mod incremental;
 mod interfaces;
 mod library;
 pub(crate) mod linq;
@@ -110,6 +111,7 @@ pub fn check(
     mode: Mode,
     expansion: &crate::generics::Expansion,
 ) -> Result<Program> {
+    let mut bodies = incremental::Bodies::open(&mut files, mode, expansion);
     let mut definitions = Vec::new();
     let mut classes = HashSet::new();
     let mut objects = objects::Members::new();
@@ -252,11 +254,15 @@ pub fn check(
     }
     let wrappers = contracts.bind(&definitions, &symbols)?;
     // A failed call blocks its enclosing body, but other methods can request
-    // their own specializations in this round. Never retain HIR across rounds
-    // as the new methods can change numeric symbol IDs.
+    // their own specializations in this round. Discard incomplete rounds.
+    // A later round will have a different ordered symbol table.
     let mut functions = Vec::with_capacity(definitions.len());
     let mut pending = crate::generics::Required::default();
     for def in &definitions {
+        if let Some(function) = bodies.as_mut().and_then(|b| b.lookup(def)) {
+            functions.push(function);
+            continue;
+        }
         match Checker::check_function(def, &symbols, &layouts, &objects, &contracts, expansion) {
             Ok(f) => functions.push(f),
             Err(error) => match error.downcast::<crate::generics::Required>() {
@@ -268,6 +274,9 @@ pub fn check(
     }
     if !pending.0.is_empty() {
         return Err(pending.into());
+    }
+    if let Some(bodies) = bodies {
+        bodies.save(&functions);
     }
     functions.extend(wrappers);
     if layouts.contains_key(crate::stdlib::BYTE_VIEW) {

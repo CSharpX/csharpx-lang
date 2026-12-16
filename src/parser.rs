@@ -21,6 +21,11 @@ pub fn parse(path: &Path, source: &str) -> Result<File> {
 }
 
 pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
+    let key = crate::cache::digest(&[path.as_os_str().as_encoded_bytes(), source.as_bytes()]);
+    crate::frontend::parse(path, source, &key)
+}
+
+pub(super) fn parse_uncached(path: &Path, source: &str) -> Result<Vec<File>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;

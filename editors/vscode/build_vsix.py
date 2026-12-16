@@ -28,6 +28,7 @@ FILES = (
     "lexical.js",
     "symbols.js",
     "checks.js",
+    "documents.js",
     "server.js",
     "language-configuration.json",
     "syntaxes/csharpx.tmLanguage.json",

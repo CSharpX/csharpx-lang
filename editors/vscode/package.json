@@ -2,7 +2,7 @@
   "name": "csharpx",
   "displayName": "CSharpX",
   "description": "Language support and native build commands for CSharpX.",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "publisher": "csharpx",
   "license": "MIT",
   "repository": {
@@ -65,7 +65,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Run csxx check on open and save, and use csxx symbols for project completion and Go to Definition. Disable to stop all automatic compiler calls."
+          "description": "Run csxx check on open, save and watched source changes, and use csxx symbols for project completion and Go to Definition. Disable to stop all automatic compiler calls."
         },
         "csharpx.runArguments": {
           "type": "array",

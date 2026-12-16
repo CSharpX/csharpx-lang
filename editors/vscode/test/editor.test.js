@@ -11,6 +11,8 @@ const { pathToFileURL } = require('node:url');
 const { complete, definition, hover, signatureHelp } = require('../completion');
 const { location, ProjectSymbols } = require('../symbols');
 const { targetFor } = require('../checks');
+const { frame, responses } = require('./client');
+const { Editor, Snapshot } = require('../documents');
 const { activate } = require('../extension');
 
 function labels(text) {
@@ -1461,7 +1463,7 @@ test('project discovery stops at the workspace boundary and handles ambiguity', 
 test('extension restricts execution to trusted workspaces and forwards arguments literally', async t => {
     const root = await workspace(t);
     const fileName = path.join(root, 'Program.csxx');
-    const doc = { uri: { scheme: 'file' }, fileName };
+    const doc = { uri: { scheme: 'file' }, fileName, version: 1, isDirty: false, getText: () => '' };
     const tasks = [];
     const commands = new Map();
     let completions, definitions, hovers, signatures;
@@ -1476,6 +1478,8 @@ test('extension restricts execution to trusted workspaces and forwards arguments
         textDocuments: [doc],
         getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
         getConfiguration: () => ({ get: key => config[key] }),
+        createFileSystemWatcher: () => ({ onDidCreate: noop, onDidChange: noop, onDidDelete: noop }),
+        onDidChangeWorkspaceFolders: noop, onDidChangeTextDocument: noop, onDidRenameFiles: noop,
         onDidOpenTextDocument: noop, onDidSaveTextDocument: noop, onDidCloseTextDocument: noop,
         onDidGrantWorkspaceTrust: noop, onDidChangeConfiguration: noop
     };
@@ -1511,18 +1515,23 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     await commands.get('csharpx.run')();
     assert.equal(tasks.length, 0);
     const local = 'int count = 4; Console.WriteLine(count';
+    doc.version++;
     doc.getText = () => local;
     doc.offsetAt = () => local.length;
     const compiler = config.compilerPath;
     config.compilerPath = process.execPath;
     await fs.writeFile(path.join(root, 'symbols'), 'require("node:fs").writeFileSync("called", "1")');
     assert.equal((await completions.provideCompletionItems(doc))[0].label, 'count');
+    assert.equal(await completions.provideCompletionItems(doc, {}, { isCancellationRequested: true }), undefined);
+    const stale = completions.provideCompletionItems(doc);
+    ++doc.version;
+    assert.equal(await stale, undefined);
     assert.equal((await definitions.provideDefinition(doc)).range.character, 4);
     const caught = 'try {} catch (System.IO.FileNotFoundException ex) { ex.Message';
-    const hint = await hovers.provideHover({ ...doc, getText: () => caught, offsetAt: () => caught.length });
+    const hint = await hovers.provideHover({ ...doc, version: 4, getText: () => caught, offsetAt: () => caught.length });
     assert.equal(hint.contents.value, 'string System.Exception.Message');
     const constructor = 'using System.Collections.Generic; new List<int>(10';
-    const hints = await signatures.provideSignatureHelp({ ...doc, getText: () => constructor, offsetAt: () => constructor.length });
+    const hints = await signatures.provideSignatureHelp({ ...doc, version: 5, getText: () => constructor, offsetAt: () => constructor.length });
     assert.equal(hints.activeSignature, 1);
     assert.equal(hints.signatures[1].parameters[0].label, 'int capacity');
     workspaceApi.isTrusted = true;
@@ -1537,26 +1546,6 @@ test('extension restricts execution to trusted workspaces and forwards arguments
     assert.deepEqual(tasks[0].execution.args, ['run', fileName, '--', ...config.runArguments]);
     assert.deepEqual(tasks[1].execution.args, ['check', fileName]);
 });
-
-function frame(id, method, params) {
-    const json = JSON.stringify({ jsonrpc: '2.0', id, method, params });
-    return Buffer.from(`Content-Length: ${Buffer.byteLength(json)}\r\n\r\n${json}`);
-}
-
-async function* responses(stdout) {
-    let input = Buffer.alloc(0);
-    for await (const chunk of stdout) {
-        input = Buffer.concat([input, chunk]);
-        let separator;
-        while ((separator = input.indexOf('\r\n\r\n')) >= 0) {
-            const length = Number(input.toString('ascii', 0, separator).split(':')[1]);
-            const end = separator + 4 + length;
-            if (input.length < end) break;
-            yield JSON.parse(input.toString('utf8', separator + 4, end));
-            input = input.subarray(end);
-        }
-    }
-}
 
 test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdown', { timeout: 15000 }, async t => {
     const root = await workspace(t);
@@ -1634,6 +1623,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
     const report = await receive();
     assert.equal(report.method, 'textDocument/publishDiagnostics');
     assert.equal(report.params.uri, uri);
+    assert.equal(report.params.version, 1);
     const [issue] = report.params.diagnostics;
     assert.equal(issue.code, 'CSXX1001');
     assert.equal(issue.range.start.character, text.indexOf('broken'));
@@ -1643,6 +1633,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
         frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 2 }, contentChanges: [{ text: changed }] }),
         frame(2, 'textDocument/completion', { textDocument: { uri }, position: { line: 1, character: 21 } })
     ]));
+    assert.deepEqual((await receive()).params, { uri, version: 2, diagnostics: [] });
     const suggestions = await receive();
     assert.equal(suggestions.id, 2);
     assert.deepEqual(suggestions.result, [{ label: 'title', kind: 6, detail: 'string' }]);
@@ -1811,7 +1802,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
 
     await fs.writeFile(file, 'System.Console.WriteLine(42);');
     server.stdin.write(frame(undefined, 'textDocument/didSave', { textDocument: { uri } }));
-    assert.deepEqual((await receive()).params, { uri, diagnostics: [] });
+    assert.deepEqual((await receive()).params, { uri, version: 16, diagnostics: [] });
     server.stdin.write(frame(undefined, 'textDocument/didClose', { textDocument: { uri } }));
     server.stdin.write(frame(3, 'shutdown', null));
     assert.deepEqual(await receive(), { jsonrpc: '2.0', id: 3, result: null });
@@ -2107,5 +2098,217 @@ test('memory stream overloads resolve the writable read and read-only write dest
             assert.equal(hover(call, pos), signature);
             assert.equal(path.basename(definition(call, pos).file), 'IO.txt');
         }
+    }
+});
+
+test('versioned CRLF edits count UTF-16 and leave the old scan unchanged', () => {
+    const text = '/*🚀*/ string \u540D\u79F0 = "value";\r\n\u540D\u79F0.';
+    const first = new Snapshot('Example.csxx', text, 7);
+    const range = (line, start, end) =>
+        ({ start: { line, character: start }, end: { line, character: end } });
+    const changed = first.edit(8, [
+        { range: range(0, 2, 4), text: 'x' },
+        { range: range(0, 6, 12), text: 'int' },
+        { range: range(0, 15, 22), text: '42' },
+        { range: range(1, 3, 3), text: 'To' }
+    ]);
+    assert.equal(first.text, text);
+    assert.equal(changed.text, '/*x*/ int \u540D\u79F0 = 42;\r\n\u540D\u79F0.To');
+    assert.equal(changed.offsetAt({ line: 1, character: 3 }), changed.text.indexOf('To'));
+    assert.equal(changed.edit(8, [{ text: 'ignored duplicate' }]), changed);
+    assert.equal(changed.edit(7, [{ text: 'ignored stale revision' }]), changed);
+    assert.equal(changed.edit(9, [{ text: 'first' }, { range: range(5, 1, 1), text: 'bad' }]), changed);
+    assert.deepEqual(complete(changed, changed.text.length), complete(changed.text, changed.text.length));
+    const scan = first.scanAt(text.length, false);
+    scan.locals[0].type = 'int';
+    const replay = first.scanAt(text.length, false);
+    assert.equal(replay.rows, scan.rows);
+    assert.equal(replay.locals[0].type, 'string');
+    assert(labels(text).includes('Trim'));
+});
+
+test('symbol views share one query, isolate roots and follow unsaved sibling definitions', async t => {
+    const home = await workspace(t);
+    const editor = new Editor(assert.fail);
+    t.after(() => editor.dispose());
+    const projects = [];
+    for (const name of ['East', 'West']) {
+        const root = path.join(home, name);
+        await fs.mkdir(root);
+        const file = path.join(root, 'Program.csxx');
+        const library = path.join(root, 'Api.csxx');
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '');
+        await fs.writeFile(path.join(root, 'symbols'), `
+            const fs = require('node:fs');
+            const path = require('node:path');
+            fs.appendFileSync('calls', '+');
+            const name = fs.readFileSync('field', 'utf8');
+            const row = { namespace: '', params: [], typeParams: [], file: path.resolve('Api.csxx') };
+            console.log(JSON.stringify([
+                { ...row, kind: 'class', name: 'Api', type: '' },
+                { ...row, kind: 'field', name, instance: true, owner: 'Api', type: 'string' }
+            ]));`);
+        await fs.writeFile(path.join(root, 'field'), name);
+        await fs.writeFile(library, 'class Api {}');
+        const doc = new Snapshot(file, 'Api api = new Api(); api.', 1);
+        editor.update(doc);
+        projects.push({ doc, library, project: { root, compiler: process.execPath } });
+    }
+    const [east, west] = projects;
+    const read = ({ doc, project }) => editor.symbols.read(doc.file, project.root, project.compiler, editor.documents);
+    const names = async ({ doc, project }) =>
+        (await editor.lookup(doc, doc.text.length, 'completion', project)).map(item => item.label);
+    const [rows, same] = await Promise.all([read(east), read(east)]);
+    assert.equal(rows, same);
+    assert.deepEqual(await names(east), ['East']);
+    assert.deepEqual(await names(west), ['West']);
+    const code = '/*🚀*/ class Api {\r\n    public int \u8349\u7A3F;\r\n}';
+    editor.update(new Snapshot(east.library, code, 2, true));
+    assert.deepEqual(await names(east), ['\u8349\u7A3F']);
+    assert.deepEqual(await names(west), ['West']);
+    const caller = new Snapshot(east.doc.file, east.doc.text + '\u8349\u7A3F', 2, true);
+    editor.update(caller);
+    const target = await editor.lookup(caller, caller.text.length - 1, 'definition', east.project);
+    assert.equal(target.file, east.library);
+    assert.deepEqual(target.range.start, { line: 1, character: 15 });
+    editor.close(east.library);
+    editor.update(east.doc);
+    assert.deepEqual(await names(east), ['East']);
+    const counter = path.join(east.project.root, 'calls');
+    assert.equal(await fs.readFile(counter, 'utf8'), '+');
+    await fs.writeFile(path.join(east.project.root, 'field'), 'Changed');
+    const stale = editor.lookup(east.doc, east.doc.text.length, 'completion', east.project);
+    editor.renamed([east.library]);
+    assert.equal(await stale, undefined);
+    assert.deepEqual(await names(east), ['Changed']);
+    assert.equal(await fs.readFile(counter, 'utf8'), '++');
+});
+
+test('old compilers retain local completion and a superseded query cannot return old text', async t => {
+    const root = await workspace(t);
+    await fs.writeFile(path.join(root, 'symbols'), 'process.exit(2)');
+    const editor = new Editor(assert.fail);
+    t.after(() => editor.dispose());
+    const project = { root, compiler: process.execPath };
+    const file = path.join(root, 'Program.csxx');
+    const original = new Snapshot(file, 'int value = 1; value.', 1);
+    editor.update(original);
+    const query = editor.lookup(original, original.text.length, 'completion', project);
+    const edited = original.edit(2, [{ text: 'string value = "x"; value.' }]);
+    editor.update(edited);
+    assert.equal(await query, undefined);
+    const result = await editor.lookup(edited, edited.text.length, 'completion', project);
+    assert(result.some(item => item.label === 'Trim'));
+    assert.deepEqual(result, complete(edited.text, edited.text.length));
+});
+
+test('editing aborts a running compiler and suppresses diagnostics from a dirty sibling', { timeout: 10000 }, async t => {
+    const root = await workspace(t);
+    const file = path.join(root, 'Program.csxx');
+    const peer = path.join(root, 'Peer.csxx');
+    const text = '/*🚀*/ int \u540D\u79F0 = ;';
+    await fs.writeFile(file, text);
+    await fs.writeFile(peer, 'class Peer {}');
+    await fs.writeFile(path.join(root, 'App.csxxproj'), '');
+    await fs.writeFile(path.join(root, 'check'), `
+        const fs = require('node:fs');
+        const path = require('node:path');
+        if (!fs.existsSync('started')) {
+            fs.writeFileSync('started', '');
+            setTimeout(() => process.exit(1), 8000);
+        } else {
+            console.error('csxx-trace {"stage":"parse","us":10}');
+            console.error('csxx: ' + path.resolve('Program.csxx') + ':1:11: error CSXX1001: invalid syntax');
+            process.exitCode = 1;
+        }`);
+    const reports = [];
+    const editor = new Editor((...args) => reports.push(args));
+    t.after(() => editor.dispose());
+    const doc = new Snapshot(file, text, 11);
+    editor.update(doc);
+    const pending = editor.checks.check(file, root, process.execPath);
+    for (let i = 0; i < 300; ++i) {
+        if (await fs.access(path.join(root, 'started')).then(() => true, () => false)) break;
+        await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await fs.access(path.join(root, 'started'));
+    editor.update(doc.edit(12, [{ text: 'int value = 0;' }]));
+    await pending;
+    editor.update(new Snapshot(peer, 'class Peer {}', 1));
+    await editor.checks.check(peer, root, process.execPath);
+    assert.deepEqual(reports, []);
+    editor.update(new Snapshot(file, text, 13));
+    await editor.checks.check(file, root, process.execPath);
+    assert.equal(reports.length, 1);
+    const [name, [issue], version] = reports[0];
+    assert.equal(name, file);
+    assert.equal(version, 13);
+    assert.equal(issue.range.start.character, text.indexOf('\u540D\u79F0'));
+    assert.equal(issue.code, 'CSXX1001');
+    editor.renamed([root]);
+    assert.deepEqual(reports[1], [file, [], 13]);
+});
+
+test('stdio LSP drops stale versions, cancels pending requests and accepts ranged changes', { timeout: 10000 }, async t => {
+    const root = await workspace(t);
+    const uri = pathToFileURL(path.join(root, 'Program.csxx')).href;
+    const text = '/*🚀*/ int count = 1;\r\ncou';
+    const server = spawn(process.execPath, [path.resolve(__dirname, '../server.js')], { stdio: ['pipe', 'pipe', 'inherit'] });
+    t.after(() => server.kill());
+    const output = responses(server.stdout);
+    const receive = async () => (await output.next()).value;
+    // Keep the shared symbols query pending until cancellation is acknowledged.
+    // Pipes can split a single write into multiple data events on any host.
+    await fs.writeFile(path.join(root, 'check'), '');
+    await fs.writeFile(path.join(root, 'symbols'), `
+        const timer = setInterval(() => {
+            if (require('node:fs').existsSync('release')) {
+                clearInterval(timer);
+                console.log('[]');
+            }
+        }, 10);`);
+    server.stdin.write(frame(1, 'initialize', { initializationOptions: { compilerPath: process.execPath } }));
+    assert.equal((await receive()).result.capabilities.textDocumentSync.change, 2);
+    const request = { textDocument: { uri }, position: { line: 1, character: 3 } };
+    server.stdin.write(frame(undefined, 'textDocument/didOpen', { textDocument: { uri, version: 1, text } }));
+    assert.deepEqual((await receive()).params, { uri, version: 1, diagnostics: [] });
+    server.stdin.write(Buffer.concat([
+        frame(2, 'textDocument/completion', request),
+        frame(undefined, 'textDocument/didChange', {
+            textDocument: { uri, version: 4 }, contentChanges: [
+                { text: 'total', range: { start: { line: 0, character: 11 }, end: { line: 0, character: 16 } } },
+                { text: 'tot', range: { start: { line: 1, character: 0 }, end: { line: 1, character: 3 } } }
+            ]
+        }),
+        frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 3 }, contentChanges: [{ text: 'stale' }] }),
+        frame(3, 'textDocument/hover', request),
+        frame(undefined, '$/cancelRequest', { id: 3 }),
+        frame(4, 'textDocument/completion', request)
+    ]));
+    const cancelled = await receive();
+    assert.equal(cancelled.id, 3);
+    await fs.writeFile(path.join(root, 'release'), '');
+    const replies = [cancelled, await receive(), await receive()];
+    const byId = id => replies.find(reply => reply.id === id);
+    assert.equal(byId(2).error.code, -32801);
+    assert.equal(byId(3).error.code, -32800);
+    assert.deepEqual(byId(4).result, [{ label: 'total', kind: 6, detail: 'int' }]);
+    server.stdin.write(frame(5, 'shutdown', null));
+    assert.equal((await receive()).id, 5);
+    const exit = once(server, 'exit');
+    server.stdin.end(frame(undefined, 'exit'));
+    assert.deepEqual(await exit, [0, null]);
+});
+
+test('the shared type index never leaks imports or private declarations between edits', () => {
+    const project = [{ name: 'Widget', kind: 'class', namespace: 'Demo', typeParams: [] }];
+    const inputs = [
+        'using Demo; Wid', 'Wid', 'class WidgetLocal {} Wid', 'Wid', 'using Demo; Wid'
+    ];
+    for (let version = 0; version < inputs.length; ++version) {
+        const source = inputs[version];
+        const doc = new Snapshot('Program.csxx', source, version);
+        const actual = complete(doc, source.length, project);
+        assert.deepEqual(actual, complete(source, source.length, [...project]));
     }
 });

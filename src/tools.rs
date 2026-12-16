@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::{NamedTempFile, tempdir, tempdir_in};
 
+mod native;
+
 const MINGW_CLANG: &str = "x86_64-w64-mingw32-clang.exe";
 
 // The Windows installer can place a private LLVM-MinGW next to the SDK's
@@ -41,7 +43,7 @@ fn tool(variable: &str, default: &str) -> Command {
     Command::new(default)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub sqlite: bool,
     pub streams: bool,
@@ -53,155 +55,77 @@ pub struct Runtime {
     pub channels: bool,
 }
 
-fn link(
-    ir: &Path,
-    output: &Path,
-    release: bool,
-    sources: &[PathBuf],
-    features: Runtime,
-    invoke: impl FnOnce(&mut Command) -> Result<()>,
-) -> Result<()> {
+fn runtime(native: bool, features: Runtime) -> Vec<u8> {
     // Embed the runtime so a copied csxx executable remains self-contained.
-    let mut runtime = NamedTempFile::new_in(output.parent().unwrap())?;
-    if !sources.is_empty() {
+    let mut runtime = Vec::new();
+    if native {
         // Linked C code may interleave its own stdio reads with Console.
-        runtime.write_all(b"#define CSXX_NATIVE_INPUT 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_NATIVE_INPUT 1\n");
     }
     if features.tasks {
-        runtime.write_all(b"#define CSXX_TASKS 1\n#define CSXX_FILES 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_TASKS 1\n#define CSXX_FILES 1\n");
     }
     if features.listener {
-        runtime.write_all(b"#define CSXX_LISTENER 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_LISTENER 1\n");
     }
     if features.channels {
-        runtime.write_all(b"#define CSXX_CHANNELS 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_CHANNELS 1\n");
     }
     if features.queue {
-        runtime.write_all(b"#define CSXX_QUEUE 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_QUEUE 1\n");
     }
     if features.streams {
-        runtime.write_all(b"#define CSXX_STREAMS 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_STREAMS 1\n");
     }
     if features.sqlite {
-        runtime.write_all(b"#define CSXX_SQLITE 1\n")?;
+        runtime.extend_from_slice(b"#define CSXX_SQLITE 1\n");
     }
-    runtime.write_all(include_bytes!("../runtime/csxx.c"))?;
+    runtime.extend_from_slice(include_bytes!("../runtime/csxx.c"));
     if features.sqlite {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/sqlite.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/sqlite.c"));
     }
     if features.streams {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/streams.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/streams.c"));
     }
     if features.listener {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/listener.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/listener.c"));
     }
     if features.tasks {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/tasks.c"))?;
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/groups.c"))?;
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/files.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/tasks.c"));
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/groups.c"));
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/files.c"));
         if features.listener {
-            runtime.write_all(b"\n")?;
-            runtime.write_all(include_bytes!("../runtime/listener_async.c"))?;
+            runtime.extend_from_slice(b"\n");
+            runtime.extend_from_slice(include_bytes!("../runtime/listener_async.c"));
         }
         if features.streams {
-            runtime.write_all(b"\n")?;
-            runtime.write_all(include_bytes!("../runtime/stream_async.c"))?;
+            runtime.extend_from_slice(b"\n");
+            runtime.extend_from_slice(include_bytes!("../runtime/stream_async.c"));
         }
     }
     if features.queue {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/queue.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/queue.c"));
     }
     if features.channels {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/channels.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/channels.c"));
     }
     if features.json {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/json.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/json.c"));
     }
     if features.http {
-        runtime.write_all(b"\n")?;
-        runtime.write_all(include_bytes!("../runtime/http.c"))?;
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/http.c"));
     }
-    let mut clang = tool("CSXX_CLANG", "clang");
-    // csxx can be built with MSVC while the generated program targets MinGW.
-    let mingw = cfg!(windows)
-        && (cfg!(target_env = "gnu")
-            || Path::new(clang.get_program())
-                .file_name()
-                .is_some_and(|n| n == MINGW_CLANG));
-    if (features.tasks || features.queue) && cfg!(unix) {
-        clang.arg("-pthread");
-    }
-    if !release && !cfg!(windows) {
-        clang.arg("-gline-tables-only");
-    }
-    // The embedded C translation unit defines helpers for all programs.
-    // Retain only reachable sections for self-contained Release builds.
-    // User-supplied C may have entry points outside our static call graph.
-    if release && sources.is_empty() {
-        if cfg!(target_os = "macos") {
-            clang.arg("-Wl,-dead_strip");
-        } else if cfg!(target_os = "linux") {
-            clang.args([
-                "-ffunction-sections",
-                "-fdata-sections",
-                "-Wl,--gc-sections",
-            ]);
-        }
-    }
-    clang
-        .args([
-            "-x",
-            "ir",
-            "-Wno-override-module",
-            if release { "-O2" } else { "-O0" },
-        ])
-        .arg(ir)
-        .args(["-x", "c"])
-        .arg(runtime.path())
-        .args(sources);
-    if features.listener && cfg!(windows) {
-        if !mingw {
-            clang.args(["-Xlinker", "ws2_32.lib"]);
-        } else {
-            clang.arg("-lws2_32");
-        }
-    }
-    if features.http {
-        if cfg!(windows) && !mingw {
-            clang.args(["-Xlinker", "winhttp.lib"]);
-        } else if cfg!(windows) {
-            clang.arg("-lwinhttp");
-        } else {
-            clang.arg("-lcurl");
-        }
-    }
-    if cfg!(target_os = "linux") {
-        clang.arg("-lm");
-    }
-    if features.sqlite && cfg!(unix) {
-        clang.arg("-lsqlite3");
-    }
-    if mingw {
-        clang.arg("-lshell32");
-    }
-    invoke(clang.arg("-o").arg(output))
-}
-
-fn compile(clang: &mut Command) -> Result<()> {
-    let status = clang
-        .status()
-        .context("could not start clang (set CSXX_CLANG to its path)")?;
-    ensure!(status.success(), "clang failed ({status})");
-    Ok(())
+    runtime
 }
 
 pub fn build(
@@ -233,21 +157,16 @@ pub fn build(
     } else {
         None
     };
-    link(
-        ll.path(),
+    let linked = native::build(
+        ir,
         &staged,
+        &executable,
         release,
         &project.native_sources,
         features,
-        |command| {
-            if let Some(dir) = &include {
-                command.arg("-I").arg(dir.path());
-            }
-            compile(command)
-        },
+        include.as_ref().map(|dir| dir.path()),
     )?;
-    if cfg!(target_os = "macos") && !release {
-        // Clang runs dsymutil before discarding its temporary object files.
+    if linked && cfg!(target_os = "macos") && !release {
         // Keep the line tables next to the final binary. Only replace files
         // emitted by dsymutil, even if the destination already exists.
         let bundle = format!("{}.dSYM", project.name);
@@ -263,7 +182,9 @@ pub fn build(
         )?;
     }
     ll.persist(obj.join(format!("{}.ll", project.name)))?;
-    fs::rename(staged, &executable)?;
+    if linked {
+        fs::rename(staged, &executable)?;
+    }
     Ok(executable)
 }
 
@@ -437,10 +358,10 @@ fn check_link() -> Result<()> {
     let binary = work
         .path()
         .join(format!("probe{}", env::consts::EXE_SUFFIX));
-    link(&ll, &binary, true, &[], Runtime::default(), |command| {
-        probe(command).map(drop)
-    })
-    .context("check Clang 15+, the system linker and SDK libraries")?;
+    let source = work.path().join("runtime.c");
+    fs::write(&source, runtime(false, Runtime::default()))?;
+    native::probe_link(&ll, &source, &binary)
+        .context("check Clang 15+, the system linker and SDK libraries")?;
     probe(&mut Command::new(&binary)).context("running the linked native probe")?;
     Ok(())
 }
@@ -553,38 +474,6 @@ pub fn format(project: &Project, check: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_trim_standalone_release_programs_on_supported_linkers() -> Result<()> {
-        let dir = tempdir()?;
-        for (release, native) in [(true, false), (true, true), (false, false), (false, true)] {
-            let sources = native.then(|| dir.path().join("extra.c"));
-            link(
-                &dir.path().join("program.ll"),
-                &dir.path().join("program"),
-                release,
-                sources.as_slice(),
-                Runtime::default(),
-                |command| {
-                    let has = |flag: &str| command.get_args().any(|arg| arg == flag);
-                    let standalone = release && !native;
-                    assert_eq!(
-                        has("-Wl,-dead_strip"),
-                        standalone && cfg!(target_os = "macos")
-                    );
-                    for flag in [
-                        "-ffunction-sections",
-                        "-fdata-sections",
-                        "-Wl,--gc-sections",
-                    ] {
-                        assert_eq!(has(flag), standalone && cfg!(target_os = "linux"));
-                    }
-                    Ok(())
-                },
-            )?;
-        }
-        Ok(())
-    }
 
     #[test]
     fn private_toolchain_requires_the_sdk_layout_and_exact_tools() -> Result<()> {

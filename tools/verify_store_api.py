@@ -137,7 +137,7 @@ def check_reuse(exe, database):
 def check_contention(exe, database):
     # A different connection holds SQLite's writer lock. Reads should see
     # the committed state. A failed mutation must leave the revision intact.
-    with serve(exe, database, 5, 8, 4) as port, closing(client(port)) as conn:
+    with serve(exe, database, 8, 8, 4) as port, closing(client(port)) as conn:
         row = request(conn, "POST", "/notes", {"text": "original"}, 201)
         check(row, dict(id=1, text="original", revision=1))
         with closing(sqlite3.connect(database)) as other:
@@ -150,6 +150,18 @@ def check_contention(exe, database):
         check(request(conn, "GET", "/notes/1"), row)
         check(request(conn, "PUT", "/notes/1", {"text": "recovered", "revision": 1}),
               dict(id=1, text="recovered", revision=2))
+        # Both autocommit and explicit transaction failures must release
+        # the writer permit. A subsequent delete must still take effect.
+        with closing(sqlite3.connect(database, isolation_level=None)) as other:
+            for action in ("INSERT", "DELETE"):
+                other.execute(f"CREATE TRIGGER abort_{action} BEFORE {action} ON notes "
+                              "BEGIN SELECT RAISE(ABORT, 'injected failure'); END")
+            request(conn, "POST", "/notes", {"text": "uncommitted"}, 503)
+            request(conn, "DELETE", "/notes/1?revision=2", status=503)
+            other.execute("DROP TRIGGER abort_DELETE")
+        request(conn, "DELETE", "/notes/1?revision=2", status=204)
+    with closing(sqlite3.connect(database)) as db:
+        check(db.execute("SELECT COUNT(*) FROM notes").fetchone(), (0,))
 
 
 def check_concurrency(exe, database):

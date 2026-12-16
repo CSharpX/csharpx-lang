@@ -1,6 +1,7 @@
 using System;
 using System.Data.Sqlite;
 using System.Net;
+using System.Threading.Channels;
 using CSharpX.Routing;
 
 int port = 0;
@@ -23,13 +24,18 @@ try
     using var anchor = new SqliteConnection(path);
     Inventory.Initialize(anchor);
 
+    // Reservations and cancellations update the same stock row. A single
+    // shared permit lets competing writers wait before opening SQLite.
+    var writer = Channel.CreateBounded<int>(1);
+    writer.Writer.TryWrite(1);
     var routes = new Router();
     routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
     routes.MapGet("/stock", request => Inventory.StockAsync(path));
     routes.MapGet("/reservations/{key}", request => Inventory.ReadAsync(path, request.Param("key")));
     routes.MapPut("/reservations/{key}", request =>
-        Inventory.ReserveAsync(path, request.Param("key"), request.Body));
-    routes.MapDelete("/reservations/{key}", request => Inventory.CancelAsync(path, request.Param("key")));
+        Inventory.ReserveAsync(writer, path, request.Param("key"), request.Body));
+    routes.MapDelete("/reservations/{key}", request =>
+        Inventory.CancelAsync(writer, path, request.Param("key")));
 
     using var listener = new HttpListener();
     listener.MaxConnections = slots;

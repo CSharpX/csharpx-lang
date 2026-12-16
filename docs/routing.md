@@ -90,7 +90,10 @@ The delegate runs on the listener owner. Keep that work short. Pass the
 strings or scalars needed by a static `async` method to run work on the
 native scheduler. The request, router and listener stay on their original
 heap. The worker returns a `RouteResult`. The [Notes handlers](../examples/StoreApi/Notes.csxx)
-show this pattern with one SQLite connection per operation.
+show this pattern with one SQLite connection per operation. The mutations
+also share a one-slot [channel](channels.md). Each writer takes a permit
+before it opens a connection and returns it after disposal. Pending writers
+suspend while the permit is held. Readers bypass the writer queue.
 
 `new RouteResult(status, body)` sets the media type to `application/json`.
 Supply a third argument for another media type. `RouteResult.JsonAsync(status, body)`

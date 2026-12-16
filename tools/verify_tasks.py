@@ -1,6 +1,7 @@
 """Check native heaps, task isolation and listener ownership on Linux and macOS."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -27,7 +28,7 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     runtime = directory / "runtime.c"
     # Keep optional transports out of unrelated sanitizer fixtures.
     listener = store or name == "listener_async"
-    channels = name == "channels"
+    channels = store or name == "channels"
     sqlite = store or name == "sqlite"
     extras = ("#define CSXX_LISTENER 1\n" if listener else "") + (
         "#define CSXX_CHANNELS 1\n" if channels else "")
@@ -82,9 +83,22 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
         cwd.mkdir()
         target = dict(env, CSXX_WORKERS=workers, CSXX_GC_STRESS="1",
                       NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        if name == "task_reuse":
+            # Stress disables both free lists. Require evidence of actual reuse
+            # and trimming in the instrumented binary with normal collection.
+            profile = cwd / "summary.json"
+            target.update(CSXX_GC_STRESS="0", CSXX_GC_PROFILE=str(profile),
+                          CSXX_GC_PROFILE_MODE="summary", CSXX_GC_REUSE_BYTES="1048576",
+                          CSXX_GC_TASK_REUSE_BYTES="65536", CSXX_GC_TRIM_ON_WAIT="1")
         out = subprocess.check_output([binary], cwd=cwd, env=target, timeout=30)
         if out != expected:
             raise SystemExit(f"Unexpected {name} output: {out!r}")
+        if name == "task_reuse":
+            report = json.loads(profile.read_bytes())
+            totals = report["totals"]
+            if not (0 < report["max_task_retained_bytes"] <= 65536 and report["trimmed_bytes"] > 0
+                    and totals["reused_bytes"] > 0 and totals["retained_bytes"] == 0):
+                raise SystemExit(f"Task reuse or trim failed with {workers} workers: {report}")
 
 
 def main():
@@ -136,6 +150,7 @@ def main():
         if args.compiler:
             for name, expected in [
                 ("continuations", b"canceled\npreserved\ncomplete\n"),
+                ("task_reuse", b"ok\n"),
                 ("groups", b"groups OK\n"),
                 ("file_async", b"files OK\n"),
                 ("streams", b"streams OK\n"),

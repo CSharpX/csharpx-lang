@@ -41,7 +41,14 @@ duplicate fields return 400. The listener drops bodies over 4 KiB before
 dispatch. Insufficient stock returns 409 without claiming the key. A later
 retry can succeed after other reservations are cancelled.
 
-SQLite serializes writers with `BEGIN IMMEDIATE`. The stock update and the
+PUT and DELETE share one permit in a [bounded channel](../../docs/channels.md).
+When a write is in progress, other writers suspend before opening SQLite.
+Waiting requests still occupy listener slots. GET requests skip the channel.
+Each writer returns the permit after closing its connection, including
+when a failed transaction rolls back.
+
+The permit coordinates this server process only. SQLite serializes
+writers with `BEGIN IMMEDIATE`. The stock update and the
 reservation change commit together. A storage error returns 503. After
 a lost reply or a transient failure, look up the same key and retry the
 same payload with bounded backoff. Never mint a second key for the retry.

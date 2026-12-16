@@ -86,7 +86,9 @@ client. The backend JSON is attached separately from the SDKs. Select
 
 ## Open release risks
 
-SQLite has one writer. Its synchronous operations occupy workers. The
+Both examples use a one-slot channel for write admission within one process.
+Waiting writers suspend, while active SQLite calls occupy workers. SQLite
+allows a single writer. Another process can still cause a busy timeout. The
 example has no authentication, TLS, automatic failover, quota, key expiry
 or live migration. A process kill exercises WAL recovery, not power loss
 or disk failure. A short CI run cannot establish day-scale stability,

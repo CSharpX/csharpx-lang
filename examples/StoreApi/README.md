@@ -83,9 +83,13 @@ The [entry point](Program.csxx) holds an open anchor connection. Each
 data through `?` parameters. A conditional update or deletion and the
 missing-record check share a short `BEGIN IMMEDIATE` transaction.
 Connections close on success or exception. SQLite permits a single writer.
-Each worker uses a 1,000 ms SQLite busy timeout. A contended call can
-occupy a worker, and increasing the slot count alone cannot increase
-write concurrency. The SQLite calls are synchronous.
+A bounded `Channel<int>` holds a single writer permit. Concurrent POST,
+PUT and DELETE handlers wait asynchronously before opening connections.
+They return the permit in `finally` after closing the connection, including
+on errors. Reads bypass this queue. A separate process can still hold the
+database lock. Each SQLite call is synchronous on a worker with a 1,000 ms
+busy timeout. Queued requests count against the listener slot limit. Total
+queue time can exceed the busy timeout.
 
 Keep the database and its SQLite side files on a writable local filesystem.
 Use a new database dedicated to this example. The service has no schema

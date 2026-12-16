@@ -508,49 +508,7 @@ Console.WriteLine("ok");
 
 #[test]
 fn task_reuse_is_local_to_one_run_and_zeroes_arrays_and_cyclic_objects() {
-    let (_dir, exe) = build(
-        r#"using System;
-using System.Threading.Tasks;
-var jobs = new Task<string>[4];
-for (int i = 0; i < jobs.Length; i++) jobs[i] = Work.Run(i);
-string[] results = await Task.WhenAll(jobs);
-for (int i = 0; i < results.Length; i++) {
-    if (results[i] != "saved" + i) throw new Exception("lost result");
-}
-Console.WriteLine("ok");
-class Cell {
-    public int Tag;
-    public string Name;
-    public Cell Next;
-}
-static class Work {
-    public static void Burst(string tag) {
-        for (int round = 0; round < 4; round++) {
-            for (int i = 0; i < 96; i++) {
-                var item = new Cell();
-                byte[] small = new byte[8];
-                if (item.Tag != 0 || item.Name != null || item.Next != null || small[0] != 0)
-                    throw new Exception("reused storage was dirty");
-                item.Tag = 42;
-                item.Name = tag;
-                item.Next = item;
-                small[0] = 77;
-            }
-            var trigger = new byte[1048576];
-        }
-    }
-    public static async Task<string> Run(int index) {
-        string saved = "saved" + index;
-        Burst(saved);
-        Task.Delay(2).Wait();
-        Burst(saved);
-        await Task.Delay(2);
-        Burst(saved);
-        return saved;
-    }
-}
-"#,
-    );
+    let (_dir, exe) = build(include_str!("native/task_reuse.csxx"));
     for (workers, limit, stress) in [
         ("1", 0, false),
         ("1", 4096, false),

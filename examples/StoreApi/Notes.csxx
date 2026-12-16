@@ -1,5 +1,6 @@
 using System;
 using System.Data.Sqlite;
+using System.Threading.Channels;
 using System.Text.Json;
 using System.Threading.Tasks;
 using CSharpX.Routing;
@@ -47,18 +48,23 @@ static class Notes
         return text;
     }
 
-    public static async Task<RouteResult> CreateAsync(string path, string body)
+    public static async Task<RouteResult> CreateAsync(Channel<int> writer, string path, string body)
     {
         if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
         try
         {
             string text = Parse(body, false, out var unused);
             if (text == null) return Invalid();
-            using var db = new SqliteConnection(path);
-            db.BusyTimeoutMilliseconds = 1000;
-            db.Open();
-            db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
-            return Note(201, $"{db.LastInsertRowId}", text, 1);
+            if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
+            try
+            {
+                using var db = new SqliteConnection(path);
+                db.BusyTimeoutMilliseconds = 1000;
+                db.Open();
+                db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text });
+                return Note(201, $"{db.LastInsertRowId}", text, 1);
+            }
+            finally { writer.Writer.TryWrite(permit); }
         }
         catch (JsonException error) { return Invalid(); }
         catch (SqliteException error) { return Unavailable(); }
@@ -79,7 +85,7 @@ static class Notes
         catch (SqliteException error) { return Unavailable(); }
     }
 
-    public static async Task<RouteResult> UpdateAsync(string path, string id, string body)
+    public static async Task<RouteResult> UpdateAsync(Channel<int> writer, string path, string id, string body)
     {
         if (!Positive(id)) return Missing();
         if (body.Length > 16384) return new RouteResult(413, "{\"error\":\"note too large\"}");
@@ -87,18 +93,22 @@ static class Notes
         {
             string text = Parse(body, true, out var revision);
             if (text == null) return Invalid();
-            return Change(path, id, text, revision);
+            if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
+            try { return Change(path, id, text, revision); }
+            finally { writer.Writer.TryWrite(permit); }
         }
         catch (JsonException error) { return Invalid(); }
         catch (SqliteException error) { return Unavailable(); }
     }
 
-    public static async Task<RouteResult> DeleteAsync(string path, string id, string version)
+    public static async Task<RouteResult> DeleteAsync(Channel<int> writer, string path, string id, string version)
     {
         if (!Positive(id)) return Missing();
         if (!Positive(version)) return Invalid();
+        if (!writer.Reader.TryRead(out var permit)) permit = await writer.Reader.ReadAsync();
         try { return Change(path, id, null, long.Parse(version)); }
         catch (SqliteException error) { return Unavailable(); }
+        finally { writer.Writer.TryWrite(permit); }
     }
 
     private static RouteResult Change(string path, string id, string text, long revision)

@@ -1,5 +1,6 @@
 using System;
 using System.Data.Sqlite;
+using System.Threading.Channels;
 using System.Net;
 using CSharpX.Routing;
 
@@ -23,13 +24,17 @@ try
     using var anchor = new SqliteConnection(path);
     Notes.Initialize(anchor);
 
+    // Admit one local SQLite writer at a time. Contenders can suspend
+    // before opening a connection and without tying up the compute pool.
+    var writer = Channel.CreateBounded<int>(1);
+    writer.Writer.TryWrite(1);
     var routes = new Router();
     routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
-    routes.MapPost("/notes", request => Notes.CreateAsync(path, request.Body));
+    routes.MapPost("/notes", request => Notes.CreateAsync(writer, path, request.Body));
     routes.MapGet("/notes/{id}", request => Notes.ReadAsync(path, request.Param("id")));
-    routes.MapPut("/notes/{id}", request => Notes.UpdateAsync(path, request.Param("id"), request.Body));
+    routes.MapPut("/notes/{id}", request => Notes.UpdateAsync(writer, path, request.Param("id"), request.Body));
     routes.MapDelete("/notes/{id}", request =>
-        Notes.DeleteAsync(path, request.Param("id"), request.Query("revision")));
+        Notes.DeleteAsync(writer, path, request.Param("id"), request.Query("revision")));
 
     using var listener = new HttpListener();
     listener.MaxConnections = slots;

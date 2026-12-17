@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Generic;
+using Models;
+
+int next = 0;
+var a = new Item(next++, next++, "A" + "da", true);
+var b = new Item(0, 1, "Ada", true);
+var c = new Item(0, 1, "Ada", false);
+Console.WriteLine(a.ToString());
+Console.WriteLine(a == b && a != c && a.Equals(b) && !a.Equals(c));
+Console.WriteLine(a.GetHashCode() == b.GetHashCode());
+Item missing = null;
+Console.WriteLine(missing == null && null != a && !a.Equals(null));
+var values = new Dictionary<Item, int>();
+values.Add(a, 23);
+values[b] = 42;
+Console.WriteLine(values.Count);
+Console.WriteLine(values[a]);
+var list = new List<Item>();
+list.Add(a);
+list.Add(null);
+Console.WriteLine(list.Contains(b) && !list.Contains(c) && list.Contains(missing));
+var blank = new Item(3, 4, null, false);
+Console.WriteLine(blank == new Item(3, 4, null, false));
+Console.WriteLine(blank.ToString());
+
+namespace Models
+{
+    public sealed record class Item(int From, long To, string Name, bool Active);
+}

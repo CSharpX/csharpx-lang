@@ -118,6 +118,10 @@ impl Reader<'_> {
                     file.classes.push(self.delegate(node)?);
                     declarations = true;
                 }
+                "record_declaration" => {
+                    file.classes.push(self.record(node)?);
+                    declarations = true;
+                }
                 "class_declaration" | "interface_declaration" => {
                     let interop = file
                         .imports

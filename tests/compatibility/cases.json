@@ -1,5 +1,11 @@
 {
   "match": {
+    "record": { "stdout": "Ada\n" },
+    "record_generic_identity": { "stdout": "True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n" },
+    "record_copy": { "stdout": "1\nNote { Text = before, Revision = 1, Id = 9 }\nNote { Text = after2, Revision = 1, Id = 9 }\nTrue\n3\nnull\n3\n" },
+    "record_init": { "stdout": "ctor\nfirst1\nsecond2\nnew\n7\n" },
+    "record_values": { "stdout": "Item { From = 0, To = 1, Name = Ada, Active = True }\nTrue\nTrue\nTrue\n1\n42\nTrue\nTrue\nItem { From = 3, To = 4, Name = , Active = False }\n" },
+    "record_numbers": { "stdout": "True\nTrue\nequal\nTrue\n" },
     "stopwatch": { "stdout": "True\nTrue\nTrue\n" },
     "sequence_outputs": { "stdout": "42\n23\n1\n16\n0\n3\n41\n8\n4\n12\narray\nlist\nsequence\nnative\n" },
     "linq_sum_order": { "stdout": "0 0\n16\n4 3\n18\n8 5\n8 P1S1P-2P7S7\nselector P1S1P-2P5S5\npredicate P1S1P-2\n" },
@@ -136,6 +142,14 @@
     "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
   },
   "reject": {
+    "record_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
+    "record_generic_unconstrained": { "roslyn": "CS0019", "csxx": "CSXX2007" },
+    "record_init_write": { "roslyn": "CS8852", "csxx": "CSXX2017" },
+    "record_copy_target": { "roslyn": "CS8858", "csxx": "CSXX2017" },
+    "record_copy_duplicate": { "roslyn": "CS1912", "csxx": "CSXX2002" },
+    "record_copy_unknown": { "roslyn": "CS0117", "csxx": "CSXX2017" },
+    "record_accessor": { "roslyn": "CS0102", "csxx": "CSXX2002" },
+    "record_argument": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "sequence_output_conflict": { "roslyn": "CS0411", "csxx": "CSXX2014" },
     "sequence_output_constraint": { "roslyn": "CS0452", "csxx": "CSXX2014" },
     "linq_sum_predicate": { "roslyn": "CS1929", "csxx": "CSXX2003" },
@@ -216,7 +230,6 @@
     "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" }
   },
   "unsupported": {
-    "blocking_wait": { "stdout": "42\n", "csxx": "CSXX2008" },
-    "record": { "stdout": "Ada\n", "csxx": "CSXX1002" }
+    "blocking_wait": { "stdout": "42\n", "csxx": "CSXX2008" }
   }
 }

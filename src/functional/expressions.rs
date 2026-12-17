@@ -106,6 +106,14 @@ impl Context<'_> {
                 }
                 Some(Type::Matrix(Box::new(t.clone())))
             }
+            E::With(base, fields) => {
+                let owner = self.expr(base, None)?;
+                for (id, init) in fields {
+                    let expected = owner.as_ref().and_then(|ty| self.catalog.field(ty, id));
+                    self.expr(init, expected.as_ref())?;
+                }
+                owner
+            }
             E::CollectionInit(base, items) => {
                 let owner = self.expr(base, None)?;
                 let types = owner
@@ -250,6 +258,21 @@ impl Context<'_> {
                     .as_ref()
                     .filter(|ty| self.catalog.signature(ty).is_some());
                 let rhs = self.expr(b, delegate)?;
+                // Equality on an open reference parameter binds before
+                // specialization. A later string or record argument must
+                // not replace that operator with its value comparison.
+                if matches!(op.as_str(), "==" | "!=")
+                    && lhs.iter().chain(&rhs).any(|ty| {
+                        let ty = match ty {
+                            Type::ByRef(inner, _) => inner.as_ref(),
+                            _ => ty,
+                        };
+                        matches!(plain(ty), Type::Struct(name) if self.type_params.contains(name))
+                    })
+                {
+                    op.insert_str(0, "ref");
+                    return Ok(Some(Bool));
+                }
                 if let Some(ty) = delegate
                     && matches!(op.as_str(), "+" | "-" | "==" | "!=")
                     && (!matches!(op.as_str(), "==" | "!=") || rhs != Some(Type::Null))

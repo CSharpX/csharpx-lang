@@ -4,6 +4,7 @@ pub(crate) mod walk;
 
 #[derive(Debug)]
 pub struct Program {
+    pub records: std::collections::HashSet<String>,
     pub stream_classes: std::collections::HashSet<String>,
     pub tasks: bool,
     pub entry: Option<usize>,
@@ -92,6 +93,7 @@ pub enum ExprKind {
         fields: Vec<(usize, Expr)>,
     },
     CollectionInit(Box<Expr>, Vec<(usize, Vec<Expr>)>),
+    RecordCopy(Box<Expr>, Vec<(usize, Expr)>),
     ObjectField(Box<Expr>, usize),
     InstanceCall(usize, Box<Expr>, Vec<Expr>),
     AsInterface(Box<Expr>),

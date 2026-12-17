@@ -1,0 +1,23 @@
+using System;
+
+int index = 0;
+int n = 1;
+var items = new[] { new Note("before", 0, 9) { Revision = 1 } };
+var copy = items[index++] with { Revision = n++, Text = "after" + n++, };
+Console.WriteLine(index);
+Console.WriteLine(items[0].ToString());
+Console.WriteLine(copy.ToString());
+Console.WriteLine((copy with { }) == copy);
+Console.WriteLine(n);
+Note missing = null;
+try
+{
+    var unused = missing with { Revision = n++ };
+}
+catch (NullReferenceException)
+{
+    Console.WriteLine("null");
+}
+Console.WriteLine(n);
+
+record Note(string Text, int Revision, int Id);

@@ -39,6 +39,7 @@ fn class(at: &Loc, name: String) -> Class {
         type_params: vec![],
         rules: vec![],
         delegate: false,
+        record: false,
         interface: false,
         sealed: true,
         abstract_class: false,
@@ -266,6 +267,22 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     vars: HashMap::new(),
                     captures: Captures::default(),
                 };
+                // Generic base arguments run before this and any captured
+                // parameter cells exist. Bind their open operand types using
+                // the original constructor parameters.
+                if let Some(args) = &mut method.base_args
+                    && !params.is_empty()
+                {
+                    for (at, ty, id) in &method.params {
+                        context
+                            .vars
+                            .insert(id.clone(), Binding::plain(at, id, Some(ty.clone())));
+                    }
+                    for arg in args {
+                        context.expr(arg, None)?;
+                    }
+                    context.vars.clear();
+                }
                 if method.instance {
                     let ty = named(
                         &class.name,

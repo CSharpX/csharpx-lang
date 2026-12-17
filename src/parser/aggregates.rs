@@ -13,6 +13,21 @@ fn initializer_elements(node: Node) -> impl Iterator<Item = Node> {
 }
 
 impl Reader<'_> {
+    pub(super) fn with_expression(&self, node: Node) -> Result<ExprKind> {
+        let children = parts(node);
+        let [receiver, _, _, entries @ .., _] = children.as_slice() else {
+            return Err(self.unsupported(node));
+        };
+        let mut fields = vec![];
+        for entry in entries.iter().filter(|n| n.kind() != ",") {
+            let [id, _, value] = parts(*entry)[..] else {
+                return Err(self.unsupported(*entry));
+            };
+            fields.push((self.ident(id)?, self.expr(value)?));
+        }
+        Ok(ExprKind::With(self.operand(*receiver)?, fields))
+    }
+
     // Declarations and allocations both have an array_type node. Keep the
     // optional size so callers can validate where an expression is allowed.
     pub(super) fn array_type<'t>(&self, node: Node<'t>) -> Result<(Type, Option<Node<'t>>)> {

@@ -59,6 +59,7 @@ impl Reader<'_> {
         );
         Ok(Class {
             delegate: true,
+            record: false,
             loc,
             name: self.ident(id)?,
             rules: self.parameter_rules(node, &type_params)?,

@@ -179,6 +179,7 @@ impl Checker<'_> {
             Setter::Public => true,
             Setter::Private => self.same_declaration(owner),
             Setter::Protected => self.accessible(ast::Access::Protected, owner, class, base),
+            Setter::Init => (own_receiver || base) && self.definition.method.name == "<ctor>",
             Setter::Constructor => {
                 own_receiver
                     && &self.definition.class == owner
@@ -354,12 +355,50 @@ impl Checker<'_> {
             );
             (None, vec![])
         };
+        Ok(Expr {
+            ty: Type::Class(class.into()),
+            kind: E::NewObject {
+                constructor,
+                args,
+                fields: self.initializers(class, fields)?,
+            },
+        })
+    }
+
+    pub(super) fn copy_record(
+        &mut self,
+        loc: &Loc,
+        base: &ast::Expr,
+        fields: &[(String, ast::Expr)],
+    ) -> Result<Expr> {
+        let receiver = self.expr(base)?;
+        let Type::Class(class) = &receiver.ty else {
+            bail!("{loc}: error CSXX2017: 'with' requires a positional record class")
+        };
+        ensure!(
+            self.contracts.records.contains(class),
+            "{loc}: error CSXX2017: 'with' requires a positional record class, found '{class}'"
+        );
+        let values = self.initializers(class, fields)?;
+        Ok(Expr {
+            ty: receiver.ty.clone(),
+            kind: E::RecordCopy(Box::new(receiver), values),
+        })
+    }
+
+    fn initializers(
+        &mut self,
+        class: &str,
+        fields: &[(String, ast::Expr)],
+    ) -> Result<Vec<(usize, Expr)>> {
         let mut seen = HashSet::new();
         let mut values = vec![];
         for (name, value) in fields {
             let (index, field) = self.object_field(&value.loc, class, name, false)?;
             let field_ty = field.ty.clone();
-            self.writable(&value.loc, class, index, false, false)?;
+            if field.setter != Setter::Init {
+                self.writable(&value.loc, class, index, false, false)?;
+            }
             ensure!(
                 seen.insert(index),
                 "{}: error CSXX2002: duplicate initialization of '{name}'",
@@ -367,13 +406,6 @@ impl Checker<'_> {
             );
             values.push((index, self.value_as(value, field_ty)?));
         }
-        Ok(Expr {
-            ty: Type::Class(class.into()),
-            kind: E::NewObject {
-                constructor,
-                args,
-                fields: values,
-            },
-        })
+        Ok(values)
     }
 }

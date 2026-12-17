@@ -20,6 +20,7 @@ mod tasks;
 
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = Emitter::default();
+    ir.records.clone_from(&program.records);
     ir.stream_classes.clone_from(&program.stream_classes);
     ir.shared_arrays = program.functions.iter().any(|f| {
         f.source
@@ -230,6 +231,7 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    records: std::collections::HashSet<String>,
     postgres_property: Option<(usize, usize)>,
     stream_classes: std::collections::HashSet<String>,
     shared_arrays: bool,
@@ -597,6 +599,7 @@ impl Emitter {
                 args,
                 fields,
             } => self.new_object(&expr.ty, *constructor, args, fields),
+            ExprKind::RecordCopy(base, fields) => self.copy_record(base, fields),
             ExprKind::CollectionInit(object, calls) => {
                 let receiver = self.expr(object);
                 let retained = self.gc.temporaries.len();
@@ -883,6 +886,20 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if matches!(op, "ref==" | "ref!=") {
+            let pred = if op == "ref==" { "eq" } else { "ne" };
+            return self.value(format_args!("icmp {pred} ptr {left}, {right}"));
+        }
+        if matches!(lhs, Type::Class(name) if self.records.contains(name))
+            && matches!(op, "==" | "!=")
+        {
+            let same = self.equals(lhs, &left, &right);
+            return if op == "==" {
+                same
+            } else {
+                self.value(format_args!("xor i1 {same}, true"))
+            };
+        }
         if matches!(lhs, Type::Class(n) if self.queue_identity(n)) && matches!(op, "==" | "!=") {
             let eq = self.queue_equal(lhs, &left, &right);
             let pred = if op == "==" { "ne" } else { "eq" };

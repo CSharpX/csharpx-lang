@@ -47,6 +47,65 @@ fn stat(stats: &str, key: &str) -> usize {
         .unwrap()
 }
 
+#[test]
+fn record_copy_traces_inherited_and_replaced_values_across_suspension() {
+    let source = r#"using System;
+using System.Threading.Tasks;
+var original = new Pair("left" + args.Length, "right" + args.Length, 0);
+var current = original;
+for (int i = 1; i <= 12; i++) {
+    current = current with { Left = "step" + i, Number = await Work.Step(i) };
+}
+Console.WriteLine(original.ToString());
+Console.WriteLine(current.ToString());
+Console.WriteLine((current with { }) == current);
+Console.WriteLine(new Empty() == (new Empty() with { }));
+record Pair(string Left, string Right, int Number);
+record Empty();
+static class Work {
+    public static async Task<int> Step(int i) {
+        await Task.Delay(1);
+        return i;
+    }
+}
+"#;
+    let expected = "Pair { Left = left0, Right = right0, Number = 0 }\nPair { Left = step12, Right = right0, Number = 12 }\nTrue\nTrue\n";
+    for stats in run_both_profiles(source, true, expected) {
+        assert!(stat(&stats, "collections") >= 12, "{stats}");
+    }
+}
+
+#[test]
+fn positional_records_keep_keys_and_strings_alive_during_dictionary_growth() {
+    let source = r#"using System;
+using System.Collections.Generic;
+var map = new Dictionary<Key, int>();
+for (int i = 0; i < 48; i++) {
+    map.Add(new Key(i, "key" + i), i);
+}
+int sum = 0;
+for (int i = 47; i >= 0; i--) {
+    sum += map[new Key(i, "key" + i)];
+}
+Console.WriteLine(sum);
+var missing = new Key(1, null);
+Console.WriteLine(missing == new Key(1, null));
+Console.WriteLine(missing.ToString());
+Console.WriteLine(new Plain() != new Plain());
+Console.WriteLine(new Empty() == new Empty());
+Console.WriteLine(new Empty().ToString());
+Console.WriteLine(new Escaped(42).@this);
+record Key(int Id, string? Name);
+class Plain {}
+record Empty();
+record Escaped(int @this);
+"#;
+    let expected = "1128\nTrue\nKey { Id = 1, Name =  }\nTrue\nTrue\nEmpty { }\n42\n";
+    for stats in run_both_profiles(source, true, expected) {
+        assert!(stat(&stats, "collections") >= 48, "{stats}");
+    }
+}
+
 const CYCLES: &str = r#"using System;
 var root = new Cell();
 Console.WriteLine(root.Children == null && root.Length == 0 &&

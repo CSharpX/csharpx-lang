@@ -1,0 +1,30 @@
+using System;
+
+int n = 1;
+var row = new Row { First = "first" + n++, Second = "second" + n++ };
+Console.WriteLine(row.First);
+Console.WriteLine(row.Second);
+Console.WriteLine(new Entry("new").First);
+Console.WriteLine(new Box<int> { Value = 7 }.Value);
+
+class Row
+{
+    public string First { get; init; }
+    public string Second { get; init; }
+    public Row()
+    {
+        First = "ctor";
+        Console.WriteLine(First);
+    }
+}
+
+class Entry
+{
+    public string First { get; init; }
+    public Entry(string value) => this.First = value;
+}
+
+class Box<T>
+{
+    public T Value { get; init; }
+}

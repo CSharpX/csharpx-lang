@@ -1,0 +1,4 @@
+var entry = new Entry(1);
+entry.Number = 2;
+
+record Entry(int Number);

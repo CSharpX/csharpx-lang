@@ -100,8 +100,8 @@ impl Emitter {
         self.value(format_args!("call i32 @{op}(ptr {left}, ptr {right})"))
     }
 
-    // Compare declared fields, never padding bytes. Class and array fields
-    // stop recursion and use reference equality, including for cyclic graphs.
+    // Compare declared fields, never padding bytes. Records have only
+    // scalar or string fields. Ordinary classes and arrays stop recursion.
     pub(super) fn equals(&mut self, t: &Type, a: &str, b: &str) -> String {
         let value_type = ty(t);
         match t {
@@ -114,6 +114,22 @@ impl Emitter {
                     result = self.value(format_args!("and i1 {result}, {equal}"));
                 }
                 result
+            }
+            Type::Class(name) if self.records.contains(name) => {
+                let left = self.value(format_args!("icmp eq ptr {a}, null"));
+                let right = self.value(format_args!("icmp eq ptr {b}, null"));
+                let missing = self.value(format_args!("or i1 {left}, {right}"));
+                self.select_branch(
+                    &missing,
+                    &Type::Bool,
+                    |ir| ir.value(format_args!("icmp eq ptr {a}, {b}")),
+                    |ir| {
+                        let body = Type::Struct(name.clone());
+                        let left = ir.record_body(&body, a);
+                        let right = ir.record_body(&body, b);
+                        ir.equals(&body, &left, &right)
+                    },
+                )
             }
             Type::Class(name) if self.queue_identity(name) => {
                 let same = self.queue_equal(t, a, b);
@@ -169,6 +185,24 @@ impl Emitter {
                 let product = self.value(format_args!("mul i32 {mixed}, 16777619"));
                 let hi = self.value(format_args!("lshr i32 {product}, 16"));
                 self.value(format_args!("xor i32 {product}, {hi}"))
+            }
+            Type::Class(name) if self.records.contains(name) => {
+                let missing = self.value(format_args!("icmp eq ptr {v}, null"));
+                self.select_branch(
+                    &missing,
+                    &Type::Int,
+                    |ir| {
+                        ir.value(format_args!(
+                            "call i32 @csxx_hash(ptr null, i32 {})",
+                            i32::from(nested)
+                        ))
+                    },
+                    |ir| {
+                        let body = Type::Struct(name.clone());
+                        let payload = ir.record_body(&body, v);
+                        ir.hash_code(&body, &payload, true)
+                    },
+                )
             }
             Type::Task(_)
             | Type::String

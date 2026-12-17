@@ -84,8 +84,8 @@ impl<'a> Checker<'a> {
         })
     }
 
-    // The only callers of these primitives are compiler-supplied templates
-    // in the reserved System namespace. They never enter user name lookup.
+    // Called only by compiler-supplied System templates and generated
+    // record hashing. These primitives never enter user name lookup.
     pub(super) fn intrinsic(&mut self, loc: &Loc, name: &str, args: &[ast::Expr]) -> Result<Expr> {
         let values = args
             .iter()

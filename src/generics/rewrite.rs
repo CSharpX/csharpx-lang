@@ -314,6 +314,12 @@ impl<'a> Rewrite<'a> {
                     self.expr(value)?;
                 }
             }
+            E::With(base, fields) => {
+                self.expr(base)?;
+                for (_, value) in fields {
+                    self.expr(value)?;
+                }
+            }
             E::CollectionInit(base, elements) => {
                 self.expr(base)?;
                 for arg in elements.entries.iter_mut().flatten() {

@@ -116,7 +116,7 @@ work on `T[]`. Empty dimensions retain their sizes. Negative lengths,
 an element count above `int.MaxValue` and invalid coordinates fail before
 access. Jagged arrays and higher ranks are outside the subset.
 
-Strings, arrays, classes and interfaces can be `null`. Arrays and class instances compare by identity. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
+Strings, arrays, classes and interfaces can be `null`. Arrays and ordinary class instances compare by identity. [Positional records](#positional-record-classes) compare by value. New array elements and unspecified struct fields start with zero, `false` or `null` as appropriate. Strings support concatenation with strings, numbers and booleans. Concatenating a null string contributes no text. Embedded NUL bytes are preserved in text and rejected in file paths.
 
 ```csharp
 Point[] points = new Point[2];
@@ -160,10 +160,36 @@ This prints `5` and `True`. Both variables refer to one object. Inside an instan
 
 - A class can declare multiple instance constructors. It gets an implicit parameterless constructor only if none are declared. Fields and auto-properties start at their zero values. The constructor runs before any object initializer assignments, which run in source order.
 - Instance fields and methods default to private. A `readonly` field or a getter-only auto-property can be assigned on `this` in its constructor. A `private set` accessor allows writes from the declaring class. A `get; set;` property allows writes wherever the property is accessible.
+- A `get; init;` auto-property accepts writes in an object initializer and on the current receiver in a constructor. It cannot be reassigned afterwards or passed by reference. The preview requires the same accessibility for the getter and the init accessor.
 - A struct-valued property returns a copy. To change one of its fields, copy the value to a local, update that local and assign it back through a writable property.
 - An interface declares public instance method signatures. A class lists the interfaces it implements and supplies a public instance method with matching parameter and return types for each signature. Calls through an interface select the implementation at runtime. The [Objects example](../examples/Objects) shows two implementations in one array.
 
 Interfaces can have type parameters. For example, `class Box<T> : IReader<T>` can implement `interface IReader<T> { T Read(); }`. Each closed interface has its own identity. A class implementing `IReader<int>` cannot implicitly convert to `IReader<long>`. The compiler checks unused generic declarations too.
+
+## Positional record classes
+
+A positional record is a reference type with a public constructor and a public property for each parameter. Declare it at file or namespace scope with `record` or `record class`. A record can serve as a compound dictionary key.
+
+```csharp
+using System;
+using System.Collections.Generic;
+
+var prices = new Dictionary<Product, int>();
+var key = new Product("Books", 42);
+prices.Add(key, 15);
+var second = key with { Id = 43 };
+prices.Add(second, 20);
+Console.WriteLine(prices[new Product("Books", 42)]); // 15
+Console.WriteLine(key.ToString()); // Product { Category = Books, Id = 42 }
+
+public sealed record Product(string Category, int Id);
+```
+
+The generated properties have `init` accessors. A `with` expression evaluates the receiver once, checks it for null and makes a shallow copy. It evaluates assignments in source order on the copy. A new instance is created even for `key with { }`. A null receiver throws `NullReferenceException` before any initializer runs. The original record remains a valid dictionary key. Use a positional record for this operation. Ordinary classes and structs do not support `with` in this preview.
+
+The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. It lists properties in declaration order and leaves null string values blank.
+
+The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported records are effectively sealed. Record structs, generic records, inheritance, custom bodies and positional deconstruction are outside this subset.
 
 ## Inheritance
 
@@ -353,7 +379,7 @@ This prints `2`. Run the [Collections example](../examples/Collections) to count
 - A dictionary indexer assignment inserts or replaces a value. `TryAdd` returns `false` on a duplicate and keeps the original value. `Add` rejects a duplicate. `Remove` returns `false` on a missing key. Both `new Dictionary<string, int> { { "tea", 2 } }` and `new Dictionary<string, int> { ["tea"] = 2 }` work. The first calls `Add` and the second uses the indexer.
 - An indexer evaluates its receiver and key once. A struct-valued item is a copy. To change its fields, update a local copy and write it back.
 - `foreach` captures the collection reference once. Lists yield elements. Dictionaries yield `KeyValuePair<TKey, TValue>` values in unspecified order. Modifying a list or adding or removing dictionary entries during iteration raises `InvalidOperationException` at the next iteration check. Replacing an existing dictionary value is supported.
-- Strings compare by contents. Classes and arrays compare by identity. Structs compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
+- Strings compare by contents. Ordinary classes and arrays compare by identity. Structs and positional records compare field by field, including embedded references. Collection equality treats all floating-point NaNs as equal and both signs of zero as equal. A list can store null references. Dictionary keys must be non-null.
 - Negative capacities, invalid list indices, duplicate `Add` calls, null keys and missing-key reads raise [typed exceptions](runtime-faults.md). Use `TryAdd` when a duplicate is expected. For a lookup, `map.TryGetValue(key, out var value)` returns `true` and writes the matching value on a hit. A miss returns `false` and writes the default value of `TValue`, even when the destination previously held another value. Custom comparers are outside this preview. See the [sequence guide](functions.md#linq-to-objects) for LINQ operators.
 
 ## Standard library

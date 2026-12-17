@@ -68,8 +68,10 @@ impl Reader<'_> {
                     flags.abstract_class = true
                 }
                 "sealed"
-                    if matches!(kind, "class_declaration" | "method_declaration")
-                        && !flags.sealed =>
+                    if matches!(
+                        kind,
+                        "class_declaration" | "method_declaration" | "record_declaration"
+                    ) && !flags.sealed =>
                 {
                     flags.sealed = true
                 }
@@ -91,7 +93,10 @@ impl Reader<'_> {
                     if access.is_none()
                         && !matches!(
                             kind,
-                            "class_declaration" | "struct_declaration" | "interface_declaration"
+                            "class_declaration"
+                                | "struct_declaration"
+                                | "interface_declaration"
+                                | "record_declaration"
                         ) =>
                 {
                     access = Some(if word == "protected" {
@@ -277,18 +282,8 @@ impl Reader<'_> {
             }
             _ => return Err(self.unsupported(node)),
         };
-        let name = self.ident(*id)?;
-        if matches!(
-            self.text(*id),
-            "file" | "required" | "scoped" | "extension" | "closed"
-        ) {
-            bail!(
-                "{}: error CSXX1002: unsupported type name '{name}'",
-                self.loc(*id)
-            );
-        }
         Ok(TypeHeader {
-            name,
+            name: self.type_name(*id)?,
             type_params,
             body: *body,
             static_class: flags.is_static,
@@ -296,6 +291,20 @@ impl Reader<'_> {
             sealed: flags.sealed,
             interfaces,
         })
+    }
+
+    fn type_name(&self, id: Node) -> Result<String> {
+        let name = self.ident(id)?;
+        if matches!(
+            self.text(id),
+            "file" | "required" | "scoped" | "extension" | "closed"
+        ) {
+            bail!(
+                "{}: error CSXX1002: unsupported type name '{name}'",
+                self.loc(id)
+            );
+        }
+        Ok(name)
     }
 
     pub(super) fn class(&self, node: Node, using_interop: bool) -> Result<Class> {
@@ -325,6 +334,7 @@ impl Reader<'_> {
         }
         Ok(Class {
             delegate: false,
+            record: false,
             loc: self.loc(self.field(node, "name")?),
             name,
             rules: self.parameter_rules(node, &type_params)?,
@@ -337,6 +347,23 @@ impl Reader<'_> {
             fields,
             methods,
         })
+    }
+
+    pub(super) fn record(&self, node: Node) -> Result<Class> {
+        let children = parts(node);
+        let (_, decl) = self.modifiers(node, &children)?;
+        let [keyword, middle @ .., semi] = decl else {
+            return Err(self.unsupported(node));
+        };
+        if keyword.kind() != "record" || semi.kind() != ";" {
+            return Err(self.unsupported(node));
+        }
+        let (id, list) = match middle {
+            [id, list] => (*id, *list),
+            [class, id, list] if class.kind() == "class" => (*id, *list),
+            _ => return Err(self.unsupported(node)),
+        };
+        super::records::lower(self.loc(id), self.type_name(id)?, self.parameters(list)?)
     }
 
     fn class_fields(&self, node: Node, fields: &mut Vec<ClassField>) -> Result<()> {
@@ -377,6 +404,9 @@ impl Reader<'_> {
         for accessor in named(*accessors) {
             match parts(accessor).as_slice() {
                 [kw, end] if kw.kind() == "get" && end.kind() == ";" && !get => get = true,
+                [kw, end] if kw.kind() == "init" && end.kind() == ";" && setter.is_none() => {
+                    setter = Some(Setter::Init);
+                }
                 [kw, end] if kw.kind() == "set" && end.kind() == ";" && setter.is_none() => {
                     setter = Some(flags.setter());
                 }
@@ -977,7 +1007,9 @@ mod tests {
             "class C { public int X { get; get; } }",
             "class C { public int X { set; } }",
             "class C { public int X { get; set; set; } }",
-            "class C { public int X { get; init; } }",
+            "class C { public int X { get; set; init; } }",
+            "class C { public int X { get; init; init; } }",
+            "class C { public int X { init; } }",
             "class C { private int X { get; private set; } }",
             "class C { public int X { private get; set; } }",
             "class C { public int X { get { return 1; } } }",

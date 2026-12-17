@@ -57,22 +57,50 @@ impl Emitter {
             self.invoke(id, &Type::Void, Some(&object), operands);
             self.gc.temporaries.truncate(base);
         }
-        if !fields.is_empty() {
-            self.gc.hold(class, &object);
-            let retained = self.gc.temporaries.len();
-            let data = self.instance_data(&object);
-            for (index, field) in fields {
-                let value = self.expr(field);
-                let address = self.field_address(&body, &data, *index);
-                self.line(format_args!(
-                    "store {} {value}, ptr {address}",
-                    ty(&field.ty)
-                ));
-                // Stored references are now reachable from the instance.
-                self.gc.temporaries.truncate(retained);
-            }
-        }
+        self.initialize_fields(class, &body, &object, fields);
         object
+    }
+
+    pub(super) fn copy_record(&mut self, base: &Expr, fields: &[(usize, Expr)]) -> String {
+        let class = &base.ty;
+        let body = Type::Struct(class_name(class).into());
+        let retained = self.gc.temporaries.len();
+        let source = self.expr(base);
+        self.check_receiver(&source);
+        // Keep the source rooted until its payload is reachable from a
+        // fresh instance. Never copy the identity or collector header.
+        let copy = self.new_object(class, None, &[], &[]);
+        let values = self.record_body(&body, &source);
+        let data = self.instance_data(&copy);
+        self.line(format_args!("store {} {values}, ptr {data}", ty(&body)));
+        self.gc.temporaries.truncate(retained);
+        self.initialize_fields(class, &body, &copy, fields);
+        copy
+    }
+
+    fn initialize_fields(
+        &mut self,
+        class: &Type,
+        body: &Type,
+        object: &str,
+        fields: &[(usize, Expr)],
+    ) {
+        if fields.is_empty() {
+            return;
+        }
+        self.gc.hold(class, object);
+        let retained = self.gc.temporaries.len();
+        let data = self.instance_data(object);
+        for (index, field) in fields {
+            let value = self.expr(field);
+            let address = self.field_address(body, &data, *index);
+            self.line(format_args!(
+                "store {} {value}, ptr {address}",
+                ty(&field.ty)
+            ));
+            // Stored references are now reachable from the instance.
+            self.gc.temporaries.truncate(retained);
+        }
     }
 
     pub(super) fn check_receiver(&mut self, object: &str) {
@@ -114,6 +142,13 @@ impl Emitter {
         self.value(format_args!(
             "getelementptr %csxx.instance, ptr {object}, i32 0, i32 3"
         ))
+    }
+
+    // Called only after a null check. The object header contains identity
+    // and GC metadata and is never part of a record's value.
+    pub(super) fn record_body(&mut self, body: &Type, object: &str) -> String {
+        let data = self.instance_data(object);
+        self.value(format_args!("load {}, ptr {data}", ty(body)))
     }
 
     pub(super) fn object_field(&mut self, class: &Type, object: &str, field: usize) -> String {

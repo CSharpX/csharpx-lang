@@ -67,6 +67,11 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 all.combine(expression(value, calls))
             })
         }
+        RecordCopy(base, fields) => fields
+            .iter()
+            .fold(expression(base, calls), |all, (_, value)| {
+                all.combine(expression(value, calls))
+            }),
         InstanceCall(id, receiver, args) => calls[*id]
             .combine(expression(receiver, calls))
             .combine(expressions(args, calls)),
@@ -141,6 +146,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         | Array(..)
         | Matrix(..)
         | ObjectField(..)
+        | RecordCopy(..)
         | InstanceCall(..)
         | Item { .. } => true,
         Unary(op, _) | Binary(op, ..) | Assign { op: Some(op), .. } => {
@@ -205,7 +211,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         _ => false,
     };
     effects.allocates |= match &e.kind {
-        Array(..) | Matrix(..) | NewObject { .. } => true,
+        Array(..) | Matrix(..) | NewObject { .. } | RecordCopy(..) => true,
         ObjectField(obj, _) => obj.ty.shared_cell() && e.ty == Type::String,
         Binary(op, ..) => op == "+" && e.ty == Type::String,
         Assign { op: Some(_), .. } => e.ty == Type::String,

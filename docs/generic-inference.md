@@ -212,6 +212,28 @@ The example prints 42. The override inherits the base declaration's bound. A met
 * A class or interface bound exposes its accessible members. Constructed and recursive bounds such as `where T : ICompare<T>` are supported. The class bound comes first, before interface bounds.
 * `where T : U` permits an identity or nominal reference conversion from `T` to `U`. A circular pair such as `where T : U where U : T` fails.
 
+### Equality with a reference constraint
+
+For two operands of the same type parameter `T` with `where T : class`, `==` and `!=` compare references. Specialization preserves this choice for records and strings. Operands declared as a concrete record type or `string` retain value equality, including inside a generic method. List membership and dictionary lookup keep their collection equality rules.
+
+```csharp
+using System;
+
+var key = new Key(42);
+var copy = key with { };
+Console.WriteLine(key == copy);             // True
+Console.WriteLine(Compare.Same(key, copy)); // False
+Console.WriteLine(Compare.Same(key, key));  // True
+
+record Key(int Id);
+static class Compare
+{
+    public static bool Same<T>(T left, T right) where T : class => left == right;
+}
+```
+
+An unconstrained comparison of two `T` operands reports `CSXX2007` even if every call passes a record. The preview still differs from Roslyn for some comparisons involving distinct type parameters, interface-only constraints and unconstrained comparisons with null. Use a common, explicitly reference-constrained type parameter when you need reference identity.
+
 ## Variance
 
 Declare `interface ISource<out T> { T Read(); }` to convert an `ISource<Child>` to `ISource<Parent>`. Declare `interface ISink<in T> { void Push(T value); }` to convert an `ISink<Parent>` to `ISink<Child>`. The compiler checks the direction of each use, including nested generic arguments. A type used in both input and output positions must be invariant.

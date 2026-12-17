@@ -175,6 +175,9 @@ pub fn check(
         for class in file.classes {
             tasks::validate_cell(&class)?;
             objects::register(&class, &mut objects, &mut structs)?;
+            if class.record {
+                contracts.records.insert(class.name.clone());
+            }
             let name = class.name;
             ensure!(
                 !matches!(name.as_str(), "Console" | "System" | "var"),
@@ -308,6 +311,7 @@ pub fn check(
             .filter(|name| contracts.derives(name, crate::stdlib::STREAM))
             .cloned()
             .collect(),
+        records: contracts.records,
         tasks: classes.contains(crate::stdlib::TASK),
         entry,
         functions,
@@ -883,6 +887,7 @@ impl<'a> Checker<'a> {
             }
             A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
             A::CollectionInit(base, elements) => self.collection_init(loc, base, elements),
+            A::With(base, fields) => self.copy_record(loc, base, fields),
             A::This => self.this(loc),
             A::Base => self.base(loc),
             A::ByRef(..) | A::OutVar(..) => {

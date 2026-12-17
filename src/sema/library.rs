@@ -58,6 +58,9 @@ impl Checker<'_> {
         };
         let string = Type::String;
         let handle = || Type::Class(LISTENER_HANDLE.into());
+        if name == "#recordHash" {
+            return self.intrinsic(loc, "Hash", args).map(Some);
+        }
         if name == "#identity"
             && let [target] = args
         {

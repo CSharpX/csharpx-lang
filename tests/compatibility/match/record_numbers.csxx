@@ -1,0 +1,14 @@
+using System;
+using System.Collections.Generic;
+
+double nan = double.Parse("NaN");
+var a = new Sample(nan, -0.0f, 255, 4u, 5ul);
+var b = new Sample(nan, 0.0f, 255, 4u, 5ul);
+Console.WriteLine(a == b);
+Console.WriteLine(a.GetHashCode() == b.GetHashCode());
+var map = new Dictionary<Sample, string>();
+map.Add(a, "equal");
+Console.WriteLine(map[b]);
+Console.WriteLine(a != new Sample(nan, 0.0f, 255, 4u, 6ul));
+
+internal record Sample(double Value, float Offset, byte Flags, uint Row, ulong Column);

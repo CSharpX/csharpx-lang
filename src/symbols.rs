@@ -98,8 +98,11 @@ pub fn print(project: &Project) -> Result<()> {
                 item["static"] = Value::Bool(class.static_class);
                 item["abstract"] = json!(class.abstract_class);
                 item["sealed"] = json!(class.sealed);
+                if class.record {
+                    item["record"] = Value::Bool(true);
+                }
                 entries.push(item);
-                for field in class.fields {
+                for field in &class.fields {
                     let kind = if field.property { "property" } else { "field" };
                     let mut item = symbol(&field.name, kind, &class.name, &field.loc);
                     item["type"] = Value::String(field.ty.to_string());
@@ -108,6 +111,7 @@ pub fn print(project: &Project) -> Result<()> {
                     item["access"] = json!(format!("{:?}", field.access).to_ascii_lowercase());
                     item["setter"] = json!(match field.setter {
                         crate::ast::Setter::Constructor => "constructor",
+                        crate::ast::Setter::Init => "init",
                         crate::ast::Setter::Private => "private",
                         crate::ast::Setter::Protected => "protected",
                         crate::ast::Setter::Public => "public",
@@ -138,7 +142,17 @@ pub fn print(project: &Project) -> Result<()> {
                         method
                             .params
                             .into_iter()
-                            .map(|(_, ty, name)| json!({"name":name, "type":ty.to_string()}))
+                            .enumerate()
+                            .map(|(index, (_, ty, name))| {
+                                // Record constructor parameters have private names
+                                // internally. Show the source's property names.
+                                let name = if class.record && method.name == "<ctor>" {
+                                    &class.fields[index].name
+                                } else {
+                                    &name
+                                };
+                                json!({"name":name, "type":ty.to_string()})
+                            })
                             .collect(),
                     );
                     entries.push(item);

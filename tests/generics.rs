@@ -65,6 +65,61 @@ fn explicit_generic_methods_across_files() {
 }
 
 #[test]
+fn constrained_reference_equality_survives_specialization_and_capture() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Identity.csxx"),
+        r#"using System;
+var first = new Key(7);
+var copy = first with { };
+Console.WriteLine(new Pair<Key>(first, copy).Same);
+Console.WriteLine(new Pair<Key>(first, first).Same);
+Console.WriteLine(Compare.Same(ref first, ref copy));
+Console.WriteLine(Compare.SameElements(new[] { first, copy }));
+Console.WriteLine(Compare.Captured(first, copy));
+Console.WriteLine(Compare.Captured(first, first));
+Console.WriteLine(first == copy);
+
+record Key(int Id);
+class Result
+{
+    public bool Same;
+    public Result(bool same) { Same = same; }
+}
+class Pair<T> : Result where T : class
+{
+    public Pair(T first, T second) : base(first == second) { }
+}
+static class Compare
+{
+    public static bool Same<T>(ref T a, ref T b) where T : class => a == b;
+    public static bool SameElements<T>(T[] items) where T : class => items[0] == items[1];
+    public static bool Captured<T>(T a, T b) where T : class
+    {
+        Func<T, bool> same = candidate => candidate == a;
+        return same(b);
+    }
+}
+"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Identity.csxx"])
+            .args(profile)
+            .env("CSXX_GC_STRESS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"False\nTrue\nFalse\nFalse\nFalse\nTrue\nTrue\n"
+        );
+    }
+}
+
+#[test]
 fn concrete_numeric_calls_do_not_enable_unconstrained_arithmetic() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

@@ -102,6 +102,12 @@ fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) 
             child(a);
             items.iter_mut().for_each(child);
         }
+        RecordCopy(base, fields) => {
+            child(base);
+            for (_, e) in fields {
+                child(e);
+            }
+        }
         Struct(fields) => {
             for (_, e) in fields {
                 child(e);

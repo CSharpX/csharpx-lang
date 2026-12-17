@@ -254,6 +254,12 @@ impl Uses {
                     self.expr(e);
                 }
             }
+            E::With(base, fields) => {
+                self.expr(base);
+                for (_, value) in fields {
+                    self.expr(value);
+                }
+            }
             E::CollectionInit(base, items) => {
                 self.expr(base);
                 for e in items.entries.iter().flatten() {

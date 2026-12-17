@@ -320,6 +320,7 @@ impl Expansion {
                     loc: loc.clone(),
                     name: name.clone(),
                     delegate: false,
+                    record: false,
                     type_params: vec![],
                     rules: vec![],
                     interface: false,

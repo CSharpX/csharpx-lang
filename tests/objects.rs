@@ -157,6 +157,52 @@ fn reject(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn positional_records_reject_unsupported_forms_and_conflicts() {
+    reject(&[
+        (
+            "var x = new C(); var y = x with { }; class C {}",
+            "CSXX2017",
+        ),
+        (
+            "var r = new R(1); var s = r with { X = false }; record R(int X);",
+            "CSXX2003",
+        ),
+        (
+            "var r = new R(1) { X = 1, X = 2 }; record R(int X);",
+            "CSXX2002",
+        ),
+        (
+            "return; class C { public int X { get; init; } public C(C other) { other.X = 1; } }",
+            "CSXX2017",
+        ),
+        (
+            "return; class C { public int X { get; init; } public void Set() { X = 1; } }",
+            "CSXX2017",
+        ),
+        (
+            "var r = new R(1); Change.F(ref r.X); record R(int X); static class Change { public static void F(ref int x) {} }",
+            "CSXX2017",
+        ),
+        ("return; record struct R(int X);", "CSXX1002"),
+        ("return; record R<T>(T Value);", "CSXX1002"),
+        ("return; record R(int[] Data);", "CSXX1002"),
+        ("return; record R(ref int X);", "CSXX1002"),
+        ("return; record R(int X) { }", "CSXX1002"),
+        ("return; record R(int X) : B; record B();", "CSXX1002"),
+        ("return; record R(int X); class Derived : R {}", "CSXX2020"),
+        ("return; record R(int X, int X);", "CSXX2002"),
+        ("return; record R(int X, int get_X);", "CSXX2002"),
+        ("return; record R(int set_X, int X);", "CSXX2002"),
+        ("return; record get_X(int X);", "CSXX2002"),
+        ("return; record Deconstruct(int X);", "CSXX2002"),
+        ("return; record R(int op_Equality);", "CSXX2002"),
+        ("return; record R(int GetType);", "CSXX2002"),
+        ("return; record R(int Clone);", "CSXX2002"),
+        ("return; record file(int V);", "CSXX1002"),
+    ]);
+}
+
+#[test]
 fn construction_visibility_and_value_storage_are_checked_before_codegen() {
     reject(&[
         ("new C(); class C { private C() {} }", "CSXX2008"),

@@ -1,0 +1,35 @@
+using System;
+using System.Collections.Generic;
+
+var original = new Key(42);
+var copy = original with { };
+Console.WriteLine(original == copy);
+Console.WriteLine(Compare.Same(original, copy));
+Console.WriteLine(Compare.Same(original, original));
+Console.WriteLine(Compare.Same<Key>(null, null));
+var pair = new Pair<Key> { First = original, Second = copy };
+Console.WriteLine(pair.Different());
+Console.WriteLine(pair.EqualKeys(original, copy));
+var list = new List<Key>();
+list.Add(original);
+Console.WriteLine(list.Contains(copy));
+string left = "key" + original.Id;
+string right = "key" + copy.Id;
+Console.WriteLine(left == right);
+Console.WriteLine(Compare.Same(left, right));
+Console.WriteLine(Compare.Same(left, left));
+
+record Key(int Id);
+
+static class Compare
+{
+    public static bool Same<T>(T left, T right) where T : class => left == right;
+}
+
+class Pair<T> where T : class
+{
+    public T First;
+    public T Second;
+    public bool Different() => this.First != this.Second;
+    public bool EqualKeys(Key left, Key right) => left == right;
+}

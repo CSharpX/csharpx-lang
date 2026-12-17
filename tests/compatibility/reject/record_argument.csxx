@@ -1,0 +1,3 @@
+var entry = new Entry("invalid");
+
+record Entry(int Number);

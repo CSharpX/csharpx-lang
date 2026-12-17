@@ -108,6 +108,7 @@ pub struct Struct {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Class {
     pub delegate: bool,
+    pub record: bool,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -127,6 +128,7 @@ pub enum Setter {
     Protected,
     Private,
     Constructor,
+    Init,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -317,6 +319,7 @@ pub enum ExprKind {
     StackAlloc(Type, Box<Expr>),
     NewArray(Option<Type>, Option<Box<Expr>>, Vec<Expr>),
     NewInstance(Type, Vec<Expr>, Vec<(String, Expr)>),
+    With(Box<Expr>, Vec<(String, Expr)>),
     CollectionInit(Box<Expr>, Initializers),
     Invoke(Box<Expr>, String, Vec<Expr>),
     GenericInvoke(Box<Expr>, String, Vec<Type>, Vec<Expr>),

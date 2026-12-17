@@ -1,0 +1,8 @@
+var same = Compare.Same(new Key(42), new Key(42));
+
+record Key(int Id);
+
+static class Compare
+{
+    public static bool Same<T>(T left, T right) => left == right;
+}

@@ -101,6 +101,32 @@ fn bad_imports_ambiguous_or_shadowed_names_are_diagnostics() {
 }
 
 #[test]
+fn symbols_expose_record_properties_and_original_parameter_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Record.csxx");
+    fs::write(
+        &file,
+        "namespace Demo; public record Label(int Id, string @this);",
+    )
+    .unwrap();
+    let out = command().arg("symbols").arg(file).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let symbols: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let declaration = symbols.iter().find(|s| s["kind"] == "class").unwrap();
+    assert_eq!(declaration["record"], true);
+    assert_eq!(declaration["namespace"], "Demo");
+    let constructor = symbols.iter().find(|s| s["kind"] == "constructor").unwrap();
+    assert_eq!(constructor["params"][0]["name"], "Id");
+    assert_eq!(constructor["params"][1]["name"], "this");
+    let property = symbols.iter().find(|s| s["name"] == "this").unwrap();
+    assert_eq!(property["kind"], "property");
+    assert_eq!(property["owner"], "Label");
+    assert_eq!(property["type"], "string");
+    assert_eq!(property["setter"], "init");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("#arg"));
+}
+
+#[test]
 fn symbols_use_original_identifiers_and_utf8_columns_even_with_a_broken_consumer() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -10,6 +10,7 @@ mod declarations;
 mod enums;
 mod exceptions;
 mod functional;
+mod records;
 mod strings;
 mod units;
 mod using;
@@ -101,9 +102,7 @@ impl<'a> Reader<'a> {
             "lambda_expression" | "anonymous_method_expression" => {
                 "expected a synchronous lambda or a Task.Run worker"
             }
-            "record_declaration" => {
-                "records are unsupported. Declare a class or struct with explicit members"
-            }
+            "record_declaration" => "only positional record classes ending with ';' are supported",
             "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
             "yield_statement" => "iterator methods are unsupported. Return an array or list",
             "local_declaration_statement"
@@ -828,6 +827,7 @@ impl<'a> Reader<'a> {
                 self.new_array(node)?
             }
             "object_creation_expression" => self.new_struct(node)?,
+            "with_expression" => self.with_expression(node)?,
             "await_expression" => {
                 let [_, value] = parts(node)[..] else {
                     return Err(self.unsupported(node));
@@ -1271,7 +1271,10 @@ mod tests {
     #[test]
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
-            ("record Label(string Name);", "records"),
+            (
+                "record struct Label(string Name);",
+                "positional record classes",
+            ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:X}";"#, "interpolation format"),

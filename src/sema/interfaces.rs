@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Contracts {
+    pub(super) records: HashSet<String>,
     // A variant interface reuses the source implementation for the same
     // declaration slot. Do not add these edges to the nominal inference graph.
     variants: HashMap<String, HashSet<String>>,
@@ -131,6 +132,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn binary(&self, loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
+        let reference_op = op.strip_prefix("ref");
+        let op = reference_op.unwrap_or(op);
         if matches!(op, "==" | "!=") {
             if self.contracts.accepts(&lhs.ty, &rhs.ty) {
                 rhs = self.convert(loc, rhs, lhs.ty.clone())?;
@@ -138,7 +141,17 @@ impl Checker<'_> {
                 lhs = self.convert(loc, lhs, rhs.ty.clone())?;
             }
         }
-        binary_with(loc, op, lhs, rhs, self.overflow)
+        // Validate the ordinary operator even for an open type parameter.
+        // Only strings and record classes need an explicit identity operator.
+        let mut result = binary_with(loc, op, lhs, rhs, self.overflow)?;
+        if reference_op.is_some()
+            && let E::Binary(operator, left, _) = &mut result.kind
+            && (left.ty == Type::String
+                || matches!(&left.ty, Type::Class(name) if self.contracts.records.contains(name)))
+        {
+            operator.insert_str(0, "ref");
+        }
+        Ok(result)
     }
 
     pub(super) fn dispatcher(self) -> Result<Function> {

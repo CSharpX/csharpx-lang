@@ -10,6 +10,8 @@ table. It does not measure updates, deletes or a mixed backend workload.
 
 - [Run ArrivalAudit](../../examples/ArrivalAudit/README.md) to summarize one
   or more verified trials with a native CSharpX program.
+- [Compare buffered and synchronized writes](FlushProbe/README.md) on the
+  same volume in a separate time window, with no database or HTTP traffic.
 - [Reconstruct the waiting queue and in-flight requests](analysis.md) from
   the original schedule, including the worst rolling three seconds.
 - [Repeat the same native binary](series.md) to estimate host variance and

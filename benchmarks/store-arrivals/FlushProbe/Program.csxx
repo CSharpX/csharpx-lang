@@ -1,0 +1,81 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+
+if (args.Length < 2 || args.Length > 4 || (args[0] != "durable" && args[0] != "buffered"))
+{
+    Console.Error.WriteLine("Usage: FlushProbe <durable|buffered> <fresh-file> [seconds] [hz]");
+    return 2;
+}
+int seconds = 180;
+int hz = 20;
+if ((args.Length > 2 && !int.TryParse(args[2], out seconds)) ||
+    (args.Length > 3 && !int.TryParse(args[3], out hz)) ||
+    seconds < 1 || seconds > 240 || hz < 10 || hz > 25)
+{
+    Console.Error.WriteLine("Expected 1..240 seconds and 10..25 writes per second.");
+    return 2;
+}
+if (Stopwatch.Frequency != 1000000000L)
+{
+    Console.Error.WriteLine("Expected nanosecond clock ticks.");
+    return 2;
+}
+
+bool durable = args[0] == "durable";
+int n = seconds * hz;
+var scheduled = new long[n];
+var issued = new long[n];
+var written = new long[n];
+var ended = new long[n];
+// Generate a reproducible, distinct payload for every page before timing.
+byte[] pages = new byte[n * 4096];
+uint state = 1u;
+for (int i = 0; i < pages.Length; i++)
+{
+    state = unchecked(state * 1664525u + 1013904223u);
+    pages[i] = (byte)(state >> 24);
+}
+try
+{
+    using (var stream = File.Open(args[1], FileMode.CreateNew))
+    {
+        long epoch = Stopwatch.GetTimestamp();
+        for (int i = 0; i < n; i++)
+        {
+            long due = epoch + i * Stopwatch.Frequency / hz;
+            scheduled[i] = due;
+            long now = Stopwatch.GetTimestamp();
+            while (now < due)
+            {
+                Thread.Sleep((int)((due - now + 999999L) / 1000000L));
+                now = Stopwatch.GetTimestamp();
+            }
+            issued[i] = now;
+            stream.Write(pages, i * 4096, 4096);
+            written[i] = Stopwatch.GetTimestamp();
+            stream.Flush(durable);
+            ended[i] = Stopwatch.GetTimestamp();
+        }
+    }
+
+    byte[] actual = File.ReadAllBytes(args[1]);
+    if (actual.Length != pages.Length) throw new IOException("Unexpected file length.");
+    for (int i = 0; i < actual.Length; i++)
+        if (actual[i] != pages[i]) throw new IOException("File content mismatch.");
+    for (int i = 0; i < n; i++)
+        if (issued[i] < scheduled[i] || written[i] < issued[i] || ended[i] < written[i] ||
+            (i > 0 && issued[i] < ended[i - 1]))
+            throw new IOException("Invalid event order.");
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+Console.WriteLine("mode,hz,seconds,slot,scheduled_ns,issued_ns,post_write_ns,end_ns");
+for (int i = 0; i < n; i++)
+    Console.WriteLine($"{args[0]},{hz},{seconds},{i},{scheduled[i]},{issued[i]},{written[i]},{ended[i]}");
+return 0;

@@ -51,7 +51,7 @@ static class Audit
         if (columns.GetArrayLength() != names.Length || rows.GetArrayLength() != n)
             throw new JsonException("Incomplete trial or unexpected columns.");
         for (int k = 0; k < names.Length; k++)
-            if (columns[k].GetString() != names[k])
+            if (!columns[k].ValueEquals(names[k]))
                 throw new JsonException("Unexpected column order.");
 
         var seen = new bool[n];
@@ -59,12 +59,15 @@ static class Audit
         var releases = new long[n];
         var issues = new long[n];
         var replies = new long[n];
-        var scheduled = new long[n];
-        var dispatch = new long[n];
-        int i = 0;
-        foreach (var row in rows.EnumerateArray())
+        // Nearest-rank P99 is the (n / 100 + 1)th largest delay.
+        var scheduled = new long[n / 100 + 1];
+        var dispatch = new long[n / 100 + 1];
+        var entries = rows.EnumerateArray();
+        for (int i = 0; i < n; i++)
         {
-            if (row.GetArrayLength() != 7 || row[5].GetString() != "ok")
+            var row = entries[i];
+            entries[i] = null;
+            if (row.GetArrayLength() != 7 || !row[5].ValueEquals("ok"))
                 throw new JsonException($"Missing reply at row {i}.");
             long due = row[0].GetInt64();
             long release = row[1].GetInt64();
@@ -83,16 +86,17 @@ static class Audit
             releases[i] = release;
             issues[i] = issue;
             replies[i] = end;
-            scheduled[i] = end - due;
-            dispatch[i] = issue - due;
-            i++;
+            KeepLargest(scheduled, end - due);
+            KeepLargest(dispatch, issue - due);
         }
 
         // Release order follows the schedule. Clients can issue out of order.
         Sort(issues);
         Sort(replies);
+        long p99 = -scheduled[0];
+        long dispatchP99 = -dispatch[0];
         Sort(scheduled);
-        Sort(dispatch);
+        long p999 = -scheduled[n / 1000];
         int peak = 0;
         long peakAt = 0;
         int inFlight = 0;
@@ -144,12 +148,18 @@ static class Audit
                 }
             }
         }
-        // The nearest-rank index is ceil(p * n) - 1.
-        int p99 = n - 1 - n / 100;
-        int p999 = n - 1 - n / 1000;
-        return new Sample(n, rate, scheduled[p99], scheduled[p999], dispatch[p99],
+        return new Sample(n, rate, p99, p999, dispatchP99,
                           peak, peakAt, inFlight, Gap(releases), Gap(issues), Gap(replies),
                           longest, batch, commitEnd);
+    }
+
+    // Valid delays are nonnegative. Negate them to keep the smallest of
+    // the retained values at the root of our max heap. Zero pads ties.
+    private static void KeepLargest(long[] heap, long delay)
+    {
+        if (delay <= -heap[0]) return;
+        heap[0] = -delay;
+        Sift(heap, 0, heap.Length);
     }
 
     private static long Gap(long[] values)

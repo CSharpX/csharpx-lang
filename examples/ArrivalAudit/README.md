@@ -38,6 +38,11 @@ Pass individual schema 1 reports, excluding aggregate verdicts. The reader
 checks the flags, column layout, event ordering, client reuse and unique
 acknowledgments. The harness must still verify the database and the original
 evidence. The program reads one file at a time, keeps the document in memory
-and sorts timestamp arrays in place. It accepts up to 250,000 rows per file,
+and sorts timestamp arrays in place. It drops references to rows as it reads
+them. For exact P99 and P99.9 it retains only the largest
+`floor(count / 100) + 1` delays in each of two heaps. A full sort of the
+scheduled or dispatch delays is unnecessary.
+
+The program accepts up to 250,000 rows per file,
 128 clients, 50,000 arrivals per second and 3,600 seconds. Invalid input
 stops the run with exit code 2. Earlier output lines remain valid.

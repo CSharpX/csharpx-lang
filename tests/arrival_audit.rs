@@ -90,6 +90,26 @@ fn reconstructs_scheduled_tails_and_rejects_invalid_evidence() {
             ]
         }),
     );
+    // Cross both rank boundaries around 1,000 observations. Nine equal
+    // delays and a final outlier leave exactly ten nonzero dispatches.
+    for n in [999, 1001] {
+        let boundary = report(
+            n,
+            1,
+            1,
+            (0..n).map(|i| {
+                let due = i * 1_000_000_000 / n;
+                let (dispatch, latency) = match i {
+                    0..=8 => (7, 19),
+                    9 => (0, 6),
+                    _ if i == n - 1 => (13, 31),
+                    _ => (0, 0),
+                };
+                [due, due, due + dispatch, due + latency, 0, i + 2]
+            }),
+        );
+        fs::write(root.join(format!("{n}.json")), boundary.to_string()).unwrap();
+    }
     for (name, data) in [
         ("fixed burst.json", &burst),
         ("immediate.json", &immediate),
@@ -167,6 +187,28 @@ fn reconstructs_scheduled_tails_and_rejects_invalid_evidence() {
                 "MaxIssueGapNs": 2_000_037, "MaxReplyGapNs": 2_000_370,
                 "LongestCommitNs": 0, "CommitBatch": 0, "CommitEndNs": 0
             })],
+        );
+        // P99 moves from the tenth largest to the eleventh largest.
+        // P99.9 moves from the maximum to the second largest.
+        check(
+            &["999.json", "1001.json"],
+            "1",
+            &[
+                json!({
+                    "Count": 999, "Rate": 999, "P99Ns": 19, "P999Ns": 31,
+                    "DispatchP99Ns": 7, "Peak": 1, "PeakNs": 0,
+                    "InFlightAtPeak": 0, "MaxReleaseGapNs": 1_001_001,
+                    "MaxIssueGapNs": 1_001_014, "MaxReplyGapNs": 1_001_032,
+                    "LongestCommitNs": 0, "CommitBatch": 0, "CommitEndNs": 0
+                }),
+                json!({
+                    "Count": 1001, "Rate": 1001, "P99Ns": 6, "P999Ns": 19,
+                    "DispatchP99Ns": 0, "Peak": 1, "PeakNs": 0,
+                    "InFlightAtPeak": 0, "MaxReleaseGapNs": 999_001,
+                    "MaxIssueGapNs": 999_014, "MaxReplyGapNs": 999_032,
+                    "LongestCommitNs": 0, "CommitBatch": 0, "CommitEndNs": 0
+                }),
+            ],
         );
 
         let reject = |args: &[&str], case: &str| {

@@ -27,8 +27,10 @@ from store_compare import distribution
 
 NS = 1_000_000_000
 FLAGS = ["--release", "--no-cache"]
-# Preserve offline replay for the pre-series schema 1 driver at 1f771df.
-# It used the same scheduler, validation, input and dependency digests.
+# The schema 1 drivers at 1f771df and 7fbcc69 both predate the Darwin
+# clock change. Keep their original backend pinned for offline replay.
+LEGACY_BACKEND = "544416083e94f7979e8fe031c243bf79fe0852068092090fe4e5997069c4f28c"
+SERIES_RUNNER = "7eb9b2da737372e2ae9953e121ba9d5235841493aaa09a7f6aac5b0eda0958a3"
 LEGACY_RUNNER = "ddeb6ebed0743ce112120845c389925620d74a0cc542ad18e9dd95a281f68e0f"
 GATES = {"max_p99_ms": ("scheduled", "p99_ms"), "max_p999_ms": ("scheduled", "p999_ms"),
          "max_dispatch_p99_ms": ("dispatch_lag", "p99_ms")}
@@ -237,6 +239,16 @@ def dependencies():
                                         ROOT / "tools/verify_store_api.py")}
 
 
+def matching_drivers(report):
+    expected = dependencies()
+    runner = report["runner_sha256"]
+    if runner in (LEGACY_RUNNER, SERIES_RUNNER):
+        expected["backend_soak.py"] = LEGACY_BACKEND
+    elif runner != digest(Path(__file__)):
+        return False
+    return report["drivers_sha256"] == expected
+
+
 def verify(report, project, compiler=None, *, require_checkpoint=False, database_dir=None):
     config = report["settings"]
     validate(config)
@@ -252,8 +264,7 @@ def verify(report, project, compiler=None, *, require_checkpoint=False, database
             "replay", "Checkpoint verification requires a traced maintenance run")
     rows = [Row(*r) for r in report["rows"]]
     require(report["schema"] == 1 and report["flags"] == FLAGS and report["columns"] == list(Row._fields)
-            and report["runner_sha256"] in (digest(Path(__file__)), LEGACY_RUNNER)
-            and report["drivers_sha256"] == dependencies() and
+            and matching_drivers(report) and
             report["sources_sha256"] == {k: digest(v) for k, v in sources(project).items()} and
             report["input_sha256"] == inputs(len(rows)) and
             all(re.fullmatch(r"[a-f0-9]{64}", report[k]) for k in ("compiler_sha256", "binary_sha256")) and

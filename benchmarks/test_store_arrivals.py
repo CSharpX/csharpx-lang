@@ -165,6 +165,23 @@ class Arrivals(unittest.TestCase):
         report["overlap_ns"]["checkpoint"] = [3]
         fixed.verify(report, project)
 
+    def test_reject_inverted_clock_samples_without_adjusting_them(self):
+        first, second = pair()
+        with self.assertRaisesRegex(backend.Failure, "Invalid request timestamps"):
+            fixed.summarize([first._replace(release_ns=11_852_002), second], settings())
+        with self.assertRaisesRegex(backend.Failure, "early dispatch"):
+            fixed.summarize([Row(0, second.release_ns + 1), second], settings())
+
+    def test_pin_historical_clock_to_its_original_runner(self):
+        report, project = sample()
+        old = {**report["drivers_sha256"], "backend_soak.py": fixed.LEGACY_BACKEND}
+        for runner in (fixed.LEGACY_RUNNER, fixed.SERIES_RUNNER):
+            fixed.verify({**report, "runner_sha256": runner, "drivers_sha256": old}, project)
+            with self.assertRaises(backend.Failure):
+                fixed.verify({**report, "runner_sha256": runner}, project)
+        with self.assertRaises(backend.Failure):
+            fixed.verify({**report, "drivers_sha256": old}, project)
+
     def test_offline_replay_rejects_modified_inputs_and_summaries(self):
         raw, project = sample()
         fixed.verify(raw, project)

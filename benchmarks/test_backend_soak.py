@@ -47,6 +47,15 @@ def sqlite_trace():
 
 
 class Validation(unittest.TestCase):
+    @unittest.skipUnless(soak.sys.platform == "darwin", "Darwin clock")
+    def test_trace_clock_includes_sleep_without_adjustments(self):
+        import time
+        before = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        tick = soak.trace_clock()
+        after = time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+        self.assertLessEqual(before, tick)
+        self.assertLessEqual(tick, after)
+
     def test_database_workspace_owns_only_its_child(self):
         with TemporaryDirectory() as directory:
             parent = Path(directory).resolve()

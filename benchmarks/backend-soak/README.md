@@ -235,8 +235,11 @@ Each paced server retains the 32 longest native calls of each SQL kind
 and emits them once at shutdown. The driver checks the process-wide
 statement counts against the verified workload, including warmup and the
 seed. The server and client share a monotonic clock on one host. Windows
-uses QueryPerformanceCounter and Python's `perf_counter_ns`. macOS and
-Linux use `CLOCK_MONOTONIC`. The driver requires the first BEGIN, write
+uses QueryPerformanceCounter and Python's `perf_counter_ns`. Linux uses
+`CLOCK_MONOTONIC`. On macOS both processes use `CLOCK_MONOTONIC_RAW`,
+which includes sleep and avoids clock adjustments. Rebuild the compiler
+before tracing with an updated driver. Combining different clock origins
+invalidates cross-process comparisons. The driver requires the first BEGIN, write
 and COMMIT to start inside the isolated seed request. A missing trace,
 clock mismatch or measured foreground call outside a window fails verification.
 The driver rejects overlapping writer transactions and accounts for the

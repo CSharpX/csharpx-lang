@@ -9,8 +9,10 @@ the slowest SQL calls stays enabled. Extra checkpoint maintenance, client
 and writer probes stay off. The writer still commits before publishing
 replies and groups at most 16 commands.
 
-Run from the repository root with an existing release compiler. Use
-Python 3.11 or newer on Windows. Choose a new output directory. The first
+Run from the repository root with a release compiler from the same
+checkout. On macOS, rebuild after updating the driver so both sides use
+[the same monotonic clock](../backend-soak/README.md#same-run-sqlite-timing).
+Use Python 3.11 or newer on Windows. Choose a new output directory. The first
 command takes at least six minutes. In PowerShell check `$LASTEXITCODE`
 after each invocation.
 
@@ -100,7 +102,10 @@ reply ownership and restart behavior. It cannot simulate a power failure.
 Keep the original directory unchanged. `plan.manifest` identifies the
 mode, order, series ID and runner digest. `results.manifest` adds each raw
 report's name, start time and SHA-256. Verify with the matching source
-revision and options. Pass `--compiler PATH` to check the original compiler.
+revision and options. Replay also recognizes the pinned 7fbcc69 plans
+and the 488b989 two-volume experiment with their original driver hashes.
+A mixed set of clock implementations or an inverted release and issue
+timestamp fails verification. Retain partial files and start a fresh series. Pass `--compiler PATH` to check the original compiler.
 Replay checks the sequence, non-overlapping request times, executable
 digest, placements, compiler, driver and settings. Directory arguments
 on replay check the redacted location. Drive letters can map to the same

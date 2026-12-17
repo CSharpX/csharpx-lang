@@ -128,6 +128,22 @@ class Series(unittest.TestCase):
                 with self.assertRaises(backend.Failure):
                     self.replay()
 
+    def test_series_must_use_the_matching_arrival_clock(self):
+        self.manifest["series_sha256"] = series.PRE_RAW_SERIES
+        plan = dict(self.manifest, reports=[])
+        (self.folder / "plan.manifest").write_text(json.dumps(plan), encoding="utf-8")
+        (self.folder / "results.manifest").write_text(json.dumps(self.manifest), encoding="utf-8")
+        with self.assertRaises(backend.Failure):
+            self.replay()
+        for entry in self.manifest["reports"]:
+            path = self.folder / (entry["name"] + ".json")
+            data = json.loads(path.read_bytes())
+            data["runner_sha256"] = series.fixed.SERIES_RUNNER
+            path.write_text(json.dumps(data), encoding="utf-8")
+            entry["sha256"] = digest(path)
+        (self.folder / "results.manifest").write_text(json.dumps(self.manifest), encoding="utf-8")
+        self.replay()
+
     def test_reject_omitted_or_mutated_trials(self):
         self.args.reverse = True
         with self.assertRaises(backend.Failure):

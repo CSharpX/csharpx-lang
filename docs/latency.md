@@ -503,8 +503,10 @@ production data to temporary storage to reproduce these results.
 
 In a [separate diagnostic run](https://github.com/CSharpX/csharpx-lang/actions/runs/49943628628),
 the reverse guest's third joint trial completed 1,177 requests in its worst
-three seconds. COMMIT occupied 2,975.54 ms, optional waits occupied zero
-and 73 of 74 groups were full. Only one group had more than 16 complete
+three seconds. The 75 COMMIT intervals that overlapped that window
+occupied 2,975.54 ms in total after clipping at both edges. The writer
+spent no time on optional waits. Of the 74 groups that started COMMIT
+inside the window, 73 were full. Only one group had more than 16 complete
 commands ready at its initial snapshot. These timings include possible
 descheduling. They support keeping the existing capacity until repeated
 traces demonstrate ready commands beyond the cap. They cannot identify

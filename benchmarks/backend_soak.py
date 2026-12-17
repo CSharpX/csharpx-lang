@@ -28,11 +28,11 @@ from verify_soak import EXE, MIB, STATS, resident_bytes
 from verify_store_api import client
 
 if sys.platform == "darwin":
-    # Match profile_now() exactly. mach_absolute_time has a different sleep
-    # policy from CLOCK_MONOTONIC. Windows perf_counter_ns uses QPC.
+    # Match profile_now() exactly, including elapsed time during system sleep.
+    # Python's mach_absolute_time clock has a different sleep policy.
     from functools import partial
-    from time import CLOCK_MONOTONIC, clock_gettime_ns
-    trace_clock = partial(clock_gettime_ns, CLOCK_MONOTONIC)
+    from time import CLOCK_MONOTONIC_RAW, clock_gettime_ns
+    trace_clock = partial(clock_gettime_ns, CLOCK_MONOTONIC_RAW)
 else:
     trace_clock = perf_counter_ns
 

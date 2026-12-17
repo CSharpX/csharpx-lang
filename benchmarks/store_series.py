@@ -20,6 +20,8 @@ MODES = ("repeat", "clients", "volume", "workers", "sweep", "smoke", "fewer-clie
 # The experimental two-volume driver at 488b989 called the long plan
 # "volume". Accept that pinned plan only during sustained-volume replay.
 LONG_RUNNER = "625f6352b82b62ad98939c360afc9ede89ccfd2bd141f1d73c80edbd26264b08"
+# At 7fbcc69 the same plans used the previous arrival clock.
+PRE_RAW_SERIES = "fbd168e5b3a569df2a3bda37db6459b816ed2c24aa33827bec34c2d029a3b511"
 SWEEP = (400, 600, 800, 1000, 1100, 1200, 1300, 1500, 2000)
 
 
@@ -131,7 +133,9 @@ def replay(args):
     entries = end["reports"]
     legacy = (args.mode == "sustained-volume" and start["mode"] == "volume"
               and start["series_sha256"] == LONG_RUNNER)
-    original = (start["mode"] == args.mode and start["series_sha256"] == digest(Path(__file__)) and
+    old_clock = legacy or start["series_sha256"] == PRE_RAW_SERIES
+    runner = fixed.SERIES_RUNNER if old_clock else digest(Path(fixed.__file__))
+    original = (start["mode"] == args.mode and start["series_sha256"] in (digest(Path(__file__)), PRE_RAW_SERIES) and
                 (args.mode not in SUSTAINED or start.get("analyzer_sha256") == digest(Path(tail.__file__))))
     require(dict(end, reports=[]) == start and start["schema"] == 1 and
             (original or legacy) and start["reverse"] is args.reverse,
@@ -158,7 +162,7 @@ def replay(args):
         if first is None:
             first = meta
         seed_start, seed_end = r["seed_ns"]
-        require(r["settings"] == settings and r["runner_sha256"] == digest(Path(fixed.__file__))
+        require(r["settings"] == settings and r["runner_sha256"] == runner
                 and first == meta and last_ns < seed_start <= seed_end <= r["epoch_ns"],
                 "series", "Incompatible binary, driver, parameters or time range")
         last_ns = r["epoch_ns"] + max(release if end is None else end

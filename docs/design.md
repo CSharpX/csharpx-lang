@@ -116,8 +116,9 @@ A cancellation source owns a read-only token field. Capturing a source recreates
 
 Each cancellable delay registers one monotonic deadline. Its job holds the token wrapper alive on its suspended heap. Under the pool lock, registration rechecks the flag to catch cancellation during suspension. Expiration and cancellation remove the job from both the token list and the indexed timer heap before a worker can resume it. Canceling a token with `k` timers among `n` total timers costs `O(k log n)` without scanning unrelated jobs. The scheduler only manipulates native metadata. The resumed coroutine checks the flag and raises any cancellation on its own heap.
 
-The timer heap stores nanosecond deadlines from `CLOCK_MONOTONIC` on Unix
-or a scaled performance counter on Windows. On Windows a lazy waiter
+The timer heap uses the same nanosecond clock as `Stopwatch` and native traces.
+The clock is `CLOCK_MONOTONIC_RAW` on macOS, `CLOCK_MONOTONIC` on Linux
+and a scaled performance counter on Windows. On Windows a lazy waiter
 arms one relative timer for the earliest deadline. It holds the pool lock
 while rechecking time, moving expired jobs to the queue and arming the
 next deadline. Removing cancellable timers also updates the next wakeup.

@@ -1,7 +1,7 @@
 // CSharpX native runtime. Generated LLVM uses opaque pointers and i32 flags.
 // Each native thread owns a non-moving heap and its own exception state.
-// Darwin hides SO_NOSIGPIPE when only POSIX APIs are selected.
-#if defined(__APPLE__) && defined(CSXX_LISTENER) && !defined(_DARWIN_C_SOURCE)
+// Darwin hides CLOCK_MONOTONIC_RAW and SO_NOSIGPIPE in POSIX-only builds.
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
 // glibc exposes pthread_cond_clockwait with GNU extensions enabled.
@@ -224,7 +224,13 @@ static uint64_t profile_now(void) {
     return t / hz * 1000000000u + (t % hz) * 1000000000u / hz;
 #else
     struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) FAIL("cannot read monotonic clock");
+#ifdef __APPLE__
+    // Include sleep without clock adjustments. Match the StoreApi trace driver.
+    const clockid_t clock_id = CLOCK_MONOTONIC_RAW;
+#else
+    const clockid_t clock_id = CLOCK_MONOTONIC;
+#endif
+    if (clock_gettime(clock_id, &now)) FAIL("cannot read monotonic clock");
     return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
 #endif
 }

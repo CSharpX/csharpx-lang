@@ -1,4 +1,4 @@
-name: Windows fixed binary diagnostics
+name: Windows writer timelines and control trials
 on:
   push:
     branches: [codex/write-trials]
@@ -37,29 +37,64 @@ jobs:
         run: |
           cargo +stable build --locked --release
           python -B benchmarks/test_store_arrivals.py
-      - name: Run repeated loads and isolate drive, clients and arrival rate
+
+      - name: Validate the disconnected writer and the client
         run: |
-          for mode in repeat volume clients sweep; do
-            run=(python -Bu benchmarks/store_series.py --compiler target/release/csxx.exe --mode "$mode" --allow-drops)
-            if [[ "${{ matrix.order }}" == reverse ]]; then run+=(--reverse); fi
-            if [[ "$mode" == volume ]]; then run+=(--alternate-dir "$RUNNER_TEMP"); fi
-            "${run[@]}" --output "target/results/$mode"
-            "${run[@]}" --verify "target/results/$mode"
+          python -B benchmarks/test_store_client_probe.py
+          python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe
+          python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP"
+      - name: Calibrate loopback separately from native work
+        run: |
+          for n in 32 64; do
+            fixture=(python -B benchmarks/store_client_probe.py --calibrate --rate 1200 --seconds 15 --clients "$n" --backlog 1200 --allow-drops)
+            "${fixture[@]}" --output "target/results/cal-$n.json"
+            "${fixture[@]}" --verify "target/results/cal-$n.json"
           done
+      - name: Compare disabled, client, writer and joint instrumentation
+        run: |
+          set -e
+          for n in 1 2 3 4; do
+            modes=(plain client both writer)
+            if [[ "$n" == 2 || "$n" == 4 ]]; then modes=(writer both client plain); fi
+            if [[ "${{ matrix.order }}" == reverse ]]; then modes=("${modes[3]}" "${modes[2]}" "${modes[1]}" "${modes[0]}"); fi
+            for arm in "${modes[@]}"; do
+              name="$arm-$n"
+              path="target/results/$name"
+              options=()
+              driver=benchmarks/store_arrivals.py
+              if [[ "$arm" == client ]]; then driver=benchmarks/store_client_probe.py; fi
+              if [[ "$arm" == writer || "$arm" == both ]]; then
+                driver=benchmarks/store_writer_probe.py
+                options+=(--run-id "$name")
+              fi
+              if [[ "$arm" == client || "$arm" == both ]]; then options+=(--client-sidecar "$path.client.json"); fi
+              load=(python -Bu "$driver" "${options[@]}" --compiler target/release/csxx.exe --rate 1200 --seconds 15 --clients 32 --slots 64 --workers 4 --backlog 1200 --sqlite-tail --allow-drops)
+              echo "$name"
+              "${load[@]}" --output "$path.json"
+              "${load[@]}" --verify "$path.json"
+            done
+          done
+      - name: Record an independent uninstrumented two-minute probe
+        run: |
+          load=(python -Bu benchmarks/store_arrivals.py --compiler target/release/csxx.exe --rate 1200 --seconds 120 --clients 32 --slots 64 --workers 4 --backlog 1200 --sqlite-tail --allow-drops)
+          "${load[@]}" --output target/results/extended.json
+          "${load[@]}" --verify target/results/extended.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: aa-${{ matrix.order }}
+          name: probes-${{ matrix.order }}
           path: target/results/
           if-no-files-found: error
-      - name: Flag all incomplete overload probes
+      - name: Flag incomplete or over-budget diagnostic loads
         run: |
           python - <<'PY'
           import json,pathlib
-          files=list(pathlib.Path("target/results").glob("*/*.json"))
-          assert len(files)==50
+          files=[p for p in pathlib.Path("target/results").glob("*.json") if len(p.suffixes)==1]
+          assert len(files)==19
           for path in files:
               d=json.loads(path.read_bytes())
-              if not d["complete"]:
-                  print(f"::warning::{path.parent.name}/{path.name} incomplete, dropped {d['summary']['dropped']}")
+              if d["summary"]["dropped"]:
+                  print(f"::warning::{path.name} incomplete, dropped {d['summary']['dropped']}")
+              elif d["summary"]["scheduled"]["p999_ms"] > 150:
+                  print(f"::warning::{path.name} above 150 ms P99.9")
           PY

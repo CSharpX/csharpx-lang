@@ -1,0 +1,28 @@
+using System;
+using System.Data.Sqlite;
+using System.Threading.Channels;
+
+// Preload complete triples. The writer never waits for a producer or
+// shares its managed heap with the input generator.
+int count = int.Parse(args[0]);
+string path = "notes.db";
+using var db = new SqliteConnection(path);
+Notes.Initialize(db);
+string wide = "雪🚀";
+for (int i = 0; i < 9; i++) wide = wide + wide;
+string[] samples = { wide, "x", "O'Reilly \"quoted\" \\", "e\u0301 Ω", "a\0b" };
+var commands = Channel.CreateBounded<string>(count * 3);
+var replies = Channel.CreateBounded<long>(count);
+for (int i = 0; i < count; i++)
+{
+    string text = $"{i}:" + samples[i % samples.Length];
+    if (!commands.Writer.TryWrite(null) || !commands.Writer.TryWrite(text) ||
+        !commands.Writer.TryWrite(null)) return 1;
+}
+commands.Writer.Complete();
+await Notes.ProcessAsync(path, commands.Reader, replies.Writer, false, false);
+for (int i = 1; i <= count; i++)
+    if (!replies.Reader.TryRead(out var id) || id != i) return 2;
+if (await replies.Reader.WaitToReadAsync()) return 3;
+Console.WriteLine("insert OK");
+return 0;

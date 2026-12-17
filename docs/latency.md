@@ -4,7 +4,9 @@
 
 See the [Windows 11 measurements](windows-store-0291.md) for the first
 comparison on a physical NVMe drive using the explicit synchronization
-minimum. The default wait rule remains in place.
+minimum. Both policies missed the fixed-rate gate. The default wait
+rule remains in place. An independent [writer allocation experiment](../benchmarks/store-arrivals/insert-buffer)
+measures the cost of binding one INSERT argument.
 
 The historical Windows measurements below predate the explicit FULL
 minimum in [StoreApi](../examples/StoreApi/README.md). They used system

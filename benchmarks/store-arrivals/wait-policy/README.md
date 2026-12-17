@@ -43,7 +43,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath $cc
 if ($LASTEXITCODE -ne 0) { throw "Check the toolchain" }
 ~~~
 
-The original control input digest printed by staging was
+For the original control inputs, staging prints
 `45620538d5618a2d960b378ae85fb8111b1a0879a66feb071729a59fa45acabc`.
 Compare the compiler hash with the [evidence identifiers](../../../docs/windows-store-0291.md#evidence-identifiers).
 Record any differences as a new configuration. The stage helper checks the

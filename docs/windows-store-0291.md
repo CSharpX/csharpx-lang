@@ -75,6 +75,123 @@ budget. No measured request exceeded 100 ms. Pacing can stretch when a
 wave runs late. This test cannot establish fixed-rate capacity, long-term
 memory stability or physical power-loss recovery.
 
+## Fixed-rate writes
+
+**Neither wait policy passed the predeclared acceptance criteria.** Keep
+the default. The experimental policy failed three high-rate trials and the
+low-rate P99.9 guard. Its lower pooled high-rate P99.9 hides a worse
+single trial and does not justify switching.
+
+Each trial used a new database, 32 clients, 64 slots, four workers, a
+one-second backlog and 120 seconds of scheduled arrivals. The order was
+fixed before collection. Both arms together completed and verified
+2,688,000 measured writes with no drops or request faults. Timings are
+milliseconds from the planned arrival, including any dispatch delay.
+The pooled columns use individual latencies, with one rank per arm and
+rate. Worst columns are separate per-metric maxima across trials.
+
+| Arm | Offered/s | Completed | Pooled P99 | Pooled P99.9 | Worst P99 | Worst P99.9 | Worst dispatch P99 | Max Q | Passed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 1,200 | 1,152,000 | 8.921 | 81.151 | 10.504 | 236.929 | 1.112 | 361 | 4/8 |
+| B | 1,200 | 1,152,000 | 8.629 | 60.245 | 10.226 | 257.761 | 1.110 | 390 | 5/8 |
+| A | 400 | 192,000 | 7.844 | 28.237 | 8.791 | 110.668 | 1.001 | 56 | 4/4 |
+| B | 400 | 192,000 | 8.547 | 123.194 | 10.312 | 244.469 | 1.320 | 108 | 4/4 |
+
+At 1,200/s every trial sustained at least 1,199.92 completed writes/s.
+All met the P99 (100 ms), dispatch P99 (75 ms) and recovery budgets.
+Seven exceeded the 120-request pending queue limit. Three of those also
+exceeded 150 ms at P99.9. In each of the three, the queue exceeded 60
+at the end of three consecutive 100 ms windows. The first trigger times
+were 86.1 s in trial 04, 12.4 s in 06 and 45.8 s in 08. Recovery from
+each qualifying peak to the start of a full second at or below 12 took
+at most 101 ms. These were short, severe stalls.
+
+At 400/s the per-trial check requires completion and correctness. The
+separate pooled comparison limits both increases to 10%. B increased
+P99 by 8.96% and P99.9 by **336.29%**. Four pairs are too few to
+attribute these extremes to the wait rule. No timing limit was relaxed.
+
+### Per-trial results
+
+The last number of each trial name is its rate. Q counts released
+requests waiting to be issued. The peak time is relative to the
+scheduled start of that trial. The worst three-second window counts
+completed writes by actual completion time.
+
+| Trial | Goodput/s | P99 | P99.9 | Dispatch P99 | Peak Q | Peak at (s) | Worst 3 s (writes/s) | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 01-A-1200 | 1199.94 | 8.116 | 31.286 | 1.065 | 89 | 102.841 | 1169.00 | ok |
+| 02-B-1200 | 1199.94 | 8.985 | 63.887 | 1.063 | 137 | 79.978 | 1145.33 | over_budget |
+| 03-B-1200 | 1199.95 | 7.893 | 25.797 | 1.042 | 67 | 64.854 | 1177.00 | ok |
+| 04-A-1200 | 1199.95 | 10.504 | 236.929 | 1.112 | 361 | 86.100 | 1071.00 | over_budget |
+| 05-B-1200 | 1199.95 | 8.278 | 27.905 | 1.053 | 86 | 102.779 | 1170.33 | ok |
+| 06-A-1200 | 1199.96 | 9.540 | 182.067 | 1.086 | 296 | 12.364 | 1093.00 | over_budget |
+| 07-A-1200 | 1199.93 | 8.430 | 30.564 | 1.053 | 77 | 102.757 | 1173.67 | ok |
+| 08-B-1200 | 1199.96 | 10.226 | 257.761 | 1.110 | 390 | 45.798 | 1061.33 | over_budget |
+| 09-A-400 | 399.99 | 8.791 | 110.668 | 1.001 | 56 | 29.058 | 371.67 | ok |
+| 10-B-400 | 399.99 | 8.471 | 244.469 | 0.978 | 108 | 83.018 | 354.00 | ok |
+| 11-B-400 | 400.00 | 8.224 | 110.514 | 0.978 | 55 | 23.058 | 371.33 | ok |
+| 12-A-400 | 399.99 | 7.729 | 21.176 | 0.950 | 10 | 19.970 | 387.00 | ok |
+| 13-B-1200 | 1199.94 | 9.182 | 127.203 | 1.069 | 229 | 76.841 | 1115.33 | over_budget |
+| 14-A-1200 | 1199.95 | 8.792 | 121.747 | 1.064 | 225 | 69.449 | 1116.00 | over_budget |
+| 15-A-1200 | 1199.94 | 8.256 | 26.761 | 1.045 | 75 | 102.734 | 1174.00 | ok |
+| 16-B-1200 | 1199.94 | 8.352 | 31.291 | 1.049 | 71 | 102.825 | 1175.67 | ok |
+| 17-A-1200 | 1199.96 | 9.915 | 87.905 | 1.091 | 127 | 46.247 | 1148.00 | over_budget |
+| 18-B-1200 | 1199.94 | 8.305 | 31.050 | 1.049 | 87 | 102.788 | 1169.67 | ok |
+| 19-B-1200 | 1199.97 | 8.331 | 29.296 | 1.048 | 82 | 102.814 | 1172.33 | ok |
+| 20-A-1200 | 1199.93 | 8.173 | 25.239 | 1.040 | 62 | 64.821 | 1179.00 | ok |
+| 21-B-400 | 399.99 | 7.796 | 15.433 | 0.994 | 4 | 89.649 | 389.33 | ok |
+| 22-A-400 | 399.99 | 7.670 | 13.338 | 0.975 | 10 | 80.538 | 395.67 | ok |
+| 23-A-400 | 399.99 | 7.541 | 13.245 | 0.971 | 10 | 80.507 | 396.00 | ok |
+| 24-B-400 | 399.99 | 10.312 | 123.112 | 1.320 | 54 | 12.531 | 372.00 | ok |
+
+### What happened near the peaks
+
+For the seven high-rate misses and the largest low-rate queue, compare
+the longest recorded SQLite COMMIT with the peak. The gap is the time
+of the peak minus the end of that call. The completion column counts
+all HTTP completions during the call, including replies from earlier
+transactions. The last column measures the start of sustained recovery
+from the queue peak. The clocks share the Windows performance counter.
+
+| Trial | COMMIT start (s) | Duration (ms) | Batch | Completions | Gap (ms) | Recovery (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 02-B-1200 | 79.841 | 137.120 | 3 | 4 | +0.137 | 26.033 |
+| 04-A-1200 | 85.774 | 322.268 | 4 | 2 | +4.317 | 85.747 |
+| 06-A-1200 | 12.094 | 268.541 | 4 | 4 | +0.622 | 71.962 |
+| 08-B-1200 | 45.451 | 347.191 | 3 | 3 | +0.486 | 99.342 |
+| 10-B-400 | 82.670 | 343.761 | 1 | 1 | +4.230 | 23.333 |
+| 13-B-1200 | 76.624 | 213.218 | 3 | 4 | +3.719 | 52.374 |
+| 14-A-1200 | 69.237 | 211.101 | 3 | 3 | +0.326 | 53.925 |
+| 17-A-1200 | 47.283 | 10.798 | 5 | 3 | -1046.042 | 100.885 |
+
+Six of the seven high-rate queue peaks fell within 4.4 ms after the
+longest recorded COMMIT. Those calls took 137–347 ms and covered just
+three or four inserts each. Enlarging the batch cap would not let the
+writer accept more work inside one of those calls. The trace records
+elapsed time in SQLite and cannot isolate device, checkpoint, process
+scheduling or other host activity.
+
+Trial 17 needs a different explanation. At 46.0–46.1 seconds the
+generator released 119 requests and clients issued and completed 38.
+Near the peak at 46.247 s, both issue and completion streams had a gap
+of about 51 ms. The longest COMMIT in the entire trial was 10.8 ms.
+The existing trace cannot assign that gap to one component.
+
+The [allocation experiment](../benchmarks/store-arrivals/insert-buffer)
+measures a separate change. Its memory counts have no bearing on these
+latency results.
+
+### Hosted runner comparison
+
+[CI 50168087725](https://github.com/CSharpX/csharpx-lang/actions/runs/50168087725)
+passed its correctness and replay checks. Its Windows runner compared
+the 0.28 application with the default development application in 15 s
+probes at 1,200/s. Candidate P99/P99.9 was 442.57/531.37 ms and
+586.36/666.21 ms. Both applications had long queues. The hosted CRUD
+comparison met the 10% guard. These jobs use a different host, baseline,
+compiler and duration. Exclude them from the physical-volume series.
+
 ## Evidence identifiers
 
 SHA-256 digests identify the original private files for later replay.
@@ -87,3 +204,5 @@ They do not authenticate the hardware or substitute for a fresh run.
 | Paired CRUD, 8 clients | `8630cc959ad8de8599f4070d28ca00d57e2c88d73eba093f4cb6020e3f186165` |
 | Paired CRUD, 32 clients | `556dd3181b620715d60f5957081bb76705d80387eb2a05e91d4cd81780fc7113` |
 | Paced run, A | `9219a95fb1bea956ab9384140d874fa43a65befb3aef9df8c67e04f5866898b0` |
+| Fixed-rate results manifest | `8cf3b7e874d06d003ca7d1dcedeb6a0fc051e4e60c6ea680729af9486b6cdfcc` |
+| Fixed-rate verdict | `0de6ec7e5ca5daae953ed3067cc74c9783c30825185b56fec81a5d8e3c0dac1d` |

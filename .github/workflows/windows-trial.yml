@@ -1,4 +1,4 @@
-name: Windows sustained same-binary volume comparison
+name: Windows half-hour GC and restart checks on two volumes
 on:
   push:
     branches: [codex/write-trials]
@@ -7,11 +7,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2025
-    timeout-minutes: 105
-    strategy:
-      fail-fast: false
-      matrix:
-        order: [forward, reverse]
+    timeout-minutes: 190
     defaults:
       run:
         shell: bash
@@ -40,29 +36,30 @@ jobs:
 
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP"
-      - name: Alternate two-minute windows across both guest volumes
+
+      - name: Run both GC modes against private databases in the job directory
         run: |
-          run=(python -Bu benchmarks/store_series.py --compiler target/release/csxx.exe --mode volume --alternate-dir "$RUNNER_TEMP" --allow-drops)
-          if [[ "${{ matrix.order }}" == reverse ]]; then run+=(--reverse); fi
-          "${run[@]}" --output target/results/volume
-          "${run[@]}" --verify target/results/volume
-      - name: Reopen each volume in both GC modes
+          python -Bu benchmarks/backend_soak.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP" --gc both --seconds 1800 --deadline-seconds 2700 --max-wal-mib 32 --sqlite-tail --output target/results/recovery-B.json --progress target/results/b-progress.json
+      - name: Run both GC modes in the default SQLite directory
+        if: always()
         run: |
-          for placement in A B; do
-            opts=()
-            if [[ "$placement" == B ]]; then opts+=(--database-dir "$RUNNER_TEMP"); fi
-            python -Bu benchmarks/backend_soak.py --compiler target/release/csxx.exe "${opts[@]}" --gc both --seconds 120 --sqlite-tail --max-wal-mib 32 --output "target/results/recovery-$placement.json"
-          done
+          python -Bu benchmarks/backend_soak.py --compiler target/release/csxx.exe --gc both --seconds 1800 --deadline-seconds 2700 --max-wal-mib 32 --sqlite-tail --output target/results/recovery-A.json --progress target/results/a-progress.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: long-${{ matrix.order }}
+          name: recovery-duration
           path: target/results/
           if-no-files-found: error
-      - name: Report each 1200/s budget miss
+      - name: Require complete accounting and process restarts
         run: |
-          for report in target/results/volume/*-1200.json; do
-            if ! python -B benchmarks/analyze_store_tail.py "$report" --gate-1200; then
-              echo "::warning::$report failed single-trial performance acceptance."
-            fi
-          done
+          python -B - <<'PY'
+          import json, pathlib
+          for label in ('A', 'B'):
+              result = json.loads(pathlib.Path(f'target/results/recovery-{label}.json').read_bytes())
+              assert result["verified"] and result["database_location"]["custom"] == (label=="B")
+              assert [r['mode'] for r in result['runs']] == ['normal','stress']
+              for r in result["runs"]:
+                  assert r["load"]["requests"]==1188000 and r["load"]["writes"]["requests"]==450000
+                  assert r["sqlite"]["integrity"]=="ok" and r["restart"]["drained_requests"]==2
+                  print(label,r["mode"],r["load"]["writes"]["p999_us"],r["disk"],r["memory"])
+          PY

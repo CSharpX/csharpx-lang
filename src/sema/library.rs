@@ -58,6 +58,53 @@ impl Checker<'_> {
         };
         let string = Type::String;
         let handle = || Type::Class(LISTENER_HANDLE.into());
+        if name == "#formatInteger"
+            && let [value, format] = args
+        {
+            let receiver = self.expr(value)?;
+            ensure!(
+                receiver.ty.integral(),
+                "{loc}: error CSXX2007: interpolation format requires an integer, found '{}'",
+                receiver.ty
+            );
+            return self
+                .invoke(
+                    loc,
+                    receiver,
+                    "ToString",
+                    std::slice::from_ref(format),
+                    false,
+                    None,
+                )
+                .map(Some);
+        }
+        if name == "#align"
+            && let [value, width] = args
+        {
+            let value = self.expr(value)?;
+            ensure!(
+                value.ty.printable(),
+                "{loc}: error CSXX2007: cannot interpolate a value of type '{}'",
+                value.ty
+            );
+            let width = self.expr(width)?;
+            let (Int | Byte, E::Const(width)) = (width.ty, width.kind) else {
+                bail!("{loc}: error CSXX2009: interpolation alignment must be a constant int");
+            };
+            ensure!(
+                (-32767..=32767).contains(&width),
+                "{loc}: error CSXX2009: interpolation alignment must be between -32767 and 32767"
+            );
+            let op = if width == 0 {
+                B::ScalarText
+            } else {
+                B::Align(width as i32)
+            };
+            return Ok(Some(Expr {
+                ty: string,
+                kind: E::Builtin(op, vec![value]),
+            }));
+        }
         if name == "#recordHash" {
             return self.intrinsic(loc, "Hash", args).map(Some);
         }

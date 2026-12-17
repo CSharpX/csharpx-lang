@@ -1,0 +1,2 @@
+int width = 5;
+System.Console.WriteLine($"{42,width}");

@@ -1,0 +1,7 @@
+Output.Choose(out _);
+
+static class Output
+{
+    public static void Choose(out int value) { value = 1; }
+    public static void Choose(out long value) { value = 2; }
+}

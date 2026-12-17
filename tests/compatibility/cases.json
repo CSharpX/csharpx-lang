@@ -1,6 +1,12 @@
 {
   "match": {
+    "pair_unpack": { "stdout": "40\nWest7\nWest 07\n8\n2\n2\n" },
+    "struct_with": { "stdout": "1 mutated 7 4\nupdated 7 8\nTrue\n" },
     "record": { "stdout": "Ada\n" },
+    "required_member": { "stdout": "1\nBox3\n2\n3\nready\n" },
+    "deconstruct_record": { "stdout": "1 low 3\n2 high 7\nlow5\nlow10\n8\nlow5\n" },
+    "deconstruct_loop": { "stdout": "North2\nWest4\n6\n-1\nNorth2\n4\n" },
+    "deconstruct_method": { "stdout": "1\n2\n18\n" },
     "record_generic_identity": { "stdout": "True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n" },
     "record_copy": { "stdout": "1\nNote { Text = before, Revision = 1, Id = 9 }\nNote { Text = after2, Revision = 1, Id = 9 }\nTrue\n3\nnull\n3\n" },
     "record_init": { "stdout": "ctor\nfirst1\nsecond2\nnew\n7\n" },
@@ -123,6 +129,8 @@
     "nullable": { "stdout": "-1\nmissing\n1:first\n9\nJames\n0\nTrue\n" },
     "conditional_assignment": { "stdout": "7\n" },
     "interpolation": { "stdout": "{3}:45:6\n0\n2\n4\nC:\\tmp\\6 \"ok\" {tag}\nrow\nn=12\n6\n0\n" },
+    "interpolation_align": { "stdout": "[Io    |   7|8]\n[  🚀][é  ][long]\n[   ][  True][-42 ]\n{  8}\n[  Io ][ 1.25]\n" },
+    "interpolation_format": { "stdout": "[  0000002A][0043  ]/44\nFFFFFFFF ffffffffffffffff 0a 0\n4294967295 FFFFFFFFFFFFFFFF\n{  -00042} 0 42 42\n[00ff][FFFFFFFF][-002147483648]\n" },
     "evaluation": { "stdout": "11\nFalse\n2\n-2147483648\n1\n" },
     "entry": {
       "args": ["batch one", "--literal"],
@@ -139,10 +147,29 @@
     "runtime_faults": { "stdout": "1\n1\narithmetic\ncleanup\nformat\noverflow\nnull\nrange\nmissing\nkey\nTrue\n42\n" },
     "tasks": { "stdout": "42\n10\nworker failed\n" },
     "task_lambda": { "stdout": "42\n42\n" },
-    "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" }
+    "cancellation": { "stdout": "False\nTrue\nTrue\ndelay canceled\ntoken canceled\nsystem cancellation\n" },
+    "generic_equality_mixed": { "stdout": "False\nTrue\nFalse\nTrue\nFalse\nTrue\nFalse\nTrue\nTrue\nFalse\n" },
+    "generic_equality_null": { "stdout": "False\nFalse\nTrue\nFalse\nTrue\nFalse\n6\nTrue\nFalse\nTrue\nFalse\n" },
+    "out_discard_binding": { "stdout": "7\n7\n7\nTrue\n41\nTrue\nTrue\n41\n8\nhello\n9\n9\n7\n" },
+    "out_discard_inference": { "stdout": "False\nTrue\n42\nvalue\nint\nstring\n" },
+    "json_record_roundtrip": { "stdout": "{\"Id\":7,\"Account\":4294967296,\"Name\":\"Ada\",\"Amount\":2.5,\"Paid\":true,\"Note\":null}\nAda\nTrue\nTrue\nnull\nnull\nTrue\n" },
+    "json_record_properties": { "stdout": "3\nlast\nFalse\nTrue\nTrue\n6\n" }
   },
   "reject": {
+    "pair_unpack_arity": { "roslyn": "CS1501", "csxx": "CSXX2008" },
+    "pair_unpack_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
+    "struct_with_duplicate": { "roslyn": "CS1912", "csxx": "CSXX2002" },
+    "struct_with_unassigned": { "roslyn": "CS0165", "csxx": "CSXX2021" },
+    "struct_with_readonly": { "roslyn": "CS0200", "csxx": "CSXX2017" },
     "record_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
+    "required_missing": { "roslyn": "CS9035", "csxx": "CSXX2017" },
+    "required_inherited": { "roslyn": "CS9035", "csxx": "CSXX2017" },
+    "required_readonly": { "roslyn": "CS9034", "csxx": "CSXX2017" },
+    "required_private": { "roslyn": "CS9032", "csxx": "CSXX2017" },
+    "required_new": { "roslyn": "CS9040", "csxx": "CSXX2014" },
+    "deconstruct_write": { "roslyn": "CS1656", "csxx": "CSXX2010" },
+    "deconstruct_type": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "deconstruct_duplicate": { "roslyn": "CS0128", "csxx": "CSXX2002" },
     "record_generic_unconstrained": { "roslyn": "CS0019", "csxx": "CSXX2007" },
     "record_init_write": { "roslyn": "CS8852", "csxx": "CSXX2017" },
     "record_copy_target": { "roslyn": "CS8858", "csxx": "CSXX2017" },
@@ -180,6 +207,8 @@
     "readonly_capture": { "roslyn": "CS8175", "csxx": "CSXX2028" },
     "readonly_field": { "roslyn": "CS8345", "csxx": "CSXX2028" },
     "numeric_int_constant": { "roslyn": "CS0220", "csxx": "CSXX2009" },
+    "interpolation_align_variable": { "roslyn": "CS0150", "csxx": "CSXX2009" },
+    "interpolation_format_empty": { "roslyn": "CS8089", "csxx": "CSXX1001" },
     "numeric_long_constant": { "roslyn": "CS0220", "csxx": "CSXX2009" },
     "numeric_byte_implicit": { "roslyn": "CS0031", "csxx": "CSXX2009" },
     "numeric_byte_cast": { "roslyn": "CS0221", "csxx": "CSXX2009" },
@@ -227,9 +256,20 @@
     "narrowing": { "roslyn": "CS0266", "csxx": "CSXX2003" },
     "overflow": { "roslyn": "CS0220", "csxx": "CSXX2009" },
     "foreach_write": { "roslyn": "CS1656", "csxx": "CSXX2010" },
-    "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" }
+    "sync_await": { "roslyn": "CS4033", "csxx": "CSXX2024" },
+    "generic_equality_interface": { "roslyn": "CS0019", "csxx": "CSXX2007" },
+    "generic_equality_struct_null": { "roslyn": "CS0019", "csxx": "CSXX2007" },
+    "generic_equality_unrelated": { "roslyn": "CS0019", "csxx": "CSXX2007" },
+    "generic_equality_indirect": { "roslyn": "CS0019", "csxx": "CSXX2007" },
+    "out_discard_ambiguous": { "roslyn": "CS0121", "csxx": "CSXX2008" },
+    "out_discard_unbound": { "roslyn": "CS0411", "csxx": "CSXX2014" },
+    "out_discard_escaped": { "roslyn": "CS0103", "csxx": "CSXX2005" },
+    "out_discard_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
+    "json_record_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
+    "json_record_result": { "roslyn": "CS0029", "csxx": "CSXX2003" }
   },
   "unsupported": {
+    "interpolation_format_number": { "stdout": "1,234.00\n", "csxx": "CSXX1002" },
     "blocking_wait": { "stdout": "42\n", "csxx": "CSXX2008" }
   }
 }

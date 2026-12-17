@@ -14,6 +14,7 @@ struct Modifiers {
     dispatch: Dispatch,
     external: bool,
     readonly: bool,
+    required: bool,
 }
 
 pub(super) struct TypeHeader<'t> {
@@ -86,6 +87,12 @@ impl Reader<'_> {
                 }
                 "readonly" if kind == "field_declaration" && !flags.readonly => {
                     flags.readonly = true
+                }
+                "required"
+                    if matches!(kind, "property_declaration" | "field_declaration")
+                        && !flags.required =>
+                {
+                    flags.required = true
                 }
                 "public" if access.is_none() => access = Some(Access::Public),
                 "internal" if access.is_none() => access = Some(Access::Internal),
@@ -332,6 +339,14 @@ impl Reader<'_> {
                 _ => return Err(self.unsupported(member)),
             }
         }
+        for field in fields.iter().filter(|field| field.required) {
+            ensure!(
+                field.access == Access::Public
+                    && matches!(field.setter, Setter::Public | Setter::Init),
+                "{}: error CSXX2017: a required member must be a public writable field or a public property with set or init",
+                field.loc
+            );
+        }
         Ok(Class {
             delegate: false,
             record: false,
@@ -384,6 +399,7 @@ impl Reader<'_> {
                 ty: ty.clone(),
                 access: flags.access,
                 property: false,
+                required: flags.required,
                 setter: flags.setter(),
             });
         }
@@ -433,6 +449,7 @@ impl Reader<'_> {
             ty: self.ty(*ty, false)?,
             access: flags.access,
             property: true,
+            required: flags.required,
             setter: setter.unwrap_or(Setter::Constructor),
         })
     }
@@ -680,7 +697,9 @@ impl Reader<'_> {
 }
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Access, Dispatch, ExprKind as E, File, Setter, StmtKind as S, Type};
+    use crate::ast::{
+        Access, Dispatch, ExprKind as E, File, Qualifier, Setter, StmtKind as S, Type,
+    };
     use crate::parser::parse;
     use std::path::Path;
 
@@ -959,6 +978,27 @@ mod tests {
     }
 
     #[test]
+    fn out_discard_spelling_survives_identifier_normalization() {
+        let file = read("F(out _, out var _, out int _, out @_, out var @_, ref _);").unwrap();
+        let S::Expr(call) = &file.top_level[0].kind else {
+            panic!()
+        };
+        let E::Call(_, args) = &call.kind else {
+            panic!()
+        };
+        assert!(
+            args[..3]
+                .iter()
+                .all(|arg| matches!(arg.qualifier, Some(Qualifier::OutDiscard)))
+        );
+        assert!(args[3..].iter().all(|arg| arg.qualifier.is_none()));
+        assert!(matches!(args[0].kind, E::ByRef(_, true)));
+        assert!(matches!(&args[1].kind, E::OutVar(None, name) if name != "_"));
+        assert!(matches!(&args[2].kind, E::OutVar(Some(Type::Int), name) if name != "_"));
+        assert!(matches!(&args[4].kind, E::OutVar(None, name) if name == "_"));
+    }
+
+    #[test]
     fn generic_calls_on_computed_receivers() {
         let file = read("new C().Get<int>();").unwrap();
         let S::Expr(call) = &file.top_level[0].kind else {
@@ -988,8 +1028,6 @@ mod tests {
             "class C { public void F(ref int a = 1) {} }",
             "var obj = base;",
             "var item = base[1];",
-            "F(out _);",
-            "F(out var _);",
             "F(out 1);",
             "F(ref int x);",
             "unsafe { int* p; }",

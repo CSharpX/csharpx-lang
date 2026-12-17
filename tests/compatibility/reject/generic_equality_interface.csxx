@@ -1,0 +1,9 @@
+var item = new Item();
+var same = Check.Same(item, item);
+
+interface ITag { }
+class Item : ITag { }
+static class Check
+{
+    public static bool Same<T>(T left, T right) where T : ITag => left == right;
+}

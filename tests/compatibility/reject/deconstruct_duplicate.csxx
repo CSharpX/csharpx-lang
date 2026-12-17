@@ -1,0 +1,2 @@
+var (x, x) = new Point(1, 2);
+record Point(int X, int Y);

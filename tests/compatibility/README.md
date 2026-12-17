@@ -31,9 +31,17 @@ records inputs, outputs, exit codes and diagnostic IDs.
 | --- | --- | --- |
 | [match](match) | Evaluation order and wrapping, CLI arguments, recursion, constrained generic dispatch and variance, generic method inference, enum constants and flags, delegate invocation lists, closures across suspension, deferred LINQ queries, grouping, joins and stable sorting, struct copies, reference parameters, virtual dispatch, interpolation, UTF-16 and embedded NUL, patterns and switch guards, conditional evaluation, nullable reference annotations, rectangular arrays, collections, JSON, worker captures, atomic updates, awaited tasks, overlapping groups, mixed task results, asynchronous text and line operations, typed runtime faults and cancellation | Roslyn matches the recorded output. Both native Debug and Release executables match Roslyn. |
 | [reject](reject) | Syntax, unreachable exception handlers, switch fallthrough, skipped writes, local and `out` assignment, ambiguous calls, narrowing, overflow, invalid captures, lambda arity, nested output inference, incorrect query type arguments, writes to iteration variables and `await` in a synchronous method | Each compiler rejects the source with its recorded error ID. |
-| [unsupported](unsupported) | Blocking collection waits | Roslyn compiles and runs the program. `csxx check` reports the recorded error. |
+| [unsupported](unsupported) | Blocking collection waits and culture-sensitive numeric interpolation (`N2`) | Roslyn compiles and runs the program. `csxx check` reports the recorded error. |
 
 The `record` fixtures check positional construction, property access, typed equality, nulls, display text, list membership and dictionary lookup. They compare hash consistency for equal records, including NaNs and signed zero. They also check `init` in ordinary classes and the evaluation order of `with` copies, including null receivers. The reject cases cover argument types, writes after construction, invalid receivers and duplicate or missing properties.
+
+The `struct_with` fixtures cover value snapshots, shallow copies of array fields, evaluation order, failed updates and read-only library types. The `interpolation_` fixtures include UTF-16 alignment, integral formatting and rejection of nonconstant widths.
+
+The `deconstruct_` fixtures exercise a single evaluation, assignments, discards, custom instance methods, conversion to wider locals, closure captures and read-only loop variables. The `required_` group covers object initializers, inheritance and generic constructor constraints.
+
+The `pair_unpack` fixtures check dictionary iteration, key/value binding, aliasing and the order of writes when acquiring an output location throws.
+
+The `json_record_` fixtures compare generated serializers, typed nulls, property order, duplicate input validation, defaults and the static type of deserialized records.
 
 The `numeric_` corpus contains 46 executable programs and 14 rejection
 cases. It covers literal width and suffixes, signed and unsigned arithmetic,

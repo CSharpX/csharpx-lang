@@ -120,6 +120,76 @@ static class Compare
 }
 
 #[test]
+fn generic_null_comparisons_keep_value_side_effects_and_faults() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Null.csxx"),
+        r#"using System;
+int next = 0;
+var data = new[] { new Row { Name = "keep" + next } };
+Console.WriteLine(Check.Missing(data, ref next));
+Console.WriteLine(next);
+try { Console.WriteLine(Check.Missing(data, ref next)); }
+catch (IndexOutOfRangeException) { Console.WriteLine("range"); }
+Console.WriteLine(next);
+var child = new Child();
+Console.WriteLine(Check.Different<Parent, Child>(child, child));
+Console.WriteLine(Check.Different(child, data));
+Console.WriteLine(Check.Different<Child, string>(null, null));
+Console.WriteLine(data[0].Name);
+struct Row { public string Name; }
+class Parent { }
+class Child : Parent { }
+static class Check
+{
+    public static bool Missing<T>(T[] data, ref int next) => data[next++] == null;
+    public static bool Different<T, U>(T a, U b) where T : class where U : class => a != b;
+}
+"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Null.csxx"])
+            .args(profile)
+            .env("CSXX_GC_STRESS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            b"False\n1\nrange\n2\nFalse\nTrue\nFalse\nkeep0\n"
+        );
+    }
+}
+
+#[test]
+fn equality_rejects_invalid_bounds_even_for_unused_generic_methods() {
+    let dir = tempfile::tempdir().unwrap();
+    for source in [
+        "return; interface I {} class G<T> where T : I { public bool Same(T a, T b) => a == b; }",
+        "return; class G<T> where T : struct { public bool Present(T value) => value != null; }",
+        "return; class A {} class B {} class G<U> where U : A {
+            public bool Same<T>(T a, U b) where T : B => a == b;
+        }",
+        "return; class A {} class G<T> where T : A { public bool Same(T a, string b) => a == b; }",
+    ] {
+        fs::write(dir.path().join("Bad.csxx"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("CSXX2007"),
+            "{source}: {output:?}"
+        );
+    }
+}
+
+#[test]
 fn concrete_numeric_calls_do_not_enable_unconstrained_arithmetic() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

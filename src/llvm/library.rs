@@ -17,6 +17,7 @@ declare ptr @csxx_pool_rent(i32)
 declare void @csxx_pool_return(ptr, i32)
 declare void @csxx_pool_check(ptr)
 declare ptr @csxx_concat(ptr, ptr)
+declare ptr @csxx_align(ptr, i32)
 declare i32 @csxx_equal(ptr, ptr)
 declare i32 @csxx_hash(ptr, i32)
 declare i32 @csxx_strlen(ptr)
@@ -295,6 +296,22 @@ impl Emitter {
             }
         }
         let operand = match op {
+            DeconstructPair => {
+                // Both out locations must be acquired successfully before
+                // writing either value. Aliased destinations observe key first.
+                for (i, output) in args[1..].iter().enumerate() {
+                    let ExprKind::Borrow(target) = &output.kind else {
+                        unreachable!()
+                    };
+                    let value = self.value(format_args!(
+                        "extractvalue {} {}, {i}",
+                        ty(&args[0].ty),
+                        values[0]
+                    ));
+                    self.store_at(target, &value, &values[i + 1]);
+                }
+                String::new()
+            }
             StackBytes(count) => self.stack_bytes(count),
             ArrayOffset => {
                 let Type::Pointer(item) = result else {
@@ -929,6 +946,12 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
             }
             Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
+            Align(width) => {
+                let text = self.stringify(&args[0].ty, values[0].clone());
+                self.value(format_args!(
+                    "call ptr @csxx_align(ptr {text}, i32 {width})"
+                ))
+            }
             SplitView => self.value(format_args!(
                 "call ptr @csxx_split_view(ptr {}, ptr {})",
                 values[0], values[1]

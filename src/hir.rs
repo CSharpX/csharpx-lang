@@ -85,7 +85,9 @@ pub enum ExprKind {
         set: usize,
     },
     Array(Box<Expr>, Vec<Expr>),
-    Struct(Vec<(usize, Expr)>),
+    // An absent receiver starts a zero-filled value. A with expression
+    // starts from the already evaluated snapshot instead.
+    Struct(Option<Box<Expr>>, Vec<(usize, Expr)>),
     Field(Box<Expr>, usize),
     NewObject {
         constructor: Option<usize>,
@@ -167,6 +169,7 @@ pub enum Builtin {
     NumericCast,
     CheckedNumericCast,
     ScalarText,
+    DeconstructPair,
     HasFlag,
     Dimension,
     Rank,
@@ -254,6 +257,7 @@ pub enum Builtin {
     Abs,
     Min,
     Max,
+    Align(i32),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]

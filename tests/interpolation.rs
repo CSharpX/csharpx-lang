@@ -26,6 +26,54 @@ fn adjacent_values_are_strings_including_a_single_nullable_operand() {
 }
 
 #[test]
+fn alignment_applies_to_each_converted_value_in_source_order() {
+    run_both(
+        include_str!("compatibility/match/interpolation_align.csxx"),
+        "[Io    |   7|8]\n[  🚀][é  ][long]\n[   ][  True][-42 ]\n{  8}\n[  Io ][ 1.25]\n",
+    );
+}
+
+#[test]
+fn integer_formats_preserve_signedness_and_apply_before_alignment() {
+    run_both(
+        include_str!("compatibility/match/interpolation_format.csxx"),
+        concat!(
+            "[  0000002A][0043  ]/44\nFFFFFFFF ffffffffffffffff 0a 0\n",
+            "4294967295 FFFFFFFFFFFFFFFF\n{  -00042} 0 42 42\n",
+            "[00ff][FFFFFFFF][-002147483648]\n",
+        ),
+    );
+}
+
+#[test]
+fn formatted_results_survive_collection_and_use_bounded_precision() {
+    run_both(
+        r#"using System;
+int n = 1;
+Console.WriteLine($"[{Work.Read(n++):X8}][{Work.Read(n++),-7:D4}][{n}]");
+string wide = $"{long.MinValue:D99}";
+Console.WriteLine(wide.Length);
+Console.WriteLine(wide == long.MinValue.ToString("D99"));
+Console.WriteLine($"{ulong.MaxValue:x99}" == ulong.MaxValue.ToString("x99"));
+Console.WriteLine($"[{$"{(n > 0 ? 255 : 0):x4}",6}]");
+try {
+    Console.WriteLine($"{n++:D3}{Work.Fail(),8:X4}{n++:X}");
+} catch (Exception error) {
+    Console.WriteLine($"{error.Message}:{n:D2}");
+}
+static class Work {
+    public static int Read(int value) {
+        string text = "";
+        for (int i = 0; i < 24; i++) text = $"{value:D2}{i:X}";
+        return value + text.Length;
+    }
+    public static int Fail() { throw new Exception("stop"); }
+}"#,
+        "[00000005][0006   ][3]\n100\nTrue\nTrue\n[  00ff]\nstop:04\n",
+    );
+}
+
+#[test]
 fn escapes_comments_and_nested_expressions_keep_their_boundaries() {
     run_both(
         r#"using System;
@@ -50,9 +98,10 @@ fn effects_happen_once_in_source_order_and_survive_later_collections() {
         r#"using System;
 int n = 0;
 Console.WriteLine($"{Work.Read(n++)}/{Work.Read(n++)}/{Work.Read(n++)}");
+Console.WriteLine($"[{Work.Read(n++),6}/{Work.Read(n++),-5}]");
 try
 {
-    Console.WriteLine($"{n++}{Work.Fail()}{n++}");
+    Console.WriteLine($"{n++,3}{Work.Fail(),-4}{n++,5}");
 }
 catch (Exception error)
 {
@@ -68,7 +117,7 @@ static class Work
     }
     public static string Fail() { throw new Exception("stop"); }
 }"#,
-        "0-23/1-23/2-23\nstop:4\n",
+        "0-23/1-23/2-23\n[  3-23/4-23 ]\nstop:6\n",
     );
 }
 
@@ -92,8 +141,29 @@ fn reject_invalid_escapes_unsupported_clauses_and_nonprintable_operands() {
         (r#"$"\x7d""#, "CSXX1004"),
         (r#"$"\U0000007b""#, "CSXX1004"),
         (r#"$"\uD800{1}\uDC00""#, "CSXX1004"),
-        (r#"$"{1,8}""#, "interpolation format and alignment"),
-        (r#"$"{1:X}""#, "interpolation format and alignment"),
+        (r#"$"{1:}""#, "CSXX1001"),
+        (r#"$"{1:N2}""#, "interpolation format must be"),
+        (r#"$"{1,8:G1}""#, "interpolation format must be"),
+        (r#"$"{1:x-2}""#, "interpolation format must be"),
+        (r#"$"{1:X2 }""#, "interpolation format must be"),
+        (r#"$"{1:D\0}""#, "interpolation format must be"),
+        (r#"$"{1:D100}""#, "precision must be between 0 and 99"),
+        (
+            r#"$"{1:x18446744073709551616}""#,
+            "precision must be between 0 and 99",
+        ),
+        (r#"$"{1.5:X}""#, "format requires an integer"),
+        (r#"$"{true:D}""#, "format requires an integer"),
+        (r#"$"{"text",6:G}""#, "format requires an integer"),
+        (r#"$"{null:X8}""#, "format requires an integer"),
+        (r#"$"{1,args.Length}""#, "alignment must be a constant int"),
+        (r#"$"{1,true}""#, "alignment must be a constant int"),
+        (r#"$"{1,4L}""#, "alignment must be a constant int"),
+        (r#"$"{1,32768}""#, "between -32767 and 32767"),
+        (r#"$"{1,-32768}""#, "between -32767 and 32767"),
+        (r#"$"{1,-2147483648}""#, "between -32767 and 32767"),
+        (r#"$"{1,2147483647 + 1}""#, "CSXX2009"),
+        (r#"$"{new int[] { 1 },5}""#, "CSXX2007"),
         (r#"$"{true ? 1 : 2}""#, "parenthesize a conditional"),
         (r#"$"""raw {1}""""#, "raw interpolated"),
         (r#"$$"plain""#, "invalid interpolation prefix"),

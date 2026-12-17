@@ -154,6 +154,7 @@ pub struct ClassField {
     pub ty: Type,
     pub access: Access,
     pub property: bool,
+    pub required: bool,
     pub setter: Setter,
 }
 
@@ -257,8 +258,11 @@ pub enum StmtKind {
 /// A dotted call is ambiguous until the lexical scopes have been collected.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Qualifier {
-    TaskLambda, // Parser marker until the enclosing Task.Run has been resolved.
-    Collection, // A target-typed collection argument, not an inferred new[].
+    OutDiscard,       // An out declaration discard or a bare out _ awaiting name lookup.
+    Deconstruction,   // An implicit Deconstruct call or an ambiguous '_' target.
+    IterationElement, // Read-only local extracted from a foreach item.
+    TaskLambda,       // Parser marker until the enclosing Task.Run has been resolved.
+    Collection,       // A target-typed collection argument, not an inferred new[].
     Value,
     SharedPool,
     SpanExtension, // The receiver is a value and System is in scope here.

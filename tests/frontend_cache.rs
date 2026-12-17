@@ -108,6 +108,111 @@ fn edits_reuse_bodies_only_with_compatible_global_symbols() {
 }
 
 #[test]
+fn record_layout_deconstruction_and_required_members_invalidate_unchanged_callers() {
+    let temp = project();
+    let root = temp.path();
+    let model = root.join("Model.csxx");
+    let lib = root.join("Lib.csxx");
+    // Keep the positions of the other declarations fixed. Only the contract
+    // changes, even when the file length and constructor parameter types match.
+    let original = "public record Entry(int  First, int  Count);
+public class Settings { public          int Offset { get; init; } }
+public class Policy : Settings {}";
+    let caller = "class Lib {
+    public static int Get() {
+        var copy = new Entry(7, 2) with { Count = 9 };
+        (int a, int b) = copy;
+        var policy = new Policy();
+        return 100 * a + b + policy.Offset;
+    }
+}";
+    fs::write(&lib, caller).unwrap();
+    fs::write(&model, original).unwrap();
+    let parity = |command: &str| {
+        let cached = success(&mut csxx(root, &[command]));
+        let clean = success(&mut csxx(root, &[command, "--no-cache"]));
+        assert_eq!(cached.stdout, clean.stdout, "{command}");
+        cached
+    };
+    let reject = |diagnostic: &str| {
+        for command in ["check", "emit-ir"] {
+            let run = |args: &[&str]| {
+                csxx(root, args)
+                    .env_remove("CSXX_BUILD_TRACE")
+                    .output()
+                    .unwrap()
+            };
+            let cached = run(&[command]);
+            let clean = run(&[command, "--no-cache"]);
+            assert_eq!(cached.status.code(), Some(1), "{cached:?}");
+            assert_eq!(cached.status.code(), clean.status.code());
+            assert_eq!(cached.stderr, clean.stderr);
+            let message = String::from_utf8_lossy(&cached.stderr);
+            assert!(
+                message.contains("Lib.csxx:") && message.contains(diagnostic),
+                "{message}"
+            );
+        }
+    };
+    let first = parity("emit-ir");
+    event(&parity("emit-ir"), "frontend", "hit");
+    let initial_symbols = parity("symbols");
+    event(&parity("symbols"), "symbols", "hit");
+
+    // A body edit can reuse the generated methods, including Deconstruct.
+    fs::write(&lib, caller.replace("Count = 9", "Count = 4")).unwrap();
+    let edited = parity("emit-ir");
+    let bodies = event(&edited, "bodies", "partial");
+    assert_eq!(
+        bodies["reused"].as_u64().unwrap() + 1,
+        bodies["total"].as_u64().unwrap()
+    );
+    assert_ne!(edited.stdout, first.stdout);
+    fs::write(&lib, caller).unwrap();
+    event(&parity("check"), "frontend", "hit");
+
+    fs::write(&model, original.replace("Count", "Total")).unwrap();
+    reject("has no field or property 'Count'");
+    fs::write(&model, original.replace("int  First", "long First")).unwrap();
+    reject("cannot convert 'long' to 'int'");
+    let reordered = original.replace("First, int  Count", "Count, int  First");
+    fs::write(&model, &reordered).unwrap();
+    let recovered = parity("emit-ir");
+    event(&recovered, "parse", "hit");
+    event(&recovered, "bodies", "miss");
+    assert_ne!(recovered.stdout, first.stdout);
+
+    let required = reordered.replace("public          int", "public required int");
+    assert_eq!(required.len(), original.len());
+    fs::write(&model, required).unwrap();
+    reject("required member 'Settings.Offset'");
+    let rows: Vec<Value> = serde_json::from_slice(&parity("symbols").stdout).unwrap();
+    assert!(
+        rows.iter()
+            .any(|s| s["name"] == "Offset" && s["required"] == true)
+    );
+    assert!(
+        rows.iter()
+            .any(|s| s["name"] == "Deconstruct" && s["params"][0]["name"] == "Count")
+    );
+    fs::write(
+        &lib,
+        caller.replace("new Policy()", "new Policy { Offset = 1 }"),
+    )
+    .unwrap();
+    parity("emit-ir");
+    event(&parity("check"), "frontend", "hit");
+
+    // Restoring a successful snapshot must recover its exact IR and symbols.
+    fs::write(&model, original).unwrap();
+    fs::write(&lib, caller).unwrap();
+    let restored = parity("emit-ir");
+    event(&restored, "frontend", "hit");
+    assert_eq!(restored.stdout, first.stdout);
+    assert_eq!(parity("symbols").stdout, initial_symbols.stdout);
+}
+
+#[test]
 fn generic_declarations_and_witness_checks_remain_dependencies() {
     let temp = project();
     let root = temp.path();

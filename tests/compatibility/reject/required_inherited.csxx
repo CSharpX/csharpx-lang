@@ -1,0 +1,3 @@
+var incomplete = new Item { Count = 42 };
+class Entity<T> { public required T Key; }
+class Item : Entity<string> { public required int Count; }

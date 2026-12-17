@@ -594,6 +594,21 @@ impl Resolver<'_> {
                     scope.insert(name.clone());
                 }
             }
+            E::ByRef(inner, true) if matches!(e.qualifier, Some(Qualifier::OutDiscard)) => {
+                // An unescaped '_' only discards if name lookup fails.
+                // Leave any inherited members for the ordinary checker.
+                if self.values.iter().any(|scope| scope.contains("_"))
+                    || self
+                        .parameters
+                        .iter()
+                        .chain(self.method_params)
+                        .any(|p| p == "_")
+                    || self.lookup(loc, "_")?.is_some()
+                {
+                    e.qualifier = None;
+                }
+                self.expr(inner)?;
+            }
             E::ByRef(inner, _) | E::Group(inner) | E::Unary(_, inner) | E::Increment(inner, ..) => {
                 self.expr(inner)?
             }

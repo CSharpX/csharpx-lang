@@ -121,9 +121,9 @@ Strings, arrays, classes and interfaces can be `null`. Arrays and ordinary class
 ```csharp
 Point[] points = new Point[2];
 points[0] = new Point { X = 3, Y = 4 };
-var copy = points[0];
-copy.X++;
+var copy = points[0] with { X = 5 };
 System.Console.WriteLine(points[0].X);
+System.Console.WriteLine(copy.X);
 
 struct Point
 {
@@ -131,7 +131,9 @@ struct Point
 }
 ```
 
-This prints `3`. Other array initializers include `int[] values = { 1, 2 };`, `var values = new[] { 1, 2 };` and `int[] values = [1, 2];`. A `foreach` loop captures its source once and makes the iteration variable read-only.
+This prints `3` and `5`. A `with` expression on a user-defined struct takes a snapshot before running the first initializer. Each update runs once in source order, even if a later initializer reads the original storage. Nested values copy by value. Reference fields still point to the same objects unless replaced. Updating an ordinary struct this way uses LLVM aggregate operations and requires no separate heap allocation for the copy. Library types such as `KeyValuePair`, `Memory<byte>` and `Span<byte>` do not expose their storage to this syntax.
+
+Other array initializers include `int[] values = { 1, 2 };`, `var values = new[] { 1, 2 };` and `int[] values = [1, 2];`. A `foreach` loop captures its source once and makes the iteration variable read-only.
 
 ## Classes and interfaces
 
@@ -161,6 +163,7 @@ This prints `5` and `True`. Both variables refer to one object. Inside an instan
 - A class can declare multiple instance constructors. It gets an implicit parameterless constructor only if none are declared. Fields and auto-properties start at their zero values. The constructor runs before any object initializer assignments, which run in source order.
 - Instance fields and methods default to private. A `readonly` field or a getter-only auto-property can be assigned on `this` in its constructor. A `private set` accessor allows writes from the declaring class. A `get; set;` property allows writes wherever the property is accessible.
 - A `get; init;` auto-property accepts writes in an object initializer and on the current receiver in a constructor. It cannot be reassigned afterwards or passed by reference. The preview requires the same accessibility for the getter and the init accessor.
+- Use `required` on a public writable field or a public auto-property with a public `init` or `set`. Every object initializer must supply each required member, including inherited ones. A write in the constructor does not waive that requirement. This is a check for a supplied value. It does not guarantee a non-null value. A type with required members cannot satisfy a generic `new()` constraint. The preview does not recognize `SetsRequiredMembers`.
 - A struct-valued property returns a copy. To change one of its fields, copy the value to a local, update that local and assign it back through a writable property.
 - An interface declares public instance method signatures. A class lists the interfaces it implements and supplies a public instance method with matching parameter and return types for each signature. Calls through an interface select the implementation at runtime. The [Objects example](../examples/Objects) shows two implementations in one array.
 
@@ -181,15 +184,32 @@ var second = key with { Id = 43 };
 prices.Add(second, 20);
 Console.WriteLine(prices[new Product("Books", 42)]); // 15
 Console.WriteLine(key.ToString()); // Product { Category = Books, Id = 42 }
+var (category, id) = second;
+Console.WriteLine(category + id); // Books43
 
 public sealed record Product(string Category, int Id);
 ```
 
-The generated properties have `init` accessors. A `with` expression evaluates the receiver once, checks it for null and makes a shallow copy. It evaluates assignments in source order on the copy. A new instance is created even for `key with { }`. A null receiver throws `NullReferenceException` before any initializer runs. The original record remains a valid dictionary key. Use a positional record for this operation. Ordinary classes and structs do not support `with` in this preview.
+The generated properties have `init` accessors. A `with` expression evaluates the receiver once, checks it for null and makes a shallow copy. It evaluates assignments in source order on the copy. A new instance is created even for `key with { }`. A null receiver throws `NullReferenceException` before any initializer runs. The original record remains a valid dictionary key. Ordinary classes do not support `with`. User-defined structs use the value-copy rules above.
 
 The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. It lists properties in declaration order and leaves null string values blank.
 
-The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported records are effectively sealed. Record structs, generic records, inheritance, custom bodies and positional deconstruction are outside this subset.
+The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported records are effectively sealed. Record structs, generic records, inheritance and custom bodies are outside this subset.
+
+## Deconstruction
+
+Nonempty positional records provide a public `void Deconstruct` method with one `out` parameter per property in declaration order. An ordinary class can supply its own matching instance method. Flat statements can declare locals, assign existing names, mix the two and discard positions. The receiver is evaluated once. The method fills temporary outputs before any destination is assigned. If the method throws, the destination variables retain their previous values.
+
+```csharp
+using System;
+var rows = new[] { new Reading("north", 3), new Reading("west", 5) };
+(string station, long count) = rows[0];
+(station, count) = rows[1];
+foreach (var (name, _) in rows) Console.WriteLine(name);
+record Reading(string Name, int Count);
+```
+
+Iteration variables are read-only. In `var (_, n)`, the first position is always discarded. In an assignment to existing names a bare `_` can refer to a variable already in scope. This support covers flat statement and loop forms. Nested patterns, tuple values, extension deconstructors and member or index destinations are outside the preview.
 
 ## Inheritance
 
@@ -243,7 +263,27 @@ static class Counter
 }
 ```
 
-This prints `10 -> 13`. Use `out int previous` to specify the type or `out previous` to reuse an existing variable. The modifier and storage type must match the parameter exactly. Mutable locals, parameters, fields and array elements can supply storage. Properties, collection indexers and read-only fields cannot. The caller evaluates each argument once, from left to right. Two arguments can refer to the same storage. Methods may overload by value versus by reference. Changing only `ref` to `out` does not distinguish two declarations. Reference returns, `ref` locals, `in` parameters and discards are outside the preview.
+This prints `10 -> 13`. Use `out int previous` to specify the type or `out previous` to reuse an existing variable. The modifier and storage type must match the parameter exactly. Mutable locals, parameters, fields and array elements can supply storage. Properties, collection indexers and read-only fields cannot. The caller evaluates each argument once, from left to right. Two arguments can refer to the same storage. Methods may overload by value versus by reference. Changing only `ref` to `out` does not distinguish two declarations. Reference returns, `ref` locals and `in` parameters are outside the preview.
+
+### Discarding an output
+
+Use `out _` when only the return value matters. Each discarded output gets a separate temporary of the parameter's type. The callee must still assign it on every normal return.
+
+```csharp
+using System;
+
+Console.WriteLine(int.TryParse("42", out _)); // True
+{
+    int _ = 7;
+    int.TryParse("42", out var _); // Discards the result.
+    int.TryParse("43", out int _); // Discards an int.
+    Console.WriteLine(_);          // 7
+    int.TryParse("44", out _);     // Writes the existing variable.
+    Console.WriteLine(_);          // 44
+}
+```
+
+Bare `out _` follows ordinary name lookup first. A declared discard such as `out var _` or `out int _` always discards. The escaped spelling `@_` always names a variable. For example, `out var @_` declares a local named `_`. An untyped discard contributes no type argument to [generic inference](generic-inference.md). An explicit type must match exactly and can select an overload.
 
 ## Resource lifetimes
 
@@ -365,15 +405,18 @@ foreach (var order in orders)
     counts[order]++;
 }
 Console.WriteLine(counts["tea"]);
+int total = 0;
+foreach (var (_, quantity) in counts) total += quantity;
+Console.WriteLine(total);
 ```
 
-This prints `2`. Run the [Collections example](../examples/Collections) to count command-line arguments and test the library.
+This prints `2` and `3`. A dictionary yields key/value pairs. Use `foreach (var (key, value) in counts)` to bind both fields, or discard one with `_`. Run the [Collections example](../examples/Collections) to count command-line arguments. The [stock ledger](../examples/StockLedger) combines dictionary deconstruction with record keys and value-type updates.
 
 | Type | Supported operations |
 | --- | --- |
 | `List<T>` | Empty or capacity constructor, `Count`, indexer, `Add`, `Insert`, `Remove`, `RemoveAt`, `Contains`, `IndexOf`, `Clear` and `ToArray` |
 | `Dictionary<TKey, TValue>` | Empty or capacity constructor, `Count`, indexer, `Add`, `TryAdd`, `TryGetValue`, `Remove`, `ContainsKey` and `Clear` |
-| `KeyValuePair<TKey, TValue>` | Default or two-argument constructor and read-only `Key` and `Value` members |
+| `KeyValuePair<TKey, TValue>` | Default or two-argument constructor, read-only `Key` and `Value`, `Deconstruct(out TKey key, out TValue value)` and flat deconstruction |
 
 - Lists preserve insertion order. `Remove` deletes the first equal item and returns whether it found one. `IndexOf` returns `-1` on a miss. `ToArray` makes a new array with a shallow copy of each item.
 - A dictionary indexer assignment inserts or replaces a value. `TryAdd` returns `false` on a duplicate and keeps the original value. `Add` rejects a duplicate. `Remove` returns `false` on a missing key. Both `new Dictionary<string, int> { { "tea", 2 } }` and `new Dictionary<string, int> { ["tea"] = 2 }` work. The first calls `Add` and the second uses the indexer.
@@ -413,8 +456,43 @@ Interpolated strings `$"..."` and their verbatim forms `$@"..."` and
 `@$"..."` evaluate expressions left to right using the existing text
 conversions for strings, numbers, booleans and null. Double literal braces
 as `{{` and `}}`. Inside verbatim strings double quotes to escape them.
-Formatting clauses, alignment, raw interpolation and custom handlers are
-unsupported.
+
+An optional comma introduces a minimum field width. A positive width pads
+on the left, a negative width pads on the right and zero leaves the text
+unchanged. Padding uses spaces. Each expression runs once. Longer values
+are never truncated. A null value contributes an empty string before padding.
+
+```csharp
+string name = "Io";
+int count = 7;
+System.Console.WriteLine($"[{name,-6}|{count,4}]"); // [Io    |   7]
+System.Console.WriteLine($"[{"🚀",4}]");             // [  🚀]
+```
+
+Widths count UTF-16 code units like `string.Length`. The rocket uses two
+units. Screen columns can differ. Use a compile-time integer expression
+such as `2 + 3` whose result fits the supported range of −32767 to 32767.
+Variable widths and larger magnitudes produce `CSXX2009`.
+
+For `byte`, `int`, `uint`, `long` and `ulong`, an optional format follows
+the expression or width. The compiler uses the integer `ToString` formatter
+before applying alignment. Decimal precision counts digits without the sign.
+Negative hexadecimal values keep the original integer width.
+
+```csharp
+int number = 42;
+System.Console.WriteLine($"{number:X8}");       // 0000002A
+System.Console.WriteLine($"[{-number,8:D5}]"); // [  -00042]
+System.Console.WriteLine($"[{number,-6:x4}]"); // [002a  ]
+```
+
+Use `G` or `g` for the default decimal representation. Use `D` or `d` for
+decimal and `X` or `x` for uppercase or lowercase hexadecimal. Decimal and
+hexadecimal formats accept an optional minimum precision from 0 through 99.
+The compiler checks the literal format and reports `CSXX1002` for unsupported
+formats such as `N2`, `G3` or `X100`. Applying an integer format to another
+type produces `CSXX2007`. Floating-point format clauses, custom patterns,
+raw interpolation and custom handlers remain unsupported.
 
 ```csharp
 string record = " 12 :: Publish release ";

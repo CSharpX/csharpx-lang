@@ -240,17 +240,29 @@ impl Checker<'_> {
                 .collect::<Result<_>>()?;
             return Ok(Expr {
                 ty,
-                kind: E::Struct(values),
+                kind: E::Struct(None, values),
             });
         }
         ensure!(
             args.is_empty(),
             "{loc}: error CSXX2017: structure constructors do not take arguments"
         );
+        let values = self.struct_fields(&ty, fields)?;
+        Ok(Expr {
+            ty,
+            kind: E::Struct(None, values),
+        })
+    }
+
+    pub(super) fn struct_fields(
+        &mut self,
+        ty: &Type,
+        fields: &[(String, ast::Expr)],
+    ) -> Result<Vec<(usize, Expr)>> {
         let mut values = vec![];
         let mut seen = HashSet::new();
         for (field, e) in fields {
-            let (i, t) = self.field(&e.loc, &ty, field)?;
+            let (i, t) = self.field(&e.loc, ty, field)?;
             ensure!(
                 seen.insert(i),
                 "{}: error CSXX2002: duplicate initialization of '{field}'",
@@ -258,10 +270,7 @@ impl Checker<'_> {
             );
             values.push((i, self.value_as(e, t)?));
         }
-        Ok(Expr {
-            ty,
-            kind: E::Struct(values),
-        })
+        Ok(values)
     }
 
     pub(super) fn array(

@@ -88,31 +88,79 @@ impl Reader<'_> {
 
     fn interpolation(&self, part: Node) -> Result<Expr> {
         let children = parts(part);
-        for &child in &children {
-            if matches!(
-                child.kind(),
-                "interpolation_format_clause" | "interpolation_alignment_clause"
-            ) {
-                bail!(
-                    "{}: error CSXX1002: interpolation format and alignment clauses are unsupported",
-                    self.loc(child)
-                );
-            }
-        }
-        let [open, value, close] = children[..] else {
+        let [open, value, clauses @ .., close] = &children[..] else {
             return Err(self.unsupported(part));
         };
         ensure!(
-            self.text(open) == "{" && self.text(close).trim_start() == "}",
+            self.text(*open) == "{" && self.text(*close).trim_start() == "}",
             "{}: error CSXX1004: invalid interpolation braces",
             self.loc(part)
         );
         ensure!(
             value.kind() != "conditional_expression",
             "{}: error CSXX1003: parenthesize a conditional expression inside an interpolation",
-            self.loc(value)
+            self.loc(*value)
         );
-        self.expr(value)
+        let value = self.expr(*value)?;
+        // The source puts alignment before the format. Format the operand
+        // first, then count the resulting digits and sign when padding.
+        let (value, clauses) = match clauses {
+            [rest @ .., clause] if clause.kind() == "interpolation_format_clause" => {
+                (self.format_integer(value, *clause)?, rest)
+            }
+            _ => (value, clauses),
+        };
+        let alignment = match clauses {
+            [] => return Ok(value),
+            [clause] if clause.kind() == "interpolation_alignment_clause" => *clause,
+            _ => return Err(self.unsupported(part)),
+        };
+        let [comma, width] = parts(alignment)[..] else {
+            return Err(self.unsupported(alignment));
+        };
+        if comma.kind() != "," {
+            return Err(self.unsupported(alignment));
+        }
+        // Pad just this value before adding any surrounding literal text.
+        // Keep a single copy of the operand, including any side effects.
+        Ok(Expr {
+            loc: self.loc(alignment),
+            qualifier: None,
+            kind: E::Call("#align".into(), vec![value, self.expr(width)?]),
+        })
+    }
+
+    fn format_integer(&self, value: Expr, clause: Node) -> Result<Expr> {
+        let loc = self.loc(clause);
+        let Some(spec) = self.text(clause).strip_prefix(':') else {
+            return Err(self.unsupported(clause));
+        };
+        let format = match spec.as_bytes() {
+            [b'G' | b'g'] => spec.to_owned(),
+            [b'D' | b'd' | b'X' | b'x', digits @ ..] if digits.iter().all(u8::is_ascii_digit) => {
+                // Leading zeroes do not affect precision. Materialize at most
+                // three ASCII bytes and never parse an unbounded integer.
+                let precision = spec[1..].trim_start_matches('0');
+                ensure!(
+                    precision.len() <= 2,
+                    "{loc}: error CSXX1002: interpolation format precision must be between 0 and 99"
+                );
+                format!("{}{precision}", &spec[..1])
+            }
+            _ => bail!(
+                "{loc}: error CSXX1002: interpolation format must be G, g, D, d, X or x with optional precision for D, d, X and x"
+            ),
+        };
+        let literal = Expr {
+            loc: loc.clone(),
+            qualifier: None,
+            kind: E::String(format),
+        };
+        Ok(Expr {
+            loc,
+            qualifier: None,
+            kind: E::Call("#formatInteger".into(), vec![value, literal]),
+        })
     }
 
     fn literal(&self, node: Node, content: &[Node], verbatim: bool) -> Result<Expr> {

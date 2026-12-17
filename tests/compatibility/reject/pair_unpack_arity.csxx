@@ -1,0 +1,3 @@
+using System.Collections.Generic;
+var pair = new KeyValuePair<int, string>(1, "one");
+pair.Deconstruct(out int a, out string b, out int c);

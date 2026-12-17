@@ -345,6 +345,8 @@ struct Scope {
     slots: HashMap<String, usize>,
     // C# name lookup sees a local throughout its block, even before it is assigned.
     declared: HashSet<String>,
+    // Out declarations can appear in arbitrary expressions, after a bare out _.
+    first_out_discard: Option<Box<Loc>>,
 }
 
 struct Checker<'a> {
@@ -560,6 +562,7 @@ impl<'a> Checker<'a> {
                 block
             }
             S::Local(ty, name, value) | S::Using(ty, name, value, _) => {
+                let iteration = matches!(value.qualifier, Some(ast::Qualifier::IterationElement));
                 let initializer = &value.loc;
                 let value = match ty {
                     Some(ty) if ty.byte_view() && matches!(value.kind, A::StackAlloc(..)) => {
@@ -582,6 +585,9 @@ impl<'a> Checker<'a> {
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
                 let id = self.declare(loc, name, ty.clone())?;
+                if iteration {
+                    self.readonly.insert(id, "foreach iteration variable");
+                }
                 if let S::Using(_, _, _, mode) = node.kind {
                     let (syntax, contract) = match mode {
                         ast::Disposal::Sync => ("using", crate::stdlib::DISPOSABLE),
@@ -887,7 +893,7 @@ impl<'a> Checker<'a> {
             }
             A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
             A::CollectionInit(base, elements) => self.collection_init(loc, base, elements),
-            A::With(base, fields) => self.copy_record(loc, base, fields),
+            A::With(base, fields) => self.copy_with(loc, base, fields),
             A::This => self.this(loc),
             A::Base => self.base(loc),
             A::ByRef(..) | A::OutVar(..) => {
@@ -910,14 +916,20 @@ impl<'a> Checker<'a> {
                 }
                 let receiver = self.expr(base)?;
                 spans::check_extension(loc, &receiver.ty, name, node.qualifier.as_ref())?;
-                self.invoke(
+                let call = self.invoke(
                     loc,
                     receiver,
                     name,
                     args,
                     matches!(base.kind, A::Base),
                     explicit,
-                )
+                )?;
+                ensure!(
+                    !matches!(node.qualifier, Some(ast::Qualifier::Deconstruction))
+                        || call.ty == Void,
+                    "{loc}: error CSXX2017: the Deconstruct method must return void"
+                );
+                Ok(call)
             }
             A::Unary(op, arg) if op == "await" => {
                 ensure!(
@@ -996,6 +1008,16 @@ impl<'a> Checker<'a> {
                 self.binary(loc, op, lhs, rhs)
             }
             A::Assign(target, op, rhs) => {
+                // In a deconstruction assignment a bare '_' can name an
+                // existing variable. A declared discard always bypasses it.
+                if matches!(node.qualifier, Some(ast::Qualifier::Deconstruction))
+                    && matches!(&target.kind, A::Name(id) if id == "_")
+                    && self.find("_").is_none()
+                    && !self.has_field("_")
+                    && !self.scopes.iter().any(|s| s.declared.contains("_"))
+                {
+                    return self.expr(rhs);
+                }
                 let target = self.target(target)?;
                 if op == "=" || op == "??=" {
                     ensure!(
@@ -1076,6 +1098,8 @@ impl<'a> Checker<'a> {
             ensure!(
                 receiver.ty.byte_view()
                     || receiver.ty.byte_memory()
+                    || (method == "Deconstruct"
+                        && matches!(&receiver.ty, Type::Struct(n) if crate::stdlib::is_pair(n)))
                     || (receiver.ty.integral() && method == "ToString")
                     || matches!(
                         receiver.ty,

@@ -61,7 +61,41 @@ impl Checker<'_> {
 
     pub(super) fn argument(&mut self, node: &ast::Expr) -> Result<Option<Expr>> {
         match &node.kind {
+            A::OutVar(declared, name) if name == "_" => {
+                // An escaped @_ is an ordinary local, in scope throughout
+                // the block. A typed declaration can be reused in this call.
+                if let Some(at) = &self.scopes.last().unwrap().first_out_discard {
+                    bail!("{at}: error CSXX2005: cannot use '_' before its declaration");
+                }
+                if let Some(ty) = declared {
+                    let slot = self.uninitialized(&node.loc, name, ty.clone())?;
+                    return self
+                        .borrow(&node.loc, local(slot, ty.clone()), true)
+                        .map(Some);
+                }
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .declared
+                    .insert(name.clone());
+                Ok(None)
+            }
             A::OutVar(..) | A::Default(None) => Ok(None),
+            A::ByRef(value, true)
+                if matches!(node.qualifier, Some(ast::Qualifier::OutDiscard))
+                    && matches!(&value.kind, A::Name(name) if name == "_")
+                    && self.find("_").is_none()
+                    && !self.has_field("_")
+                    && !self.has_method("_")
+                    && !self.scopes.iter().any(|s| s.declared.contains("_")) =>
+            {
+                self.scopes
+                    .last_mut()
+                    .unwrap()
+                    .first_out_discard
+                    .get_or_insert_with(|| Box::new(node.loc.clone()));
+                Ok(None)
+            }
             A::ByRef(value, out) => {
                 let target = self.target(value)?;
                 self.borrow(&node.loc, target, *out).map(Some)
@@ -83,17 +117,28 @@ impl Checker<'_> {
         if matches!(node.kind, A::Default(None)) {
             return self.value_as(node, ty.clone());
         }
-        let A::OutVar(declared, name) = &node.kind else {
-            unreachable!()
-        };
         let Type::ByRef(element, true) = ty else {
             bail!("{loc}: error CSXX2021: argument requires an out parameter")
         };
-        ensure!(
-            declared.as_ref().is_none_or(|t| t == element.as_ref()),
-            "{loc}: error CSXX2021: out argument must have type '{element}'"
-        );
-        let slot = self.uninitialized(loc, name, *element.clone())?;
+        if let A::OutVar(Some(declared), _) = &node.kind {
+            ensure!(
+                declared == element.as_ref(),
+                "{loc}: error CSXX2021: out argument must have type '{element}'"
+            );
+        }
+        let slot = if matches!(node.qualifier, Some(ast::Qualifier::OutDiscard)) {
+            // Every output needs distinct, typed, GC-traced storage. No
+            // source variable or definite-assignment obligation is created.
+            self.validate_type(loc, element)?;
+            let slot = self.locals.len();
+            self.locals.push(*element.clone());
+            slot
+        } else {
+            let A::OutVar(_, name) = &node.kind else {
+                unreachable!()
+            };
+            self.uninitialized(loc, name, *element.clone())?
+        };
         self.borrow(loc, local(slot, *element.clone()), true)
     }
 }

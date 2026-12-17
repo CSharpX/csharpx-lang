@@ -1,0 +1,26 @@
+using System;
+var sample = new Sample();
+int left = 1;
+int right = 2;
+try
+{
+    (left, right) = sample;
+}
+catch (InvalidOperationException)
+{
+    Console.WriteLine(left);
+    Console.WriteLine(right);
+}
+(left, right) = sample;
+Console.WriteLine(left + right);
+class Sample
+{
+    private int calls;
+    public void Deconstruct(out int x, out int y)
+    {
+        calls++;
+        x = 7;
+        if (calls == 1) throw new InvalidOperationException("fail");
+        y = 11;
+    }
+}

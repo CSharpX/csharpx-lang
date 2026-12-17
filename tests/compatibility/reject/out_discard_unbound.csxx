@@ -1,0 +1,6 @@
+Output.Make(out _);
+
+static class Output
+{
+    public static void Make<T>(out T value) { value = default(T); }
+}

@@ -31,7 +31,7 @@ The program prints 42, 5000000000 and ready on separate lines. `Last(xs)` infers
 * A value parameter of type `T` contributes a lower bound. Its argument must convert implicitly to the inferred type. The compiler considers types from the bounds and picks a viable candidate that accepts every other viable candidate. A derived class and its base can infer that base. Two sibling classes alone do not introduce their parent as a candidate.
 * An array, rectangular array, task or constructed parameter supplies its component types recursively. CSharpX uses exact bounds for arrays, tasks and invariant type arguments. A covariant reference parameter preserves the direction of a bound. A contravariant parameter reverses it, so an upper bound requires an implicit conversion from the inferred type to the argument type. For `Read<T>(ISource<T> source)`, a class that implements `ISource<int>` contributes `int`. A class implementing multiple different constructions of that interface supplies no unique bound through it.
 * A vector or `List<T>` argument supplies an element bound for an `IEnumerable<T>` parameter. This can determine the input type of a second argument such as `Func<T, int>`. The compiler keeps the original argument available to overloads with different collection types.
-* `ref` and typed `out` arguments require the exact storage type. A bare `default`, `null` or `out var` supplies no bound. A second argument can still determine the type. An assignment target or return type alone cannot.
+* `ref` and typed `out` arguments require the exact storage type. A typed discard such as `out int _` supplies an exact bound. A bare `default`, `null`, `out var` declaration or [untyped discard](language.md#discarding-an-output) supplies no bound. A second argument can still determine the type. An assignment target or return type alone cannot.
 * Each overload is considered separately. An ordinary method wins over a generic method with identical applicable parameter types. Among generic overloads with the same substituted parameter types, a more specific parameter such as `T[]` can win over `T`. A call with explicit type arguments only considers generic methods of the requested arity.
 * A typed delegate parameter can supply its input and result types. The compiler uses already known arguments and explicitly typed lambda parameters to establish inputs, then infers outputs from lambda bodies and method groups. In `Map(5, x => x + 1)` with parameters `T input, Func<T, U> transform`, both `T` and `U` become `int`. The output of one lambda can supply the input of another in the same call. When several `Func` candidates have the same inputs and distinct results, the compiler can use the lambda or method group result to choose an overload.
 * Type arguments can include numeric scalars, Boolean values, strings, enums, structs, classes, interfaces, arrays, matrices and tasks. Other checks still apply to each concrete use. For example, a mutable object cannot become a cross-worker argument just because an async method accepts `T`.
@@ -212,7 +212,7 @@ The example prints 42. The override inherits the base declaration's bound. A met
 * A class or interface bound exposes its accessible members. Constructed and recursive bounds such as `where T : ICompare<T>` are supported. The class bound comes first, before interface bounds.
 * `where T : U` permits an identity or nominal reference conversion from `T` to `U`. A circular pair such as `where T : U where U : T` fails.
 
-### Equality with a reference constraint
+### Equality on type parameters
 
 For two operands of the same type parameter `T` with `where T : class`, `==` and `!=` compare references. Specialization preserves this choice for records and strings. Operands declared as a concrete record type or `string` retain value equality, including inside a generic method. List membership and dictionary lookup keep their collection equality rules.
 
@@ -232,7 +232,18 @@ static class Compare
 }
 ```
 
-An unconstrained comparison of two `T` operands reports `CSXX2007` even if every call passes a record. The preview still differs from Roslyn for some comparisons involving distinct type parameters, interface-only constraints and unconstrained comparisons with null. Use a common, explicitly reference-constrained type parameter when you need reference identity.
+The compiler checks the open declaration even for unused generic methods. An unconstrained comparison of two `T` operands reports `CSXX2007` even if every call passes a record.
+
+| Declaration | Comparison | Behavior |
+| --- | --- | --- |
+| `T` without a constraint | `value == null` or `null != value` | References can be null. Non-nullable values always compare unequal to null. The operand still runs once, including side effects and exceptions. |
+| `where T : struct` | `value == null` | Rejected with `CSXX2007`. |
+| `where T : ITag` with an interface | `value != null` | Allowed. Comparing two `T` operands requires a reference constraint such as `where T : class, ITag`. |
+| `where T : class where U : class` | `left == right` with `T` and `U` | Reference identity, even when the two arguments specialize to unrelated reference types. Two null references compare equal. |
+| `where T : Parent where U : Child` | `left != right` | Allowed when one class inherits the other. Unrelated class bounds produce `CSXX2007`. |
+| `where T : U where U : Parent` | `left == right` | The named base class also constrains `T`. Replacing `Parent` with the `class` keyword alone leaves `T` without a sufficient reference constraint. |
+
+These rules cover the preview's built-in equality operators. Nullable value types, custom operator declarations and boxing are outside the subset. The contextual pass identifies open operands before specialization. For an overloaded expression whose result type is unavailable at that stage, store the result in an explicitly typed local first.
 
 ## Variance
 

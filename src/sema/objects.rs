@@ -238,6 +238,31 @@ impl Checker<'_> {
         if receiver.ty.byte_memory() {
             return self.memory_method(loc, receiver, name, args);
         }
+        if name == "Deconstruct"
+            && let Type::Struct(owner) = &receiver.ty
+            && crate::stdlib::is_pair(owner)
+        {
+            let fields = &self.layouts[owner.as_str()].fields;
+            ensure!(
+                args.len() == 2,
+                "{loc}: error CSXX2008: KeyValuePair.Deconstruct expects two out arguments"
+            );
+            let mut values = vec![receiver];
+            for (arg, (_, ty, _)) in args.iter().zip(fields) {
+                ensure!(
+                    matches!(arg.kind, A::OutVar(..) | A::ByRef(_, true)),
+                    "{}: error CSXX2021: expected an out argument of type '{ty}'",
+                    arg.loc
+                );
+                let value = self.argument(arg)?;
+                let parameter = Type::ByRef(Box::new(ty.clone()), true);
+                values.push(self.finish_argument(arg, value, &parameter)?);
+            }
+            return Ok(Expr {
+                ty: Void,
+                kind: E::Builtin(crate::hir::Builtin::DeconstructPair, values),
+            });
+        }
         if name == "AsMemory" && matches!(&receiver.ty, Type::Array(t) if **t == Byte) {
             let value = self.convert_memory(
                 loc,
@@ -355,35 +380,50 @@ impl Checker<'_> {
             );
             (None, vec![])
         };
+        let fields = self.initializers(class, fields)?;
+        for (index, field) in self.objects[class].iter().enumerate() {
+            if field.required && !fields.iter().any(|(i, _)| *i == index) {
+                let owner = &self.contracts.field_owners[class][index];
+                bail!(
+                    "{loc}: error CSXX2017: required member '{owner}.{}' must be set in the object initializer",
+                    field.name
+                );
+            }
+        }
         Ok(Expr {
             ty: Type::Class(class.into()),
             kind: E::NewObject {
                 constructor,
                 args,
-                fields: self.initializers(class, fields)?,
+                fields,
             },
         })
     }
 
-    pub(super) fn copy_record(
+    pub(super) fn copy_with(
         &mut self,
         loc: &Loc,
         base: &ast::Expr,
         fields: &[(String, ast::Expr)],
     ) -> Result<Expr> {
         let receiver = self.expr(base)?;
-        let Type::Class(class) = &receiver.ty else {
-            bail!("{loc}: error CSXX2017: 'with' requires a positional record class")
+        let ty = receiver.ty.clone();
+        let kind = match &ty {
+            Type::Class(class) if self.contracts.records.contains(class) => {
+                E::RecordCopy(Box::new(receiver), self.initializers(class, fields)?)
+            }
+            // Never allow direct updates to library storage. In particular a
+            // forged span length or offset would bypass array bounds checks.
+            Type::Struct(name)
+                if !ty.byte_view() && !ty.byte_memory() && !crate::stdlib::is_pair(name) =>
+            {
+                E::Struct(Some(Box::new(receiver)), self.struct_fields(&ty, fields)?)
+            }
+            _ => bail!(
+                "{loc}: error CSXX2017: 'with' requires a user-defined struct or a positional record class, found '{ty}'"
+            ),
         };
-        ensure!(
-            self.contracts.records.contains(class),
-            "{loc}: error CSXX2017: 'with' requires a positional record class, found '{class}'"
-        );
-        let values = self.initializers(class, fields)?;
-        Ok(Expr {
-            ty: receiver.ty.clone(),
-            kind: E::RecordCopy(Box::new(receiver), values),
-        })
+        Ok(Expr { ty, kind })
     }
 
     fn initializers(

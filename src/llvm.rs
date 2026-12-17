@@ -583,8 +583,13 @@ impl Emitter {
                 let obj = self.expr(base);
                 self.value(format_args!("extractvalue {} {obj}, {field}", ty(&base.ty)))
             }
-            ExprKind::Struct(fields) => {
-                let mut object = "zeroinitializer".to_owned();
+            ExprKind::Struct(base, fields) => {
+                // Capture the whole value before evaluating the first update.
+                // self.expr also roots nested references through later calls.
+                let mut object = match base {
+                    Some(value) => self.expr(value),
+                    None => "zeroinitializer".to_owned(),
+                };
                 for (index, e) in fields {
                     let v = self.expr(e);
                     object = self.value(format_args!(

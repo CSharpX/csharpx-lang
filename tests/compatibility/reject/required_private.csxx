@@ -1,0 +1,2 @@
+return;
+class Entry { public required int Id { get; private set; } }

@@ -12,6 +12,7 @@ use std::{
 mod constraints;
 mod dispatch;
 mod infer;
+mod json_records;
 mod variance;
 pub(crate) use infer::{Evidence, Required, fix, more_specific};
 mod rewrite;
@@ -66,6 +67,7 @@ pub(crate) struct Expansion {
     type_templates: HashMap<String, usize>,
     classes: HashSet<String>,
     static_classes: HashSet<String>,
+    json_records: HashMap<String, String>,
     // Concrete type names and their type argument nesting depth.
     depths: HashMap<String, usize>,
     instances: HashMap<(usize, Vec<Type>), String>,
@@ -84,7 +86,9 @@ pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Progr
 }
 
 fn expand(files: &mut [File]) -> Result<Expansion> {
+    let records = json_records::generate(files);
     let mut expansion = Expansion::collect(files)?;
+    expansion.json_records = records;
     for file in files.iter_mut() {
         let mut global = Rewrite::new(&mut expansion, "", &[], &[]);
         for s in &mut file.structs {

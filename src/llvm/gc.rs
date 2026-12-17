@@ -90,8 +90,11 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         } => calls[*get]
             .combine(expression(receiver, calls))
             .combine(expression(index, calls)),
-        Struct(fields) => {
-            return fields.iter().fold(Effects::default(), |all, (_, value)| {
+        Struct(base, fields) => {
+            let effects = base
+                .as_ref()
+                .map_or_else(Effects::default, |e| expression(e, calls));
+            return fields.iter().fold(effects, |all, (_, value)| {
                 all.combine(expression(value, calls))
             });
         }
@@ -252,6 +255,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             | Op::StreamCompleted
             | Op::ReadFile
             | Op::Trim
+            | Op::Align(_)
             | Op::Split
             | Op::SplitView
             | Op::ViewText

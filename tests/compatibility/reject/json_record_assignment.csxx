@@ -1,0 +1,6 @@
+using System.Text.Json;
+
+var item = JsonSerializer.Deserialize<Item>("{\"Id\":7}");
+item.Id = 8;
+
+record Item(int Id);

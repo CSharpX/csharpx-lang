@@ -1,0 +1,34 @@
+using System;
+
+var key = new Key(1);
+var copy = key with { };
+var child = new Child();
+Console.WriteLine(Equal.Same(key, copy));
+Console.WriteLine(Equal.Same(key, key));
+Console.WriteLine(Equal.Same(key, "one"));
+Console.WriteLine(Equal.Same<string, Key>(null, null));
+Console.WriteLine(Equal.Same(new int[1], key));
+Console.WriteLine(Equal.Related<Parent, Child>(child, child));
+Console.WriteLine(Equal.Related(new Parent(), child));
+Console.WriteLine(Equal.Dependent<Child, Parent>(child, child));
+Console.WriteLine(new Holder<string>().Different("one", child));
+Console.WriteLine(new Holder<Parent>().Different(child, child));
+
+record Key(int Id);
+class Parent { }
+class Child : Parent { }
+
+static class Equal
+{
+    public static bool Same<T, U>(T left, U right) where T : class where U : class
+        => left == right;
+    public static bool Related<T, U>(T left, U right) where T : Parent where U : Child
+        => left == right;
+    public static bool Dependent<T, U>(T left, U right) where T : U where U : Parent
+        => left == right;
+}
+
+class Holder<U> where U : class
+{
+    public bool Different<T>(U left, T right) where T : Parent => left != right;
+}

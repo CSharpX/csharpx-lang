@@ -1,0 +1,25 @@
+using System;
+
+int n = 1;
+var shipment = new Shipment { Id = n++, Count = n++, Name = "Box" + n++ };
+Console.WriteLine(shipment.Id);
+Console.WriteLine(shipment.Name);
+Console.WriteLine(shipment.Count);
+shipment.Count++;
+Console.WriteLine(shipment.Count);
+var label = new Box<string> { Value = "ready" };
+Console.WriteLine(label.Value);
+
+abstract class Entity
+{
+    public required int Id { get; init; }
+    public required string Name { get; set; }
+}
+class Shipment : Entity
+{
+    public required int Count;
+}
+class Box<T>
+{
+    public required T Value { get; init; }
+}

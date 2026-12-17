@@ -1,0 +1,39 @@
+using System;
+
+Console.WriteLine(Output.Pair(out _, out _));
+Console.WriteLine(Output.Pair(out var _, out int _));
+Console.WriteLine(Output.Pair(out int _, out int _));
+{
+    int _ = 3;
+    Console.WriteLine(int.TryParse("41", out _));
+    Console.WriteLine(_);
+    Console.WriteLine(int.TryParse("42", out int _));
+    Console.WriteLine(int.TryParse("43", out var _));
+    Console.WriteLine(_);
+    var pair = new Pair(8, "hello");
+    pair.Deconstruct(out _, out var _);
+    Console.WriteLine(_);
+    var (_, text) = pair;
+    Console.WriteLine(text);
+}
+{
+    Console.WriteLine(Output.Pair(out int @_, out _));
+    Console.WriteLine(_);
+}
+{
+    int.TryParse("17", out var @_);
+    Output.Pair(out @_, out int _);
+    Console.WriteLine(@_);
+}
+
+record Pair(int Number, string Text);
+
+static class Output
+{
+    public static int Pair(out int a, out int b)
+    {
+        a = 7;
+        b = 9;
+        return a;
+    }
+}

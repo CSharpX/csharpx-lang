@@ -1,0 +1,6 @@
+var missing = Check.Missing(42);
+
+static class Check
+{
+    public static bool Missing<T>(T value) where T : struct => null == value;
+}

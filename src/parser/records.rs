@@ -138,6 +138,7 @@ pub(super) fn lower(loc: Loc, name: String, mut params: Vec<(Loc, Type, String)>
             ty: ty.clone(),
             access: Access::Public,
             property: true,
+            required: false,
             setter: Setter::Init,
         });
     }
@@ -153,7 +154,7 @@ pub(super) fn lower(loc: Loc, name: String, mut params: Vec<(Loc, Type, String)>
         &loc,
         E::Call("#recordHash".into(), vec![expr(&loc, E::This)]),
     );
-    let methods = vec![
+    let mut methods = vec![
         method(&loc, "<ctor>", Type::Void, params, S::Block(assignments)),
         method(
             &loc,
@@ -171,6 +172,38 @@ pub(super) fn lower(loc: Loc, name: String, mut params: Vec<(Loc, Type, String)>
         ),
         method(&loc, "ToString", Type::String, vec![], S::Block(format)),
     ];
+    if !fields.is_empty() {
+        let mut outputs = Vec::with_capacity(fields.len());
+        let mut stores = Vec::with_capacity(fields.len());
+        for field in &fields {
+            let at = &field.loc;
+            let id = format!("#out{}", field.name);
+            outputs.push((
+                at.clone(),
+                Type::ByRef(Box::new(field.ty.clone()), true),
+                id.clone(),
+            ));
+            let value = expr(
+                at,
+                E::Member(Box::new(expr(at, E::This)), field.name.clone()),
+            );
+            let target = expr(at, E::Name(id));
+            stores.push(Stmt {
+                loc: at.clone(),
+                kind: S::Expr(expr(
+                    at,
+                    E::Assign(Box::new(target), "=".into(), Box::new(value)),
+                )),
+            });
+        }
+        methods.push(method(
+            &loc,
+            "Deconstruct",
+            Type::Void,
+            outputs,
+            S::Block(stores),
+        ));
+    }
     Ok(Class {
         loc,
         name,

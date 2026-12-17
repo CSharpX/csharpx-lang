@@ -1,0 +1,34 @@
+using System;
+using System.Collections.Generic;
+var stock = new Dictionary<string, int>();
+stock.Add("West", 7);
+stock.Add("East", 3);
+int total = 0;
+foreach (var (depot, quantity) in stock)
+{
+    Func<int> measure = () => depot.Length * quantity;
+    total += measure();
+}
+Console.WriteLine(total);
+var pair = new KeyValuePair<string, int>("West", 7);
+(string key, long amount) = pair;
+Console.WriteLine(key + amount);
+pair.Deconstruct(out var code, out int number);
+Console.WriteLine($"{code} {number:D2}");
+var rows = new[] { pair };
+int index = 0;
+var (_, count) = rows[index++];
+Console.WriteLine(index + count);
+int same = 0;
+var item = new KeyValuePair<int, int>(1, 2);
+item.Deconstruct(out same, out same);
+Console.WriteLine(same);
+var slots = new int[1];
+try
+{
+    item.Deconstruct(out same, out slots[2]);
+}
+catch (IndexOutOfRangeException)
+{
+    Console.WriteLine(same);
+}

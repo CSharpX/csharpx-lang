@@ -30,6 +30,26 @@ fn run_both(source: &str, expected: &str, minimum_collections: usize) {
 }
 
 #[test]
+fn aligned_text_preserves_utf16_lengths_nuls_and_gc_roots_at_the_width_limit() {
+    run_both(
+        r#"using System;
+string value = "🚀\0é";
+Console.WriteLine($"[{value, +6}][{value,-6}][{value,4}][{value,-1}]");
+Console.WriteLine($"[{null,2}][{0u,(byte)3}][{42,-(1 << 2)}]");
+string saved = "";
+for (int i = 0; i < 32; i++) {
+    string padded = $"{value,32767}|{value,-32767}";
+    if (i == 0) saved = padded;
+}
+Console.WriteLine(saved.Length);
+Console.WriteLine(saved.Substring(32763, 9) == value + "|" + value);
+Console.WriteLine(saved.Substring(0, 1) + "/" + saved.Substring(saved.Length - 1));"#,
+        "[  🚀\0é][🚀\0é  ][🚀\0é][🚀\0é]\n[  ][  0][42  ]\n65535\nTrue\n / \n",
+        30,
+    );
+}
+
+#[test]
 fn utf16_slices_unicode_whitespace_and_ordinal_matching() {
     run_both(
         r#"using System;

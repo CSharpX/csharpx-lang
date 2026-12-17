@@ -1,0 +1,33 @@
+using System;
+var items = new[] { new Entry<string> { Text = "old", Tags = new[] { 1 }, Number = 5 } };
+int i = 0;
+var changed = items[i++] with { Text = Probe.Update(items), Number = items[0].Number };
+var copy = changed with { };
+copy.Tags[0] = 8;
+Console.WriteLine($"{i} {items[0].Text} {items[0].Number} {items[0].Tags[0]}");
+Console.WriteLine($"{changed.Text} {changed.Number} {changed.Tags[0]}");
+var saved = changed;
+try
+{
+    changed = changed with { Text = "never", Number = checked(int.MaxValue + i) };
+}
+catch (OverflowException)
+{
+    Console.WriteLine(saved.Text == changed.Text);
+}
+struct Entry<T>
+{
+    public T Text;
+    public int[] Tags;
+    public long Number;
+}
+static class Probe
+{
+    public static string Update(Entry<string>[] items)
+    {
+        items[0].Text = "mutated";
+        items[0].Number = 7;
+        items[0].Tags = new[] { 4 };
+        return "updated";
+    }
+}

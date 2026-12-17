@@ -7,6 +7,7 @@ use tree_sitter::{Node, Parser};
 mod aggregates;
 mod choices;
 mod declarations;
+mod deconstruction;
 mod enums;
 mod exceptions;
 mod functional;
@@ -377,9 +378,13 @@ impl<'a> Reader<'a> {
         use StmtKind as S;
         let loc = self.loc(node);
         let kind = match node.kind() {
-            "block" => S::Block(using::scope(
-                named(node).map(|n| self.stmt(n)).collect::<Result<_>>()?,
-            )?),
+            "block" => {
+                let mut statements = vec![];
+                for n in named(node) {
+                    self.push_statement(n, &mut statements)?;
+                }
+                S::Block(using::scope(statements)?)
+            }
             "using_statement" => self.using_statement(node)?,
             "checked_statement" => match parts(node).as_slice() {
                 [mode, body] if body.kind() == "block" => {
@@ -420,6 +425,18 @@ impl<'a> Reader<'a> {
                 self.embedded(self.field(node, "body")?)?,
             ),
             "foreach_statement" => match parts(node).as_slice() {
+                [kw, _, ty, pattern, _, source, _, body]
+                    if kw.kind() == "foreach"
+                        && ty.kind() == "implicit_type"
+                        && pattern.kind() == "tuple_pattern" =>
+                {
+                    self.foreach_unpack(*pattern, *source, *body)?
+                }
+                [kw, _, pattern, _, source, _, body]
+                    if kw.kind() == "foreach" && pattern.kind() == "tuple_expression" =>
+                {
+                    self.foreach_unpack(*pattern, *source, *body)?
+                }
                 [kw, _, ty, name, _, source, _, body] if kw.kind() == "foreach" => S::ForEach(
                     self.local_type(*ty)?,
                     self.local_name(*name)?,
@@ -596,25 +613,32 @@ impl<'a> Reader<'a> {
             }
             _ => return Err(self.unsupported(arg)),
         };
-        let (loc, kind) = if out && value.kind() == "declaration_expression" {
+        let (loc, kind, discard) = if out && value.kind() == "declaration_expression" {
             let [ty, id] = parts(value)[..] else {
                 return Err(self.unsupported(value));
             };
-            if self.text(id) == "_" {
-                return Err(self.unsupported(value));
-            }
+            // Inspect the source spelling before local_name removes '@'.
+            // A declared discard cannot shadow an existing '_' binding.
+            let discard = self.text(id) == "_";
+            let name = if discard {
+                format!("#outDiscard{}", id.start_byte())
+            } else {
+                self.local_name(id)?
+            };
             (
                 self.loc(id),
-                ExprKind::OutVar(self.local_type(ty)?, self.local_name(id)?),
+                ExprKind::OutVar(self.local_type(ty)?, name),
+                discard,
             )
         } else {
-            if out && self.text(value) == "_" {
-                return Err(self.unsupported(value));
-            }
-            (self.loc(arg), ExprKind::ByRef(self.target(value)?, out))
+            (
+                self.loc(arg),
+                ExprKind::ByRef(self.target(value)?, out),
+                out && self.text(value) == "_",
+            )
         };
         Ok(Expr {
-            qualifier: None,
+            qualifier: discard.then_some(Qualifier::OutDiscard),
             loc,
             kind,
         })
@@ -1277,7 +1301,7 @@ mod tests {
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
-            (r#"var msg = $"value {1:X}";"#, "interpolation format"),
+            (r#"var msg = $"value {1:N2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
             ("int Sum() => 1;", "local functions"),
             ("await foreach (var n in xs) {}", "await foreach"),

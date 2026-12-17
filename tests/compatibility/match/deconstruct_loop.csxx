@@ -1,0 +1,22 @@
+using System;
+using System.Collections.Generic;
+
+var rows = new List<Location>();
+rows.Add(new Location("North", 2));
+rows.Add(new Location("West", 4));
+foreach (var (name, count) in rows)
+{
+    Func<string> read = () => name + count;
+    Console.WriteLine(read());
+}
+long sum = 0;
+foreach ((string _, long count) in rows) sum += count;
+Console.WriteLine(sum);
+int _ = -1;
+var (_, stored) = rows[1];
+Console.WriteLine(_);
+(var title, _) = rows[0];
+Console.WriteLine(title + _);
+Console.WriteLine(stored);
+
+record Location(string Name, int Count);

@@ -125,6 +125,7 @@ impl<'a> Checker<'a> {
             (Argument::Scalar(None), A::OutVar(t, _), Type::ByRef(element, true)) => {
                 t.as_ref().is_none_or(|ty| ty == element.as_ref())
             }
+            (Argument::Scalar(None), A::ByRef(_, true), Type::ByRef(_, true)) => true,
             (Argument::Scalar(None), A::Default(None), ty) => !matches!(ty, Type::ByRef(..)),
             _ => false,
         }

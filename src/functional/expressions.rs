@@ -258,20 +258,23 @@ impl Context<'_> {
                     .as_ref()
                     .filter(|ty| self.catalog.signature(ty).is_some());
                 let rhs = self.expr(b, delegate)?;
-                // Equality on an open reference parameter binds before
-                // specialization. A later string or record argument must
-                // not replace that operator with its value comparison.
-                if matches!(op.as_str(), "==" | "!=")
-                    && lhs.iter().chain(&rhs).any(|ty| {
+                // Bind open operands before specialization. Remember when
+                // both operands are parameters so an intermediate closed
+                // receiver cannot narrow the declaration's class bounds.
+                if matches!(op.as_str(), "==" | "!=") && !self.type_params.is_empty() {
+                    let parameter = |ty: &Type| {
                         let ty = match ty {
                             Type::ByRef(inner, _) => inner.as_ref(),
                             _ => ty,
                         };
                         matches!(plain(ty), Type::Struct(name) if self.type_params.contains(name))
-                    })
-                {
-                    op.insert_str(0, "ref");
-                    return Ok(Some(Bool));
+                    };
+                    let left = lhs.as_ref().is_some_and(parameter);
+                    let right = rhs.as_ref().is_some_and(parameter);
+                    if left || right {
+                        op.insert_str(0, if left && right { "refpair" } else { "ref" });
+                        return Ok(Some(Bool));
+                    }
                 }
                 if let Some(ty) = delegate
                     && matches!(op.as_str(), "+" | "-" | "==" | "!=")
@@ -732,6 +735,25 @@ impl Context<'_> {
             }
         }
         let mut methods = self.catalog.overloads(&owner, &method, Some(self.owner));
+        if method == "Deconstruct"
+            && let Some((stdlib::PAIR, params)) = parts(&owner)
+            && params.len() == 2
+        {
+            // This inline library type has no class declaration to supply a
+            // signature. Preserve both types for downstream closure inference.
+            methods = vec![Signature {
+                params: params
+                    .iter()
+                    .map(|ty| Type::ByRef(Box::new(ty.clone()), true))
+                    .collect(),
+                result: Type::Void,
+                generics: vec![],
+                rules: vec![],
+                instance: true,
+                depth: 0,
+                access: Access::Public,
+            }];
+        }
         if method == "Invoke"
             && let Some((inputs, ret)) = self.catalog.signature(&owner)
         {

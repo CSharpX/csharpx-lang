@@ -56,6 +56,7 @@ fn field(at: &Loc, name: String, ty: Type) -> ClassField {
         ty,
         access: Access::Public,
         property: false,
+        required: false,
         setter: Setter::Public,
     }
 }
@@ -416,7 +417,13 @@ impl Context<'_> {
                 let worker = (matches!(rhs.kind, E::Lambda(_))
                     && self.captures.get(loc, id).worker())
                 .then(|| rhs.clone());
+                let iteration = matches!(rhs.qualifier, Some(Qualifier::IterationElement));
                 let inferred = self.expr(rhs, ty.as_ref())?;
+                // Resolving the hidden out local replaces the name expression.
+                // Preserve the foreach write restriction through type checking.
+                if iteration {
+                    rhs.qualifier = Some(Qualifier::IterationElement);
+                }
                 if ty.is_none() && callable {
                     *ty = inferred.clone();
                 }
@@ -425,13 +432,13 @@ impl Context<'_> {
                 // A using binding cannot be reassigned. Local delegates can
                 // retain the reference directly. The cleanup still needs the
                 // original disposable type and the worker rules still apply.
-                binding.readonly = using;
+                binding.readonly = using || iteration;
                 if let Some(worker) = worker
                     && let Some(t) = &actual
                 {
                     binding.launch = Some(Box::new(self.local_worker(loc, worker, t)?));
                 }
-                if !using && self.should_box(loc, id, &mut binding)? {
+                if !binding.readonly && self.should_box(loc, id, &mut binding)? {
                     let inner = actual.ok_or_else(|| {
                         anyhow!("{loc}: error CSXX2025: specify the type of captured local '{id}'")
                     })?;

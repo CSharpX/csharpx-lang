@@ -71,7 +71,7 @@ impl Checker<'_> {
         match args {
             [] => Ok(Expr {
                 ty,
-                kind: E::Struct(vec![]),
+                kind: E::Struct(None, vec![]),
             }),
             [src] | [src, _, _] => {
                 let array = self.value_as(src, Type::Array(Box::new(Byte)))?;

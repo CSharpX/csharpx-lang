@@ -1,0 +1,33 @@
+using System;
+
+int calls = 0;
+Console.WriteLine(Check.Missing(0, ref calls));
+Console.WriteLine(Check.Missing(new Value(), ref calls));
+Console.WriteLine(Check.Missing<string>(null, ref calls));
+Console.WriteLine(Check.Missing("", ref calls));
+Console.WriteLine(Check.Present(false, ref calls));
+Console.WriteLine(Check.Present<int[]>(null, ref calls));
+Console.WriteLine(calls);
+var item = new Item();
+Console.WriteLine(Check.HasItem(item));
+Console.WriteLine(Check.HasItem<ITag>(null));
+Console.WriteLine(Check.Same(item, item));
+Console.WriteLine(Check.Same(item, new Item()));
+
+struct Value { public int Id; }
+interface ITag { }
+class Item : ITag { }
+
+static class Check
+{
+    public static T Read<T>(T value, ref int calls)
+    {
+        calls++;
+        return value;
+    }
+
+    public static bool Missing<T>(T value, ref int calls) => Read(value, ref calls) == null;
+    public static bool Present<T>(T value, ref int calls) => null != Read(value, ref calls);
+    public static bool HasItem<T>(T value) where T : ITag => value != null;
+    public static bool Same<T>(T left, T right) where T : class, ITag => left == right;
+}

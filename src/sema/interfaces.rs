@@ -132,8 +132,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn binary(&self, loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr) -> Result<Expr> {
-        let reference_op = op.strip_prefix("ref");
-        let op = reference_op.unwrap_or(op);
+        if let Some(op) = op.strip_prefix("ref") {
+            let pair = op.strip_prefix("pair");
+            return self.generic_equality(loc, pair.unwrap_or(op), pair.is_some(), lhs, rhs);
+        }
         if matches!(op, "==" | "!=") {
             if self.contracts.accepts(&lhs.ty, &rhs.ty) {
                 rhs = self.convert(loc, rhs, lhs.ty.clone())?;
@@ -141,17 +143,104 @@ impl Checker<'_> {
                 lhs = self.convert(loc, lhs, rhs.ty.clone())?;
             }
         }
-        // Validate the ordinary operator even for an open type parameter.
-        // Only strings and record classes need an explicit identity operator.
-        let mut result = binary_with(loc, op, lhs, rhs, self.overflow)?;
-        if reference_op.is_some()
-            && let E::Binary(operator, left, _) = &mut result.kind
-            && (left.ty == Type::String
-                || matches!(&left.ty, Type::Class(name) if self.contracts.records.contains(name)))
+        binary_with(loc, op, lhs, rhs, self.overflow)
+    }
+
+    // A validation witness may have a class layout only so the compiler
+    // can resolve interface members. Reference equality needs an explicit
+    // class constraint or a concrete base class, possibly through T : U.
+    // None denotes a reference with no particular class bound.
+    fn equality_bound(&self, loc: &Loc, ty: &Type) -> Result<Option<Type>> {
+        if let Type::Class(name) = ty
+            && name.starts_with('<')
         {
-            operator.insert_str(0, "ref");
+            if let Some(base) = self
+                .contracts
+                .chain(name)
+                .find(|base| !base.starts_with('<') && !self.contracts.is_interface(base))
+            {
+                return Ok(Some(Type::Class(base.into())));
+            }
+            ensure!(
+                self.expansion.parameter_constraint(name) == Some(true),
+                "{loc}: error CSXX2007: generic reference equality requires a class constraint or a base class"
+            );
+            return Ok(None);
         }
-        Ok(result)
+        Ok(Some(ty.clone()))
+    }
+
+    fn generic_equality(
+        &self,
+        loc: &Loc,
+        op: &str,
+        pair: bool,
+        lhs: Expr,
+        rhs: Expr,
+    ) -> Result<Expr> {
+        if lhs.ty == Null || rhs.ty == Null {
+            // T == null is valid without a constraint. A non-nullable
+            // value can never be null, but evaluating it may have effects.
+            let (null, value) = if lhs.ty == Null {
+                (&lhs, &rhs)
+            } else {
+                (&rhs, &lhs)
+            };
+            if matches!(null.kind, E::Null) && !value.ty.reference() {
+                ensure!(
+                    !matches!(&value.ty, Type::Struct(name) if name.starts_with('<')
+                        && self.expansion.parameter_constraint(name) == Some(false)),
+                    "{loc}: error CSXX2007: a struct-constrained parameter cannot be compared with null"
+                );
+                let value = if lhs.ty == Null { rhs } else { lhs };
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Sequence(
+                        Box::new(value),
+                        Box::new(constant(Bool, i64::from(op == "!="))),
+                    ),
+                });
+            }
+        }
+        if lhs.ty.reference() && rhs.ty.reference() {
+            // Check the open declaration. Closed arguments for independent
+            // class-constrained parameters can be unrelated reference types.
+            let witness = |ty: &Type| matches!(ty, Type::Class(n) if n.starts_with('<'));
+            let open = if pair {
+                witness(&lhs.ty) && witness(&rhs.ty)
+            } else {
+                witness(&lhs.ty) || witness(&rhs.ty)
+            };
+            if open
+                && let (Some(a), Some(b)) = (
+                    self.equality_bound(loc, &lhs.ty)?,
+                    self.equality_bound(loc, &rhs.ty)?,
+                )
+            {
+                let interface =
+                    |ty: &Type| matches!(ty, Type::Class(n) if self.contracts.is_interface(n));
+                ensure!(
+                    a == b
+                        || interface(&a)
+                        || interface(&b)
+                        || self.contracts.accepts(&a, &b)
+                        || self.contracts.accepts(&b, &a),
+                    "{loc}: error CSXX2007: unrelated class bounds '{a}' and '{b}' cannot be compared"
+                );
+            }
+            if lhs.ty != rhs.ty
+                || lhs.ty == Type::String
+                || matches!(&lhs.ty, Type::Class(name) if self.contracts.records.contains(name))
+            {
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Binary(format!("ref{op}"), Box::new(lhs), Box::new(rhs)),
+                });
+            }
+        }
+        // Keep the existing checks for unconstrained T == T and the
+        // identity rules for same-type arrays and queue handles.
+        binary_with(loc, op, lhs, rhs, self.overflow)
     }
 
     pub(super) fn dispatcher(self) -> Result<Function> {

@@ -48,6 +48,67 @@ fn stat(stats: &str, key: &str) -> usize {
 }
 
 #[test]
+fn deconstructed_locals_survive_loop_iterations_and_await() {
+    let source = r#"using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+var fns = new List<Func<string>>();
+var rows = new List<Entry>();
+for (int i = 0; i < 12; i++) rows.Add(new Entry("item" + i, i * 2));
+foreach (var (name, count) in rows) {
+    await Task.Delay(1);
+    fns.Add(() => name + "=" + count);
+}
+var (first, _) = rows[0];
+rows.Clear();
+await Task.Delay(1);
+Console.WriteLine(first);
+Console.WriteLine(fns[1]());
+Console.WriteLine(fns[11]());
+record Entry(string Name, int Count);
+"#;
+    for stats in run_both_profiles(source, true, "item0\nitem1=2\nitem11=22\n") {
+        assert!(stat(&stats, "collections") >= 12, "{stats}");
+    }
+}
+
+#[test]
+fn dictionary_pairs_trace_nested_values_and_support_aliasing() {
+    let source = include_str!("compatibility/match/pair_unpack.csxx");
+    run_both_profiles(source, true, "40\nWest7\nWest 07\n8\n2\n2\n");
+}
+
+#[test]
+fn struct_copy_keeps_snapshot_and_earlier_fields_across_await() {
+    let source = r#"using System;
+using System.Threading.Tasks;
+for (int i = 0; i < 10; i++) {
+    var copy = Create.Make(i) with {
+        Label = "value" + i,
+        Count = await Create.Next(i)
+    };
+    Console.WriteLine(copy.Child.Text + copy.Label + copy.Count);
+}
+struct Entry { public Child Child; public string Label; public int Count; }
+class Child { public required string Text { get; init; } }
+static class Create {
+    public static Entry Make(int i) =>
+        new Entry { Child = new Child { Text = "child" + i } };
+    public static async Task<int> Next(int i) {
+        await Task.Delay(1);
+        return i + 1;
+    }
+}
+"#;
+    let expected: String = (0..10)
+        .map(|i| format!("child{i}value{i}{}\n", i + 1))
+        .collect();
+    for stats in run_both_profiles(source, true, &expected) {
+        assert!(stat(&stats, "collections") >= 10, "{stats}");
+    }
+}
+
+#[test]
 fn record_copy_traces_inherited_and_replaced_values_across_suspension() {
     let source = r#"using System;
 using System.Threading.Tasks;

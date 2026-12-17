@@ -107,6 +107,9 @@ pub fn print(project: &Project) -> Result<()> {
                     let mut item = symbol(&field.name, kind, &class.name, &field.loc);
                     item["type"] = Value::String(field.ty.to_string());
                     item["instance"] = Value::Bool(true);
+                    if field.required {
+                        item["required"] = Value::Bool(true);
+                    }
                     item["public"] = Value::Bool(field.access.visible());
                     item["access"] = json!(format!("{:?}", field.access).to_ascii_lowercase());
                     item["setter"] = json!(match field.setter {
@@ -144,9 +147,11 @@ pub fn print(project: &Project) -> Result<()> {
                             .into_iter()
                             .enumerate()
                             .map(|(index, (_, ty, name))| {
-                                // Record constructor parameters have private names
+                                // Synthesized positional parameters have private names
                                 // internally. Show the source's property names.
-                                let name = if class.record && method.name == "<ctor>" {
+                                let name = if class.record
+                                    && matches!(method.name.as_str(), "<ctor>" | "Deconstruct")
+                                {
                                     &class.fields[index].name
                                 } else {
                                     &name

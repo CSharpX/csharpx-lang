@@ -112,7 +112,7 @@ impl Reader<'_> {
                         "{}: error CSXX1003: top-level statements must precede type and namespace declarations",
                         self.loc(node)
                     );
-                    file.top_level.push(self.stmt(self.only_child(node)?)?);
+                    self.push_statement(self.only_child(node)?, &mut file.top_level)?;
                 }
                 "delegate_declaration" => {
                     file.classes.push(self.delegate(node)?);

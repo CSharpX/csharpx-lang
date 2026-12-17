@@ -12,9 +12,9 @@ pub(super) struct Facts {
     pub sealed: bool,
     pub constructor: bool,
     pub variance: Vec<Variance>,
-    // An opaque validation argument is a value type only if promised by
-    // its declaration. An unconstrained marker must satisfy neither bound.
-    pub value: bool,
+    // Keep explicit class/struct bounds separate from the representation
+    // used to expose a validation parameter's interface members.
+    pub reference: Option<bool>,
 }
 
 impl Template {
@@ -36,7 +36,37 @@ pub(super) fn parts(ty: &Type) -> Option<(&str, &[Type])> {
 }
 
 impl Class {
-    pub(crate) fn constructible(&self) -> bool {
+    // Overload filtering happens before inherited fields are flattened.
+    // A required member on any base prevents satisfying a new() constraint.
+    pub(crate) fn required_types(files: &[File]) -> HashSet<&str> {
+        let classes = || files.iter().flat_map(|f| &f.classes);
+        let mut required: HashSet<_> = classes()
+            .filter(|c| c.fields.iter().any(|f| f.required))
+            .map(|c| c.name.as_str())
+            .collect();
+        if required.is_empty() {
+            return required;
+        }
+        let mut derived = HashMap::<_, Vec<_>>::new();
+        for c in classes() {
+            if let Some((_, ty)) = c.interfaces.first()
+                && let Some((base, _)) = parts(ty)
+            {
+                derived.entry(base).or_default().push(c.name.as_str());
+            }
+        }
+        let mut pending: Vec<_> = required.iter().copied().collect();
+        while let Some(name) = pending.pop() {
+            for &child in derived.get(name).into_iter().flatten() {
+                if required.insert(child) {
+                    pending.push(child);
+                }
+            }
+        }
+        required
+    }
+
+    pub(crate) fn constructible(&self, required: &HashSet<&str>) -> bool {
         let mut ctors = self
             .methods
             .iter()
@@ -45,13 +75,19 @@ impl Class {
         !self.abstract_class
             && !self.interface
             && !self.static_class
+            && !required.contains(self.name.as_str())
             && (ctors.peek().is_none()
                 || ctors.any(|m| m.params.is_empty() && m.access == Access::Public))
     }
 }
 
 impl Expansion {
+    pub(crate) fn parameter_constraint(&self, name: &str) -> Option<bool> {
+        self.facts.get(name).and_then(|facts| facts.reference)
+    }
+
     pub(super) fn index_bounds(&mut self, files: &[File]) -> Result<()> {
+        let required = Class::required_types(files);
         for c in files.iter().flat_map(|f| &f.classes) {
             self.facts.insert(
                 c.name.clone(),
@@ -60,9 +96,9 @@ impl Expansion {
                     bases: c.interfaces.iter().map(|(_, t)| t.clone()).collect(),
                     interface: c.interface,
                     sealed: c.sealed || c.static_class || c.delegate,
-                    constructor: c.constructible(),
+                    constructor: c.constructible(&required),
                     variance: c.declared_variance(),
-                    value: false,
+                    reference: Some(true),
                 },
             );
         }
@@ -205,7 +241,7 @@ impl Expansion {
             let actual = &types[idx];
             let shape = &map[&r.name];
             let facts = parts(shape).and_then(|(n, _)| self.facts.get(n));
-            let value = !actual.reference() && facts.is_none_or(|f| f.value);
+            let value = !actual.reference() && facts.is_none_or(|f| f.reference == Some(false));
             let fail = |bound: &str| {
                 Some(format!(
                     "type argument '{actual}' does not satisfy '{0} : {bound}'",
@@ -293,7 +329,7 @@ impl Expansion {
                 name.clone(),
                 Facts {
                     constructor: rule.is_some_and(|r| r.constructor),
-                    value: rule.is_some_and(|r| r.reference == Some(false)),
+                    reference: rule.and_then(|r| r.reference),
                     bases,
                     ..Facts::default()
                 },

@@ -1,0 +1,3 @@
+using System.Collections.Generic;
+var row = new KeyValuePair<int, string>(1, "held");
+var next = row with { Key = 2 };

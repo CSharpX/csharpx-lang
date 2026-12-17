@@ -409,10 +409,10 @@ impl Flow<'_> {
                     self.value(element, state)?;
                 }
             }
-            E::Struct(fields) | E::NewObject { fields, .. } | E::RecordCopy(_, fields) => {
+            E::Struct(_, fields) | E::NewObject { fields, .. } | E::RecordCopy(_, fields) => {
                 match &expr.kind {
                     E::NewObject { args, .. } => self.arguments(args, state)?,
-                    E::RecordCopy(base, _) => self.value(base, state)?,
+                    E::RecordCopy(base, _) | E::Struct(Some(base), _) => self.value(base, state)?,
                     _ => {}
                 }
                 for (_, field) in fields {

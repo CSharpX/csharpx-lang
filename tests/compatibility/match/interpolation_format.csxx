@@ -1,0 +1,9 @@
+using System;
+
+int next = 42;
+byte octet = 10;
+Console.WriteLine($"[{next++,10:X8}][{next++,-6:d4}]/{next}");
+Console.WriteLine($"{-1:X} {-1L:x} {octet:x2} {0:X0}");
+Console.WriteLine($"{uint.MaxValue:D} {ulong.MaxValue:X16}");
+Console.WriteLine($@"{{{-42,8:D5}}} {0:d0} {42:G} {42:g}");
+Console.WriteLine($"[{255,0:x0004}][{-1,-4:X2}][{int.MinValue:D12}]");

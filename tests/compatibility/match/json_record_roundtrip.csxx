@@ -1,0 +1,20 @@
+using System;
+using System.Text.Json;
+using Models;
+
+var item = new Invoice(7, 4294967296L, "Ada", 2.5, true, null);
+string wire = JsonSerializer.Serialize(item);
+Console.WriteLine(wire);
+var element = JsonSerializer.SerializeToElement(item);
+Console.WriteLine(element.GetProperty("Name").GetString());
+Console.WriteLine(element.GetProperty("Amount").GetDouble() == 2.5);
+Console.WriteLine(JsonSerializer.Deserialize<Invoice>(wire) == item);
+Invoice missing = null;
+Console.WriteLine(JsonSerializer.Serialize(missing));
+Console.WriteLine(JsonSerializer.SerializeToElement(missing).GetRawText());
+Console.WriteLine(JsonSerializer.Deserialize<Invoice>("null") == null);
+
+namespace Models
+{
+    public sealed record Invoice(int Id, long Account, string Name, double Amount, bool Paid, string? Note);
+}

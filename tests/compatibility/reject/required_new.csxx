@@ -1,0 +1,7 @@
+var entry = Factory.Make<Entry>();
+class Entity<T> { public required T Key; }
+class Entry : Entity<int> {}
+static class Factory
+{
+    public static T Make<T>() where T : new() => new T();
+}

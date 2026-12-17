@@ -385,8 +385,14 @@ impl<'a> Rewrite<'a> {
                     Some(Qualifier::TaskLambda) => {
                         bail!("{loc}: error CSXX2024: unresolved Task.Run lambda")
                     }
-                    Some(Qualifier::Collection | Qualifier::SharedPool) => {
-                        unreachable!("collection cannot qualify a call")
+                    Some(
+                        Qualifier::Collection
+                        | Qualifier::SharedPool
+                        | Qualifier::OutDiscard
+                        | Qualifier::Deconstruction
+                        | Qualifier::IterationElement,
+                    ) => {
+                        unreachable!("non-call qualifier on method name")
                     }
                     Some(Qualifier::Value | Qualifier::SpanExtension) => {
                         if let E::GenericCall(_, types, _) = &mut expr.kind {
@@ -482,6 +488,9 @@ fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String
         Type::Long => "Int64",
         Type::Double => "Double",
         Type::String => "String",
+        Type::Class(name) if suffix.is_empty() && expansion.json_records.contains_key(name) => {
+            return Ok(expansion.json_records[name].clone());
+        }
         Type::Class(name) if name == crate::stdlib::JSON_ELEMENT => "Element",
         Type::Class(name) if dictionary(name, Type::String) => "StringDictionary",
         Type::Class(name) if dictionary(name, Type::Class(crate::stdlib::JSON_ELEMENT.into())) => {

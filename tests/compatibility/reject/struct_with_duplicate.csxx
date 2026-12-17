@@ -1,0 +1,3 @@
+var p = new Point();
+var next = p with { X = 1, X = 2 };
+struct Point { public int X; }

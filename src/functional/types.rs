@@ -183,6 +183,7 @@ pub(super) struct Catalog {
 impl Catalog {
     pub fn new(files: &[File]) -> Self {
         let mut catalog = Self::default();
+        let required = crate::ast::Class::required_types(files);
         for f in files {
             for s in &f.structs {
                 catalog.classes.insert(
@@ -202,7 +203,7 @@ impl Catalog {
                 let mut shape = Shape {
                     variance: c.declared_variance(),
                     reference: true,
-                    constructor: c.constructible(),
+                    constructor: c.constructible(&required),
                     params: c.type_params.clone(),
                     delegate: c.delegate,
                     bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),

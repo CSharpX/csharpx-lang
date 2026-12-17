@@ -127,7 +127,7 @@ impl Checker<'_> {
         match args {
             [] => Ok(Expr {
                 ty,
-                kind: E::Struct(Vec::new()),
+                kind: E::Struct(None, Vec::new()),
             }),
             [source] | [source, _, _] => {
                 let owner = self.value_as(source, Type::Array(Box::new(Byte)))?;

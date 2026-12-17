@@ -1,0 +1,21 @@
+using System;
+using System.Text.Json;
+
+string wire = "{\"Id\":1,\"\\u0049d\":3,\"id\":7,\"Name\":\"first\",\"Name\":\"last\",\"extra\":[{\"Id\":9}]}";
+var item = JsonSerializer.Deserialize<Item>(wire);
+Console.WriteLine(item.Id);
+Console.WriteLine(item.Name);
+Console.WriteLine(item.Enabled);
+Console.WriteLine(JsonSerializer.Deserialize<Item>("{}") == new Item(0, null, false));
+Console.WriteLine(JsonSerializer.Deserialize<Item>("{\"Name\":null}").Name == null);
+
+string[] invalid = { "{\"Id\":false,\"\\u0049d\":7}", "[]", "{\"Id\":null}", "{\"Name\":false}", "{\"Enabled\":1}", "{\"Id\":2147483648}" };
+int rejected = 0;
+foreach (string value in invalid)
+{
+    try { JsonSerializer.Deserialize<Item>(value); }
+    catch (JsonException) { rejected++; }
+}
+Console.WriteLine(rejected);
+
+record Item(int Id, string? Name, bool Enabled);

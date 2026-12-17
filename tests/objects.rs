@@ -157,6 +157,80 @@ fn reject(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn deconstruction_requires_a_flat_pattern_and_a_matching_void_method() {
+    reject(&[
+        (
+            "var (x, (y, z)) = new R(1, 2); record R(int A, int B);",
+            "CSXX1002",
+        ),
+        (
+            "var (x, y) = new R(1, 2, 3); record R(int A, int B, int C);",
+            "CSXX2008",
+        ),
+        (
+            "var (x, y) = new R(); class R { public int Deconstruct(out int a, out int b) { a = 1; b = 2; return 3; } }",
+            "CSXX2017",
+        ),
+        (
+            "var rows = new[] { new R(1, 2) }; foreach (var (x, _) in rows) { System.Func<int> f = () => x++; } record R(int X, int Y);",
+            "CSXX2010",
+        ),
+        (
+            "{ var (x, y) = new R(1, 2); } System.Console.WriteLine(x); record R(int A, int B);",
+            "CSXX2005",
+        ),
+    ]);
+}
+
+#[test]
+fn required_members_cannot_be_bypassed_by_generic_construction_or_accessors() {
+    reject(&[
+        (
+            "return; class C { public required int X { get; } }",
+            "CSXX2017",
+        ),
+        (
+            "return; class C { public required int X { get; protected set; } }",
+            "CSXX2017",
+        ),
+        (
+            "var x = new Child(); class Base { public required int A; } class Child : Base {}",
+            "CSXX2017",
+        ),
+        (
+            "var x = new Maker<Child>(); class Base { public required int A; } class Child : Base {} class Maker<T> where T : new() {}",
+            "CSXX2014",
+        ),
+        (
+            "Box x = new(); class Box { public required string Text { get; init; } }",
+            "CSXX2017",
+        ),
+    ]);
+}
+
+#[test]
+fn with_rejects_private_storage_and_incompatible_fields() {
+    reject(&[
+        (
+            "using System; Span<byte> s = stackalloc byte[2]; var t = s with { Count = 12 };",
+            "CSXX2017",
+        ),
+        (
+            "using System; Memory<byte> m = new byte[2]; var n = m with { Start = -1 };",
+            "CSXX2017",
+        ),
+        (
+            "var a = new Data(); var b = a with { N = true }; struct Data { public int N; }",
+            "CSXX2003",
+        ),
+        (
+            "var a = new Data(); var b = a with { M = 2 }; struct Data { public int N; }",
+            "CSXX2010",
+        ),
+    ]);
+}
+
+#[test]
 fn positional_records_reject_unsupported_forms_and_conflicts() {
     reject(&[
         (

@@ -1,0 +1,6 @@
+return;
+
+static class Check
+{
+    public static bool Different<T, U>(T a, U b) where T : U where U : class => a != b;
+}

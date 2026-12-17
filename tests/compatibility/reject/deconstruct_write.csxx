@@ -1,0 +1,6 @@
+var rows = new[] { new Point(1, 2) };
+foreach (var (x, _) in rows)
+{
+    x++;
+}
+record Point(int X, int Y);

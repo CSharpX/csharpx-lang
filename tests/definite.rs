@@ -83,6 +83,109 @@ fn check(cases: &[&str], diagnostic: Option<&str>) {
 }
 
 #[test]
+fn discarded_outputs_have_distinct_traced_storage_and_respect_underscore_bindings() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Discards.csxx"),
+        r#"using System;
+using System.Collections.Generic;
+var names = new Dictionary<int, string>();
+names.Add(1, "value");
+if (!names.TryGetValue(1, out _) || names.TryGetValue(2, out var _)) return 1;
+for (int i = 0; i < 32; i++)
+{
+    if (Output.Make(i, out _, out _) != "first" + i + "/second" + i) return 2;
+    if (Output.Make(i, out Payload _, out var _) != "first" + i + "/second" + i) return 3;
+}
+var field = new Output();
+field.Update();
+Console.WriteLine(field._);
+Func<string, bool> parse = text => int.TryParse(text, out _);
+Console.WriteLine(parse("7"));
+{
+    int _ = 1;
+    Action assign = () => int.TryParse("42", out _);
+    assign();
+    int.TryParse("9", out var _);
+    Console.WriteLine(_);
+}
+return 0;
+
+struct Payload { public string Text; }
+class Output
+{
+    public int _;
+    public void Update()
+    {
+        int.TryParse("37", out _);
+        int.TryParse("99", out int _);
+    }
+    public static string Make(int i, out Payload first, out Payload second)
+    {
+        first = new Payload { Text = "first" + i };
+        second = new Payload { Text = "second" + i };
+        return first.Text + "/" + second.Text;
+    }
+}
+"#,
+    )
+    .unwrap();
+    for profile in [None, Some("--release")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["run", "Discards.csxx"])
+            .args(profile)
+            .env("CSXX_GC_STRESS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{profile:?}: {output:?}");
+        assert_eq!(output.stdout, b"37\nTrue\n42\n");
+    }
+}
+
+#[test]
+fn discard_syntax_cannot_hide_invalid_out_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, code) in [
+        (r#"int.TryParse("42", out _); int x = _;"#, "CSXX2005"),
+        (r#"int.TryParse("42", out var _); int x = _;"#, "CSXX2005"),
+        (r#"int.TryParse("42", out int _); int x = _;"#, "CSXX2005"),
+        (r#"int.TryParse("42", out _); int _ = 1;"#, "CSXX2005"),
+        (
+            r#"int.TryParse("42", out _); int.TryParse("7", out var @_);"#,
+            "CSXX2005",
+        ),
+        (r#"int.TryParse("42", out @_);"#, "CSXX2005"),
+        (r#"long _ = 0; int.TryParse("42", out _);"#, "CSXX2003"),
+        (r#"int.TryParse("42", out long _);"#, "CSXX2021"),
+        (
+            "C.F(out _); class C { public static void F(ref int n) {} }",
+            "CSXX2021",
+        ),
+        (
+            "C.F(ref _); class C { public static void F(ref int n) {} }",
+            "CSXX2005",
+        ),
+        (
+            "C.F(out _); class C { public static void F(out int n) {} }",
+            "CSXX2021",
+        ),
+    ] {
+        fs::write(dir.path().join("Bad.csxx"), source).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{source}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(code),
+            "{source}: {output:?}"
+        );
+    }
+}
+
+#[test]
 fn reads_require_prior_assignment_on_every_reachable_path() {
     check(
         &[

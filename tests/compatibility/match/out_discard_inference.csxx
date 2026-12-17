@@ -1,0 +1,26 @@
+using System;
+
+Console.WriteLine(Output.Make(out int _));
+Console.WriteLine(Output.Make(out string _));
+Console.WriteLine(Output.Copy(42, out _));
+Console.WriteLine(Output.Copy("value", out var _));
+Console.WriteLine(Output.Choose(out int _));
+Console.WriteLine(Output.Choose(out string _));
+
+static class Output
+{
+    public static bool Make<T>(out T value)
+    {
+        value = default(T);
+        return value == null;
+    }
+
+    public static T Copy<T>(T input, out T value)
+    {
+        value = input;
+        return value;
+    }
+
+    public static string Choose(out int value) { value = 1; return "int"; }
+    public static string Choose(out string value) { value = "s"; return "string"; }
+}

@@ -1229,6 +1229,23 @@ void *csxx_concat(void *left, void *right) {
     return out;
 }
 
+// Interpolation widths count UTF-16 code units. Check the signed limit
+// before negation and widen the UTF-8 size before adding the padding.
+void *csxx_align(void *value, int32_t width) {
+    Text *text = value;
+    if (width < -32767 || width > 32767) FAIL("invalid interpolation alignment");
+    int32_t units = width < 0 ? -width : width;
+    int32_t length = text ? text->units : 0;
+    if (units <= length) return text;
+    int32_t spaces = units - length;
+    int32_t size = text ? text->bytes : 0;
+    Text *out = new_text((int64_t)size + spaces);
+    memset(out->data + (width < 0 ? size : 0), ' ', (size_t)spaces);
+    if (size) memcpy(out->data + (width < 0 ? 0 : spaces), text->data, (size_t)size);
+    out->units = units;
+    return out;
+}
+
 int32_t csxx_equal(void *left, void *right) {
     Text *a = left, *b = right;
     return a == b || (a && b && a->bytes == b->bytes &&

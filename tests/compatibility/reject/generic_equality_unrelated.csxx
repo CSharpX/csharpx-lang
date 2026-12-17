@@ -1,0 +1,8 @@
+return;
+
+class Left { }
+class Right { }
+static class Check
+{
+    public static bool Same<T, U>(T a, U b) where T : Left where U : Right => a == b;
+}

@@ -1,0 +1,6 @@
+var incomplete = new Entry();
+class Entry
+{
+    public required int Id { get; init; }
+    public Entry() { Id = 1; }
+}

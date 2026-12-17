@@ -1,0 +1,27 @@
+using System;
+
+var rows = new[] { new Reading("low", 3), new Reading("high", 7) };
+int index = 0;
+var (label, n) = rows[index++];
+Console.WriteLine($"{index} {label} {n}");
+(string name, long level) = rows[index++];
+Console.WriteLine($"{index} {name} {level}");
+(label, n) = rows[0] with { Number = 5 };
+Console.WriteLine(label + n);
+(_, var second) = rows[1];
+rows[0].Deconstruct(out var first, out int value);
+Console.WriteLine(first + (value + second));
+var (_, copy) = rows[1];
+Func<int> get = () => copy;
+copy++;
+Console.WriteLine(get());
+Reading missing = null;
+try
+{
+    (label, n) = missing;
+}
+catch (NullReferenceException)
+{
+    Console.WriteLine(label + n);
+}
+record Reading(string Label, int Number);

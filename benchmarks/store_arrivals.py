@@ -129,7 +129,7 @@ def overlap(trace, seed, epoch, rows, writes):
     calls = commit["calls"]
     require(seed[0] <= groups["begin"]["first_ns"] <= groups["write"]["first_ns"] <=
             commit["first_ns"] <= seed[1] <= epoch, "sqlite", "Seed clocks disagree")
-    require(groups["begin"]["calls"] == calls and calls <= writes <= 16 * calls and
+    require(groups["begin"]["calls"] == calls and calls <= writes <= 32 * calls and
             groups["write"]["calls"] == writes and groups["control"]["calls"] == 2 * (writes - calls),
             "sqlite", "SQL counters disagree with completed writes")
     backend.validate_transactions(groups)

@@ -645,12 +645,12 @@ def validate_transactions(groups):
     remaining = groups["write"]["calls"]
     last_end = groups["begin"]["first_ns"]
     for start, duration, begin, count in sorted(committed["slowest"], key=lambda row: row[2]):
-        require(0 < last_end <= begin <= start and 1 <= count <= 16,
+        require(0 < last_end <= begin <= start and 1 <= count <= 32,
                 "sqlite", "Invalid or overlapping writer transactions")
         remaining -= count
         last_end = start + duration
     unseen = committed["calls"] - len(committed["slowest"])
-    require(unseen <= remaining <= 16 * unseen,
+    require(unseen <= remaining <= 32 * unseen,
             "sqlite", "Retained transactions disagree with the number of writes")
 
 

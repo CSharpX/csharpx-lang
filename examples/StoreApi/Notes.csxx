@@ -16,6 +16,14 @@ internal sealed class CommitWindow
     private int cooldown;
     private long busyUntil;
     private long saturatedUntil;
+    private long lastLarge;
+    private long pressureUntil;
+    private int previousCount;
+
+    internal int BatchLimit(long now)
+    {
+        return now < pressureUntil ? 32 : 16;
+    }
 
     internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
     {
@@ -24,8 +32,10 @@ internal sealed class CommitWindow
             cooldown--;
             return false;
         }
-        if (samples < 16 || slow < 12 || now < saturatedUntil) return false;
         int ready = 1 + commands.Count / 3;
+        if (capacity == 32 && now < pressureUntil)
+            return ready < 24 && (ready >= 8 || previousCount >= 24);
+        if (samples < 16 || slow < 12 || now < saturatedUntil) return false;
         return ready < capacity && ready < 12 && (ready > 1 || now < busyUntil);
     }
 
@@ -36,6 +46,10 @@ internal sealed class CommitWindow
         // A busy writer already amortizes its flush across many commands.
         // Keep draining even if the next group briefly has fewer entries.
         if (count >= 12) saturatedUntil = busyUntil;
+        previousCount = count;
+        bool constrained = changed && count >= 16 && end - start >= 13 * Stopwatch.Frequency / 1000;
+        if (constrained && start < lastLarge) pressureUntil = busyUntil;
+        lastLarge = constrained ? busyUntil : 0;
         // A transaction containing only conflicts or misses can skip the flush.
         if (!changed) return;
         // Each low bit records one changed commit, newest first. Evict the
@@ -236,7 +250,7 @@ static class Notes
             using var db = new SqliteConnection(path);
             db.BusyTimeoutMilliseconds = 1000;
             db.CacheStatements = true;
-            var results = new long[16];
+            var results = new long[32];
             var window = new CommitWindow();
             while (true)
             {
@@ -251,12 +265,18 @@ static class Notes
                 // optional timer never holds a transaction or consumes a
                 // second command before the first statement succeeds.
                 long now = Stopwatch.GetTimestamp();
-                if (window.ShouldWait(commands, results.Length, now))
+                int limit = window.BatchLimit(now);
+                if (window.ShouldWait(commands, limit, now))
                 {
                     bool accepted = true;
-                    try { await Task.Delay(2); }
+                    try { await Task.Delay(limit == 32 ? 3 : 2); }
                     catch (InvalidOperationException error) { accepted = false; }
-                    window.Waited(Stopwatch.GetTimestamp() - now, accepted);
+                    long elapsed = Stopwatch.GetTimestamp() - now;
+                    if (limit == 32 && accepted)
+                    {
+                        if (elapsed >= 6 * Stopwatch.Frequency / 1000) window.Waited(elapsed, true);
+                    }
+                    else window.Waited(elapsed, accepted);
                 }
                 int count = 1;
                 try
@@ -274,7 +294,7 @@ static class Notes
                         // Only this task consumes commands. Drain complete
                         // triples up to the limit without waiting for work or
                         // awaiting anything while holding the write lock.
-                        while (count < results.Length && commands.Count >= 3)
+                        while (count < limit && commands.Count >= 3)
                         {
                             commands.TryRead(out id);
                             commands.TryRead(out text);

@@ -160,7 +160,7 @@ def paired_change(pairs, metric):
 def check_counts(groups, records):
     writes = 3 * records
     count = groups["commit"]["calls"]
-    if not (ceil(writes / 16) <= count <= writes and groups["begin"]["calls"] == count and
+    if not (ceil(writes / 32) <= count <= writes and groups["begin"]["calls"] == count and
             groups["read"]["calls"] == records and groups["write"]["calls"] == writes and
             groups["control"]["calls"] == 2 * (writes - count)):
         raise ValueError("SQLite statement counts disagree with the verified CRUD workload")

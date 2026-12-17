@@ -1,4 +1,4 @@
-name: Windows database-only placement comparison
+name: Windows burst capacity comparison
 on:
   push:
     branches: [codex/write-trials]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2025
-    timeout-minutes: 24
+    timeout-minutes: 28
     strategy:
       fail-fast: false
       matrix:
@@ -19,14 +19,59 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build one compiler
-        run: cargo +stable build --locked --release
-      - name: Alternate database locations on the same machine
+      - uses: actions/checkout@v6
+        with:
+          ref: 1f771df7efae551c459c338e80db0168b87973bb
+          path: target/control
+          persist-credentials: false
+      - name: Build the same native compiler for both applications
         run: |
-          python -Bu benchmarks/store_volumes.py --compiler target/release/csxx.exe --order ${{ matrix.order }} --out target/volume
+          cargo +stable build --locked --release
+          cargo +stable test --release --locked --test store_writer
+          python -B benchmarks/test_store_compare.py
+          python -B benchmarks/test_store_arrivals.py
+          python -B benchmarks/test_backend_soak.py
+          mkdir -p target/results
+      - name: Alternate independent fixed arrival trials
+        run: |
+          rates=(1200 400)
+          if [[ "${{ matrix.order }}" == reverse ]]; then rates=(400 1200); fi
+          for rate in "${rates[@]}"; do
+            for pair in 1 2 3 4; do
+              arms=(control candidate)
+              if [[ $((pair % 2)) == 0 ]]; then arms=(candidate control); fi
+              if [[ "${{ matrix.order }}" == reverse ]]; then arms=("${arms[1]}" "${arms[0]}"); fi
+              for arm in "${arms[@]}"; do
+                driver=benchmarks/store_arrivals.py
+                if [[ "$arm" == control ]]; then driver=target/control/benchmarks/store_arrivals.py; fi
+                seconds=30
+                if [[ "$rate" == 400 ]]; then seconds=15; fi
+                trial=(python -B "$driver" --compiler target/release/csxx.exe --clients 32 --workers 4 --slots 64 --rate "$rate" --seconds "$seconds" --backlog "$rate" --sqlite-tail --allow-drops)
+                out="target/results/$arm-$pair-$rate.json"
+                echo "Testing $arm at $rate writes/s for pair $pair"
+                "${trial[@]}" --output "$out"
+                "${trial[@]}" --verify "$out"
+                python -c "import json,sys; q=json.load(open(sys.argv[1]))['summary']; print('::warning::Incomplete trial, dropped',q['dropped']) if q['dropped'] else None" "$out"
+              done
+            done
+          done
+      - name: Compare closed loop writes with 32 clients
+        run: |
+          compare=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail)
+          "${compare[@]}" --clients 32 --workers 4 --slots 64 --records 3072 --rounds 8 --output target/results/paired-32.json
+          "${compare[@]}" --verify target/results/paired-32.json --write-summary >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: volume-${{ matrix.order }}
-          path: target/volume/*.json
+          name: burst-${{ matrix.order }}
+          path: target/results/*.json
           if-no-files-found: error
+      - name: Require complete accounting without drops
+        if: success()
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          rows = [json.loads(f.read_bytes()) for f in pathlib.Path('target/results').glob('*-*-*.json')]
+          assert len(rows) == 16
+          assert all(q['complete'] and q['verified'] for q in rows)
+          PY

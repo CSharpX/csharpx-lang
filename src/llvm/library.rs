@@ -64,6 +64,7 @@ declare i64 @csxx_task_wait(ptr)
 declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
 declare ptr @csxx_json_scan(ptr)
+declare i32 @csxx_json_integer(ptr, i32, i32, ptr, i32)
 declare ptr @csxx_json_text(ptr, i32, i32, i32)
 declare ptr @csxx_json_quote(ptr)
 declare ptr @csxx_sqlite_open(ptr, i32, ptr, ptr, i64)
@@ -843,6 +844,17 @@ impl Emitter {
                 values[0], values[1], values[2]
             )),
             JsonScan => self.value(format_args!("call ptr @csxx_json_scan(ptr {})", values[0])),
+            JsonInteger => {
+                let Type::ByRef(output, true) = &args[3].ty else {
+                    unreachable!("JSON integer reads require an out argument")
+                };
+                let bits = integer_code(output);
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_json_integer(ptr {}, i32 {}, i32 {}, ptr {}, i32 {bits})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
             JsonQuote => self.value(format_args!("call ptr @csxx_json_quote(ptr {})", values[0])),
             JsonText => self.value(format_args!(
                 "call ptr @csxx_json_text(ptr {}, i32 {}, i32 {}, i32 {})",

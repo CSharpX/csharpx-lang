@@ -216,6 +216,17 @@ void *csxx_json_scan(void *source) {
     return array;
 }
 
+// The JSON scanner has already validated the number grammar. Consume only
+// this token, without decoding a temporary string or reading a delimiter.
+int32_t csxx_json_integer(void *source, int32_t start, int32_t end, void *output, int32_t bits) {
+    Text *text = source;
+    int64_t number = 0;
+    int valid = text && start >= 0 && end > start && end <= text->bytes &&
+        parse_integer_bytes(text->data + start, end - start, bits, &number) == INTEGER_OK;
+    store_integer(output, bits, number);
+    return valid;
+}
+
 void *csxx_json_text(void *source, int32_t start, int32_t end, int32_t decode) {
     Text *text = source;
     if (!text || start < 0 || end < start || end > text->bytes) return NULL;

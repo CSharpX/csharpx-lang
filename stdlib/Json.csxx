@@ -190,7 +190,7 @@ public sealed class JsonElement
     public int GetInt32()
     {
         Require("Number");
-        if (!int.TryParse(GetRawText(), out int number))
+        if (!Intrinsic.JsonInt32(source, slots[offset + 1], slots[offset + 2], out int number))
             throw new JsonException("Expected a 32-bit integer.");
         return number;
     }
@@ -198,7 +198,7 @@ public sealed class JsonElement
     public long GetInt64()
     {
         Require("Number");
-        if (!long.TryParse(GetRawText(), out long number))
+        if (!Intrinsic.JsonInt64(source, slots[offset + 1], slots[offset + 2], out long number))
             throw new JsonException("Expected a 64-bit integer.");
         return number;
     }

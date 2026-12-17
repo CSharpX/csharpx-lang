@@ -1766,9 +1766,7 @@ int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
     return data ? checked_integer(data, length, bits) : 0;
 }
 
-int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
-    int64_t number;
-    int status = parse_integer(value, bits, &number);
+static void store_integer(void *out_storage, int32_t bits, int64_t number) {
     if (bits == 8) {
         uint8_t narrow = (uint8_t)number;
 #ifdef CSXX_TASKS
@@ -1791,6 +1789,12 @@ int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
         memcpy(out_storage, &number, sizeof number);
 #endif
     }
+}
+
+int32_t csxx_try_parse_i64(void *value, void *out_storage, int32_t bits) {
+    int64_t number;
+    int status = parse_integer(value, bits, &number);
+    store_integer(out_storage, bits, number);
     return status == INTEGER_OK;
 }
 

@@ -365,6 +365,18 @@ impl Checker<'_> {
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
             }
+            (JSON_ELEMENT, "Intrinsic.JsonInt32" | "Intrinsic.JsonInt64") => {
+                let output = if name == "Intrinsic.JsonInt32" {
+                    Int
+                } else {
+                    Long
+                };
+                Some((
+                    B::JsonInteger,
+                    Bool,
+                    vec![string, Int, Int, Type::ByRef(Box::new(output), true)],
+                ))
+            }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonText") => {
                 Some((B::JsonText, string.clone(), vec![string, Int, Int, Int]))
             }
@@ -378,11 +390,7 @@ impl Checker<'_> {
                 args.len() == params.len(),
                 "{loc}: invalid arguments for '{name}'"
             );
-            let values = args
-                .iter()
-                .zip(params)
-                .map(|(arg, ty)| self.value_as(arg, ty))
-                .collect::<Result<_>>()?;
+            let values = self.builtin_arguments(args, params)?;
             return Ok(Some(Expr {
                 ty,
                 kind: E::Builtin(op, values),
@@ -609,8 +617,15 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{name}' expects {} arguments",
             params.len()
         );
-        let args = args
-            .iter()
+        let args = self.builtin_arguments(args, params)?;
+        Ok(Some(Expr {
+            ty,
+            kind: E::Builtin(op, args),
+        }))
+    }
+
+    fn builtin_arguments(&mut self, args: &[ast::Expr], params: Vec<Type>) -> Result<Vec<Expr>> {
+        args.iter()
             .zip(params)
             .map(|(v, ty)| {
                 if matches!(ty, Type::ByRef(..)) {
@@ -620,10 +635,6 @@ impl Checker<'_> {
                     self.value_as(v, ty)
                 }
             })
-            .collect::<Result<_>>()?;
-        Ok(Some(Expr {
-            ty,
-            kind: E::Builtin(op, args),
-        }))
+            .collect()
     }
 }

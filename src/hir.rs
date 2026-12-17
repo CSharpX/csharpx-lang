@@ -207,6 +207,7 @@ pub enum Builtin {
     TryParse { bits: u8 },
     DecodeUtf8,
     JsonScan,
+    JsonInteger,
     JsonText,
     JsonQuote,
     SqliteOpen,

@@ -193,6 +193,12 @@ Syntax errors include a zero-based UTF-8 byte position. A syntactically valid
 number can exceed the range of a requested numeric type. Use `GetRawText()`
 when the original decimal representation matters.
 
+`GetInt32()` and `GetInt64()` parse the original UTF-8 token directly,
+without allocating a temporary string for its digits. Both require integer
+syntax and check the signed range. For example, `-0` yields zero and keeps
+its spelling in `GetRawText()`. Both `1.0` and `1e0` raise `JsonException`
+on an integer read. The same checks apply to integer record parameters.
+
 Parsing validates and counts tokens before allocating a five-integer record
 per token, including property names. Input and output are buffered in memory.
 The depth limit applies when parsing. Keep composed documents within that

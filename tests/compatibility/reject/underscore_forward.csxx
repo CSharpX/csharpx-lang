@@ -1,0 +1,4 @@
+{
+    int.TryParse("1", out _);
+}
+int.TryParse("2", out var @_);

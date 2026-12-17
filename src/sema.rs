@@ -345,8 +345,6 @@ struct Scope {
     slots: HashMap<String, usize>,
     // C# name lookup sees a local throughout its block, even before it is assigned.
     declared: HashSet<String>,
-    // Out declarations can appear in arbitrary expressions, after a bare out _.
-    first_out_discard: Option<Box<Loc>>,
 }
 
 struct Checker<'a> {
@@ -1010,14 +1008,20 @@ impl<'a> Checker<'a> {
             A::Assign(target, op, rhs) => {
                 // In a deconstruction assignment a bare '_' can name an
                 // existing variable. A declared discard always bypasses it.
-                if matches!(node.qualifier, Some(ast::Qualifier::Deconstruction))
+                let iteration = matches!(node.qualifier, Some(ast::Qualifier::IterationDiscard));
+                if (iteration || matches!(node.qualifier, Some(ast::Qualifier::Deconstruction)))
                     && matches!(&target.kind, A::Name(id) if id == "_")
                     && self.find("_").is_none()
                     && !self.has_field("_")
+                    && !self.has_method("_")
                     && !self.scopes.iter().any(|s| s.declared.contains("_"))
                 {
                     return self.expr(rhs);
                 }
+                ensure!(
+                    !iteration,
+                    "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
+                );
                 let target = self.target(target)?;
                 if op == "=" || op == "??=" {
                     ensure!(

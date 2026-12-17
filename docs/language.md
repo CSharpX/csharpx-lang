@@ -209,7 +209,9 @@ foreach (var (name, _) in rows) Console.WriteLine(name);
 record Reading(string Name, int Count);
 ```
 
-Iteration variables are read-only. In `var (_, n)`, the first position is always discarded. In an assignment to existing names a bare `_` can refer to a variable already in scope. This support covers flat statement and loop forms. Nested patterns, tuple values, extension deconstructors and member or index destinations are outside the preview.
+Iteration variables are read-only. Both `var (_, n)` and `(int _, int n)` discard the first position even when a variable named `_` exists. In `(_, var n) = row`, a bare `_` writes to that variable when present. A `foreach ((_, var n) in rows)` loop therefore requires an unbound `_`, since it cannot assign an existing variable.
+
+A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested patterns, tuple values, extension deconstructors and member or index destinations are outside the preview.
 
 ## Inheritance
 
@@ -283,7 +285,9 @@ Console.WriteLine(int.TryParse("42", out _)); // True
 }
 ```
 
-Bare `out _` follows ordinary name lookup first. A declared discard such as `out var _` or `out int _` always discards. The escaped spelling `@_` always names a variable. For example, `out var @_` declares a local named `_`. An untyped discard contributes no type argument to [generic inference](generic-inference.md). An explicit type must match exactly and can select an overload.
+Bare `out _` follows ordinary name lookup first. A declared discard such as `out var _` or `out int _` always discards. The escaped spelling `@_` always names a variable. For example, `out var @_` declares a local named `_` that shadows a field throughout its block. An earlier `out _` in that block, even inside a nested block or lambda, then fails as a use before declaration.
+
+An `out` local declared in a loop header is scoped to the loop. A declaration in a single statement after `if` or `else` stays in that branch. An untyped discard contributes no type argument to [generic inference](generic-inference.md). An explicit type must match exactly and can select an overload.
 
 ## Resource lifetimes
 

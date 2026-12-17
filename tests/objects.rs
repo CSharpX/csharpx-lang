@@ -157,6 +157,32 @@ fn reject(cases: &[(&str, &str)]) {
 }
 
 #[test]
+fn underscore_lookup_distinguishes_assignment_and_iteration() {
+    run_both(
+        include_str!("compatibility/match/underscore_scopes.csxx"),
+        "7\n3\n7\n7\n41\n42\n",
+    );
+    reject(&[
+        (
+            "int _ = 0; foreach ((_, var n) in new[] { new R(1, 2) }) {} record R(int A, int B);",
+            "CSXX1003",
+        ),
+        (
+            "(_, var b) = new R(1, 2); record R(int A, int B); class _ {}",
+            "CSXX2005",
+        ),
+        (
+            "new C().Run(); class C { void _() {} public void Run() { (_, var b) = new R(1, 2); } } record R(int A, int B);",
+            "CSXX2005",
+        ),
+        (
+            "if (true) var (_, b) = new R(1, 2); System.Console.WriteLine(b); record R(int A, int B);",
+            "CSXX2005",
+        ),
+    ]);
+}
+
+#[test]
 fn deconstruction_requires_a_flat_pattern_and_a_matching_void_method() {
     reject(&[
         (

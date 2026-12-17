@@ -153,7 +153,8 @@
     "out_discard_binding": { "stdout": "7\n7\n7\nTrue\n41\nTrue\nTrue\n41\n8\nhello\n9\n9\n7\n" },
     "out_discard_inference": { "stdout": "False\nTrue\n42\nvalue\nint\nstring\n" },
     "json_record_roundtrip": { "stdout": "{\"Id\":7,\"Account\":4294967296,\"Name\":\"Ada\",\"Amount\":2.5,\"Paid\":true,\"Note\":null}\nAda\nTrue\nTrue\nnull\nnull\nTrue\n" },
-    "json_record_properties": { "stdout": "3\nlast\nFalse\nTrue\nTrue\n6\n" }
+    "json_record_properties": { "stdout": "3\nlast\nFalse\nTrue\nTrue\n6\n" },
+    "underscore_scopes": { "stdout": "7\n3\n7\n7\n41\n42\n" }
   },
   "reject": {
     "pair_unpack_arity": { "roslyn": "CS1501", "csxx": "CSXX2008" },
@@ -266,7 +267,10 @@
     "out_discard_escaped": { "roslyn": "CS0103", "csxx": "CSXX2005" },
     "out_discard_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
     "json_record_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
-    "json_record_result": { "roslyn": "CS0029", "csxx": "CSXX2003" }
+    "json_record_result": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "underscore_forward": { "roslyn": "CS0841", "csxx": "CSXX2005" },
+    "underscore_field": { "roslyn": "CS0844", "csxx": "CSXX2005" },
+    "underscore_foreach": { "roslyn": "CS8186", "csxx": "CSXX1003" }
   },
   "unsupported": {
     "interpolation_format_number": { "stdout": "1,234.00\n", "csxx": "CSXX1002" },

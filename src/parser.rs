@@ -365,13 +365,27 @@ impl<'a> Reader<'a> {
     }
 
     fn embedded(&self, node: Node) -> Result<Box<Stmt>> {
-        if node.kind() == "local_declaration_statement" {
-            bail!(
-                "{}: error CSXX1003: wrap local declarations in a block here",
-                self.loc(node)
-            );
+        use StmtKind as S;
+        // An embedded statement has its own scope for out variables and
+        // deconstruction outputs, even when the source omits braces.
+        let mut body = vec![];
+        if !self.try_unpack(node, &mut body)? {
+            if node.kind() == "local_declaration_statement" {
+                bail!(
+                    "{}: error CSXX1003: wrap local declarations in a block here",
+                    self.loc(node)
+                );
+            }
+            let statement = self.stmt(node)?;
+            if matches!(statement.kind, S::Block(_)) {
+                return Ok(Box::new(statement));
+            }
+            body.push(statement);
         }
-        Ok(Box::new(self.stmt(node)?))
+        Ok(Box::new(Stmt {
+            loc: self.loc(node),
+            kind: S::Block(body),
+        }))
     }
 
     fn stmt(&self, node: Node) -> Result<Stmt> {
@@ -487,6 +501,14 @@ impl<'a> Reader<'a> {
             "empty_statement" => S::Empty,
             _ => return Err(self.unsupported(node)),
         };
+        // Loop headers can introduce out variables. Their scope includes
+        // the loop body and ends before the next statement.
+        if matches!(kind, S::While(..) | S::Do(..) | S::ForEach(..)) {
+            return Ok(Stmt {
+                loc: loc.clone(),
+                kind: S::Block(vec![Stmt { loc, kind }]),
+            });
+        }
         Ok(Stmt { loc, kind })
     }
 
@@ -1141,6 +1163,17 @@ mod tests {
     }
 
     #[test]
+    fn embedded_local_declarations_are_rejected_at_the_declaration() {
+        for declaration in ["int x = 0;", "int x = 0, y = 1;"] {
+            let error = read(&format!("if (true)\n    {declaration}")).unwrap_err();
+            assert!(
+                error.to_string().contains(":2:5: error CSXX1003"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn arrays_keep_initializers_bounds_and_loop_types() {
         let file = read(
             "int[] a = {1,2,};
@@ -1174,8 +1207,12 @@ mod tests {
             panic!()
         };
         assert!(matches!(&size.kind, ExprKind::Member(_, id) if id == "Length"));
+        let StmtKind::Block(scope) = &stmts[5].kind else {
+            panic!("expected a scope for the foreach header")
+        };
+        assert_eq!(scope.len(), 1);
         assert!(matches!(
-            stmts[5].kind,
+            scope[0].kind,
             StmtKind::ForEach(Some(Type::Int), ..)
         ));
     }

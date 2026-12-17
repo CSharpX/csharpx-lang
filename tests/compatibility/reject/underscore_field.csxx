@@ -1,0 +1,10 @@
+new Cell().Set();
+class Cell
+{
+    public int _;
+    public void Set()
+    {
+        int.TryParse("1", out _);
+        int.TryParse("2", out var @_);
+    }
+}

@@ -260,6 +260,7 @@ pub enum StmtKind {
 pub enum Qualifier {
     OutDiscard,       // An out declaration discard or a bare out _ awaiting name lookup.
     Deconstruction,   // An implicit Deconstruct call or an ambiguous '_' target.
+    IterationDiscard, // A bare '_' in a foreach pattern must be a discard.
     IterationElement, // Read-only local extracted from a foreach item.
     TaskLambda,       // Parser marker until the enclosing Task.Run has been resolved.
     Collection,       // A target-typed collection argument, not an inferred new[].

@@ -23,6 +23,19 @@ impl Reader<'_> {
     // Expand into the surrounding scope so declarations remain in scope
     // after this statement, including at top level and in switch sections.
     pub(super) fn push_statement(&self, node: Node, output: &mut Vec<Stmt>) -> Result<()> {
+        if !self.try_unpack(node, output)? {
+            output.push(self.stmt(node)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn try_unpack(&self, node: Node, output: &mut Vec<Stmt>) -> Result<bool> {
+        if !matches!(
+            node.kind(),
+            "local_declaration_statement" | "expression_statement"
+        ) {
+            return Ok(false);
+        }
         if let [body, _] = parts(node).as_slice() {
             if node.kind() == "local_declaration_statement"
                 && let [ty, declaration] = parts(*body)[..]
@@ -31,7 +44,8 @@ impl Reader<'_> {
                 && pattern.kind() == "tuple_pattern"
                 && eq.kind() == "="
             {
-                return self.unpack(pattern, self.expr(source)?, false, output);
+                self.unpack(pattern, self.expr(source)?, false, output)?;
+                return Ok(true);
             }
             if node.kind() == "expression_statement"
                 && body.kind() == "assignment_expression"
@@ -39,11 +53,11 @@ impl Reader<'_> {
                 && pattern.kind() == "tuple_expression"
                 && eq.kind() == "="
             {
-                return self.unpack(pattern, self.expr(source)?, false, output);
+                self.unpack(pattern, self.expr(source)?, false, output)?;
+                return Ok(true);
             }
         }
-        output.push(self.stmt(node)?);
-        Ok(())
+        Ok(false)
     }
 
     fn destination(&self, item: Node) -> Result<Destination> {
@@ -124,14 +138,17 @@ impl Reader<'_> {
             }
             let kind = match self.destination(item)? {
                 Destination::Declare(ty, name) => S::Local(ty, name, rhs),
-                Destination::Assign(_, true) if iteration => continue,
-                Destination::Assign(_, _) if iteration => bail!(
+                Destination::Assign(_, false) if iteration => bail!(
                     "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
                 ),
                 Destination::Assign(name, ambiguous) => S::Expr(Expr {
                     loc: loc.clone(),
                     kind: E::Assign(Box::new(value(&loc, name)), "=".into(), Box::new(rhs)),
-                    qualifier: ambiguous.then_some(Qualifier::Deconstruction),
+                    qualifier: ambiguous.then_some(if iteration {
+                        Qualifier::IterationDiscard
+                    } else {
+                        Qualifier::Deconstruction
+                    }),
                 }),
                 Destination::Discard => continue,
             };

@@ -155,6 +155,42 @@ fn discard_syntax_cannot_hide_invalid_out_arguments() {
             r#"int.TryParse("42", out _); int.TryParse("7", out var @_);"#,
             "CSXX2005",
         ),
+        (
+            r#"{ int.TryParse("42", out _); } int.TryParse("7", out var @_);"#,
+            "CSXX2005",
+        ),
+        (
+            r#"System.Action f = () => int.TryParse("3", out _); int.TryParse("4", out var @_); f();"#,
+            "CSXX2005",
+        ),
+        (
+            r#"new C().Run(); class C { public int _; public void Run() { int.TryParse("1", out _); int.TryParse("2", out var @_); } }"#,
+            "CSXX2005",
+        ),
+        (
+            r#"new C().Run(); class C { public int _; public void Run() { int.TryParse("1", out @_); int.TryParse("2", out var @_); } }"#,
+            "CSXX2005",
+        ),
+        (
+            r#"(_, var b) = new R(1, 2); int.TryParse("3", out var @_); record R(int A, int B);"#,
+            "CSXX2005",
+        ),
+        (
+            r#"if (true) int.TryParse("3", out var @_); int x = _;"#,
+            "CSXX2005",
+        ),
+        (
+            r#"while (int.TryParse("", out var @_)) {} int x = _;"#,
+            "CSXX2005",
+        ),
+        (
+            r#"do {} while (int.TryParse("", out var @_)); int x = _;"#,
+            "CSXX2005",
+        ),
+        (
+            r#"foreach (var ok in new[] { int.TryParse("", out var @_) }) {} int x = _;"#,
+            "CSXX2005",
+        ),
         (r#"int.TryParse("42", out @_);"#, "CSXX2005"),
         (r#"long _ = 0; int.TryParse("42", out _);"#, "CSXX2003"),
         (r#"int.TryParse("42", out long _);"#, "CSXX2021"),

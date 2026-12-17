@@ -1,0 +1,30 @@
+using System;
+
+var rows = new[] { new Row(3, 7) };
+foreach ((_, var n) in rows) Console.WriteLine(n);
+int value = 0;
+if (true) (value, _) = rows[0];
+if (false) (value, _) = rows[0] with { A = 9 };
+if (true) var (_, n) = rows[0];
+Console.WriteLine(value);
+if (args.Length == 0) int.TryParse("1", out _);
+else int.TryParse("2", out var @_);
+while (int.TryParse("", out var @_)) Console.WriteLine(_);
+do int.TryParse("2", out var @_); while (int.TryParse("", out _));
+foreach (var ok in new[] { int.TryParse("5", out var @_) })
+    if (!ok || _ != 5) throw new Exception("Unexpected loop binding");
+{
+    int.TryParse("41", out var @_);
+    foreach (var (_, n) in rows) Console.WriteLine(n);
+    foreach ((int _, int n) in rows) Console.WriteLine(n);
+    Console.WriteLine(_);
+}
+{
+    int.TryParse("1", out _);
+}
+{
+    int.TryParse("42", out var @_);
+    Console.WriteLine(_);
+}
+
+record Row(int A, int B);

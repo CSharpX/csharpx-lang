@@ -390,6 +390,7 @@ impl<'a> Rewrite<'a> {
                         | Qualifier::SharedPool
                         | Qualifier::OutDiscard
                         | Qualifier::Deconstruction
+                        | Qualifier::IterationDiscard
                         | Qualifier::IterationElement,
                     ) => {
                         unreachable!("non-call qualifier on method name")

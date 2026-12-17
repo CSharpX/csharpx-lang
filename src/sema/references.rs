@@ -64,9 +64,6 @@ impl Checker<'_> {
             A::OutVar(declared, name) if name == "_" => {
                 // An escaped @_ is an ordinary local, in scope throughout
                 // the block. A typed declaration can be reused in this call.
-                if let Some(at) = &self.scopes.last().unwrap().first_out_discard {
-                    bail!("{at}: error CSXX2005: cannot use '_' before its declaration");
-                }
                 if let Some(ty) = declared {
                     let slot = self.uninitialized(&node.loc, name, ty.clone())?;
                     return self
@@ -89,11 +86,6 @@ impl Checker<'_> {
                     && !self.has_method("_")
                     && !self.scopes.iter().any(|s| s.declared.contains("_")) =>
             {
-                self.scopes
-                    .last_mut()
-                    .unwrap()
-                    .first_out_discard
-                    .get_or_insert_with(|| Box::new(node.loc.clone()));
                 Ok(None)
             }
             A::ByRef(value, out) => {

@@ -144,7 +144,7 @@ fn resolve_file(
         imports: &file.imports,
         parameters: &[],
         method_params: &[],
-        values: vec![HashSet::from(["args".to_owned()])],
+        values: vec![ValueScope::new(["args".to_owned()])],
     };
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
@@ -174,7 +174,7 @@ fn resolve_file(
         }
         resolver
             .values
-            .push(class.fields.iter().map(|f| f.name.clone()).collect());
+            .push(ValueScope::new(class.fields.iter().map(|f| f.name.clone())));
         for method in &mut class.methods {
             resolver.method_params = &method.type_params;
             for rule in &mut method.rules {
@@ -188,7 +188,7 @@ fn resolve_file(
             }
             resolver
                 .values
-                .push(method.params.iter().map(|p| p.2.clone()).collect());
+                .push(ValueScope::new(method.params.iter().map(|p| p.2.clone())));
             if let Some(args) = &mut method.base_args {
                 for arg in args {
                     resolver.expr(arg)?;
@@ -203,6 +203,22 @@ fn resolve_file(
     Ok(())
 }
 
+struct ValueScope {
+    names: HashSet<String>,
+    // An escaped out declaration can appear later in the same block,
+    // even after a use inside a nested block or a lambda.
+    first_underscore: Option<Box<Loc>>,
+}
+
+impl ValueScope {
+    fn new(names: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            names: names.into_iter().collect(),
+            first_underscore: None,
+        }
+    }
+}
+
 struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
@@ -211,10 +227,33 @@ struct Resolver<'a> {
     imports: &'a [Import],
     parameters: &'a [String],
     method_params: &'a [String],
-    values: Vec<HashSet<String>>,
+    values: Vec<ValueScope>,
 }
 
 impl Resolver<'_> {
+    // A later local shadows a field or an outer declaration throughout
+    // its block. Remember this use up to the nearest existing binding.
+    fn remember_underscore(&mut self, loc: &Loc) {
+        for scope in self.values.iter_mut().rev() {
+            if scope.names.contains("_") {
+                break;
+            }
+            scope
+                .first_underscore
+                .get_or_insert_with(|| Box::new(loc.clone()));
+        }
+    }
+
+    fn underscore_bound(&self, loc: &Loc) -> Result<bool> {
+        Ok(self.values.iter().any(|scope| scope.names.contains("_"))
+            || self
+                .parameters
+                .iter()
+                .chain(self.method_params)
+                .any(|p| p == "_")
+            || self.lookup(loc, "_")?.is_some())
+    }
+
     fn enum_type(&self, name: &str) -> Result<Option<&Type>> {
         if name == stdlib::FILE_MODE {
             return stdlib::file_mode().map(Some);
@@ -364,7 +403,7 @@ impl Resolver<'_> {
     // before specialization can mistake an instance call for a static one.
     fn block(&mut self, body: &mut [Stmt]) -> Result<()> {
         self.values
-            .push(body.iter().filter_map(Self::local).collect());
+            .push(ValueScope::new(body.iter().filter_map(Self::local)));
         for child in body {
             self.stmt(child)?;
         }
@@ -408,7 +447,8 @@ impl Resolver<'_> {
                     if let Some(ty) = &mut catch.ty {
                         self.ty(&catch.loc, ty)?;
                     }
-                    self.values.push(catch.name.iter().cloned().collect());
+                    self.values
+                        .push(ValueScope::new(catch.name.iter().cloned()));
                     self.stmt(&mut catch.body)?;
                     self.values.pop();
                 }
@@ -422,7 +462,7 @@ impl Resolver<'_> {
                 }
                 self.expr(value)?;
                 if let S::ForEach(_, name, _, body) = &mut stmt.kind {
-                    self.values.push(HashSet::from([name.clone()]));
+                    self.values.push(ValueScope::new([name.clone()]));
                     self.stmt(body)?;
                     self.values.pop();
                 }
@@ -438,7 +478,7 @@ impl Resolver<'_> {
             }
             S::For(init, test, step, body) => {
                 self.values
-                    .push(init.as_deref().and_then(Self::local).into_iter().collect());
+                    .push(ValueScope::new(init.as_deref().and_then(Self::local)));
                 if let Some(s) = init {
                     self.stmt(s)?;
                 }
@@ -465,7 +505,7 @@ impl Resolver<'_> {
         if self
             .values
             .iter()
-            .any(|scope| scope.contains(path.split('.').next().unwrap()))
+            .any(|scope| scope.names.contains(path.split('.').next().unwrap()))
         {
             return Ok(None);
         }
@@ -494,7 +534,7 @@ impl Resolver<'_> {
         if self
             .values
             .iter()
-            .any(|scope| scope.contains(owner.split('.').next().unwrap()))
+            .any(|scope| scope.names.contains(owner.split('.').next().unwrap()))
         {
             return Ok(None);
         }
@@ -549,13 +589,9 @@ impl Resolver<'_> {
                         self.ty(at, ty)?;
                     }
                 }
-                self.values.push(
-                    lambda
-                        .params
-                        .iter()
-                        .map(|(_, _, name)| name.clone())
-                        .collect(),
-                );
+                self.values.push(ValueScope::new(
+                    lambda.params.iter().map(|(_, _, name)| name.clone()),
+                ));
                 self.stmt(&mut lambda.body)?;
                 self.values.pop();
             }
@@ -591,23 +627,37 @@ impl Resolver<'_> {
                     self.ty(loc, ty)?;
                 }
                 if let Some(scope) = self.values.last_mut() {
-                    scope.insert(name.clone());
+                    if name == "_"
+                        && let Some(at) = &scope.first_underscore
+                    {
+                        bail!("{at}: error CSXX2005: cannot use '_' before its declaration");
+                    }
+                    scope.names.insert(name.clone());
                 }
             }
             E::ByRef(inner, true) if matches!(e.qualifier, Some(Qualifier::OutDiscard)) => {
                 // An unescaped '_' only discards if name lookup fails.
                 // Leave any inherited members for the ordinary checker.
-                if self.values.iter().any(|scope| scope.contains("_"))
-                    || self
-                        .parameters
-                        .iter()
-                        .chain(self.method_params)
-                        .any(|p| p == "_")
-                    || self.lookup(loc, "_")?.is_some()
-                {
+                if self.underscore_bound(loc)? {
                     e.qualifier = None;
                 }
                 self.expr(inner)?;
+            }
+            E::Assign(target, _, rhs)
+                if matches!(
+                    e.qualifier,
+                    Some(Qualifier::Deconstruction | Qualifier::IterationDiscard)
+                ) =>
+            {
+                if self.underscore_bound(loc)? {
+                    ensure!(
+                        !matches!(e.qualifier, Some(Qualifier::IterationDiscard)),
+                        "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
+                    );
+                    e.qualifier = None;
+                }
+                self.expr(target)?;
+                self.expr(rhs)?;
             }
             E::ByRef(inner, _) | E::Group(inner) | E::Unary(_, inner) | E::Increment(inner, ..) => {
                 self.expr(inner)?
@@ -756,7 +806,7 @@ impl Resolver<'_> {
                         "byte" | "int" | "long" | "uint" | "ulong" | "float" | "double" | "string"
                     ) {
                         e.qualifier = Some(Qualifier::Predefined);
-                    } else if self.values.iter().any(|scope| scope.contains(first)) {
+                    } else if self.values.iter().any(|scope| scope.names.contains(first)) {
                         e.qualifier = self.span_extension(method).or(Some(Qualifier::Value));
                     } else if let Some(resolved) = self.lookup(loc, owner)? {
                         if resolved.starts_with("System.") {
@@ -827,7 +877,11 @@ impl Resolver<'_> {
                             "{loc}: error CSXX2024: Task.Run expects a named static method, without parentheses"
                         );
                     };
-                    if !self.values.iter().any(|scope| scope.contains(&method)) {
+                    if !self
+                        .values
+                        .iter()
+                        .any(|scope| scope.names.contains(&method))
+                    {
                         target.kind = E::Call(method, vec![]);
                     }
                 }
@@ -840,6 +894,7 @@ impl Resolver<'_> {
                     }
                 }
             }
+            E::Name(name) if name == "_" => self.remember_underscore(loc),
             E::This
             | E::Base
             | E::Integer(_)

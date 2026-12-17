@@ -259,7 +259,7 @@ def check_batches(report, batches, receipts):
         if not overwritten or (i >= 64 and b.first_ns - batches[0].first_ns >= 50_000_000):
             expected = decision(b, history, cooldown, busy, saturated)
             require(b.reason == expected, "writer",
-                    f"Batch {b.batch_id} decision {b.reason} disagrees with expected {expected}")
+                    f"Wait decision {b.reason} in batch {b.batch_id} disagrees with expected {expected}")
         cooldown = max(0, cooldown - 1)
         if b.timer:
             require(type(b.wait_start_ns) is type(b.wait_end_ns) is int and b.ready < 12 and

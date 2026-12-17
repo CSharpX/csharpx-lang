@@ -84,7 +84,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: calibrated-${{ matrix.order }}
+          name: verified-${{ matrix.order }}
           path: target/results/
           if-no-files-found: error
       - name: Flag incomplete or over-budget diagnostic loads

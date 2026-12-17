@@ -270,6 +270,10 @@ static Job *channel_park(ChannelState *state, int op, CancelState *cancel, uint6
     // Only parked string reads can acquire a large private graph here.
     // Charge the reader's heap while it still owns this launch.
     if (result_ref) charge_launch(job);
+    // Dropped readiness watches can be reclaimed without a peer. Count
+    // their native storage even when the live heap has a large GC interval.
+    else if (op == CHANNEL_READABLE || op == CHANNEL_WRITABLE)
+        charge_task_bytes(sizeof *node + sizeof *job);
     node->bits = queue_encode(bits, text);
     node->text = text;
     node->cancelled_tag = cancelled_tag;

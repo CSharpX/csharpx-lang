@@ -1236,16 +1236,21 @@ static uint64_t copy_shared(Job *job, void *value) {
     return (uint64_t)(uintptr_t)copy;
 }
 
+// Native allocations can outgrow their managed handles on a large heap.
+// Only request a poll here. The caller may still hold the scheduler lock.
+static void charge_task_bytes(size_t amount) {
+    if (amount >= min_interval - task_pressure) request_gc();
+    else task_pressure += amount;
+}
+
 // Charge at least 64 KiB per launch, plus copied inputs, before the
 // job becomes visible to a worker. Batch small launches without delaying
 // a normal allocation poll, stress GC or a large unobserved result.
 static void charge_launch(Job *job) {
     job->seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
-    if (job->bytes >= min_interval - TASK_CHARGE ||
-        task_pressure >= min_interval - TASK_CHARGE - job->bytes ||
-        job->seen_large_result != seen_large_result) {
+    if (job->bytes >= min_interval || job->seen_large_result != seen_large_result) {
         request_gc();
-    } else task_pressure += TASK_CHARGE + job->bytes;
+    } else charge_task_bytes(TASK_CHARGE + job->bytes);
 }
 
 static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,

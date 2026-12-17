@@ -58,12 +58,103 @@ static void string_result_pressure(Frame *roots) {
     assert(!channels && !bytes && !atomic_load(&live_jobs));
 }
 
+static void readiness_pressure(Frame *roots, int op) {
+    // A live array raises the ordinary collection interval above the size
+    // of a full channel's worth of managed Task handles.
+    roots->count = 5;
+    void *r = roots->roots[0] = csxx_queue_new(100);
+    void *w = roots->roots[1] = csxx_queue_new(101);
+    CancelToken *token = roots->roots[2] = csxx_cancel_new(102);
+    roots->roots[3] = csxx_array(MAX_JOBS * sizeof(Task), 1, NULL);
+    csxx_channel_init(r, 0);
+    csxx_channel_bind(w, r);
+    void *endpoint = op == CHANNEL_READABLE ? r : w;
+    Task *kept = roots->roots[4] = csxx_channel_async(endpoint, op, 0, 0, token, 42, 43);
+    csxx_gc_collect(roots);
+    assert(threshold - bytes > MAX_JOBS * sizeof(Task));
+
+    // No peer makes progress. Poll only when the runtime requests it.
+    for (int i = 0; i < MAX_JOBS; ++i) {
+        Task *watch = csxx_channel_async(endpoint, op, 0, 0, token, 42, 43);
+        assert(watch && !csxx_task_ready(watch));
+        if (csxx_gc_due) csxx_gc_collect(roots);
+    }
+    csxx_gc_collect(roots);
+    assert(queue_state(r)->channel->pending == 1 && !csxx_task_ready(kept));
+    assert(atomic_load(&token->state->references) == 2 && atomic_load(&live_jobs) == 1);
+    csxx_cancel(token);
+    csxx_gc_collect(roots);
+    assert(!csxx_pending && csxx_task_ready(kept));
+    assert(!csxx_task_wait(kept) && csxx_pending && ((Instance *)csxx_pending)->class_tag == 42);
+    csxx_pending = NULL;
+    csxx_gc_collect(NULL);
+    assert(!channels && !bytes && !atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
+}
+
+static uint64_t settle_read(const uint64_t *args) {
+    void *token = (void *)(uintptr_t)args[1];
+    if (args[2]) csxx_cancel(token);
+    uint64_t sent = send_large(args);
+    if (!args[2]) csxx_cancel(token);
+    return sent;
+}
+
+// Both groups own the same input, twice. A deferred worker holds the last
+// endpoint and token wrapper after the caller drops its original arguments.
+static void grouped_publication(Frame *roots, int cancel_first) {
+    static const int64_t references[] = {1, 0};
+    void *r = csxx_queue_new(100), *w = csxx_queue_new(101);
+    void *token = csxx_cancel_new(102);
+    csxx_channel_init(r, 0);
+    csxx_channel_bind(w, r);
+    Task *read = csxx_channel_async(r, CHANNEL_READ, 0, 1, token, 42, 43);
+    Array *inputs = csxx_array(2, sizeof(Task *), references);
+    for (int i = 0; i < 2; ++i) *(Task **)csxx_at(inputs, i, sizeof(Task *)) = read;
+    Task *any = roots->roots[0] = csxx_when(inputs, 1, 0, NULL, 42);
+    Task *all = roots->roots[1] = csxx_when(inputs, 0, sizeof(Text *), references, 42);
+    uint64_t args[] = {(uintptr_t)w, (uintptr_t)token, (uint64_t)cancel_first};
+    Task *worker = roots->roots[2] = start_job(settle_read, 3, args, 0, 2, 1, 0, 1);
+    roots->count = 3;
+    csxx_gc_collect(roots);
+    assert(!csxx_task_ready(any) && !csxx_task_ready(all));
+    uint64_t before = atomic_load(&large_result_epoch);
+    lock_pool();
+    ready_job(worker->job);
+    unlock_pool();
+    csxx_gc_collect(roots);
+    assert(csxx_task_wait(worker) == (uint64_t)!cancel_first);
+    assert(atomic_load(&large_result_epoch) == before + !cancel_first);
+    assert(!channels && !atomic_load(&live_cancel_states));
+
+    roots->count = 2;
+    csxx_gc_collect(roots);
+    assert(!csxx_pending && csxx_task_wait(any) == (uintptr_t)read);
+    Array *values = (Array *)(uintptr_t)csxx_task_wait(all);
+    void *error = csxx_pending;
+    csxx_pending = NULL;
+    csxx_gc_collect(roots);
+    Text *value = (Text *)(uintptr_t)csxx_task_wait(read);
+    if (cancel_first) {
+        assert(!values && !value && error && csxx_pending == error && ((Instance *)error)->class_tag == 42);
+        csxx_pending = NULL;
+    } else {
+        assert(!error && !csxx_pending && value && value->bytes == TASK_CHARGE);
+        assert(!memcmp(value->data, "payload", 7));
+        for (int i = 0; i < 2; ++i) assert(*(Text **)csxx_at(values, i, sizeof(Text *)) == value);
+    }
+    csxx_gc_collect(NULL);
+    assert(!bytes && !atomic_load(&live_jobs));
+}
+
 // Explicit GC roots allow the test to retain exactly the reader, the token
 // or the completion promise. No other operation may keep native jobs alive.
 int main(void) {
-    Frame *roots = calloc(1, sizeof(Frame) + 3 * sizeof(void *));
+    Frame *roots = calloc(1, sizeof(Frame) + 5 * sizeof(void *));
     assert(roots);
     string_result_pressure(roots);
+    readiness_pressure(roots, CHANNEL_READABLE);
+    readiness_pressure(roots, CHANNEL_WRITABLE);
+    for (int round = 0; round < 32; ++round) grouped_publication(roots, round & 1);
     for (int round = 0; round < 100; ++round) {
         roots->count = 3;
         void *r = roots->roots[0] = csxx_queue_new(100);

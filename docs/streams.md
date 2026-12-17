@@ -73,7 +73,6 @@ to open them.
   A positive request at EOF returns zero. A read may be shorter than requested.
   `ReadByte()` returns an `int` between 0 and 255 or -1 at EOF.
 - `Write(buffer, offset, count)` and `WriteByte(value)` advance the position.
-  `Flush()` drains the C output buffer. It provides no crash-durability guarantee.
 - `CopyTo(destination)` uses an 81,920-byte buffer. A second argument sets the
   buffer size. Use distinct streams and files for the source and destination.
 - `MemoryStream.ToArray()` returns a fresh array of the entire logical content,
@@ -82,6 +81,26 @@ to open them.
   Closing twice is safe. Reads, writes and flushes on closed streams throw
   `ObjectDisposedException`. Opening, seeking, reading, flushing and closing
   can also raise typed [I/O faults](runtime-faults.md).
+
+## Flushing a file
+
+On a `FileStream`, `Flush()` and `Flush(false)` drain the C output buffer
+to the operating system. Neither requests a disk sync. To request one after
+the copy above, call `output.Flush(true)` after `input.CopyTo(output, 65536)`.
+For a writable file this first drains the buffer, then calls `fsync` on
+POSIX systems or `_commit` on Windows. A read-only file skips the disk
+request. A flush or sync failure raises `IOException`.
+
+Only `FileStream` exposes `Flush(bool flushToDisk)`. A variable declared as
+`Stream` or `MemoryStream` offers only `Flush()` for synchronous flushing.
+Await any pending operation on the stream before calling `Flush`. An
+overlapping flush raises `InvalidOperationException`. Synchronous flushing
+blocks the current thread. `FlushAsync()` still drains the buffer without
+requesting a disk sync.
+
+A successful file sync does not sync the parent directory or guarantee
+that a new directory entry survives a crash. It cannot protect against
+loss of the storage device.
 
 ## Asynchronous transfers
 

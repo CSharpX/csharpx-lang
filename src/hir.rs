@@ -190,6 +190,7 @@ pub enum Builtin {
     StreamRead,
     StreamWrite,
     StreamFlush,
+    StreamSync,
     StreamClose,
     CopyBytes,
     Wait,

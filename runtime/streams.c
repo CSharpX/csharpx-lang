@@ -116,6 +116,23 @@ void csxx_stream_flush(void *value) {
         runtime_fault(FAULT_IO, "stream flush failed");
 }
 
+// FileStream has already drained any pending C writes. A durable flush
+// must still reach the descriptor after Flush(false) or a switch to reads.
+void csxx_stream_sync(void *value) {
+    StreamHandle *handle = value;
+#ifdef _WIN32
+    int fd = _fileno(handle->file);
+    int failed = fd < 0 || _commit(fd);
+#else
+    int fd = fileno(handle->file);
+    int failed;
+    do {
+        failed = fd < 0 || fsync(fd);
+    } while (fd >= 0 && failed && errno == EINTR);
+#endif
+    if (failed) runtime_fault(FAULT_IO, "file synchronization failed");
+}
+
 static int byte_range(Array *array, int32_t offset, int32_t count) {
     if (!array || offset < 0 || count < 0 || offset > array->length - count) {
         runtime_fault(FAULT_ARGUMENT, "invalid byte buffer range");

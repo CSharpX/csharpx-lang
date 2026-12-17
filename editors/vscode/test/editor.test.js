@@ -813,6 +813,7 @@ test('stream operations and using statements resolve inherited members within sc
     const stream = ['Length', 'Position', 'CanRead', 'CanWrite', 'CanSeek', 'Read', 'Write',
         'ReadByte', 'WriteByte', 'Flush', 'CopyTo', 'Close', 'Dispose',
         'ReadAsync', 'WriteAsync', 'CopyToAsync', 'FlushAsync', 'DisposeAsync'];
+    const fileStream = ['Flush', ...stream.filter(name => name !== 'Flush')];
     assert.deepEqual(labels('System.IDisposable value; value.'), ['Dispose']);
     assert.deepEqual(labels(source + 'using va'), ['var']);
     assert.deepEqual(labels(source + 'using Me'), ['MemoryStream']);
@@ -820,10 +821,10 @@ test('stream operations and using statements resolve inherited members within sc
     assert.deepEqual(labels(source + 'new FileSt'), []);
     assert.deepEqual(labels(source + 'File.ReadAllBytes("x").'), arrayMembers);
     for (const method of ['OpenRead', 'OpenWrite', 'Create']) {
-        assert.deepEqual(labels(source + 'using var file = File.' + method + '("x"); file.'), stream);
+        assert.deepEqual(labels(source + 'using var file = File.' + method + '("x"); file.'), fileStream);
     }
     const resource = source + 'using (var file = File.OpenRead("x")) ';
-    assert.deepEqual(labels(resource + '{ file.'), stream);
+    assert.deepEqual(labels(resource + '{ file.'), fileStream);
     assert.deepEqual(labels(resource + '{ file.ReadByte(); } file.'), []);
     assert.deepEqual(labels(resource + 'file.ReadByte(); file.'), []);
     const memory = source + 'using var buffer = new MemoryStream(42); ';
@@ -844,6 +845,30 @@ test('stream operations and using statements resolve inherited members within sc
         assert.equal(hints.signatures[hints.activeSignature].label, expected);
         const index = expr.startsWith('new ') ? 4 : expr.indexOf('.') + 1;
         assert.equal(path.basename(definition(code, memory.length + index).file), 'IO.txt');
+    }
+});
+
+test('only FileStream offers the synchronous Flush(bool) overload', () => {
+    const source = 'using System.IO; using var file = File.Create("x"); Stream stream = file; ' +
+        'using var memory = new MemoryStream(); ';
+    const parameter = 'void Flush(bool flushToDisk)';
+    for (const args of ['', 'true', 'false']) {
+        const code = source + 'file.Flush(' + args + ')';
+        const index = code.indexOf('Flush');
+        const hints = signatureHelp(code, code.length - 1);
+        const label = args ? parameter : 'void Flush()';
+        assert.equal(hints.signatures[hints.activeSignature].label, label);
+        assert.equal(hover(code, index), label);
+        const target = definition(code, index);
+        assert.equal(path.basename(target.file), 'IO.txt');
+        assert.equal(target.owner, args ? 'FileStream' : 'Stream');
+    }
+    for (const expr of ['stream.Flush(', 'memory.Flush(', 'file.FlushAsync(']) {
+        const code = source + expr;
+        const signatures = signatureHelp(code, code.length).signatures.map(item => item.label);
+        assert.deepEqual(signatures, expr.includes('Async')
+            ? ['Task FlushAsync()', 'Task FlushAsync(CancellationToken cancellationToken)']
+            : ['void Flush()']);
     }
 });
 

@@ -271,6 +271,9 @@ impl Checker<'_> {
             (crate::stdlib::FILE_STREAM, "Intrinsic.Flush") => {
                 Some((B::StreamFlush, Void, vec![stream()]))
             }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Sync") => {
+                Some((B::StreamSync, Void, vec![stream()]))
+            }
             (crate::stdlib::FILE_STREAM, "Intrinsic.Close") => {
                 Some((B::StreamClose, Void, vec![stream()]))
             }

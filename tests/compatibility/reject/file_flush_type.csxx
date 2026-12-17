@@ -1,0 +1,3 @@
+using System.IO;
+using var file = File.Create("test.bin");
+file.Flush(1);

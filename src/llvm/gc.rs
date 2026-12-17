@@ -195,6 +195,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::StreamRead
                 | Op::StreamWrite
                 | Op::StreamFlush
+                | Op::StreamSync
                 | Op::StreamClose
                 | Op::CopyBytes
                 | Op::ReadFile

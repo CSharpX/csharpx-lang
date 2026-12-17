@@ -119,6 +119,7 @@ declare ptr @csxx_stream_transfer(i32, ptr, ptr, ptr, ptr, ptr, ptr, i32, i32, p
 declare i32 @csxx_stream_read(ptr, ptr, i32, i32, i64)
 declare void @csxx_stream_write(ptr, ptr, i32, i32, i64)
 declare void @csxx_stream_flush(ptr)
+declare void @csxx_stream_sync(ptr)
 declare void @csxx_stream_close(ptr)
 declare void @csxx_copy_bytes(ptr, i32, ptr, i32, i32)
 declare ptr @csxx_read_file(ptr)
@@ -805,10 +806,11 @@ impl Emitter {
                 "call i32 @csxx_stream_read(ptr {}, ptr {}, i32 {}, i32 {}, i64 {})",
                 values[0], values[1], values[2], values[3], values[4]
             )),
-            StreamWrite | StreamFlush | StreamClose | CopyBytes | WriteBytes => {
+            StreamWrite | StreamFlush | StreamSync | StreamClose | CopyBytes | WriteBytes => {
                 let function = match op {
                     StreamWrite => "csxx_stream_write",
                     StreamFlush => "csxx_stream_flush",
+                    StreamSync => "csxx_stream_sync",
                     StreamClose => "csxx_stream_close",
                     CopyBytes => "csxx_copy_bytes",
                     WriteBytes => "csxx_write_bytes",
@@ -1117,6 +1119,7 @@ impl Emitter {
                     | StreamRead
                     | StreamWrite
                     | StreamFlush
+                    | StreamSync
                     | StreamClose
                     | CopyBytes
             )

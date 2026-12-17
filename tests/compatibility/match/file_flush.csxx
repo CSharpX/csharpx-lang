@@ -1,0 +1,40 @@
+using System;
+using System.IO;
+
+string path = "flush.bin";
+using (var file = File.Create(path))
+{
+    file.Write([10, 20, 30], 0, 3);
+    file.Flush(false);
+    Console.WriteLine($"{file.Position} {file.Length}");
+    file.Position = 1;
+    Console.WriteLine(file.ReadByte());
+    file.WriteByte(40);
+    file.Flush(true);
+    Console.WriteLine($"{file.Position} {file.Length}");
+    file.WriteByte(50);
+    file.Flush();
+    Console.WriteLine($"{file.Position} {file.Length}");
+    file.Position = 2;
+    Console.WriteLine(file.ReadByte());
+    file.Flush(true);
+    Console.WriteLine(file.ReadByte());
+    Stream view = file;
+    view.Flush();
+    Console.WriteLine(view.Position);
+}
+
+var reader = File.OpenRead(path);
+Console.WriteLine(reader.ReadByte());
+reader.Flush(true);
+reader.Flush(false);
+reader.Flush();
+Console.WriteLine(reader.Position);
+Console.WriteLine(reader.ReadByte());
+reader.Dispose();
+try { reader.Flush(true); }
+catch (ObjectDisposedException) { Console.WriteLine("disposed true"); }
+try { reader.Flush(false); }
+catch (ObjectDisposedException) { Console.WriteLine("disposed false"); }
+try { reader.Flush(); }
+catch (ObjectDisposedException) { Console.WriteLine("disposed"); }

@@ -81,6 +81,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
 public sealed class FileStream : Stream
 {
     internal FileStream(string path, int mode);
+    public void Flush(bool flushToDisk);
 }
 
 public sealed class MemoryStream : Stream

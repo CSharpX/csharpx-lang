@@ -156,7 +156,8 @@
     "json_record_properties": { "stdout": "3\nlast\nFalse\nTrue\nTrue\n6\n" },
     "underscore_scopes": { "stdout": "7\n3\n7\n7\n41\n42\n" },
     "json_try_numbers": { "stdout": "True 0 True 0\nTrue -2147483648 True -2147483648\nTrue 2147483647 True 2147483647\nFalse 0 True -2147483649\nFalse 0 True 2147483648\nFalse 0 True -9223372036854775808\nFalse 0 True 9223372036854775807\nFalse 0 False 0\nFalse 0 False 0\nFalse 0 False 0\nFalse 0 False 0\nTrue 42 True 42\nFalse\nTrue\n" },
-    "json_value_equals": { "stdout": "True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\nFalse\n" }
+    "json_value_equals": { "stdout": "True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\nFalse\n" },
+    "file_flush": { "stdout": "3 3\n20\n3 3\n4 4\n40\n50\n4\n10\n1\n20\ndisposed true\ndisposed false\ndisposed\n" }
   },
   "reject": {
     "pair_unpack_arity": { "roslyn": "CS1501", "csxx": "CSXX2008" },
@@ -273,7 +274,11 @@
     "underscore_forward": { "roslyn": "CS0841", "csxx": "CSXX2005" },
     "underscore_field": { "roslyn": "CS0844", "csxx": "CSXX2005" },
     "underscore_foreach": { "roslyn": "CS8186", "csxx": "CSXX1003" },
-    "json_try_numbers_type": { "roslyn": "CS1503", "csxx": "CSXX2021" }
+    "json_try_numbers_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
+    "file_flush_type": { "roslyn": "CS1503", "csxx": "CSXX2003" },
+    "file_flush_extra": { "roslyn": "CS1501", "csxx": "CSXX2008" },
+    "file_flush_stream": { "roslyn": "CS1501", "csxx": "CSXX2008" },
+    "file_flush_memory": { "roslyn": "CS1501", "csxx": "CSXX2008" }
   },
   "unsupported": {
     "interpolation_format_number": { "stdout": "1,234.00\n", "csxx": "CSXX1002" },

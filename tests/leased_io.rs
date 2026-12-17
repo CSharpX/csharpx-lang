@@ -203,6 +203,10 @@ try
     try { input.Close(); return 2; } catch (InvalidOperationException expected) {}
     try { await output.DisposeAsync(); return 3; } catch (InvalidOperationException expected) {}
     try { input.Position = 0; return 4; } catch (InvalidOperationException expected) {}
+    // A read-only handle must check the reservation before skipping writeback.
+    try { input.Flush(true); return 14; } catch (InvalidOperationException expected) {}
+    try { output.Flush(false); return 15; } catch (InvalidOperationException expected) {}
+    try { output.Flush(true); return 16; } catch (InvalidOperationException expected) {}
 
     // No caller alias remains for the queued buffers. A worker proxy
     // must keep each payload out of the pool until completion.
@@ -225,6 +229,8 @@ try { await cancel; return 8; } catch (OperationCanceledException expected) {}
 if (!early) throw new Exception("Cancellation stalled behind the blocked file worker.");
 if (!Probe.Intact(replacement.Memory)) return 9;
 if (input.Position != 65530 || output.Position != 65530 || skipped.Position != 0) return 10;
+input.Flush(true);
+output.Flush(true);
 await skipped.WriteAsync(replacement.Memory.Slice(1, 2));
 replacement.Dispose();
 await output.DisposeAsync();

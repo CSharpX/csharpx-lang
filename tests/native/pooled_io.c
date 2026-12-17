@@ -21,10 +21,40 @@ static size_t paused_read(void *data, size_t width, size_t count, FILE *file) {
     return fread(data, width, count, file);
 }
 
+// Force an interrupted POSIX sync followed by success, then an I/O
+// failure. Only the descriptor operation is replaced in this translation
+// unit. Buffered flush and async flush must never reach this hook.
+static int sync_calls;
+static int controlled_sync(int fd) {
+    assert(fd >= 0);
+    ++sync_calls;
+#ifndef _WIN32
+    if (sync_calls == 1) {
+        errno = EINTR;
+        return -1;
+    }
+    if (sync_calls == 2) return 0;
+#else
+    if (sync_calls == 1) return 0;
+#endif
+    errno = EIO;
+    return -1;
+}
+
 // Pause inside the worker's read, after submission and token checks.
+#ifdef _WIN32
+#define _commit controlled_sync
+#else
+#define fsync controlled_sync
+#endif
 #define fread paused_read
 #include "../../runtime/streams.c"
 #undef fread
+#ifdef _WIN32
+#undef _commit
+#else
+#undef fsync
+#endif
 #include "../../runtime/tasks.c"
 #include "../../runtime/groups.c"
 #include "../../runtime/files.c"
@@ -107,6 +137,24 @@ static StreamHandle *sample(void) {
     assert(handle->file && fwrite("xyz", 1, 3, handle->file) == 3);
     rewind(handle->file);
     return handle;
+}
+
+static void check_sync(void) {
+    StreamHandle *handle = sample();
+    handle->direction = 2;
+    csxx_stream_flush(handle);
+    assert(!sync_calls && !csxx_pending);
+    csxx_stream_sync(handle);
+#ifdef _WIN32
+    assert(sync_calls == 1);
+#else
+    assert(sync_calls == 2);
+#endif
+    assert(!csxx_pending);
+    handle->direction = 1;
+    csxx_stream_sync(handle);
+    expect(tags[FAULT_IO]);
+    csxx_stream_close(handle);
 }
 
 enum { CANCELED = 99 };
@@ -342,9 +390,12 @@ int main(void) {
     Frame *frame = calloc(1, sizeof(Frame) + 4 * sizeof(void *));
     assert(frame);
     checked_buffers(frame);
+    check_sync();
+    int calls = sync_calls;
     for (int i = 0; i < 24; ++i) paused_transfer(frame, i % 2, (i / 2) % 2);
     free(frame);
     cancel_queued();
+    assert(sync_calls == calls);
     for (int i = 0; i < 32; ++i) concurrent_return();
     check_limits();
     pending_at_exit();

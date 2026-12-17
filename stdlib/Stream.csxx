@@ -355,6 +355,12 @@ public sealed class FileStream : Stream
         Intrinsic.Flush(handle);
     }
 
+    public void Flush(bool flushToDisk)
+    {
+        Flush();
+        if (flushToDisk && CanWrite) Intrinsic.Sync(handle);
+    }
+
     public override void Close()
     {
         if (!CanSeek) return;

@@ -38,6 +38,70 @@ fn file_and_memory_streams_preserve_binary_data_and_positions() {
 }
 
 #[test]
+fn file_flush_overloads_preserve_the_cursor_and_allow_further_io() {
+    run(
+        include_str!("compatibility/match/file_flush.csxx"),
+        "3 3\n20\n3 3\n4 4\n40\n50\n4\n10\n1\n20\ndisposed true\ndisposed false\ndisposed\n",
+    );
+}
+
+#[test]
+fn durable_flush_emits_both_native_calls_and_checks_for_failures() {
+    // Readback alone cannot distinguish an ordinary flush from a disk sync.
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("Sync.csxx"),
+        r#"using System.IO; using var file = File.Create("data.bin"); file.Flush(true);"#,
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(root.path())
+        .args(["emit-ir", "Sync.csxx"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let ir = String::from_utf8(result.stdout).unwrap();
+    for operation in ["csxx_stream_flush", "csxx_stream_sync"] {
+        let (_, after) = ir
+            .split_once(&format!("call void @{operation}("))
+            .unwrap_or_else(|| panic!("missing native call to {operation}"));
+        let checked = after
+            .lines()
+            .take_while(|line| !line.trim_start().starts_with("br ") && !line.starts_with('}'))
+            .any(|line| line.contains("@csxx_pending"));
+        assert!(checked, "unchecked {operation}");
+    }
+}
+
+#[test]
+fn disk_flush_after_async_write_preserves_position_and_append_mode() {
+    run(
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+
+File.WriteAllBytes("append.bin", [7, 8]);
+await using (var file = File.Open("append.bin", FileMode.Append))
+{
+    await file.WriteAsync([9, 10], 0, 2);
+    file.Flush(false);
+    await Task.Delay(1);
+    if (file.Position != 4 || file.Length != 4) return 1;
+    file.Flush(true);
+    file.Flush(true);
+    if (file.Position != 4 || file.Length != 4) return 2;
+    file.WriteByte(11);
+    await file.FlushAsync();
+    file.Flush(true);
+    if (file.Position != 5 || file.Length != 5) return 3;
+}
+foreach (byte value in File.ReadAllBytes("append.bin")) Console.WriteLine(value);
+return 0;"#,
+        "7\n8\n9\n10\n11\n",
+    );
+}
+
+#[test]
 fn unambiguous_byte_parameters_supply_inline_collection_targets() {
     run(
         r#"using System;
@@ -129,6 +193,22 @@ return 0;"#,
 fn invalid_resource_types_and_argument_shapes_are_diagnosed() {
     let root = tempfile::tempdir().unwrap();
     for (program, expected) in [
+        (
+            include_str!("compatibility/reject/file_flush_type.csxx"),
+            "CSXX2003",
+        ),
+        (
+            include_str!("compatibility/reject/file_flush_extra.csxx"),
+            "CSXX2008",
+        ),
+        (
+            include_str!("compatibility/reject/file_flush_stream.csxx"),
+            "CSXX2008",
+        ),
+        (
+            include_str!("compatibility/reject/file_flush_memory.csxx"),
+            "CSXX2008",
+        ),
         (
             include_str!("compatibility/reject/using_assignment.csxx"),
             "CSXX2010",

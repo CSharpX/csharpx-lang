@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import platform
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import uuid
@@ -12,7 +13,7 @@ import uuid
 import store_arrivals as fixed
 from backend_soak import ROOT, EXE, database_location, database_workspace, digest, require
 
-MODES = ("repeat", "clients", "volume", "workers", "sweep", "smoke")
+MODES = ("repeat", "clients", "volume", "workers", "sweep", "smoke", "fewer-clients", "single-worker")
 SWEEP = (400, 600, 800, 1000, 1100, 1200, 1300, 1500, 2000)
 
 
@@ -33,8 +34,8 @@ def plan(mode, reverse):
     for i, (arm, rate, seconds) in enumerate(trials, 1):
         variant = arm == "B"
         settings = dict(rate=rate, seconds=seconds, backlog=rate,
-                        clients=64 if mode == "clients" and variant else 32,
-                        workers=8 if mode == "workers" and variant else 4,
+                        clients={"clients": 64, "fewer-clients": 16}.get(mode, 32) if variant else 32,
+                        workers={"workers": 8, "single-worker": 1}.get(mode, 4) if variant else 4,
                         slots=64, sqlite_tail=True, passive_checkpoint=False)
         yield f"{i:02}-{arm}-{rate}", settings, mode == "volume" and variant
 
@@ -114,14 +115,18 @@ def replay(args):
         meta = [r[k] for k in ("compiler_sha256", "binary_sha256", "platform", "python")]
         if first is None:
             first = meta
+        seed_start, seed_end = r["seed_ns"]
         require(r["settings"] == settings and r["runner_sha256"] == digest(Path(fixed.__file__))
-                and first == meta and r["epoch_ns"] > last_ns,
+                and first == meta and last_ns < seed_start <= seed_end <= r["epoch_ns"],
                 "series", "Incompatible binary, driver, parameters or time range")
-        last_ns = r["epoch_ns"] + r["summary"]["elapsed_ns"]
+        last_ns = r["epoch_ns"] + max(release if end is None else end
+                                      for _, release, _, end, *_ in r["rows"])
         location = r["database_location"]
         require(placements.setdefault(other, location) == location and (not other or location["custom"]),
                 "series", "Inconsistent data placement")
         dropped += r["summary"]["dropped"]
+    if args.mode == "volume" and placements[False] == placements[True]:
+        print("Warning: redacted placement metadata cannot distinguish these directories.")
     print(f"Replayed {len(entries)} trials with one executable. Drops: {dropped}.")
     require(not dropped or args.allow_drops, "series", "Incomplete overload series")
 
@@ -142,6 +147,8 @@ def main():
     if args.mode != "volume" and args.alternate_dir:
         parser.error("--alternate-dir requires --mode volume")
     if args.output:
+        if sys.platform == "win32" and sys.version_info < (3, 11):
+            parser.error("Use Python 3.11+ on Windows")
         if args.mode == "volume" and not args.alternate_dir:
             parser.error("--mode volume requires --alternate-dir for measurement")
         for p in (args.database_dir, args.alternate_dir):

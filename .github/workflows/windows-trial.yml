@@ -1,4 +1,4 @@
-name: Windows writer timelines and control trials
+name: Windows calibrated writer phase comparisons
 on:
   push:
     branches: [codex/write-trials]
@@ -41,6 +41,7 @@ jobs:
       - name: Validate the disconnected writer and the client
         run: |
           python -B benchmarks/test_store_client_probe.py
+          python -B benchmarks/test_store_writer_probe.py
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP"
       - name: Calibrate loopback separately from native work
@@ -75,6 +76,7 @@ jobs:
             done
           done
       - name: Record an independent uninstrumented two-minute probe
+        if: always()
         run: |
           load=(python -Bu benchmarks/store_arrivals.py --compiler target/release/csxx.exe --rate 1200 --seconds 120 --clients 32 --slots 64 --workers 4 --backlog 1200 --sqlite-tail --allow-drops)
           "${load[@]}" --output target/results/extended.json
@@ -82,7 +84,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: probes-${{ matrix.order }}
+          name: calibrated-${{ matrix.order }}
           path: target/results/
           if-no-files-found: error
       - name: Flag incomplete or over-budget diagnostic loads

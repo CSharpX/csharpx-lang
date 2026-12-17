@@ -234,7 +234,11 @@ def check_batches(report, batches, receipts):
     require(1 + overwritten <= next_id <= 1 + min(clients, overwritten) + 16 * max(0, overwritten - clients),
             "writer", "Invalid retained prefix")
     history = []
-    cooldown = busy = saturated = 0
+    # CommitWindow's zero sentinel is absolute. Warmup times are negative
+    # relative to the measurement epoch and can already arm the slow history.
+    zero = -report["epoch_ns"]
+    cooldown = 0
+    busy = saturated = zero
     for i, b in enumerate(batches):
         require(all(type(v) is int for v in b[:8] + b[10:]) and b.batch_id == i + overwritten + 1
                 and b.first_id == next_id and 1 <= b.count <= b.capacity == 16 and 1 <= b.ready <= clients
@@ -254,7 +258,8 @@ def check_batches(report, batches, receipts):
         # saturation guard have all expired before checking exact policy.
         if not overwritten or (i >= 64 and b.first_ns - batches[0].first_ns >= 50_000_000):
             expected = decision(b, history, cooldown, busy, saturated)
-            require(b.reason == expected, "writer", "Wait decision disagrees with commit history")
+            require(b.reason == expected, "writer",
+                    f"Batch {b.batch_id} decision {b.reason} disagrees with expected {expected}")
         cooldown = max(0, cooldown - 1)
         if b.timer:
             require(type(b.wait_start_ns) is type(b.wait_end_ns) is int and b.ready < 12 and
@@ -264,7 +269,7 @@ def check_batches(report, batches, receipts):
                 cooldown = 64
         else:
             require(b.wait_start_ns is b.wait_end_ns is None, "writer", "Wait recorded on a skip")
-        busy = b.committed_ns + 50_000_000 if b.count > 1 else 0
+        busy = b.committed_ns + 50_000_000 if b.count > 1 else zero
         if b.count >= 12:
             saturated = busy
         history = history[-15:] + [b.committed_ns - b.commit_ns >= 3_000_000]
@@ -381,7 +386,15 @@ def run(args, writer_path):
         with args.output.open("xb") as output:
             output.write(serialize(report))
         batches, receipts = decode((work / "writer-probe.bin").read_bytes(), report["epoch_ns"])
-    data = sidecar(report, digest(args.output), args.run_id, batches, receipts)
+    try:
+        data = sidecar(report, digest(args.output), args.run_id, batches, receipts)
+    except backend.Failure:
+        # Keep the diagnostic integers even on a failed consistency check.
+        # This file is deliberately ineligible for success replay.
+        with writer_path.open("xb") as output:
+            output.write(serialize(dict(schema="store-writer-rejected-v1", verified=False,
+                                        report_sha256=digest(args.output), batches=batches, receipts=receipts)))
+        raise
     with writer_path.open("xb") as output:
         output.write(serialize(data))
     if args.client_sidecar:

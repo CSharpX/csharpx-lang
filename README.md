@@ -180,6 +180,13 @@ verifies its CRC32 and checks a 64-bit buffer size. It uses
 reflects later writes to the original array. The [PNG benchmark](benchmarks/README.md)
 compares two compiler builds on the same validated headers.
 
+## On the development branch
+
+[StockLedger](examples/StockLedger/README.md) uses [positional record classes](docs/language.md#positional-record-classes)
+for dictionary keys and copies inventory balances with `with`. Build the
+compiler from this checkout to try it. The published 0.28 SDK predates
+these features.
+
 ## What's in the preview
 
 The **0.28 preview** includes [asynchronous PostgreSQL](docs/postgres.md),

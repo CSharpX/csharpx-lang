@@ -8,15 +8,19 @@ const identifier = String.raw`@?[\p{L}_][\p{L}\p{N}_]*`;
 const qualified = String.raw`${identifier}(?:\.${identifier})*`;
 const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
 const typeName = qualified + '(?:' + generic + ')?';
+// Recover at the next declaration if an edit removed a closing parenthesis.
+const recordFields = String.raw`(?:(?!\b(?:namespace|class|struct|interface|enum|record|delegate|var)\s+${identifier})[^();{}])*`;
 const declarations = new RegExp(
     '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
     'abstract|virtual|override|sealed|async|ref|out|params)\\s+)*)' +
-    '(?:(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
+    '(?:record\\s+(?:(?:class|struct)\\s+)?(' + identifier + ')(?:' + generic + ')?\\s*\\(' + recordFields + '\\)?|' +
+    '(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
     String.raw`\bdelegate\s+(?<result>${typeName}(?:\[\])?)\s+(?<delegate>${identifier})` +
     String.raw`(?<params>${generic})?\s*\((?<args>[^();{}]*)\)\s*;`, 'gu');
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
+const positional = new RegExp(String.raw`^\s*(bool|byte|int|uint|long|ulong|float|double|string(?:\s*\?)?)\s+(${identifier})\s*$`, 'u');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const reserved = new Set(('using namespace new stackalloc return if else for foreach while in break continue ref out checked unchecked ' +
     'try catch finally throw await switch case default do is delegate from where select group by orderby ascending descending let join on equals into').split(' '));
@@ -98,7 +102,8 @@ function initializer(code, start, parenthesized) {
     for (let i = start; i < code.length; i++) {
         // Keep inline array initializers inside calls such as WhenAny(new Task[] {...}).
         if (code[i] === ';' || (!depth && (code[i] === '{' || code[i] === '}'))) {
-            return code.slice(start, i).trim();
+            const value = code.slice(start, i).trim();
+            return code[i] === '{' ? value.replace(/\s+with$/, '') : value;
         }
         if (code[i] === '(') depth++;
         if (code[i] === ')') {
@@ -107,6 +112,41 @@ function initializer(code, start, parenthesized) {
         }
     }
     return code.slice(start).trim();
+}
+
+// Consume a whole positional header, even while it is being typed. A
+// parameter must never become a local in the next top-level statement.
+function recordDeclarations(rows, match, code, namespace, name) {
+    const header = match[0];
+    const open = header.indexOf('(');
+    const closed = header.endsWith(')');
+    if (/\brecord\s+struct\b|</.test(header.slice(0, open)) ||
+        (closed && /^\s*[:{]/.test(code.slice(match.index + header.length)))) return;
+    const offset = match.index + header.lastIndexOf(name, open);
+    const symbol = { namespace, offset, typeParams: [] };
+    const member = { ...symbol, owner: name, access: 'public', instance: true };
+    const fields = [];
+    const args = header.slice(open + 1, closed ? -1 : undefined);
+    let start = match.index + open + 1;
+    for (const part of args.trim() ? args.split(',') : []) {
+        const pair = positional.exec(part);
+        if (!pair) {
+            if (closed) return;
+            break;
+        }
+        const type = pair[1].replace(/\s/g, '');
+        const offset = start + part.lastIndexOf(pair[2]);
+        fields.push({ ...member, kind: 'property', name: pair[2], type, setter: 'init', offset });
+        start += part.length + 1;
+    }
+    rows.push({ ...symbol, kind: 'class', name, record: true, sealed: true });
+    for (const field of fields) rows.push(field);
+    if (!closed) return;
+    const params = fields.map(({ name, type }) => ({ name, type }));
+    rows.push({ ...member, kind: 'constructor', name, params },
+        { ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: name, name: 'other' }] },
+        { ...member, kind: 'method', name: 'GetHashCode', type: 'int', params: [] },
+        { ...member, kind: 'method', name: 'ToString', type: 'string', params: [] });
 }
 
 function scan(source, offset, allowLiteral = false) {
@@ -119,7 +159,11 @@ function scan(source, offset, allowLiteral = false) {
     let depth = 0, owner, enclosing, method, activeMethod;
     for (const match of code.matchAll(declarations)) {
         const scope = scopes.at(-1);
-        const [, directive, path, delimiter, modifiers, raw, declared, generic, constructor] = match;
+        const [, directive, path, delimiter, modifiers, record, raw, declared, generic, constructor] = match;
+        if (record) {
+            if (depth === scope.depth) recordDeclarations(rows, match, code, scope.namespace, record);
+            continue;
+        }
         if (match.groups.delegate) {
             const { result, delegate: name, params, args } = match.groups;
             const offset = match.index + match[0].indexOf(name, match[0].indexOf(result, 8) + result.length);
@@ -212,6 +256,10 @@ function scan(source, offset, allowLiteral = false) {
                 if (index) rows.push({ ...symbol, kind: 'indexer', params: [{ type: index[1], name: index[2] }] });
             } else {
                 symbol.kind = code[next] === '{' ? 'property' : 'field';
+                if (symbol.kind === 'property') {
+                    const setter = /^\{\s*get\s*;\s*(init|set)\s*;/u.exec(code.slice(next))?.[1];
+                    symbol.setter = setter === 'set' ? 'public' : setter;
+                }
                 rows.push(symbol);
                 const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)/uy;
                 following.lastIndex = next;
@@ -221,6 +269,9 @@ function scan(source, offset, allowLiteral = false) {
                 }
             }
         } else {
+            // A copy expression such as "item with { ... }" is not a
+            // declaration of a local named "with".
+            if (name === 'with' && code[next] === '{') continue;
             const parameter = method && owner.depth === depth;
             const mode = /\b(ref|out|params)\b/.exec(modifiers)?.[0];
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });

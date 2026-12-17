@@ -107,6 +107,10 @@ def verify(root):
     greeting = "Hello, CSharpX!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
+    run("run", "examples/StockLedger", "--release",
+        expected="West opened with 12 on hand and 0 reserved.\n"
+                 "West M8 has 9 on hand, 6 reserved, 3 available.\n"
+                 "East M8 has 8 on hand, 0 reserved, 8 available.\n")
     run("test", "examples/Measure/Geometry",
         expected="PASS Geometry.TestDistance\nPASS Geometry.TestOrigin\n")
     report = root / "distance \u2605.txt"

@@ -45,6 +45,86 @@ test('qualified standard library members and lexical symbols', () => {
     }
 });
 
+test('positional records expose their constructor, properties and generated methods', () => {
+    const declaration = 'namespace Demo; public sealed record class Ticket(\r\n    int Id, /* 🌎 */ string? Title, bool Open); ';
+    const source = declaration + 'var record = new Ticket(1, null, true); ';
+    const all = ['Id', 'Title', 'Open', 'Equals', 'GetHashCode', 'ToString'];
+    assert.deepEqual(labels(source + 'record.'), all);
+    assert.deepEqual(labels(source + 'Ticket.'), []);
+    assert.deepEqual(labels(source + 'record.Title?.'), stringMembers);
+    assert.deepEqual(labels(source + 'record.ToString().'), stringMembers);
+    assert.deepEqual(labels(source + 'class Another : Tick'), []);
+    const call = declaration + 'new Ticket(1, ';
+    const help = signatureHelp(call, call.length);
+    assert.equal(help.signatures[0].label, 'Ticket(int Id, string? Title, bool Open)');
+    assert.equal(help.activeParameter, 1);
+    assert.equal(definition(call, call.indexOf('new Ticket') + 4).offset, source.indexOf('Ticket'));
+    const property = source + 'record.Title';
+    assert.equal(hover(property, property.length), 'string? Demo.Ticket.Title');
+    assert.equal(hover(source, source.indexOf('Title')), 'string? Demo.Ticket.Title');
+    assert.equal(definition(property, property.length).offset, source.indexOf('Title'));
+    const method = source + 'record.Equals(';
+    assert.equal(signatureHelp(method, method.length).signatures[0].label, 'bool Equals(Ticket other)');
+    assert.equal(definition(method, method.length - 1).offset, source.indexOf('Ticket'));
+    const zero = 'record Empty(); new Empty(';
+    assert.equal(signatureHelp(zero, zero.length).signatures[0].label, 'Empty()');
+});
+
+test('initializer and with suggestions omit methods, duplicate assignments and nested arguments', () => {
+    const source = 'record Ticket(int Id, string Title); var ticket = new Ticket(1, "a"); ';
+    assert.deepEqual(labels(source + 'new Ticket(1, "a") { '), ['Id', 'Title']);
+    assert.deepEqual(labels(source + 'ticket with { '), ['Id', 'Title']);
+    assert.deepEqual(labels(source + 'ticket with { Title = "a,b", '), ['Id']);
+    assert.deepEqual(labels(source + 'ticket with { Id = Next(1, 2), '), ['Title']);
+    assert.deepEqual(labels(source + 'ticket with { Id = Next(1, tic'), ['Ticket', 'ticket']);
+    assert.deepEqual(labels(source + 'ticket with { Id = 1, Title = "b", '), []);
+    const field = source + 'ticket with { Title';
+    assert.equal(definition(field, field.length).offset, source.indexOf('Title'));
+    assert.deepEqual(labels(source + 'var copy = ticket with { Id = 2 }; copy.Title.'), stringMembers);
+    const init = 'class Entry { public int Id { get; init; } public string Text { get; set; } public int Code { get; } } ';
+    assert.deepEqual(labels(init + 'new Entry { '), ['Id', 'Text']);
+    assert.deepEqual(labels(init + 'new Entry() { Id = 1, '), ['Text']);
+});
+
+test('record remains contextual and incomplete positional headers do not leak locals', () => {
+    for (const word of ['record', 'with', 'init']) {
+        assert.ok(labels(word).includes(word));
+        const value = 'string ' + word + ' = "a"; ' + word;
+        assert.equal(hover(value, value.length), 'string ' + word);
+        assert.deepEqual(labels(value + '.'), stringMembers);
+    }
+    const named = 'record Item(string record); var item = new Item("a"); item.record';
+    assert.equal(definition(named, named.length).offset, named.indexOf('record)'));
+    assert.equal(hover(named, named.length), 'string Item.record');
+    assert.deepEqual(labels('record Item(string Ghost); Ghos'), []);
+    assert.deepEqual(labels('string note = "record Ghost(int X);"; /* record Gone(); */ new Gh'), []);
+    for (const invalid of ['record struct Bad(int X);', 'record Bad<T>(T X);', 'record Bad(int X) {}',
+        'record Bad(int X = 1);', 'class Outer { record Bad(int X); }']) {
+        assert.deepEqual(labels(invalid + ' new Bad'), [], invalid);
+    }
+    const draft = new Snapshot('Draft.csxx', 'record Draft(string Text, int ', 1, true);
+    assert.deepEqual(draft.declarations().map(row => row.name), ['Draft', 'Text']);
+    const repaired = draft.edit(2, [{ text: 'record Draft(string Text, int Id); Draft d; d.' }]);
+    assert.deepEqual(complete(repaired, repaired.text.length).map(row => row.label),
+        ['Text', 'Id', 'Equals', 'GetHashCode', 'ToString']);
+    assert.deepEqual(labels('record Incomplete(int Leaked, ; string other = ""; other.'), stringMembers);
+    assert.deepEqual(labels('record Incomplete(int Leaked, ; Leak'), []);
+    assert.deepEqual(labels('record Draft(int Id,\nclass Next { public string Text; } Next n; n.'), ['Text']);
+    assert.deepEqual(labels('record Draft(int Id,\nrecord Next(string Text); Next n; n.Te'), ['Text']);
+});
+
+test('the TextMate record pattern distinguishes declarations from ordinary identifiers', () => {
+    const grammar = require('../syntaxes/csharpx.tmLanguage.json');
+    const rule = grammar.patterns.find(p => p.beginCaptures?.[1]?.name === 'storage.type.record.cs');
+    const header = new RegExp(rule.begin, 'u');
+    assert.deepEqual(header.exec('public record class Item(').slice(1), ['record', 'class', 'Item', '(']);
+    assert.equal(header.exec('record Note(')[3], 'Note');
+    for (const value of ['var record = 1;', 'record.Read(', 'record(', '@record Note(', 'record struct Bad(']) {
+        assert.equal(header.test(value), false);
+    }
+    assert.ok(grammar.patterns.some(row => row.include === 'source.cs'));
+});
+
 test('enum constants, delegate signatures and inferred lambda parameters', () => {
     const prefix = 'using System; [Flags] public enum Access : long { None, Read = 1, /* Hidden, */ Write = 2 } ' +
         'delegate string Render<T>(T item); Render<Access> render; ';
@@ -1178,6 +1258,37 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('saved and unsaved positional records expose the same source names across files', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Ticket.csxx');
+        const source = 'using Api; var ticket = new Ticket(1, null); ticket.';
+        const declaration = 'namespace Api;\r\npublic record Ticket(int Id, /* 🌎 */ string? Title);';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, declaration);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        const saved = await symbols.read(file, root, compiler);
+        const draft = new Snapshot(schema, declaration.replace('Title', 'Subject'), 2, true);
+        const documents = new Map([[schema, draft]]);
+        const edited = await symbols.read(file, root, compiler, documents);
+        for (const [rows, name] of [[saved, 'Title'], [edited, 'Subject']]) {
+            assert.deepEqual(complete(source, source.length, rows).map(entry => entry.label),
+                ['Id', name, 'Equals', 'GetHashCode', 'ToString']);
+            const call = 'using Api; new Ticket(';
+            assert.equal(signatureHelp(call, call.length, rows).signatures[0].label, 'Ticket(int Id, string? ' + name + ')');
+            const symbol = definition(source + name, source.length, rows);
+            assert.equal(symbol.setter, 'init');
+            const target = await location(symbol, source, file, documents);
+            assert.equal(target.file, schema);
+            assert.deepEqual(target.range.start, { line: 1, character: declaration.split('\n')[1].indexOf('Title') });
+            const copy = source.slice(0, -1) + ' with { Id = 2, ';
+            assert.deepEqual(complete(copy, copy.length, rows).map(entry => entry.label), [name]);
+        }
+    });
+
     test('compiler symbols preserve an imported exception base across files', async t => {
         const root = await workspace(t);
         const file = path.join(root, 'Program.csxx');

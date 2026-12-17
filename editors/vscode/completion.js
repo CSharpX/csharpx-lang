@@ -38,7 +38,7 @@ function method(s, type) {
 const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed ' +
-    'class interface struct get set void ref out try catch throw finally return if else for foreach in while break ' +
+    'class interface struct record with get set init void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var byte int uint long ulong float double bool string true false null async await checked unchecked ' +
     'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
 const arrayMembers = [
@@ -49,7 +49,7 @@ const arrayMembers = [
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct'],
     ['enum', 'Enum'], ['delegate', 'Function']]);
 const aliases = new Map([
-    ['string', 'System.String'], ['byte', 'System.Byte'], ['int', 'System.Int32'],
+    ['string', 'System.String'], ['string?', 'System.String'], ['byte', 'System.Byte'], ['int', 'System.Int32'],
     ['uint', 'System.UInt32'], ['long', 'System.Int64'], ['ulong', 'System.UInt64']
 ]);
 const primitiveTypes = new Set(aliases.values());
@@ -194,7 +194,7 @@ function declarations(buffer, project) {
         const full = qualify(row.namespace, row.name);
         types.set(full, { row, members: [], constructors: [] });
         const bases = row.interfaces?.length ? ' : ' + row.interfaces.join(', ') : '';
-        const modifier = row.abstract ? 'abstract ' : row.sealed ? 'sealed ' : '';
+        const modifier = row.record ? 'record ' : row.abstract ? 'abstract ' : row.sealed ? 'sealed ' : '';
         const args = isByteOnly(row) ? '<byte>' : parameters(row);
         add(row.namespace, { ...item(row.name, kind, modifier + full + args + bases), symbol: row, type: full });
         let prefix = '';
@@ -679,6 +679,34 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     });
 }
 
+// At the start of an initializer assignment, offer only properties that
+// can be set here. Keep ordinary lookup for expressions on the right.
+function initializerProperties(left, buffer, project) {
+    if (!left.endsWith('{') && !left.endsWith(',')) return;
+    const open = left.lastIndexOf('{');
+    if (open < 0) return;
+    const body = left.slice(open + 1);
+    if (/[};]/.test(body)) return;
+    const before = left.slice(0, open).trimEnd();
+    const copy = /\s+with$/.exec(before);
+    const receiver = copy ? before.slice(0, copy.index) : before;
+    const parts = chain(receiver);
+    if (!parts.length || (!copy && !/\bnew\s*$/.test(receiver.slice(0, parts[0].start)))) return;
+    const previous = argumentsAt(left, left, open);
+    if (previous.pop()) return; // Still inside a nested call.
+    const assigned = new Set(previous.map(pair => pair.split('=', 1)[0].trim()));
+    const target = copy || parts.at(-1).called ? receiver : receiver + '()';
+    const members = candidates(buffer, project, target);
+    const property = members.find(entry => entry.symbol?.setter === 'init')?.symbol;
+    if (!property) return;
+    if (copy) {
+        const type = declarations(buffer, project).types.get(qualify(property.namespace, property.owner));
+        if (!type?.row.record) return;
+    }
+    return members.filter(({ symbol, label }) => !assigned.has(label) &&
+        (symbol?.setter === 'init' || (!copy && (symbol?.setter === 'public' || symbol?.kind === 'field'))));
+}
+
 function lookup(buffer, offset, project, exact) {
     const prefix = buffer.code.slice(0, offset);
     const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
@@ -690,7 +718,8 @@ function lookup(buffer, offset, project, exact) {
         && activeCall(buffer.code, offset);
     const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
     const using = !exact && /\b(?:(?<awaited>await)\s+)?using(?:(?<grouped>\s*\()|\s+[\p{L}\p{N}_@.]+)?$/u.exec(left)?.groups;
-    let entries = candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using });
+    let entries = initializerProperties(left, buffer, project) ??
+        candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
             (e.kind === 'Class' && e.symbol && e.label !== buffer.owner && !e.symbol.sealed && !e.symbol.static));
@@ -744,6 +773,11 @@ function callOverload(options, args, buffer, project) {
 function entryAt(source, offset, project) {
     const buffer = scanAt(source, offset);
     if (!buffer) return;
+    // Positional properties are declared outside a class body. Do not
+    // expose them as locals just to resolve a hover on the declaration.
+    const property = buffer.rows.find(row => row.setter === 'init' &&
+        row.offset <= offset && offset <= row.offset + row.name.length);
+    if (property) return member(property, [], []);
     if (buffer.code[offset] === '[') {
         const target = indexer(buffer, offset, project);
         if (target) {

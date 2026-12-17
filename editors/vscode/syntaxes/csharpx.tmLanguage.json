@@ -1,4 +1,31 @@
 {
   "scopeName": "source.csharpx",
-  "patterns": [{ "include": "source.cs" }]
+  "patterns": [
+    {
+      "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "storage.type.record.cs" },
+        "2": { "name": "storage.type.class.cs" },
+        "3": { "name": "entity.name.type.class.cs" },
+        "4": { "name": "punctuation.parenthesis.open.cs" }
+      },
+      "end": "(\\))|(?=[;{}])",
+      "endCaptures": { "1": { "name": "punctuation.parenthesis.close.cs" } },
+      "patterns": [
+        { "include": "source.cs#comment" },
+        { "include": "source.cs#type-builtin" },
+        { "include": "source.cs#type-nullable-suffix" },
+        { "include": "source.cs#punctuation-comma" },
+        {
+          "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*(?:[,)]|$))",
+          "name": "entity.name.variable.property.cs"
+        }
+      ]
+    },
+    {
+      "match": "(?<![.@\\p{L}\\p{N}_])record(?=\\s*[.?(=,;)])",
+      "name": "variable.other.readwrite.cs"
+    },
+    { "include": "source.cs" }
+  ]
 }

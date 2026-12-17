@@ -129,6 +129,24 @@ if (sizes.TryTake(out var length))
 - Type `FileMode.` inside `File.Open("copy.bin", FileMode.CreateNew)` to explore the mode enum. Press **F12** on the enum member to open `IO.txt`. The example uses `CreateNew` to avoid overwriting an existing destination.
 - Press **F12** on `TryTake` to open `Concurrent.txt`. `BlockingCollection<T>` supports immediate `TryAdd` and `TryTake` operations. Check `BoundedCapacity`, `Count`, `IsAddingCompleted` and `IsCompleted` to inspect its state. Blocking `Add` and `Take` are unavailable.
 
+### Explore positional records
+
+```csharp
+using System;
+
+var ticket = new Ticket(7, "Draft");
+var copy = ticket with { Title = "Published" };
+Console.WriteLine(copy.Title);
+
+public record Ticket(int Id, string Title);
+```
+
+- Try Signature Help inside `new Ticket(`. The constructor uses the names and order from the declaration. **F12** on `copy.Title` opens the positional property. **F12** on a generated method such as `copy.Equals(ticket)` opens the record name.
+- Type `ticket with { ` or `new Ticket(7, "Draft") { ` to see properties available for initialization. An assigned name drops out of the list. Completion on `copy.` also includes `Equals`, `GetHashCode` and `ToString`.
+- The editor recognizes `record` and `record class` at file or namespace scope. It preserves ordinary identifiers such as `var record = ticket;`. In an unfinished header, complete parameters remain visible as properties. Constructor hints become available after the closing parenthesis.
+
+The local scanner handles numeric, Boolean, `string` and `string?` positional properties. It does not synthesize members for record structs, generic records or records with bodies. Initializer suggestions work best with simple receivers and explicit constructor names. Run `csxx check` for diagnostics on unsupported forms and invalid assignments.
+
 ### Explore enums, delegates and LINQ
 
 - Complete `Access.` to see the constants declared in an enum. On an enum value, try `ToString()` and `HasFlag(...)`. Use **F12** on a constant to reach its declaration.
@@ -263,7 +281,7 @@ The `examples/Catalog` project also demonstrates generic struct fields. Place th
 
 Use the Command Palette to select **CSharpX: Check Project** or **CSharpX: Run Project**. Each command saves the active file first. Save other modified files before checking the entire project.
 
-The extension reuses VS Code's built-in C# grammar for `.csxx` and XML highlighting for `.csxxproj`. Existing file associations that select C# also work. The compiler provides the build and diagnostic commands. A prebuilt `csxx` requires no Cargo installation. Native builds require Clang and the system linker.
+The extension highlights positional record properties in `.csxx` and delegates other syntax to VS Code's built-in C# grammar. A file association that selects C# uses the built-in grammar directly. Project files use XML highlighting. The compiler provides the build and diagnostic commands. A prebuilt `csxx` requires no Cargo installation. Native builds require Clang and the system linker.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |

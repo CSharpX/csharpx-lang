@@ -1,0 +1,47 @@
+using System;
+using System.Collections.Generic;
+
+// Receive the same part at two depots. Reserve five and ship three at West.
+var stock = new Dictionary<StockKey, Position>();
+stock.Add(new StockKey("West", "M8"), new Position(12, 0));
+stock.Add(new StockKey("East", "M8"), new Position(8, 0));
+var west = new StockKey("West", "M8");
+var opening = stock[west];
+var reserved = opening with { Reserved = 5 };
+stock[west] = reserved with
+{
+    OnHand = checked(reserved.OnHand - 3),
+    Reserved = checked(reserved.Reserved - 3)
+};
+
+// A new reservation must fit at this depot. Keep the last valid snapshot.
+int quantity = 4;
+if (args.Length > 1 || (args.Length == 1 && !int.TryParse(args[0], out quantity)) || quantity <= 0)
+{
+    Console.Error.WriteLine("Supply one positive reservation quantity.");
+    return 2;
+}
+
+var current = stock[west];
+try
+{
+    var next = current with { Reserved = checked(current.Reserved + quantity) };
+    if (next.Reserved > next.OnHand) Console.WriteLine("Reservation declined.");
+    else stock[west] = next;
+}
+catch (OverflowException)
+{
+    Console.WriteLine("Reservation declined.");
+}
+
+Console.WriteLine($"West opened with {opening.OnHand} on hand and {opening.Reserved} reserved.");
+foreach (string depot in new[] { "West", "East" })
+{
+    var position = stock[new StockKey(depot, "M8")];
+    int free = checked(position.OnHand - position.Reserved);
+    Console.WriteLine($"{depot} M8 has {position.OnHand} on hand, {position.Reserved} reserved, {free} available.");
+}
+return 0;
+
+record StockKey(string Depot, string Sku);
+record Position(int OnHand, int Reserved);

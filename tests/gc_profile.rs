@@ -311,6 +311,32 @@ static class Jobs {
 }
 
 #[test]
+fn detached_channel_strings_trigger_collection_before_shutdown() {
+    let source = r#"using System;
+using System.Threading.Channels;
+var pipe = Channel.CreateBounded<string>(0);
+string payload = "x";
+for (int i = 0; i < 16; i++) payload += payload;
+for (int i = 0; i < 32; i++) {
+    pipe.Reader.ReadAsync();
+    if (!pipe.Writer.TryWrite(payload)) return 1;
+}
+Console.WriteLine(payload.Length);
+return 0;"#;
+    run(source, "65536\n", &[(1, false)], |heaps, _| {
+        // The reader allocates only the input and small task wrappers.
+        // Every copied payload is still detached when its task is dropped.
+        assert!(n(heaps[0], "allocated_bytes") < 1024 * 1024);
+        assert!(n(heaps[0], "collections") >= 16);
+        assert_eq!(heaps.len(), 33);
+        for result in &heaps[1..] {
+            assert!(n(result, "disposed_bytes") >= 65536);
+            assert_eq!(n(result, "transferred_out"), 0);
+        }
+    });
+}
+
+#[test]
 fn byte_pool_counts_successful_rents_and_returns_across_worker_heaps() {
     let source = r#"using System;
 using System.Buffers;

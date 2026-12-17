@@ -267,6 +267,9 @@ static Job *channel_park(ChannelState *state, int op, CancelState *cancel, uint6
     node->job = job;
     if (op >= CHANNEL_READABLE) job->channel_watch = node;
     job->result_ref = result_ref;
+    // Only parked string reads can acquire a large private graph here.
+    // Charge the reader's heap while it still owns this launch.
+    if (result_ref) charge_launch(job);
     node->bits = queue_encode(bits, text);
     node->text = text;
     node->cancelled_tag = cancelled_tag;

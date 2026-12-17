@@ -814,6 +814,10 @@ static void park_job(Job *job) {
 // Publish while holding pool_lock. The release store is our last access.
 // The owner can then adopt the graph and free the job without the lock.
 static void publish_ready(Job *job) {
+    // A parked channel read can own a detached result just like a worker.
+    // Publish one hint per large graph before the owner can reclaim it.
+    if (job->bytes >= TASK_CHARGE)
+        atomic_fetch_add_explicit(&large_result_epoch, 1, memory_order_relaxed);
     if (job->waiter) enqueue(job->waiter);
     if (job->owner_waiting) wake_one(&job->done);
     atomic_store_explicit(&job->ready, 1, memory_order_release);
@@ -826,10 +830,6 @@ static void finish_job(Job *job) {
         free_job(job);
         lock_pool();
     } else {
-        // One hint per completed large graph. A suspended owner must not
-        // force every other heap to collect repeatedly until it resumes.
-        if (job->bytes >= TASK_CHARGE)
-            atomic_fetch_add_explicit(&large_result_epoch, 1, memory_order_relaxed);
         if (job->observers) publish_groups(job);
         else publish_ready(job);
     }
@@ -1236,6 +1236,18 @@ static uint64_t copy_shared(Job *job, void *value) {
     return (uint64_t)(uintptr_t)copy;
 }
 
+// Charge at least 64 KiB per launch, plus copied inputs, before the
+// job becomes visible to a worker. Batch small launches without delaying
+// a normal allocation poll, stress GC or a large unobserved result.
+static void charge_launch(Job *job) {
+    job->seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
+    if (job->bytes >= min_interval - TASK_CHARGE ||
+        task_pressure >= min_interval - TASK_CHARGE - job->bytes ||
+        job->seen_large_result != seen_large_result) {
+        request_gc();
+    } else task_pressure += TASK_CHARGE + job->bytes;
+}
+
 static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
                        uint64_t text_mask, uint64_t token_mask, uint64_t shared_mask,
                        int32_t result_ref, int io) {
@@ -1275,15 +1287,7 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     job->due = stress || job->bytes >= min_interval;
     if (job->profile && job->due && !job->profile->requested_ns)
         job->profile->requested_ns = profile_now();
-    // Charge at least 64 KiB per launch, plus copied inputs, before the
-    // job becomes visible to a worker. Batch small launches without delaying
-    // a normal allocation poll, stress GC or a large unobserved result.
-    job->seen_large_result = atomic_load_explicit(&large_result_epoch, memory_order_relaxed);
-    if (job->bytes >= min_interval - TASK_CHARGE ||
-        task_pressure >= min_interval - TASK_CHARGE - job->bytes ||
-        job->seen_large_result != seen_large_result) {
-        request_gc();
-    } else task_pressure += TASK_CHARGE + job->bytes;
+    charge_launch(job);
     // Deferred jobs stay private until the HTTP loop publishes completion.
     if (!io) {
         lock_pool();

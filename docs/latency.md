@@ -469,6 +469,47 @@ A same-run application comparison cannot measure the effect of compiler
 or runtime changes shared by both variants. Keep correctness and
 durability checks separate.
 
+## Two-minute volume checks
+
+[Two hosted Windows 2025 jobs](https://github.com/CSharpX/csharpx-lang/actions/runs/49945737822)
+alternated the same native executable on each guest between its default
+temporary location and the job volume. Only SQLite and its companion files
+moved. One guest began with the default volume, the other with the job
+volume. Both reversed order halfway through. Each location on each guest
+received eight 120-second trials at 1,200/s and four at 400/s. All trials
+kept 32 clients, four workers, 64 slots, one second of backlog, WAL,
+the original 16-command policy and the native slow SQL counters. The client
+and writer probes were off.
+
+| Guest | Volume | 1,200/s complete | 1,200/s within budget | Unissued at 1,200/s | Worst complete P99.9 (ms) | Unissued at 400/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Forward | Default | 8/8 | 3/8 | 0 | 156.345 | 0 |
+| Forward | Job | 8/8 | 8/8 | 0 | 33.145 | 0 |
+| Reverse | Default | 6/8 | 0/8 | 19,326 | 700.549 | 1,255 |
+| Reverse | Job | 8/8 | 8/8 | 0 | 31.554 | 0 |
+
+Each row covers 1,152,000 scheduled writes at the high rate and 192,000
+at the low rate. Rows with unissued requests fail regardless of latency
+among successes. The forward default location had a pooled P99.9 of
+93.279 ms. Five individual trials still missed at least one [latency,
+queue or recovery budget](../benchmarks/store-arrivals/analysis.md#decisions).
+The two jobs completed the collection protocol. That status does not
+override any failed trial.
+
+Use [the sustained directory check](../benchmarks/store-arrivals/series.md#check-a-prospective-data-directory)
+on the intended host and storage. The guest disk identifiers cannot
+establish physical topology or persistence across VM loss. Do not move
+production data to temporary storage to reproduce these results.
+
+In a [separate diagnostic run](https://github.com/CSharpX/csharpx-lang/actions/runs/49943628628),
+the reverse guest's third joint trial completed 1,177 requests in its worst
+three seconds. COMMIT occupied 2,975.54 ms, optional waits occupied zero
+and 73 of 74 groups were full. Only one group had more than 16 complete
+commands ready at its initial snapshot. These timings include possible
+descheduling. They support keeping the existing capacity until repeated
+traces demonstrate ready commands beyond the cap. They cannot identify
+the physical cause of a long commit.
+
 ## Investigating a slow window
 
 For the [fixed-rate POST workload](../benchmarks/store-arrivals/README.md),

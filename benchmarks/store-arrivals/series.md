@@ -21,6 +21,44 @@ python -B benchmarks/analyze_store_tail.py target/first --output target/first-ta
 python -B benchmarks/store_series.py --mode repeat --reverse --output target/second
 ~~~
 
+## Check a prospective data directory
+
+To test the filesystem you intend to use, select an **existing isolated
+directory** with the same storage characteristics. Schedule the run away
+from production traffic. Each trial uses a fresh private subdirectory.
+The driver never opens an existing application database. Keep the verdict
+outside the series directory and choose fresh output names.
+
+~~~powershell
+python -B benchmarks/store_series.py --mode sustained --database-dir D:\test-data --output target/host-run --verdict target/host-verdict.json
+python -B benchmarks/store_series.py --mode sustained --verify target/host-run --verdict target/replayed-verdict.json
+~~~
+
+Each of two blocks offers 1,200 writes/s four times followed by 400/s
+twice. Each trial lasts 120 seconds, for a total of 24 minutes of offered
+traffic plus builds, warmups, drain and verification. A single host run
+offers 1,344,000 writes. `--mode sustained-volume` alternates two locations
+and takes at least 48 minutes. Use `--alternate-dir PATH` for B and
+`--database-dir PATH` for A, omitting the latter to use the default
+temporary location for A. In this mode `--reverse` starts with B.
+
+The two sustained modes check every 1,200/s trial against the [single-trial
+gate](analysis.md#decisions). The 400/s control requires complete,
+fault-free accounting. Missing evidence or a failed budget causes a nonzero
+exit. `--allow-drops` is unavailable. Latency checks run after all files
+are written so the slowest trials are retained. A failed correctness check
+or interrupted measurement can leave only partial evidence. Treat a
+missing verdict as unverified. The optional `--verdict` JSON records
+counts, reasons, measured ranks, report hashes, queue peaks and recovery
+for both placements. Each 1,200/s deadline applies to scheduled arrivals,
+including delays before HTTP issue. Run `test_store_recovery.py` on each
+location too.
+
+This is a storage check. It cannot certify durability through device loss,
+isolate virtual host noise, compare application versions or replace CRUD
+and GC stress checks. The Windows [two-minute observations](../../docs/latency.md#two-minute-volume-checks)
+illustrate why a pooled tail alone cannot certify a target.
+
 ## Design
 
 A uses 32 persistent clients, 64 slots, four workers and the default
@@ -38,7 +76,7 @@ refer to positions in a schedule. Both run the same executable.
 | `sweep` | 400, 600, 800, 1,000, 1,100, 1,200, 1,300, 1,500, 2,000/s, each 30 s | A only, ascending then descending |
 | `smoke` | 64/s for 1 s twice | None, correctness only |
 
-Each eight-trial block runs ABBA then BAAB. `--reverse` uses BAAB then
+Each short eight-trial block runs ABBA then BAAB. `--reverse` uses BAAB then
 ABBA and reverses the order of rates in `repeat` and `sweep`. Use separate
 time periods for independent repetitions. A process is restarted after
 each trial. Short trials cannot establish continuous service capacity.
@@ -72,10 +110,8 @@ when known and durability guarantees alongside the run.
 Any drop fails by default after all trials. For exploratory overload use
 `--allow-drops` during collection and replay to retain an explicit
 `incomplete` verdict. Never pool dropped trials. An invalid response,
-incorrect persisted row or missing trial fails either way. A passing
-series alone has no latency threshold. Apply [per-trial budgets](analysis.md)
-to the separate 120-second acceptance runs, with both load arms on the
-intended storage. Never compare ranks across unrelated hosts as a pair.
+incorrect persisted row or missing trial fails either way. The short diagnostic modes have no latency threshold.
+Use the sustained modes for the [per-trial budgets](analysis.md). Never compare ranks across unrelated hosts as a pair.
 
 ## Decision criteria for 0.29.1
 
@@ -100,4 +136,4 @@ intended storage. Never compare ranks across unrelated hosts as a pair.
    on noisy hosts. Require passing recovery and [paced workload](../backend-soak/README.md)
    checks in both GC modes, first for 120 and then 1,800 seconds. Retain
    the existing memory, handle and WAL limits. These are proposed acceptance
-   checks, not a performance guarantee.
+   checks. They do not establish a performance guarantee.

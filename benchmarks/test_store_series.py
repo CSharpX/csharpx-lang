@@ -34,6 +34,47 @@ class Series(unittest.TestCase):
                     self.assertEqual(settings, expected)
                     self.assertIs(alternate, mode == "volume" and b)
 
+    def test_sustained_plans_preserve_per_volume_rate_counts(self):
+        for reverse, arms in [(False, "ABBABAAB"), (True, "BAABABBA")]:
+            pair = list(series.plan("sustained-volume", reverse))
+            self.assertEqual(len(pair), 24)
+            for volume in (False, True):
+                group = [s for _, s, other in pair if other is volume]
+                self.assertEqual([s["rate"] for s in group], ([1200]*4 + [400]*2)*2)
+                self.assertTrue(all(s["seconds"] == 120 and s["backlog"] == s["rate"]
+                                    and s["clients"] == 32 and s["slots"] == 64 and s["workers"] == 4
+                                    and s["sqlite_tail"] and not s["passive_checkpoint"] for s in group))
+                single = list(series.plan("sustained", reverse))
+                self.assertEqual([s for _, s, _ in single], group)
+                self.assertFalse(any(other for _, _, other in single))
+            actual = "".join(name.split("-")[1] for name, s, _ in pair if s["rate"] == 1200)
+            self.assertEqual(actual, arms + arms[4:] + arms[:4])
+
+    def test_sustained_verdict_keeps_every_round_and_refuses_overwrite(self):
+        trials = [dict(name="first", status="ok", failures=[]),
+                  dict(name="slow", status="over_budget", failures=["Queue peak exceeds 120"]),
+                  dict(name="lost", status="incomplete", failures=["One dropped arrival"]),
+                  dict(name="last", status="ok", failures=[])]
+        out = self.folder / "verdict.json"
+        with redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(backend.Failure, "2 of 4"):
+                series.check_verdict(self.manifest, trials, out)
+            with self.assertRaises(FileExistsError):
+                series.check_verdict(self.manifest, trials[:1], out)
+            series.check_verdict(self.manifest, trials[:1], None)
+        data = json.loads(out.read_bytes())
+        self.assertFalse(data["passed"])
+        self.assertEqual(data["trials"], trials)
+
+    def test_sustained_checks_require_explicit_placement_and_reject_drop_override(self):
+        for extra in ([], ["--database-dir", str(self.folder), "--allow-drops"],
+                      ["--database-dir", str(self.folder), "--verdict", str(self.folder/"trial/x.json")]):
+            argv = ["store_series.py", "--mode", "sustained", "--output", str(self.folder/"trial"), *extra]
+            with patch.object(series.sys, "argv", argv), patch.object(series.sys, "stderr", StringIO()):
+                with self.assertRaises(SystemExit):
+                    series.main()
+            self.assertFalse((self.folder/"trial").exists())
+
     def test_sweep_does_not_skip_descending_trials(self):
         for reverse in (False, True):
             plan = list(series.plan("sweep", reverse))

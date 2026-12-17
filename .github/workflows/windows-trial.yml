@@ -1,4 +1,4 @@
-name: Windows writer allocation isolation
+name: Windows sustained same-binary volume comparison
 on:
   push:
     branches: [codex/write-trials]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2025
-    timeout-minutes: 38
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -33,73 +33,36 @@ jobs:
           $cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
           $disks = Get-Disk | Select-Object Number, Size, BusType, LogicalSectorSize, PhysicalSectorSize
           [ordered]@{ cpu=$cpu; volumes=$volumes; disks=$disks; guest='Hosted Windows Server 2025'; physical='unknown' } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 target/results/host.info
-
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-          ref: f4eb3acd97f40bfd7252c0fc2be004c6774fc6ea
-          path: target/control
-      - name: Check that only the application writer varies
+      - name: Build the native compiler and check the original scheduler
         run: |
-          git diff --no-index target/control/runtime runtime
-          git diff --no-index target/control/src src
-          git diff --no-index target/control/benchmarks benchmarks
-          python - <<'PY'
-          import hashlib, pathlib
-          root=pathlib.Path('examples')
-          notes=root/'StoreApi/Notes.csxx'
-          for f in root.glob('*/*.csxx*'):
-              if f!=notes:
-                  assert f.read_bytes()==(pathlib.Path('target/control')/f).read_bytes()
-          assert hashlib.sha256(notes.read_bytes()).hexdigest()=='23332e220ed5c607a20b54a63249e84c4ba18f9f90cdef7d60384487ac18077d'
-          PY
           cargo +stable build --locked --release
-          cargo +stable test --locked --release --test store_writer --test sqlite
+          python -B benchmarks/test_store_arrivals.py
+
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe
-      - name: Interleave stock and private INSERT arguments on the default volume
+          python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP"
+      - name: Alternate two-minute windows across both guest volumes
         run: |
-          schedule=ABBABAAB
-          rates=(1200 400)
-          if [[ "${{ matrix.order }}" == reverse ]]; then schedule=BAABABBA; rates=(400 1200); fi
-          for rate in "${rates[@]}"; do
-            seconds=15
-            if [[ "$rate" == 400 ]]; then seconds=30; fi
-            for i in 0 1 2 3 4 5 6 7; do
-              arm=${schedule:i:1}
-              project=examples/StoreApi
-              if [[ "$arm" == A ]]; then project=target/control/examples/StoreApi; fi
-              path="target/results/$rate-$i-$arm.json"
-              echo "$path"
-              run=(python -B benchmarks/store_arrivals.py --compiler target/release/csxx.exe --project "$project" --rate "$rate" --seconds "$seconds" --backlog "$rate" --clients 32 --workers 4 --slots 64 --sqlite-tail --allow-drops)
-              "${run[@]}" --output "$path"
-              "${run[@]}" --verify "$path"
-            done
-          done
-      - name: Measure reads and writes on persistent connections
+          run=(python -Bu benchmarks/store_series.py --compiler target/release/csxx.exe --mode volume --alternate-dir "$RUNNER_TEMP" --allow-drops)
+          if [[ "${{ matrix.order }}" == reverse ]]; then run+=(--reverse); fi
+          "${run[@]}" --output target/results/volume
+          "${run[@]}" --verify target/results/volume
+      - name: Reopen each volume in both GC modes
         run: |
-          for clients in 8 32; do
-            records=1024
-            slots=32
-            if [[ "$clients" == 32 ]]; then records=3072; slots=64; fi
-            pairs=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail)
-            path="target/results/paired-$clients.json"
-            "${pairs[@]}" --clients "$clients" --workers 4 --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --output "$path"
-            "${pairs[@]}" --verify "$path" --write-summary >> "$GITHUB_STEP_SUMMARY"
+          for placement in A B; do
+            opts=()
+            if [[ "$placement" == B ]]; then opts+=(--database-dir "$RUNNER_TEMP"); fi
+            python -Bu benchmarks/backend_soak.py --compiler target/release/csxx.exe "${opts[@]}" --gc both --seconds 120 --sqlite-tail --max-wal-mib 32 --output "target/results/recovery-$placement.json"
           done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: memory-${{ matrix.order }}
+          name: long-${{ matrix.order }}
           path: target/results/
           if-no-files-found: error
-      - name: Flag incomplete trials and reject promotions
+      - name: Report each 1200/s budget miss
         run: |
-          python - <<'PY'
-          import json,pathlib
-          files=list(pathlib.Path("target/results").glob("*-*-*.json"))
-          assert len(files)==16
-          for path in files:
-              d=json.loads(path.read_bytes())
-              if not d["complete"]:
-                  print(f"::warning::{path.name} incomplete, dropped {d['summary']['dropped']}. Do not promote.")
-          PY
+          for report in target/results/volume/*-1200.json; do
+            if ! python -B benchmarks/analyze_store_tail.py "$report" --gate-1200; then
+              echo "::warning::$report failed single-trial performance acceptance."
+            fi
+          done

@@ -9,6 +9,7 @@ import json
 import multiprocessing
 from pathlib import Path
 import platform
+from socketserver import TCPServer
 import sys
 from threading import local, Lock
 from typing import NamedTuple
@@ -228,10 +229,17 @@ class Success(BaseHTTPRequestHandler):
         pass
 
 
-def serve_success(pipe, stop):
-    class Fixture(ThreadingHTTPServer):
-        request_queue_size = 128
+class Fixture(ThreadingHTTPServer):
+    request_queue_size = 128
 
+    def server_bind(self):
+        # HTTPServer normally attempts reverse DNS before reporting readiness.
+        # This numeric loopback fixture has no need for a canonical host name.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+def serve_success(pipe, stop):
     with Fixture(("127.0.0.1", 0), Success) as server:
         server.ids, server.lock = count(1), Lock()
         server.timeout = 0.1

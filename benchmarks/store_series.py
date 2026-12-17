@@ -21,6 +21,11 @@ def plan(mode, reverse):
     """Return the full sequence before measuring anything. Never adapt to a slow round."""
     if mode == "smoke":
         trials = [("A", 64, 1), ("B", 64, 1)]
+    elif mode == "volume":
+        # Same binary throughout both blocks. Invert the sequence halfway through.
+        a, b = ("BAAB", "ABBA") if reverse else ("ABBA", "BAAB")
+        trials = [(arm, rate, 120) for rate, order in
+                  [(1200, a + b), (400, a), (1200, b + a), (400, b)] for arm in order]
     elif mode == "sweep":
         rates = SWEEP[::-1] if reverse else SWEEP
         trials = [("A", rate, 30) for rate in (*rates, *rates[::-1])]

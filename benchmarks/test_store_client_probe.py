@@ -124,6 +124,13 @@ class ClientProbe(unittest.TestCase):
             raise RuntimeError()
         self.assertEqual(before, (fixed.schedule, fixed.Queue, backend.Session))
 
+    def test_loopback_startup_is_independent_of_reverse_dns(self):
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")):
+            with probe.Fixture(("127.0.0.1", 0), probe.Success) as server:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertGreater(server.server_port, 0)
+                self.assertEqual(server.server_port, server.socket.getsockname()[1])
+
     def test_calibration_is_separate_and_records_real_socket_rotation(self):
         with TemporaryDirectory() as folder:
             path = Path(folder, "calibration.json")

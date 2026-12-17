@@ -1,0 +1,14 @@
+using System;
+using System.Text.Json;
+
+var values = JsonDocument.Parse("[-0,-2147483648,2147483647,-2147483649,2147483648," +
+    "-9223372036854775808,9223372036854775807,-9223372036854775809,9223372036854775808," +
+    "1.0,1e0,42]").RootElement;
+foreach (var item in values.EnumerateArray())
+{
+    bool fits32 = item.TryGetInt32(out int narrow);
+    bool fits64 = item.TryGetInt64(out var wide);
+    Console.WriteLine($"{fits32} {narrow} {fits64} {wide}");
+}
+Console.WriteLine(values[4].TryGetInt32(out _));
+Console.WriteLine(values[4].TryGetInt64(out long _));

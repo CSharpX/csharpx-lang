@@ -377,6 +377,9 @@ impl Checker<'_> {
                     vec![string, Int, Int, Type::ByRef(Box::new(output), true)],
                 ))
             }
+            (JSON_ELEMENT, "Intrinsic.JsonEquals") => {
+                Some((B::JsonEquals, Bool, vec![string.clone(), Int, Int, string]))
+            }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonText") => {
                 Some((B::JsonText, string.clone(), vec![string, Int, Int, Int]))
             }

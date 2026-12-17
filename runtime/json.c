@@ -227,6 +227,32 @@ int32_t csxx_json_integer(void *source, int32_t start, int32_t end, void *output
     return valid;
 }
 
+// Compare one validated string token with a managed string. Literal runs
+// already contain UTF-8, and each escape needs at most four scratch bytes.
+int32_t csxx_json_equals(void *source, int32_t start, int32_t end, void *expected) {
+    const Text *text = source, *value = expected;
+    if (!text || !value || start < 0 || end <= start || end > text->bytes ||
+        end - start < 2 || text->data[start] != '"' || text->data[end - 1] != '"') return 0;
+    JsonReader r = {(const unsigned char *)text->data, end - 1, start + 1, 0, 0, NULL};
+    int32_t at = 0;
+    while (r.pos < r.size) {
+        const unsigned char *p = r.input + r.pos;
+        const unsigned char *slash = memchr(p, '\\', (size_t)(r.size - r.pos));
+        int32_t count = slash ? (int32_t)(slash - p) : r.size - r.pos;
+        if (count > value->bytes - at || memcmp(p, value->data + at, (size_t)count)) return 0;
+        at += count;
+        if (!slash) break;
+        r.pos += count + 1;
+        int scalar = json_escape(&r);
+        if (scalar < 0) return 0;
+        unsigned char bytes[4];
+        count = (int32_t)(json_emit_scalar(bytes, scalar) - bytes);
+        if (count > value->bytes - at || memcmp(bytes, value->data + at, (size_t)count)) return 0;
+        at += count;
+    }
+    return at == value->bytes;
+}
+
 void *csxx_json_text(void *source, int32_t start, int32_t end, int32_t decode) {
     Text *text = source;
     if (!text || start < 0 || end < start || end > text->bytes) return NULL;

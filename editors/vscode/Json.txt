@@ -21,7 +21,10 @@ public sealed class JsonElement
     public int GetArrayLength();
     public JsonElement GetElement(int index);
     public string GetString();
+    public bool ValueEquals(string text);
+    public bool TryGetInt32(out int value);
     public int GetInt32();
+    public bool TryGetInt64(out long value);
     public long GetInt64();
     public double GetDouble();
     public bool GetBoolean();

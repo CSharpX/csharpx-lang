@@ -1,0 +1,17 @@
+using System;
+using System.Text.Json;
+
+var items = JsonDocument.Parse("[\"text\",\"🚀é\",\"\\uD83D\\uDE80\\u00e9\",\"a\\nb\",\"\",null]").RootElement;
+string missing = null;
+Console.WriteLine(items[0].ValueEquals("text"));
+Console.WriteLine(items[0].ValueEquals("Text"));
+Console.WriteLine(items[1].ValueEquals("🚀é"));
+Console.WriteLine(items[2].ValueEquals("🚀é"));
+Console.WriteLine(items[3].ValueEquals("a\nb"));
+Console.WriteLine(items[4].ValueEquals(""));
+Console.WriteLine(items[4].ValueEquals(missing));
+Console.WriteLine(items[5].ValueEquals(missing));
+Console.WriteLine(items[5].ValueEquals(""));
+Console.WriteLine(items[5].ValueEquals("null"));
+Console.WriteLine(items[0].ValueEquals(missing));
+Console.WriteLine(items[1].ValueEquals("🚀e\u0301"));

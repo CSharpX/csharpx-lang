@@ -513,7 +513,8 @@ test('JWT identity is returned by Authenticate and rate limits expose TryAcquire
 
 test('JSON chains infer object entries, array elements, out variables and typed deserialization', () => {
     const source = 'using System.Text.Json; var root = JsonDocument.Parse(text).RootElement; ';
-    const getters = ['GetString', 'GetInt32', 'GetInt64', 'GetDouble', 'GetBoolean', 'GetRawText'];
+    const getters = ['GetString', 'ValueEquals', 'TryGetInt32', 'GetInt32', 'TryGetInt64', 'GetInt64',
+        'GetDouble', 'GetBoolean', 'GetRawText'];
     const elements = ['ValueKind', 'GetProperty', 'TryGetProperty', 'GetArrayLength', 'GetElement',
         ...getters, 'EnumerateArray', 'EnumerateObject', 'GetPropertyNames'];
     assert.deepEqual(labels('JsonDoc'), []);
@@ -538,7 +539,19 @@ test('JSON chains infer object entries, array elements, out variables and typed 
     ]) assert.deepEqual(labels(source + expr), stringMembers, expr);
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), ['ToString']);
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), arrayMembers);
+    assert.deepEqual(labels(source + 'root.GetProperty("state").Value'), ['ValueKind', 'ValueEquals']);
+    assert.deepEqual(labels(source + 'root.ValueEquals("ready").'), []);
     assert.deepEqual(labels(source + 'root.GetBoolean().'), []);
+});
+
+test('JSON integer probes infer the signed width of an out variable', () => {
+    const source = 'using System.Text.Json; var root = JsonDocument.Parse(text).RootElement; ';
+    assert.deepEqual(labels(source + 'root["id"].TryGetInt'), ['TryGetInt32', 'TryGetInt64']);
+    for (const [method, type] of [['TryGetInt32', 'int'], ['TryGetInt64', 'long']]) {
+        const code = source + 'if (root["id"].' + method + '(out var parsed)) { Console.WriteLine(pars';
+        const local = complete(code, code.length).find(item => item.label === 'parsed');
+        assert.equal(local?.detail, type, method);
+    }
 });
 
 test('JSON record signatures use the positional contract and hide unsupported targets', () => {
@@ -603,6 +616,10 @@ test('JSON signature help and navigation select overloads and the read-only inde
         ['root[0]', 'JsonElement this[int index]'],
         ['root["name"]', 'JsonElement this[string name]'],
         ['root.TryGetProperty("key", out var item)', 'bool TryGetProperty(string name, out JsonElement value)'],
+        ['root.ValueEquals("ready")', 'bool ValueEquals(string text)'],
+        ['root.ValueEquals(null)', 'bool ValueEquals(string text)'],
+        ['root.TryGetInt32(out var count)', 'bool TryGetInt32(out int value)'],
+        ['root.TryGetInt64(out var id)', 'bool TryGetInt64(out long value)'],
         ['JsonSerializer.SerializeToElement(5L)', 'JsonElement SerializeToElement(long value)'],
         ['JsonSerializer.Serialize(root)', 'string Serialize(JsonElement value)'],
         ['JsonSerializer.Serialize(1.0f)', 'string Serialize(float value)'],

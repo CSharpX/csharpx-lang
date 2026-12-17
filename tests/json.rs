@@ -30,6 +30,39 @@ fn run_both(source: &str, expected: &str) {
 }
 
 #[test]
+fn string_comparison_decodes_only_the_selected_token_under_gc_pressure() {
+    run_both(
+        r#"using System;
+using System.Text.Json;
+
+var obj = JsonElement.Parse("{\"name\":false,\"n\\u0061me\":\"a\\u0000b\",\"\":\"\",\"x\":17}");
+var value = obj["name"];
+Console.WriteLine(value.ValueEquals("a\0b"));
+Console.WriteLine(value.ValueEquals("a"));
+Console.WriteLine(value.ValueEquals("a\0b!"));
+Console.WriteLine(obj[""].ValueEquals(null));
+try { obj["x"].ValueEquals("17"); return 1; }
+catch (JsonException ex) { Console.WriteLine(ex.Message); }
+string json = "[\"a\\t\\n\\r\\b\\f\\/\\\\\\\"b\",\"\\u03bb\\ud83d\\ude80!\",\"end\\u00e9\",\"é\"]";
+foreach (var item in JsonElement.Parse(json).EnumerateArray()) {
+    string expected = item.GetString();
+    if (!item.ValueEquals(expected) || item.ValueEquals(expected + "x") ||
+        item.ValueEquals("") || item.ValueEquals("x" + expected)) return 2;
+}
+// Keep the old element alive across new documents, and compare against
+// dynamically allocated text after adjacent escaped name lookups.
+for (int i = 0; i < 12; i++) {
+    string suffix = i.ToString();
+    var next = JsonElement.Parse("{\"k\\u0000" + suffix + "\":\"\\u0000" + suffix + "\"}");
+    if (!next["k\0" + suffix].ValueEquals("\0" + suffix) || !value.ValueEquals("a\0b")) return 3;
+}
+Console.WriteLine("ok");
+return 0;"#,
+        "True\nFalse\nFalse\nTrue\nExpected String, found Number.\nok\n",
+    );
+}
+
+#[test]
 fn nested_views_retain_their_source_and_index() {
     run_both(
         r#"using System;

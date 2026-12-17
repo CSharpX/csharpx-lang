@@ -85,11 +85,30 @@ index, so a child remains valid after the document leaves scope. There is no
 | `GetArrayLength()`, `GetElement(i)`, `element[i]` | The length or a zero-based array element. Both indexers are read-only. |
 | `EnumerateArray()` | A `JsonElement[]` in source order. |
 | `GetString()`, `GetBoolean()` | The decoded string, null for a JSON null read as a string, or a boolean. |
+| `ValueEquals(string text)` | Compares a decoded JSON string with `text` case-sensitively. JSON null matches only null text. An empty JSON string matches null text or an empty string. Other JSON kinds throw `JsonException`. |
 | `GetInt32()`, `GetInt64()`, `GetDouble()` | A number of the requested width. Integer access requires integer syntax. |
+| `TryGetInt32(out int value)`, `TryGetInt64(out long value)` | Return `true` and assign a signed integer on success. For a number with fractional or exponent syntax or a value outside the requested range, return `false` and assign zero. |
 
 Object lookup scans the properties. Array indexing walks preceding siblings.
 Prefer `foreach` over `EnumerateArray()` or `EnumerateObject()` for a full pass.
 These methods allocate arrays and skip nested subtrees using the index.
+
+`ValueEquals`, `GetProperty` and `TryGetProperty` compare unescaped UTF-8
+directly and decode escapes as they compare. These comparisons avoid
+creating a temporary managed string for the value or property name.
+
+```csharp
+using System;
+using System.Text.Json;
+
+var root = JsonElement.Parse("{\"st\\u0061te\":\"r\\u0065ady\",\"next\":null,\"label\":\"\"}");
+Console.WriteLine(root.GetProperty("state").ValueEquals("ready"));
+Console.WriteLine(root["next"].ValueEquals(null));
+Console.WriteLine(root["label"].ValueEquals(null));
+```
+
+All three comparisons return `true`. Passing the string `"null"` to the
+second comparison would return `false`.
 
 ## Serialize and deserialize
 
@@ -188,7 +207,8 @@ characters. Comments, trailing commas, unpaired surrogates and extra values
 are invalid. Escaped NULs round-trip in string values and property names.
 
 Catch `JsonException` for invalid input, type mismatches, missing properties,
-invalid indexes, integer overflow and non-finite floating-point results.
+invalid indexes, integer overflow in `GetInt32()` or `GetInt64()` and
+non-finite floating-point results.
 Syntax errors include a zero-based UTF-8 byte position. A syntactically valid
 number can exceed the range of a requested numeric type. Use `GetRawText()`
 when the original decimal representation matters.
@@ -197,7 +217,27 @@ when the original decimal representation matters.
 without allocating a temporary string for its digits. Both require integer
 syntax and check the signed range. For example, `-0` yields zero and keeps
 its spelling in `GetRawText()`. Both `1.0` and `1e0` raise `JsonException`
-on an integer read. The same checks apply to integer record parameters.
+with these getters. The same checks apply to integer record parameters.
+
+Use the `TryGet` methods to handle numeric conversion failures without
+throwing. Both `1.0` and `1e0` return `false` and write zero. Check
+`ValueKind` first if the input might contain a string, null or another
+non-number. For those kinds CSharpX throws `JsonException` and leaves an
+existing output variable unchanged. The corresponding .NET methods throw
+`InvalidOperationException`.
+
+```csharp
+using System;
+using System.Text.Json;
+
+var id = JsonElement.Parse("2147483648");
+if (id.ValueKind == "Number" && !id.TryGetInt32(out var small))
+{
+    Console.WriteLine(small); // 0
+    if (id.TryGetInt64(out var wide))
+        Console.WriteLine(wide); // 2147483648
+}
+```
 
 Parsing validates and counts tokens before allocating a five-integer record
 per token, including property names. Input and output are buffered in memory.

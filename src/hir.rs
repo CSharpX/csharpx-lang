@@ -208,6 +208,7 @@ pub enum Builtin {
     DecodeUtf8,
     JsonScan,
     JsonInteger,
+    JsonEquals,
     JsonText,
     JsonQuote,
     SqliteOpen,

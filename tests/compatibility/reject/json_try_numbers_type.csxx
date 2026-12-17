@@ -1,0 +1,4 @@
+using System.Text.Json;
+
+var number = JsonDocument.Parse("123").RootElement;
+number.TryGetInt32(out long value);

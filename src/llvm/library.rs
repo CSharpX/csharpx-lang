@@ -65,6 +65,7 @@ declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
 declare ptr @csxx_json_scan(ptr)
 declare i32 @csxx_json_integer(ptr, i32, i32, ptr, i32)
+declare i32 @csxx_json_equals(ptr, i32, i32, ptr)
 declare ptr @csxx_json_text(ptr, i32, i32, i32)
 declare ptr @csxx_json_quote(ptr)
 declare ptr @csxx_sqlite_open(ptr, i32, ptr, ptr, i64)
@@ -851,6 +852,13 @@ impl Emitter {
                 let bits = integer_code(output);
                 let ok = self.value(format_args!(
                     "call i32 @csxx_json_integer(ptr {}, i32 {}, i32 {}, ptr {}, i32 {bits})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
+            JsonEquals => {
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_json_equals(ptr {}, i32 {}, i32 {}, ptr {})",
                     values[0], values[1], values[2], values[3]
                 ));
                 self.value(format_args!("icmp ne i32 {ok}, 0"))

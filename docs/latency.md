@@ -512,6 +512,44 @@ descheduling. They support keeping the existing capacity until repeated
 traces demonstrate ready commands beyond the cap. They cannot identify
 the physical cause of a long commit.
 
+## Thirty-minute Windows restart checks
+
+[A separate hosted Windows 2025 job](https://github.com/CSharpX/csharpx-lang/actions/runs/49955420609)
+ran normal and stress GC in the job directory first and then in the default
+directory. Each mode ran a fresh process with eight clients and four workers.
+The [paced mixed workload](../benchmarks/backend-soak/README.md) checked
+18,000 waves of 66 responses, including 25 successful mutations per wave.
+Each run verified 450,000 writes, 1,188,000 responses and the surviving row,
+revision, sequence and integrity on clean restart.
+
+| Location | GC | Load (s) | Late waves | Writes/s | Write P99 / P99.9 upper (ms) | Writes over 100 ms | Longest COMMIT (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Job D | Normal | 1,805.88 | 0 | 249.19 | 3.931 / 5.019 | 0 | 30.1668 |
+| Job D | Stress | 1,805.91 | 2 | 249.18 | 4.424 / 19.000 | 7 | 98.7735 |
+| Default C | Normal | 1,820.03 | 211 | 247.25 | 18.000 / 103.000 | 480 | 398.2285 |
+| Default C | Stress | 2,015.29 | 978 | 223.29 | 82.000 / 529.000 | 3,735 | 1,618.5924 |
+
+Peak RSS stayed below 14 MiB. The largest rolling RSS growth was under
+1.7 MiB, handle growth was zero and peak WAL stayed below 4 MiB. All four
+runs passed their resource and recovery checks. A slow wave delays the next
+wave. The default location under stress took over 33 minutes to finish a
+nominal 30-minute run. A fixed arrival rate would continue offering work
+during the stall. Use the [sustained test](#two-minute-volume-checks)
+separately for that question. This single guest and fixed order cannot
+isolate run order or host variation. Clean restart does not test power loss.
+
+To check a prospective deployment, use an existing isolated directory on
+the intended persistent volume. Choose fresh result paths for every run.
+Run with the release compiler from the same checkout.
+
+~~~powershell
+$dir = "D:\isolated-test-data"
+python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir $dir
+if ($LASTEXITCODE -ne 0) { throw "Interrupted-request recovery failed" }
+python -B benchmarks/backend_soak.py --compiler target/release/csxx.exe --database-dir $dir --gc both --seconds 1800 --deadline-seconds 2700 --max-wal-mib 32 --sqlite-tail --output target/mixed.json --progress target/mixed-progress.json
+if ($LASTEXITCODE -ne 0) { throw "Mixed-load checks failed" }
+~~~
+
 ## Investigating a slow window
 
 For the [fixed-rate POST workload](../benchmarks/store-arrivals/README.md),

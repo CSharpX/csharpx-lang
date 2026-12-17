@@ -122,6 +122,11 @@ def prepare(work):
         if path.name == "Notes.csxx":
             code = instrument(code)
         elif path.name == "Program.csxx":
+            # The experimental policy can retain state from before a ring
+            # wrap. Reject it at startup instead of mislabeling its skips.
+            code = replace(code, 'bool steadyWait = args.Length == 5 && args[4] == "--steady-wait";',
+                           "bool steadyWait = false;")
+            code = replace(code, "--passive-checkpoint|--steady-wait", "--passive-checkpoint")
             code = replace(code, "using System;", "using System;\nusing System.Diagnostics;")
             code = replace(code, "await processing;\n    return 0;",
                            "await processing;\n    return WriterProbe.WriterFinish(Stopwatch.Frequency);")

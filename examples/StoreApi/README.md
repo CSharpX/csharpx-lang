@@ -90,8 +90,17 @@ writer queue and see the last committed version.
 
 Both tasks opt into [prepared statement reuse](../../docs/sqlite.md#reusing-prepared-statements).
 Each connection keeps its own bounded cache. Values are bound for each call
-and cleared before reuse. The WAL, synchronization settings and transaction
-boundaries stay the same.
+and cleared before reuse.
+
+The anchor enables WAL before creating the schema. The anchor, writer,
+reader and optional checkpoint connection require at least
+[`synchronous=FULL`](https://sqlite.org/pragma.html#pragma_synchronous).
+Every worker checks WAL when it opens or reopens its own connection.
+StoreApi raises OFF or NORMAL to FULL, checks the result and leaves EXTRA
+intact. It rejects an unknown mode or level. These checks happen before
+the first transaction on a handle. The library-wide defaults are unchanged.
+The additional WAL sync can increase commit latency on systems that
+previously used NORMAL. The storage must honor flush requests.
 
 Each queue has a one-slot permit. A writer sends three nullable strings
 (ID, text and revision), registers the matching reply and returns the
@@ -117,6 +126,26 @@ that burst hint. The optional `await Task.Delay(2)` releases the worker.
 A rejected timer or a wait of at least 4 ms disables the timer for the
 next 64 groups. The scheduler can wake the writer late. An individual
 request can take longer even if the burst requires fewer commits.
+
+### Experimental wait policy
+
+Pass `--steady-wait` as the fifth argument to opt into a stricter rule
+for starting the 2 ms delay. This is an unverified experiment for storage
+whose commit times fluctuate around 3 ms. It leaves the default rule
+above in place when the flag is absent.
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8091 0 64 --steady-wait
+```
+
+The experimental policy requires 16 consecutive changed commits of at
+least 3 ms each to enable waiting. Waiting remains eligible with 12 to
+15 slow commits in the rolling window. Dropping below 12 disables it
+until another full slow window. All existing queue, cooldown and saturation
+checks still apply. This switch is mutually exclusive with
+`--passive-checkpoint`. It cannot shorten a flush already in progress.
+
+### Transaction outcomes
 
 The writer never waits for more work inside a transaction. Each
 subsequent command has a savepoint. A local statement

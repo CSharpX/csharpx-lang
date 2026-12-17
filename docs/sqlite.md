@@ -133,6 +133,14 @@ a write lock. For a file database with concurrent readers, set
 and check the returned mode. Keep the database and SQLite sidecar files
 on a supported local filesystem. Only one writer can commit at a time.
 
+Choose the [SQLite synchronization level](https://sqlite.org/pragma.html#pragma_synchronous)
+on each connection. A separate writer does not inherit the anchor's
+setting. StoreApi requires WAL with FULL or EXTRA on every open, including
+recovery after a failed commit. The general-purpose `SqliteConnection`
+continues to use the system SQLite default. A successful process restart
+cannot establish that a device preserves acknowledged writes through
+power loss.
+
 Database calls and busy waits occupy their calling thread. Run database
 work outside the HTTP accept loop and limit concurrent writers. For
 long-running services, plan for overload, database backups, migrations,

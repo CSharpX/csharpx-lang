@@ -50,6 +50,16 @@ def example(warmups=16):
 
 
 class WriterProbeTests(unittest.TestCase):
+    def test_probe_rejects_experimental_waits_before_collecting_evidence(self):
+        # A retained suffix cannot reconstruct when steady waiting was armed.
+        with TemporaryDirectory() as tmp:
+            generated = writer.prepare(Path(tmp))
+            entry = (generated / "Program.csxx").read_text(encoding="utf-8")
+            self.assertNotIn("--steady-wait", entry)
+            self.assertIn("bool steadyWait = false;", entry)
+            self.assertIn("args.Length == 5 && !maintenance && !steadyWait", entry)
+            self.assertIn('args[4] == "--passive-checkpoint"', entry)
+
     def test_temporary_project_and_anchor_guard(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp)

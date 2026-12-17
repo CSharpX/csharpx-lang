@@ -6,6 +6,11 @@ drop in write throughput. The probe builds a private copy of StoreApi and
 runs the [fixed-arrival driver](../store_arrivals.py) against it. It leaves the
 example, runtime, durable commits and 16-command limit unchanged.
 
+This probe supports the default wait policy. Its generated application
+rejects `--steady-wait`. After a ring wrap, the last 16 commits alone
+cannot establish whether the experimental policy had already enabled
+waiting. Interpreting that state as timer cooldown would distort the trace.
+
 ## Capture and replay
 
 Build the release compiler first. From the repository root, use a fresh

@@ -13,9 +13,16 @@ internal sealed class CommitWindow
     private int history;
     private int samples;
     private int slow;
+    private readonly bool requireSteadyWindow;
+    private bool waitEnabled;
     private int cooldown;
     private long busyUntil;
     private long saturatedUntil;
+
+    internal CommitWindow(bool steadyWait)
+    {
+        requireSteadyWindow = steadyWait;
+    }
 
     internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
     {
@@ -24,6 +31,7 @@ internal sealed class CommitWindow
             cooldown--;
             return false;
         }
+        if (requireSteadyWindow && !waitEnabled) return false;
         if (samples < 16 || slow < 12 || now < saturatedUntil) return false;
         int ready = 1 + commands.Count / 3;
         return ready < capacity && ready < 12 && (ready > 1 || now < busyUntil);
@@ -48,6 +56,14 @@ internal sealed class CommitWindow
             history |= 1;
             slow++;
         }
+        // On a borderline volume a few slow flushes can repeatedly
+        // enable and disable the timer. Require a full slow window to
+        // enter the experimental policy, but keep the usual exit point.
+        if (requireSteadyWindow)
+        {
+            if (slow == 16) waitEnabled = true;
+            else if (slow < 12) waitEnabled = false;
+        }
     }
 
     internal void Waited(long elapsed, bool accepted)
@@ -58,11 +74,44 @@ internal sealed class CommitWindow
 
 static class Notes
 {
+    // Journal mode belongs to the database. The synchronization level
+    // belongs to each connection and is lost when the handle is closed.
+    private static void RequireSync(SqliteConnection db)
+    {
+        string level = db.ExecuteScalar("PRAGMA main.synchronous");
+        if (level == "0" || level == "1")
+        {
+            db.Execute("PRAGMA main.synchronous=FULL");
+            level = db.ExecuteScalar("PRAGMA main.synchronous");
+        }
+        // Keep EXTRA when the system already selected it. Fail closed
+        // on missing or unrecognized results, including unsupported pragmas.
+        if (level != "2" && level != "3")
+            throw new SqliteException("StoreApi requires FULL or EXTRA synchronization.", 1);
+    }
+
+    internal static void OpenWorker(SqliteConnection db)
+    {
+        db.Open();
+        try
+        {
+            if (db.ExecuteScalar("PRAGMA main.journal_mode") != "wal")
+                throw new SqliteException("StoreApi requires a WAL database.", 1);
+            RequireSync(db);
+        }
+        catch (SqliteException error)
+        {
+            db.Close();
+            throw;
+        }
+    }
+
     public static void Initialize(SqliteConnection anchor)
     {
         anchor.Open();
         if (anchor.ExecuteScalar("PRAGMA journal_mode=WAL") != "wal")
             throw new InvalidOperationException("This service requires a file database with WAL support.");
+        RequireSync(anchor);
         anchor.Execute("CREATE TABLE IF NOT EXISTS notes (" +
             "id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, " +
             "revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0))");
@@ -136,7 +185,7 @@ static class Notes
                 string json = null;
                 try
                 {
-                    if (!db.IsOpen) db.Open();
+                    if (!db.IsOpen) OpenWorker(db);
                     var row = db.Query("SELECT text, revision FROM notes WHERE id = ?", new string[] { id });
                     if (row.GetLength(0) != 0)
                         json = long.TryParse(row[0, 1], out var revision) && revision > 0
@@ -206,7 +255,7 @@ static class Notes
             if (!requests.TryRead(out var signal)) continue;
             try
             {
-                if (!db.IsOpen) db.Open();
+                if (!db.IsOpen) OpenWorker(db);
                 db.ExecuteScalar("PRAGMA wal_checkpoint(PASSIVE)");
             }
             catch (SqliteException error)
@@ -217,12 +266,14 @@ static class Notes
     }
 
     public static async Task ProcessAsync(string path, ChannelReader<string> commands,
-        ChannelWriter<long> replies, bool passiveCheckpoint)
+        ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait)
     {
         Task maintenance = null;
         Channel<int> requests = null;
         try
         {
+            if (passiveCheckpoint && steadyWait)
+                throw new ArgumentException("Use only one experimental writer policy.");
             if (passiveCheckpoint)
             {
                 requests = Channel.CreateBounded<int>(1);
@@ -237,7 +288,7 @@ static class Notes
             db.BusyTimeoutMilliseconds = 1000;
             db.CacheStatements = true;
             var results = new long[16];
-            var window = new CommitWindow();
+            var window = new CommitWindow(steadyWait);
             while (true)
             {
                 if (!commands.TryRead(out var id))
@@ -261,7 +312,7 @@ static class Notes
                 int count = 1;
                 try
                 {
-                    if (!db.IsOpen) db.Open();
+                    if (!db.IsOpen) OpenWorker(db);
                     db.Execute("BEGIN IMMEDIATE");
                     results[0] = Change(db, id, text, version);
                     if (results[0] == -2)

@@ -107,6 +107,7 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 {command} new HelloWorld
 {command} run HelloWorld
 {command} run examples/Primes --release
+{command} run examples/StockLedger --release
 ```
 
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
@@ -370,6 +371,7 @@ def main():
         "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
+        "windows-store-0291",
     ):
         name = f"docs/{guide}.md"
         files[name] = sdk_document(name)

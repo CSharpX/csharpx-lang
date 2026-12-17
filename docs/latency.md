@@ -1,5 +1,39 @@
 # StoreApi latency under contention
 
+## Interpreting the 0.29.1 development changes
+
+See the [Windows 11 measurements](windows-store-0291.md) for the first
+comparison on a physical NVMe drive using the explicit synchronization
+minimum. The default wait rule remains in place.
+
+The historical Windows measurements below predate the explicit FULL
+minimum in [StoreApi](../examples/StoreApi/README.md). They used system
+defaults. They cannot demonstrate a speedup for the experimental
+`--steady-wait` mode. Compare wait policies using the same durable
+configuration, host, volume and workload. Keep results from earlier
+revisions separate when the writer's synchronization level is unknown.
+The existing fixed-rate and paired drivers use the default wait policy.
+
+[The offline CRUD gate](../benchmarks/store_crud_gate.py) accepts the
+two standard paired reports from one trusted job. Supply the original
+baseline root and run from the candidate checkout. The gate replays the
+12 alternating pairs for each client count, verifies source and driver
+hashes and checks that the traced intervals follow the recorded order.
+
+```powershell
+python -B benchmarks/store_crud_gate.py --baseline target/store-baseline --verdict target/crud-verdict.json target/store-paired-8.json target/store-paired-32.json
+```
+
+Each client count has four independent comparisons. GET P99, GET P99.9,
+write P99 and write P99.9 must each be within 10% of the control or
+faster. The gate uses pooled nearest ranks from original timings, with
+no rounding before the comparison. Exit status 1 records a measured
+regression. Status 2 indicates invalid inputs or an output error. Use a
+fresh verdict path. A passing result cannot establish host identity,
+physical storage durability or the fixed-rate write budget.
+
+## Windows baseline in 0.26
+
 The [0.26 CI run](https://github.com/CSharpX/csharpx-lang/actions/runs/49719437351)
 at `bed63dc` checked the same 79,200 responses in each Windows GC mode.
 All 1,200 waves per mode exceeded the 100 ms work budget. The client P99

@@ -14,7 +14,7 @@ if (args.Length > 0)
     if (snapshot.ExecuteScalar("SELECT COUNT(*) FROM notes") != "0") return 43;
     var queue = Channel.CreateBounded<string>(3);
     var answers = Channel.CreateBounded<long>(1);
-    var run = Notes.ProcessAsync(file, queue.Reader, answers.Writer, args[1] == "on");
+    var run = Notes.ProcessAsync(file, queue.Reader, answers.Writer, args[1] == "on", false);
     int total = int.Parse(args[0]);
     // Only changed commits count. Interleave misses so a policy based on
     // COMMIT count alone would signal too early in the 255-commit test.
@@ -49,7 +49,29 @@ if (unavailable.Reader.Count != 0) return 50;
 var pending = Channel.CreateBounded<string>(45);
 long ms = Stopwatch.Frequency / 1000;
 long now = Stopwatch.Frequency;
-var spikes = new CommitWindow();
+// A marginal window can sustain the experimental wait but cannot start
+// it. Conflicts cannot fill the sixteenth slot or evict a slow sample.
+var steady = new CommitWindow(true);
+for (int i = 0; i < 15; i++)
+    steady.Committed(now - 3 * ms, now, 2, true);
+steady.Committed(now - 5 * ms, now, 2, false);
+if (steady.ShouldWait(pending.Reader, 16, now)) return 51;
+steady.Committed(now - 3 * ms, now, 2, true);
+if (!steady.ShouldWait(pending.Reader, 16, now)) return 52;
+for (int i = 0; i < 4; i++)
+{
+    steady.Committed(now - ms, now, 2, true);
+    if (!steady.ShouldWait(pending.Reader, 16, now)) return 53;
+}
+steady.Committed(now - ms, now, 2, true);
+for (int i = 0; i < 16; i++)
+{
+    if (steady.ShouldWait(pending.Reader, 16, now)) return 54;
+    steady.Committed(now - 3 * ms, now, 2, true);
+}
+if (!steady.ShouldWait(pending.Reader, 16, now)) return 55;
+
+var spikes = new CommitWindow(false);
 for (int i = 0; i < 48; i++)
 {
     long cost = i % 8 < 2 ? 5 * ms : 3 * ms - 1;
@@ -59,7 +81,7 @@ for (int i = 0; i < 48; i++)
 
 // Twelve slow commits out of fifteen are not a complete history.
 // Misses and conflicts neither fill nor evict samples.
-var window = new CommitWindow();
+var window = new CommitWindow(false);
 for (int i = 0; i < 15; i++)
     window.Committed(now - (i < 12 ? 3 * ms : ms), now, 8, true);
 window.Committed(now - 5 * ms, now, 8, false);
@@ -127,6 +149,19 @@ if (window.ShouldWait(pending.Reader, 16, now)) return 23;
 string path = "writer.db";
 using var db = new SqliteConnection(path);
 Notes.Initialize(db);
+string sync = db.ExecuteScalar("PRAGMA main.synchronous");
+if (sync != "2" && sync != "3") return 56;
+using var worker = new SqliteConnection(path);
+for (int i = 0; i < 2; i++)
+{
+    Notes.OpenWorker(worker);
+    sync = worker.ExecuteScalar("PRAGMA main.synchronous");
+    if (sync != "2" && sync != "3") return 57;
+    worker.Close();
+}
+using var noWal = new SqliteConnection(":memory:");
+try { Notes.OpenWorker(noWal); return 58; }
+catch (SqliteException error) { if (noWal.IsOpen) return 59; }
 db.Execute("CREATE TABLE audit(value INTEGER)");
 db.Execute("CREATE TABLE child(note INTEGER REFERENCES notes(id) DEFERRABLE INITIALLY DEFERRED)");
 db.Execute("CREATE TRIGGER skip BEFORE INSERT ON notes WHEN NEW.text = 'skip' " +
@@ -152,7 +187,7 @@ for (int i = 0; i < 35; i++)
         !commands.Writer.TryWrite(null)) return 1;
 }
 commands.Writer.Complete();
-await Notes.ProcessAsync(path, commands.Reader, replies.Writer, false);
+await Notes.ProcessAsync(path, commands.Reader, replies.Writer, false, false);
 
 // RAISE(IGNORE) and FAIL must undo their trigger side effects without
 // poisoning surrounding successful operations in the same transaction.
@@ -201,7 +236,7 @@ for (int revision = 1; revision <= 36; revision++)
         !burst.Writer.TryWrite(version)) return 24;
 }
 burst.Writer.Complete();
-var processing = Notes.ProcessAsync(path, burst.Reader, results.Writer, true);
+var processing = Notes.ProcessAsync(path, burst.Reader, results.Writer, true, false);
 for (int revision = 1; revision <= 36; revision++)
 {
     long expected = 1;
@@ -226,7 +261,7 @@ if (db.ExecuteScalar("SELECT COUNT(*) FROM audit") != "0") return 29;
 // drain before the next pair arrives, independent of actual disk latency.
 var feed = Channel.CreateBounded<string>(6);
 var completed = Channel.CreateBounded<long>(2);
-var live = Notes.ProcessAsync(path, feed.Reader, completed.Writer, true);
+var live = Notes.ProcessAsync(path, feed.Reader, completed.Writer, true, false);
 for (int turn = 0; turn < 18; turn++)
 {
     for (int i = 0; i < 2; i++)

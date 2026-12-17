@@ -298,4 +298,38 @@ fn json_example_reads_a_utf8_file_and_reports_invalid_tasks() {
     assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
     assert!(invalid.stdout.is_empty());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("Expected a boolean."));
+
+    // Feed the serialized report to a fresh process. Do not trust invalid
+    // counts or an earlier malformed occurrence of a duplicate property.
+    use std::io::Write;
+    use std::process::Stdio;
+    let report = |input: &[u8]| {
+        let mut child = Command::new(dir.path().join(format!("bin/Release/Json{EXE_SUFFIX}")))
+            .arg("--report")
+            .env("CSXX_GC_STRESS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let summary = report(&valid.stdout);
+    assert!(summary.status.success(), "{summary:?}");
+    assert_eq!(
+        String::from_utf8(summary.stdout).unwrap(),
+        "Ship \"🚀\" completed 1 of 2 tasks.\n"
+    );
+    for input in [
+        r#"{"project":"Ship","completed":3,"total":2}"#,
+        r#"{"project":"Ship","completed":false,"completed":1,"total":2}"#,
+        r#"{"project":" "}"#,
+        "null",
+        "",
+    ] {
+        let output = report(input.as_bytes());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty() && !output.stderr.is_empty());
+    }
 }

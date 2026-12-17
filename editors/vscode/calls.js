@@ -115,7 +115,7 @@ function bestOverload(options, args, locals) {
             if (!type || !params[index]) return;
             const actual = params[index].type;
             if (type === 'out var' && actual.startsWith('out ')) return;
-            if (normalized(actual) !== normalized(type)) distance++;
+            if (params[index].full !== type && normalized(actual) !== normalized(type)) distance++;
         });
         if (distance < score) { best = i; score = distance; }
     }

@@ -329,7 +329,7 @@ csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
-- [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data.
+- [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data or `-- --report` to read a one-line JSON report from standard input.
 - [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
 - [AsyncCopy](examples/AsyncCopy/README.md) verifies an in-memory binary sample or copies a source file to a new path. Pass `-- source.bin destination.bin` to use files.
 - [Channels](examples/Channels/README.md) transfers 1,000 values with asynchronous backpressure through an eight-slot channel.

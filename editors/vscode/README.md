@@ -136,16 +136,39 @@ using System;
 
 var ticket = new Ticket(7, "Draft");
 var copy = ticket with { Title = "Published" };
-Console.WriteLine(copy.Title);
+var (id, title) = copy;
+Console.WriteLine($"{id} {title}");
+ticket.Deconstruct(out var originalId, out var originalTitle);
+Console.WriteLine($"{originalId} {originalTitle}");
 
 public record Ticket(int Id, string Title);
 ```
 
 - Try Signature Help inside `new Ticket(`. The constructor uses the names and order from the declaration. **F12** on `copy.Title` opens the positional property. **F12** on a generated method such as `copy.Equals(ticket)` opens the record name.
-- Type `ticket with { ` or `new Ticket(7, "Draft") { ` to see properties available for initialization. An assigned name drops out of the list. Completion on `copy.` also includes `Equals`, `GetHashCode` and `ToString`.
+- For a struct such as `struct Point { public int X, Y; }`, declare `var p = new Point();` and try `p with { X = 3, `. Completion offers the remaining field `Y`.
+- Type `ticket with { ` or `new Ticket(7, "Draft") { ` to see properties available for initialization. An assigned name drops out of the list. Completion on `copy.` also includes `Equals`, `GetHashCode`, `ToString` and `Deconstruct`.
+- Inside `ticket.Deconstruct(`, Signature Help shows `void Deconstruct(out int Id, out string Title)`. Every nonempty positional record supplies this instance method. A flat `var (id, title)` declaration requires at least two positions. Use `_` to discard one.
+- Try `title.` and `originalTitle.` for string members. The editor infers flat `var` patterns on simple receivers and in `foreach` when one accessible instance method matches the arity and has only `out` parameters and a `void` result. It skips ambiguous overloads, nested patterns and mixed assignment targets.
 - The editor recognizes `record` and `record class` at file or namespace scope. It preserves ordinary identifiers such as `var record = ticket;`. In an unfinished header, complete parameters remain visible as properties. Constructor hints become available after the closing parenthesis.
 
 The local scanner handles numeric, Boolean, `string` and `string?` positional properties. It does not synthesize members for record structs, generic records or records with bodies. Initializer suggestions work best with simple receivers and explicit constructor names. Run `csxx check` for diagnostics on unsupported forms and invalid assignments.
+
+### Find required members
+
+```csharp
+var item = new Item { Id = 7, Title = "Draft" };
+
+public class Item
+{
+    public required int Id;
+    public required string Title { get; init; }
+}
+```
+
+Type `new Item { Id = 7, ` to see the remaining property. The completion
+detail and hover retain `required` for public writable fields and public
+auto-properties with `init` or `set`. Inherited required members also need
+an initializer. The compiler checks whether the initializer is complete.
 
 ### Explore enums, delegates and LINQ
 
@@ -187,7 +210,33 @@ class Program
 
 The preview runs work on native threads. A pending `await` suspends the method and releases its worker. `Wait()` and `Result` wait synchronously. Use **Check Project** to verify argument and result types before running the example.
 
-In `examples/Json/Program.csxx`, trigger Signature Help inside `JsonSerializer.Serialize(report)` to see the dictionary overload. In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
+In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
+
+### Explore JSON records
+
+In `examples/Json/Program.csxx`, trigger Signature Help inside
+`JsonSerializer.Serialize(report)` to see `string Serialize(TaskReport value)`.
+Press **F12** on `Serialize` to open the record declaration.
+
+```csharp
+using System;
+using System.Text.Json;
+
+var report = new TaskReport("CSharpX", 2, 3);
+string wire = JsonSerializer.Serialize(report);
+var copy = JsonSerializer.Deserialize<TaskReport>(wire);
+var element = JsonSerializer.SerializeToElement(copy);
+Console.WriteLine(element.GetProperty("project").GetString());
+Console.WriteLine(copy == report);
+
+record TaskReport(string project, int completed, int total);
+```
+
+This prints `CSharpX` and `True`. Try `JsonSerializer.Deserialize<` for
+supported types or `copy.` for the original member names. A positional
+record qualifies when every property is `bool`, `int`, `long`, `double`,
+`string` or `string?`. Arrays of records, nested records and serializer
+options are outside this subset.
 
 ### Compose file tasks
 
@@ -268,6 +317,29 @@ Open `examples/Collections/Program.csxx` to explore the standard collections.
 - Press **F12** on `TryAdd` or the opening bracket of `counts[order]` to see the bundled API declarations in `Collections.txt`.
 
 The collection reference covers `List<T>`, `Dictionary<TKey, TValue>` and `KeyValuePair<TKey, TValue>` from `System.Collections.Generic`. It works offline, including in Restricted Mode. Dictionary indexing yields a value. Iterating over the dictionary yields entries with read-only `Key` and `Value` properties.
+
+```csharp
+using System;
+using System.Collections.Generic;
+
+var counts = new Dictionary<string, int> { ["tea"] = 3 };
+foreach (var (name, count) in counts)
+{
+    Console.WriteLine($"{name.Trim()} = {count}");
+}
+var pair = new KeyValuePair<string, int>("tea", counts["tea"]);
+var (key, quantity) = pair;
+pair.Deconstruct(out var label, out var total);
+Console.WriteLine(key == label && quantity == total);
+```
+
+Try `name.` inside the loop or `key.` after the declaration for string
+members. Signature Help inside `pair.Deconstruct(` shows
+`void Deconstruct(out string key, out int value)`. Press **F12** on
+`Deconstruct` to open the generic declaration in `Collections.txt`.
+Replace an unused position with `_` to discard it. The editor also follows
+simple pair arrays such as `var rows = new[] { pair };` when completing
+`var (_, count) = rows[0];`. Use an explicit array type for complex initializers.
 
 Open `examples/Objects/Program.csxx` to try navigation across a project reference.
 

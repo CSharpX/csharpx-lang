@@ -83,7 +83,7 @@ class ProjectSymbols {
 
 async function location(symbol, source, file, documents) {
     if (!symbol) return null;
-    let line, character;
+    let line, character, declaration;
     if (symbol.offset !== undefined) {
         if (symbol.file) {
             file = symbol.file;
@@ -93,6 +93,7 @@ async function location(symbol, source, file, documents) {
         const prefix = source.slice(0, symbol.offset);
         line = prefix.split('\n').length - 1;
         character = prefix.length - prefix.lastIndexOf('\n') - 1;
+        declaration = source.slice(symbol.offset);
     } else {
         file = symbol.file;
         line = symbol.line - 1;
@@ -100,11 +101,17 @@ async function location(symbol, source, file, documents) {
         const row = text.split(/\r?\n/)[line];
         if (!row) return null;
         // Symbol columns include the UTF-8 BOM. Editor positions omit it.
-        const prefix = Buffer.from(row).subarray(0, symbol.column - 1).toString();
+        const bytes = Buffer.from(row);
+        const prefix = bytes.subarray(0, symbol.column - 1).toString();
         character = (line === 0 ? prefix.replace(/^\uFEFF/, '') : prefix).length;
+        declaration = bytes.subarray(symbol.column - 1).toString();
     }
     const start = { line, character };
-    const end = { line, character: character + symbol.name.length };
+    // Generated record methods point at the record name. Select only
+    // that identifier even when the method name is much longer.
+    const generated = symbol.kind === 'method' && symbol.owner && declaration.startsWith(symbol.owner)
+        && !/^[\p{L}\p{N}_]/u.test(declaration.slice(symbol.owner.length));
+    const end = { line, character: character + (generated ? symbol.owner : symbol.name).length };
     return { file, range: { start, end } };
 }
 

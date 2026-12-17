@@ -111,6 +111,9 @@ def verify(root):
         expected="West opened with 12 on hand and 0 reserved.\n"
                  "West M8 has 9 on hand, 6 reserved, 3 available.\n"
                  "East M8 has 8 on hand, 0 reserved, 8 available.\n")
+    run("run", "examples/StockLedger", "--release", "--", "--summary", "5",
+        expected="West opened with 12 on hand and 0 reserved.\n"
+                 "SKU M8    On hand   17 Reserved    7 Available   10\n")
     run("test", "examples/Measure/Geometry",
         expected="PASS Geometry.TestDistance\nPASS Geometry.TestOrigin\n")
     report = root / "distance \u2605.txt"
@@ -145,6 +148,9 @@ def verify(root):
     run("test", "examples/FrameInspector", expected="PASS Png.TestBigEndian\nPASS Png.TestCrc\n"
         "PASS Png.TestCorruptHeader\nPASS Png.TestTruncatedHeader\nPASS Png.TestSizeOverflow\n")
     run("run", "examples/Json", expected='{"project":"CSharpX","completed":2,"total":3}\n')
+    run("run", "examples/Json", "--release", "--", "--report",
+        stdin='{"project":"CSharpX","completed":2,"total":3}\n',
+        expected="CSharpX completed 2 of 3 tasks.\n")
     run("run", "examples/Async", expected='{"first":12,"second":6,"total":18}\n')
     run("run", "examples/ResilientBatch", "--release",
         expected="Row 2: invalid integer\nRow 3: out of range\nAccepted 2, rejected 2, total 42\n")

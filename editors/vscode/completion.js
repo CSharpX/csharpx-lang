@@ -28,6 +28,8 @@ const declarationsByFile = [
 const byteArrayExtensions = declarationsByFile.filter(row => row.owner === 'MemoryExtensions')
     .map(row => ({ ...row, params: row.params.slice(1) }));
 const library = declarationsByFile.filter(row => (row.owner || row.name) !== 'MemoryExtensions');
+const jsonSerializer = library.find(row => row.namespace === 'System.Text.Json' && row.name === 'JsonSerializer');
+const jsonScalars = new Set(['bool', 'int', 'long', 'double', 'string', 'string?']);
 
 // Symbolic kinds are shared by VS Code and the standalone LSP adapter.
 const item = (label, kind, detail) => ({ label, kind, detail });
@@ -38,7 +40,7 @@ function method(s, type) {
 const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
 const keywords = 'using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed ' +
-    'class interface struct record with get set init void ref out try catch throw finally return if else for foreach in while break ' +
+    'class interface struct record with get set init required void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var byte int uint long ulong float double bool string true false null async await checked unchecked ' +
     'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
 const arrayMembers = [
@@ -77,7 +79,8 @@ const members = new Map([
 function member(row, parametersOfOwner, args) {
     const type = specialize(row.type, parametersOfOwner, args);
     if (row.kind === 'field' || row.kind === 'property') {
-        return { ...item(row.name, row.kind === 'field' ? 'Field' : 'Property', type), symbol: row, type };
+        const detail = row.required ? 'required ' + type : type;
+        return { ...item(row.name, row.kind === 'field' ? 'Field' : 'Property', detail), symbol: row, type };
     }
     const params = row.params?.map(p => ({
         name: p.name, type: specialize(p.type, parametersOfOwner, args).replace(/,\s*(?=[@\p{L}_])/gu, ', ')
@@ -213,19 +216,23 @@ function declarations(buffer, project) {
     }
     // An unqualified return type from another file may use its own imports.
     // Resolve a short name across namespaces only when unambiguous.
-    const unique = new Map();
-    for (const type of types.values()) {
+    const unique = new Map(), jsonRecords = new Map();
+    for (const [full, type] of types) {
         const name = type.row.name;
         unique.set(name, unique.has(name) ? null : type);
+        // Match src/generics/json_records.rs. Only a complete positional
+        // header has a constructor, including an empty parameter list.
+        if (type.row.record && type.row.kind === 'class' && type.constructors.length === 1 &&
+            type.constructors[0].params.every(p => jsonScalars.has(p.type))) jsonRecords.set(full, type);
     }
-    const index = { rows: buffer.rows, types, namespaces, unique };
+    const index = { rows: buffer.rows, types, namespaces, unique, jsonRecords };
     indexes.set(project, index);
     return index;
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using } = {}) {
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using, deserialize } = {}) {
     const index = declarations(buffer, project);
-    const { types, namespaces } = index;
+    const { types, namespaces, jsonRecords } = index;
     const visible = new Map(globals.map(entry => [entry.label, entry]));
     for (const ns of buffer.imports) {
         for (const [name, entry] of namespaces.get(ns) || []) {
@@ -238,6 +245,23 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
 
     const { resolve, resultType, lineage, accessible, base } = hierarchy(index, visible, buffer);
+    function jsonTarget(type) {
+        const value = type.replace(/\s/g, '');
+        const item = value.replace(/\[\]\??$/, '');
+        const array = item !== value;
+        if (jsonScalars.has(item)) return true;
+        const [name, args] = splitType(item.replace(/\?$/, ''));
+        const target = resolve(name, buffer.namespace);
+        if (!target) return false;
+        const full = qualify(target.row.namespace, target.row.name);
+        if (!args.length && ['System.Int32', 'System.Int64'].includes(full)) return !item.endsWith('?');
+        if (!args.length && full === 'System.Text.Json.JsonElement') return true;
+        if (array) return false;
+        if (!args.length) return jsonRecords.has(full);
+        const [key, entry] = args.map(t => t.replace(/\?$/, ''));
+        return full === 'System.Collections.Generic.Dictionary' && args.length === 2 && key === 'string' &&
+            (entry === 'string' || resolve(entry, buffer.namespace) === types.get('System.Text.Json.JsonElement'));
+    }
     const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
     const byteArgs = (args, namespace) => args.length === 1 && isByte(args[0], namespace);
 
@@ -255,7 +279,10 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (iteration && owner === grouping) return args[1];
         if (iteration && owner === lookup) return 'System.Linq.IGrouping<' + args.join(', ') + '>';
         if (iteration && owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'Dictionary') {
-            const pair = name.includes('.') ? qualify(owner.row.namespace, 'KeyValuePair') : 'KeyValuePair';
+            // A same-named user struct must not change the dictionary's element type.
+            const full = qualify(owner.row.namespace, 'KeyValuePair');
+            const pair = !name.includes('.') && resolve('KeyValuePair', namespace) === types.get(full)
+                ? 'KeyValuePair' : full;
             return pair + '<' + args.join(', ') + '>';
         }
         const index = owner.members.find(row => row.kind === 'indexer');
@@ -299,6 +326,10 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 if (!accessible(row, owner, family, throughBase)) continue;
                 if (owner.row.kind === 'delegate') row = invokeMember(row, owner.row, args);
                 const entry = member(row, owner.row.typeParams, args);
+                if (owner.row === jsonSerializer) {
+                    entry.validJsonCall = (types, count) => count <= 1 && (!types.length ||
+                        (row.name === 'Deserialize' && types.length === 1 && jsonTarget(types[0])));
+                }
                 if (owner.row.kind === 'enum') entry.kind = 'EnumMember';
                 if (isTask(owner.row) && row.name === 'Run') entry.workerType = workerType;
                 if (isTask(owner.row) && ['WhenAll', 'WhenAny'].includes(row.name)) entry.taskGroup = taskGroup;
@@ -308,6 +339,19 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 seen.add(key);
                 if (throughBase && row.dispatch === 'abstract') continue;
                 entries.push(entry);
+            }
+            // Generated overloads have no user-visible method body. F12
+            // opens the contract that supplied the positional members.
+            if (owner.row === jsonSerializer && !instance && !index) {
+                for (const [full, record] of jsonRecords) {
+                    const short = record.row.name;
+                    const type = resolve(short, buffer.namespace) === record ? short : full;
+                    const params = [{ type, full, name: 'value' }];
+                    for (const [label, result] of [['Serialize', 'string'], ['SerializeToElement', 'JsonElement']]) {
+                        entries.push({ ...item(label, 'Method', result + ' ' + label + '(' + type + ' value)'),
+                            type: result, params, symbol: record.row });
+                    }
+                }
             }
         }
         if (instance && !index && element && buffer.imports.has('System.Linq')) {
@@ -471,6 +515,10 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct'
                 || current.kind === 'Enum' || current.kind === 'Function';
             if (current.kind === 'Method' && !called) return missing;
+            if (called && current.validJsonCall) {
+                const text = '(' + part.argument + ')';
+                if (!current.validJsonCall(splitType(generic)[1], argumentsAt(text, text, 0).length)) return missing;
+            }
             if (generic && current.overloads) current = overloads(current, generic)[0];
             if (!alias && !current.type && current.kind !== 'Variable') return missing;
             type = alias || current.type || current.detail;
@@ -481,6 +529,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (generic && isType) type += generic;
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
+                if (current.validJsonCall) type = type.replace(/\?$/, '');
             }
             if (!generic && current.element && ['Select', 'SelectMany', 'GroupBy', 'CountBy', 'ToLookup', 'ToDictionary'].includes(name)) {
                 const text = '(' + part.argument + ')';
@@ -563,9 +612,46 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             }
         }
     }
+    // Resolve the receiver once, before any name in this pattern enters scope.
+    // Leave ambiguous overloads to the compiler.
+    function deconstruct({ value, iteration, count }) {
+        const parts = chain(value);
+        if (!parts.length || !/^(?:new\s+)?$/.test(value.slice(0, parts[0].start))) return;
+        const { type, entries } = follow(parts);
+        let methods;
+        if (iteration) {
+            const element = type && elementType(type, buffer.namespace, true);
+            if (!element) return;
+            methods = entriesFor(element, buffer.namespace, true).filter(entry => entry.label === 'Deconstruct');
+        } else {
+            const entry = entries.get('Deconstruct');
+            if (!entry) return;
+            methods = overloads(entry);
+        }
+        const matches = methods.filter(entry => entry.kind === 'Method' && entry.type === 'void' &&
+            !entry.symbol.typeParams?.length && entry.params.length === count &&
+            entry.params.every(p => p.type.startsWith('out ')));
+        if (matches.length !== 1) return;
+        return matches[0].params.map(p => resultType(p.type.slice(4), matches[0].symbol));
+    }
+    let pattern, outputs;
     for (const row of buffer.locals) {
         let type = row.type;
-        if (row.out !== undefined) {
+        if (row.arraySeed) {
+            // An implicit array of pairs preserves both generic arguments.
+            // Leave general best-common-type inference to the compiler.
+            const element = row.arraySeed.type || visible.get(row.arraySeed.local)?.type;
+            const [name, args] = splitType(element || '');
+            if (args.length === 2 && resolve(name, buffer.namespace) === types.get('System.Collections.Generic.KeyValuePair'))
+                type = element + '[]';
+        } else if (row.pattern) {
+            if (row.pattern !== pattern) {
+                pattern = row.pattern;
+                outputs = deconstruct(pattern);
+            }
+            if (!outputs) continue;
+            type = outputs[row.position];
+        } else if (row.out !== undefined) {
             const call = activeCall(buffer.code, row.out);
             if (call) {
                 const parts = chain(buffer.code.slice(0, call.end));
@@ -633,6 +719,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     const parts = receiver ? chain(receiver) : [];
     if (receiver && !parts.length) return [];
     let result = [...follow(parts, indexer).entries.values()];
+    if (deserialize && follow(chain(deserialize)).entries.get('Deserialize')?.validJsonCall) {
+        return result.filter(entry => entry.kind === 'Module' ||
+            entry.type === 'System.Collections.Generic.Dictionary' ||
+            (entry.kind === 'Keyword' && jsonScalars.has(entry.label)) ||
+            (entry.symbol && typeKinds.has(entry.symbol.kind) && jsonTarget(entry.type)));
+    }
     if (using) {
         // Only a synchronous declaration can also be a namespace import.
         // The parenthesized form accepts an existing resource as well.
@@ -679,7 +771,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     });
 }
 
-// At the start of an initializer assignment, offer only properties that
+// At the start of an initializer assignment, offer only members that
 // can be set here. Keep ordinary lookup for expressions on the right.
 function initializerProperties(left, buffer, project) {
     if (!left.endsWith('{') && !left.endsWith(',')) return;
@@ -697,12 +789,14 @@ function initializerProperties(left, buffer, project) {
     const assigned = new Set(previous.map(pair => pair.split('=', 1)[0].trim()));
     const target = copy || parts.at(-1).called ? receiver : receiver + '()';
     const members = candidates(buffer, project, target);
-    const property = members.find(entry => entry.symbol?.setter === 'init')?.symbol;
-    if (!property) return;
-    if (copy) {
-        const type = declarations(buffer, project).types.get(qualify(property.namespace, property.owner));
-        if (!type?.row.record) return;
+    const property = members.find(entry => entry.symbol?.setter === 'init' || (!copy && entry.symbol?.required))?.symbol;
+    const member = property || members.find(entry => entry.symbol?.kind === 'field')?.symbol;
+    if (!member) return;
+    const type = declarations(buffer, project).types.get(qualify(member.namespace, member.owner))?.row;
+    if (type?.kind === 'struct' && !/^System(?:\.|$)/.test(type.namespace)) {
+        return members.filter(({ symbol, label }) => symbol?.kind === 'field' && !assigned.has(label));
     }
+    if (!property || (copy && !type?.record)) return;
     return members.filter(({ symbol, label }) => !assigned.has(label) &&
         (symbol?.setter === 'init' || (!copy && (symbol?.setter === 'public' || symbol?.kind === 'field'))));
 }
@@ -712,6 +806,8 @@ function lookup(buffer, offset, project, exact) {
     const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
     const left = prefix.slice(0, offset - word.length).trimEnd();
     const receiver = left.endsWith('.') ? left.replace(/\??\.$/, '').trimEnd() : undefined;
+    const target = !exact && /\.\s*Deserialize\s*<\s*(?:[@\p{L}\p{N}_]+\s*\.\s*)*$/u.exec(left);
+    const deserialize = target && left.slice(0, target.index).trimEnd();
     const constructing = /\bnew(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left);
     const overriding = !exact && !receiver && /\boverride(?:\s+[\p{L}\p{N}_@.<>[\],]+)?$/u.test(left);
     const runCall = /\bRun\s*\((?:\s*(?:static\s*)?\(\s*\)\s*=>)?[@\p{L}\p{N}_.\s]*$/u.test(left)
@@ -719,7 +815,7 @@ function lookup(buffer, offset, project, exact) {
     const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
     const using = !exact && /\b(?:(?<awaited>await)\s+)?using(?:(?<grouped>\s*\()|\s+[\p{L}\p{N}_@.]+)?$/u.exec(left)?.groups;
     let entries = initializerProperties(left, buffer, project) ??
-        candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using });
+        candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using, deserialize });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||
             (e.kind === 'Class' && e.symbol && e.label !== buffer.owner && !e.symbol.sealed && !e.symbol.static));
@@ -791,8 +887,13 @@ function entryAt(source, offset, project) {
     const suffix = /^[@\p{L}\p{N}_]*\s*(?:(<[^;()]+>)\s*)?\(/u.exec(buffer.code.slice(offset));
     if (!suffix) return entry;
     const args = argumentsAt(buffer.source, buffer.code, offset + suffix[0].length - 1);
+    const types = splitType(suffix[1] || '')[1];
+    if (entry.validJsonCall && !entry.validJsonCall(types, args.length)) return;
     const options = overloads(entry, suffix[1], args);
-    return options[callOverload(options, args, buffer, project)];
+    const selected = options[callOverload(options, args, buffer, project)];
+    if (entry.validJsonCall && types.length)
+        return { ...selected, detail: specialize(selected.detail, selected.symbol.typeParams, types) };
+    return selected;
 }
 
 function definition(source, offset, project = []) {
@@ -823,6 +924,7 @@ function signatureHelp(source, offset, project = []) {
     const values = argumentsAt(buffer.source, buffer.code, call.open, offset);
     const types = splitType(call.generic)[1];
     if (entry.validTypeArgs && !entry.validTypeArgs(types)) return null;
+    if (entry.validJsonCall && !entry.validJsonCall(types, values.length)) return null;
     const options = overloads(entry, call.generic, values);
     const signatures = options.map(option => {
         const names = option.typeParams || option.symbol?.typeParams;

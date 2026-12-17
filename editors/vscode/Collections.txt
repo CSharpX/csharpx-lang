@@ -37,6 +37,7 @@ public struct KeyValuePair<TKey, TValue>
     public KeyValuePair(TKey key, TValue value);
     public TKey Key { get; }
     public TValue Value { get; }
+    public void Deconstruct(out TKey key, out TValue value);
 }
 
 public class KeyNotFoundException : System.SystemException

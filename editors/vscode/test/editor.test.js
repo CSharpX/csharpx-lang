@@ -48,7 +48,7 @@ test('qualified standard library members and lexical symbols', () => {
 test('positional records expose their constructor, properties and generated methods', () => {
     const declaration = 'namespace Demo; public sealed record class Ticket(\r\n    int Id, /* 🌎 */ string? Title, bool Open); ';
     const source = declaration + 'var record = new Ticket(1, null, true); ';
-    const all = ['Id', 'Title', 'Open', 'Equals', 'GetHashCode', 'ToString'];
+    const all = ['Id', 'Title', 'Open', 'Equals', 'GetHashCode', 'ToString', 'Deconstruct'];
     assert.deepEqual(labels(source + 'record.'), all);
     assert.deepEqual(labels(source + 'Ticket.'), []);
     assert.deepEqual(labels(source + 'record.Title?.'), stringMembers);
@@ -68,6 +68,58 @@ test('positional records expose their constructor, properties and generated meth
     assert.equal(definition(method, method.length - 1).offset, source.indexOf('Ticket'));
     const zero = 'record Empty(); new Empty(';
     assert.equal(signatureHelp(zero, zero.length).signatures[0].label, 'Empty()');
+    assert.deepEqual(labels('record Empty(); new Empty().De'), []);
+    assert.deepEqual(labels('record Single(string Name); new Single("x").De'), ['Deconstruct']);
+    const unpack = source + 'record.Deconstruct(out var id, ';
+    const outputs = signatureHelp(unpack, unpack.length);
+    assert.equal(outputs.signatures[0].label, 'void Deconstruct(out int Id, out string? Title, out bool Open)');
+    assert.equal(outputs.activeParameter, 1);
+    assert.equal(definition(unpack, unpack.indexOf('Deconstruct')).offset, declaration.indexOf('Ticket'));
+    assert.deepEqual(labels(unpack + 'out var title, out bool open); title?.'), stringMembers);
+});
+
+test('flat var deconstruction follows one accessible all-out method and scopes its names', () => {
+    const source = 'record Ticket(int Id, string? Title); Ticket[] rows; ';
+    const local = source + 'var (id, /* 🌎 */ title) = rows[0]; title';
+    assert.equal(hover(local, local.length), 'string? title');
+    assert.equal(definition(local, local.length).offset, local.indexOf('title'));
+    assert.deepEqual(labels(local + '?.'), stringMembers);
+    assert.deepEqual(labels(source + 'var (_, text) = new Ticket(1, "x"); text.'), stringMembers);
+    assert.deepEqual(labels(source + 'var (_, text) = rows[0]; _'), []);
+    assert.deepEqual(labels(source + 'var (x, ghost, z) = rows[0]; ghost.'), []);
+    assert.deepEqual(labels(source + 'foreach (var (_, text) in rows) { text.'), stringMembers);
+    assert.deepEqual(labels(source + 'foreach (var (_, text) in rows) { } tex'), []);
+    assert.deepEqual(labels(source + 'foreach (var (_, text) in rows) Use(text); tex'), []);
+    const pair = methods => 'class Pair { ' + methods + ' } Pair p; var (a, b) = p; b.';
+    const valid = 'public void Deconstruct(out int x, out string y) {} ';
+    assert.deepEqual(labels(pair(valid)), stringMembers);
+    for (const bad of ['private void', 'public int', 'public static void']) {
+        assert.deepEqual(labels(pair(valid.replace('public void', bad))), []);
+    }
+    assert.deepEqual(labels(pair(valid.replace('out int', 'ref int'))), []);
+    assert.deepEqual(labels(pair(valid + valid.replace('int x', 'long x'))), []);
+});
+
+test('required members retain their types in hover, access and object initializer suggestions', () => {
+    const fields = 'class Base { public required int Id; } class Entry : Base { ' +
+        'public required string? Name { get; init; } public required string Text { get; set; } } ';
+    assert.deepEqual(labels(fields + 'new Base { '), ['Id']);
+    assert.deepEqual(labels(fields + 'new Entry { '), ['Name', 'Text', 'Id']);
+    assert.deepEqual(labels(fields + 'new Entry { Id = 1, Text = "ok", '), ['Name']);
+    assert.deepEqual(labels(fields + 'Entry e; e.Name?.'), stringMembers);
+    const use = fields + 'Entry e; e.Id';
+    assert.equal(hover(use, use.length), 'required int Base.Id');
+    assert.equal(definition(use, use.length).offset, use.indexOf('Id'));
+    assert.ok(!labels(fields + 'Entry e; e with { ').includes('Name'));
+});
+
+test('struct initializers and with expressions offer unassigned fields', () => {
+    const source = 'struct Item<T> { public int Code; public T Data; } Item<string> item; ';
+    assert.deepEqual(labels(source + 'item with { '), ['Code', 'Data']);
+    assert.deepEqual(labels(source + 'item with { Code = 3, '), ['Data']);
+    assert.deepEqual(labels(source + 'new Item<string> { Data = "ok", '), ['Code']);
+    assert.deepEqual(labels(source + 'var c = item with { Code = 1 }; c.Data.'), stringMembers);
+    assert.ok(!labels('class Item { public int Code; } Item item; item with { ').includes('Code'));
 });
 
 test('initializer and with suggestions omit methods, duplicate assignments and nested arguments', () => {
@@ -87,7 +139,7 @@ test('initializer and with suggestions omit methods, duplicate assignments and n
 });
 
 test('record remains contextual and incomplete positional headers do not leak locals', () => {
-    for (const word of ['record', 'with', 'init']) {
+    for (const word of ['record', 'with', 'init', 'required']) {
         assert.ok(labels(word).includes(word));
         const value = 'string ' + word + ' = "a"; ' + word;
         assert.equal(hover(value, value.length), 'string ' + word);
@@ -106,7 +158,7 @@ test('record remains contextual and incomplete positional headers do not leak lo
     assert.deepEqual(draft.declarations().map(row => row.name), ['Draft', 'Text']);
     const repaired = draft.edit(2, [{ text: 'record Draft(string Text, int Id); Draft d; d.' }]);
     assert.deepEqual(complete(repaired, repaired.text.length).map(row => row.label),
-        ['Text', 'Id', 'Equals', 'GetHashCode', 'ToString']);
+        ['Text', 'Id', 'Equals', 'GetHashCode', 'ToString', 'Deconstruct']);
     assert.deepEqual(labels('record Incomplete(int Leaked, ; string other = ""; other.'), stringMembers);
     assert.deepEqual(labels('record Incomplete(int Leaked, ; Leak'), []);
     assert.deepEqual(labels('record Draft(int Id,\nclass Next { public string Text; } Next n; n.'), ['Text']);
@@ -487,6 +539,62 @@ test('JSON chains infer object entries, array elements, out variables and typed 
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int>(text).'), ['ToString']);
     assert.deepEqual(labels(source + 'JsonSerializer.Deserialize<int[]>(text).'), arrayMembers);
     assert.deepEqual(labels(source + 'root.GetBoolean().'), []);
+});
+
+test('JSON record signatures use the positional contract and hide unsupported targets', () => {
+    const source = 'using System.Text.Json; record Invoice(int Id, long Account, string Name, ' +
+        'double Amount, bool Paid, string? Note); record Empty(); ' +
+        'record Wide(ulong Value); record Small(byte Value); record Unsigned(uint Value); ' +
+        'record Single(float Value); class Plain { public string Text; } Invoice item; ';
+    const json = source + 'JsonSerializer.';
+    const targets = labels(json + 'Deserialize<');
+    for (const name of ['Invoice', 'Empty', 'JsonElement', 'int', 'string']) assert.ok(targets.includes(name), name);
+    for (const type of ['Wide', 'Small', 'Unsigned', 'Single', 'Plain', 'Invoice[]', 'float']) {
+        assert.ok(!targets.includes(type), type);
+        const call = json + 'Deserialize<' + type + '>(text)';
+        assert.equal(signatureHelp(call, call.length - 1), null);
+        assert.deepEqual(labels(call + '.'), []);
+    }
+    assert.deepEqual(labels(json + 'Deserialize<Invoice?>(text)?.Name.'), stringMembers);
+    assert.deepEqual(labels(json + 'Deserialize<Invoice>(text).No'), ['Note']);
+    for (const [expr, signature] of [
+        ['Serialize(item)', 'string Serialize(Invoice value)'],
+        ['SerializeToElement(item)', 'JsonElement SerializeToElement(Invoice value)'],
+        ['Serialize(new Empty())', 'string Serialize(Empty value)'],
+        ['Deserialize<Invoice>(text)', 'Invoice Deserialize<Invoice>(string json)']
+    ]) {
+        const code = json + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, signature);
+        assert.equal(hover(code, json.length), signature);
+        assert.doesNotMatch(JSON.stringify(hints), /#|Wide|Small|Unsigned|Single|Plain|Options/);
+    }
+    assert.equal(definition(json + 'Serialize(item)', json.length).offset, source.indexOf('Invoice'));
+    assert.deepEqual(labels(json + 'SerializeToElement(item).GetPro'), ['GetProperty', 'GetPropertyNames']);
+    for (const call of ['Serialize<Invoice>(', 'SerializeToElement<Invoice>(', 'Deserialize<Invoice>(text, ']) {
+        assert.equal(signatureHelp(json + call, json.length + call.length), null, call);
+    }
+    const incomplete = 'using System.Text.Json; var text = JsonSerializer.Serialize(';
+    const help = signatureHelp(incomplete + ');\nrecord Draft(int Id, ', incomplete.length);
+    assert.ok(!help.signatures.some(s => s.label.includes('Draft')));
+});
+
+test('JSON contracts preserve namespaces and do not attach to another JsonSerializer', () => {
+    const source = 'using System.Text.Json; namespace West { public record Row(int Id); } ' +
+        'namespace East { public record Row(string Text); } var row = new West.Row(1); ';
+    const json = source + 'JsonSerializer.';
+    assert.deepEqual(labels(json + 'Deserialize<East.'), ['Row']);
+    assert.deepEqual(labels(json + 'Deserialize<East.Row>(text).Te'), ['Text']);
+    const call = json + 'Serialize(row)';
+    const help = signatureHelp(call, call.length - 1);
+    assert.equal(help.signatures[help.activeSignature].label, 'string Serialize(West.Row value)');
+    assert.ok(help.signatures.some(s => s.label === 'string Serialize(East.Row value)'));
+    const shadowed = source + 'static class JsonSerializer { public static int Serialize(int x) => x; } ';
+    assert.deepEqual(labels(shadowed + 'JsonSerializer.'), ['Serialize']);
+    const local = shadowed + 'JsonSerializer.Serialize(';
+    assert.deepEqual(signatureHelp(local, local.length).signatures.map(s => s.label), ['int Serialize(int x)']);
+    const actual = shadowed + 'System.Text.Json.JsonSerializer.Serialize(row)';
+    assert.equal(hover(actual, actual.lastIndexOf('.Serialize') + 1), 'string Serialize(West.Row value)');
 });
 
 test('JSON signature help and navigation select overloads and the read-only indexer', async () => {
@@ -1039,7 +1147,8 @@ test('collection members, element types and built-in declaration locations', asy
     assert.equal(entries('catalog.Tr')[0].detail, 'bool TryAdd(string key, Book value)');
     assert.deepEqual(entries('foreach (var entry in catalog) { entry.'), [
         { label: 'Key', kind: 'Property', detail: 'string' },
-        { label: 'Value', kind: 'Property', detail: 'Book' }
+        { label: 'Value', kind: 'Property', detail: 'Book' },
+        { label: 'Deconstruct', kind: 'Method', detail: 'void Deconstruct(out string key, out Book value)' }
     ]);
     assert.equal(entries('var pair = new KeyValuePair<string, int>("tea", 3); pair.Key.')[0].label, 'Length');
     assert.equal(entries('foreach (var entry in catalog) { entry.Value.')[0].label, 'Title');
@@ -1053,6 +1162,8 @@ test('collection members, element types and built-in declaration locations', asy
         ['new List<Book>(10)', 'List', 'public List(int capacity);'],
         ['new KeyValuePair<string, int>("tea", 3)', 'KeyValuePair', 'public KeyValuePair(TKey key, TValue value);'],
         ['foreach (var entry in catalog) { entry.Key', 'Key', 'public TKey Key { get; }'],
+        ['foreach (var entry in catalog) { entry.Deconstruct(', 'Deconstruct',
+            'public void Deconstruct(out TKey key, out TValue value);'],
         ['catalog.Add("x", value)', 'Add', 'public void Add(TKey key, TValue value);'],
         ['books.Count', 'Count', 'public int Count { get; }'],
         ['catalog["x"]', '[', 'public TValue this[TKey key] { get; set; }']
@@ -1065,6 +1176,47 @@ test('collection members, element types and built-in declaration locations', asy
         assert.equal(line.trim(), declaration);
         assert.equal(line.slice(result.range.start.character, result.range.end.character), symbol.name);
     }
+});
+
+test('KeyValuePair deconstruction specializes the key and value in calls, statements and loops', () => {
+    const prefix = 'using System.Collections.Generic; class Book { public string Title; } ' +
+        'var catalog = new Dictionary<string, Book>(); var pair = new KeyValuePair<string, Book>("a", new Book()); ';
+    const call = prefix + 'pair.Deconstruct(out var code, ';
+    const help = signatureHelp(call, call.length);
+    assert.equal(help.activeParameter, 1);
+    assert.equal(help.signatures[0].label, 'void Deconstruct(out string key, out Book value)');
+    assert.deepEqual(help.signatures[0].parameters, [{ label: 'out string key' }, { label: 'out Book value' }]);
+    assert.deepEqual(labels(call + 'out var item); code.'), stringMembers);
+    assert.deepEqual(labels(call + 'out var item); item.'), ['Title']);
+    assert.deepEqual(labels(prefix + 'pair.De'), ['Deconstruct']);
+    assert.ok(!labels(prefix + 'pair with { ').some(name => name === 'Key' || name === 'Value'));
+    assert.deepEqual(labels(prefix + 'catalog.De'), []);
+    assert.deepEqual(labels(prefix + 'catalog["a"].'), ['Title']);
+    for (const statement of [
+        'var (code, item) = pair; ',
+        'var (code, item) = new KeyValuePair<string, Book>("a", new Book()); ',
+        'foreach (var (code, item) in catalog) { ',
+        'foreach (var entry in catalog) { var (code, item) = entry; ',
+        'KeyValuePair<string, Book>[] rows; foreach (var (code, item) in rows) { ',
+        'var rows = new[] { pair }; int index = 0; var (code, item) = rows[index++]; ',
+        'var rows = new[] { new KeyValuePair<string, Book>("a", new Book()) }; foreach (var (code, item) in rows) { ',
+        'List<KeyValuePair<string, Book>> rows; var (code, item) = rows[0]; '
+    ]) {
+        const source = prefix + statement;
+        assert.deepEqual(labels(source + 'code.'), stringMembers, statement);
+        assert.deepEqual(labels(source + 'item.'), ['Title'], statement);
+        assert.equal(hover(source + 'item', source.length), 'Book item');
+        assert.equal(definition(source + 'item', source.length).offset, source.indexOf('item'));
+    }
+    assert.deepEqual(labels(prefix + 'foreach (var (_, titleOnly) in catalog) { } titleOnly'), []);
+    assert.deepEqual(labels(prefix + 'var (x, y, z) = pair; x.'), []);
+    assert.deepEqual(labels(prefix + 'var nested = new Dictionary<string, List<Book>>(); ' +
+        'foreach (var (_, books) in nested) { books[0].'), ['Title']);
+    const shadowed = 'using System.Collections.Generic; struct KeyValuePair<K,V> { public int Slot; } ';
+    assert.deepEqual(labels(shadowed + 'KeyValuePair<int, string> p; p.'), ['Slot']);
+    assert.deepEqual(labels(shadowed + 'Dictionary<int, string> d; foreach (var (_, text) in d) { text.'), stringMembers);
+    assert.deepEqual(labels('System.Collections.Generic.Dictionary<string, int> d; ' +
+        'foreach (var (name, _) in d) { name.'), stringMembers);
 });
 
 test('signature help specializes generic parameters and tracks nested arguments', () => {
@@ -1276,9 +1428,29 @@ if (process.env.CSXX_TEST_COMPILER) {
         const edited = await symbols.read(file, root, compiler, documents);
         for (const [rows, name] of [[saved, 'Title'], [edited, 'Subject']]) {
             assert.deepEqual(complete(source, source.length, rows).map(entry => entry.label),
-                ['Id', name, 'Equals', 'GetHashCode', 'ToString']);
+                ['Id', name, 'Equals', 'GetHashCode', 'ToString', 'Deconstruct']);
             const call = 'using Api; new Ticket(';
             assert.equal(signatureHelp(call, call.length, rows).signatures[0].label, 'Ticket(int Id, string? ' + name + ')');
+            const unpack = source + 'Deconstruct(out var number, ';
+            const method = definition(unpack, source.length, rows);
+            assert.equal(method.access, 'public');
+            assert.ok(method.instance && method.public);
+            assert.deepEqual(method.params, [{ type: 'out int', name: 'Id' }, { type: 'out string?', name }]);
+            assert.equal(signatureHelp(unpack, unpack.length, rows).signatures[0].label,
+                'void Deconstruct(out int Id, out string? ' + name + ')');
+            const record = await location(method, source, file, documents);
+            assert.equal(record.file, schema);
+            assert.deepEqual(record.range.start, { line: 1, character: declaration.split('\n')[1].indexOf('Ticket') });
+            assert.equal(record.range.end.character, record.range.start.character + 'Ticket'.length);
+            const local = source.slice(0, -1) + '; var (n, text) = ticket; text';
+            assert.equal(hover(local, local.length, rows), 'string? text');
+            const json = 'using System.Text.Json; ' + source.slice(0, -1) + '; JsonSerializer.';
+            const write = json + 'Serialize(ticket)';
+            assert.equal(hover(write, json.length, rows), 'string Serialize(Ticket value)');
+            const contract = await location(definition(write, json.length, rows), write, file, documents);
+            assert.deepEqual(contract, record);
+            const read = json + 'Deserialize<Ticket>(text).' + name;
+            assert.equal(hover(read, read.length, rows), 'string? Api.Ticket.' + name);
             const symbol = definition(source + name, source.length, rows);
             assert.equal(symbol.setter, 'init');
             const target = await location(symbol, source, file, documents);
@@ -1286,6 +1458,35 @@ if (process.env.CSXX_TEST_COMPILER) {
             assert.deepEqual(target.range.start, { line: 1, character: declaration.split('\n')[1].indexOf('Title') });
             const copy = source.slice(0, -1) + ' with { Id = 2, ';
             assert.deepEqual(complete(copy, copy.length, rows).map(entry => entry.label), [name]);
+        }
+        const unsupported = new Snapshot(schema, declaration.replace('int Id', 'byte Id'), 3, true);
+        const changed = await symbols.read(file, root, compiler, new Map([[schema, unsupported]]));
+        const target = 'using Api; using System.Text.Json; JsonSerializer.Deserialize<Tick';
+        assert.deepEqual(complete(target, target.length, changed), []);
+        assert.deepEqual(complete(target, target.length, saved).map(e => e.label), ['Ticket']);
+    });
+
+    test('compiler symbols and unsaved siblings agree on required fields and properties', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Entry.csxx');
+        const declaration = 'namespace Api; public class Entry { public required int Id; ' +
+            'public required string? Text { get; set; } }';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, declaration);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        const saved = await symbols.read(file, root, compiler);
+        const draft = new Snapshot(schema, declaration.replace('Text', 'Message'), 2, true);
+        const edited = await symbols.read(file, root, compiler, new Map([[schema, draft]]));
+        for (const [rows, name] of [[saved, 'Text'], [edited, 'Message']]) {
+            assert.deepEqual(rows.filter(row => row.required).map(row => row.name), ['Id', name]);
+            const init = 'using Api; new Entry { Id = 1, ';
+            assert.deepEqual(complete(init, init.length, rows).map(entry => entry.label), [name]);
+            const member = 'using Api; Entry e; e.' + name;
+            assert.equal(hover(member, member.length, rows), 'required string? Api.Entry.' + name);
         }
     });
 

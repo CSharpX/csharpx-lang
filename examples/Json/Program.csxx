@@ -1,16 +1,15 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 
 if (args.Length > 1)
 {
-    Console.Error.WriteLine("Usage: Json [tasks.json]");
+    Console.Error.WriteLine("Usage: Json [tasks.json | --report]");
     return 2;
 }
 
 string input = "{\"project\":\"CSharpX\",\"tasks\":[{\"done\":true},{\"done\":false},{\"done\":true}]}";
-if (args.Length == 1)
+if (args.Length == 1 && args[0] != "--report")
 {
     if (!File.Exists(args[0]))
     {
@@ -22,6 +21,18 @@ if (args.Length == 1)
 
 try
 {
+    if (args.Length == 1 && args[0] == "--report")
+    {
+        string line = Console.ReadLine();
+        if (line == null) throw new JsonException("Expected one JSON report.");
+        var summary = JsonSerializer.Deserialize<TaskReport>(line);
+        if (summary == null || summary.project == null || summary.project.Trim() == "" ||
+            summary.completed < 0 || summary.completed > summary.total)
+            throw new JsonException("Invalid project or task counts.");
+        Console.WriteLine($"{summary.project} completed {summary.completed} of {summary.total} tasks.");
+        return 0;
+    }
+
     var root = JsonDocument.Parse(input).RootElement;
     string project = root.GetProperty("project").GetString();
     if (project == null || project.Trim() == "")
@@ -39,10 +50,7 @@ try
         }
     }
 
-    var report = new Dictionary<string, JsonElement>();
-    report["project"] = JsonSerializer.SerializeToElement(project);
-    report["completed"] = JsonSerializer.SerializeToElement(completed);
-    report["total"] = JsonSerializer.SerializeToElement(tasks.Length);
+    var report = new TaskReport(project, completed, tasks.Length);
     Console.WriteLine(JsonSerializer.Serialize(report));
     return 0;
 }
@@ -51,3 +59,6 @@ catch (JsonException error)
     Console.Error.WriteLine(error.Message);
     return 1;
 }
+
+// Preserve the existing lowercase JSON property names on the wire.
+record TaskReport(string project, int completed, int total);

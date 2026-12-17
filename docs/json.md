@@ -36,6 +36,18 @@ To read your own data, save a UTF-8 file named `tasks.json` and run
 The example expects a nonempty project name and a boolean `done` on every task.
 It writes invalid input diagnostics to standard error and exits with code 1.
 
+The program writes a positional `TaskReport` record. Pass `-- --report`
+to read one report from standard input and display a summary. This mode
+checks the project name and requires nonnegative counts with completed
+tasks at most equal to the total. Missing counts default to zero.
+
+```sh
+csxx run examples/Json > report.json
+csxx run examples/Json -- --report < report.json
+```
+
+The built-in report prints `CSharpX completed 2 of 3 tasks.`
+
 ## Read a document
 
 ```csharp
@@ -103,6 +115,7 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
 | Supported type | `Serialize(value)` | `Deserialize<T>(json)` | `SerializeToElement(value)` |
 | --- | --- | --- | --- |
 | `bool`, `int`, `long`, `double`, `string` | Yes | Yes | Yes |
+| [Positional record classes](#positional-record-classes) with supported properties | Yes | Yes | Yes |
 | `float` | Yes | No | Yes |
 | `JsonElement` | Yes | Yes | Already an element |
 | `bool[]`, `int[]`, `long[]`, `double[]`, `string[]`, `JsonElement[]` | Yes | Yes | No |
@@ -113,12 +126,59 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
   reflection-based class binding, serializer options or custom converters.
 - A typed null reference serializes as `null`. To select a string overload,
   use a variable declared as `string`. JSON null deserializes to null for
-  strings, arrays and dictionaries. It remains an element for `JsonElement`.
+  strings, records, arrays and dictionaries. It remains an element for `JsonElement`.
 - Dictionary reads keep the last value for each name. String dictionaries
   require every value to be a string or null. Use an element dictionary for
   mixed values. Serializing an element preserves its raw source text.
-- `SerializeToElement` serializes a primitive and parses the resulting value.
+- `SerializeToElement` serializes a primitive or record and parses the resulting value.
   It is useful for constructing heterogeneous objects without manual quoting.
+
+## Positional record classes
+
+The compiler generates a reader and writers for [positional records](language.md#positional-record-classes)
+whose properties all have type `bool`, `int`, `long`, `double`, `string` or
+`string?`. The reader calls the public positional constructor. The writers
+emit property names in declaration order and include null string values.
+
+```csharp
+using System;
+using System.Text.Json;
+
+string wire = "{\"Id\":7,\"Paid\":true,\"Extra\":123}";
+var invoice = JsonSerializer.Deserialize<Invoice>(wire);
+Console.WriteLine(JsonSerializer.Serialize(invoice));
+var element = JsonSerializer.SerializeToElement(invoice);
+Console.WriteLine(element.GetProperty("Id").GetInt32());
+
+public record Invoice(int Id, bool Paid, string? Note);
+```
+
+The program prints the following two lines.
+
+```text
+{"Id":7,"Paid":true,"Note":null}
+7
+```
+
+- JSON `null` becomes a null record reference. A typed null record serializes
+  to `null`. A non-null input must be an object.
+- Property names are case-sensitive after decoding escapes. For example,
+  the JSON key `"\u0049d"` matches `Id`. A lowercase `id`
+  is a different key. Unknown properties are ignored.
+- The reader converts every matching property in input order. The last
+  valid duplicate wins. An invalid value still raises `JsonException` even
+  when a later duplicate is valid, as in `{"Id":false,"Id":7}`.
+- Missing values use `default(T)`, so numbers become zero, booleans become
+  false and strings become null, including unannotated strings.
+- An incompatible value raises `JsonException`. For example, an `int`
+  property rejects a quoted number, a fractional number, an out-of-range
+  integer or an explicit JSON null.
+
+The JSON contract is narrower than the record declaration syntax.
+`Deserialize<T>` reports `CSXX2023` for ordinary classes, arrays of records
+and records containing `byte`, `uint`, `ulong` or `float` properties. Use
+`JsonElement` and construct the target type explicitly for those shapes.
+The preview has no property naming policies or attribute-based customization.
 
 ## Validation and limits
 

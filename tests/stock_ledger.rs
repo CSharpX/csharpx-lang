@@ -52,7 +52,32 @@ fn record_keys_and_checked_reservations_preserve_depot_balances() {
                 )
             );
         }
-        for args in [&["0"][..], &["-1"], &["bad"], &["2147483648"], &["1", "2"]] {
+        for (args, held, free) in [
+            (&["--summary"][..], 6, 11),
+            (&["--summary", "5"], 7, 10),
+            (&["--summary", "7"], 9, 8),
+        ] {
+            let result = run(args);
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{result:?}"
+            );
+            assert_eq!(
+                String::from_utf8(result.stdout).unwrap(),
+                format!(
+                    "West opened with 12 on hand and 0 reserved.\nSKU M8    On hand   17 Reserved {held:4} Available {free:4}\n"
+                )
+            );
+        }
+        for args in [
+            &["0"][..],
+            &["-1"],
+            &["bad"],
+            &["2147483648"],
+            &["1", "2"],
+            &["--summary", "bad"],
+            &["--summary", "1", "2"],
+        ] {
             let result = run(args);
             assert_eq!(result.status.code(), Some(2), "{result:?}");
             assert!(result.stdout.is_empty());

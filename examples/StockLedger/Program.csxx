@@ -16,7 +16,9 @@ stock[west] = reserved with
 
 // A new reservation must fit at this depot. Keep the last valid snapshot.
 int quantity = 4;
-if (args.Length > 1 || (args.Length == 1 && !int.TryParse(args[0], out quantity)) || quantity <= 0)
+bool summary = args.Length > 0 && args[0] == "--summary";
+int first = summary ? 1 : 0;
+if (args.Length > first + 1 || (args.Length > first && !int.TryParse(args[first], out quantity)) || quantity <= 0)
 {
     Console.Error.WriteLine("Supply one positive reservation quantity.");
     return 2;
@@ -35,13 +37,35 @@ catch (OverflowException)
 }
 
 Console.WriteLine($"West opened with {opening.OnHand} on hand and {opening.Reserved} reserved.");
+if (summary)
+{
+    var total = new Totals();
+    foreach (var (part, position) in stock)
+    {
+        if (part.Sku != west.Sku) continue;
+        var (onHand, held) = position;
+        total = total with
+        {
+            OnHand = checked(total.OnHand + onHand),
+            Reserved = checked(total.Reserved + held)
+        };
+    }
+    long available = checked(total.OnHand - total.Reserved);
+    Console.WriteLine($"SKU {west.Sku,-5} On hand {total.OnHand,4} Reserved {total.Reserved,4} Available {available,4}");
+    return 0;
+}
 foreach (string depot in new[] { "West", "East" })
 {
-    var position = stock[new StockKey(depot, "M8")];
-    int free = checked(position.OnHand - position.Reserved);
-    Console.WriteLine($"{depot} M8 has {position.OnHand} on hand, {position.Reserved} reserved, {free} available.");
+    var (onHand, held) = stock[new StockKey(depot, "M8")];
+    int free = checked(onHand - held);
+    Console.WriteLine($"{depot} M8 has {onHand} on hand, {held} reserved, {free} available.");
 }
 return 0;
 
 record StockKey(string Depot, string Sku);
 record Position(int OnHand, int Reserved);
+struct Totals
+{
+    public long OnHand;
+    public long Reserved;
+}

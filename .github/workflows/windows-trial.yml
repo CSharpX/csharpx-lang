@@ -1,4 +1,4 @@
-name: Windows calibrated writer phase comparisons
+name: Windows writer allocation isolation
 on:
   push:
     branches: [codex/write-trials]
@@ -33,70 +33,73 @@ jobs:
           $cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
           $disks = Get-Disk | Select-Object Number, Size, BusType, LogicalSectorSize, PhysicalSectorSize
           [ordered]@{ cpu=$cpu; volumes=$volumes; disks=$disks; guest='Hosted Windows Server 2025'; physical='unknown' } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 target/results/host.info
-      - name: Build the native compiler and check the original scheduler
-        run: |
-          cargo +stable build --locked --release
-          python -B benchmarks/test_store_arrivals.py
 
-      - name: Validate the disconnected writer and the client
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: f4eb3acd97f40bfd7252c0fc2be004c6774fc6ea
+          path: target/control
+      - name: Check that only the application writer varies
         run: |
-          python -B benchmarks/test_store_client_probe.py
-          python -B benchmarks/test_store_writer_probe.py
+          git diff --no-index target/control/runtime runtime
+          git diff --no-index target/control/src src
+          git diff --no-index target/control/benchmarks benchmarks
+          python - <<'PY'
+          import hashlib, pathlib
+          root=pathlib.Path('examples')
+          notes=root/'StoreApi/Notes.csxx'
+          for f in root.glob('*/*.csxx*'):
+              if f!=notes:
+                  assert f.read_bytes()==(pathlib.Path('target/control')/f).read_bytes()
+          assert hashlib.sha256(notes.read_bytes()).hexdigest()=='23332e220ed5c607a20b54a63249e84c4ba18f9f90cdef7d60384487ac18077d'
+          PY
+          cargo +stable build --locked --release
+          cargo +stable test --locked --release --test store_writer --test sqlite
           python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe
-          python -B benchmarks/test_store_recovery.py --compiler target/release/csxx.exe --database-dir "$RUNNER_TEMP"
-      - name: Calibrate loopback separately from native work
+      - name: Interleave stock and private INSERT arguments on the default volume
         run: |
-          for n in 32 64; do
-            fixture=(python -B benchmarks/store_client_probe.py --calibrate --rate 1200 --seconds 15 --clients "$n" --backlog 1200 --allow-drops)
-            "${fixture[@]}" --output "target/results/cal-$n.json"
-            "${fixture[@]}" --verify "target/results/cal-$n.json"
-          done
-      - name: Compare disabled, client, writer and joint instrumentation
-        run: |
-          set -e
-          for n in 1 2 3 4; do
-            modes=(plain client both writer)
-            if [[ "$n" == 2 || "$n" == 4 ]]; then modes=(writer both client plain); fi
-            if [[ "${{ matrix.order }}" == reverse ]]; then modes=("${modes[3]}" "${modes[2]}" "${modes[1]}" "${modes[0]}"); fi
-            for arm in "${modes[@]}"; do
-              name="$arm-$n"
-              path="target/results/$name"
-              options=()
-              driver=benchmarks/store_arrivals.py
-              if [[ "$arm" == client ]]; then driver=benchmarks/store_client_probe.py; fi
-              if [[ "$arm" == writer || "$arm" == both ]]; then
-                driver=benchmarks/store_writer_probe.py
-                options+=(--run-id "$name")
-              fi
-              if [[ "$arm" == client || "$arm" == both ]]; then options+=(--client-sidecar "$path.client.json"); fi
-              load=(python -Bu "$driver" "${options[@]}" --compiler target/release/csxx.exe --rate 1200 --seconds 15 --clients 32 --slots 64 --workers 4 --backlog 1200 --sqlite-tail --allow-drops)
-              echo "$name"
-              "${load[@]}" --output "$path.json"
-              "${load[@]}" --verify "$path.json"
+          schedule=ABBABAAB
+          rates=(1200 400)
+          if [[ "${{ matrix.order }}" == reverse ]]; then schedule=BAABABBA; rates=(400 1200); fi
+          for rate in "${rates[@]}"; do
+            seconds=15
+            if [[ "$rate" == 400 ]]; then seconds=30; fi
+            for i in 0 1 2 3 4 5 6 7; do
+              arm=${schedule:i:1}
+              project=examples/StoreApi
+              if [[ "$arm" == A ]]; then project=target/control/examples/StoreApi; fi
+              path="target/results/$rate-$i-$arm.json"
+              echo "$path"
+              run=(python -B benchmarks/store_arrivals.py --compiler target/release/csxx.exe --project "$project" --rate "$rate" --seconds "$seconds" --backlog "$rate" --clients 32 --workers 4 --slots 64 --sqlite-tail --allow-drops)
+              "${run[@]}" --output "$path"
+              "${run[@]}" --verify "$path"
             done
           done
-      - name: Record an independent uninstrumented two-minute probe
-        if: always()
+      - name: Measure reads and writes on persistent connections
         run: |
-          load=(python -Bu benchmarks/store_arrivals.py --compiler target/release/csxx.exe --rate 1200 --seconds 120 --clients 32 --slots 64 --workers 4 --backlog 1200 --sqlite-tail --allow-drops)
-          "${load[@]}" --output target/results/extended.json
-          "${load[@]}" --verify target/results/extended.json
+          for clients in 8 32; do
+            records=1024
+            slots=32
+            if [[ "$clients" == 32 ]]; then records=3072; slots=64; fi
+            pairs=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail)
+            path="target/results/paired-$clients.json"
+            "${pairs[@]}" --clients "$clients" --workers 4 --slots "$slots" --records "$records" --rounds 12 --sqlite-samples 2 --output "$path"
+            "${pairs[@]}" --verify "$path" --write-summary >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: verified-${{ matrix.order }}
+          name: memory-${{ matrix.order }}
           path: target/results/
           if-no-files-found: error
-      - name: Flag incomplete or over-budget diagnostic loads
+      - name: Flag incomplete trials and reject promotions
         run: |
           python - <<'PY'
           import json,pathlib
-          files=[p for p in pathlib.Path("target/results").glob("*.json") if len(p.suffixes)==1]
-          assert len(files)==19
+          files=list(pathlib.Path("target/results").glob("*-*-*.json"))
+          assert len(files)==16
           for path in files:
               d=json.loads(path.read_bytes())
-              if d["summary"]["dropped"]:
-                  print(f"::warning::{path.name} incomplete, dropped {d['summary']['dropped']}")
-              elif d["summary"]["scheduled"]["p999_ms"] > 150:
-                  print(f"::warning::{path.name} above 150 ms P99.9")
+              if not d["complete"]:
+                  print(f"::warning::{path.name} incomplete, dropped {d['summary']['dropped']}. Do not promote.")
           PY

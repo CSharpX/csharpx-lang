@@ -237,6 +237,8 @@ static class Notes
             db.BusyTimeoutMilliseconds = 1000;
             db.CacheStatements = true;
             var results = new long[16];
+            // Owned by this writer. Execute binds synchronously before returning.
+            var insert = new string[1];
             var window = new CommitWindow();
             while (true)
             {
@@ -263,7 +265,7 @@ static class Notes
                 {
                     if (!db.IsOpen) db.Open();
                     db.Execute("BEGIN IMMEDIATE");
-                    results[0] = Change(db, id, text, version);
+                    results[0] = Change(db, id, text, version, insert);
                     if (results[0] == -2)
                     {
                         db.Execute("ROLLBACK");
@@ -280,7 +282,7 @@ static class Notes
                             commands.TryRead(out text);
                             commands.TryRead(out version);
                             count++;
-                            results[count - 1] = IsolatedChange(db, id, text, version);
+                            results[count - 1] = IsolatedChange(db, id, text, version, insert);
                             if (results[count - 1] > 0) changed = true;
                         }
                         long start = Stopwatch.GetTimestamp();
@@ -320,11 +322,11 @@ static class Notes
 
     // Preserve earlier successes if a later statement fails. Losing the
     // transaction itself also loses this savepoint and fails the group.
-    private static long IsolatedChange(SqliteConnection db, string id, string text, string version)
+    private static long IsolatedChange(SqliteConnection db, string id, string text, string version, string[] insert)
     {
         db.Execute("SAVEPOINT item");
         long result;
-        try { result = Change(db, id, text, version); }
+        try { result = Change(db, id, text, version, insert); }
         catch (SqliteException error) { result = -2; }
         if (result == -2) db.Execute("ROLLBACK TO item");
         db.Execute("RELEASE item");
@@ -334,14 +336,19 @@ static class Notes
     // Null id creates a note. Null text deletes an existing note.
     // Reply with a new row ID or 1 for success, 0 for a missing note,
     // -1 for a revision conflict. ProcessAsync maps storage faults to -2.
-    private static long Change(SqliteConnection db, string id, string text, string version)
+    private static long Change(SqliteConnection db, string id, string text, string version, string[] insert)
     {
         if (id == null)
         {
-            // An ignored insert leaves the connection's previous row ID intact.
-            if (db.Execute("INSERT INTO notes(text) VALUES (?)", new string[] { text }) != 1)
-                return -2;
-            return db.LastInsertRowId;
+            insert[0] = text;
+            try
+            {
+                // An ignored insert leaves the connection's previous row ID intact.
+                if (db.Execute("INSERT INTO notes(text) VALUES (?)", insert) != 1)
+                    return -2;
+                return db.LastInsertRowId;
+            }
+            finally { insert[0] = null; }
         }
         int changed;
         if (text == null)

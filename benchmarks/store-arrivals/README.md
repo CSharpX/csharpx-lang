@@ -6,6 +6,16 @@ workload](../../docs/latency.md), a previous response never determines the
 next arrival time. It measures the cost of persistent inserts into a growing
 table. It does not measure updates, deletes or a mixed backend workload.
 
+## Diagnose a slow trial
+
+- [Reconstruct the waiting queue and in-flight requests](analysis.md) from
+  the original schedule, including the worst rolling three seconds.
+- [Repeat the same native binary](series.md) to estimate host variance and
+  compare a single change in database placement, clients or workers.
+- [Calibrate the clients](client.md) or record dequeue, validation and reconnect events.
+- [Trace the writer](writer.md) in a private build and [align its phases](phases.md)
+  with the client timeline. Keep diagnostic runs separate from acceptance.
+
 ## Run
 
 Use Python 3.11 or newer on Windows for high-resolution sleeps. Run from

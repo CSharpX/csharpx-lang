@@ -1,0 +1,132 @@
+{
+  "commit": "1f771df7efae551c459c338e80db0168b87973bb",
+  "run_id": 49889852849,
+  "artifact_id": 17044073238,
+  "archive_sha256": "45d94deb156a94573052e3a9892502a980d62e743de84273003d63e4af384d1f",
+  "trials": {
+    "baseline-1-1200.json": {
+      "sha256": "0e244c9b8dfbd5764c927a116bbc33e0e2aeed4af29ac6544b33fcd7e8e1b917",
+      "scheduled99": 86.391167,
+      "scheduled999": 116.428534,
+      "pickup99": 53.5746,
+      "dispatch99": 53.938767,
+      "issued99": 50.7922,
+      "over100": 109,
+      "over500": 0,
+      "peak": 115,
+      "peak_ns": 14031221200,
+      "peak_counts": [
+        16838,
+        16723,
+        16691
+      ],
+      "above_120_ns": 0,
+      "above_600_ns": 0,
+      "first_clear_ns": 83420200,
+      "recovery_ns": null,
+      "reference_counts": [
+        3600,
+        3601,
+        3599
+      ],
+      "reference_inflight": 11.744638466666666,
+      "reference_commit_ns": 25266900,
+      "reference_size16": 0,
+      "timed_commits": 2380,
+      "worst_3s": 3466
+    },
+    "baseline-2-1200.json": {
+      "sha256": "be70df0415f473414b1cb79492e748c32dce0cb6a73311111b24f63ae2766e9e",
+      "scheduled99": 31.655367,
+      "scheduled999": 42.0441,
+      "pickup99": 4.7351,
+      "dispatch99": 5.2236,
+      "issued99": 28.455,
+      "over100": 0,
+      "over500": 0,
+      "peak": 25,
+      "peak_ns": 2399450500,
+      "peak_counts": [
+        2880,
+        2855,
+        2823
+      ],
+      "above_120_ns": 0,
+      "above_600_ns": 0,
+      "first_clear_ns": 26712000,
+      "recovery_ns": null,
+      "reference_counts": [
+        3600,
+        3579,
+        3556
+      ],
+      "reference_inflight": 10.987362966666666,
+      "reference_commit_ns": 113608300,
+      "reference_size16": 2,
+      "timed_commits": 2689,
+      "worst_3s": 3556
+    },
+    "candidate-1-1200.json": {
+      "sha256": "f05176ab47bdc281b38d14c46875dfd18a5a64386a18d9a0d672e1bd5fcdbadd",
+      "scheduled99": 636.2321,
+      "scheduled999": 667.384867,
+      "pickup99": 609.0329,
+      "dispatch99": 609.499034,
+      "issued99": 59.7488,
+      "over100": 4083,
+      "over500": 1592,
+      "peak": 782,
+      "peak_ns": 7777256300,
+      "peak_counts": [
+        9333,
+        8551,
+        8519
+      ],
+      "above_120_ns": 3115287400,
+      "above_600_ns": 878173900,
+      "first_clear_ns": 585242300,
+      "recovery_ns": 579170900,
+      "reference_counts": [
+        3598,
+        2957,
+        2957
+      ],
+      "reference_inflight": 31.9779854,
+      "reference_commit_ns": 706832100,
+      "reference_size16": 22,
+      "timed_commits": 1927,
+      "worst_3s": 2880
+    },
+    "candidate-2-1200.json": {
+      "sha256": "8f8a732ebde511e7629c7b66e5e7f9cac5f333cb4cfc0db38b0599bac0d16da0",
+      "scheduled99": 27.259367,
+      "scheduled999": 39.5103,
+      "pickup99": 0.5215,
+      "dispatch99": 1.540234,
+      "issued99": 26.1385,
+      "over100": 0,
+      "over500": 0,
+      "peak": 21,
+      "peak_ns": 2873643900,
+      "peak_counts": [
+        3449,
+        3428,
+        3396
+      ],
+      "above_120_ns": 0,
+      "above_600_ns": 0,
+      "first_clear_ns": 9008900,
+      "recovery_ns": null,
+      "reference_counts": [
+        3600,
+        3600,
+        3602
+      ],
+      "reference_inflight": 11.901200066666666,
+      "reference_commit_ns": 92596500,
+      "reference_size16": 1,
+      "timed_commits": 2260,
+      "worst_3s": 3558
+    }
+  }
+}

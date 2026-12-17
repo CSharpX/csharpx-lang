@@ -471,6 +471,15 @@ durability checks separate.
 
 ## Investigating a slow window
 
+For the [fixed-rate POST workload](../benchmarks/store-arrivals/README.md),
+use [timestamp replay](../benchmarks/store-arrivals/analysis.md) to separate
+late releases, dispatch delays and HTTP time before interpreting COMMIT
+outliers. The [single-binary series](../benchmarks/store-arrivals/series.md)
+isolates placement and client capacity. The [writer phase view](../benchmarks/store-arrivals/phases.md)
+shows how much of a slow window overlaps COMMIT, optional waiting and
+reply publication. These tools have separate inputs from the mixed,
+paced backend workload below.
+
 Open the `backend-soak-windows-2025` artifact. In PowerShell, inspect the
 largest request delays in each GC mode.
 

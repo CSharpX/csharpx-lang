@@ -174,6 +174,11 @@ jobs:
           "$python" -B benchmarks/test_backend_soak.py
           "$python" -B benchmarks/test_store_compare.py
           "$python" -B benchmarks/test_store_arrivals.py
+          "$python" -B benchmarks/test_analyze_store_tail.py
+          "$python" -B benchmarks/test_store_series.py
+          "$python" -B benchmarks/test_store_client_probe.py
+          "$python" -B benchmarks/test_store_writer_probe.py
+          "$python" -B benchmarks/test_store_phases.py
           duration=(--smoke)
           if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
           "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --sqlite-tail --summary \
@@ -285,6 +290,22 @@ jobs:
           compiler=target/release/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
           "$python" -B benchmarks/test_store_location.py --compiler "$compiler"
+      - name: Replay repeated arrivals, writer phases and interrupted requests
+        run: |
+          python=python3
+          compiler=target/release/csxx
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          "$python" -B benchmarks/test_store_recovery.py --compiler "$compiler"
+          series=("$python" -B benchmarks/store_series.py --compiler "$compiler" --mode smoke)
+          "${series[@]}" --output target/repeated
+          "${series[@]}" --verify target/repeated
+          "$python" -B benchmarks/analyze_store_tail.py target/repeated --pool --output target/repeated-tail.json
+          probe=("$python" -B benchmarks/store_writer_probe.py --compiler "$compiler" --rate 64 --seconds 2
+                 --clients 8 --slots 16 --workers 4 --backlog 128 --client-sidecar target/probe.client.json)
+          "${probe[@]}" --output target/probe.json
+          "${probe[@]}" --verify target/probe.json
+          "$python" -B benchmarks/analyze_store_tail.py target/probe.json --output target/probe-tail.json
+          "$python" -B benchmarks/store_phases.py target/probe.json --output target/probe-phases.json
       - name: Compare incremental builds with clean builds after every edit
         run: |
           python=python3

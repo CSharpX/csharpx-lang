@@ -27,6 +27,9 @@ from store_compare import distribution
 
 NS = 1_000_000_000
 FLAGS = ["--release", "--no-cache"]
+# Preserve offline replay for the pre-series schema 1 driver at 1f771df.
+# It used the same scheduler, validation, input and dependency digests.
+LEGACY_RUNNER = "ddeb6ebed0743ce112120845c389925620d74a0cc542ad18e9dd95a281f68e0f"
 GATES = {"max_p99_ms": ("scheduled", "p99_ms"), "max_p999_ms": ("scheduled", "p999_ms"),
          "max_dispatch_p99_ms": ("dispatch_lag", "p99_ms")}
 
@@ -249,7 +252,8 @@ def verify(report, project, compiler=None, *, require_checkpoint=False, database
             "replay", "Checkpoint verification requires a traced maintenance run")
     rows = [Row(*r) for r in report["rows"]]
     require(report["schema"] == 1 and report["flags"] == FLAGS and report["columns"] == list(Row._fields)
-            and report["runner_sha256"] == digest(Path(__file__)) and report["drivers_sha256"] == dependencies() and
+            and report["runner_sha256"] in (digest(Path(__file__)), LEGACY_RUNNER)
+            and report["drivers_sha256"] == dependencies() and
             report["sources_sha256"] == {k: digest(v) for k, v in sources(project).items()} and
             report["input_sha256"] == inputs(len(rows)) and
             all(re.fullmatch(r"[a-f0-9]{64}", report[k]) for k in ("compiler_sha256", "binary_sha256")) and
@@ -277,7 +281,11 @@ def verify(report, project, compiler=None, *, require_checkpoint=False, database
 
 
 def measure(args, work, report, database_root):
-    config = report["settings"]
+    exe = build_application(args, work, report)
+    run_application(args, work, report, database_root, exe)
+
+
+def build_application(args, work, report):
     paths = sources(args.project)
     for name, path in paths.items():
         (work / name).parent.mkdir(exist_ok=True)
@@ -287,8 +295,14 @@ def measure(args, work, report, database_root):
                   compiler=subprocess.check_output([args.compiler, "--version"], text=True, timeout=20).strip())
     subprocess.run([args.compiler, "build", work / "StoreApi", *FLAGS], cwd=work, check=True, timeout=120)
     exe = work / "StoreApi/bin/Release" / ("StoreApi" + backend.EXE)
+    report["binary_sha256"] = digest(exe)
+    return exe
+
+
+def run_application(args, work, report, database_root, exe):
+    config = report["settings"]
     bodies = [payload(i) for i in range(args.rate * args.seconds)]
-    report.update(binary_sha256=digest(exe), input_sha256=inputs(len(bodies)))
+    report.update(input_sha256=inputs(len(bodies)))
     db = database_root / "notes.db"
     trace = backend.SqliteTrace() if args.sqlite_tail else None
     budget = args.clients + len(bodies) + 1

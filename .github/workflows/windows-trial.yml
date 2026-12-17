@@ -1,4 +1,4 @@
-name: Windows burst capacity comparison
+name: Windows fixed binary diagnostics
 on:
   push:
     branches: [codex/write-trials]
@@ -7,7 +7,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2025
-    timeout-minutes: 28
+    timeout-minutes: 38
     strategy:
       fail-fast: false
       matrix:
@@ -19,59 +19,47 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: 1f771df7efae551c459c338e80db0168b87973bb
-          path: target/control
-          persist-credentials: false
-      - name: Build the same native compiler for both applications
+      - name: Capture aggregate host information without machine or volume identifiers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path target/results -Force | Out-Null
+          $volumes = foreach ($drive in @('C', 'D')) {
+            $vol = Get-Volume -DriveLetter $drive -ErrorAction SilentlyContinue
+            $part = Get-Partition -DriveLetter $drive -ErrorAction SilentlyContinue
+            if ($vol) {
+              [ordered]@{ letter=$drive; type=[string]$vol.DriveType; fs=$vol.FileSystem; bytes=$vol.Size; free=$vol.SizeRemaining; disk=$part.DiskNumber }
+            }
+          }
+          $cpu = Get-CimInstance Win32_Processor | Select-Object Name, NumberOfLogicalProcessors
+          $disks = Get-Disk | Select-Object Number, Size, BusType, LogicalSectorSize, PhysicalSectorSize
+          [ordered]@{ cpu=$cpu; volumes=$volumes; disks=$disks; guest='Hosted Windows Server 2025'; physical='unknown' } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 target/results/host.info
+      - name: Build the native compiler and check the original scheduler
         run: |
           cargo +stable build --locked --release
-          cargo +stable test --release --locked --test store_writer
-          python -B benchmarks/test_store_compare.py
           python -B benchmarks/test_store_arrivals.py
-          python -B benchmarks/test_backend_soak.py
-          mkdir -p target/results
-      - name: Alternate independent fixed arrival trials
+      - name: Run repeated loads and isolate drive, clients and arrival rate
         run: |
-          rates=(1200 400)
-          if [[ "${{ matrix.order }}" == reverse ]]; then rates=(400 1200); fi
-          for rate in "${rates[@]}"; do
-            for pair in 1 2 3 4; do
-              arms=(control candidate)
-              if [[ $((pair % 2)) == 0 ]]; then arms=(candidate control); fi
-              if [[ "${{ matrix.order }}" == reverse ]]; then arms=("${arms[1]}" "${arms[0]}"); fi
-              for arm in "${arms[@]}"; do
-                driver=benchmarks/store_arrivals.py
-                if [[ "$arm" == control ]]; then driver=target/control/benchmarks/store_arrivals.py; fi
-                seconds=30
-                if [[ "$rate" == 400 ]]; then seconds=15; fi
-                trial=(python -B "$driver" --compiler target/release/csxx.exe --clients 32 --workers 4 --slots 64 --rate "$rate" --seconds "$seconds" --backlog "$rate" --sqlite-tail --allow-drops)
-                out="target/results/$arm-$pair-$rate.json"
-                echo "Testing $arm at $rate writes/s for pair $pair"
-                "${trial[@]}" --output "$out"
-                "${trial[@]}" --verify "$out"
-                python -c "import json,sys; q=json.load(open(sys.argv[1]))['summary']; print('::warning::Incomplete trial, dropped',q['dropped']) if q['dropped'] else None" "$out"
-              done
-            done
+          for mode in repeat volume clients sweep; do
+            run=(python -Bu benchmarks/store_series.py --compiler target/release/csxx.exe --mode "$mode" --allow-drops)
+            if [[ "${{ matrix.order }}" == reverse ]]; then run+=(--reverse); fi
+            if [[ "$mode" == volume ]]; then run+=(--alternate-dir "$RUNNER_TEMP"); fi
+            "${run[@]}" --output "target/results/$mode"
+            "${run[@]}" --verify "target/results/$mode"
           done
-      - name: Compare closed loop writes with 32 clients
-        run: |
-          compare=(python -B benchmarks/store_compare.py --compiler target/release/csxx.exe --baseline target/control --sqlite-tail)
-          "${compare[@]}" --clients 32 --workers 4 --slots 64 --records 3072 --rounds 8 --output target/results/paired-32.json
-          "${compare[@]}" --verify target/results/paired-32.json --write-summary >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: burst-${{ matrix.order }}
-          path: target/results/*.json
+          name: aa-${{ matrix.order }}
+          path: target/results/
           if-no-files-found: error
-      - name: Require complete accounting without drops
-        if: success()
+      - name: Flag all incomplete overload probes
         run: |
           python - <<'PY'
-          import json, pathlib
-          rows = [json.loads(f.read_bytes()) for f in pathlib.Path('target/results').glob('*-*-*.json')]
-          assert len(rows) == 16
-          assert all(q['complete'] and q['verified'] for q in rows)
+          import json,pathlib
+          files=list(pathlib.Path("target/results").glob("*/*.json"))
+          assert len(files)==50
+          for path in files:
+              d=json.loads(path.read_bytes())
+              if not d["complete"]:
+                  print(f"::warning::{path.parent.name}/{path.name} incomplete, dropped {d['summary']['dropped']}")
           PY

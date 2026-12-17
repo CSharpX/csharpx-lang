@@ -122,8 +122,7 @@ class TestStoreCompare(unittest.TestCase):
         self.assertEqual(summary["writes_per_commit"], 6)
         self.assertEqual(summary["commits"], 12)
         self.assertEqual(summary["mean_commit_ms"], 0.00001)
-        self.assertEqual(compare.sqlite_summary([sql(12, 2)], 12)['writes_per_commit'], 18)
-        for invalid in (sql(12, 1), sql(11, 3), dict(sql(12, 3), begin=histogram(4)),
+        for invalid in (sql(12, 2), sql(11, 3), dict(sql(12, 3), begin=histogram(4)),
                         dict(sql(12, 3), control=histogram(67))):
             with self.assertRaisesRegex(ValueError, "statement counts"):
                 compare.sqlite_summary([invalid], 12)
@@ -159,7 +158,7 @@ class TestStoreCompare(unittest.TestCase):
         changed = deepcopy(raw)
         changed["sql"]["groups"].pop("checkpoint")
         self.assertEqual(replay(changed)["sqlite_tail"]["peak_and_slow_writes"][-1]["retained_overlap_ns"], 0)
-        changed["sql"]["groups"]["commit"]["slowest"][0][3] = 33
+        changed["sql"]["groups"]["commit"]["slowest"][0][3] = 17
         with self.assertRaisesRegex(compare.backend_soak.Failure, "writer transactions"):
             replay(changed)
         changed["sql"]["groups"]["commit"]["slowest"][0][3] = 2

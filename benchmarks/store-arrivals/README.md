@@ -8,6 +8,8 @@ table. It does not measure updates, deletes or a mixed backend workload.
 
 ## Diagnose a slow trial
 
+- [Run ArrivalAudit](../../examples/ArrivalAudit/README.md) to summarize one
+  or more verified trials with a native CSharpX program.
 - [Reconstruct the waiting queue and in-flight requests](analysis.md) from
   the original schedule, including the worst rolling three seconds.
 - [Repeat the same native binary](series.md) to estimate host variance and

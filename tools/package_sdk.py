@@ -149,6 +149,8 @@ and prints a combined stock change of 18. The third awaits two timers and
 prints `done 42`, even with `CSXX_WORKERS` set to `1`.
 The fourth combines [enums](docs/enums.md), [generic inference](docs/generic-inference.md)
 and [delegates and LINQ](docs/functions.md) to total request timings.
+[ArrivalAudit](examples/ArrivalAudit/README.md) checks fixed-rate StoreApi
+reports and prints scheduled latency and queue statistics as JSON.
 [Probe](examples/Probe/README.md) summarizes offline data by default.
 Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 [ResilientBatch](examples/ResilientBatch/README.md) handles

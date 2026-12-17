@@ -114,6 +114,22 @@ def verify(root):
     run("run", "examples/StockLedger", "--release", "--", "--summary", "5",
         expected="West opened with 12 on hand and 0 reserved.\n"
                  "SKU M8    On hand   17 Reserved    7 Available   10\n")
+    trial = root.parent / "Small trial.json"
+    trial.write_text(json.dumps({
+        "schema": 1, "complete": True, "verified": True,
+        "settings": {"clients": 1, "seconds": 1, "rate": 2},
+        "columns": ["due_ns", "release_ns", "issue_ns", "end_ns", "client", "result", "note_id"],
+        "rows": [[0, 0, 0, 500000010, 0, "ok", 2],
+                 [500000000, 500000000, 500000011, 500000020, 0, "ok", 3]],
+    }), encoding="utf-8")
+    audit = json.loads(run("run", "examples/ArrivalAudit", "--release", "--", str(trial)))
+    if audit != {
+        "Count": 2, "Rate": 2, "P99Ns": 500000010, "P999Ns": 500000010,
+        "DispatchP99Ns": 11, "Peak": 1, "PeakNs": 500000000, "InFlightAtPeak": 1,
+        "MaxReleaseGapNs": 500000000, "MaxIssueGapNs": 500000011, "MaxReplyGapNs": 10,
+        "LongestCommitNs": 0, "CommitBatch": 0, "CommitEndNs": 0,
+    }:
+        raise SystemExit(f"Unexpected arrival audit {audit!r}")
     run("test", "examples/Measure/Geometry",
         expected="PASS Geometry.TestDistance\nPASS Geometry.TestOrigin\n")
     report = root / "distance \u2605.txt"

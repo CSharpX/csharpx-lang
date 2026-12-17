@@ -1,0 +1,193 @@
+using System;
+using System.IO;
+using System.Text.Json;
+
+if (args.Length == 0)
+{
+    Console.Error.WriteLine("Usage: ArrivalAudit report.json [more.json ...]");
+    return 2;
+}
+
+foreach (string path in args)
+{
+    try
+    {
+        var sample = Audit.Read(await File.ReadAllTextAsync(path));
+        Console.WriteLine(JsonSerializer.Serialize(sample));
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(path + " - " + error.Message);
+        return 2;
+    }
+}
+return 0;
+
+record Sample(int Count, int Rate, long P99Ns, long P999Ns, long DispatchP99Ns,
+              int Peak, long PeakNs, int InFlightAtPeak, long MaxReleaseGapNs,
+              long MaxIssueGapNs, long MaxReplyGapNs,
+              long LongestCommitNs, int CommitBatch, long CommitEndNs);
+
+static class Audit
+{
+    public static Sample Read(string source)
+    {
+        var report = JsonDocument.Parse(source).RootElement;
+        if (report.GetProperty("schema").GetInt32() != 1 ||
+            !report.GetProperty("verified").GetBoolean() ||
+            !report.GetProperty("complete").GetBoolean())
+            throw new JsonException("Expected a complete, verified schema 1 trial.");
+        var settings = report.GetProperty("settings");
+        int rate = settings.GetProperty("rate").GetInt32();
+        int seconds = settings.GetProperty("seconds").GetInt32();
+        int clients = settings.GetProperty("clients").GetInt32();
+        if (rate < 1 || rate > 50000 || seconds < 1 || seconds > 3600 ||
+            clients < 1 || clients > 128 || rate * seconds > 250000)
+            throw new JsonException("Invalid trial dimensions.");
+        int n = rate * seconds;
+        var rows = report.GetProperty("rows");
+        var columns = report.GetProperty("columns");
+        string[] names = { "due_ns", "release_ns", "issue_ns", "end_ns", "client", "result", "note_id" };
+        if (columns.GetArrayLength() != names.Length || rows.GetArrayLength() != n)
+            throw new JsonException("Incomplete trial or unexpected columns.");
+        for (int k = 0; k < names.Length; k++)
+            if (columns[k].GetString() != names[k])
+                throw new JsonException("Unexpected column order.");
+
+        var seen = new bool[n];
+        var previous = new long[clients];
+        var releases = new long[n];
+        var issues = new long[n];
+        var replies = new long[n];
+        var scheduled = new long[n];
+        var dispatch = new long[n];
+        int i = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.GetArrayLength() != 7 || row[5].GetString() != "ok")
+                throw new JsonException($"Missing reply at row {i}.");
+            long due = row[0].GetInt64();
+            long release = row[1].GetInt64();
+            long issue = row[2].GetInt64();
+            long end = row[3].GetInt64();
+            int client = row[4].GetInt32();
+            int id = row[6].GetInt32();
+            if (due != i * 1000000000L / rate || release < due ||
+                (i > 0 && release < releases[i - 1]) || issue < release || end < issue ||
+                client < 0 || client >= clients || previous[client] > issue)
+                throw new JsonException($"Invalid timing at row {i}.");
+            if (id <= clients || id > n + clients || seen[id - clients - 1])
+                throw new JsonException($"Invalid acknowledgment at row {i}.");
+            seen[id - clients - 1] = true;
+            previous[client] = end;
+            releases[i] = release;
+            issues[i] = issue;
+            replies[i] = end;
+            scheduled[i] = end - due;
+            dispatch[i] = issue - due;
+            i++;
+        }
+
+        // Release order follows the schedule. Clients can issue out of order.
+        Sort(issues);
+        Sort(replies);
+        Sort(scheduled);
+        Sort(dispatch);
+        int peak = 0;
+        long peakAt = 0;
+        int inFlight = 0;
+        int completed = 0;
+        int issued = 0;
+        int released = 0;
+        while (released < n)
+        {
+            long at = releases[released];
+            // All events at the same instant contribute to a single state.
+            while (released < n && releases[released] == at) released++;
+            while (issued < n && issues[issued] <= at) issued++;
+            if (released - issued > peak)
+            {
+                peak = released - issued;
+                peakAt = at;
+                while (completed < n && replies[completed] <= at) completed++;
+                inFlight = issued - completed;
+            }
+        }
+
+        long longest = 0;
+        long commitEnd = 0;
+        int batch = 0;
+        if (report.TryGetProperty("sqlite_trace", out var trace))
+        {
+            long epoch = report.GetProperty("epoch_ns").GetInt64();
+            if (epoch < 0) throw new JsonException("Invalid trial clock.");
+            var records = trace.GetProperty("groups").GetProperty("commit").GetProperty("slowest");
+            foreach (var sample in records.EnumerateArray())
+            {
+                if (sample.GetArrayLength() != 4)
+                    throw new JsonException("Invalid COMMIT sample.");
+                long start = sample[0].GetInt64();
+                long elapsed = sample[1].GetInt64();
+                long begin = sample[2].GetInt64();
+                int count = sample[3].GetInt32();
+                if (begin < 0 || begin > start || elapsed < 0 || count < 1 || count > 16)
+                    throw new JsonException("Invalid COMMIT interval or batch.");
+                long end = checked(start + elapsed);
+                if (end <= epoch) continue;
+                if (begin < epoch || end - epoch > replies[n - 1])
+                    throw new JsonException("COMMIT outside the measured trial.");
+                if (elapsed > longest || batch == 0)
+                {
+                    longest = elapsed;
+                    batch = count;
+                    commitEnd = end - epoch;
+                }
+            }
+        }
+        // The nearest-rank index is ceil(p * n) - 1.
+        int p99 = n - 1 - n / 100;
+        int p999 = n - 1 - n / 1000;
+        return new Sample(n, rate, scheduled[p99], scheduled[p999], dispatch[p99],
+                          peak, peakAt, inFlight, Gap(releases), Gap(issues), Gap(replies),
+                          longest, batch, commitEnd);
+    }
+
+    private static long Gap(long[] values)
+    {
+        long gap = 0;
+        for (int i = 1; i < values.Length; i++)
+        {
+            long delta = values[i] - values[i - 1];
+            if (delta > gap) gap = delta;
+        }
+        return gap;
+    }
+
+    // Heap sort uses bounded stack space even for almost sorted clock readings.
+    private static void Sort(long[] values)
+    {
+        for (int i = values.Length / 2 - 1; i >= 0; i--)
+            Sift(values, i, values.Length);
+        for (int end = values.Length - 1; end > 0; end--)
+        {
+            long top = values[0];
+            values[0] = values[end];
+            values[end] = top;
+            Sift(values, 0, end);
+        }
+    }
+
+    private static void Sift(long[] values, int parent, int length)
+    {
+        while (parent < length / 2)
+        {
+            int child = parent * 2 + 1;
+            if (child + 1 < length && values[child + 1] > values[child]) child++;
+            if (values[parent] >= values[child]) return;
+            long top = values[parent];
+            values[parent] = values[child];
+            values[child] = top;
+            parent = child;
+        }
+    }
+}

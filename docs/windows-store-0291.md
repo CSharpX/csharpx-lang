@@ -147,6 +147,12 @@ completed writes by actual completion time.
 
 ### What happened near the peaks
 
+Replaying the raw reports with [ArrivalAudit](../examples/ArrivalAudit/README.md)
+reproduced the scheduled percentiles and queue peaks. All seven high-rate
+misses had 32 requests in flight at the first queue maximum. The nine
+passing trials had at most eight. This separates two observed queue states
+on this machine. The counts alone cannot identify which operation stalled.
+
 For the seven high-rate misses and the largest low-rate queue, compare
 the longest recorded SQLite COMMIT with the peak. The gap is the time
 of the peak minus the end of that call. The completion column counts

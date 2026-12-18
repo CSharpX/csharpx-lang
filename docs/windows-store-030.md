@@ -131,6 +131,91 @@ All eight ranks met it in the second. CI warns about hosted performance
 misses and fails on invalid evidence. Inspect the actual comparisons
 before drawing conclusions about performance.
 
+## Rate-sensitive writer follow-up
+
+C is the [rate-sensitive policy](../benchmarks/store-arrivals/append-window/README.md).
+It can request 6 ms before opening an insert transaction after a sustained
+rate of at least 900 completed appends/s. It stops requesting waits after
+a conditional change. The experiment used the same physical volume,
+driver, compiler, synchronization and group size as A/B. The first
+[fixed period](../benchmarks/store-arrivals/paired.md) used the same
+file labels A and B, with B now identifying C. Keep these samples separate
+from the earlier two periods.
+
+All 1,344,000 writes completed without drops or faults. All traces,
+persisted rows and integrity checks passed. **C failed three of four
+high-rate trials in the first period.** The second period was omitted
+because a single miss already disqualifies a candidate. This is a
+partial comparison. Repeating the same protocol with different starting
+conditions could change the magnitudes.
+
+| Writes/s | Arm | P99 (ms) | P99.9 (ms) | Peak pending | COMMITs | Longest COMMIT (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,200 | A | 8.9836 | 96.0661 | 237 | 166,393 | 213.4489 |
+| 1,200 | C | 15.8304 | 152.8867 | 310 | 53,049 | 266.8361 |
+| 400 | A | 9.1980 | 100.4959 | 83 | 79,570 | 284.1712 |
+| 400 | C | 9.6708 | 200.6377 | 90 | 80,483 | 300.0179 |
+
+C exceeded the queue limit in trials 03, 05 and 08. Scheduled P99.9
+was 213.65 ms in trial 05 and 235.83 ms in trial 08. The longest COMMIT
+in trial 05 took 92.80 ms, while maximum dispatch lag was 257.98 ms.
+These extrema need not describe the same request. The evidence does
+not support attributing every slow response to one long COMMIT.
+C also missed the 400/s P99.9 guard by increasing the pooled value
+99.65% relative to this period's A.
+
+### Direct synchronization counts
+
+Four separate [VFS captures](../benchmarks/store-arrivals/sync-counts.md)
+ran for 120 seconds at 1,200/s in ACCA order. The driver verified 144,000
+inserts in each run. Warmups are excluded. The longest WAL time is the
+largest sum of WAL sync intervals within one COMMIT.
+
+| Trial | COMMITs | WAL sync calls | Database sync calls | Longest WAL time (ms) | Scheduled P99.9 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 40,712 | 40,882 | 85 | 6.8730 | 32.5144 |
+| C1 | 13,123 | 13,183 | 30 | 11.1643 | 39.3683 |
+| C2 | 13,166 | 13,226 | 30 | 6.4247 | 41.5961 |
+| A2 | 42,123 | 42,297 | 87 | 308.4639 | 223.5900 |
+
+C reduced the number of observed WAL sync calls from 83,179 to 26,409
+for 288,000 measured writes per arm (68.25%). The two A trials show why
+sync count alone is insufficient to predict a rare stall. Timings with
+the probe are excluded from the fixed-rate verdict.
+
+### Mixed controls
+
+Every comparison used the same 12-pair protocol at each client count.
+The historical control took the immediate writer and Program from
+`345729d` with the current routing library. To hold durability fixed,
+it copied A's `RequireSync` and `OpenWorker`, called `RequireSync(anchor)`
+after selecting WAL and used `OpenWorker` on every worker open. This
+differs from the original hosted control. A/A separately compared two
+builds of identical sources.
+
+| Comparison | 8 clients, write P99.9 (ms) | 32 clients, write P99.9 (ms) | Misses across eight GET and write ranks |
+| --- | --- | --- | --- |
+| Historical → A, first | 10.1902 → 10.5858 | 11.1224 → 11.8331 | None |
+| Historical → A, second | 9.7253 → 9.8012 | 11.7526 → 11.4305 | None |
+| A → A | 10.4414 → 9.3222 | 11.1206 → 12.4702 | 8-client GET P99 and P99.9, 32-client write P99.9 |
+| A → C, first | 9.3944 → 10.1393 | 11.8129 → 11.8073 | 8-client GET P99.9 (+13.93%) |
+| A → C, second | 10.8851 → 10.8672 | 13.1921 → 12.9232 | None |
+
+The default met both comparisons against the historical control on this
+volume. The identical-source comparison exceeded the 10% budget on three
+ranks. Leave the limits intact. C passed both 120-second paced recovery
+checks with 79,200 measured requests per GC mode, a sampled WAL peak of
+4,124,152 bytes and no sampled handle growth. Retain both policies only
+as experiments.
+
+The [hosted diagnostic](https://github.com/CSharpX/csharpx-lang/actions/runs/50363845838)
+recorded eight-client write P99.9 of 17.5467 and 8.6254 ms in a same-source
+comparison. The first A/C pair set reduced that rank by 24.99% while the
+second increased it by 94.06%. The [corresponding regular CI run](https://github.com/CSharpX/csharpx-lang/actions/runs/50363807539)
+passed its correctness checks but flagged eight-client GET P99 (+30.06%)
+and P99.9 (+22.79%) against the unmodified historical application.
+No reproducible resolution of the Windows tail regression is established.
+
 ## Capture identifiers
 
 SHA-256 hashes identify the private reports. The files contain raw request
@@ -147,3 +232,13 @@ timings and remain outside the SDK.
 | CRUD period 1 | `7df7e6c3b9968f750cbfe89e51c277dd61c089127f36a7c9b50d36a897c78c61` |
 | CRUD period 2 | `9f12a8aab11d91468421d74f9bb3d58152080366c89357bc8a489e9f80f5b87e` |
 | Recovery | `5681cdda8f47a7135c139f3967b687fe9c6c97ea8ea6282600e32a97a342739a` |
+| Rate-sensitive Notes.csxx | `6ac4ba68f2bd349bb7244002bfba9a0329807603d9ca909504d9ab442fb7ffee` |
+| Historical control with explicit sync | `709e5dc42b51abc8f1ccd78e4b04bb2568d30f2f01efd5fefdd0b169bdf7d0d0` |
+| C fixed period 1 | `f6c92e670b735161872a5d951d3db5debc0c170cafddb9c2e90d48f41e529178` |
+| C mixed 1 | `f5dd4b4ab39a4e746e3e0202e0434534e30dae85a3e67f247d1bda0a3213342f` |
+| C mixed 2 | `3ec1da4fbb948a5a17c51c5369130e8c0e947a8f09858f48676ab2b285bfb0ba` |
+| Physical VFS captures | `338a9833cc76f051d75a518f61de629d4a45f206ea9d55bc09047a50926b9331` |
+| Same-source comparison | `0e5712584353f5eb776559f365600c87577f798a6c1cdab127763380a3a1ecfc` |
+| Historical comparison 1 | `73ced58f786d5394c0174e8ad973c738db56bc167e3877fe5e7bd9df53655c04` |
+| Historical comparison 2 | `8a41b3eac9dd674a6595bc663557467fbf029bc95b57d414fa63ba17f418ac6b` |
+| C recovery | `d7e915b64e79e1df16cbf6bd4bd07923a342c6465b7f14d35fa54db917ee28d7` |

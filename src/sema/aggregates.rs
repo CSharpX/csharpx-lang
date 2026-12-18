@@ -109,6 +109,14 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
 }
 
 impl Checker<'_> {
+    pub(super) fn record_struct(&self, ty: &Type) -> Option<ast::RecordStruct> {
+        if let Type::Struct(name) = ty {
+            self.layouts.get(name.as_str())?.record
+        } else {
+            None
+        }
+    }
+
     pub(super) fn validate_type(&self, loc: &Loc, ty: &Type) -> Result<()> {
         validate(loc, ty, self.layouts)
     }
@@ -223,21 +231,26 @@ impl Checker<'_> {
             );
             return self.construct_view(loc, ty, args);
         }
-        if stdlib::is_pair(name) {
+        let layout = self.layouts[name];
+        if layout.record.is_some() || stdlib::is_pair(name) {
             ensure!(
-                fields.is_empty(),
+                layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
             ensure!(
-                matches!(args.len(), 0 | 2),
-                "{loc}: error CSXX2008: KeyValuePair expects zero or two arguments"
+                args.is_empty() || args.len() == layout.fields.len(),
+                "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
+                layout.fields.len()
             );
-            let values = args
+            let mut values: Vec<_> = args
                 .iter()
-                .zip(&self.layouts[name].fields)
+                .zip(&layout.fields)
                 .enumerate()
                 .map(|(i, (arg, (_, field, _)))| Ok((i, self.value_as(arg, field.clone())?)))
                 .collect::<Result<_>>()?;
+            // Positional arguments run before initializer expressions, even
+            // if an initializer then replaces the corresponding property.
+            values.extend(self.struct_fields(&ty, fields)?);
             return Ok(Expr {
                 ty,
                 kind: E::Struct(None, values),
@@ -271,6 +284,54 @@ impl Checker<'_> {
             values.push((i, self.value_as(e, t)?));
         }
         Ok(values)
+    }
+
+    pub(super) fn record_text(
+        &mut self,
+        loc: &Loc,
+        layout: &Struct,
+        receiver: Expr,
+    ) -> Result<Expr> {
+        // A method call, index or other receiver must run just once. A typed
+        // local keeps the complete snapshot rooted while formatting allocates.
+        let slot = self.locals.len();
+        self.locals.push(receiver.ty.clone());
+        let text = |s: String| Expr {
+            ty: Type::String,
+            kind: E::String(s),
+        };
+        let name = layout.name.rsplit('.').next().unwrap();
+        let mut parts = vec![text(format!("{name} {{ "))];
+        for (index, (_, ty, name)) in layout.fields.iter().enumerate() {
+            let separator = if index == 0 { "" } else { ", " };
+            let field = Expr {
+                ty: ty.clone(),
+                kind: E::Field(Box::new(local(slot, receiver.ty.clone())), index),
+            };
+            parts.push(binary(
+                loc,
+                "+",
+                text(format!("{separator}{name} = ")),
+                field,
+            )?);
+        }
+        parts.push(text(
+            if layout.fields.is_empty() { "}" } else { " }" }.into(),
+        ));
+        // Avoid a deep expression tree for wide records.
+        while parts.len() > 1 {
+            let mut next = Vec::with_capacity(parts.len().div_ceil(2));
+            let mut input = parts.into_iter();
+            while let Some(left) = input.next() {
+                next.push(if let Some(right) = input.next() {
+                    binary(loc, "+", left, right)?
+                } else {
+                    left
+                });
+            }
+            parts = next;
+        }
+        Ok(choices::sequence(slot, receiver, parts.pop().unwrap()))
     }
 
     pub(super) fn array(
@@ -448,6 +509,11 @@ impl Checker<'_> {
             ensure!(
                 !matches!(&object.ty, Type::Struct(name) if stdlib::is_pair(name)),
                 "{}: error CSXX2017: KeyValuePair members are read-only",
+                expr.loc
+            );
+            ensure!(
+                self.record_struct(&object.ty) != Some(ast::RecordStruct::ReadOnly),
+                "{}: error CSXX2017: a readonly record struct property can only be set in an initializer",
                 expr.loc
             );
             base = object;

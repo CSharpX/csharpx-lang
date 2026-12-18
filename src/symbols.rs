@@ -71,11 +71,46 @@ pub fn print(project: &Project) -> Result<()> {
             for s in unit.structs {
                 let mut item = symbol(&s.name, "struct", "", &s.loc);
                 item["typeParams"] = json!(s.type_params);
+                let readonly = s.record == Some(crate::ast::RecordStruct::ReadOnly);
+                if s.record.is_some() {
+                    item["record"] = json!(true);
+                    if readonly {
+                        item["readonly"] = json!(true);
+                    }
+                }
                 entries.push(item);
-                for (loc, ty, name) in s.fields {
-                    let mut field = symbol(&name, "field", &s.name, &loc);
+                for (loc, ty, name) in &s.fields {
+                    let kind = if s.record.is_some() {
+                        "property"
+                    } else {
+                        "field"
+                    };
+                    let mut field = symbol(name, kind, &s.name, loc);
                     field["type"] = Value::String(ty.to_string());
+                    if s.record.is_some() {
+                        field["instance"] = json!(true);
+                        field["access"] = json!("public");
+                        field["setter"] = json!(if readonly { "init" } else { "public" });
+                    }
                     entries.push(field);
+                }
+                for member in s.record_members() {
+                    let mut item = if member.name == "<ctor>" {
+                        symbol(&s.name, "constructor", &s.name, &s.loc)
+                    } else {
+                        symbol(member.name, "method", &s.name, &s.loc)
+                    };
+                    item["instance"] = json!(true);
+                    item["access"] = json!("public");
+                    item["type"] = json!(member.result.to_string());
+                    item["params"] = Value::Array(
+                        member
+                            .params
+                            .into_iter()
+                            .map(|(ty, name)| json!({"name":name, "type":ty.to_string()}))
+                            .collect(),
+                    );
+                    entries.push(item);
                 }
             }
             for class in unit.classes {

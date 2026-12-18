@@ -1,0 +1,45 @@
+using System;
+
+var point = new Point(1, "old");
+Console.WriteLine(point.Equals(Updates.Replace(ref point)));
+point = new Point(1, "old");
+Console.WriteLine(point == Updates.Replace(ref point));
+var array = new[] { new Point(1, "old") };
+int index = 0;
+Console.WriteLine(array[index++].Equals(Updates.Replace(ref array[0])));
+Console.WriteLine(index);
+var box = new Box();
+Console.WriteLine(box.Field.Equals(Updates.Replace(ref box.Field)));
+Console.WriteLine(box.Property.Equals(Updates.ReplaceProperty(box)));
+var wrapper = new Wrapper();
+Console.WriteLine(wrapper.Item.Equals(Updates.Replace(ref wrapper.Item)));
+var dest = new int[1];
+point = new Point(1, "old");
+point.Deconstruct(out dest[Updates.Index(ref point)], out var label);
+Console.WriteLine($"{dest[0]} {label}");
+
+readonly record struct Point(int X, string Label);
+struct Wrapper { public Point Item; }
+class Box
+{
+    public Point Field;
+    public Point Property { get; set; }
+}
+static class Updates
+{
+    public static Point Replace(ref Point point)
+    {
+        point = new Point(9, "new");
+        return point;
+    }
+    public static Point ReplaceProperty(Box box)
+    {
+        box.Property = new Point(9, "new");
+        return box.Property;
+    }
+    public static int Index(ref Point point)
+    {
+        point = new Point(8, "written");
+        return 0;
+    }
+}

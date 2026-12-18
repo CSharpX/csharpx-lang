@@ -1001,8 +1001,22 @@ impl<'a> Checker<'a> {
                 })
             }
             A::Binary(op, lhs, rhs) => {
+                if matches!(op.as_str(), "==" | "!=") && matches!(lhs.kind, A::Default(None)) {
+                    let rhs = self.expr(rhs)?;
+                    if self.record_struct(&rhs.ty).is_some() {
+                        let lhs = self.value_as(lhs, rhs.ty.clone())?;
+                        return self.binary(loc, op, lhs, rhs);
+                    }
+                }
                 let lhs = self.expr(lhs)?;
-                let rhs = self.expr(rhs)?;
+                let rhs = if matches!(op.as_str(), "==" | "!=")
+                    && self.record_struct(&lhs.ty).is_some()
+                    && matches!(rhs.kind, A::Default(None))
+                {
+                    self.value_as(rhs, lhs.ty.clone())?
+                } else {
+                    self.expr(rhs)?
+                };
                 self.binary(loc, op, lhs, rhs)
             }
             A::Assign(target, op, rhs) => {
@@ -1102,6 +1116,7 @@ impl<'a> Checker<'a> {
             ensure!(
                 receiver.ty.byte_view()
                     || receiver.ty.byte_memory()
+                    || self.record_struct(&receiver.ty).is_some()
                     || (method == "Deconstruct"
                         && matches!(&receiver.ty, Type::Struct(n) if crate::stdlib::is_pair(n)))
                     || (receiver.ty.integral() && method == "ToString")

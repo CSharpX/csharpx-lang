@@ -100,9 +100,69 @@ pub struct ParameterRule {
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
+    pub record: Option<RecordStruct>,
     pub type_params: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordStruct {
+    Mutable,
+    ReadOnly,
+}
+
+// The binder implements these members on inline values. Share the source
+// signatures with the early expression resolver and the editor.
+pub struct RecordMember {
+    pub name: &'static str,
+    pub result: Type,
+    pub params: Vec<(Type, String)>,
+}
+
+impl Struct {
+    pub fn record_members(&self) -> Vec<RecordMember> {
+        if self.record.is_none() {
+            return vec![];
+        }
+        let mut methods = vec![];
+        let mut add = |name, result, params| {
+            methods.push(RecordMember {
+                name,
+                result,
+                params,
+            })
+        };
+        if !self.fields.is_empty() {
+            add(
+                "<ctor>",
+                Type::Void,
+                self.fields
+                    .iter()
+                    .map(|(_, ty, id)| (ty.clone(), id.clone()))
+                    .collect(),
+            );
+        }
+        add("<ctor>", Type::Void, vec![]);
+        add(
+            "Equals",
+            Type::Bool,
+            vec![(Type::Struct(self.name.clone()), "other".into())],
+        );
+        add("GetHashCode", Type::Int, vec![]);
+        add("ToString", Type::String, vec![]);
+        if !self.fields.is_empty() {
+            add(
+                "Deconstruct",
+                Type::Void,
+                self.fields
+                    .iter()
+                    .map(|(_, ty, id)| (Type::ByRef(Box::new(ty.clone()), true), id.clone()))
+                    .collect(),
+            );
+        }
+        methods
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

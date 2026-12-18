@@ -186,10 +186,26 @@ impl Catalog {
         let required = crate::ast::Class::required_types(files);
         for f in files {
             for s in &f.structs {
+                let mut methods: HashMap<_, Vec<_>> = HashMap::new();
+                for member in s.record_members() {
+                    methods
+                        .entry(member.name.to_owned())
+                        .or_default()
+                        .push(Signature {
+                            params: member.params.into_iter().map(|(ty, _)| ty).collect(),
+                            result: member.result,
+                            generics: vec![],
+                            rules: vec![],
+                            instance: true,
+                            depth: 0,
+                            access: Access::Public,
+                        });
+                }
                 catalog.classes.insert(
                     s.name.clone(),
                     Shape {
                         params: s.type_params.clone(),
+                        methods,
                         fields: s
                             .fields
                             .iter()

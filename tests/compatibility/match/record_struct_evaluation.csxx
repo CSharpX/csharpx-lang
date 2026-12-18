@@ -1,0 +1,17 @@
+using System;
+
+int n = 0;
+var original = new Ticket(n++, n++) { Left = n++ };
+Console.WriteLine(original.ToString());
+var array = new[] { original };
+int next = 0;
+var copy = array[next++] with { Left = n++, Right = array[0].Left };
+Console.WriteLine(copy.ToString());
+Console.WriteLine($"{n} {next}");
+int both = 0;
+original.Deconstruct(out both, out both);
+Console.WriteLine(both);
+var values = new[] { 0 };
+try { original.Deconstruct(out values[0], out values[1]); }
+catch (IndexOutOfRangeException) { Console.WriteLine(values[0]); }
+record struct Ticket(int Left, int Right);

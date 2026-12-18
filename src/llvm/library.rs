@@ -235,7 +235,17 @@ impl Emitter {
 
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
         use Builtin::*;
-        let values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
+        let mut values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
+        // Borrow keeps an interior address and its owner live through all
+        // argument evaluations. Load once before comparing or writing outs.
+        let receiver_type = if matches!(op, Equal | DeconstructValue)
+            && let ExprKind::Borrow(receiver) = &args[0].kind
+        {
+            values[0] = self.load_at(receiver, &values[0]);
+            Some(&receiver.ty)
+        } else {
+            None
+        };
         let t = ty(result);
         // Evaluate every argument before checking the receiver, as for
         // ordinary instance calls. The address of an array element is
@@ -299,16 +309,16 @@ impl Emitter {
             }
         }
         let operand = match op {
-            DeconstructPair => {
-                // Both out locations must be acquired successfully before
-                // writing either value. Aliased destinations observe key first.
+            DeconstructValue => {
+                // Acquire all output locations before storing any fields.
+                // Aliased destinations observe writes in declaration order.
                 for (i, output) in args[1..].iter().enumerate() {
                     let ExprKind::Borrow(target) = &output.kind else {
                         unreachable!()
                     };
                     let value = self.value(format_args!(
                         "extractvalue {} {}, {i}",
-                        ty(&args[0].ty),
+                        ty(receiver_type.unwrap_or(&args[0].ty)),
                         values[0]
                     ));
                     self.store_at(target, &value, &values[i + 1]);
@@ -662,7 +672,7 @@ impl Emitter {
                 String::new()
             }
             Hash => self.hash_code(&args[0].ty, &values[0], false),
-            Equal => self.equals(&args[0].ty, &values[0], &values[1]),
+            Equal => self.equals(receiver_type.unwrap_or(&args[0].ty), &values[0], &values[1]),
             DefaultValue => "zeroinitializer".to_owned(),
             Require(exception) => {
                 let ExprKind::String(message) = &args[1].kind else {

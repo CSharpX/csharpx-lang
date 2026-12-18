@@ -153,11 +153,17 @@
     "out_discard_binding": { "stdout": "7\n7\n7\nTrue\n41\nTrue\nTrue\n41\n8\nhello\n9\n9\n7\n" },
     "out_discard_inference": { "stdout": "False\nTrue\n42\nvalue\nint\nstring\n" },
     "json_record_roundtrip": { "stdout": "{\"Id\":7,\"Account\":4294967296,\"Name\":\"Ada\",\"Amount\":2.5,\"Paid\":true,\"Note\":null}\nAda\nTrue\nTrue\nnull\nnull\nTrue\n" },
+    "json_record_struct": { "stdout": "{\"Code\":\"P-7\",\"Quantity\":4294967296,\"Ready\":true}\nTrue\n9\nTrue\nTrue\nnull rejected\nmissing number\n" },
     "json_record_properties": { "stdout": "3\nlast\nFalse\nTrue\nTrue\n6\n" },
     "underscore_scopes": { "stdout": "7\n3\n7\n7\n41\n42\n" },
     "json_try_numbers": { "stdout": "True 0 True 0\nTrue -2147483648 True -2147483648\nTrue 2147483647 True 2147483647\nFalse 0 True -2147483649\nFalse 0 True 2147483648\nFalse 0 True -9223372036854775808\nFalse 0 True 9223372036854775807\nFalse 0 False 0\nFalse 0 False 0\nFalse 0 False 0\nFalse 0 False 0\nTrue 42 True 42\nFalse\nTrue\n" },
     "json_value_equals": { "stdout": "True\nFalse\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\nFalse\n" },
-    "file_flush": { "stdout": "3 3\n20\n3 3\n4 4\n40\n50\n4\n10\n1\n20\ndisposed true\ndisposed false\ndisposed\n" }
+    "file_flush": { "stdout": "3 3\n20\n3 3\n4 4\n40\n50\n4\n10\n1\n20\ndisposed true\ndisposed false\ndisposed\n" },
+    "record_struct_mutable": { "stdout": "2\n3\nTrue\nTrue\nTrue\nTrue\n3\nalpha2\nalpha3\nPoint { Name = alpha, X = 2 }\nPoint { Name = , X = 0 }\n7\n" },
+    "record_struct_readonly": { "stdout": "Item { Id = 3, Flag = True, Name = p }\nItem { Id = 3, Flag = False, Name = p }\n3 False p\nTrue\nEmpty { }\nTrue\n" },
+    "record_struct_numbers": { "stdout": "True\nTrue\nTrue\n12\nTrue\nTrue\nTrue\n" },
+    "record_struct_evaluation": { "stdout": "Ticket { Left = 2, Right = 1 }\nTicket { Left = 3, Right = 2 }\n4 1\n1\n0\n" },
+    "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
     "pair_unpack_arity": { "roslyn": "CS1501", "csxx": "CSXX2008" },
@@ -269,6 +275,7 @@
     "out_discard_unbound": { "roslyn": "CS0411", "csxx": "CSXX2014" },
     "out_discard_escaped": { "roslyn": "CS0103", "csxx": "CSXX2005" },
     "out_discard_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
+    "json_record_struct_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
     "json_record_assignment": { "roslyn": "CS8852", "csxx": "CSXX2017" },
     "json_record_result": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "underscore_forward": { "roslyn": "CS0841", "csxx": "CSXX2005" },
@@ -278,7 +285,12 @@
     "file_flush_type": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "file_flush_extra": { "roslyn": "CS1501", "csxx": "CSXX2008" },
     "file_flush_stream": { "roslyn": "CS1501", "csxx": "CSXX2008" },
-    "file_flush_memory": { "roslyn": "CS1501", "csxx": "CSXX2008" }
+    "file_flush_memory": { "roslyn": "CS1501", "csxx": "CSXX2008" },
+    "record_struct_init": { "roslyn": "CS8852", "csxx": "CSXX2017" },
+    "record_struct_property_ref": { "roslyn": "CS0206", "csxx": "CSXX2017" },
+    "record_struct_arity": { "roslyn": "CS7036", "csxx": "CSXX2008" },
+    "record_struct_copy": { "roslyn": "CS1612", "csxx": "CSXX2017" },
+    "record_struct_nominal": { "roslyn": "CS0019", "csxx": "CSXX2007" }
   },
   "unsupported": {
     "interpolation_format_number": { "stdout": "1,234.00\n", "csxx": "CSXX1002" },

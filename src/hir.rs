@@ -169,7 +169,7 @@ pub enum Builtin {
     NumericCast,
     CheckedNumericCast,
     ScalarText,
-    DeconstructPair,
+    DeconstructValue,
     HasFlag,
     Dimension,
     Rank,

@@ -1,0 +1,15 @@
+using System;
+using System.Collections.Generic;
+
+var first = new Metric(double.Parse("NaN"), -0.0f, "alpha", true, 123, 45u, 91L, 9007199254740993UL);
+var second = new Metric(double.Parse("NaN"), 0.0f, "al" + "pha", true, 123, 45u, 91L, 9007199254740993UL);
+Console.WriteLine(first.Equals(second));
+Console.WriteLine(first == second);
+Console.WriteLine(first.GetHashCode() == second.GetHashCode());
+var dict = new Dictionary<Metric, int>();
+dict.Add(first, 12);
+Console.WriteLine(dict[second]);
+Console.WriteLine(second != (first with { Ok = false }));
+Console.WriteLine(new Metric() == default);
+Console.WriteLine(default != second);
+readonly record struct Metric(double Value, float Delta, string Tag, bool Ok, byte Id, uint Bits, long Time, ulong Size);

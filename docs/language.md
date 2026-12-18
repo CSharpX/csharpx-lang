@@ -104,6 +104,7 @@ or collection local can supply the type to `new`, for example
 | `class` | A reference to a managed object. Assignment copies the reference. |
 | `interface` | A reference to a class instance that implements the declared methods. |
 | `struct` | Named public fields. Assignment and argument passing copy the value, including any references it contains. |
+| [`record struct`](#positional-record-structs) | Positional properties, value copies, equality, hashing and deconstruction. Add `readonly` for init-only properties. |
 
 [Numeric promotions](numerics.md) depend on signedness, width and constant values. Integer-to-floating-point conversion can lose precision. Integer constants are checked by default. Runtime integer addition, subtraction and multiplication wrap by default. Use `checked` or `unchecked` around an expression or block to override that behavior within its lexical scope. Shifts mask the count to five or six bits. Integer division and remainder perform runtime checks. Floating-point division follows IEEE arithmetic.
 
@@ -194,7 +195,37 @@ The generated properties have `init` accessors. A `with` expression evaluates th
 
 The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. It lists properties in declaration order and leaves null string values blank.
 
-The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported records are effectively sealed. Record structs, generic records, inheritance and custom bodies are outside this subset.
+The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported record classes are effectively sealed. Generic records, inheritance and custom bodies are outside this subset.
+
+## Positional record structs
+
+Use a `record struct` for a small value that should copy on assignment or when passed by value. A positional parameter generates a public property with `get` and `set`. Add `readonly` to give every property an `init` accessor. In either form a property cannot be passed as `ref` or `out`. A variable holding the complete record struct can be passed by reference.
+
+```csharp
+using System;
+using System.Collections.Generic;
+
+var totals = new Dictionary<Product, int>();
+var key = new Product("tea", 100);
+var sale = new Sale(2, 125);
+var copy = sale;
+copy.Units++;
+totals[key] = copy.Units * copy.Cents;
+var larger = key with { Grams = 250 };
+var (name, grams) = larger;
+Console.WriteLine($"{name} {grams}g");              // tea 250g
+Console.WriteLine(sale.Units);                     // 2
+Console.WriteLine(totals[new Product("tea", 100)]); // 375
+
+public readonly record struct Product(string Name, int Grams);
+public record struct Sale(int Units, int Cents);
+```
+
+The positional constructor evaluates arguments left to right. An object initializer runs afterwards and may replace a positional value. Both `new Sale()` and `default(Sale)` produce a zero-filled value, including `null` for any string properties. Record structs satisfy `struct` and `new()` constraints. They cannot satisfy a `class` constraint. An empty declaration such as `record struct Marker();` has a parameterless constructor and no `Deconstruct` method.
+
+`with` takes a value snapshot before applying updates. The operators `==` and `!=`, typed `Equals` and `GetHashCode` use the same property comparisons as dictionary keys. String comparison uses content. Floating-point comparison treats all NaNs as equal and ignores the sign of zero. For a method call on a variable, the compiler locates the receiver before evaluating the arguments and reads it afterwards. A property returning a struct supplies a copy. Call `ToString()` explicitly for display.
+
+Use the same scalar and string property types as [record classes](#positional-record-classes). The preview requires a non-generic positional declaration ending with a semicolon. It excludes custom bodies, interface lists, optional parameters and boxing. See the [JSON guide](json.md) for the subset of supported serialization types. The `abi --struct` command can check the layout of nonempty numeric record structs. The existing scalar-only native import rules still apply.
 
 ## Deconstruction
 

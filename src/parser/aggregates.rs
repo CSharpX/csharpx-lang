@@ -222,6 +222,7 @@ impl Reader<'_> {
         Ok(Struct {
             loc: self.loc(self.field(node, "name")?),
             name: header.name,
+            record: None,
             rules: self.parameter_rules(node, &header.type_params)?,
             type_params: header.type_params,
             fields,

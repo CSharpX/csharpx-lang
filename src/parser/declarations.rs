@@ -85,7 +85,10 @@ impl Reader<'_> {
                         _ => Dispatch::Override,
                     }
                 }
-                "readonly" if kind == "field_declaration" && !flags.readonly => {
+                "readonly"
+                    if matches!(kind, "field_declaration" | "record_declaration")
+                        && !flags.readonly =>
+                {
                     flags.readonly = true
                 }
                 "required"
@@ -364,21 +367,50 @@ impl Reader<'_> {
         })
     }
 
-    pub(super) fn record(&self, node: Node) -> Result<Class> {
+    pub(super) fn record(&self, node: Node, file: &mut File) -> Result<()> {
         let children = parts(node);
-        let (_, decl) = self.modifiers(node, &children)?;
+        let (flags, decl) = self.modifiers(node, &children)?;
         let [keyword, middle @ .., semi] = decl else {
             return Err(self.unsupported(node));
         };
         if keyword.kind() != "record" || semi.kind() != ";" {
             return Err(self.unsupported(node));
         }
-        let (id, list) = match middle {
-            [id, list] => (*id, *list),
-            [class, id, list] if class.kind() == "class" => (*id, *list),
+        let (id, list, value) = match middle {
+            [id, list] => (*id, *list, false),
+            [class, id, list] if class.kind() == "class" => (*id, *list, false),
+            [kind, id, list] if kind.kind() == "struct" => (*id, *list, true),
             _ => return Err(self.unsupported(node)),
         };
-        super::records::lower(self.loc(id), self.type_name(id)?, self.parameters(list)?)
+        let loc = self.loc(id);
+        let name = self.type_name(id)?;
+        let fields = self.parameters(list)?;
+        super::records::validate(&loc, &name, &fields, value)?;
+        if value {
+            ensure!(
+                !flags.sealed,
+                "{loc}: error CSXX1003: a record struct cannot be declared sealed"
+            );
+            file.structs.push(Struct {
+                loc,
+                name,
+                record: Some(if flags.readonly {
+                    RecordStruct::ReadOnly
+                } else {
+                    RecordStruct::Mutable
+                }),
+                type_params: vec![],
+                rules: vec![],
+                fields,
+            });
+        } else {
+            ensure!(
+                !flags.readonly,
+                "{loc}: error CSXX1003: readonly requires a record struct"
+            );
+            file.classes.push(super::records::lower(loc, name, fields)?);
+        }
+        Ok(())
     }
 
     fn class_fields(&self, node: Node, fields: &mut Vec<ClassField>) -> Result<()> {

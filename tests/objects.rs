@@ -283,7 +283,7 @@ fn positional_records_reject_unsupported_forms_and_conflicts() {
             "var r = new R(1); Change.F(ref r.X); record R(int X); static class Change { public static void F(ref int x) {} }",
             "CSXX2017",
         ),
-        ("return; record struct R(int X);", "CSXX1002"),
+        ("return; record struct R(int X) { }", "CSXX1002"),
         ("return; record R<T>(T Value);", "CSXX1002"),
         ("return; record R(int[] Data);", "CSXX1002"),
         ("return; record R(ref int X);", "CSXX1002"),

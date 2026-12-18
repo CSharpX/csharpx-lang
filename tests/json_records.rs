@@ -127,6 +127,91 @@ record Reading(int Id, long Total, double Ratio, bool Active, string? Name);
 }
 
 #[test]
+fn record_structs_keep_value_snapshots_and_strings_across_await() {
+    run_both(
+        r#"using System;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+int index = 0;
+var values = new[] { new Live.Row(1, "one"), new Live.Row(2, "two") };
+string wire = JsonSerializer.Serialize(values[index++]);
+var view = JsonSerializer.SerializeToElement(values[index++]);
+Console.WriteLine(index);
+Console.WriteLine(wire);
+var mutable = JsonSerializer.Deserialize<Live.Row>(wire);
+var snapshot = mutable;
+mutable.Id = 5;
+mutable.Label = "changed";
+Console.WriteLine(snapshot == values[0]);
+Console.WriteLine(JsonSerializer.Serialize(mutable));
+Console.WriteLine(view.GetProperty("Label").GetString());
+string[] bodies = { "{\"Id\":7,\"\\u0049d\":8,\"active\":true,\"Other\":[{}]}", "{}" };
+int next = 0;
+var row = JsonSerializer.Deserialize<Saved.Row>(bodies[next++]);
+Console.WriteLine(row == new Saved.Row(8, 0L, 0.0, false, null));
+Console.WriteLine(JsonSerializer.Deserialize<Saved.Row>(bodies[next++]) == default(Saved.Row));
+Console.WriteLine(next);
+for (int i = 0; i < 12; i++)
+{
+    string label = "line\nquote\"slash\\nul\0🚀" + i;
+    var changed = row with { Total = long.MinValue, Cost = 1.25, Active = true, Label = label };
+    var result = JsonSerializer.Deserialize<Saved.Row>(JsonSerializer.Serialize(changed));
+    var element = JsonSerializer.SerializeToElement(result);
+    await Task.Delay(1);
+    if (result != changed || result.Label != label) return 1;
+    if (element.GetProperty("Label").GetString() != label) return 2;
+}
+Console.WriteLine(JsonSerializer.Serialize(row));
+Console.WriteLine(JsonSerializer.Serialize(JsonSerializer.Deserialize<Empty>("{\"ignored\":1}")));
+Console.WriteLine(JsonSerializer.Deserialize<Ref.Row>("null") == null);
+return 0;
+
+namespace Live { public record struct Row(int Id, string Label); }
+namespace Saved { public readonly record struct Row(int Id, long Total, double Cost, bool Active, string? Label); }
+namespace Ref { public record Row(int Id); }
+readonly record struct Empty();
+"#,
+        concat!(
+            "2\n{\"Id\":1,\"Label\":\"one\"}\nTrue\n{\"Id\":5,\"Label\":\"changed\"}\ntwo\n",
+            "True\nTrue\n2\n{\"Id\":8,\"Total\":0,\"Cost\":0,\"Active\":false,\"Label\":null}\n",
+            "{}\nTrue\n",
+        ),
+    );
+}
+
+#[test]
+fn record_structs_require_an_object_and_validate_every_occurrence() {
+    let source = r#"using System;
+using System.Text.Json;
+string[] invalid = {
+    "null", "[]", "42", "false", "\"text\"", "{",
+    "{\"Id\":null}", "{\"Id\":\"2\"}", "{\"Id\":1.0}", "{\"Id\":2147483648}",
+    "{\"Id\":false,\"\\u0049d\":1}", "{\"Total\":-9223372036854775809}",
+    "{\"Active\":1}", "{\"Name\":[]}", "{\"Ratio\":1e999}"
+};
+foreach (string wire in invalid)
+{
+    try { JsonSerializer.Deserialize<Row>(wire); return 1; }
+    catch (JsonException) {}
+}
+try { JsonSerializer.Deserialize<Empty>("null"); return 2; }
+catch (JsonException) {}
+try { JsonSerializer.SerializeToElement(new Row(1, 0L, true, null, double.Parse("NaN"))); return 3; }
+catch (JsonException) {}
+Console.WriteLine(JsonSerializer.Deserialize<Row>("{\"Id\":42,\"Name\":null}").Id);
+return 0;
+record struct Row(int Id, long Total, bool Active, string? Name, double Ratio);
+record struct Empty();
+"#;
+    run_both(source, "42\n");
+    run_both(
+        &source.replace("record struct", "readonly record struct"),
+        "42\n",
+    );
+}
+
+#[test]
 fn unsupported_record_contracts_report_csxx2023() {
     let dir = tempfile::tempdir().unwrap();
     for (target, declaration) in [
@@ -136,6 +221,12 @@ fn unsupported_record_contracts_report_csxx2023() {
         ("Data", "record Data(float Value);"),
         ("Data[]", "record Data(int Value);"),
         ("Data", "class Data { public int Value { get; init; } }"),
+        ("Data", "struct Data { public int Value; }"),
+        ("Data", "record struct Data(int Id, byte Value);"),
+        ("Data", "record struct Data(uint Value);"),
+        ("Data", "readonly record struct Data(ulong Value);"),
+        ("Data", "readonly record struct Data(float Value);"),
+        ("Data[]", "readonly record struct Data(int Value);"),
     ] {
         let source = format!(
             "using System.Text.Json;\nJsonSerializer.Deserialize<{target}>(\"null\");\n{declaration}"

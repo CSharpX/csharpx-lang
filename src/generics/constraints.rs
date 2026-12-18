@@ -371,6 +371,7 @@ impl Expansion {
                 files[file].structs.push(Struct {
                     loc: loc.clone(),
                     name: name.clone(),
+                    record: None,
                     type_params: vec![],
                     rules: vec![],
                     fields: vec![],

@@ -176,6 +176,7 @@ mod tests {
         let record = Struct {
             loc: loc.clone(),
             name: "Probe".into(),
+            record: None,
             type_params: vec![],
             rules: vec![],
             fields: vec![(loc, Type::Int, "Id".into())],

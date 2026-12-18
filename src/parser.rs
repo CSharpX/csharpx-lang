@@ -103,7 +103,9 @@ impl<'a> Reader<'a> {
             "lambda_expression" | "anonymous_method_expression" => {
                 "expected a synchronous lambda or a Task.Run worker"
             }
-            "record_declaration" => "only positional record classes ending with ';' are supported",
+            "record_declaration" => {
+                "only non-generic positional record classes and record structs ending with ';' are supported"
+            }
             "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
             "yield_statement" => "iterator methods are unsupported. Return an array or list",
             "local_declaration_statement"
@@ -1333,7 +1335,7 @@ mod tests {
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
             (
-                "record struct Label(string Name);",
+                "record struct Label<T>(T Name);",
                 "positional record classes",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),

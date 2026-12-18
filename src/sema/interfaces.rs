@@ -137,6 +137,36 @@ impl Checker<'_> {
             return self.generic_equality(loc, pair.unwrap_or(op), pair.is_some(), lhs, rhs);
         }
         if matches!(op, "==" | "!=") {
+            if lhs.ty == rhs.ty && self.record_struct(&lhs.ty).is_some() {
+                // Use collection equality so NaN and signed zero compare
+                // consistently with Dictionary and the typed Equals method.
+                let equal = Expr {
+                    ty: Bool,
+                    kind: E::Builtin(crate::hir::Builtin::Equal, vec![lhs, rhs]),
+                };
+                return Ok(if op == "==" {
+                    equal
+                } else {
+                    Expr {
+                        ty: Bool,
+                        kind: E::Unary("!".into(), Box::new(equal)),
+                    }
+                });
+            }
+            // A non-nullable record struct compared with a null literal
+            // still evaluates the value operand exactly once.
+            if (lhs.ty == Null && self.record_struct(&rhs.ty).is_some())
+                || (rhs.ty == Null && self.record_struct(&lhs.ty).is_some())
+            {
+                let value = if lhs.ty == Null { rhs } else { lhs };
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Sequence(
+                        Box::new(value),
+                        Box::new(constant(Bool, i64::from(op == "!="))),
+                    ),
+                });
+            }
             if self.contracts.accepts(&lhs.ty, &rhs.ty) {
                 rhs = self.convert(loc, rhs, lhs.ty.clone())?;
             } else if self.contracts.accepts(&rhs.ty, &lhs.ty) {

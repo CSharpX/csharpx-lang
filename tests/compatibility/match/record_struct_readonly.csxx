@@ -1,0 +1,13 @@
+using System;
+var a = new Item(1, true, "p") { Id = 3 };
+var b = a with { Flag = false };
+Console.WriteLine(a.ToString());
+Console.WriteLine(b.ToString());
+b.Deconstruct(out int i, out bool flag, out string name);
+Console.WriteLine($"{i} {flag} {name}");
+var z = default(Item);
+Console.WriteLine(new Item() == z);
+Console.WriteLine(new Empty().ToString());
+Console.WriteLine(new Empty() == new Empty());
+readonly record struct Item(int Id, bool Flag, string? Name);
+record struct Empty();

@@ -1,0 +1,25 @@
+using System;
+using System.Collections.Generic;
+using Place;
+
+var one = new Point("alpha", 2);
+var copy = one;
+copy.X++;
+Console.WriteLine(one.X);
+Console.WriteLine(copy.X);
+var other = one with { X = 3 };
+Console.WriteLine(copy == other);
+Console.WriteLine(one != other);
+Console.WriteLine(copy.GetHashCode() == other.GetHashCode());
+Console.WriteLine(copy.Equals(other));
+var (_, x) = copy;
+Console.WriteLine(x);
+var rows = new[] { one, other };
+foreach (var (key, n) in rows) Console.WriteLine(key + n);
+Console.WriteLine(one.ToString());
+Console.WriteLine(new Point().ToString());
+var map = new Dictionary<Point, int>();
+map.Add(one, 7);
+one.X += 10;
+Console.WriteLine(map[new Point("alpha", 2)]);
+namespace Place { public record struct Point(string Name, int X); }

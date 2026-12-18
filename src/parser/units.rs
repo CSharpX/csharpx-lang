@@ -119,7 +119,7 @@ impl Reader<'_> {
                     declarations = true;
                 }
                 "record_declaration" => {
-                    file.classes.push(self.record(node)?);
+                    self.record(node, &mut file)?;
                     declarations = true;
                 }
                 "class_declaration" | "interface_declaration" => {

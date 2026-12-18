@@ -1,5 +1,5 @@
-//! Lower positional records to ordinary classes with init-only properties.
-//! Keep a nominal marker so LLVM can compare and hash their inline payloads.
+//! Validate positional records and generate members for record classes.
+//! Record structs retain inline value storage and are bound in sema.
 use crate::ast::{ExprKind as E, StmtKind as S, *};
 use anyhow::{Result, ensure};
 use std::collections::HashSet;
@@ -37,21 +37,25 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
     }
 }
 
-fn check_names(loc: &Loc, name: &str, params: &[(Loc, Type, String)]) -> Result<()> {
+pub(super) fn validate(
+    loc: &Loc,
+    name: &str,
+    params: &[(Loc, Type, String)],
+    value: bool,
+) -> Result<()> {
     // Some of the synthesized C# members have no public CSharpX equivalent.
     // Their names still conflict with positional properties in C# source.
     let generated = |id: &str| {
         matches!(
             id,
-            "EqualityContract"
-                | "get_EqualityContract"
-                | "Equals"
+            "Equals"
                 | "GetHashCode"
                 | "ToString"
                 | "PrintMembers"
                 | "op_Equality"
                 | "op_Inequality"
-        ) || (id == "Deconstruct" && !params.is_empty())
+        ) || (!value && matches!(id, "EqualityContract" | "get_EqualityContract"))
+            || (id == "Deconstruct" && !params.is_empty())
     };
     ensure!(
         !generated(name),
@@ -69,18 +73,21 @@ fn check_names(loc: &Loc, name: &str, params: &[(Loc, Type, String)]) -> Result<
         !accessor(name),
         "{loc}: error CSXX2002: record name '{name}' conflicts with a generated accessor"
     );
-    for (at, _, id) in params {
+    for (at, ty, id) in params {
+        ensure!(
+            ty.numeric()
+                || matches!(ty, Type::Bool | Type::String)
+                || matches!(ty, Type::Annotated(inner) if **inner == Type::String),
+            "{at}: error CSXX1002: positional record properties require numeric, bool or string values"
+        );
         ensure!(
             id != name
                 && !generated(id)
                 && !accessor(id)
+                && (value || id != "set_EqualityContract")
                 && !matches!(
                     id.as_str(),
-                    "Clone"
-                        | "set_EqualityContract"
-                        | "GetType"
-                        | "MemberwiseClone"
-                        | "ReferenceEquals"
+                    "Clone" | "GetType" | "MemberwiseClone" | "ReferenceEquals"
                 ),
             "{at}: error CSXX2002: conflicting record property '{id}'"
         );
@@ -89,7 +96,6 @@ fn check_names(loc: &Loc, name: &str, params: &[(Loc, Type, String)]) -> Result<
 }
 
 pub(super) fn lower(loc: Loc, name: String, mut params: Vec<(Loc, Type, String)>) -> Result<Class> {
-    check_names(&loc, &name, &params)?;
     let mut fields = vec![];
     let mut assignments = vec![];
     let text = || expr(&loc, E::Name("#recordText".into()));
@@ -106,12 +112,6 @@ pub(super) fn lower(loc: Loc, name: String, mut params: Vec<(Loc, Type, String)>
         // cannot hide the implicit receiver in the synthesized body.
         let id = std::mem::take(param);
         *param = format!("#arg{id}");
-        ensure!(
-            ty.numeric()
-                || matches!(ty, Type::Bool | Type::String)
-                || matches!(ty, Type::Annotated(inner) if **inner == Type::String),
-            "{at}: error CSXX1002: positional record properties require numeric, bool or string values"
-        );
         let member = expr(at, E::Member(Box::new(expr(at, E::This)), id.clone()));
         let value = expr(at, E::Name(param.clone()));
         assignments.push(Stmt {

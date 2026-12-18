@@ -1,0 +1,19 @@
+using System;
+using System.Text.Json;
+
+var stock = new Stock("P-7", 4294967296L, true);
+string wire = JsonSerializer.Serialize(stock);
+Console.WriteLine(wire);
+Console.WriteLine(JsonSerializer.Deserialize<Stock>(wire) == stock);
+var change = JsonSerializer.Deserialize<Change>("{\"Id\":4,\"Id\":8,\"Extra\":[true]}");
+change.Id++;
+Console.WriteLine(JsonSerializer.SerializeToElement(change).GetProperty("Id").GetInt32());
+Console.WriteLine(change.Note == null);
+Console.WriteLine(JsonSerializer.Deserialize<Stock>("{}") == default(Stock));
+try { JsonSerializer.Deserialize<Change>("null"); }
+catch (JsonException) { Console.WriteLine("null rejected"); }
+try { JsonSerializer.Deserialize<Stock>("{\"Quantity\":null}"); }
+catch (JsonException) { Console.WriteLine("missing number"); }
+
+readonly record struct Stock(string? Code, long Quantity, bool Ready);
+record struct Change(int Id, string? Note);

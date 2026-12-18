@@ -2,7 +2,7 @@
 //! resolution. The generated reader calls the public positional constructor.
 //! No runtime metadata or field offsets enter the JSON format.
 use crate::ast::{
-    Access, Class, Dispatch, Expr, ExprKind as E, File, Method, Stmt, StmtKind as S, Type,
+    Access, Dispatch, Expr, ExprKind as E, File, Loc, Method, Stmt, StmtKind as S, Type,
 };
 use crate::stdlib::{JSON_ELEMENT, JSON_SERIALIZER};
 use std::collections::HashMap;
@@ -26,15 +26,27 @@ pub(super) fn generate(files: &mut [File]) -> HashMap<String, String> {
         return names;
     }
     let mut methods = vec![];
-    for record in classes().filter(|c| c.record) {
-        if !record.fields.iter().all(|f| reader(&f.ty).is_some()) {
-            continue;
+    let mut register = |loc: &Loc, name: &str, reference: bool, fields: Vec<(&str, &Type)>| {
+        if !fields.iter().all(|(_, ty)| reader(ty).is_some()) {
+            return;
         }
         // Neither '#' nor a namespace separator can occur in a user
         // identifier. Keep same-named contracts from different namespaces apart.
-        let suffix = format!("#{}", record.name.replace('.', "#"));
-        methods.extend(adapters(record, &suffix));
-        names.insert(record.name.clone(), suffix);
+        let suffix = format!("#{}", name.replace('.', "#"));
+        methods.extend(adapters(loc, name, reference, &fields, &suffix));
+        names.insert(name.to_owned(), suffix);
+    };
+    for record in classes().filter(|c| c.record) {
+        let fields = record.fields.iter().map(|f| (f.name.as_str(), &f.ty));
+        register(&record.loc, &record.name, true, fields.collect());
+    }
+    for record in files
+        .iter()
+        .flat_map(|f| &f.structs)
+        .filter(|s| s.record.is_some())
+    {
+        let fields = record.fields.iter().map(|(_, ty, id)| (id.as_str(), ty));
+        register(&record.loc, &record.name, false, fields.collect());
     }
     for class in files.iter_mut().flat_map(|f| &mut f.classes) {
         if class.name == JSON_SERIALIZER {
@@ -45,9 +57,14 @@ pub(super) fn generate(files: &mut [File]) -> HashMap<String, String> {
     names
 }
 
-fn adapters(record: &Class, suffix: &str) -> [Method; 3] {
-    let loc = &record.loc;
-    let item = Type::Struct(record.name.clone());
+fn adapters(
+    loc: &Loc,
+    name: &str,
+    reference: bool,
+    fields: &[(&str, &Type)],
+    suffix: &str,
+) -> [Method; 3] {
+    let item = Type::Struct(name.to_owned());
     let element = Type::Struct(JSON_ELEMENT.into());
     let expr = |kind| Expr {
         loc: loc.clone(),
@@ -92,43 +109,47 @@ fn adapters(record: &Class, suffix: &str) -> [Method; 3] {
     let mut arguments = Vec::new();
     let field_of = |id: &str, name: &str| expr(E::Member(Box::new(var(id)), name.into()));
     let equals = |lhs, rhs| expr(E::Binary("==".into(), Box::new(lhs), Box::new(rhs)));
-    let mut read = vec![
-        stmt(S::Local(
-            None,
-            "#root".into(),
-            call("Deserialize", vec![var("#value")]),
-        )),
-        stmt(S::If(
+    let mut serialize_body = vec![];
+    let mut read = vec![stmt(S::Local(
+        None,
+        "#root".into(),
+        call("Deserialize", vec![var("#value")]),
+    ))];
+    // Struct values have no null representation. EnumerateObject below
+    // rejects JSON null with the same JsonException as any non-object root.
+    if reference {
+        serialize_body.push(if_null("#value", text("null")));
+        read.push(stmt(S::If(
             equals(field_of("#root", "ValueKind"), text("Null")),
             Box::new(ret(expr(E::Null))),
             None,
-        )),
-    ];
+        )));
+    }
     let mut matches = vec![];
-    for (i, field) in record.fields.iter().enumerate() {
+    for (i, &(property, ty)) in fields.iter().enumerate() {
         // Names have already passed the identifier grammar and contain no
         // quotes, backslashes or control characters. Encode values through
         // the same primitive overloads as an explicit Serialize call.
-        let member = expr(E::Member(Box::new(var("#value")), field.name.clone()));
+        let member = field_of("#value", property);
         parts.push(expr(E::Binary(
             "+".into(),
-            Box::new(text(&format!("\"{}\":", field.name))),
+            Box::new(text(&format!("\"{property}\":"))),
             Box::new(call("Serialize", vec![member])),
         )));
         let slot = format!("#property{i}");
         read.push(stmt(S::Local(
             None,
             slot.clone(),
-            expr(E::Default(Some(field.ty.clone()))),
+            expr(E::Default(Some(ty.clone()))),
         )));
         let get = expr(E::Invoke(
             Box::new(field_of("#pair", "Value")),
-            reader(&field.ty).unwrap().into(),
+            reader(ty).unwrap().into(),
             vec![],
         ));
         let write = expr(E::Assign(Box::new(var(&slot)), "=".into(), Box::new(get)));
         matches.push(stmt(S::If(
-            equals(field_of("#pair", "Key"), text(&field.name)),
+            equals(field_of("#pair", "Key"), text(property)),
             Box::new(stmt(S::Block(vec![
                 stmt(S::Expr(write)),
                 stmt(S::Continue),
@@ -139,12 +160,8 @@ fn adapters(record: &Class, suffix: &str) -> [Method; 3] {
     }
     let parts = expr(E::NewArray(Some(Type::String), None, parts));
     let json = call("Join", vec![text("{"), parts, text("}")]);
-    let serialize = method(
-        "Serialize",
-        item.clone(),
-        Type::String,
-        vec![if_null("#value", text("null")), ret(json)],
-    );
+    serialize_body.push(ret(json));
+    let serialize = method("Serialize", item.clone(), Type::String, serialize_body);
     let to_element = method(
         "SerializeToElement",
         item.clone(),

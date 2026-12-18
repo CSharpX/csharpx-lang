@@ -489,7 +489,9 @@ fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String
         Type::Long => "Int64",
         Type::Double => "Double",
         Type::String => "String",
-        Type::Class(name) if suffix.is_empty() && expansion.json_records.contains_key(name) => {
+        Type::Class(name) | Type::Struct(name)
+            if suffix.is_empty() && expansion.json_records.contains_key(name) =>
+        {
             return Ok(expansion.json_records[name].clone());
         }
         Type::Class(name) if name == crate::stdlib::JSON_ELEMENT => "Element",

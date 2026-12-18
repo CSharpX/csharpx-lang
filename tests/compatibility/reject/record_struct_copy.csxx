@@ -1,0 +1,4 @@
+var holder = new Holder();
+holder.Coordinates.X++;
+class Holder { public Point Coordinates { get; set; } }
+record struct Point(int X);

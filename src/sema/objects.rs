@@ -37,6 +37,7 @@ pub(super) fn register(
     layouts.push(Struct {
         loc: class.loc.clone(),
         name: name.clone(),
+        record: None,
         type_params: vec![],
         rules: vec![],
         fields: class
@@ -221,6 +222,34 @@ impl Checker<'_> {
         )
     }
 
+    // A struct instance method captures a variable's address before argument
+    // evaluation, then reads the value after the last argument. Properties,
+    // indexers and other rvalues instead return a snapshot of the receiver.
+    fn record_receiver(&self, value: Expr) -> Expr {
+        let mut root = &value;
+        while let E::Field(parent, _) = &root.kind {
+            if matches!(&parent.ty, Type::Struct(name) if crate::stdlib::is_pair(name)) {
+                return value;
+            }
+            root = parent;
+        }
+        let addressable = match &root.kind {
+            E::Load(_) | E::Deref(_) | E::Index(..) | E::Cell(..) => true,
+            E::ObjectField(owner, index) => matches!(
+                &owner.ty, Type::Class(class) if !self.objects[class][*index].property
+            ),
+            _ => false,
+        };
+        if addressable {
+            Expr {
+                ty: Type::ByRef(Box::new(value.ty.clone()), false),
+                kind: E::Borrow(Box::new(value)),
+            }
+        } else {
+            value
+        }
+    }
+
     pub(super) fn invoke(
         &mut self,
         loc: &Loc,
@@ -238,16 +267,51 @@ impl Checker<'_> {
         if receiver.ty.byte_memory() {
             return self.memory_method(loc, receiver, name, args);
         }
+        if let Type::Struct(owner) = &receiver.ty
+            && let Some(layout) = self.layouts.get(owner.as_str())
+            && layout.record.is_some()
+        {
+            match (name, args) {
+                ("Equals", [other]) => {
+                    let other = self.value_as(other, receiver.ty.clone())?;
+                    return Ok(Expr {
+                        ty: Bool,
+                        kind: E::Builtin(
+                            crate::hir::Builtin::Equal,
+                            vec![self.record_receiver(receiver), other],
+                        ),
+                    });
+                }
+                ("GetHashCode", []) => {
+                    return Ok(Expr {
+                        ty: Int,
+                        kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
+                    });
+                }
+                ("ToString", []) => return self.record_text(loc, layout, receiver),
+                ("Deconstruct", _) if !layout.fields.is_empty() => {}
+                _ => bail!(
+                    "{loc}: error CSXX2008: no matching method '{owner}.{name}' with {} arguments",
+                    args.len()
+                ),
+            }
+        }
         if name == "Deconstruct"
             && let Type::Struct(owner) = &receiver.ty
-            && crate::stdlib::is_pair(owner)
+            && let Some(layout) = self.layouts.get(owner.as_str())
+            && (crate::stdlib::is_pair(owner) || layout.record.is_some())
         {
-            let fields = &self.layouts[owner.as_str()].fields;
+            let fields = &layout.fields;
             ensure!(
-                args.len() == 2,
-                "{loc}: error CSXX2008: KeyValuePair.Deconstruct expects two out arguments"
+                args.len() == fields.len(),
+                "{loc}: error CSXX2008: '{owner}.Deconstruct' expects {} out arguments",
+                fields.len()
             );
-            let mut values = vec![receiver];
+            let mut values = vec![if layout.record.is_some() {
+                self.record_receiver(receiver)
+            } else {
+                receiver
+            }];
             for (arg, (_, ty, _)) in args.iter().zip(fields) {
                 ensure!(
                     matches!(arg.kind, A::OutVar(..) | A::ByRef(_, true)),
@@ -260,7 +324,7 @@ impl Checker<'_> {
             }
             return Ok(Expr {
                 ty: Void,
-                kind: E::Builtin(crate::hir::Builtin::DeconstructPair, values),
+                kind: E::Builtin(crate::hir::Builtin::DeconstructValue, values),
             });
         }
         if name == "AsMemory" && matches!(&receiver.ty, Type::Array(t) if **t == Byte) {

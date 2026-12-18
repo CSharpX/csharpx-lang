@@ -134,7 +134,7 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
 | Supported type | `Serialize(value)` | `Deserialize<T>(json)` | `SerializeToElement(value)` |
 | --- | --- | --- | --- |
 | `bool`, `int`, `long`, `double`, `string` | Yes | Yes | Yes |
-| [Positional record classes](#positional-record-classes) with supported properties | Yes | Yes | Yes |
+| [Positional record classes and structs](#positional-records) with supported properties | Yes | Yes | Yes |
 | `float` | Yes | No | Yes |
 | `JsonElement` | Yes | Yes | Already an element |
 | `bool[]`, `int[]`, `long[]`, `double[]`, `string[]`, `JsonElement[]` | Yes | Yes | No |
@@ -145,16 +145,21 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
   reflection-based class binding, serializer options or custom converters.
 - A typed null reference serializes as `null`. To select a string overload,
   use a variable declared as `string`. JSON null deserializes to null for
-  strings, records, arrays and dictionaries. It remains an element for `JsonElement`.
+  strings, record classes, arrays and dictionaries. It remains an element for
+  `JsonElement`. A record struct requires a JSON object.
 - Dictionary reads keep the last value for each name. String dictionaries
   require every value to be a string or null. Use an element dictionary for
   mixed values. Serializing an element preserves its raw source text.
 - `SerializeToElement` serializes a primitive or record and parses the resulting value.
   It is useful for constructing heterogeneous objects without manual quoting.
 
-## Positional record classes
+<a id="positional-record-classes"></a>
 
-The compiler generates a reader and writers for [positional records](language.md#positional-record-classes)
+## Positional records
+
+The compiler generates a reader and writers for positional
+[record classes](language.md#positional-record-classes) and mutable or
+readonly [record structs](language.md#positional-record-structs)
 whose properties all have type `bool`, `int`, `long`, `double`, `string` or
 `string?`. The reader calls the public positional constructor. The writers
 emit property names in declaration order and include null string values.
@@ -179,8 +184,28 @@ The program prints the following two lines.
 7
 ```
 
-- JSON `null` becomes a null record reference. A typed null record serializes
-  to `null`. A non-null input must be an object.
+Use a record struct for a value snapshot. This example reads an inventory
+balance, changes the reserved count on a copy and writes both counts.
+
+```csharp
+using System;
+using System.Text.Json;
+
+var opening = JsonSerializer.Deserialize<Balance>("{\"OnHand\":12}");
+var updated = opening with { Reserved = 5 };
+Console.WriteLine(JsonSerializer.Serialize(updated));
+var snapshot = JsonSerializer.SerializeToElement(opening);
+Console.WriteLine(snapshot.GetProperty("Reserved").GetInt32());
+
+public readonly record struct Balance(long OnHand, long Reserved);
+```
+
+The first line is `{"OnHand":12,"Reserved":5}`. The opening balance still
+has zero reserved.
+
+- A record class accepts JSON `null` and serializes a typed null reference
+  as `null`. A record struct rejects JSON `null` with `JsonException`,
+  including a record struct with no properties. Other inputs must be objects.
 - Property names are case-sensitive after decoding escapes. For example,
   the JSON key `"\u0049d"` matches `Id`. A lowercase `id`
   is a different key. Unknown properties are ignored.
@@ -194,7 +219,7 @@ The program prints the following two lines.
   integer or an explicit JSON null.
 
 The JSON contract is narrower than the record declaration syntax.
-`Deserialize<T>` reports `CSXX2023` for ordinary classes, arrays of records
+`Deserialize<T>` reports `CSXX2023` for ordinary classes and structs, arrays of records
 and records containing `byte`, `uint`, `ulong` or `float` properties. Use
 `JsonElement` and construct the target type explicitly for those shapes.
 The preview has no property naming policies or attribute-based customization.

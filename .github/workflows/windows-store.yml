@@ -1,0 +1,34 @@
+name: Windows StoreApi diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the native compiler and verify both private writers
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --locked --release
+          python -B benchmarks/store-arrivals/append-window/test_stage.py --compiler target/release/csxx.exe
+      - name: Compare a same-source control and two rate-window pairs, then trace WAL calls
+        run: |
+          python -Bu benchmarks/store-arrivals/append-window/diagnose.py target/diagnostic --compiler target/release/csxx.exe
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-store-diagnostics
+          path: target/diagnostic/*.json
+          if-no-files-found: error

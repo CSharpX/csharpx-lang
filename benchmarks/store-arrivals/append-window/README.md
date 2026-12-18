@@ -106,3 +106,27 @@ Both policies are experimental. To return to the default, run the original
 checkout. Neither the driver nor the staging script edits it. A verified
 restart exercises the database under process restart. Hardware power
 loss is outside the scope of this test.
+
+## Hosted Windows control
+
+The manual **Windows StoreApi diagnostics** workflow uses the
+[diagnostic driver](diagnose.py) in a fresh workspace. To repeat it locally,
+run the following from the checkout. Use `--smoke` for a short setup check.
+
+```powershell
+python -Bu "$trial/diagnose.py" "$work-hosted" --compiler $cc
+```
+
+The first 12-pair comparison builds the default writer twice (AA).
+It estimates variation on that runner. Two more 12-pair comparisons
+use the default and rate-sensitive writers (AC and AC2). Each includes
+both eight and 32 clients. Each invocation independently verifies the raw
+reports. A performance miss remains visible in its verdict and the
+workflow log. A failed correctness or replay check stops the workflow.
+
+Four separate [instrumented trials](../sync-counts.md) count WAL syncs
+at 1,000 writes/s for 30 seconds each in ACCA order. The rate sits above
+C's activation threshold. Successful completion does not guarantee
+activation. Compare actual counts and the time spent in sync. Keep these
+results separate from uninstrumented latency. None of the hosted results
+can meet the physical-volume gate, even if all checks pass.

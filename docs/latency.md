@@ -8,7 +8,7 @@ to keep individual peak and recovery failures visible even if pooled
 percentiles fall. Check both mixed read and write distributions separately.
 The [WAL replay](../benchmarks/store-arrivals/wal-queue.md) can place a lower
 bound on scheduled latency given an observed blocking sync. It cannot
-predict the next stall on that volume. The SDK still uses the default writer.
+predict the next stall on that volume. The [Windows measurements](windows-store-030.md) explain why the SDK still uses the default writer.
 
 ## Interpreting the 0.29.1 development changes
 

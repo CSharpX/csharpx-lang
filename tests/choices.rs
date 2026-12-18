@@ -204,3 +204,210 @@ fn checks_each_axis_before_flattening() {
         );
     }
 }
+
+#[test]
+fn property_patterns_match_nested_extended_and_cached_reference_examples() {
+    profiles(
+        include_str!("compatibility/match/property_pattern.csxx"),
+        "True\nTrue\nFalse\nTrue\nTrue\nFalse\nTrue\nTrue\nFalse\nTrue\nFalse\npaid\nguest\nabsent\nmatched\nTrue\n1\n",
+    );
+    profiles(
+        include_str!("compatibility/match/property_pattern_getter.csxx"),
+        "True\n1\nTrue\n2\npositive\n3\nTrue\n3\nTrue\n4\nTrue\n5\n",
+    );
+    profiles(
+        include_str!("compatibility/match/property_pattern_guards.csxx"),
+        "saved\n1\nsaved\n2\nTrue\n3\nupdated\n4\noriginal\n5\n0\n",
+    );
+}
+
+#[test]
+fn cached_property_values_survive_a_suspending_guard_and_reset_in_loops() {
+    profiles(
+        include_str!("compatibility/match/property_pattern_async.csxx"),
+        "1-cached\n2-cached\n3-cached\n4-cached\n4\nTrue\n5\n",
+    );
+}
+
+#[test]
+fn property_patterns_guard_each_access_without_calling_user_equality() {
+    profiles(
+        r#"using System;
+using System.Linq;
+Node empty = null;
+var node = new Node(1, null);
+var rows = new[] { node, empty, new Node(2, node) };
+int index = 0;
+Console.WriteLine(empty is null && node is not null && rows[2] is { Child: not null });
+Console.WriteLine(rows[index++] is { Child: null } or { Id: 99 });
+Console.WriteLine(index);
+Console.WriteLine(empty is { Fault: > 0 });
+Console.WriteLine(node is { Child.Fault: > 0 });
+Console.WriteLine(node is { Id: 0, Fault: > 0 });
+Console.WriteLine(node is { Child: null } or { Fault: > 0 });
+Console.WriteLine(node is { Fault: _ });
+Console.WriteLine(rows.Where(row => row is { Child.Id: 1 }).Count());
+try { Console.WriteLine(node is { Fault: > 0 }); }
+catch (InvalidOperationException) { Console.WriteLine("caught"); }
+sealed record Node(int Id, Node? Child)
+{
+    public int Fault => Crash();
+    private int Crash() { throw new InvalidOperationException("getter"); }
+    public bool Equals(Node? other) { throw new InvalidOperationException("equality"); }
+    public override int GetHashCode() => Id;
+}"#,
+        "True\nTrue\n1\nFalse\nFalse\nFalse\nTrue\nTrue\n1\ncaught\n",
+    );
+}
+
+#[test]
+fn relational_null_patterns_do_not_become_identity_checks() {
+    for (src, operator) in [
+        (
+            include_str!("compatibility/reject/property_pattern_relational_null.csxx"),
+            ">",
+        ),
+        (
+            include_str!("compatibility/reject/scalar_pattern_relational_null.csxx"),
+            "<",
+        ),
+        (
+            "Row x = null; switch (x) { case <= null: break; } record Row();",
+            "<=",
+        ),
+        (
+            "string[] x = null; var ok = x switch { >= null => true, _ => false };",
+            ">=",
+        ),
+    ] {
+        let out = invoke(src, "check", false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        let expected =
+            format!("error CSXX2007: cannot use '{operator} null' in a relational pattern");
+        assert!(
+            !out.status.success() && err.contains(&expected),
+            "{src}: {err}"
+        );
+    }
+}
+
+#[test]
+fn nested_switches_share_long_paths_without_deep_binding_chains() {
+    let path = format!("{}Id", "Next.".repeat(55));
+    let mut expr = "7".to_owned();
+    for _ in 0..3 {
+        expr = format!("node switch {{ {{ {path}: 0 }} or {{ {path}: 1 }} => {expr}, _ => 0 }}");
+    }
+    let source = format!(
+        "using System;
+        Node node = null;
+        for (int round = 0; round < 2; round++)
+        {{
+            int yes = {expr};
+            Console.WriteLine(yes);
+            node = new Node(1, null);
+            for (int i = 0; i < 55; i++) node = new Node(0, node);
+        }}
+        record Node(int Id, Node Next);"
+    );
+    profiles(&source, "0\n7\n");
+}
+
+#[test]
+fn nested_property_clauses_accept_the_full_member_limit() {
+    let mut clause = "{ Id: > 0 }".to_owned();
+    let tail = ", Id: > 0".repeat(63);
+    for _ in 0..4 {
+        clause = format!("{{ Child: {clause}{tail} }}");
+    }
+    let out = invoke(
+        &format!("Row x = null; bool ok = x is {clause}; record Row(int Id, Row Child);"),
+        "check",
+        false,
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn property_pattern_diagnostics_name_the_source_member_and_reject_bindings() {
+    for (src, expected) in [
+        (
+            include_str!("compatibility/reject/property_pattern_missing.csxx"),
+            ":2:23: error CSXX2017: 'Row' has no field or property 'Unknown'",
+        ),
+        (
+            include_str!("compatibility/reject/property_pattern_private.csxx"),
+            ":2:23: error CSXX2017: 'Row.Secret' is private",
+        ),
+        (
+            include_str!("compatibility/reject/property_pattern_mismatch.csxx"),
+            ":2:27: error CSXX2003",
+        ),
+        (
+            "var x = new Row(3) is Row { Id: 3 }; record Row(int Id);",
+            "without a type",
+        ),
+        (
+            "var x = new Row(3) is { Id: 3 } other; record Row(int Id);",
+            "or binding",
+        ),
+        (
+            "var x = new Row(3) is { Id: var n }; record Row(int Id);",
+            "variable bindings are unsupported",
+        ),
+        (
+            "var x = new Row(3) is { Id: [3] }; record Row(int Id);",
+            "list patterns are unsupported",
+        ),
+        (
+            "var x = new Row(3) is { 3 }; record Row(int Id);",
+            "member name and ':'",
+        ),
+        (
+            "var x = new Row(3) is { Id[0]: 3 }; record Row(int Id);",
+            "requires a field or property name",
+        ),
+        (
+            "var x = new Row(3) is { Id.Missing: 3 }; record Row(int Id);",
+            "has no field 'Missing'",
+        ),
+        (
+            "var x = new Row(3) is { Id: null }; record Row(int Id);",
+            "cannot convert 'null' to 'int'",
+        ),
+        (
+            "Row row; var ok = row is { Id: _ }; record Row(int Id);",
+            "CSXX2021",
+        ),
+    ] {
+        let out = invoke(src, "check", false);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(expected) && !err.contains("#input"),
+            "{src}: {err}"
+        );
+    }
+    let members = "Id: 1, ".repeat(65);
+    let out = invoke(
+        &format!("var yes = new Row(1) is {{ {members} }}; record Row(int Id);"),
+        "check",
+        false,
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("64 members"), "{err}");
+    let path = "Child.".repeat(64);
+    let out = invoke(
+        &format!("Row x = null; bool ok = x is {{ {path}Id: 1 }}; record Row(int Id, Row Child);"),
+        "check",
+        false,
+    );
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("64 distinct member paths"),
+        "{err}"
+    );
+}

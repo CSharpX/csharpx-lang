@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.29.1.vsix
+code --install-extension target/sdk/csharpx-0.30.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.29 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.30 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -215,6 +215,24 @@ The scanner accepts named types and one-dimensional arrays in positional
 headers. Use explicit constructor names and type arguments for the most
 accurate suggestions. Run `csxx check` to verify type names, constraints,
 constructor chains and assignments.
+
+### Explore property patterns
+
+```csharp
+var parcel = new Parcel(1, new Address("local"));
+if (parcel is { Id: > 0, ShipTo: { Zone: "local" } })
+    System.Console.WriteLine("Local delivery");
+
+public record Parcel(int Id, Address? ShipTo);
+public record Address(string Zone);
+```
+
+Request completion after `parcel is {` to see the accessible instance fields
+and properties. Try `parcel is not { ShipTo.` or `parcel is { ShipTo: {` to
+find `Zone` through the nullable address. Hover and **F12** use the member's
+declaration. These suggestions cover untyped `is` and `is not` patterns on
+receivers the editor can infer. Switch arms and typed patterns are outside
+this lookup.
 
 ### Find required members
 

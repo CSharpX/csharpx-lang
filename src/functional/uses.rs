@@ -203,14 +203,21 @@ impl Uses {
                 self.awaits |= self.boundary.is_none();
                 self.expr(v);
             }
-            E::Group(v)
+            E::Present(v)
+            | E::Group(v)
             | E::ByRef(v, _)
             | E::Cast(_, v)
             | E::StackAlloc(_, v)
             | E::Unary(_, v)
             | E::Member(v, _)
             | E::Increment(v, ..) => self.expr(v),
-            E::Bind(_, a, b)
+            E::Property(path, body) => {
+                for (_, member) in path {
+                    self.expr(member);
+                }
+                self.expr(body);
+            }
+            E::Bind(_, a, b, _)
             | E::Guard(_, a, b)
             | E::Binary(_, a, b)
             | E::Pattern(_, a, b)

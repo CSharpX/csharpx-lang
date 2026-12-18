@@ -1,0 +1,2 @@
+string text = null;
+bool found = text is < null;

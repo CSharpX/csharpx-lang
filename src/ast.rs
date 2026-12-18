@@ -410,12 +410,15 @@ pub enum ExprKind {
     ByRef(Box<Expr>, bool),
     OutVar(Option<Type>, String),
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
-    // Bind the receiver or pattern input once before testing it.
-    Bind(String, Box<Expr>, Box<Expr>),
+    // Pattern input, its initializer, test and per-evaluation cache flags.
+    Bind(String, Box<Expr>, Box<Expr>, Vec<String>),
     Guard(String, Box<Expr>, Box<Expr>),
     Choice(Box<Expr>, Box<Expr>, Box<Expr>),
     Switch(Vec<(Expr, Expr)>, Box<Expr>),
     Pattern(String, Box<Expr>, Box<Expr>),
+    // Property patterns first check the subject without invoking user equality.
+    Present(Box<Expr>),
+    Property(Vec<(String, Expr)>, Box<Expr>), // path bindings and the terminal test
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
@@ -434,6 +437,11 @@ pub enum ExprKind {
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified
     GenericCall(String, Vec<Type>, Vec<Expr>),
+}
+
+// A source identifier cannot collide with this per-match readiness flag.
+pub fn property_ready(path: &str) -> String {
+    format!("#ready.{path}")
 }
 
 impl ExprKind {

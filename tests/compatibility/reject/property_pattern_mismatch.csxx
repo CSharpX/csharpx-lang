@@ -1,0 +1,4 @@
+var row = new Row(7);
+bool found = row is { Id: "seven" };
+
+record Row(int Id);

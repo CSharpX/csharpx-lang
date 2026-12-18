@@ -1,0 +1,7 @@
+var row = new Row(7);
+bool found = row is { Secret: _ };
+
+record Row(int Id)
+{
+    private int Secret => Id + 1;
+}

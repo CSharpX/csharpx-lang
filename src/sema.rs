@@ -762,11 +762,16 @@ impl<'a> Checker<'a> {
                 self.overflow = outer;
                 result
             }
-            A::Bind(name, init, body) => {
-                let (slot, value) = self.bind_temp(loc, name, init)?;
-                let result = self.expr(body)?;
-                Ok(choices::sequence(slot, value, result))
+            A::Present(subject) => {
+                let value = self.expr(subject)?;
+                if value.ty.reference() {
+                    Ok(null_test(value, false))
+                } else {
+                    Ok(constant(Bool, 1))
+                }
             }
+            A::Property(path, body) => self.property_test(path, body),
+            A::Bind(name, init, body, flags) => self.bind_pattern(loc, name, init, body, flags),
             A::Switch(arms, other) => self.switch_value(loc, arms, other),
             A::Pattern(op, input, literal) => {
                 let input = self.expr(input)?;
@@ -788,6 +793,12 @@ impl<'a> Checker<'a> {
                     "{loc}: error CSXX1002: patterns require a literal constant or enum member"
                 );
                 if matches!(literal.kind, E::Null) && input.ty.reference() {
+                    // "not null" negates the constant pattern. A relational
+                    // operator must never lower to the same identity check.
+                    ensure!(
+                        op == "==",
+                        "{loc}: error CSXX2007: cannot use '{op} null' in a relational pattern"
+                    );
                     return Ok(null_test(input, true));
                 }
                 self.binary(loc, op, input, literal)

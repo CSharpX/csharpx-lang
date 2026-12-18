@@ -1,0 +1,4 @@
+var row = new Row(null);
+bool found = row is { Value: > null };
+
+record Row(string Value);

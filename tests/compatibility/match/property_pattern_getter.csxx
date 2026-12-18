@@ -1,0 +1,41 @@
+using System;
+
+var counter = new Counter();
+var row = new Row(4, counter);
+for (int i = 0; i < 2; i++)
+{
+    Console.WriteLine(row is { Next: < 0 } or { Next: > 0 and < 10 });
+    Console.WriteLine(counter.Reads);
+}
+Console.WriteLine(row switch
+{
+    { Next: < 0 } => "negative",
+    { Next: > 2 } => "positive",
+    _ => "other"
+});
+Console.WriteLine(counter.Reads);
+Console.WriteLine(row is { Next: _, Summary.Key: _, Value: 4 });
+Console.WriteLine(counter.Reads);
+Console.WriteLine(row is { Next: > 0, Next: < 100 });
+Console.WriteLine(counter.Reads);
+Console.WriteLine(row is { Customer.Id: 1, Customer.Name: "Ada" });
+Console.WriteLine(counter.Reads);
+
+record Row(int Value, Counter Counter)
+{
+    public int Next => Counter.Read();
+    public Customer Customer => Counter.Lookup();
+    public Summary Summary => new Summary(Counter.Read());
+}
+record Customer(int Id, string Name);
+readonly record struct Summary(int Key);
+record Counter()
+{
+    public int Reads;
+    public int Read() => ++Reads;
+    public Customer Lookup()
+    {
+        Reads++;
+        return new Customer(1, "Ada");
+    }
+}

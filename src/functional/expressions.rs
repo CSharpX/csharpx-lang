@@ -180,7 +180,23 @@ impl Context<'_> {
                     .insert(id.clone(), Binding::plain(&at, id, t.clone()));
                 t.clone()
             }
-            E::Bind(id, init, body) | E::Guard(id, init, body) => {
+            E::Present(value) => {
+                self.expr(value, None)?;
+                Some(Bool)
+            }
+            E::Property(path, body) => {
+                for (id, member) in path.iter_mut() {
+                    let ty = self.expr(member, None)?;
+                    self.vars
+                        .insert(id.clone(), Binding::plain(&member.loc, id, ty));
+                }
+                self.expr(body, Some(&Bool))?;
+                for (id, _) in path {
+                    self.vars.remove(id);
+                }
+                Some(Bool)
+            }
+            E::Bind(id, init, body, _) | E::Guard(id, init, body) => {
                 let ty = self.expr(init, None)?;
                 self.vars.insert(id.clone(), Binding::plain(&at, id, ty));
                 let result = self.expr(body, expected)?;

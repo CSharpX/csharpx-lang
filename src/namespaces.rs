@@ -618,7 +618,13 @@ impl Resolver<'_> {
                 self.expr(yes)?;
                 self.expr(no)?;
             }
-            E::Bind(_, init, body) | E::Guard(_, init, body) => {
+            E::Property(path, body) => {
+                for (_, member) in path {
+                    self.expr(member)?;
+                }
+                self.expr(body)?;
+            }
+            E::Bind(_, init, body, _) | E::Guard(_, init, body) => {
                 self.expr(init)?;
                 self.expr(body)?;
             }
@@ -659,9 +665,11 @@ impl Resolver<'_> {
                 self.expr(target)?;
                 self.expr(rhs)?;
             }
-            E::ByRef(inner, _) | E::Group(inner) | E::Unary(_, inner) | E::Increment(inner, ..) => {
-                self.expr(inner)?
-            }
+            E::Present(inner)
+            | E::ByRef(inner, _)
+            | E::Group(inner)
+            | E::Unary(_, inner)
+            | E::Increment(inner, ..) => self.expr(inner)?,
             E::Member(owner, member) => {
                 if (!self.enums.is_empty()
                     || matches!(member.as_str(), "MinValue" | "MaxValue" | "Frequency")

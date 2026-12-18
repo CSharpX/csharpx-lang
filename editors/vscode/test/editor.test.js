@@ -204,6 +204,53 @@ test('initializer and with suggestions omit methods, duplicate assignments and n
     assert.deepEqual(labels(init + 'new Entry() { Id = 1, '), ['Text']);
 });
 
+test('is patterns resolve dotted and nested members from nullable and generic subjects', () => {
+    const source = 'using System.Text.Json; record Address(string Zone); record Parcel(int Id, Address? ShipTo); ' +
+        'var parcels = JsonSerializer.Deserialize<Parcel[]>(json); foreach (var parcel in parcels) { ';
+    assert.deepEqual(labels(source + 'parcel is { '), ['Id', 'ShipTo']);
+    assert.deepEqual(labels(source + 'parcel is not { Id: > 0, Sh'), ['ShipTo']);
+    assert.deepEqual(labels(source + 'parcel is { ShipTo: not { '), ['Zone']);
+    assert.deepEqual(labels(source + 'parcel is { ShipTo /* . */ .Z'), ['Zone']);
+    assert.deepEqual(labels(source + 'parcel is { ShipTo: { Zone.'), ['Length']);
+    assert.deepEqual(labels(source + 'parcel is { ShipTo.Zone: { L'), ['Length']);
+    assert.deepEqual(labels(source + 'parcel is { ShipTo: { Zone: "a,}" }, /* { */ I'), ['Id']);
+    const schema = 'record Batch<T>(T[] Items); record Row(string Name); Batch<Row> batch; ';
+    assert.deepEqual(labels(schema + 'batch is { Items.'), ['Length', 'Rank']);
+    const use = schema + 'batch.Items[1] is { Name';
+    assert.equal(hover(use, use.length), 'string Row.Name');
+    assert.equal(definition(use, use.length - 2).offset, schema.indexOf('Name'));
+    assert.deepEqual(labels(schema + 'new Row("value") is { Name.'), ['Length']);
+});
+
+test('property patterns require readable instance members at every step', () => {
+    const model = 'class Base { protected int Shared; public readonly int Item; } ' +
+        'class Entry : Base { private string Secret; public static string Static; ' +
+        'public string Title { get; private set; } public string Draft { set; } public int Read() => 1; ';
+    const outside = model + '} Entry entry; ';
+    assert.deepEqual(labels(outside + 'entry is { '), ['Title', 'Item']);
+    for (const key of ['Secret', 'Static', 'Draft', 'Missing']) {
+        assert.deepEqual(labels(outside + 'entry is { ' + key + '.'), []);
+        assert.deepEqual(labels(outside + 'entry is { ' + key + ': { '), []);
+    }
+    assert.deepEqual(labels(outside + 'Entry is { '), []);
+    assert.deepEqual(labels(model + 'void Check(Entry item) { if (item is { '), ['Secret', 'Title', 'Shared', 'Item']);
+    assert.deepEqual(labels(model + 'void Check(Base item) { if (item is { '), ['Item']);
+});
+
+test('pattern completion leaves ordinary blocks, initializers, calls and values alone', () => {
+    const source = 'record Order(int Freight); Order order; string friend; ';
+    for (const context of ['if (order is { Freight: > 0 }) { ', 'var a = new[] { ', 'order is { Freight: ',
+        'order is { Freight: Test(1, ', 'order is Order { ', '/* order is { */ ', 'string text = "order is {"; ']) {
+        assert.deepEqual(labels(source + context + 'Fri'), ['friend'], context);
+        assert.ok(!labels(source + context + 'Frei').includes('Freight'), context);
+    }
+    assert.deepEqual(labels(source + 'order is { Freight: friend.'), stringMembers);
+    assert.deepEqual(labels(source + 'order is { Freight: 5 }; friend.'), stringMembers);
+    assert.deepEqual(labels(source + 'order with { Freight = 2, '), []);
+    assert.deepEqual(labels(source + '// order is { Frei'), []);
+    assert.deepEqual(labels(source + 'string text = "order is { Frei'), []);
+});
+
 test('generic record class completion specializes constructors and custom members', () => {
     const source = 'namespace Model; public sealed record class Pair<K, V>(K Left, V Right) ' +
         'where K : class where V : struct { public K Key => this.Left; public V Read() => this.Right; } ' +
@@ -1761,6 +1808,11 @@ if (process.env.CSXX_TEST_COMPILER) {
         for (const [rows, name] of [[saved, 'Title'], [edited, 'Subject']]) {
             assert.deepEqual(complete(source, source.length, rows).map(entry => entry.label),
                 ['Id', name, 'Equals', 'GetHashCode', 'ToString', 'Deconstruct']);
+            const match = source.slice(0, -1) + ' is { ';
+            assert.deepEqual(complete(match, match.length, rows).map(entry => entry.label), ['Id', name]);
+            const member = definition(match + name, match.length, rows);
+            assert.equal(member.file, schema);
+            assert.equal(member.name, name);
             const call = 'using Api; new Ticket(';
             assert.equal(signatureHelp(call, call.length, rows).signatures[0].label, 'Ticket(int Id, string? ' + name + ')');
             const unpack = source + 'Deconstruct(out var number, ';

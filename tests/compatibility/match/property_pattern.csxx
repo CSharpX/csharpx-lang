@@ -1,0 +1,55 @@
+using System;
+
+var paid = new Invoice(new Customer(7, "Ada"), 120, Status.Paid);
+var basket = new Batch<Invoice>(new[] { paid, paid with { Buyer = null }, null });
+Console.WriteLine(basket is { Items.Length: 3 });
+Console.WriteLine(paid is { Buyer: { Id: > 0, Name.Length: 3 }, Amount: >= 1, State: Status.Paid });
+Console.WriteLine(basket.Items[1] is { Buyer.Name: null });
+Console.WriteLine(basket.Items[1] is { Buyer: null });
+Console.WriteLine(basket.Items[2] is not { });
+Console.WriteLine(basket.Items[2] is { Buyer: _ });
+Console.WriteLine(new Customer(0, null) is { Name: null });
+Console.WriteLine(paid.Buyer.Name is not null);
+Console.WriteLine(basket.Items[2] is not null);
+Console.WriteLine(paid is { Buyer.Name: not null });
+Console.WriteLine(new Customer(0, null) is { Name: not null });
+foreach (var row in basket.Items)
+{
+    string kind = row switch
+    {
+        { Buyer.Id: 7, Amount: > 99 and <= 200 } when row.State == Status.Paid => "paid",
+        { Buyer: null } => "guest",
+        null => "absent",
+        _ => "review"
+    };
+    Console.WriteLine(kind);
+}
+
+var info = new Entry { Type = 7, Value = new Score(42) };
+switch (info)
+{
+    case { Type: 1 or 7, Value.Points: >= 40 } when paid is not null:
+        Console.WriteLine("matched");
+        break;
+    default:
+        Console.WriteLine("missed");
+        break;
+}
+Console.WriteLine(info is not { Type: 5 } && info is { Value: { Points: not 0 } });
+var marker = new Marker { @class = info };
+Console.WriteLine(marker is { @class.Type: 7 } ? 1 : 0);
+
+enum Status { Open, Paid }
+record Invoice(Customer Buyer, int Amount, Status State);
+record Customer(int Id, string Name);
+record Batch<T>(T[] Items);
+readonly record struct Score(int Points);
+struct Marker
+{
+    public Entry @class;
+}
+class Entry
+{
+    public int Type;
+    public Score Value { get; set; }
+}

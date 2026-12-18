@@ -1,0 +1,58 @@
+using System;
+var node = new Node(3);
+Console.WriteLine(node switch
+{
+    { Next: 3 } when node.Change() => "skip",
+    { Next: 3 } => "saved",
+    { Next: 4 } => "updated",
+    _ => "unexpected"
+});
+Console.WriteLine(node.Reads);
+switch (node)
+{
+    case { Next: 4 } when node.Change():
+        Console.WriteLine("skip");
+        break;
+    case { Next: 4 }:
+        Console.WriteLine("saved");
+        break;
+    case { Next: 5 }:
+        Console.WriteLine("updated");
+        break;
+}
+Console.WriteLine(node.Reads);
+Console.WriteLine(node is { Next: 5 });
+Console.WriteLine(node.Reads);
+Console.WriteLine(node switch
+{
+    { Value: 3 } when node.Change() => "skip",
+    { Next: 6 } => "updated",
+    _ => "unexpected"
+});
+Console.WriteLine(node.Reads);
+var original = node;
+Console.WriteLine(node switch
+{
+    { Value: 3 } when (node = new Node(90)).Value < 0 => "skip",
+    { Next: 6 } => "original",
+    { Next: 90 } => "replaced",
+    _ => "unexpected"
+});
+Console.WriteLine(original.Reads);
+Console.WriteLine(node.Reads);
+record Node(int Value)
+{
+    private int current = Value;
+    public int Reads;
+    public int Next => Peek();
+    public int Peek()
+    {
+        Reads++;
+        return current;
+    }
+    public bool Change()
+    {
+        current++;
+        return false;
+    }
+}

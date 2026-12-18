@@ -23,6 +23,14 @@ fn hash(path: &Path, state: &mut Sha256) {
 }
 
 fn main() {
+    // Recursive compiler passes can exceed the default MSVC stack reserve
+    // in debug builds. Scope the 8 MiB reserve to the compiler executable.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bin=csxx=/STACK:8388608");
+    }
+
     let mut state = Sha256::new();
     for path in [
         "Cargo.toml",

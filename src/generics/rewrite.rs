@@ -276,7 +276,13 @@ impl<'a> Rewrite<'a> {
                 self.expr(yes)?;
                 self.expr(no)?;
             }
-            E::Bind(_, init, body) | E::Guard(_, init, body) => {
+            E::Property(path, body) => {
+                for (_, member) in path {
+                    self.expr(member)?;
+                }
+                self.expr(body)?;
+            }
+            E::Bind(_, init, body, _) | E::Guard(_, init, body) => {
                 self.expr(init)?;
                 self.expr(body)?;
             }
@@ -286,7 +292,8 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::ByRef(e, _)
+            E::Present(e)
+            | E::ByRef(e, _)
             | E::Group(e)
             | E::Unary(_, e)
             | E::Member(e, _)

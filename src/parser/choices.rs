@@ -5,6 +5,20 @@ use crate::ast::{Expr, ExprKind as E, Stmt, StmtKind as S};
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
+// Track canonical member paths across one is expression or switch. Only
+// repeated paths need a lazy cache. Its flag is reset on each evaluation,
+// including when the match runs in a loop.
+#[derive(Default)]
+struct Properties(std::collections::BTreeMap<String, bool>);
+
+impl Properties {
+    fn flags(self) -> impl Iterator<Item = String> {
+        self.0
+            .into_iter()
+            .filter_map(|(path, repeated)| repeated.then(|| crate::ast::property_ready(&path)))
+    }
+}
+
 impl Reader<'_> {
     fn at(&self, node: Node, kind: E) -> Expr {
         Expr {
@@ -75,11 +89,26 @@ impl Reader<'_> {
         E::Guard(name, base, Box::new(self.at(node, kind)))
     }
 
-    fn pattern(&self, node: Node, subject: &Expr) -> Result<Expr> {
-        self.pattern_at(node, subject, None)
+    // Preserve left-to-right short circuiting with logarithmic tree depth.
+    // A left fold lets each nested property clause add another 64 frames
+    // to every later compiler pass, even for shallow source syntax.
+    fn logical(&self, node: Node, op: &str, mut tests: Vec<Expr>) -> Expr {
+        if tests.len() <= 1 {
+            return tests.pop().expect("missing pattern test");
+        }
+        let tail = tests.split_off(tests.len() / 2);
+        let left = self.logical(node, op, tests);
+        let right = self.logical(node, op, tail);
+        self.at(node, E::Binary(op.into(), Box::new(left), Box::new(right)))
     }
 
-    fn pattern_at(&self, node: Node, subject: &Expr, end: Option<Node>) -> Result<Expr> {
+    fn pattern_at(
+        &self,
+        node: Node,
+        subject: &Expr,
+        end: Option<Node>,
+        properties: &mut Properties,
+    ) -> Result<Expr> {
         // Tree-sitter may group "not x and y" as "not (x and y)".
         // Flatten only unparenthesized patterns, then bind not, and, or.
         let mut terms = vec![];
@@ -89,33 +118,73 @@ impl Reader<'_> {
             "{}: error CSXX1002: a pattern supports at most 64 terms",
             self.loc(node)
         );
-        let mut alternatives = None;
-        let mut group = None;
-        let combine = |left: Option<Expr>, op: &str, right: Expr| match left {
-            Some(lhs) => self.at(node, E::Binary(op.into(), Box::new(lhs), Box::new(right))),
-            None => right,
-        };
+        let mut alternatives = vec![];
+        let mut group = vec![];
         let n = terms.len();
         for (i, (term, negate, new_group)) in terms.into_iter().enumerate() {
-            let mut atom = self.pattern_atom(term, subject, if i + 1 == n { end } else { None })?;
+            let mut atom = self.pattern_atom(
+                term,
+                subject,
+                if i + 1 == n { end } else { None },
+                properties,
+            )?;
             if negate {
                 atom = self.at(term, E::Unary("!".into(), Box::new(atom)));
             }
-            if new_group && let Some(previous) = group.take() {
-                alternatives = Some(combine(alternatives, "||", previous));
+            if new_group && !group.is_empty() {
+                alternatives.push(self.logical(node, "&&", std::mem::take(&mut group)));
             }
-            group = Some(combine(group, "&&", atom));
+            group.push(atom);
         }
-        Ok(combine(
-            alternatives,
-            "||",
-            group.ok_or_else(|| self.unsupported(node))?,
-        ))
+        ensure!(!group.is_empty(), "{}", self.unsupported(node));
+        alternatives.push(self.logical(node, "&&", group));
+        Ok(self.logical(node, "||", alternatives))
     }
 
-    fn pattern_atom(&self, node: Node, subject: &Expr, end: Option<Node>) -> Result<Expr> {
+    fn pattern_atom(
+        &self,
+        node: Node,
+        subject: &Expr,
+        end: Option<Node>,
+        properties: &mut Properties,
+    ) -> Result<Expr> {
         let kind = match (node.kind(), parts(node).as_slice()) {
-            ("parenthesized_pattern", [_, inner, _]) => return self.pattern(*inner, subject),
+            ("parenthesized_pattern", [_, inner, _]) => {
+                return self.pattern_at(*inner, subject, None, properties);
+            }
+            ("recursive_pattern", [clause]) if clause.kind() == "property_pattern_clause" => {
+                let mut tests = vec![self.at(*clause, E::Present(Box::new(subject.clone())))];
+                for (index, part) in named(*clause).enumerate() {
+                    ensure!(
+                        index < 64,
+                        "{}: error CSXX1002: a property pattern supports at most 64 members",
+                        self.loc(part)
+                    );
+                    let [key, colon, child] = parts(part)[..] else {
+                        bail!(
+                            "{}: error CSXX1002: expected a member name and ':' in a property pattern",
+                            self.loc(part)
+                        );
+                    };
+                    ensure!(colon.kind() == ":", "{}", self.unsupported(part));
+                    let mut path = vec![];
+                    self.property_path(key, &mut path)?;
+                    tests.push(self.pattern_property(&path, child, subject, properties)?);
+                }
+                return Ok(self.logical(node, "&&", tests));
+            }
+            ("recursive_pattern", _) => bail!(
+                "{}: error CSXX1002: use a property pattern without a type, positional clause or binding",
+                self.loc(node)
+            ),
+            ("declaration_pattern" | "var_pattern" | "type_pattern", _) => bail!(
+                "{}: error CSXX1002: type patterns and variable bindings are unsupported",
+                self.loc(node)
+            ),
+            ("list_pattern", _) => bail!(
+                "{}: error CSXX1002: list patterns are unsupported",
+                self.loc(node)
+            ),
             ("constant_pattern", [literal]) | ("relational_pattern", [_, literal]) => {
                 let literal = end.unwrap_or(*literal);
                 let expr = self.expr(literal)?;
@@ -141,11 +210,67 @@ impl Reader<'_> {
                 E::Pattern(op.to_owned(), Box::new(subject.clone()), Box::new(expr))
             }
             _ => bail!(
-                "{}: error CSXX1002: expected a literal, relational, and, or or not pattern",
+                "{}: error CSXX1002: expected a literal, comparison, property pattern or logical pattern",
                 self.loc(node)
             ),
         };
         Ok(self.at(node, kind))
+    }
+
+    fn property_path<'tree>(&self, key: Node<'tree>, path: &mut Vec<Node<'tree>>) -> Result<()> {
+        match (key.kind(), parts(key).as_slice()) {
+            ("identifier", _) => path.push(key),
+            ("member_access_expression", [owner, dot, name])
+                if dot.kind() == "." && name.kind() == "identifier" =>
+            {
+                self.property_path(*owner, path)?;
+                path.push(*name);
+            }
+            _ => bail!(
+                "{}: error CSXX1002: a property pattern requires a field or property name",
+                self.loc(key)
+            ),
+        }
+        Ok(())
+    }
+
+    fn pattern_property(
+        &self,
+        path: &[Node],
+        child: Node,
+        subject: &Expr,
+        properties: &mut Properties,
+    ) -> Result<Expr> {
+        // Keep a dotted path flat. A single clause can contain dozens of
+        // intermediate receivers that each need a null guard.
+        let mut value = subject.clone();
+        let mut bindings = Vec::with_capacity(path.len());
+        for &id in path {
+            let E::Name(parent) = &value.kind else {
+                unreachable!()
+            };
+            let field = self.ident(id)?;
+            let name = format!("{parent}.{field}");
+            properties
+                .0
+                .entry(name.clone())
+                .and_modify(|seen| *seen = true)
+                .or_default();
+            ensure!(
+                properties.0.len() <= 64,
+                "{}: error CSXX1002: a match supports at most 64 distinct member paths",
+                self.loc(id)
+            );
+            let member = self.at(id, E::Member(Box::new(value), field));
+            value = self.at(id, E::Name(name.clone()));
+            bindings.push((name, member));
+        }
+        let test = if child.kind() == "discard" {
+            self.at(child, E::Bool(true))
+        } else {
+            self.pattern_at(child, &value, None, properties)?
+        };
+        Ok(self.at(path[0], E::Property(bindings, Box::new(test))))
     }
 
     pub(super) fn is_pattern(&self, node: Node) -> Result<E> {
@@ -182,13 +307,15 @@ impl Reader<'_> {
             }
             end = Some(value);
         }
-        let test = self.pattern_at(pattern, &subject, end)?;
+        let mut properties = Properties::default();
+        let test = self.pattern_at(pattern, &subject, end, &mut properties)?;
         let mut expr = self.at(
             node,
             E::Bind(
                 name,
                 self.operand(self.field(node, "expression")?)?,
                 Box::new(test),
+                properties.flags().collect(),
             ),
         );
         for op in suffix.into_iter().rev() {
@@ -233,6 +360,7 @@ impl Reader<'_> {
         let (name, subject) = self.subject(node);
         let mut cases = vec![];
         let mut seen = std::collections::HashSet::new();
+        let mut properties = Properties::default();
         for (index, arm) in arms.iter().enumerate() {
             let parts: Vec<_> = named(*arm).collect();
             let [pat, guard @ .., value] = parts.as_slice() else {
@@ -246,12 +374,17 @@ impl Reader<'_> {
                     self.loc(*pat)
                 );
                 let result = self.at(node, E::Switch(cases, Box::new(value)));
-                return Ok(E::Bind(name, self.operand(*input)?, Box::new(result)));
+                return Ok(E::Bind(
+                    name,
+                    self.operand(*input)?,
+                    Box::new(result),
+                    properties.flags().collect(),
+                ));
             }
             let mut test = if pat.kind() == "discard" {
                 self.at(*pat, E::Bool(true))
             } else {
-                self.pattern(*pat, &subject)?
+                self.pattern_at(*pat, &subject, None, &mut properties)?
             };
             let key = pattern_key(&test, self.text(*pat));
             ensure!(
@@ -284,6 +417,7 @@ impl Reader<'_> {
         let mut cases = vec![];
         let mut labels = vec![];
         let mut seen = std::collections::HashSet::new();
+        let mut properties = Properties::default();
         for (ordinal, section) in named(self.field(node, "body")?).enumerate() {
             let loc = self.loc(section);
             ensure!(
@@ -298,7 +432,7 @@ impl Reader<'_> {
                 let [pat, rest @ ..] = body else {
                     return Err(self.unsupported(section));
                 };
-                let mut test = self.pattern(*pat, &subject)?;
+                let mut test = self.pattern_at(*pat, &subject, None, &mut properties)?;
                 let key = pattern_key(&test, self.text(*pat));
                 ensure!(
                     !seen.contains(&key),
@@ -386,6 +520,10 @@ impl Reader<'_> {
             }));
         }
         let mut block = vec![init];
+        block.extend(properties.flags().map(|flag| Stmt {
+            loc: self.loc(node),
+            kind: S::Local(None, flag, self.at(node, E::Bool(false))),
+        }));
         if let Some(branch) = chain {
             block.push(*branch);
         }

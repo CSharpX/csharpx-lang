@@ -270,7 +270,7 @@ function declarations(buffer, project) {
     return index;
 }
 
-function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using, deserialize } = {}) {
+function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using, deserialize, propertyPath } = {}) {
     const index = declarations(buffer, project);
     const { types, namespaces, jsonRecords } = index;
     const visible = new Map(globals.map(entry => [entry.label, entry]));
@@ -559,6 +559,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             let current = name === '"' ? { type: 'string' } : entries.get(name);
             if (!current && parts[0] === part && /^\d/.test(name)) current = { type: literalType(name) };
             if (builtin && !current?.symbol) {
+                if (part.pattern) return missing;
                 entries = new Map(builtin.map(entry => [entry.label, entry]));
                 continue;
             }
@@ -573,6 +574,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             const alias = current.kind === 'Keyword' && aliases.get(name);
             const isType = alias || current.kind === 'Class' || current.kind === 'Interface' || current.kind === 'Struct'
                 || current.kind === 'Enum' || current.kind === 'Function';
+            if (part.pattern && isType && !called) return missing;
             if (current.kind === 'Method' && !called) return missing;
             if (called && current.validJsonCall) {
                 const text = '(' + part.argument + ')';
@@ -633,10 +635,16 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 type = indexedType(args[0], part.indicesAfterAwait, current.symbol?.namespace);
                 if (!type) return missing;
             }
+            // Each step in an extended property pattern implicitly tests for null.
+            if (part.pattern) type = type.replace(/\?$/, '');
             const items = entriesFor(type, current.symbol?.namespace, !isType || called,
                 index && parts.at(-1) === part, current.throughBase);
             entries = new Map();
-            for (const entry of items) insert(entries, entry);
+            for (const entry of items) {
+                if (part.pattern && (entry.symbol?.unreadable ||
+                    (entry.kind !== 'Property' && entry.kind !== 'Field'))) continue;
+                insert(entries, entry);
+            }
         }
         return { entries, type };
     }
@@ -790,6 +798,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
     const parts = receiver ? chain(receiver) : [];
     if (receiver && !parts.length) return [];
+    if (propertyPath) {
+        if (!parts.length) return [];
+        parts.at(-1).pattern = true;
+        for (const name of propertyPath) parts.push({ name, pattern: true });
+        return [...follow(parts).entries.values()];
+    }
     let result = [...follow(parts, indexer).entries.values()];
     if (deserialize && follow(chain(deserialize)).entries.get('Deserialize')?.validJsonCall) {
         return result.filter(entry => entry.kind === 'Module' ||
@@ -878,6 +892,44 @@ function initializerProperties(left, buffer, project) {
         (symbol?.setter === 'init' || (!copy && (symbol?.setter === 'public' || symbol?.kind === 'field'))));
 }
 
+// Walk out from a member name on the masked source. Only an untyped
+// 'is [not] {' can anchor a pattern. A ':' starts an ordinary value lookup
+// unless it introduces another property clause.
+function propertyPattern(left) {
+    if (!/[{,.]$/.test(left)) return;
+    let path = [];
+    while (path.length <= 64) {
+        if (left.endsWith('.')) {
+            const key = /[{,]\s*((?:@?[\p{L}_][\p{L}\p{N}_]*\s*\.\s*)+)$/u.exec(left);
+            if (!key) return;
+            path = key[1].replace(/\s/g, '').slice(0, -1).split('.').concat(path);
+            left = left.slice(0, key.index + 1);
+        }
+        let open = left.length - 1;
+        if (left[open] === ',') {
+            // Skip earlier subpatterns, including completed nested clauses.
+            let depth = 0;
+            while (--open >= 0) {
+                const c = left[open];
+                if (c === ';' || c === '[' || c === ']') return;
+                if (c === '}' || c === ')') depth++;
+                if (c === '{' || c === '(') {
+                    if (!depth) break;
+                    depth--;
+                }
+            }
+        }
+        if (left[open] !== '{') return;
+        const before = left.slice(0, open).trimEnd();
+        const test = /(?<![@.\p{L}\p{N}_])is(?:\s+not)?$/u.exec(before);
+        if (test) return { receiver: before.slice(0, test.index).trimEnd(), path };
+        const nested = /:\s*(?:not)?$/.exec(before);
+        if (!nested) return;
+        // Reuse the extended path reader for both Buyer.Name and Buyer: { Name }.
+        left = before.slice(0, nested.index).trimEnd() + '.';
+    }
+}
+
 function lookup(buffer, offset, project, exact) {
     const prefix = buffer.code.slice(0, offset);
     const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
@@ -891,7 +943,9 @@ function lookup(buffer, offset, project, exact) {
         && activeCall(buffer.code, offset);
     const exception = !exact && /\b(?:catch\s*\(\s*|throw\s+new\s*)(?:[\p{L}\p{N}_@.]+\.)?$/u.test(left);
     const using = !exact && /\b(?:(?<awaited>await)\s+)?using(?:(?<grouped>\s*\()|\s+[\p{L}\p{N}_@.]+)?$/u.exec(left)?.groups;
-    let entries = initializerProperties(left, buffer, project) ??
+    const pattern = propertyPattern(left);
+    let entries = pattern ? candidates(buffer, project, pattern.receiver, { propertyPath: pattern.path }) :
+        initializerProperties(left, buffer, project) ??
         candidates(buffer, project, receiver, { constructing, overriding, runCall, exception, using, deserialize });
     if (!exact && /\bclass\s+[^{};:]+:[^{};]*$/u.test(left)) {
         entries = entries.filter(e => e.kind === 'Module' || e.kind === 'Interface' ||

@@ -35,8 +35,9 @@ Blocks, `if`, `else`, `for`, `foreach` over arrays, lists and dictionaries, `whi
 ## Branches and patterns
 
 The conditional operator `test ? yes : no` evaluates one branch. `is` tests
-literal constants including `null`, numeric comparisons and combinations
-with `not`, `and` and `or`. A switch evaluates its input once. Labels and
+literal constants including `null`, numeric comparisons and
+[property patterns](#property-patterns). Combine these tests with
+`not`, `and` and `or`. A switch evaluates its input once. Labels and
 optional `when` clauses are tested in source order.
 
 ```csharp
@@ -55,9 +56,50 @@ Console.WriteLine($"{group} {value}");
 Switch expressions require a final `_` arm. Statement sections can share
 ordinary case labels and end in `break`, `continue`, `return` or `throw`. The preview
 accepts up to 64 arms or labels, up to 64 terms per pattern group and a separate default section. It rejects fallthrough, `goto case`,
-nonterminal breaks targeting the switch, type bindings, property patterns
-and list patterns. Duplicate literal spellings are checked. Full coverage
-and subsumption analysis are unavailable.
+nonterminal breaks targeting the switch, type bindings and list patterns.
+Duplicate literal spellings are checked. Full coverage and subsumption
+analysis are unavailable.
+
+### Property patterns
+
+Use a property pattern in `is`, a switch expression or a `case` label to
+test accessible instance fields and readable properties on records,
+classes and structs. Nested and dotted names have the same meaning.
+
+```csharp
+using System;
+var invoice = new Invoice(new Customer(7), new[] { 5, 10 });
+Console.WriteLine(invoice is { Buyer: { Id: > 0 }, Lines.Length: >= 2 });
+string priority = invoice switch
+{
+    { Buyer.Id: > 0, Lines.Length: >= 2 } => "bulk",
+    { Buyer: null } => "guest",
+    _ => "standard"
+};
+Console.WriteLine(priority);
+
+record Customer(int Id);
+record Invoice(Customer? Buyer, int[] Lines);
+```
+
+This prints `True` and `bulk`. A missing buyer fails the first arm and
+selects `guest`. A null invoice fails both arms and selects `standard`.
+The empty pattern `{ }` matches any non-null input. Every intermediate
+receiver in a dotted path must be non-null, even for a test like
+`{ Buyer.Name: null }`. The final member may be null. Use `{ Buyer: _ }`
+to require an accessible member without reading its value.
+
+CSharpX evaluates the input once and reads a member path on first use.
+It reuses the value across alternatives and switch arms within that
+evaluation. If a `when` guard changes an object and returns false, the next
+arm sees cached values on paths already tested and current values on paths
+it first reads. Each loop iteration starts a fresh match. Keep getters
+free of side effects because other C# compilers may order tests differently.
+
+Each clause accepts up to 64 members. One `is` or switch accepts up to
+64 distinct paths, counting prefixes such as `Buyer` in `Buyer.Id`.
+Explicit pattern types, variable bindings and positional patterns are
+outside this preview.
 
 ## Nulls and construction
 
@@ -329,7 +371,7 @@ record Reading(string Name, int Count);
 
 Iteration variables are read-only. Both `var (_, n)` and `(int _, int n)` discard the first position even when a variable named `_` exists. In `(_, var n) = row`, a bare `_` writes to that variable when present. A `foreach ((_, var n) in rows)` loop therefore requires an unbound `_`, since it cannot assign an existing variable.
 
-A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested patterns, tuple values, extension deconstructors and member or index destinations are outside the preview.
+A deconstruction can be the single statement after an `if` or a loop without braces. Any new names are local to that statement. Nested deconstruction, tuple values, extension deconstructors and member or index destinations are outside the preview.
 
 ## Inheritance
 

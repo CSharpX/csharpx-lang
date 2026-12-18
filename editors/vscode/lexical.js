@@ -368,6 +368,10 @@ function scan(source, offset, allowLiteral = false) {
                 if (/\brequired\b/.test(modifiers)) symbol.required = true;
                 if (symbol.kind === 'field' && /\breadonly\b/.test(modifiers)) symbol.setter = 'constructor';
                 if (symbol.kind === 'property') {
+                    // An incomplete edit can leave only a setter. The compiler
+                    // accepts auto-properties with an unrestricted get accessor.
+                    const accessors = /^\{([^{}]*)\}/u.exec(code.slice(next))?.[1];
+                    if (accessors !== undefined && !/(?:^|;)\s*get\s*;/u.test(accessors)) symbol.unreadable = true;
                     const setter = /^\{\s*get\s*;\s*(init|set)\s*;/u.exec(code.slice(next))?.[1];
                     symbol.setter = setter === 'set' ? 'public' : setter;
                 }
@@ -384,9 +388,8 @@ function scan(source, offset, allowLiteral = false) {
                 }
             }
         } else {
-            // A copy expression such as "item with { ... }" is not a
-            // declaration of a local named "with".
-            if (name === 'with' && code[next] === '{') continue;
+            // Neither 'item with { ... }' nor 'item is { ... }' declares a local.
+            if ((name === 'with' || name === 'is') && code[next] === '{') continue;
             const parameter = method && owner.depth === depth;
             const mode = /\b(ref|out|params)\b/.exec(modifiers)?.[0];
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });

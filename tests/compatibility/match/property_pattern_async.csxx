@@ -1,0 +1,40 @@
+using System;
+using System.Threading.Tasks;
+
+var lookup = new Lookup(12);
+for (int i = 0; i < 4; i++)
+{
+    var summary = lookup switch
+    {
+        { Current.Id: > 0 } when await Wait.Skip() => "unexpected",
+        { Current: { Name.Length: > 1 } } => lookup.Reads + "-cached",
+        _ => "missing"
+    };
+    Console.WriteLine(summary);
+}
+Console.WriteLine(lookup.Reads);
+Console.WriteLine(lookup is { Current.Id: 12 });
+Console.WriteLine(lookup.Reads);
+record Item(int Id, string Name);
+record Lookup(int Id)
+{
+    public int Reads;
+    public Item Current => Fetch();
+    private Item Fetch()
+    {
+        Reads++;
+        return new Item(Id, "key-" + Reads);
+    }
+}
+static class Wait
+{
+    public static async Task<bool> Skip()
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            string junk = "entry" + i;
+            await Task.Delay(1);
+        }
+        return false;
+    }
+}

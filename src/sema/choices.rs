@@ -2,10 +2,25 @@
 use super::*;
 
 pub(super) fn sequence(slot: usize, value: Expr, result: Expr) -> Expr {
+    then(store(slot, value), result)
+}
+
+fn then(init: Expr, result: Expr) -> Expr {
     Expr {
         ty: result.ty.clone(),
-        kind: E::Sequence(Box::new(store(slot, value)), Box::new(result)),
+        kind: E::Sequence(Box::new(init), Box::new(result)),
     }
+}
+
+// Match setup and dotted path guards can each contain dozens of steps.
+// Keep evaluation in source order without giving code generation a
+// recursive chain proportional to the number of members.
+fn balanced(mut steps: Vec<Expr>, combine: fn(Expr, Expr) -> Expr) -> Expr {
+    if steps.len() <= 1 {
+        return steps.pop().expect("missing pattern step");
+    }
+    let rest = steps.split_off(steps.len() / 2);
+    combine(balanced(steps, combine), balanced(rest, combine))
 }
 
 impl Checker<'_> {
@@ -23,6 +38,91 @@ impl Checker<'_> {
         );
         let slot = self.declare(loc, name, value.ty.clone())?;
         Ok((slot, value))
+    }
+
+    pub(super) fn bind_pattern(
+        &mut self,
+        loc: &Loc,
+        name: &str,
+        init: &ast::Expr,
+        body: &ast::Expr,
+        flags: &[String],
+    ) -> Result<Expr> {
+        let (slot, value) = self.bind_temp(loc, name, init)?;
+        let mut setup = store(slot, value);
+        if !flags.is_empty() {
+            let mut resets = Vec::with_capacity(flags.len());
+            for flag in flags {
+                let id = self.declare(loc, flag, Bool)?;
+                resets.push(store(id, constant(Bool, 0)));
+            }
+            setup = then(setup, balanced(resets, then));
+        }
+        Ok(then(setup, self.expr(body)?))
+    }
+
+    pub(super) fn property_test(
+        &mut self,
+        path: &[(String, ast::Expr)],
+        body: &ast::Expr,
+    ) -> Result<Expr> {
+        // Resolve even a discard for accessibility and type diagnostics.
+        let mut bindings = Vec::with_capacity(path.len());
+        for (name, access) in path {
+            let loc = &access.loc;
+            let value = self.expr(access)?;
+            ensure!(
+                !matches!(value.ty, Void | Null | Type::Pointer(_) | Type::ByRef(..)),
+                "{loc}: error CSXX2007: invalid property pattern input '{}'",
+                value.ty
+            );
+            let slot = match self.find(name) {
+                Some(slot) => slot,
+                None => self.declare(loc, name, value.ty.clone())?,
+            };
+            bindings.push((slot, value, self.find(&ast::property_ready(name))));
+        }
+
+        let test = self.condition(body)?;
+        if matches!(test.kind, E::Const(_)) {
+            // A discard or an empty match on a value type needs no read.
+            // Keep only the prefix ending at the last required null guard.
+            bindings.pop();
+            while bindings
+                .last()
+                .is_some_and(|(_, value, _)| !value.ty.reference())
+            {
+                bindings.pop();
+            }
+        }
+
+        let mut terminal = Some(test);
+        let mut checks = Vec::with_capacity(bindings.len() + 1);
+        for (index, (slot, value, ready)) in bindings.into_iter().enumerate() {
+            let loc = &path[index].1.loc;
+            let guard = if index + 1 == path.len() {
+                terminal.take().unwrap()
+            } else if value.ty.reference() {
+                null_test(local(slot, value.ty.clone()), false)
+            } else {
+                constant(Bool, 1)
+            };
+            checks.push(if let Some(ready) = ready {
+                // A later arm may be the first to reach this member. Mark
+                // it ready only after the getter succeeds. Its ordinary
+                // rooted local survives a suspending or collecting guard.
+                let load = sequence(slot, value, store(ready, constant(Bool, 1)));
+                let available = self.binary(loc, "||", local(ready, Bool), load)?;
+                self.binary(loc, "&&", available, guard)?
+            } else {
+                sequence(slot, value, guard)
+            });
+        }
+        checks.extend(terminal);
+        Ok(balanced(checks, |left, right| Expr {
+            ty: Bool,
+            kind: E::Binary("&&".into(), Box::new(left), Box::new(right)),
+        }))
     }
 
     fn result_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {

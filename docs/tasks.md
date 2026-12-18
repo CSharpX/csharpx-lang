@@ -289,8 +289,10 @@ neither reserves that much memory nor limits a job's native allocations.
 
 When `Task.WhenAll` or `Task.WhenAny` allocates a native notification
 graph, the caller's heap also charges the sizes of the signal, job
-and observer array toward the same threshold. Each input position has
-an observer slot, including duplicate handles. A collection can then
+and observer array toward the same threshold. Allocation excludes cached
+handles and counts each adjacent run of identical handles once. During
+registration each pending job gets at most one observer per group, even
+when its handles are interleaved. A collection can then
 unsubscribe discarded groups even on a large live heap. Inputs continue
 running and reachable groups stay subscribed. The [cached completion
 paths](task-composition.md#runtime-limits) allocate no notification graph.

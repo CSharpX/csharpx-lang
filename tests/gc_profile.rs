@@ -179,7 +179,7 @@ static class Stack {
 
 #[test]
 fn native_group_observers_request_a_poll_below_the_managed_threshold() {
-    // Keep two groups alive while dropping 512 groups of 64 aliases.
+    // Keep two groups alive while dropping 512 groups of 64 distinct jobs.
     // Together their observer slots reach 1 MiB while the snapshots stay below it.
     run(
         r#"using System;
@@ -189,9 +189,9 @@ using System.Threading.Tasks;
 
 var idle = Channel.CreateBounded<int>(1);
 var stop = new CancellationTokenSource();
-var pending = idle.Reader.WaitToReadAsync(stop.Token);
 var inputs = new Task<bool>[64];
-for (int i = 0; i < inputs.Length; i++) inputs[i] = pending;
+for (int i = 0; i < inputs.Length; i++) inputs[i] = idle.Reader.WaitToReadAsync(stop.Token);
+var pending = inputs[0];
 var all = Task.WhenAll(inputs);
 var any = Task.WhenAny(inputs);
 for (int i = 0; i < 256; i++) {
@@ -200,7 +200,8 @@ for (int i = 0; i < 256; i++) {
 }
 if (pending.IsCompleted || all.IsCompleted || any.IsCompleted) return 1;
 stop.Cancel();
-if (await any != pending) return 2;
+var winner = await any;
+if (!winner.IsCompleted) return 2;
 try { await all; return 3; }
 catch (OperationCanceledException error) { Console.WriteLine("canceled"); }
 idle.Writer.Complete();
@@ -209,7 +210,7 @@ return 0;"#,
         "canceled\n",
         &[(1, false), (4, true)],
         |heaps, _| {
-            assert_eq!(heaps.len(), 2); // Caller and the channel cancellation graph.
+            assert_eq!(heaps.len(), 65); // Caller and one cancellation graph per job.
             let main = heaps[0];
             assert!(n(main, "allocated_bytes") < 1024 * 1024);
             assert!(n(main, "collections") > 0);

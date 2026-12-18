@@ -101,10 +101,14 @@ exists. Jobs already submitted continue running.
 `WhenAny` checks every argument and can return a completed task immediately
 when an input is ready. `WhenAll` can build results directly when all inputs
 have already been observed and cached on the caller's heap. These paths skip
-observer allocation and the scheduler lock. Pending groups subscribe to completion notifications. Waiting with `await` in an
-async worker suspends that worker's method. Group registration needs memory
-proportional to the input count but does not consume a compute worker or
-an extra `CSXX_MAX_JOBS` slot. The input jobs still count toward the limit.
+observer allocation and the scheduler lock. Each pending group subscribes
+once per distinct pending job. For example, `WhenAll(a, a, b, a)` needs
+two notifications and still returns four results in order. The snapshot
+retains every input position. It takes space proportional to the array
+length. The [collection threshold](tasks.md) also accounts for reserved
+observer storage. Waiting with `await` in an async worker suspends that
+worker's method. Group registration consumes no compute worker or extra
+`CSXX_MAX_JOBS` slot. The input jobs still count toward the limit.
 An unobserved group can be collected without canceling its inputs.
 
 The nested task returned by `WhenAny` stays on its owner's heap. Ordinary

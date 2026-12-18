@@ -106,32 +106,36 @@ static void group_pressure(Frame *roots, int any) {
     Array *inputs = roots->roots[2] = csxx_array(WIDTH, sizeof(Task *), references);
     roots->roots[3] = csxx_array(4 * min_interval, 1, NULL);
     csxx_channel_init(reader, 0);
-    Task *read = csxx_channel_async(reader, CHANNEL_READ, 0, 0, token, 42, 43);
-    for (int i = 0; i < WIDTH; ++i) *(Task **)csxx_at(inputs, i, sizeof(Task *)) = read;
+    for (int i = 0; i < WIDTH; ++i)
+        ((Task **)inputs->data)[i] = csxx_channel_async(reader, CHANNEL_READ, 0, 0, token, 42, 43);
+    Task *read = ((Task **)inputs->data)[0];
     Task *kept = roots->roots[4] = csxx_when(inputs, any, 0, NULL, 42);
     csxx_gc_collect(roots);
     assert(threshold - bytes > ROUNDS * kept->object.size);
-    assert(subscriptions(read) == WIDTH);
+    assert(subscriptions(read) == 1);
 
-    // Every group observes the same pending read in all input positions.
+    assert(((Group *)kept)->signal->used == WIDTH);
+
+    // Every group observes the same set of distinct pending reads.
     // The ordinary managed threshold alone would let every observer survive.
     for (int i = 0; i < ROUNDS; ++i) {
         Task *dropped = csxx_when(inputs, any, 0, NULL, 42);
         assert(dropped && !csxx_task_ready(dropped));
         if (csxx_gc_due) {
             csxx_gc_collect(roots);
-            assert(subscriptions(read) == WIDTH && !csxx_task_ready(kept));
+            assert(subscriptions(read) == 1 && !csxx_task_ready(kept));
         }
     }
-    assert((subscriptions(read) - WIDTH) * sizeof(struct Observer) < min_interval);
-    assert(queue_state(reader)->channel->pending == 1 && !csxx_cancelled(token));
+    assert((subscriptions(read) - 1) * WIDTH * sizeof(struct Observer) < min_interval);
+    assert(queue_state(reader)->channel->pending == WIDTH && !csxx_cancelled(token));
 
     // Cancel while some dropped groups may still be subscribed.
     csxx_cancel(token);
     assert(csxx_task_ready(kept) && !subscriptions(read));
     if (any) {
-        assert(csxx_task_wait(kept) == (uintptr_t)read && !csxx_pending);
-        assert(!csxx_task_wait(read));
+        Task *won = (Task *)(uintptr_t)csxx_task_wait(kept);
+        assert(won && csxx_task_ready(won) && !csxx_pending);
+        assert(!csxx_task_wait(won));
     } else {
         assert(!csxx_task_wait(kept));
     }
@@ -142,6 +146,53 @@ static void group_pressure(Frame *roots, int any) {
     assert(cached && !cached->group && !task_pressure && csxx_gc_due == stress);
     csxx_gc_collect(NULL);
     assert(!channels && !bytes && !atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
+}
+
+// The array may change after registration. Deduplicate notifications even
+// across nonadjacent aliases, never the snapshot or the positional results.
+static void group_aliases(Frame *roots) {
+    static const int64_t references[] = {1, 0};
+    void *r = csxx_queue_new(100), *w = roots->roots[0] = csxx_queue_new(101);
+    csxx_channel_init(r, 0);
+    csxx_channel_bind(w, r);
+    Task *a = csxx_channel_async(r, CHANNEL_READ, 0, 0, NULL, 42, 43);
+    Task *b = csxx_channel_async(r, CHANNEL_READ, 0, 0, NULL, 42, 43);
+    Task *cached = allocate(sizeof(Task), GC_TASK);
+    cached->result = 7;
+    Array *inputs = csxx_array(6, sizeof(Task *), references);
+    // Large duplicate runs keep their complete managed snapshot, with
+    // just one native observer and one notification for this group.
+    Array *many = csxx_array(4096, sizeof(Task *), references);
+    for (int i = 0; i < 4096; ++i) ((Task **)many->data)[i] = a;
+    size_t initial = task_pressure;
+    Task *repeated = roots->roots[3] = csxx_when(many, 0, 0, NULL, 42);
+    assert(task_pressure - initial == sizeof(Job) + sizeof(Signal) + sizeof(struct Observer));
+    assert(subscriptions(a) == 1 && ((Group *)repeated)->count == 4096);
+
+    Task *items[] = {a, a, cached, b, a, b};
+    memcpy(inputs->data, items, sizeof items);
+    size_t before = task_pressure;
+    Task *all = roots->roots[1] = csxx_when(inputs, 0, sizeof(int), NULL, 42);
+    assert(task_pressure - before == sizeof(Job) + sizeof(Signal) + 4 * sizeof(struct Observer));
+    assert(((Group *)all)->signal->used == 2);
+    assert(csxx_task_wait(csxx_when(inputs, 1, 0, NULL, 42)) == (uintptr_t)cached);
+    ((Task **)inputs->data)[2] = b;
+    Task *any = roots->roots[2] = csxx_when(inputs, 1, 0, NULL, 42);
+    assert(subscriptions(a) == 3 && subscriptions(b) == 2);
+    memset(inputs->data, 0, sizeof items);
+    roots->count = 4;
+    csxx_gc_collect(roots);
+    assert(channel_push(queue_state(w), 11, 0));
+    assert(csxx_task_wait(any) == (uintptr_t)a && !csxx_pending);
+    assert(csxx_task_ready(repeated) && !csxx_task_wait(repeated) && !csxx_pending);
+    assert(!csxx_task_ready(all) && subscriptions(b) == 1);
+    csxx_gc_collect(roots);
+    assert(channel_push(queue_state(w), 13, 0));
+    Array *result = (Array *)(uintptr_t)csxx_task_wait(all);
+    const int expected[] = {11, 11, 7, 13, 11, 13};
+    assert(result && !csxx_pending && !memcmp(result->data, expected, sizeof expected));
+    csxx_gc_collect(NULL);
+    assert(!channels && !bytes && !atomic_load(&live_jobs));
 }
 
 static uint64_t settle_read(const uint64_t *args) {
@@ -165,6 +216,7 @@ static void grouped_publication(Frame *roots, int cancel_first) {
     for (int i = 0; i < 2; ++i) *(Task **)csxx_at(inputs, i, sizeof(Task *)) = read;
     Task *any = roots->roots[0] = csxx_when(inputs, 1, 0, NULL, 42);
     Task *all = roots->roots[1] = csxx_when(inputs, 0, sizeof(Text *), references, 42);
+    assert(subscriptions(read) == 2);
     uint64_t args[] = {(uintptr_t)w, (uintptr_t)token, (uint64_t)cancel_first};
     Task *worker = roots->roots[2] = start_job(settle_read, 3, args, 0, 2, 1, 0, 1);
     roots->count = 3;
@@ -209,6 +261,7 @@ int main(void) {
     readiness_pressure(roots, CHANNEL_WRITABLE);
     group_pressure(roots, 0);
     group_pressure(roots, 1);
+    group_aliases(roots);
     for (int round = 0; round < 32; ++round) grouped_publication(roots, round & 1);
     for (int round = 0; round < 100; ++round) {
         roots->count = 3;

@@ -10,7 +10,7 @@ struct Observer {
 
 struct Signal {
     Job *job;
-    int32_t count, remaining, winner;
+    int32_t used, remaining, winner;
     int any;
     struct Observer observers[];
 };
@@ -24,7 +24,7 @@ typedef struct Group {
     const int64_t *layout;
     uint64_t cancelled_tag;
     struct Group *parent;
-    int32_t cursor;
+    int32_t count, cursor;
     Task *inputs[];
 } Group;
 
@@ -38,7 +38,7 @@ static void unlink_observer(struct Observer *node) {
 }
 
 static void unsubscribe(Signal *s) {
-    for (int32_t i = 0; i < s->count; ++i) unlink_observer(&s->observers[i]);
+    for (int32_t i = 0; i < s->used; ++i) unlink_observer(&s->observers[i]);
 }
 
 // The collector can discard a graph in either order. A live group would
@@ -106,7 +106,7 @@ static void mark_group(Task *task) {
         mark((Object *)(uintptr_t)task->result);
         return;
     }
-    for (int32_t i = 0; i < group->signal->count; ++i) mark(&group->inputs[i]->object);
+    for (int32_t i = 0; i < group->count; ++i) mark(&group->inputs[i]->object);
 }
 
 static void store_all(Task *task, Task **inputs, int32_t count, int64_t stride,
@@ -150,21 +150,24 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
     }
     Task **inputs = (Task **)tasks->data;
     Task *winner = NULL;
-    int cached = 1;
+    int32_t slots = 0;
     for (int32_t i = 0; i < count; ++i) {
         if (!inputs[i]) {
             runtime_fault(FAULT_ARGUMENT, "task array contains a null element");
             return NULL;
         }
         Job *job = checked_task(inputs[i])->job;
-        if (job) cached = 0;
+        // Only the owner can clear a handle's job, and there is no safepoint
+        // between validation and registration. Exclude cached handles and
+        // adjacent aliases from the upper bound without a temporary hash set.
+        if (job && (!i || inputs[i] != inputs[i - 1])) ++slots;
         if (any && !winner && task_ready(job)) winner = inputs[i];
     }
 
     // Validate the entire vector before returning a winner. Ready inputs
     // need neither a notification graph nor a trip through the pool lock.
     // WhenAll may skip adoption only if all results are already local.
-    if (winner || cached) {
+    if (winner || !slots) {
         Task *task = allocate(sizeof(Task), GC_TASK);
         if (winner) {
             task->result = (uintptr_t)winner;
@@ -177,13 +180,14 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
 
     Group *group = allocate(sizeof(Group) + (size_t)count * sizeof(Task *), GC_TASK);
     memcpy(group->inputs, tasks->data, (size_t)count * sizeof(Task *));
+    group->count = count;
     group->stride = stride;
     group->layout = layout;
     group->cancelled_tag = cancelled_tag;
     group->task.group = 1;
     // The synthetic job can be waited on or used as a dependency but never
     // executes user code, owns a heap or consumes a pool admission slot.
-    size_t signal_bytes = sizeof(Signal) + (size_t)count * sizeof(struct Observer);
+    size_t signal_bytes = sizeof(Signal) + (size_t)slots * sizeof(struct Observer);
     Signal *s = calloc(1, signal_bytes);
     Job *job = calloc(1, sizeof(Job));
     if (!s || !job) FAIL("out of memory");
@@ -193,7 +197,6 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
     charge_task_bytes(sizeof *job + signal_bytes);
     group->task.job = s->job = job;
     group->signal = s;
-    s->count = count;
     s->any = any;
     s->winner = -1;
     atomic_init(&job->ready, 0);
@@ -207,7 +210,11 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
             unsubscribe(s);
             break;
         }
-        struct Observer *node = &s->observers[i];
+        // While we hold pool_lock, our own node stays at the head of
+        // this job's list, even for nonadjacent aliases. One notification
+        // suffices. Keep every original position for result/error ordering.
+        if (input->observers && input->observers->target == s) continue;
+        struct Observer *node = &s->observers[s->used++];
         node->target = s;
         node->index = i;
         node->link = &input->observers;
@@ -230,7 +237,7 @@ static void resolve_group(Task *task) {
     while (group) {
         if (group->signal->any) {
             cache_winner(group);
-        } else if (group->cursor < group->signal->count) {
+        } else if (group->cursor < group->count) {
             Task *input = group->inputs[group->cursor++];
             if (input->group) {
                 Group *child = (Group *)input;
@@ -241,7 +248,7 @@ static void resolve_group(Task *task) {
             }
             continue;
         } else {
-            store_all(&group->task, group->inputs, group->signal->count, group->stride,
+            store_all(&group->task, group->inputs, group->count, group->stride,
                       group->layout, group->cancelled_tag);
             drop_signal(group);
         }

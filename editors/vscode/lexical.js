@@ -15,7 +15,7 @@ const declarations = new RegExp(
     '(?<![.@\\p{L}\\p{N}_])var\\s*\\(\\s*(' + identifier + '(?:\\s*,\\s*' + identifier +
     ')+)\\s*\\)\\s*(=(?![=>])|in\\b)|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
-    'abstract|virtual|override|sealed|async|ref|out|params|required)\\s+)*)' +
+    'abstract|virtual|override|sealed|async|ref|out|params|required|readonly)\\s+)*)' +
     '(?:record\\s+(?:(?:class|struct)\\s+)?(' + identifier + ')(?:' + generic + ')?\\s*\\(' + recordFields + '\\)?|' +
     '(string\\s*\\?|' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
@@ -24,8 +24,16 @@ const declarations = new RegExp(
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
 const positional = new RegExp(String.raw`^\s*(bool|byte|int|uint|long|ulong|float|double|string(?:\s*\?)?)\s+(${identifier})\s*$`, 'u');
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
-const implicitElement = new RegExp('^\\[\\s*\\]\\s*\\{\\s*(?:(' + identifier + ')\\s*(?=[,}])|' +
-    'new\\s+(' + typeName + ')\\s*\\()', 'u');
+const implicitElement = new RegExp('^\\[\\s*\\]\\s*\\{\\s*(?:(' + identifier + ')\\s*(?=[,}]|with\\s*\\{)|' +
+    'new\\s+(' + typeName + ')\\s*(?=[({]))', 'u');
+const inlineArray = new RegExp('^\\s*new\\b\\s*(' + typeName + ')?\\s*' +
+    '(\\[\\s*\\]\\s*\\{(?:[^{};]|\\{[^{};]*\\})*\\})\\s*\\)', 'u');
+
+function arraySeed(text) {
+    const first = implicitElement.exec(text);
+    if (first) return { local: first[1], type: first[2] };
+}
+
 const reserved = new Set(('using namespace new stackalloc return if else for foreach while in break continue ref out checked unchecked ' +
     'try catch finally throw await switch case default do is delegate from where select group by orderby ascending descending let join on equals into').split(' '));
 
@@ -120,15 +128,19 @@ function initializer(code, start, parenthesized) {
 
 // Consume a whole positional header, even while it is being typed. A
 // parameter must never become a local in the next top-level statement.
-function recordDeclarations(rows, match, code, namespace, name) {
+function recordDeclarations(rows, match, code, namespace, name, modifiers) {
     const header = match[0];
     const open = header.indexOf('(');
     const closed = header.endsWith(')');
-    if (/\brecord\s+struct\b|</.test(header.slice(0, open)) ||
+    const prefix = header.slice(0, open);
+    const struct = /\brecord\s+struct\b/.test(prefix);
+    const readonly = /\breadonly\b/.test(modifiers);
+    if (prefix.includes('<') || (readonly && !struct) || (struct && /\b(?:sealed|abstract|ref|static)\b/.test(modifiers)) ||
         (closed && /^\s*[:{]/.test(code.slice(match.index + header.length)))) return;
     const offset = match.index + header.lastIndexOf(name, open);
     const symbol = { namespace, offset, typeParams: [] };
     const member = { ...symbol, owner: name, access: 'public', public: true, instance: true };
+    const setter = struct && !readonly ? 'public' : 'init';
     const fields = [];
     const args = header.slice(open + 1, closed ? -1 : undefined);
     let start = match.index + open + 1;
@@ -140,15 +152,17 @@ function recordDeclarations(rows, match, code, namespace, name) {
         }
         const type = pair[1].replace(/\s/g, '');
         const offset = start + part.lastIndexOf(pair[2]);
-        fields.push({ ...member, kind: 'property', name: pair[2], type, setter: 'init', offset });
+        fields.push({ ...member, kind: 'property', name: pair[2], type, setter, offset });
         start += part.length + 1;
     }
-    rows.push({ ...symbol, kind: 'class', name, record: true, sealed: true });
+    rows.push(struct ? { ...symbol, kind: 'struct', name, record: true, readonly }
+        : { ...symbol, kind: 'class', name, record: true, sealed: true });
     for (const field of fields) rows.push(field);
     if (!closed) return;
     const params = fields.map(({ name, type }) => ({ name, type }));
-    rows.push({ ...member, kind: 'constructor', name, params },
-        { ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: name, name: 'other' }] },
+    rows.push({ ...member, kind: 'constructor', name, params });
+    if (struct && params.length) rows.push({ ...member, kind: 'constructor', name, params: [] });
+    rows.push({ ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: name, name: 'other' }] },
         { ...member, kind: 'method', name: 'GetHashCode', type: 'int', params: [] },
         { ...member, kind: 'method', name: 'ToString', type: 'string', params: [] });
     if (params.length) rows.push({ ...member, kind: 'method', name: 'Deconstruct', type: 'void',
@@ -171,8 +185,17 @@ function scan(source, offset, allowLiteral = false) {
             const iteration = binding === 'in';
             const names = [...unpack.matchAll(new RegExp(identifier, 'gu'))];
             const start = match.index + match[0].indexOf(unpack, match[0].indexOf('(') + 1);
-            const value = initializer(code, match.index + match[0].length, iteration);
+            const from = match.index + match[0].length;
+            const value = initializer(code, from, iteration);
             const pattern = { value, iteration, count: names.length };
+            const array = iteration && value.startsWith('new') && inlineArray.exec(code.slice(from));
+            if (array) {
+                // A foreach binding starts after its input. A literal's closing
+                // brace must not pop those names as if the loop body had ended.
+                pattern.inputEnd = from + array[0].length;
+                if (offset < pattern.inputEnd) continue;
+                pattern.arraySeed = array[1] ? { type: array[1] } : arraySeed(array[2]);
+            }
             for (const [position, part] of names.entries()) {
                 const at = start + part.index;
                 if (part[0] === '_' || at > offset) continue;
@@ -182,7 +205,7 @@ function scan(source, offset, allowLiteral = false) {
             continue;
         }
         if (record) {
-            if (depth === scope.depth) recordDeclarations(rows, match, code, scope.namespace, record);
+            if (depth === scope.depth) recordDeclarations(rows, match, code, scope.namespace, record, modifiers);
             continue;
         }
         if (match.groups.delegate) {
@@ -227,7 +250,8 @@ function scan(source, offset, allowLiteral = false) {
             }
             if (!owner || owner.depth === depth) method = undefined;
             if (match.index < offset) {
-                while (locals.length && locals.at(-1).depth > depth) locals.pop();
+                while (locals.length && locals.at(-1).depth > depth &&
+                    !(locals.at(-1).pattern?.inputEnd > match.index)) locals.pop();
                 enclosing = owner;
                 active = scopes.at(-1);
                 activeMethod = method;
@@ -313,10 +337,7 @@ function scan(source, offset, allowLiteral = false) {
                         if (created[2]) {
                             const open = next + created[0].length - 1;
                             symbol.type += argumentsAt(code, code, open).length === 2 ? '[,]' : '[]';
-                            if (!created[1]) {
-                                const first = implicitElement.exec(code.slice(open));
-                                if (first) symbol.arraySeed = { local: first[1], type: first[2] };
-                            }
+                            if (!created[1]) symbol.arraySeed = arraySeed(code.slice(open));
                         }
                     }
                     else if (symbol.initializer.startsWith('"')) symbol.type = 'string';

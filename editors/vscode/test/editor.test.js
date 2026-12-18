@@ -78,6 +78,72 @@ test('positional records expose their constructor, properties and generated meth
     assert.deepEqual(labels(unpack + 'out var title, out bool open); title?.'), stringMembers);
 });
 
+test('positional record structs expose default and positional constructors and writable or init properties', () => {
+    assert.ok(labels('readon').includes('readonly'));
+    for (const modifier of ['', 'readonly ']) {
+        const source = 'namespace Sales; public ' + modifier + 'record struct Row(int Id, string? Label); ' +
+            'var row = new Row(42, null); ';
+        const info = complete(source + 'Ro', source.length + 2).find(entry => entry.label === 'Row');
+        assert.deepEqual(info, { label: 'Row', kind: 'Struct', detail: modifier + 'record struct Sales.Row' });
+        assert.equal(hover(source, source.indexOf('Label')), 'string? Sales.Row.Label');
+        const property = source + 'row.Label';
+        const field = definition(property, property.length);
+        assert.equal(field.kind, 'property');
+        assert.equal(field.setter, modifier ? 'init' : 'public');
+        assert.equal(field.offset, source.indexOf('Label'));
+        assert.deepEqual(labels(source + 'row.'), ['Id', 'Label', 'Equals', 'GetHashCode', 'ToString', 'Deconstruct']);
+        assert.deepEqual(labels(source + 'Row.'), []);
+        assert.deepEqual(labels(source + 'class Derived : Ro'), []);
+        for (const [suffix, selected] of [['', 'Row()'], ['42, ', 'Row(int Id, string? Label)']]) {
+            const call = source + 'new Row(' + suffix;
+            const hints = signatureHelp(call, call.length);
+            assert.equal(hints.signatures[hints.activeSignature].label, selected);
+            assert.equal(definition(call, source.length + 4).offset, source.indexOf('Row'));
+        }
+        assert.deepEqual(labels(source + 'new Row { '), ['Id', 'Label']);
+        assert.deepEqual(labels(source + 'new Row(42, null) { Id = 3, '), ['Label']);
+        assert.deepEqual(labels(source + 'row with { Label = "x", '), ['Id']);
+        assert.deepEqual(labels(source + 'var next = row with { Id = 2 }; next.Label?.'), stringMembers);
+        const unpack = source + 'row.Deconstruct(out var id, ';
+        assert.equal(signatureHelp(unpack, unpack.length).signatures[0].label,
+            'void Deconstruct(out int Id, out string? Label)');
+        assert.deepEqual(labels(unpack + 'out var text); text?.'), stringMembers);
+    }
+    const empty = 'record struct Empty(); new Empty(';
+    assert.deepEqual(signatureHelp(empty, empty.length).signatures.map(s => s.label), ['Empty()']);
+    assert.deepEqual(labels(empty + ').De'), []);
+});
+
+test('record struct deconstruction follows copies, arrays and dictionary keys', () => {
+    const prefix = 'using System.Collections.Generic; record struct Row(int Id, string Label); ' +
+        'var seed = new Row(3, "first"); ';
+    for (const statement of [
+        'var (id, text) = seed with { Id = 4 }; ',
+        'var rows = new[] { seed }; var (id, text) = rows[0]; ',
+        'var rows = new[] { seed with { Id = 4 } }; var (id, text) = rows[0]; ',
+        'var rows = new[] { new Row { Id = 3, Label = "first" } }; var (id, text) = rows[0]; ',
+        'var rows = new[] { new Row(3, "first") }; foreach (var (id, text) in rows) { ',
+        'foreach (var (id, text) in new[] { seed, seed with { Id = 4 } }) { ',
+        'foreach (var (id, text) in new[] { new Row(3, "first") }) { ',
+        'foreach (var (id, text) in new Row[] { seed }) { ',
+        'List<Row> rows; foreach (var (id, text) in rows) { ',
+        'Dictionary<Row, long> totals; foreach (var (key, _) in totals) { var (id, text) = key; '
+    ]) {
+        const source = prefix + statement;
+        assert.deepEqual(labels(source + 'text.'), stringMembers, statement);
+        assert.equal(hover(source + 'id', source.length), 'int id');
+        assert.equal(definition(source + 'text', source.length).offset, source.indexOf('text'));
+    }
+    assert.deepEqual(labels(prefix + 'var rows = new[] { seed }; foreach (var (_, text) in rows) {} tex'), []);
+    const inline = prefix + 'foreach (var (_, text) in new[] { seed }) ';
+    assert.deepEqual(labels(inline + '{ } tex'), []);
+    assert.deepEqual(labels(inline + 'Use(text); tex'), []);
+    const inside = inline.replace('{ seed }', '{ tex }');
+    assert.deepEqual(complete(inside, inside.indexOf('{ tex') + 5), []);
+    assert.deepEqual(labels('record Row(int Id, string Label); var rows = new[] { new Row(1, "x") }; ' +
+        'foreach (var (_, text) in rows) { text.'), stringMembers);
+});
+
 test('flat var deconstruction follows one accessible all-out method and scopes its names', () => {
     const source = 'record Ticket(int Id, string? Title); Ticket[] rows; ';
     const local = source + 'var (id, /* 🌎 */ title) = rows[0]; title';
@@ -150,7 +216,9 @@ test('record remains contextual and incomplete positional headers do not leak lo
     assert.equal(hover(named, named.length), 'string Item.record');
     assert.deepEqual(labels('record Item(string Ghost); Ghos'), []);
     assert.deepEqual(labels('string note = "record Ghost(int X);"; /* record Gone(); */ new Gh'), []);
-    for (const invalid of ['record struct Bad(int X);', 'record Bad<T>(T X);', 'record Bad(int X) {}',
+    for (const invalid of ['record struct Bad<T>(T X);', 'record struct Bad(int X) {}',
+        'record struct Bad(int X) : IFoo;', 'sealed record struct Bad(int X);',
+        'record Bad<T>(T X);', 'record Bad(int X) {}',
         'record Bad(int X = 1);', 'class Outer { record Bad(int X); }']) {
         assert.deepEqual(labels(invalid + ' new Bad'), [], invalid);
     }
@@ -169,9 +237,11 @@ test('the TextMate record pattern distinguishes declarations from ordinary ident
     const grammar = require('../syntaxes/csharpx.tmLanguage.json');
     const rule = grammar.patterns.find(p => p.beginCaptures?.[1]?.name === 'storage.type.record.cs');
     const header = new RegExp(rule.begin, 'u');
-    assert.deepEqual(header.exec('public record class Item(').slice(1), ['record', 'class', 'Item', '(']);
+    assert.deepEqual(header.exec('public record class Item(').slice(1).filter(Boolean), ['record', 'class', 'Item', '(']);
     assert.equal(header.exec('record Note(')[3], 'Note');
-    for (const value of ['var record = 1;', 'record.Read(', 'record(', '@record Note(', 'record struct Bad(']) {
+    assert.deepEqual(header.exec('readonly record struct Point(').slice(4), ['struct', 'Point', '(']);
+    assert.equal(rule.beginCaptures[5].name, 'entity.name.type.struct.cs');
+    for (const value of ['var record = 1;', 'record.Read(', 'record(', '@record Note(', 'struct Point(']) {
         assert.equal(header.test(value), false);
     }
     assert.ok(grammar.patterns.some(row => row.include === 'source.cs'));
@@ -558,11 +628,12 @@ test('JSON record signatures use the positional contract and hide unsupported ta
     const source = 'using System.Text.Json; record Invoice(int Id, long Account, string Name, ' +
         'double Amount, bool Paid, string? Note); record Empty(); ' +
         'record Wide(ulong Value); record Small(byte Value); record Unsigned(uint Value); ' +
-        'record Single(float Value); class Plain { public string Text; } Invoice item; ';
+        'record Single(float Value); record struct Stamp(long Id); record struct Unit(); ' +
+        'class Plain { public string Text; } Invoice item; ';
     const json = source + 'JsonSerializer.';
     const targets = labels(json + 'Deserialize<');
     for (const name of ['Invoice', 'Empty', 'JsonElement', 'int', 'string']) assert.ok(targets.includes(name), name);
-    for (const type of ['Wide', 'Small', 'Unsigned', 'Single', 'Plain', 'Invoice[]', 'float']) {
+    for (const type of ['Wide', 'Small', 'Unsigned', 'Single', 'Stamp', 'Unit', 'Plain', 'Invoice[]', 'float']) {
         assert.ok(!targets.includes(type), type);
         const call = json + 'Deserialize<' + type + '>(text)';
         assert.equal(signatureHelp(call, call.length - 1), null);
@@ -580,7 +651,7 @@ test('JSON record signatures use the positional contract and hide unsupported ta
         const hints = signatureHelp(code, code.length - 1);
         assert.equal(hints.signatures[hints.activeSignature].label, signature);
         assert.equal(hover(code, json.length), signature);
-        assert.doesNotMatch(JSON.stringify(hints), /#|Wide|Small|Unsigned|Single|Plain|Options/);
+        assert.doesNotMatch(JSON.stringify(hints), /#|Wide|Small|Unsigned|Single|Stamp|Unit|Plain|Options/);
     }
     assert.equal(definition(json + 'Serialize(item)', json.length).offset, source.indexOf('Invoice'));
     assert.deepEqual(labels(json + 'SerializeToElement(item).GetPro'), ['GetProperty', 'GetPropertyNames']);
@@ -1241,6 +1312,7 @@ test('KeyValuePair deconstruction specializes the key and value in calls, statem
         'foreach (var entry in catalog) { var (code, item) = entry; ',
         'KeyValuePair<string, Book>[] rows; foreach (var (code, item) in rows) { ',
         'var rows = new[] { pair }; int index = 0; var (code, item) = rows[index++]; ',
+        'foreach (var (code, item) in new[] { pair }) { ',
         'var rows = new[] { new KeyValuePair<string, Book>("a", new Book()) }; foreach (var (code, item) in rows) { ',
         'List<KeyValuePair<string, Book>> rows; var (code, item) = rows[0]; '
     ]) {
@@ -1506,6 +1578,46 @@ if (process.env.CSXX_TEST_COMPILER) {
         const target = 'using Api; using System.Text.Json; JsonSerializer.Deserialize<Tick';
         assert.deepEqual(complete(target, target.length, changed), []);
         assert.deepEqual(complete(target, target.length, saved).map(e => e.label), ['Ticket']);
+    });
+
+    test('saved and edited record structs keep both constructors and navigate to positional names', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Rows.csxx');
+        const source = 'namespace Api;\r\npublic record struct Row(int Id, /* 🌎 */ string? Label);\r\n' +
+            'public readonly record struct Key(int Id, /* 🌎 */ string? Label);';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk" />');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, source);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        const draft = new Snapshot(schema, source.replaceAll('Label', 'Text'), 2, true);
+        for (const [field, docs] of [['Label', new Map()], ['Text', new Map([[schema, draft]])]]) {
+            const rows = await symbols.read(file, root, compiler, docs);
+            for (const [name, line, setter] of [['Row', 1, 'public'], ['Key', 2, 'init']]) {
+                const call = 'using Api; new ' + name + '(1, ';
+                const hints = signatureHelp(call, call.length, rows);
+                assert.equal(hints.signatures.length, 2);
+                assert.equal(hints.signatures[hints.activeSignature].label, name + '(int Id, string? ' + field + ')');
+                assert.ok(hints.signatures.some(s => s.label === name + '()'));
+                const prefix = 'using Api; var item = new ' + name + '(); ';
+                assert.equal(hover(prefix, prefix.indexOf(name), rows), name + '()');
+                const copy = prefix + 'item with { Id = 2, ';
+                assert.deepEqual(complete(copy, copy.length, rows).map(e => e.label), [field]);
+                const local = prefix + 'var items = new[] { item }; foreach (var (_, text) in items) { text';
+                assert.equal(hover(local, local.length, rows), 'string? text');
+                const member = prefix + 'item.';
+                const decl = source.split('\n')[line];
+                for (const [label, token] of [[field, 'Label'], ['Deconstruct', name]]) {
+                    const symbol = definition(member + label, member.length, rows);
+                    if (label === field) assert.equal(symbol.setter, setter);
+                    const target = await location(symbol, member, file, docs);
+                    assert.equal(target.file, schema);
+                    assert.deepEqual(target.range.start, { line, character: decl.indexOf(token) });
+                }
+            }
+        }
     });
 
     test('compiler symbols and unsaved siblings agree on required fields and properties', async t => {

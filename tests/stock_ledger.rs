@@ -69,6 +69,22 @@ fn record_keys_and_checked_reservations_preserve_depot_balances() {
                 )
             );
         }
+        for (quantity, accepted, reserved) in
+            [("5", true, 7), ("8", false, 2), ("2147483647", false, 2)]
+        {
+            let result = run(&["--json", quantity]);
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{result:?}"
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+                serde_json::json!({
+                    "Sku": "M8", "Accepted": accepted, "OnHand": 17,
+                    "Reserved": reserved, "Available": 17 - reserved
+                })
+            );
+        }
         for args in [
             &["0"][..],
             &["-1"],
@@ -77,6 +93,8 @@ fn record_keys_and_checked_reservations_preserve_depot_balances() {
             &["1", "2"],
             &["--summary", "bad"],
             &["--summary", "1", "2"],
+            &["--json", "0"],
+            &["--json", "5", "8"],
         ] {
             let result = run(args);
             assert_eq!(result.status.code(), Some(2), "{result:?}");

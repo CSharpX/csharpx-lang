@@ -21,6 +21,29 @@ from verify_connections import exercise as verify_connections
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
+def verify_stock_ledger(run):
+    project = "examples/StockLedger"
+    opening = "West opened with 12 on hand and 0 reserved.\n"
+    run("run", project, "--release",
+        expected=opening + "West M8 has 9 on hand, 6 reserved, 3 available.\n"
+                           "East M8 has 8 on hand, 0 reserved, 8 available.\n")
+    run("run", project, "--release", "--", "--summary", "5",
+        expected=opening + "SKU M8    On hand   17 Reserved    7 Available   10\n")
+    run("run", project, "--release", "--", "--summary", "8",
+        expected="Reservation declined.\n" + opening + "SKU M8    On hand   17 Reserved    2 Available   15\n")
+    run("run", project, "--release", "--", "--json", "5",
+        expected='{"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}\n')
+    rows = json.loads(run("symbols", project))
+    records = {(s["name"], s["kind"], s.get("readonly", False)) for s in rows
+               if not s["owner"] and s.get("record")}
+    properties = {(s["name"], s["type"], s.get("setter")) for s in rows
+                  if s["owner"] == "Totals" and s["kind"] == "property"}
+    expected = {("StockKey", "class", False), ("Position", "class", False),
+                ("Totals", "struct", True), ("StockSnapshot", "struct", True)}
+    if not expected <= records or properties != {("OnHand", "long", "init"), ("Reserved", "long", "init")}:
+        raise SystemExit("Unexpected StockLedger record declarations in compiler symbol table")
+
+
 def verify_payments(root, run):
     project = "examples/Payments"
     expected = (
@@ -107,13 +130,7 @@ def verify(root):
     greeting = "Hello, CSharpX!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
-    run("run", "examples/StockLedger", "--release",
-        expected="West opened with 12 on hand and 0 reserved.\n"
-                 "West M8 has 9 on hand, 6 reserved, 3 available.\n"
-                 "East M8 has 8 on hand, 0 reserved, 8 available.\n")
-    run("run", "examples/StockLedger", "--release", "--", "--summary", "5",
-        expected="West opened with 12 on hand and 0 reserved.\n"
-                 "SKU M8    On hand   17 Reserved    7 Available   10\n")
+    verify_stock_ledger(run)
     trial = root.parent / "Small trial.json"
     trial.write_text(json.dumps({
         "schema": 1, "complete": True, "verified": True,

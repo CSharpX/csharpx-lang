@@ -149,9 +149,28 @@ public record Ticket(int Id, string Title);
 - Type `ticket with { ` or `new Ticket(7, "Draft") { ` to see properties available for initialization. An assigned name drops out of the list. Completion on `copy.` also includes `Equals`, `GetHashCode`, `ToString` and `Deconstruct`.
 - Inside `ticket.Deconstruct(`, Signature Help shows `void Deconstruct(out int Id, out string Title)`. Every nonempty positional record supplies this instance method. A flat `var (id, title)` declaration requires at least two positions. Use `_` to discard one.
 - Try `title.` and `originalTitle.` for string members. The editor infers flat `var` patterns on simple receivers and in `foreach` when one accessible instance method matches the arity and has only `out` parameters and a `void` result. It skips ambiguous overloads, nested patterns and mixed assignment targets.
-- The editor recognizes `record` and `record class` at file or namespace scope. It preserves ordinary identifiers such as `var record = ticket;`. In an unfinished header, complete parameters remain visible as properties. Constructor hints become available after the closing parenthesis.
+- The editor recognizes `record`, `record class`, `record struct` and `readonly record struct` at file or namespace scope. It preserves ordinary identifiers such as `var record = ticket;`. In an unfinished header, complete parameters remain visible as properties. Constructor hints become available after the closing parenthesis.
 
-The local scanner handles numeric, Boolean, `string` and `string?` positional properties. It does not synthesize members for record structs, generic records or records with bodies. Initializer suggestions work best with simple receivers and explicit constructor names. Run `csxx check` for diagnostics on unsupported forms and invalid assignments.
+Try this second example in its own scratch project.
+
+```csharp
+using System;
+
+var start = new Stop(1, "Depot");
+var finish = start with { Id = 2, Name = "Market" };
+var route = new[] { start, finish };
+foreach (var (id, name) in route)
+    Console.WriteLine($"{id} {name}");
+
+public readonly record struct Stop(int Id, string Name);
+```
+
+Signature Help in `new Stop(` offers both `Stop()` and `Stop(int Id, string Name)`.
+Type `name.` in the loop to explore string members. **F12** on `Name` inside
+the `with` expression opens the positional parameter. Removing `readonly` gives the properties
+public setters. With `readonly`, the properties are init-only.
+
+The local scanner handles numeric, Boolean, `string` and `string?` positional properties. Generic records and records with bodies are outside this subset. Initializer suggestions work best with simple receivers and explicit constructor names. Run `csxx check` for diagnostics on unsupported forms and invalid assignments.
 
 ### Find required members
 
@@ -234,9 +253,9 @@ record TaskReport(string project, int completed, int total);
 
 This prints `CSharpX` and `True`. Try `JsonSerializer.Deserialize<` for
 supported types or `copy.` for the original member names. A positional
-record qualifies when every property is `bool`, `int`, `long`, `double`,
-`string` or `string?`. Arrays of records, nested records and serializer
-options are outside this subset.
+record class qualifies when every property is `bool`, `int`, `long`, `double`,
+`string` or `string?`. Record structs, arrays of records, nested records
+and serializer options are outside this subset.
 
 ### Compose file tasks
 

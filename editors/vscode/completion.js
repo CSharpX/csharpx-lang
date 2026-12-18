@@ -39,7 +39,7 @@ function method(s, type) {
 }
 const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
-const keywords = 'using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed ' +
+const keywords = 'using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed readonly ' +
     'class interface struct record with get set init required void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var byte int uint long ulong float double bool string true false null async await checked unchecked ' +
     'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
@@ -197,7 +197,8 @@ function declarations(buffer, project) {
         const full = qualify(row.namespace, row.name);
         types.set(full, { row, members: [], constructors: [] });
         const bases = row.interfaces?.length ? ' : ' + row.interfaces.join(', ') : '';
-        const modifier = row.record ? 'record ' : row.abstract ? 'abstract ' : row.sealed ? 'sealed ' : '';
+        const modifier = row.record && row.kind === 'struct' ? (row.readonly ? 'readonly ' : '') + 'record struct '
+            : row.record ? 'record ' : row.abstract ? 'abstract ' : row.sealed ? 'sealed ' : '';
         const args = isByteOnly(row) ? '<byte>' : parameters(row);
         add(row.namespace, { ...item(row.name, kind, modifier + full + args + bases), symbol: row, type: full });
         let prefix = '';
@@ -612,19 +613,29 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             }
         }
     }
+    // Preserve the deconstruction shape of a simple record or key/value pair.
+    // Leave general best-common-type inference to the compiler.
+    function seededArray(seed) {
+        const element = seed.type || visible.get(seed.local)?.type;
+        const [name, args] = splitType(element || '');
+        const owner = resolve(name, buffer.namespace);
+        if (owner?.row.record || (args.length === 2 && owner === types.get('System.Collections.Generic.KeyValuePair')))
+            return element + '[]';
+    }
+
     // Resolve the receiver once, before any name in this pattern enters scope.
     // Leave ambiguous overloads to the compiler.
-    function deconstruct({ value, iteration, count }) {
+    function deconstruct({ value, iteration, count, arraySeed }) {
         const parts = chain(value);
         if (!parts.length || !/^(?:new\s+)?$/.test(value.slice(0, parts[0].start))) return;
-        const { type, entries } = follow(parts);
         let methods;
         if (iteration) {
+            const type = arraySeed ? seededArray(arraySeed) : follow(parts).type;
             const element = type && elementType(type, buffer.namespace, true);
             if (!element) return;
             methods = entriesFor(element, buffer.namespace, true).filter(entry => entry.label === 'Deconstruct');
         } else {
-            const entry = entries.get('Deconstruct');
+            const entry = follow(parts).entries.get('Deconstruct');
             if (!entry) return;
             methods = overloads(entry);
         }
@@ -638,12 +649,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     for (const row of buffer.locals) {
         let type = row.type;
         if (row.arraySeed) {
-            // An implicit array of pairs preserves both generic arguments.
-            // Leave general best-common-type inference to the compiler.
-            const element = row.arraySeed.type || visible.get(row.arraySeed.local)?.type;
-            const [name, args] = splitType(element || '');
-            if (args.length === 2 && resolve(name, buffer.namespace) === types.get('System.Collections.Generic.KeyValuePair'))
-                type = element + '[]';
+            type = seededArray(row.arraySeed) || type;
         } else if (row.pattern) {
             if (row.pattern !== pattern) {
                 pattern = row.pattern;
@@ -790,11 +796,12 @@ function initializerProperties(left, buffer, project) {
     const target = copy || parts.at(-1).called ? receiver : receiver + '()';
     const members = candidates(buffer, project, target);
     const property = members.find(entry => entry.symbol?.setter === 'init' || (!copy && entry.symbol?.required))?.symbol;
-    const member = property || members.find(entry => entry.symbol?.kind === 'field')?.symbol;
+    const member = property || members.find(entry => ['field', 'property'].includes(entry.symbol?.kind))?.symbol;
     if (!member) return;
     const type = declarations(buffer, project).types.get(qualify(member.namespace, member.owner))?.row;
-    if (type?.kind === 'struct' && !/^System(?:\.|$)/.test(type.namespace)) {
-        return members.filter(({ symbol, label }) => symbol?.kind === 'field' && !assigned.has(label));
+    if (type?.kind === 'struct' && (type.record || !/^System(?:\.|$)/.test(type.namespace))) {
+        const kind = type.record ? 'property' : 'field';
+        return members.filter(({ symbol, label }) => symbol?.kind === kind && !assigned.has(label));
     }
     if (!property || (copy && !type?.record)) return;
     return members.filter(({ symbol, label }) => !assigned.has(label) &&
@@ -871,7 +878,7 @@ function entryAt(source, offset, project) {
     if (!buffer) return;
     // Positional properties are declared outside a class body. Do not
     // expose them as locals just to resolve a hover on the declaration.
-    const property = buffer.rows.find(row => row.setter === 'init' &&
+    const property = buffer.rows.find(row => row.kind === 'property' && row.setter &&
         row.offset <= offset && offset <= row.offset + row.name.length);
     if (property) return member(property, [], []);
     if (buffer.code[offset] === '[') {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 
 // Receive the same part at two depots. Reserve five and ship three at West.
 var stock = new Dictionary<StockKey, Position>();
@@ -16,7 +17,8 @@ stock[west] = reserved with
 
 // A new reservation must fit at this depot. Keep the last valid snapshot.
 int quantity = 4;
-bool summary = args.Length > 0 && args[0] == "--summary";
+bool json = args.Length > 0 && args[0] == "--json";
+bool summary = json || (args.Length > 0 && args[0] == "--summary");
 int first = summary ? 1 : 0;
 if (args.Length > first + 1 || (args.Length > first && !int.TryParse(args[first], out quantity)) || quantity <= 0)
 {
@@ -25,21 +27,29 @@ if (args.Length > first + 1 || (args.Length > first && !int.TryParse(args[first]
 }
 
 var current = stock[west];
+bool accepted = false;
 try
 {
     var next = current with { Reserved = checked(current.Reserved + quantity) };
-    if (next.Reserved > next.OnHand) Console.WriteLine("Reservation declined.");
-    else stock[west] = next;
+    if (next.Reserved <= next.OnHand)
+    {
+        stock[west] = next;
+        accepted = true;
+    }
 }
 catch (OverflowException)
 {
-    Console.WriteLine("Reservation declined.");
+    // The previous position remains in the ledger.
 }
 
-Console.WriteLine($"West opened with {opening.OnHand} on hand and {opening.Reserved} reserved.");
+if (!json)
+{
+    if (!accepted) Console.WriteLine("Reservation declined.");
+    Console.WriteLine($"West opened with {opening.OnHand} on hand and {opening.Reserved} reserved.");
+}
 if (summary)
 {
-    var total = new Totals();
+    var total = new Totals(0L, 0L);
     foreach (var (part, position) in stock)
     {
         if (part.Sku != west.Sku) continue;
@@ -50,8 +60,15 @@ if (summary)
             Reserved = checked(total.Reserved + held)
         };
     }
-    long available = checked(total.OnHand - total.Reserved);
-    Console.WriteLine($"SKU {west.Sku,-5} On hand {total.OnHand,4} Reserved {total.Reserved,4} Available {available,4}");
+    var (units, reservations) = total;
+    long available = checked(units - reservations);
+    if (json)
+    {
+        var snapshot = new StockSnapshot(west.Sku, accepted, units, reservations, available);
+        Console.WriteLine(JsonSerializer.Serialize(snapshot));
+        return 0;
+    }
+    Console.WriteLine($"SKU {west.Sku,-5} On hand {units,4} Reserved {reservations,4} Available {available,4}");
     return 0;
 }
 foreach (string depot in new[] { "West", "East" })
@@ -64,8 +81,5 @@ return 0;
 
 record StockKey(string Depot, string Sku);
 record Position(int OnHand, int Reserved);
-struct Totals
-{
-    public long OnHand;
-    public long Reserved;
-}
+readonly record struct Totals(long OnHand, long Reserved);
+readonly record struct StockSnapshot(string Sku, bool Accepted, long OnHand, long Reserved, long Available);

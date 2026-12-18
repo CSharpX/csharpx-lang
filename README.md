@@ -183,9 +183,18 @@ compares two compiler builds on the same validated headers.
 ## On the development branch
 
 [StockLedger](examples/StockLedger/README.md) uses [positional record classes](docs/language.md#positional-record-classes)
-for dictionary keys and copies inventory balances with `with`. Build the
+for dictionary keys and a [readonly record struct](docs/language.md#positional-record-structs)
+for totals. It updates inventory balances with `with` copies. Build the
 compiler from this checkout to try it. The published 0.28 SDK predates
 these features.
+
+```sh
+target/release/csxx run examples/StockLedger --release -- --json 5
+```
+
+```json
+{"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}
+```
 
 ## What's in the preview
 

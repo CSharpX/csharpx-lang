@@ -2,12 +2,14 @@
   "scopeName": "source.csharpx",
   "patterns": [
     {
-      "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)\\s*(\\()",
+      "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)|(struct)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*))\\s*(\\()",
       "beginCaptures": {
         "1": { "name": "storage.type.record.cs" },
         "2": { "name": "storage.type.class.cs" },
         "3": { "name": "entity.name.type.class.cs" },
-        "4": { "name": "punctuation.parenthesis.open.cs" }
+        "4": { "name": "storage.type.struct.cs" },
+        "5": { "name": "entity.name.type.struct.cs" },
+        "6": { "name": "punctuation.parenthesis.open.cs" }
       },
       "end": "(\\))|(?=[;{}])",
       "endCaptures": { "1": { "name": "punctuation.parenthesis.close.cs" } },

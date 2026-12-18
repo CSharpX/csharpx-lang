@@ -149,14 +149,24 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
     runtime
 }
 
+#[derive(Clone, Copy)]
+pub struct BuildOptions {
+    pub release: bool,
+    pub reserve_stdout: bool,
+}
+
+pub fn profile(release: bool) -> &'static str {
+    if release { "Release" } else { "Debug" }
+}
+
 pub fn build(
     project: &Project,
     ir: &str,
-    release: bool,
+    options: BuildOptions,
     features: Runtime,
     header: Option<&str>,
 ) -> Result<PathBuf> {
-    let profile = if release { "Release" } else { "Debug" };
+    let profile = profile(options.release);
     let obj = project.directory.join("obj").join(profile);
     let bin = project.directory.join("bin").join(profile);
     for dir in [&obj, &bin] {
@@ -182,12 +192,12 @@ pub fn build(
         ir,
         &staged,
         &executable,
-        release,
+        options,
         &project.native_sources,
         features,
         include.as_ref().map(|dir| dir.path()),
     )?;
-    if linked && cfg!(target_os = "macos") && !release {
+    if linked && cfg!(target_os = "macos") && !options.release {
         // Keep the line tables next to the final binary. Only replace files
         // emitted by dsymutil, even if the destination already exists.
         let bundle = format!("{}.dSYM", project.name);
@@ -396,12 +406,31 @@ fn check_report(result: &Option<Result<()>>) -> Value {
     json!({ "status": status, "error": error })
 }
 
+fn toolchain_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Check the active SDK with `xcrun --show-sdk-path`. Install missing Xcode Command Line Tools with `xcode-select --install`."
+    } else if cfg!(windows) {
+        "Run the Windows installer with -WithLLVM, or use Clang 15+ in Developer PowerShell with the Visual Studio C++ tools and Windows SDK."
+    } else {
+        "Install Clang 15+, a linker and the system C headers. On Ubuntu 24.04 install clang and build-essential."
+    }
+}
+
 pub fn doctor(as_json: bool) -> ExitCode {
     let clang = ToolInfo::inspect("CSXX_CLANG", "clang");
     let formatter = ToolInfo::inspect("CSXX_CLANG_FORMAT", "clang-format");
     let headers = clang.error.is_none().then(check_headers);
     let link = matches!(headers, Some(Ok(()))).then(check_link);
     let ok = matches!(link, Some(Ok(())));
+    let hint = if ok {
+        None
+    } else if clang.error.is_some() && env::var_os("CSXX_CLANG").is_some() {
+        Some(
+            "CSXX_CLANG overrides tool discovery. Point it at a Clang 15+ executable or unset it, then run `csxx doctor` again.",
+        )
+    } else {
+        Some(toolchain_hint())
+    };
     let version = env!("CARGO_PKG_VERSION");
     let (os, arch) = (env::consts::OS, env::consts::ARCH);
     if as_json {
@@ -413,6 +442,7 @@ pub fn doctor(as_json: bool) -> ExitCode {
             "clang_format": formatter.report(false),
             "headers": check_report(&headers),
             "link": check_report(&link),
+            "hint": hint,
         });
         println!("{report}");
     } else {
@@ -428,6 +458,12 @@ pub fn doctor(as_json: bool) -> ExitCode {
                 Some(Err(error)) => println!("{name} failed: {error:#}"),
                 None => println!("{name} skipped."),
             }
+        }
+        if let Some(hint) = hint {
+            println!("{hint}");
+            println!("You can still use `csxx check` to type-check your source.");
+        } else {
+            println!("Use `csxx build --print-path` in a project to locate its native executable.");
         }
     }
     if ok {

@@ -1,6 +1,6 @@
 //! Keep generated LLVM, embedded runtime and user C in separate translation
 //! units. A source edit should not re-optimize the entire runtime.
-use super::{MINGW_CLANG, Runtime, probe, runtime, selected_path, tool};
+use super::{BuildOptions, MINGW_CLANG, Runtime, probe, runtime, selected_path, tool};
 use crate::cache::{self, trace};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -16,7 +16,8 @@ use tempfile::tempdir_in;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod links;
 
-const CLANG_ERROR: &str = "could not start clang (set CSXX_CLANG to its path)";
+const CLANG_ERROR: &str =
+    "could not start clang (set CSXX_CLANG to its path and run `csxx doctor`)";
 
 fn clang() -> Command {
     tool("CSXX_CLANG", "clang")
@@ -110,7 +111,7 @@ impl Flags {
             runtime,
         )?;
         let expanded = std::mem::take(&mut result.stdout);
-        check(result)?;
+        check(result, false)?;
         Ok(expanded)
     }
 
@@ -204,15 +205,25 @@ fn pipe(command: &mut Command, input: &[u8]) -> Result<Output> {
 }
 
 // Never turn a successful build with warnings into a silent cache hit.
-fn check(output: Output) -> Result<bool> {
-    io::stdout().write_all(&output.stdout)?;
+fn check(output: Output, reserve_stdout: bool) -> Result<bool> {
+    // Preserve native tool diagnostics without mixing them into a path or JSON report.
+    if reserve_stdout {
+        io::stderr().write_all(&output.stdout)?;
+    } else {
+        io::stdout().write_all(&output.stdout)?;
+    }
     io::stderr().write_all(&output.stderr)?;
-    ensure!(output.status.success(), "clang failed ({})", output.status);
+    ensure!(
+        output.status.success(),
+        "clang failed ({}). Run `csxx doctor` to check the base toolchain.",
+        output.status
+    );
     Ok(output.stdout.is_empty() && output.stderr.is_empty())
 }
 
 struct Build<'a> {
     flags: &'a Flags,
+    reserve_stdout: bool,
     toolchain: Option<String>,
     work: &'a Path,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -265,10 +276,10 @@ impl Build<'_> {
         } else {
             source
         };
-        let quiet = check(pipe(
-            self.flags.compiler(language).arg("-o").arg(&output),
-            input,
-        )?)?;
+        let quiet = check(
+            pipe(self.flags.compiler(language).arg("-o").arg(&output), input)?,
+            self.reserve_stdout,
+        )?;
         if quiet && let Some(id) = &key {
             cache::put(stage, id, &fs::read(&output)?);
         }
@@ -308,6 +319,7 @@ impl Build<'_> {
                     .arg(&output)
                     .output()
                     .context(CLANG_ERROR)?,
+                self.reserve_stdout,
             )?;
             objects.push(output);
         }
@@ -360,7 +372,7 @@ impl Build<'_> {
         } else {
             result
         };
-        let quiet = check(result)?;
+        let quiet = check(result, self.reserve_stdout)?;
         #[cfg(target_os = "macos")]
         let quiet = if !_release {
             // The driver runs dsymutil implicitly only when it owns the
@@ -371,6 +383,7 @@ impl Build<'_> {
                     .arg(staged)
                     .output()
                     .context("starting dsymutil")?,
+                self.reserve_stdout,
             )? && quiet
         } else {
             quiet
@@ -391,14 +404,14 @@ pub(super) fn build(
     ir: &str,
     staged: &Path,
     installed: &Path,
-    release: bool,
+    options: BuildOptions,
     sources: &[PathBuf],
     features: Runtime,
     include: Option<&Path>,
 ) -> Result<bool> {
     let work = tempdir_in(staged.parent().unwrap())?;
     let native = !sources.is_empty();
-    let flags = Flags::new(release, native, features);
+    let flags = Flags::new(options.release, native, features);
     let runtime = runtime(native, features);
     let start = Instant::now();
     // The driver dry runs and C preprocessing do not depend on one
@@ -433,6 +446,7 @@ pub(super) fn build(
         );
         let build = Build {
             flags: &flags,
+            reserve_stdout: options.reserve_stdout,
             toolchain,
             work: work.path(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -447,7 +461,7 @@ pub(super) fn build(
         Ok(vec![program.join().unwrap()?, helpers?])
     })?;
     build.native(sources, include, &mut objects)?;
-    build.link(&objects, staged, installed, release)
+    build.link(&objects, staged, installed, options.release)
 }
 
 #[cfg(test)]

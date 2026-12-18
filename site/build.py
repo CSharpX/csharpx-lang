@@ -310,6 +310,8 @@ def compatibility(preview):
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
+    "ParcelDesk": ("Route a parcel manifest", "Use nested property patterns to select a delivery route or flag a missing address for review.",
+                   "1 bike\n2 van\n3 depot\n4 review"),
     "InvoiceJournal": ("Group invoices by account", "Send a nested record batch through a JSON channel. Custom equality keeps the account ID stable across a rename.",
                        "2 invoices, 1 account, 1075 cents."),
     "RewardPoints": ("Calculate reward points", "A generic decoder reads payments in cents. A single array pass filters and totals qualifying purchases.", "Reward points = 92"),

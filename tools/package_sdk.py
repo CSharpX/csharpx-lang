@@ -110,12 +110,15 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 {command} run examples/StockLedger --release
 {command} run examples/RecordStress --release
 {command} run examples/InvoiceJournal --release
+{command} run examples/ParcelDesk --release
 ```
 
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
+See [first run](docs/first-run.md) to find the native executable and
+[ParcelDesk](examples/ParcelDesk/README.md) to route a JSON manifest.
 Run `{command} build HelloWorld` twice to exercise [incremental builds](docs/incremental-builds.md).
 Use `--no-cache` to bypass the build cache for one command.
 
@@ -372,7 +375,7 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async",
+        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "windows-store-0291",

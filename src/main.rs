@@ -84,14 +84,23 @@ enum Action {
         #[arg(long = "struct", value_name = "NAME")]
         name: String,
     },
-    /// Build a native executable for the host.
-    Build(Build),
+    /// Build a native executable for the host. Use --print-path to locate it.
+    Build {
+        #[command(flatten)]
+        build: BuildArgs,
+        /// Write only the absolute executable path to stdout after a successful build.
+        #[arg(long, conflicts_with = "json")]
+        print_path: bool,
+        /// Write the absolute executable path and build profile as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run public static bool TestName() methods in a separate executable.
-    Test(Build),
+    Test(BuildArgs),
     /// Build, then run the native executable.
     Run {
         #[command(flatten)]
-        build: Build,
+        build: BuildArgs,
         /// Arguments to pass to the program after --.
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
@@ -119,7 +128,7 @@ struct Input {
 }
 
 #[derive(Args)]
-struct Build {
+struct BuildArgs {
     #[command(flatten)]
     input: Input,
     /// Enable LLVM optimizations (-O2).
@@ -140,7 +149,18 @@ fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Progr
     Ok(program)
 }
 
-fn compile(options: Build, tests: bool) -> Result<PathBuf> {
+enum BuildMode {
+    Application,
+    Tests,
+    Report,
+}
+
+fn compile(options: BuildArgs, mode: BuildMode) -> Result<PathBuf> {
+    let native = tools::BuildOptions {
+        release: options.release,
+        reserve_stdout: matches!(mode, BuildMode::Report),
+    };
+    let tests = matches!(mode, BuildMode::Tests);
     let mut project = if tests {
         Project::load_for_check(options.input.path.as_deref())?
     } else {
@@ -160,7 +180,7 @@ fn compile(options: Build, tests: bool) -> Result<PathBuf> {
     tools::build(
         &project,
         &product.ir,
-        options.release,
+        native,
         product.features,
         product.header.as_deref(),
     )
@@ -253,18 +273,44 @@ fn execute() -> Result<ExitCode> {
                 .context("missing checked struct for ABI probe")?;
             println!("{}", native_abi::layout(layout)?);
         }
-        Action::Build(options) => {
-            let path = compile(options, false)?;
-            eprintln!("Built {}", path.display());
+        Action::Build {
+            build,
+            print_path,
+            json,
+        } => {
+            if print_path || json {
+                let profile = tools::profile(build.release);
+                let path = compile(build, BuildMode::Report)?;
+                let executable = path
+                    .to_str()
+                    .context("the executable path cannot be represented as UTF-8")?;
+                if json {
+                    let report = serde_json::json!({
+                        "schema": 1,
+                        "profile": profile,
+                        "executable": executable,
+                    });
+                    println!("{report}");
+                } else {
+                    anyhow::ensure!(
+                        !executable.contains(['\n', '\r']),
+                        "executable path contains a line break, use --json instead"
+                    );
+                    println!("{executable}");
+                }
+            } else {
+                let path = compile(build, BuildMode::Application)?;
+                eprintln!("Built {}", path.display());
+            }
         }
         Action::Test(build) => {
-            let status = Command::new(compile(build, true)?)
+            let status = Command::new(compile(build, BuildMode::Tests)?)
                 .status()
                 .context("starting tests")?;
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
         Action::Run { build, args } => {
-            let status = Command::new(compile(build, false)?)
+            let status = Command::new(compile(build, BuildMode::Application)?)
                 .args(args)
                 .status()
                 .context("starting executable")?;

@@ -59,6 +59,22 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
+## Try 0.30 development
+
+[Build from source](#build-from-source) on `main` to try these changes.
+The public installers above stay on the verified 0.29.1 preview.
+
+```sh
+target/release/csxx run examples/ParcelDesk --release
+target/release/csxx build examples/ParcelDesk --release --print-path
+```
+
+[ParcelDesk](examples/ParcelDesk/README.md) uses nested property patterns
+to route parcels and send missing addresses to review. Follow the
+[first-run guide](docs/first-run.md) to launch the binary outside its
+project, or use `--json` for a machine-readable build result. The
+[roadmap](docs/roadmap.md) lists the remaining beta criteria.
+
 ## Reproduce the preview from source
 
 The 0.29.1 preview includes [monotonic timing](docs/tasks.md#measure-elapsed-time)
@@ -416,7 +432,7 @@ Open `App/Program.csxx` and replace its contents with `System.Console.WriteLine(
 | `csxx symbols [path]` | List declarations and source positions as JSON |
 | `csxx check [path]` | Check syntax and types without Clang |
 | `csxx emit-ir [path]` | Print LLVM IR without debug metadata |
-| `csxx build [path] [--release]` | Build a native executable, retaining the IR |
+| `csxx build [path] [--release]` | Build a native executable, retaining the IR. Add `--print-path` or `--json` to report the result in 0.30 |
 | `csxx run [path] [--release] [-- args...]` | Compile, run and propagate the exit status |
 | `csxx test [path] [--release]` | Build and execute the project's native tests |
 | `csxx fmt [path] [--check]` | Format the project's own sources or check formatting |

@@ -21,6 +21,36 @@ from verify_connections import exercise as verify_connections
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
+def verify_parcel_desk(root, consumer, run):
+    project = "examples/ParcelDesk"
+    build = ("build", project, "--release")
+    reported = json.loads(run(*build, "--json"))
+    path = run(*build, "--print-path").removesuffix("\n")
+    name = "ParcelDesk.exe" if os.name == "nt" else "ParcelDesk"
+    expected = root / project / "bin" / "Release" / name
+    if (reported != {"schema": 1, "profile": "Release", "executable": path}
+            or not Path(path).is_absolute() or not expected.samefile(path)):
+        raise SystemExit(f"Unexpected build report {reported!r} for {expected}")
+
+    def launch(*args, code=0, stdout="", stderr=""):
+        result = subprocess.run(
+            [path, *args], cwd=consumer, env=dict(os.environ, CSXX_GC_STRESS="1"),
+            capture_output=True, encoding="utf-8", timeout=30,
+        )
+        if (result.returncode, result.stdout, result.stderr) != (code, stdout, stderr):
+            raise SystemExit(f"Unexpected ParcelDesk result {result!r}")
+
+    launch(stdout="1 bike\n2 van\n3 depot\n4 review\n")
+    data = [None, {}, {"Id": 1, "Grams": 1, "ShipTo": None}]
+    for weight, zone in ((500, "local"), (501, "local"), (20000, "remote"), (20001, "remote")):
+        data.append({"Id": 13, "Grams": weight, "ShipTo": {"Zone": zone}})
+    manifest = consumer / "New parcels.json"
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    launch(manifest.name, stdout="1 review\n2 review\n3 review\n4 bike\n5 van\n6 depot\n7 review\n")
+    manifest.write_text('[{"Id":', encoding="utf-8")
+    launch(manifest.name, code=2, stderr="Invalid parcel manifest.\n")
+
+
 def verify_stock_ledger(run):
     project = "examples/StockLedger"
     opening = "West opened with 12 on hand and 0 reserved.\n"
@@ -131,6 +161,7 @@ def verify(root):
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
     verify_stock_ledger(run)
+    verify_parcel_desk(root, consumer, run)
     run("run", "examples/RecordStress", "--release", "--", "4",
         expected="Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.\n")
     run("run", "examples/InvoiceJournal", "--release",

@@ -1,0 +1,52 @@
+using System;
+using System.IO;
+using System.Text.Json;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: ParcelDesk [manifest.json]");
+    return 2;
+}
+
+string sample = "[" + "{\"Id\":1,\"Grams\":450,\"ShipTo\":{\"Zone\":\"local\"}}," +
+                "{\"Id\":2,\"Grams\":5500,\"ShipTo\":{\"Zone\":\"local\"}}," +
+                "{\"Id\":3,\"Grams\":1200,\"ShipTo\":{\"Zone\":\"remote\"}}," +
+                "{\"Id\":4,\"Grams\":10,\"ShipTo\":null}]";
+
+try
+{
+    var json = args.Length == 0 ? sample : File.ReadAllText(args[0]);
+    var parcels = JsonSerializer.Deserialize<Parcel[]>(json);
+    if (parcels == null)
+    {
+        Console.Error.WriteLine("Expected an array of parcels.");
+        return 2;
+    }
+    int position = 0;
+    foreach (var parcel in parcels)
+    {
+        position++;
+        var lane = parcel switch
+        {
+            { Id: > 0, ShipTo: { Zone: "local" }, Grams: > 0 and <= 500 } => "bike",
+            { Id: > 0, ShipTo.Zone: "local", Grams: > 500 and <= 20000 } => "van",
+            { Id: > 0, ShipTo.Zone: "remote", Grams: > 0 and <= 20000 } => "depot",
+            _ => "review"
+        };
+        Console.WriteLine($"{position} {lane}");
+    }
+    return 0;
+}
+catch (JsonException)
+{
+    Console.Error.WriteLine("Invalid parcel manifest.");
+    return 2;
+}
+catch (IOException)
+{
+    Console.Error.WriteLine("Could not read the manifest.");
+    return 2;
+}
+
+public record Parcel(int Id, int Grams, Address? ShipTo);
+public record Address(string Zone);

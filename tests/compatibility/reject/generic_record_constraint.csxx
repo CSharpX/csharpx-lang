@@ -1,0 +1,2 @@
+var bad = new Cell<string>("text");
+readonly record struct Cell<T>(T Value) where T : struct;

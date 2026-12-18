@@ -122,4 +122,4 @@ function bestOverload(options, args, locals) {
     return best;
 }
 
-module.exports = { activeCall, argumentsAt, bestOverload, integerLiteral, literalType };
+module.exports = { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType };

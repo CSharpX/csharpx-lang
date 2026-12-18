@@ -105,6 +105,11 @@ impl Checker<'_> {
                 kind: E::Builtin(op, vec![value]),
             }));
         }
+        if name == "#recordValue"
+            && let [field] = args
+        {
+            return self.expr(field).map(aggregates::record_value).map(Some);
+        }
         if name == "#recordHash" {
             return self.intrinsic(loc, "Hash", args).map(Some);
         }

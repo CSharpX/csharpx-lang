@@ -232,6 +232,10 @@ impl Catalog {
                     ..Shape::default()
                 };
                 for m in &c.methods {
+                    if let Some(id) = m.computed_property() {
+                        shape.fields.insert(id.to_owned(), m.ret.clone());
+                        continue;
+                    }
                     // The original slot participates in overload resolution.
                     // Dispatch to the override happens after selecting it.
                     if matches!(m.dispatch, Dispatch::Override | Dispatch::SealedOverride) {
@@ -250,6 +254,13 @@ impl Catalog {
                             depth: 0,
                             access: m.access,
                         });
+                }
+                if let Some(owner) = crate::ast::struct_owner(&c.name)
+                    && let Some(value) = catalog.classes.get_mut(&owner)
+                {
+                    value.fields.extend(shape.fields.clone());
+                    value.methods.extend(shape.methods.clone());
+                    shape.fields.clone_from(&value.fields);
                 }
                 catalog.classes.insert(c.name.clone(), shape);
             }

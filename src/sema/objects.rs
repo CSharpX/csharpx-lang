@@ -88,12 +88,29 @@ impl Checker<'_> {
             self.definition.method.instance && !self.in_initializer,
             "{loc}: error CSXX2017: an instance member requires an object in a static context"
         );
-        Ok(local(0, Type::Class(self.definition.class.clone())))
+        let receiver = local(0, self.locals[0].clone());
+        if let Type::ByRef(inner, _) = &receiver.ty {
+            return Ok(Expr {
+                ty: *inner.clone(),
+                kind: E::Deref(Box::new(receiver)),
+            });
+        }
+        Ok(receiver)
     }
 
     // Only accessible inherited members can shadow a type qualifier.
     pub(super) fn has_field(&self, name: &str) -> bool {
         let class = &self.definition.class;
+        if let Some(owner) = ast::struct_owner(class) {
+            return self
+                .layouts
+                .get(owner.as_str())
+                .is_some_and(|s| s.fields.iter().any(|(_, _, id)| id == name))
+                || self.has_method(&ast::getter_name(name));
+        }
+        if self.contracts.records.contains(class) && self.has_method(&ast::getter_name(name)) {
+            return true;
+        }
         self.objects.get(class).is_some_and(|fields| {
             fields.iter().enumerate().any(|(index, f)| {
                 f.name == name
@@ -118,7 +135,7 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn variable(&self, loc: &Loc, name: &str) -> Result<Expr> {
+    pub(super) fn variable(&mut self, loc: &Loc, name: &str) -> Result<Expr> {
         if let Some(slot) = self.find(name) {
             let value = local(slot, self.locals[slot].clone());
             if let Type::ByRef(inner, _) = &value.ty {
@@ -129,10 +146,11 @@ impl Checker<'_> {
             }
             return Ok(value);
         }
-        if self
-            .objects
-            .get(&self.definition.class)
-            .is_some_and(|fields| fields.iter().any(|f| f.name == name))
+        if (self.has_field(name)
+            || self
+                .objects
+                .get(&self.definition.class)
+                .is_some_and(|fields| fields.iter().any(|f| f.name == name)))
             && !self.scopes.iter().any(|s| s.declared.contains(name))
         {
             return self.member(loc, self.this(loc)?, name);
@@ -234,9 +252,11 @@ impl Checker<'_> {
             root = parent;
         }
         let addressable = match &root.kind {
-            E::Load(_) | E::Deref(_) | E::Index(..) | E::Cell(..) => true,
+            E::Load(index) => !self.readonly.contains_key(index),
+            E::Deref(_) | E::Index(..) | E::Cell(..) => true,
             E::ObjectField(owner, index) => matches!(
                 &owner.ty, Type::Class(class) if !self.objects[class][*index].property
+                    && self.objects[class][*index].setter != Setter::Constructor
             ),
             _ => false,
         };
@@ -250,6 +270,38 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn instance_call(
+        &mut self,
+        receiver: Expr,
+        index: usize,
+        method: &Method,
+        mut args: Vec<Expr>,
+    ) -> Expr {
+        if self.record_struct(&receiver.ty).is_none() {
+            return Expr {
+                ty: method.ret.clone(),
+                kind: E::InstanceCall(index, Box::new(receiver), args),
+            };
+        }
+        // Keep the original storage for mutable variables, including a rooted
+        // array element. A temporary or read-only receiver gets its own slot.
+        let value = self.record_receiver(receiver);
+        let call = |address| {
+            args.insert(0, address);
+            Expr {
+                ty: method.ret.clone(),
+                kind: E::Call(index, args),
+            }
+        };
+        if matches!(value.ty, Type::ByRef(..)) {
+            return call(value);
+        }
+        let slot = self.locals.len();
+        self.locals.push(value.ty.clone());
+        let address = self.record_receiver(local(slot, value.ty.clone()));
+        choices::sequence(slot, value, call(address))
+    }
+
     pub(super) fn invoke(
         &mut self,
         loc: &Loc,
@@ -260,7 +312,9 @@ impl Checker<'_> {
         explicit: Option<&[Type]>,
     ) -> Result<Expr> {
         ensure!(
-            explicit.is_none() || matches!(receiver.ty, Type::Class(_)),
+            explicit.is_none()
+                || matches!(receiver.ty, Type::Class(_))
+                || self.record_struct(&receiver.ty).is_some(),
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
@@ -271,6 +325,24 @@ impl Checker<'_> {
             && let Some(layout) = self.layouts.get(owner.as_str())
             && layout.record.is_some()
         {
+            let table = ast::struct_members(owner);
+            if self.objects.contains_key(&table)
+                && (!matches!(name, "Equals" | "GetHashCode" | "ToString" | "Deconstruct")
+                    || self.symbols.contains_key(&(table.as_str(), name)))
+            {
+                let (index, method, args) = self.resolve_generic_call(
+                    loc,
+                    (&table, name),
+                    Receiver::Instance,
+                    args,
+                    explicit,
+                )?;
+                return Ok(self.instance_call(receiver, index, method, args));
+            }
+            ensure!(
+                explicit.is_none(),
+                "{loc}: error CSXX2008: '{owner}' has no generic method '{name}'"
+            );
             match (name, args) {
                 ("Equals", [other]) => {
                     let other = self.value_as(other, receiver.ty.clone())?;

@@ -68,6 +68,17 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(field);
                 }
             }
+            let struct_printers: std::collections::HashSet<_> = unit
+                .classes
+                .iter()
+                .filter_map(|c| {
+                    let owner = crate::ast::struct_owner(&c.name)?;
+                    c.methods
+                        .iter()
+                        .any(|m| m.name == "ToString")
+                        .then_some(owner)
+                })
+                .collect();
             for s in unit.structs {
                 let mut item = symbol(&s.name, "struct", "", &s.loc);
                 item["typeParams"] = json!(s.type_params);
@@ -95,6 +106,9 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(field);
                 }
                 for member in s.record_members() {
+                    if member.name == "ToString" && struct_printers.contains(&s.name) {
+                        continue;
+                    }
                     let mut item = if member.name == "<ctor>" {
                         symbol(&s.name, "constructor", &s.name, &s.loc)
                     } else {
@@ -114,6 +128,7 @@ pub fn print(project: &Project) -> Result<()> {
                 }
             }
             for class in unit.classes {
+                let owner = crate::ast::struct_owner(&class.name);
                 let kind = if class.delegate {
                     "delegate"
                 } else if class.interface {
@@ -136,7 +151,9 @@ pub fn print(project: &Project) -> Result<()> {
                 if class.record {
                     item["record"] = Value::Bool(true);
                 }
-                entries.push(item);
+                if owner.is_none() {
+                    entries.push(item);
+                }
                 for field in &class.fields {
                     let kind = if field.property { "property" } else { "field" };
                     let mut item = symbol(&field.name, kind, &class.name, &field.loc);
@@ -157,10 +174,15 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(item);
                 }
                 for method in class.methods {
-                    let mut item = if method.name == "<ctor>" {
+                    let owner = owner.as_deref().unwrap_or(&class.name);
+                    let mut item = if let Some(property) = method.computed_property() {
+                        let mut item = symbol(property, "property", owner, &method.loc);
+                        item["setter"] = json!("readonly");
+                        item
+                    } else if method.name == "<ctor>" {
                         symbol(&class.name, "constructor", &class.name, &method.loc)
                     } else {
-                        symbol(&method.name, "method", &class.name, &method.loc)
+                        symbol(&method.name, "method", owner, &method.loc)
                     };
                     item["instance"] = Value::Bool(method.instance);
                     item["async"] = Value::Bool(method.is_async);
@@ -188,6 +210,8 @@ pub fn print(project: &Project) -> Result<()> {
                                     && matches!(method.name.as_str(), "<ctor>" | "Deconstruct")
                                 {
                                     &class.fields[index].name
+                                } else if name == "#other" {
+                                    "other"
                                 } else {
                                     &name
                                 };

@@ -20,7 +20,15 @@ function splitType(type) {
 }
 
 function specialize(type, parameters = [], args) {
-    return type.replace(/@?[\p{L}_][\p{L}\p{N}_]*/gu, name => args[parameters.indexOf(name)] || name);
+    return type.replace(/(@?[\p{L}_][\p{L}\p{N}_]*)(\?)?/gu, (original, name, annotation) => {
+        const argument = args[parameters.indexOf(name)];
+        if (!argument) return original;
+        // An unconstrained T? specializes to int for T = int, and to
+        // string? for either string or string? as its type argument.
+        if (!annotation || argument.endsWith('?') || /^(?:bool|byte|int|uint|long|ulong|float|double)$/.test(argument))
+            return argument;
+        return argument + '?';
+    });
 }
 
 function hierarchy({ types, unique }, visible, buffer) {

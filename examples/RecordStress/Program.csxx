@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+// Each cycle sends one eight-order pattern for every store and product.
+int cycles = 4;
+if (args.Length > 1 || (args.Length == 1 && !int.TryParse(args[0], out cycles)) || cycles < 1 || cycles > 64)
+{
+    Console.Error.WriteLine("Usage: RecordStress [cycles from 1 to 64]");
+    return 2;
+}
+
+var orders = Channel.CreateBounded<string>(3);
+var canceled = new CancellationTokenSource();
+var waiting = orders.Reader.ReadAsync(canceled.Token);
+canceled.Cancel();
+try
+{
+    await waiting;
+    return 3;
+}
+catch (OperationCanceledException)
+{
+}
+
+var stop = new CancellationTokenSource();
+var writers = new Task[4];
+int finished = 0;
+int perStore = cycles * 64;
+for (int lane = 0; lane < writers.Length; lane++)
+{
+    int store = lane;
+    writers[lane] = Task.Run(async () =>
+                             {
+                                 try
+                                 {
+                                     for (int sequence = 0; sequence < perStore; sequence += 8)
+                                     {
+                                         var batch = new Order<int>[8];
+                                         for (int i = 0; i < batch.Length; i++)
+                                             batch[i] = Checkout.Create(store, sequence + i);
+                                         await orders.Writer.WriteAsync(JsonSerializer.Serialize(batch), stop.Token);
+                                     }
+                                 }
+                                 finally
+                                 {
+                                     if (Interlocked.Increment(ref finished) == 4)
+                                         orders.Writer.TryComplete();
+                                 }
+                             });
+}
+
+// Only the reader owns this dictionary. The channel transports JSON strings.
+var ledger = new Dictionary<Product, Totals>();
+var next = new int[4];
+int received = 0;
+try
+{
+    while (await orders.Reader.WaitToReadAsync())
+    {
+        while (orders.Reader.TryRead(out var json))
+        {
+            var batch = JsonSerializer.Deserialize<Order<int>[]>(json);
+            if (batch.Length != 8)
+                throw new Exception("Incomplete batch.");
+            foreach (var order in batch)
+            {
+                if (order.Id < 4294967296L || order.Id >= 4294967296L + perStore * 4)
+                    throw new Exception("Order ID outside the batch.");
+                int store = (int)(order.Id % 4L);
+                if (order != Checkout.Create(store, next[store]))
+                    throw new Exception("Invalid payload, duplicate or broken store sequence.");
+                next[store]++;
+                received++;
+
+                var key = new Product(order.Store, order.Sku);
+                ledger.TryGetValue(key, out var totals);
+                var line = order.Returned ? order with { Units = -order.Units } : order;
+                if (order.Units <= 0 || line.Units != order.NetUnits)
+                    throw new Exception("The source order was modified.");
+                totals.Apply(line.Units, line.UnitCents);
+                ledger[key] = totals;
+            }
+        }
+    }
+}
+finally
+{
+    stop.Cancel();
+    await Task.WhenAll(writers);
+}
+await orders.Reader.Completion;
+if (received != perStore * 4 || ledger.Count != 32 || finished != 4)
+    return 5;
+
+// The pattern is 1, 2, 3, 4, 1, 2, 3, -4. Check every bucket independently.
+long units = 0;
+long cents = 0;
+for (int store = 0; store < 4; store++)
+{
+    if (next[store] != perStore)
+        return 6;
+    for (int sku = 0; sku < 8; sku++)
+    {
+        var key = new Product("store-" + store, "café-\"" + sku + "\"");
+        if (!ledger.TryGetValue(key, out var actual))
+            return 7;
+        long expectedUnits = 12L * cycles;
+        var expected = new Totals(8 * cycles, expectedUnits, expectedUnits * (120 + store * 35 + sku * 7));
+        var snapshot = JsonSerializer.Deserialize<Totals>(JsonSerializer.Serialize(actual));
+        if (actual != expected || snapshot != expected)
+            return 8;
+        var (_, net, revenue) = snapshot;
+        units += net;
+        cents += revenue;
+    }
+}
+if (units != 384L * cycles || cents != 75648L * cycles)
+    return 9;
+Console.WriteLine($"Verified {received} orders, {ledger.Count} keys, {units} net units, {cents} cents.");
+return 0;
+
+readonly record struct Order<T>(long Id, string Store, string Sku, int Units, T UnitCents, bool Returned)
+{
+    public int NetUnits => Returned ? -Units : Units;
+}
+
+readonly record struct Product(string Store, string Sku);
+record struct Totals(int Orders, long Units, long Cents)
+{
+    public void Apply(int units, int price)
+    {
+        Orders++;
+        Units += units;
+        Cents += units * price;
+    }
+}
+
+static class Checkout
+{
+    public static Order<int> Create(int store, int sequence)
+    {
+        int sku = sequence % 8;
+        int step = sequence / 8 % 8;
+        return new Order<int>(4294967296L + sequence * 4 + store, "store-" + store, "café-\"" + sku + "\"",
+                              step % 4 + 1, 120 + 35 * store + 7 * sku, step == 7);
+    }
+}

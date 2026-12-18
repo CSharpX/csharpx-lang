@@ -1,0 +1,4 @@
+using System.Text.Json;
+var lines = JsonSerializer.Deserialize<Line[]>("[{}]");
+lines[0].Id = 3;
+readonly record struct Line(int Id);

@@ -4,6 +4,7 @@ use crate::ast::{Expr, ExprKind as E, Qualifier, Stmt, StmtKind as S, call_parts
 
 pub(super) struct Rewrite<'a> {
     constructors: HashSet<String>,
+    value_parameters: HashSet<String>,
     expansion: &'a mut Expansion,
     class: &'a str,
     params: &'a [String],
@@ -19,6 +20,7 @@ impl<'a> Rewrite<'a> {
     ) -> Self {
         Self {
             constructors: HashSet::new(),
+            value_parameters: HashSet::new(),
             expansion,
             class,
             params,
@@ -26,16 +28,18 @@ impl<'a> Rewrite<'a> {
         }
     }
 
-    pub(super) fn constructors<'r>(
+    pub(super) fn constraints<'r>(
         mut self,
         rules: impl IntoIterator<Item = &'r crate::ast::ParameterRule>,
     ) -> Self {
-        self.constructors.extend(
-            rules
-                .into_iter()
-                .filter(|r| r.constructor || r.reference == Some(false))
-                .map(|r| r.name.clone()),
-        );
+        for rule in rules {
+            if rule.reference == Some(false) {
+                self.value_parameters.insert(rule.name.clone());
+            }
+            if rule.constructor || rule.reference == Some(false) {
+                self.constructors.insert(rule.name.clone());
+            }
+        }
         self
     }
 
@@ -95,9 +99,24 @@ impl<'a> Rewrite<'a> {
     fn resolve_type(&mut self, loc: &Loc, ty: &mut Type, receiver: bool) -> Result<()> {
         match ty {
             Type::Annotated(inner) => {
+                // In C# an unconstrained T? is an annotation on T. When T
+                // closes over int it is still int, never Nullable<int>.
+                // Under a struct constraint, however, T? needs actual
+                // nullable storage and remains outside the supported subset.
+                let annotation = if let Type::Struct(p) = inner.as_ref()
+                    && self.params.contains(p)
+                {
+                    ensure!(
+                        !self.value_parameters.contains(p),
+                        "{loc}: error CSXX1002: nullable value types are unsupported ('{p}?' has a struct constraint)"
+                    );
+                    true
+                } else {
+                    false
+                };
                 self.ty(loc, inner)?;
                 ensure!(
-                    inner.reference(),
+                    annotation || inner.reference(),
                     "{loc}: error CSXX1002: nullable value types are unsupported ('{inner}?' requires a reference type)"
                 );
                 *ty = *inner.clone();
@@ -483,17 +502,29 @@ fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String
                         .is_some_and(|resolved| resolved == name)
                 })
     };
+    if let Type::Class(name) | Type::Struct(name) = value {
+        if let Some(target) = expansion.json_records.target(name, suffix) {
+            return Ok(target);
+        }
+        // Validation witnesses stand for unknown type arguments. Avoid
+        // exposing their internal names in source diagnostics.
+        if value.validation_witness()
+            || expansion
+                .closed
+                .get(name)
+                .is_some_and(|(_, types)| types.iter().any(Type::validation_witness))
+        {
+            bail!(
+                "{loc}: error CSXX2023: Deserialize requires a concrete JSON type with known type arguments"
+            );
+        }
+    }
     let name = match value {
         Type::Bool => "Boolean",
         Type::Int => "Int32",
         Type::Long => "Int64",
         Type::Double => "Double",
         Type::String => "String",
-        Type::Class(name) | Type::Struct(name)
-            if suffix.is_empty() && expansion.json_records.contains_key(name) =>
-        {
-            return Ok(expansion.json_records[name].clone());
-        }
         Type::Class(name) if name == crate::stdlib::JSON_ELEMENT => "Element",
         Type::Class(name) if dictionary(name, Type::String) => "StringDictionary",
         Type::Class(name) if dictionary(name, Type::Class(crate::stdlib::JSON_ELEMENT.into())) => {

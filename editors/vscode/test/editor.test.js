@@ -204,6 +204,53 @@ test('initializer and with suggestions omit methods, duplicate assignments and n
     assert.deepEqual(labels(init + 'new Entry() { Id = 1, '), ['Text']);
 });
 
+test('generic record class completion specializes constructors and custom members', () => {
+    const source = 'namespace Model; public sealed record class Pair<K, V>(K Left, V Right) ' +
+        'where K : class where V : struct { public K Key => this.Left; public V Read() => this.Right; } ' +
+        'var pair = new Pair<string, int>("x", 1); ';
+    const hints = suffix => signatureHelp(source + suffix, source.length + suffix.length);
+    assert.equal(hints('new Pair<string, int>(').signatures[0].label, 'Pair<string, int>(string Left, int Right)');
+    assert.equal(hints('new Pair<int>('), null);
+    assert.equal(hints('pair.Equals(').signatures[0].label, 'bool Equals(Pair<string, int> other)');
+    assert.equal(hints('pair.Read(').signatures[0].label, 'int Read()');
+    assert.deepEqual(labels(source + 'var (left, right) = pair; left.'), stringMembers);
+    assert.deepEqual(labels(source + 'pair.Key.'), stringMembers);
+    assert.deepEqual(labels(source + 'pair with { '), ['Left', 'Right']);
+    assert.deepEqual(labels(source + 'new Pair<string, int>("x", 1) { Right = 2, '), ['Left']);
+    assert.equal(hover(source + 'pair.Key', source.length + 8), 'string Model.Pair.Key');
+    assert.equal(definition(source + 'pair.Read', source.length + 9).offset, source.indexOf('Read()'));
+    assert.equal(definition(source + 'pair.Equals', source.length + 11).offset, source.indexOf('Pair'));
+    assert.deepEqual(labels('record Item(int Id) {} new Item().I'), ['Id']);
+});
+
+test('generic record struct members keep annotations, access and overload navigation', () => {
+    const source = 'namespace Sales; public readonly record struct Row<T>(T? Value, int Id) {\n' +
+        '    public T? Echo => this.Value;\n' +
+        '    public string Label { get { return "row"; } }\n' +
+        '    private T? Hidden() => this.Value;\n' +
+        '    public static Row<T> New(T item) => new Row<T>(item, 1);\n' +
+        '    public Row<U> Project<U>(U item) => new Row<U>(item, 1);\n' +
+        '    public override string ToString() => this.Label;\n' +
+        '} var row = new Row<string>("x", 1); ';
+    assert.deepEqual(labels(source + 'Row<string>.'), ['New']);
+    assert.deepEqual(labels(source + 'row.').sort(),
+        ['Deconstruct', 'Echo', 'Equals', 'GetHashCode', 'Id', 'Label', 'Project', 'ToString', 'Value']);
+    assert.deepEqual(labels(source + 'row.Project<string>("ok").Echo?.'), stringMembers);
+    assert.deepEqual(labels(source + 'Row<string>.New("x").Label.'), stringMembers);
+    assert.deepEqual(labels(source + 'var chosen = flag ? row : fallback; row.Value?.'), stringMembers);
+    assert.deepEqual(labels(source + 'row with { '), ['Value', 'Id']);
+    assert.deepEqual(labels(source + 'new Row<int>() { Value = 2, '), ['Id']);
+    const method = source + 'row.ToString';
+    assert.equal(definition(method, method.length).offset, source.indexOf('ToString()'));
+    const getter = source + 'row.Echo';
+    assert.equal(hover(getter, getter.length), 'string? Sales.Row.Echo');
+    assert.equal(definition(getter, getter.length).offset, source.indexOf('Echo'));
+    const ctor = source + 'new Row<int>(';
+    assert.deepEqual(signatureHelp(ctor, ctor.length).signatures.map(row => row.label),
+        ['Row<int>(int Value, int Id)', 'Row<int>()']);
+    assert.equal(definition(source, source.indexOf('this.Value') + 6).offset, source.indexOf('Value'));
+});
+
 test('record remains contextual and incomplete positional headers do not leak locals', () => {
     for (const word of ['record', 'with', 'init', 'required']) {
         assert.ok(labels(word).includes(word));
@@ -216,9 +263,9 @@ test('record remains contextual and incomplete positional headers do not leak lo
     assert.equal(hover(named, named.length), 'string Item.record');
     assert.deepEqual(labels('record Item(string Ghost); Ghos'), []);
     assert.deepEqual(labels('string note = "record Ghost(int X);"; /* record Gone(); */ new Gh'), []);
-    for (const invalid of ['record struct Bad<T>(T X);', 'record struct Bad(int X) {}',
+    for (const invalid of ['record struct Bad<T>(U X);', 'record struct Bad<T, T>(T X);',
         'record struct Bad(int X) : IFoo;', 'sealed record struct Bad(int X);',
-        'record Bad<T>(T X);', 'record Bad(int X) {}',
+        'record Bad<T>(T T);', 'record Bad(int? X);',
         'record Bad(int X = 1);', 'class Outer { record Bad(int X); }']) {
         assert.deepEqual(labels(invalid + ' new Bad'), [], invalid);
     }
@@ -240,6 +287,8 @@ test('the TextMate record pattern distinguishes declarations from ordinary ident
     assert.deepEqual(header.exec('public record class Item(').slice(1).filter(Boolean), ['record', 'class', 'Item', '(']);
     assert.equal(header.exec('record Note(')[3], 'Note');
     assert.deepEqual(header.exec('readonly record struct Point(').slice(4), ['struct', 'Point', '(']);
+    assert.deepEqual(header.exec('record struct Point<T>(').slice(4), ['struct', 'Point', '(']);
+    assert.equal(header.exec('record class Pair<Key, Value>(')[3], 'Pair');
     assert.equal(rule.beginCaptures[5].name, 'entity.name.type.struct.cs');
     for (const value of ['var record = 1;', 'record.Read(', 'record(', '@record Note(', 'struct Point(']) {
         assert.equal(header.test(value), false);
@@ -629,11 +678,13 @@ test('JSON record signatures use the positional contract and hide unsupported ta
         'double Amount, bool Paid, string? Note); record Empty(); ' +
         'record Wide(ulong Value); record Small(byte Value); record Unsigned(uint Value); ' +
         'record Single(float Value); record struct Stamp(long Id); record struct Unit(); ' +
-        'class Plain { public string Text; } Invoice item; ';
+        'readonly record struct Saved(string Name); class Plain { public string Text; } ' +
+        'Invoice item; Invoice[] items; Stamp[] stamps; ';
     const json = source + 'JsonSerializer.';
     const targets = labels(json + 'Deserialize<');
-    for (const name of ['Invoice', 'Empty', 'JsonElement', 'int', 'string']) assert.ok(targets.includes(name), name);
-    for (const type of ['Wide', 'Small', 'Unsigned', 'Single', 'Stamp', 'Unit', 'Plain', 'Invoice[]', 'float']) {
+    for (const name of ['Invoice', 'Empty', 'Stamp', 'Unit', 'Saved', 'JsonElement', 'int', 'string'])
+        assert.ok(targets.includes(name), name);
+    for (const type of ['Wide', 'Small', 'Unsigned', 'Single', 'Wide[]', 'Plain', 'Invoice[][]', 'Stamp?', 'float']) {
         assert.ok(!targets.includes(type), type);
         const call = json + 'Deserialize<' + type + '>(text)';
         assert.equal(signatureHelp(call, call.length - 1), null);
@@ -641,9 +692,15 @@ test('JSON record signatures use the positional contract and hide unsupported ta
     }
     assert.deepEqual(labels(json + 'Deserialize<Invoice?>(text)?.Name.'), stringMembers);
     assert.deepEqual(labels(json + 'Deserialize<Invoice>(text).No'), ['Note']);
+    assert.deepEqual(labels(json + 'Deserialize<Saved[]>(text)[0].Name.'), stringMembers);
+    assert.deepEqual(labels(json + 'Deserialize<Stamp[]>(text).'), arrayMembers);
     for (const [expr, signature] of [
         ['Serialize(item)', 'string Serialize(Invoice value)'],
         ['SerializeToElement(item)', 'JsonElement SerializeToElement(Invoice value)'],
+        ['Serialize(items)', 'string Serialize(Invoice[] value)'],
+        ['SerializeToElement(stamps)', 'JsonElement SerializeToElement(Stamp[] value)'],
+        ['Serialize(new Unit())', 'string Serialize(Unit value)'],
+        ['Deserialize<Saved[]>(text)', 'Saved[] Deserialize<Saved[]>(string json)'],
         ['Serialize(new Empty())', 'string Serialize(Empty value)'],
         ['Deserialize<Invoice>(text)', 'Invoice Deserialize<Invoice>(string json)']
     ]) {
@@ -651,7 +708,7 @@ test('JSON record signatures use the positional contract and hide unsupported ta
         const hints = signatureHelp(code, code.length - 1);
         assert.equal(hints.signatures[hints.activeSignature].label, signature);
         assert.equal(hover(code, json.length), signature);
-        assert.doesNotMatch(JSON.stringify(hints), /#|Wide|Small|Unsigned|Single|Stamp|Unit|Plain|Options/);
+        assert.doesNotMatch(JSON.stringify(hints), /#|Wide|Small|Unsigned|Single|Plain|Options/);
     }
     assert.equal(definition(json + 'Serialize(item)', json.length).offset, source.indexOf('Invoice'));
     assert.deepEqual(labels(json + 'SerializeToElement(item).GetPro'), ['GetProperty', 'GetPropertyNames']);
@@ -661,6 +718,36 @@ test('JSON record signatures use the positional contract and hide unsupported ta
     const incomplete = 'using System.Text.Json; var text = JsonSerializer.Serialize(';
     const help = signatureHelp(incomplete + ');\nrecord Draft(int Id, ', incomplete.length);
     assert.ok(!help.signatures.some(s => s.label.includes('Draft')));
+});
+
+test('JSON record arrays specialize generic properties and reject unsupported public getters', () => {
+    const source = 'using System.Text.Json; record Entry<T>(T Value) { public T Echo => Value; } ' +
+        'readonly record struct Cell<T>(T Text) { private float Hidden => 1f; } ' +
+        'record Maybe<T>(T? Value); record Bad(int Id) { public float Ratio => 1f; } ' +
+        'Entry<int>[] rows; Cell<string> item; ';
+    const json = source + 'JsonSerializer.';
+    const targets = labels(json + 'Deserialize<');
+    assert.ok(targets.includes('Entry') && targets.includes('Cell') && !targets.includes('Bad'));
+    assert.deepEqual(labels(json + 'Deserialize<Entry<string>[]>(text)[0].Echo.'), stringMembers);
+    assert.deepEqual(labels(json + 'Deserialize<Cell<string>[]>(text)[0].Text.'), stringMembers);
+    for (const type of ['Entry', 'Entry<int,int>', 'Entry<byte>[]', 'Cell<float>', 'Cell<int>[][]', 'Bad[]']) {
+        const call = json + 'Deserialize<' + type + '>(text)';
+        assert.equal(signatureHelp(call, call.length - 1), null, type);
+        assert.deepEqual(labels(call + '.'), [], type);
+    }
+    for (const [expr, signature] of [
+        ['Serialize(rows)', 'string Serialize(Entry<int>[] value)'],
+        ['SerializeToElement(item)', 'JsonElement SerializeToElement(Cell<string> value)'],
+        ['Serialize(new Entry<long>(1))', 'string Serialize(Entry<long> value)'],
+        ['Deserialize<Maybe<int>[]>(text)', 'Maybe<int>[] Deserialize<Maybe<int>[]>(string json)'],
+        ['Deserialize<Cell<string>[]>(text)', 'Cell<string>[] Deserialize<Cell<string>[]>(string json)']
+    ]) {
+        const code = json + expr;
+        const hints = signatureHelp(code, code.length - 1);
+        assert.equal(hints.signatures[hints.activeSignature].label, signature);
+        assert.equal(hover(code, json.length), signature);
+    }
+    assert.equal(definition(json + 'Serialize(rows)', json.length).offset, source.indexOf('Entry'));
 });
 
 test('JSON contracts preserve namespaces and do not attach to another JsonSerializer', () => {
@@ -1524,6 +1611,42 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('generic record member navigation follows saved and unsaved sibling files', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Rows.csxx');
+        const source = 'using Api; var row = new Row<string>("hello"); row.';
+        const declaration = 'namespace Api;\r\npublic readonly record struct Row<T>(T Value) {\r\n' +
+            '    /* 🌎 */ public T Echo => this.Value;\r\n' +
+            '    public T Read() => this.Value;\r\n' +
+            '    public override string ToString() => "row";\r\n}';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, declaration);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        for (const name of ['Echo', 'Mirror']) {
+            const text = declaration.replace('Echo', name);
+            const docs = new Map();
+            if (name === 'Mirror') docs.set(schema, new Snapshot(schema, text, 2, true));
+            const rows = await symbols.read(file, root, compiler, docs);
+            const fields = complete(source, source.length, rows).map(entry => entry.label);
+            assert.deepEqual(fields.sort(), ['Deconstruct', 'Equals', 'GetHashCode', 'Read', 'ToString', 'Value', name].sort());
+            assert.equal(hover(source + name, source.length, rows), 'string Api.Row.' + name);
+            const call = source + 'Read(';
+            assert.equal(signatureHelp(call, call.length, rows).signatures[0].label, 'string Read()');
+            for (const [label, line, token] of [[name, 2, name], ['Read', 3, 'Read'],
+                ['ToString', 4, 'ToString'], ['Equals', 1, 'Row']]) {
+                const symbol = definition(source + label, source.length, rows);
+                const target = await location(symbol, source + label, file, docs);
+                assert.equal(target.file, schema);
+                assert.deepEqual(target.range.start, { line, character: text.split('\n')[line].indexOf(token) });
+                assert.equal(target.range.end.character, target.range.start.character + token.length);
+            }
+        }
+    });
+
     test('saved and unsaved positional records expose the same source names across files', async t => {
         const root = await workspace(t);
         const file = path.join(root, 'Program.csxx');

@@ -1,0 +1,8 @@
+using System;
+
+Console.WriteLine(new Row(2).Hidden);
+
+record Row(int Id)
+{
+    private int Hidden => Id;
+}

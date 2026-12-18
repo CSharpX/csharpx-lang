@@ -5,6 +5,19 @@ use ast::Struct;
 
 pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
+// Generated printers are also checked for unused generic records. A
+// validation-only witness cannot be formatted and never reaches LLVM.
+pub(super) fn record_value(field: Expr) -> Expr {
+    if field.ty.validation_witness() {
+        Expr {
+            ty: Type::String,
+            kind: E::String(String::new()),
+        }
+    } else {
+        field
+    }
+}
+
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
         ty.byte_view() || !ty.contains_byte_view(),
@@ -132,7 +145,7 @@ impl Checker<'_> {
         bail!("{loc}: error CSXX2010: '{ty}' has no field '{name}'")
     }
 
-    pub(super) fn member(&self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+    pub(super) fn member(&mut self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
         if base.ty.byte_memory()
             && !matches!(
                 self.definition.class.as_str(),
@@ -160,7 +173,8 @@ impl Checker<'_> {
             && let Type::Class(class) = &base.ty
         {
             if class == stdlib::TOKEN_SOURCE {
-                return self.member(loc, self.member(loc, base, "Token")?, name);
+                let token = self.member(loc, base, "Token")?;
+                return self.member(loc, token, name);
             }
             if class == stdlib::TOKEN {
                 return Ok(Expr {
@@ -181,6 +195,26 @@ impl Checker<'_> {
                     base.ty
                 ),
             };
+        }
+        let table;
+        let record = match &base.ty {
+            Type::Class(class) if self.contracts.records.contains(class) => Some(class),
+            Type::Struct(owner) if self.record_struct(&base.ty).is_some() => {
+                table = ast::struct_members(owner);
+                Some(&table)
+            }
+            _ => None,
+        };
+        if let Some(record) = record
+            && let Some(group) = self.symbols.get(&(record, &ast::getter_name(name)))
+            && let &[(index, getter)] = group.as_slice()
+        {
+            ensure!(
+                self.accessible(getter.access, record, record, false),
+                "{loc}: error CSXX2017: '{}.{name}' is private",
+                base.ty
+            );
+            return Ok(self.instance_call(base, index, getter, vec![]));
         }
         if let Type::Class(class) = &base.ty {
             let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
@@ -300,7 +334,8 @@ impl Checker<'_> {
             ty: Type::String,
             kind: E::String(s),
         };
-        let name = layout.name.rsplit('.').next().unwrap();
+        let base = layout.name.split('<').next().unwrap();
+        let name = base.rsplit('.').next().unwrap();
         let mut parts = vec![text(format!("{name} {{ "))];
         for (index, (_, ty, name)) in layout.fields.iter().enumerate() {
             let separator = if index == 0 { "" } else { ", " };
@@ -312,7 +347,7 @@ impl Checker<'_> {
                 loc,
                 "+",
                 text(format!("{separator}{name} = ")),
-                field,
+                record_value(field),
             )?);
         }
         parts.push(text(
@@ -480,6 +515,16 @@ impl Checker<'_> {
 
     pub(super) fn target(&mut self, expr: &ast::Expr) -> Result<Expr> {
         let target = self.expr(expr)?;
+        if let E::Deref(reference) = &target.kind
+            && matches!(reference.kind, E::Load(0))
+            && self.definition.method.instance
+            && self.record_struct(&target.ty) == Some(ast::RecordStruct::ReadOnly)
+        {
+            bail!(
+                "{}: error CSXX2017: cannot replace a readonly record struct receiver",
+                expr.loc
+            );
+        }
         if let E::Index(base, _) = &target.kind
             && base.ty.byte_view()
             && !base.ty.writable_view()

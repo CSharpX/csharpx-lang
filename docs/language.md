@@ -195,7 +195,7 @@ The generated properties have `init` accessors. A `with` expression evaluates th
 
 The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. It lists properties in declaration order and leaves null string values blank.
 
-The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. End the declaration with a semicolon. All supported record classes are effectively sealed. Generic records, inheritance and custom bodies are outside this subset.
+The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. A positional declaration can end with a semicolon or have a [member body](#generic-records-and-members). All supported record classes are effectively sealed.
 
 ## Positional record structs
 
@@ -225,7 +225,48 @@ The positional constructor evaluates arguments left to right. An object initiali
 
 `with` takes a value snapshot before applying updates. The operators `==` and `!=`, typed `Equals` and `GetHashCode` use the same property comparisons as dictionary keys. String comparison uses content. Floating-point comparison treats all NaNs as equal and ignores the sign of zero. For a method call on a variable, the compiler locates the receiver before evaluating the arguments and reads it afterwards. A property returning a struct supplies a copy. Call `ToString()` explicitly for display.
 
-Use the same scalar and string property types as [record classes](#positional-record-classes). The preview requires a non-generic positional declaration ending with a semicolon. It excludes custom bodies, interface lists, optional parameters and boxing. See the [JSON guide](json.md) for the subset of supported serialization types. The `abi --struct` command can check the layout of nonempty numeric record structs. The existing scalar-only native import rules still apply.
+Use the same scalar and string property types as [record classes](#positional-record-classes). The preview also accepts [generic declarations and member bodies](#generic-records-and-members). It excludes interface lists, optional parameters and boxing. See the [JSON guide](json.md) for the subset of supported serialization types. The `abi --struct` command can check the layout of nonempty numeric record structs. The existing scalar-only native import rules still apply.
+
+## Generic records and members
+
+Give a positional record type parameters and use the closed type at the
+call site. The compiler specializes each closed type for native code.
+
+```csharp
+using System;
+using System.Text.Json;
+
+var rows = new[] { new Row<string>("tea", 3), new Row<string>("rice", 7) };
+var wire = JsonSerializer.Serialize(rows);
+var copy = JsonSerializer.Deserialize<Row<string>[]>(wire);
+Console.WriteLine(copy[0].Charge(5)); // 15
+Console.WriteLine(copy[1].Bulk);      // True
+
+public readonly record struct Row<T>(T Name, int Quantity)
+{
+    public bool Bulk => Quantity >= 6;
+    public int Charge(int unitPrice) => Quantity * unitPrice;
+}
+```
+
+The same syntax works for `record`, `record class` and mutable `record struct`.
+A type parameter used as a positional property must resolve to a supported
+scalar, string or enum. The [JSON contract](json.md#positional-records) has
+a narrower set of property types. Different closed types are distinct.
+An unconstrained `T?` can annotate a string reference. Substituting `int`
+for that `T` still gives `int`. Nullable value types remain unsupported.
+
+A body can supply instance and static methods, overloads, computed getters
+and a `public override string ToString()` implementation. The default
+display includes public instance getters after the positional properties.
+A computed getter adds no storage. It does not participate in equality,
+hashing or deconstruction. Mutable record struct methods can update their
+positional properties. A call on a property value operates on a copy.
+
+Keep the positional constructor and generated equality members. The
+preview excludes extra stored fields, additional auto-properties, explicit
+constructors, custom equality and inheritance. The [order ledger](../examples/RecordStress)
+uses a generic record array across a JSON channel boundary.
 
 ## Deconstruction
 

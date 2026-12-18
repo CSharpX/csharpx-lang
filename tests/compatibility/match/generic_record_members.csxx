@@ -1,0 +1,25 @@
+using System;
+using Model;
+
+var first = Row<int>.New(1);
+Console.WriteLine(first.ToString());
+var next = first.Project("ok");
+Console.WriteLine(next.ToString());
+Console.WriteLine(new Box<int>(4).Mirror);
+Console.WriteLine(new Box<string>(null).ToString());
+Console.WriteLine(new Row<string>(null).ToString());
+
+namespace Model
+{
+    public readonly record struct Row<T>(T? Value)
+    {
+        public T? Mirror => this.Value;
+        public Row<U> Project<U>(U item) => new Row<U>(item);
+        public static Row<T> New(T item) => new Row<T>(item);
+    }
+
+    public record Box<T>(T? Value)
+    {
+        public T? Mirror => this.Value;
+    }
+}

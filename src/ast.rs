@@ -112,6 +112,20 @@ pub enum RecordStruct {
     ReadOnly,
 }
 
+// Record structs use a private method table so they share method binding,
+// overload resolution and generic specialization with classes. Their value
+// representation remains the original inline struct, including in arrays.
+pub fn struct_members(owner: &str) -> String {
+    let mut name = owner.to_owned();
+    name.insert_str(owner.find('<').unwrap_or(owner.len()), "#members");
+    name
+}
+
+pub fn struct_owner(table: &str) -> Option<String> {
+    table.split('<').next()?.strip_suffix("#members")?;
+    Some(table.replacen("#members", "", 1))
+}
+
 // The binder implements these members on inline values. Share the source
 // signatures with the early expression resolver and the editor.
 pub struct RecordMember {
@@ -144,11 +158,15 @@ impl Struct {
             );
         }
         add("<ctor>", Type::Void, vec![]);
-        add(
-            "Equals",
-            Type::Bool,
-            vec![(Type::Struct(self.name.clone()), "other".into())],
-        );
+        let receiver = if self.type_params.is_empty() {
+            Type::Struct(self.name.clone())
+        } else {
+            Type::Generic(
+                self.name.clone(),
+                self.type_params.iter().cloned().map(Type::Struct).collect(),
+            )
+        };
+        add("Equals", Type::Bool, vec![(receiver, "other".into())]);
         add("GetHashCode", Type::Int, vec![]);
         add("ToString", Type::String, vec![]);
         if !self.fields.is_empty() {
@@ -245,7 +263,19 @@ pub struct Method {
     pub body: Stmt,
 }
 
+// Computed properties are zero-argument instance methods with an internal
+// name that cannot collide with a user-callable identifier.
+const GETTER_PREFIX: &str = "#get_";
+
+pub fn getter_name(property: &str) -> String {
+    format!("{GETTER_PREFIX}{property}")
+}
+
 impl Method {
+    pub fn computed_property(&self) -> Option<&str> {
+        self.name.strip_prefix(GETTER_PREFIX)
+    }
+
     /// Async signatures expose Task<T>, but the worker body itself returns T.
     pub fn result(&self) -> &Type {
         if self.is_async
@@ -470,6 +500,9 @@ impl Type {
 
     pub fn shared_cell(&self) -> bool {
         matches!(self, Type::Class(name) if name.starts_with("#Shared<"))
+    }
+    pub fn validation_witness(&self) -> bool {
+        matches!(self, Type::Struct(name) | Type::Class(name) if name.starts_with('<'))
     }
     pub fn shareable_element(&self) -> bool {
         matches!(

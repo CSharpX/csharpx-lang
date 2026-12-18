@@ -1,0 +1,28 @@
+using System;
+using System.Text.Json;
+
+var orders = new Order[] { new Order(42, "Ada"), null, new Order(0, null) };
+string json = JsonSerializer.Serialize(orders);
+Console.WriteLine(json);
+var items = JsonSerializer.Deserialize<Order[]>(json);
+Console.WriteLine(items[0] == orders[0] && items[1] == null && items[2] == orders[2]);
+Console.WriteLine(JsonSerializer.SerializeToElement(items).GetArrayLength());
+var readings = JsonSerializer.Deserialize<Reading[]>("[{\"Id\":1,\"\\u0049d\":7,\"Extra\":[{}]},{}]");
+readings[1].Id = 8;
+Console.WriteLine(JsonSerializer.Serialize(readings));
+var rows = new[] { new Row(true, 4294967296L), new Row(false, 0L) };
+var snapshot = JsonSerializer.SerializeToElement(rows);
+var copy = JsonSerializer.Deserialize<Row[]>(snapshot.GetRawText());
+Console.WriteLine(copy[0] == rows[0] && copy[1] == rows[1]);
+Console.WriteLine(JsonSerializer.Serialize(JsonSerializer.Deserialize<Row[]>("[]")));
+Console.WriteLine(JsonSerializer.Deserialize<Row[]>("null") == null);
+Order[] absent = null;
+Console.WriteLine(JsonSerializer.Serialize(absent));
+try { JsonSerializer.Deserialize<Row[]>("[{},null]"); }
+catch (JsonException) { Console.WriteLine("null rejected"); }
+try { JsonSerializer.Deserialize<Order[]>("[{}, {\"Id\":[]}]"); }
+catch (JsonException) { Console.WriteLine("type rejected"); }
+
+record Order(int Id, string? Name);
+record struct Reading(int Id);
+readonly record struct Row(bool Paid, long Account);

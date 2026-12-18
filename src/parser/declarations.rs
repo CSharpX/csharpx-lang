@@ -370,27 +370,72 @@ impl Reader<'_> {
     pub(super) fn record(&self, node: Node, file: &mut File) -> Result<()> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
-        let [keyword, middle @ .., semi] = decl else {
+        let [keyword, items @ ..] = decl else {
             return Err(self.unsupported(node));
         };
-        if keyword.kind() != "record" || semi.kind() != ";" {
+        if keyword.kind() != "record" {
             return Err(self.unsupported(node));
         }
-        let (id, list, value) = match middle {
-            [id, list] => (*id, *list, false),
-            [class, id, list] if class.kind() == "class" => (*id, *list, false),
-            [kind, id, list] if kind.kind() == "struct" => (*id, *list, true),
+        let (middle, body) = match items {
+            [middle @ .., body, semi]
+                if body.kind() == "declaration_list" && semi.kind() == ";" =>
+            {
+                (middle, Some(*body))
+            }
+            [middle @ .., body] if body.kind() == "declaration_list" => (middle, Some(*body)),
+            [middle @ .., semi] if semi.kind() == ";" => (middle, None),
             _ => return Err(self.unsupported(node)),
         };
+        let (value, rest) = match middle {
+            [kind, rest @ ..] if matches!(kind.kind(), "class" | "struct") => {
+                (kind.kind() == "struct", rest)
+            }
+            _ => (false, middle),
+        };
+        let (id, type_params, list, tail) = match rest {
+            [id, generics, list, tail @ ..] if generics.kind() == "type_parameter_list" => {
+                (*id, self.type_params(*generics)?, *list, tail)
+            }
+            [id, list, tail @ ..] => (*id, vec![], *list, tail),
+            _ => return Err(self.unsupported(node)),
+        };
+        if list.kind() != "parameter_list"
+            || tail
+                .iter()
+                .any(|n| n.kind() != "type_parameter_constraints_clause")
+        {
+            return Err(self.unsupported(node));
+        }
+        let rules = self.parameter_rules(node, &type_params)?;
         let loc = self.loc(id);
         let name = self.type_name(id)?;
         let fields = self.parameters(list)?;
-        super::records::validate(&loc, &name, &fields, value)?;
+        let mut methods = vec![];
+        if let Some(body) = body {
+            for member in named(body) {
+                match member.kind() {
+                    "method_declaration" => methods.push(self.method(member, &name, false)?),
+                    "property_declaration" => methods.push(self.record_getter(member)?),
+                    _ => return Err(self.unsupported(member)),
+                }
+            }
+        }
+        super::records::validate(&loc, &name, &fields, &type_params, value, &mut methods)?;
         if value {
             ensure!(
                 !flags.sealed,
                 "{loc}: error CSXX1003: a record struct cannot be declared sealed"
             );
+            if !methods.is_empty() {
+                file.classes.push(super::records::struct_table(
+                    &loc,
+                    &name,
+                    &fields,
+                    &type_params,
+                    &rules,
+                    methods,
+                ));
+            }
             file.structs.push(Struct {
                 loc,
                 name,
@@ -399,8 +444,8 @@ impl Reader<'_> {
                 } else {
                     RecordStruct::Mutable
                 }),
-                type_params: vec![],
-                rules: vec![],
+                type_params,
+                rules,
                 fields,
             });
         } else {
@@ -408,9 +453,81 @@ impl Reader<'_> {
                 !flags.readonly,
                 "{loc}: error CSXX1003: readonly requires a record struct"
             );
-            file.classes.push(super::records::lower(loc, name, fields)?);
+            file.classes.push(super::records::lower(
+                loc,
+                name,
+                fields,
+                type_params,
+                rules,
+                methods,
+            )?);
         }
         Ok(())
+    }
+
+    fn record_getter(&self, node: Node) -> Result<Method> {
+        let children = parts(node);
+        let (flags, decl) = self.modifiers(node, &children)?;
+        let [ty, id, body @ ..] = decl else {
+            return Err(self.unsupported(node));
+        };
+        ensure!(
+            !flags.required,
+            "{}: error CSXX2017: a computed record property cannot be required",
+            self.loc(*id)
+        );
+        let accessor;
+        let body = match body {
+            [list] if list.kind() == "accessor_list" => {
+                let [_, getter, _] = parts(*list)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                accessor = parts(getter);
+                let [kw, body @ ..] = accessor.as_slice() else {
+                    return Err(self.unsupported(node));
+                };
+                if kw.kind() != "get" {
+                    return Err(self.unsupported(node));
+                }
+                body
+            }
+            other => other,
+        };
+        let body = match body {
+            [block] if block.kind() == "block" => self.stmt(*block)?,
+            [arrow, semi] if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" => {
+                let [_, value] = parts(*arrow)[..] else {
+                    return Err(self.unsupported(*arrow));
+                };
+                Stmt {
+                    loc: self.loc(value),
+                    kind: if value.kind() == "throw_expression" {
+                        self.throw_stmt(value)?
+                    } else {
+                        StmtKind::Return(Some(self.expr(value)?))
+                    },
+                }
+            }
+            _ => bail!(
+                "{}: error CSXX1002: a custom record property requires a getter body",
+                self.loc(*id)
+            ),
+        };
+        Ok(Method {
+            loc: self.loc(*id),
+            name: getter_name(&self.ident(*id)?),
+            instance: true,
+            external: false,
+            is_async: false,
+            access: flags.access,
+            dispatch: Dispatch::Normal,
+            base_args: None,
+            type_params: vec![],
+            rules: vec![],
+            ret: self.ty(*ty, false)?,
+            params: vec![],
+            body,
+        })
     }
 
     fn class_fields(&self, node: Node, fields: &mut Vec<ClassField>) -> Result<()> {

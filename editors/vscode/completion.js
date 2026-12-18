@@ -2,7 +2,7 @@
 
 const { scan, maskSource } = require('./lexical');
 const { qualify, parameters, splitType, specialize, hierarchy } = require('./types');
-const { activeCall, argumentsAt, bestOverload, integerLiteral, literalType } = require('./calls');
+const { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType } = require('./calls');
 const { invokeMember, parametersAt } = require('./functional');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -30,6 +30,26 @@ const byteArrayExtensions = declarationsByFile.filter(row => row.owner === 'Memo
 const library = declarationsByFile.filter(row => (row.owner || row.name) !== 'MemoryExtensions');
 const jsonSerializer = library.find(row => row.namespace === 'System.Text.Json' && row.name === 'JsonSerializer');
 const jsonScalars = new Set(['bool', 'int', 'long', 'double', 'string', 'string?']);
+
+// A struct can have an extra parameterless constructor. Check the actual
+// public properties, including computed getters, after type substitution.
+function jsonContract(owner, args) {
+    const params = owner.row.typeParams;
+    if (args && args.length !== params.length) return false;
+    return owner.members.every(m => {
+        if (m.kind !== 'property' || m.access !== 'public' || !m.instance) return true;
+        // On an unconstrained parameter, T? remains int for T = int.
+        const parameter = params.indexOf(m.type.replace(/\?$/, ''));
+        if (parameter >= 0) return !args || jsonScalars.has(args[parameter]);
+        return jsonScalars.has(m.type);
+    });
+}
+
+function jsonWriter(label, symbol, type, full) {
+    const result = label === 'Serialize' ? 'string' : 'JsonElement';
+    return { ...item(label, 'Method', result + ' ' + label + '(' + type + ' value)'),
+        type: result, params: [{ type, full, name: 'value' }], symbol };
+}
 
 // Symbolic kinds are shared by VS Code and the standalone LSP adapter.
 const item = (label, kind, detail) => ({ label, kind, detail });
@@ -106,6 +126,10 @@ function insert(entries, entry) {
 // Resolve explicit method type arguments before ranking the value arguments.
 function overloads(entry, generic, args = []) {
     const options = [entry, ...(entry.overloads || [])];
+    if (entry.jsonWriter && !generic && args.length === 1) {
+        const closed = entry.jsonWriter(args[0]);
+        if (closed) options.unshift(closed);
+    }
     if (entry.taskGroup && args.length) {
         const shape = entry.taskGroup(args.map(arg => maskSource(arg)));
         if (shape) {
@@ -223,8 +247,7 @@ function declarations(buffer, project) {
         unique.set(name, unique.has(name) ? null : type);
         // Match src/generics/json_records.rs. Only a complete positional
         // header has a constructor, including an empty parameter list.
-        if (type.row.record && type.row.kind === 'class' && type.constructors.length === 1 &&
-            type.constructors[0].params.every(p => jsonScalars.has(p.type))) jsonRecords.set(full, type);
+        if (type.row.record && type.constructors.length && jsonContract(type)) jsonRecords.set(full, type);
     }
     const index = { rows: buffer.rows, types, namespaces, unique, jsonRecords };
     indexes.set(project, index);
@@ -257,11 +280,28 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const full = qualify(target.row.namespace, target.row.name);
         if (!args.length && ['System.Int32', 'System.Int64'].includes(full)) return !item.endsWith('?');
         if (!args.length && full === 'System.Text.Json.JsonElement') return true;
+        if (jsonRecords.has(full)) {
+            if (item.endsWith('?') && target.row.kind === 'struct') return false;
+            if (args.length && !/>\??$/.test(item)) return false;
+            return jsonContract(target, args);
+        }
         if (array) return false;
-        if (!args.length) return jsonRecords.has(full);
         const [key, entry] = args.map(t => t.replace(/\?$/, ''));
         return full === 'System.Collections.Generic.Dictionary' && args.length === 2 && key === 'string' &&
             (entry === 'string' || resolve(entry, buffer.namespace) === types.get('System.Text.Json.JsonElement'));
+    }
+
+    // Offer the closed signature only when the actual record type is known.
+    // Synthesizing every possible type argument would make project indexing
+    // unbounded and suggest overloads the compiler cannot generate.
+    function closedJsonWriter(label, value) {
+        const type = argumentType(value, buffer.locals);
+        if (!type?.includes('<') || !jsonTarget(type)) return;
+        const [name] = splitType(type);
+        const target = resolve(name, buffer.namespace);
+        if (!target?.row.record) return;
+        const full = qualify(target.row.namespace, target.row.name) + type.slice(name.length);
+        return jsonWriter(label, target.row, type, full);
     }
     const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
     const byteArgs = (args, namespace) => args.length === 1 && isByte(args[0], namespace);
@@ -330,6 +370,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 if (owner.row === jsonSerializer) {
                     entry.validJsonCall = (types, count) => count <= 1 && (!types.length ||
                         (row.name === 'Deserialize' && types.length === 1 && jsonTarget(types[0])));
+                    if (row.name !== 'Deserialize') entry.jsonWriter = value => closedJsonWriter(row.name, value);
                 }
                 if (owner.row.kind === 'enum') entry.kind = 'EnumMember';
                 if (isTask(owner.row) && row.name === 'Run') entry.workerType = workerType;
@@ -345,12 +386,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             // opens the contract that supplied the positional members.
             if (owner.row === jsonSerializer && !instance && !index) {
                 for (const [full, record] of jsonRecords) {
+                    if (record.row.typeParams.length) continue;
                     const short = record.row.name;
                     const type = resolve(short, buffer.namespace) === record ? short : full;
-                    const params = [{ type, full, name: 'value' }];
-                    for (const [label, result] of [['Serialize', 'string'], ['SerializeToElement', 'JsonElement']]) {
-                        entries.push({ ...item(label, 'Method', result + ' ' + label + '(' + type + ' value)'),
-                            type: result, params, symbol: record.row });
+                    for (const suffix of ['', '[]']) {
+                        for (const label of ['Serialize', 'SerializeToElement'])
+                            entries.push(jsonWriter(label, record.row, type + suffix, full + suffix));
                     }
                 }
             }
@@ -393,6 +434,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 return { ...item(name, 'Constructor', signature), symbol: row, params, typeParams };
             });
         if (first && isByteOnly(owner.row)) first.validTypeArgs = args => byteArgs(args, buffer.namespace);
+        if (first && owner.row.record) first.validTypeArgs = args => args.length === owner.row.typeParams.length;
         return first && { ...first, overloads };
     }
 
@@ -729,7 +771,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         return result.filter(entry => entry.kind === 'Module' ||
             entry.type === 'System.Collections.Generic.Dictionary' ||
             (entry.kind === 'Keyword' && jsonScalars.has(entry.label)) ||
-            (entry.symbol && typeKinds.has(entry.symbol.kind) && jsonTarget(entry.type)));
+            (entry.symbol && typeKinds.has(entry.symbol.kind) && (jsonRecords.has(entry.type) || jsonTarget(entry.type))));
     }
     if (using) {
         // Only a synchronous declaration can also be a namespace import.
@@ -801,7 +843,8 @@ function initializerProperties(left, buffer, project) {
     const type = declarations(buffer, project).types.get(qualify(member.namespace, member.owner))?.row;
     if (type?.kind === 'struct' && (type.record || !/^System(?:\.|$)/.test(type.namespace))) {
         const kind = type.record ? 'property' : 'field';
-        return members.filter(({ symbol, label }) => symbol?.kind === kind && !assigned.has(label));
+        return members.filter(({ symbol, label }) => symbol?.kind === kind &&
+            (!type.record || symbol.setter === 'init' || symbol.setter === 'public') && !assigned.has(label));
     }
     if (!property || (copy && !type?.record)) return;
     return members.filter(({ symbol, label }) => !assigned.has(label) &&

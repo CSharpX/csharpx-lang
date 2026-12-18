@@ -131,6 +131,8 @@ def verify(root):
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/Primes", "--release", expected="78498\n")
     verify_stock_ledger(run)
+    run("run", "examples/RecordStress", "--release", "--", "4",
+        expected="Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.\n")
     trial = root.parent / "Small trial.json"
     trial.write_text(json.dumps({
         "schema": 1, "complete": True, "verified": True,

@@ -21,6 +21,8 @@ impl Receiver {
 }
 
 fn method_label(class: &str, name: &str) -> String {
+    let owner = ast::struct_owner(class);
+    let class = owner.as_deref().unwrap_or(class);
     match name {
         "<ctor>" => class.to_owned(),
         _ if class.is_empty() => name.to_owned(),

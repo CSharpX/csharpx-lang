@@ -218,6 +218,12 @@ impl Context<'_> {
         }) {
             uses.names.insert("this".to_owned());
         }
+        ensure!(
+            forwarding
+                || !uses.names.contains("this")
+                || crate::ast::struct_owner(self.owner).is_none(),
+            "{at}: error CSXX2025: a lambda in a record struct cannot capture this. Copy the value to a local first"
+        );
         let unique = self.next();
         let mut c = class(at, format!("{}#lambda{unique}", self.owner));
         c.type_params = self.type_params.to_vec();

@@ -1,0 +1,31 @@
+using System;
+using System.Collections.Generic;
+using Model;
+
+var first = Values.New("cat", 7);
+var next = first with { Value = 9 };
+var same = new Entry<string, int>("cat", 7);
+var (key, value) = next;
+Console.WriteLine(first.ToString());
+Console.WriteLine(key + value);
+Console.WriteLine(first == same);
+Console.WriteLine(first.Equals(same));
+Console.WriteLine(first.GetHashCode() == same.GetHashCode());
+Console.WriteLine(first != next);
+var lookup = new Dictionary<Entry<string, int>, string>();
+lookup.Add(first, "found");
+Console.WriteLine(lookup[same]);
+Console.WriteLine(Values.Read(Values.New(1, true)));
+Console.WriteLine(new Label<string>(null).ToString());
+
+namespace Model
+{
+    public sealed record class Entry<K, V>(K Key, V Value);
+    public record Label<T>(T? Text) where T : class;
+
+    static class Values
+    {
+        public static Entry<K, V> New<K, V>(K key, V value) => new Entry<K, V>(key, value);
+        public static V Read<K, V>(Entry<K, V> item) => item.Value;
+    }
+}

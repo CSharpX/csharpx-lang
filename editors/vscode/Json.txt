@@ -65,7 +65,9 @@ public static class JsonSerializer
     public static JsonElement Deserialize(string json);
     // T can be string, bool, int, long, double, JsonElement or an array of these types.
     // Dictionary<string, string> and Dictionary<string, JsonElement> also work.
-    // Positional records containing bool, int, long, double, string or string?
-    // support Deserialize<T>, Serialize and SerializeToElement.
+    // Positional record classes and structs, including closed generic records,
+    // and their arrays support Deserialize<T>, Serialize and SerializeToElement.
+    // Use bool, int, long, double, string or string? for all public properties.
+    // Public computed properties are written and ignored on read.
     public static T Deserialize<T>(string json);
 }

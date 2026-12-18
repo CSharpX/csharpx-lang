@@ -196,6 +196,18 @@ target/release/csxx run examples/StockLedger --release -- --json 5
 {"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}
 ```
 
+[RecordStress](examples/RecordStress/README.md) sends batches of generic
+records through a bounded channel as JSON. Four producers share the channel.
+A single reader checks the sequence for each store and recomputes every total.
+
+```sh
+target/release/csxx run examples/RecordStress --release -- 4
+```
+
+```text
+Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.
+```
+
 ## What's in the preview
 
 The **0.28 preview** includes [asynchronous PostgreSQL](docs/postgres.md),

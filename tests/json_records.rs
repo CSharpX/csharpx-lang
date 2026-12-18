@@ -212,6 +212,118 @@ record struct Empty();
 }
 
 #[test]
+fn arrays_of_reference_mutable_and_readonly_records_round_trip() {
+    run_both(
+        include_str!("compatibility/match/json_record_array_roundtrip.csxx"),
+        concat!(
+            "[{\"Id\":42,\"Name\":\"Ada\"},null,{\"Id\":0,\"Name\":null}]\n",
+            "True\n3\n[{\"Id\":7},{\"Id\":8}]\nTrue\n[]\nTrue\nnull\n",
+            "null rejected\ntype rejected\n",
+        ),
+    );
+}
+
+#[test]
+fn specialized_arrays_emit_public_computed_properties_and_ignore_them_on_read() {
+    run_both(
+        include_str!("compatibility/match/json_record_array_generic.csxx"),
+        concat!(
+            "[{\"Value\":42,\"Echo\":42},null]\n",
+            "[{\"Value\":\"Ada\",\"Echo\":\"Ada\"}]\nTrue\n",
+            "[{\"Value\":42,\"Echo\":42},{\"Value\":3,\"Echo\":3}]\nTrue\n",
+            "{\"Value\":\"correct\",\"Echo\":\"correct\"}\n",
+        ),
+    );
+}
+
+#[test]
+fn record_arrays_keep_references_and_struct_snapshots_across_suspension() {
+    run_both(
+        r#"using System;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+var orders = new Order[16];
+var changes = new Changes.Order<string>[16];
+var saved = new Saved.Order[16];
+for (int i = 0; i < orders.Length; i++)
+{
+    string label = "line\nquote\"slash\\nul\0🚀" + i;
+    if (i % 3 != 0) orders[i] = new Order(i, label);
+    changes[i] = new Changes.Order<string>(label, i);
+    saved[i] = new Saved.Order(i, label);
+}
+string[] documents = {
+    JsonSerializer.Serialize(orders),
+    JsonSerializer.Serialize(changes),
+    JsonSerializer.SerializeToElement(saved).GetRawText()
+};
+int next = 0;
+var a = JsonSerializer.Deserialize<Order[]>(documents[next++]);
+var b = JsonSerializer.Deserialize<Changes.Order<string>[]>(documents[next++]);
+var c = JsonSerializer.Deserialize<Saved.Order[]>(documents[next++]);
+var element = JsonSerializer.SerializeToElement(b);
+await Task.Delay(1);
+if (next != 3 || element.GetArrayLength() != 16) return 1;
+for (int i = 0; i < orders.Length; i++)
+{
+    await Task.Delay(1);
+    if (a[i] != orders[i] || b[i] != changes[i] || c[i] != saved[i]) return 2;
+    if (element[i].GetProperty("Label").GetString() != b[i].Label) return 3;
+    b[i].Label = "changed";
+    if (b[i].Label == changes[i].Label || c[i].Label != changes[i].Label) return 4;
+}
+Console.WriteLine(JsonSerializer.Serialize(a) == documents[0]);
+Console.WriteLine(JsonSerializer.Serialize(c) == documents[2]);
+Console.WriteLine(JsonSerializer.SerializeToElement(JsonSerializer.Deserialize<Saved.Order[]>("null")).GetRawText());
+return 0;
+
+record Order(int Id, string Label);
+namespace Changes { public record struct Order<T>(T Label, int Id); }
+namespace Saved { public readonly record struct Order(int Id, string Label); }
+"#,
+        "True\nTrue\nnull\n",
+    );
+}
+
+#[test]
+fn record_arrays_validate_all_elements_and_recover_after_conversion_errors() {
+    run_both(
+        r#"using System;
+using System.Text.Json;
+string[] invalid = {
+    "{}", "false", "42", "\"text\"", "[", "[{},]", "[{}] []",
+    "[{},false]", "[{},[]]", "[{\"Id\":1},{\"Id\":null}]",
+    "[{\"Id\":false,\"\\u0049d\":7}]", "[{\"Id\":123,\"Id\":false}]",
+    "[{\"Id\":2147483648}]", "[{\"Name\":{}}]", "[{\"Name\":[null]}]",
+    "[{}, {\"Name\":\"\\uD800\"}]", "[{}, {\"Unknown\":[1,]}]"
+};
+foreach (string wire in invalid)
+{
+    try { JsonSerializer.Deserialize<Ref[]>(wire); return 1; }
+    catch (JsonException) {}
+    try { JsonSerializer.Deserialize<Value[]>(wire); return 2; }
+    catch (JsonException) {}
+}
+try { JsonSerializer.Deserialize<Value[]>("[{},null]"); return 3; }
+catch (JsonException) {}
+try { JsonSerializer.Serialize(new[] { new Number(1.0), new Number(double.Parse("NaN")) }); return 4; }
+catch (JsonException) {}
+var result = JsonSerializer.Deserialize<Ref[]>("[null, {\"Id\":7,\"\\u0049d\":42,\"Extra\":[true,{}]}]");
+Console.WriteLine(result[0] == null && result[1].Name == null && result[1].Id == 42);
+Console.WriteLine(JsonSerializer.Serialize(new[] { new Empty(), new Empty() }));
+return 0;
+
+record Ref(int Id, string? Name);
+record struct Value(int Id, string? Name);
+readonly record struct Number(double Item);
+record Empty();
+"#,
+        "True\n[{},{}]\n",
+    );
+}
+
+#[test]
 fn unsupported_record_contracts_report_csxx2023() {
     let dir = tempfile::tempdir().unwrap();
     for (target, declaration) in [
@@ -219,14 +331,28 @@ fn unsupported_record_contracts_report_csxx2023() {
         ("Data", "record Data(uint Value);"),
         ("Data", "record Data(ulong Value);"),
         ("Data", "record Data(float Value);"),
-        ("Data[]", "record Data(int Value);"),
+        ("Data[]", "record Data(uint Value);"),
+        ("Data[]", "class Data { public int Value { get; init; } }"),
         ("Data", "class Data { public int Value { get; init; } }"),
         ("Data", "struct Data { public int Value; }"),
         ("Data", "record struct Data(int Id, byte Value);"),
         ("Data", "record struct Data(uint Value);"),
         ("Data", "readonly record struct Data(ulong Value);"),
         ("Data", "readonly record struct Data(float Value);"),
-        ("Data[]", "readonly record struct Data(int Value);"),
+        ("Data[]", "readonly record struct Data(float Value);"),
+        ("Data[,]", "record Data(int Value);"),
+        ("Data<byte>[]", "record Data<T>(T Value);"),
+        ("Data<uint>[]", "record struct Data<T>(T Value);"),
+        ("Data<float>", "readonly record struct Data<T>(T Value);"),
+        ("Data<Tag>[]", "record Data<T>(T Value); enum Tag { First }"),
+        (
+            "Data[]",
+            "record Data(int Value) { public float Computed => 1.0f; }",
+        ),
+        (
+            "Data[]",
+            "record struct Data(int Value) { public float Computed => 1.0f; }",
+        ),
     ] {
         let source = format!(
             "using System.Text.Json;\nJsonSerializer.Deserialize<{target}>(\"null\");\n{declaration}"
@@ -241,6 +367,50 @@ fn unsupported_record_contracts_report_csxx2023() {
         assert!(
             String::from_utf8_lossy(&output.stderr).contains("CSXX2023"),
             "{source}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_writers_and_open_contracts_do_not_expose_generated_names() {
+    let dir = tempfile::tempdir().unwrap();
+    for (source, diagnostic) in [
+        (
+            r#"JsonSerializer.Serialize(new[] { new Data(1) });
+record Data(int Id) { public float Ratio => 1.0f; }"#,
+            "CSXX2003",
+        ),
+        (
+            r#"JsonSerializer.SerializeToElement(new[] { new Data<float>(1.0f) });
+record struct Data<T>(T Value);"#,
+            "CSXX2003",
+        ),
+        (
+            r#"Codec.Decode<int>("[]");
+record Data<T>(T Value);
+class Codec
+{
+    public static Data<T>[] Decode<T>(string json) => JsonSerializer.Deserialize<Data<T>[]>(json);
+}"#,
+            "CSXX2023: Deserialize requires a concrete JSON type",
+        ),
+    ] {
+        fs::write(
+            dir.path().join("Bad.csxx"),
+            format!("using System.Text.Json;\n{source}"),
+        )
+        .unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
+            .current_dir(dir.path())
+            .args(["check", "Bad.csxx"])
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        assert!(message.contains(diagnostic), "{message}");
+        assert!(
+            !message.contains("<<") && !message.contains("#read"),
+            "{message}"
         );
     }
 }

@@ -398,7 +398,12 @@ impl<'a> Checker<'a> {
         let method = &def.method;
         if method.instance {
             // The receiver occupies slot zero, outside the namespace of user locals.
-            checker.locals.push(Type::Class(def.class.clone()));
+            let receiver = if let Some(owner) = ast::struct_owner(&def.class) {
+                Type::ByRef(Box::new(Type::Struct(owner)), false)
+            } else {
+                Type::Class(def.class.clone())
+            };
+            checker.locals.push(receiver);
             checker.readonly.insert(0, "this");
         }
         if method.ret != Void {
@@ -907,8 +912,16 @@ impl<'a> Checker<'a> {
                     None
                 };
                 if let A::TypeName(ty) = &base.kind {
-                    let Type::Class(owner) = ty else {
-                        bail!("{loc}: error CSXX2008: expected a class as a static receiver")
+                    let table;
+                    let owner = match ty {
+                        Type::Class(owner) => owner,
+                        Type::Struct(owner) if self.record_struct(ty).is_some() => {
+                            table = ast::struct_members(owner);
+                            &table
+                        }
+                        _ => bail!(
+                            "{loc}: error CSXX2008: expected a class or record struct as a static receiver"
+                        ),
                     };
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
                 }
@@ -1177,7 +1190,19 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let key = explicit.unwrap_or((class, name));
+        if explicit.is_none()
+            && self.definition.method.instance
+            && ast::struct_owner(class).is_some()
+            && matches!(name, "Equals" | "GetHashCode" | "Deconstruct" | "ToString")
+        {
+            return self.invoke(loc, self.this(loc)?, name, args, false, type_args);
+        }
+        let mut key = explicit.unwrap_or((class, name));
+        let table;
+        if explicit.is_some() && self.layouts.get(key.0).is_some_and(|s| s.record.is_some()) {
+            table = ast::struct_members(key.0);
+            key.0 = &table;
+        }
         let receiver = if explicit.is_none() && self.definition.method.instance {
             Receiver::Either
         } else {
@@ -1205,14 +1230,12 @@ impl<'a> Checker<'a> {
                 (key.0, &method.name),
             );
         }
-        let kind = if method.instance {
-            E::InstanceCall(index, Box::new(self.this(loc)?), args)
-        } else {
-            E::Call(index, args)
-        };
+        if method.instance {
+            return Ok(self.instance_call(self.this(loc)?, index, method, args));
+        }
         Ok(Expr {
             ty: method.ret.clone(),
-            kind,
+            kind: E::Call(index, args),
         })
     }
 }

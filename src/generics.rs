@@ -45,6 +45,43 @@ impl Template {
             Declaration::Method { method: m, .. } => (&m.loc, &m.name, &m.type_params),
         }
     }
+
+    // The parser accepts parameters in positional property types. Enforce
+    // the same value restrictions when their arguments become concrete.
+    // An unused type parameter does not contribute to the record layout.
+    fn check_record_arguments(&self, args: &[Type], loc: &Loc) -> Result<()> {
+        let (_, name, params) = self.signature();
+        let check = |ty: &Type, property: &str| -> Result<()> {
+            let ty = match ty {
+                Type::Annotated(inner) => inner.as_ref(),
+                _ => ty,
+            };
+            if let Type::Struct(id) = ty
+                && let Some(index) = params.iter().position(|p| p == id)
+            {
+                let arg = &args[index];
+                ensure!(
+                    arg.shareable_element() || *arg == Type::String || arg.validation_witness(),
+                    "{loc}: error CSXX2014: record property '{name}.{property}' requires a numeric, bool, enum or string argument for '{id}', found '{arg}'"
+                );
+            }
+            Ok(())
+        };
+        match &self.declaration {
+            Declaration::Struct(s) if s.record.is_some() => {
+                for (_, ty, property) in &s.fields {
+                    check(ty, property)?;
+                }
+            }
+            Declaration::Class(c) if c.record => {
+                for field in &c.fields {
+                    check(&field.ty, &field.name)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 // A generic class adds a separate scope for each closed receiver type.
@@ -65,9 +102,12 @@ pub(crate) struct Expansion {
     pub(crate) witness_bounds: HashMap<String, HashSet<Type>>,
     scopes: HashMap<String, MethodScope>,
     type_templates: HashMap<String, usize>,
+    // An inline record and its private method table share every closed
+    // argument list, including validation witnesses for unused records.
+    record_peers: HashMap<usize, usize>,
     classes: HashSet<String>,
     static_classes: HashSet<String>,
-    json_records: HashMap<String, String>,
+    json_records: json_records::Contracts,
     // Concrete type names and their type argument nesting depth.
     depths: HashMap<String, usize>,
     instances: HashMap<(usize, Vec<Type>), String>,
@@ -86,9 +126,8 @@ pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Progr
 }
 
 fn expand(files: &mut [File]) -> Result<Expansion> {
-    let records = json_records::generate(files);
     let mut expansion = Expansion::collect(files)?;
-    expansion.json_records = records;
+    expansion.json_records = json_records::Contracts::collect(files, &expansion.templates);
     for file in files.iter_mut() {
         let mut global = Rewrite::new(&mut expansion, "", &[], &[]);
         for s in &mut file.structs {
@@ -258,10 +297,19 @@ impl Expansion {
                 file.classes.push(class);
             }
         }
-        for template in &this.templates {
+        for (id, template) in this.templates.iter().enumerate() {
             if !matches!(template.declaration, Declaration::Method { .. }) {
                 let (loc, name, params) = template.signature();
                 Self::check_params(loc, name, params)?;
+            }
+            if let Declaration::Struct(s) = &template.declaration
+                && s.record.is_some()
+                && let Some(&table) = this
+                    .type_templates
+                    .get(&crate::ast::struct_members(&s.name))
+            {
+                this.record_peers.insert(id, table);
+                this.record_peers.insert(table, id);
             }
         }
         Ok(this)
@@ -357,14 +405,13 @@ impl Expansion {
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }
+        template.check_record_arguments(&key.1, loc)?;
         if crate::stdlib::is_queue(base) {
             // Unused open bodies are checked against compiler-only witness
             // types. The actual element is rechecked at specialization.
             let item = &key.1[0];
             ensure!(
-                item.shareable_element()
-                    || *item == Type::String
-                    || matches!(item, Type::Struct(n) | Type::Class(n) if n.starts_with('<')),
+                item.shareable_element() || *item == Type::String || item.validation_witness(),
                 "{loc}: error CSXX2027: {base}<{item}> requires a scalar, enum or string element"
             );
         }
@@ -402,8 +449,16 @@ impl Expansion {
                 self.classes.insert(name.clone());
             }
         }
+        self.json_records
+            .specialize(&template.declaration, &name, &key.1);
         self.pending.push_back((id, key.1.clone(), name.clone()));
-        self.instances.insert(key, name.clone());
+        if let Some(&peer) = self.record_peers.get(&id) {
+            // Intern the first half before requesting its partner.
+            self.instances.insert(key.clone(), name.clone());
+            self.request(peer, key.1, loc)?;
+        } else {
+            self.instances.insert(key, name.clone());
+        }
         Ok(name)
     }
 
@@ -417,7 +472,9 @@ impl Expansion {
                         let mut s = s.clone();
                         s.name = name;
                         let params = mem::take(&mut s.type_params);
-                        Rewrite::new(self, "", &params, &types).fields(&mut s)?;
+                        Rewrite::new(self, "", &params, &types)
+                            .constraints(&s.rules)
+                            .fields(&mut s)?;
                         file.structs.push(s);
                     }
                     Declaration::Class(c) => {
@@ -432,7 +489,7 @@ impl Expansion {
                             &types,
                         )?;
                         Rewrite::new(self, &class.name, &params, &types)
-                            .constructors(&class.rules)
+                            .constraints(&class.rules)
                             .members(
                                 &mut class.interfaces,
                                 &mut class.fields,
@@ -457,18 +514,19 @@ impl Expansion {
                             types.push(ty.clone());
                         }
                         Rewrite::new(self, &class.name, &params, &types)
-                            .constructors(
+                            .constraints(
                                 class
                                     .rules
                                     .iter()
                                     .filter(|r| !params[..method_arity].contains(&r.name)),
                             )
-                            .constructors(&method.rules)
+                            .constraints(&method.rules)
                             .method(&mut method)?;
                         class.methods.push(method);
                     }
                 }
             }
+            self.json_records.emit(files);
             self.complete_slots(files)?;
             if self.pending.is_empty() {
                 return Ok(());

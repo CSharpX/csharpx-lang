@@ -1,0 +1,31 @@
+using System;
+using Model;
+
+var row = new Row<string>("first", 2);
+var changed = row;
+changed.Value = "second";
+changed.Id++;
+Console.WriteLine(row.ToString());
+Console.WriteLine(changed.ToString());
+var both = new[] { row, changed };
+foreach (var (value, id) in both) Console.WriteLine(value + id);
+var point = Values.Make(4, 5);
+var other = point with { Y = 6 };
+Console.WriteLine(Values.Print(other));
+Console.WriteLine(point.Equals(new Point<int>(4, 5)));
+Console.WriteLine(point != other);
+Console.WriteLine(new Point<int>() == default(Point<int>));
+Console.WriteLine(new Row<Level>(Level.High, 3).ToString());
+
+namespace Model
+{
+    enum Level { Low, High }
+    public record struct Row<T>(T Value, int Id);
+    public readonly record struct Point<T>(T X, T Y) where T : struct;
+
+    static class Values
+    {
+        public static Point<T> Make<T>(T x, T y) where T : struct => new Point<T>(x, y);
+        public static string Print<T>(Point<T> pair) where T : struct => pair.ToString();
+    }
+}

@@ -2,7 +2,7 @@
   "scopeName": "source.csharpx",
   "patterns": [
     {
-      "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)|(struct)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*))\\s*(\\()",
+      "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)|(struct)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*))\\s*(?:<\\s*@?[\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*,\\s*@?[\\p{L}_][\\p{L}\\p{N}_]*)*\\s*>\\s*)?(\\()",
       "beginCaptures": {
         "1": { "name": "storage.type.record.cs" },
         "2": { "name": "storage.type.class.cs" },
@@ -18,6 +18,10 @@
         { "include": "source.cs#type-builtin" },
         { "include": "source.cs#type-nullable-suffix" },
         { "include": "source.cs#punctuation-comma" },
+        {
+          "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\??\\s+@?[\\p{L}_])",
+          "name": "entity.name.type.parameter.cs"
+        },
         {
           "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*(?:[,)]|$))",
           "name": "entity.name.variable.property.cs"

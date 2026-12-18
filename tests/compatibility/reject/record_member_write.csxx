@@ -1,0 +1,7 @@
+var row = new Row(1);
+row.Doubled = 8;
+
+record struct Row(int Id)
+{
+    public int Doubled => Id * 2;
+}

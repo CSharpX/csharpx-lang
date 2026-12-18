@@ -170,7 +170,30 @@ Type `name.` in the loop to explore string members. **F12** on `Name` inside
 the `with` expression opens the positional parameter. Removing `readonly` gives the properties
 public setters. With `readonly`, the properties are init-only.
 
-The local scanner handles numeric, Boolean, `string` and `string?` positional properties. Generic records and records with bodies are outside this subset. Initializer suggestions work best with simple receivers and explicit constructor names. Run `csxx check` for diagnostics on unsupported forms and invalid assignments.
+Generic records and custom members also work in unsaved files.
+
+```csharp
+var first = new Entry<string>("open", 1);
+var copy = first with { Revision = 2 };
+System.Console.WriteLine(copy.Label);
+
+public readonly record struct Entry<T>(T Value, int Revision)
+{
+    public string Label => "revision " + this.Revision;
+    public T Read() => this.Value;
+}
+```
+
+Type `copy.Read().` to see string members. Signature Help on `copy.Equals(` shows
+`Entry<string>` as the parameter type. **F12** on `Label` opens its getter.
+Inside `first with {`, the editor offers `Value` and `Revision`. Calculated
+properties have no setter. An explicit `ToString()` override has its own
+navigation target.
+
+The scanner recognizes numeric, Boolean, `string`, `string?` and type parameter
+properties. Use explicit constructor names and type arguments for the most
+accurate suggestions. Run `csxx check` for generic constraints, unsupported
+property types and invalid assignments.
 
 ### Find required members
 

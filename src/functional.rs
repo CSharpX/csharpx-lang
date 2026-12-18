@@ -285,8 +285,9 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     context.vars.clear();
                 }
                 if method.instance {
+                    let owner = crate::ast::struct_owner(&class.name);
                     let ty = named(
-                        &class.name,
+                        owner.as_deref().unwrap_or(&class.name),
                         class
                             .type_params
                             .iter()

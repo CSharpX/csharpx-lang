@@ -1,0 +1,24 @@
+using System;
+
+var counters = new[] { new Counter(2) };
+var copy = counters[0];
+counters[0].Add(3);
+Console.WriteLine(counters[0].ToString());
+Console.WriteLine(copy.Doubled);
+Console.WriteLine(Counter.From(4).Plus(3));
+Console.WriteLine(new Label("tea").ToString());
+Console.WriteLine(new Label("tea").Width);
+
+record struct Counter(int Count)
+{
+    public int Doubled => Plus(Count);
+    public int Plus(int n) => this.Count + n;
+    public void Add(int amount) { Count += amount; }
+    public static Counter From(int n) => new Counter(n);
+}
+
+readonly record struct Label(string Text)
+{
+    public int Width { get { return Text.Length; } }
+    public override string ToString() => "[" + Text + "]";
+}

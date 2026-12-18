@@ -1,0 +1,2 @@
+var same = new Entry<int>(3) == new Entry<long>(3);
+record Entry<T>(T Value);

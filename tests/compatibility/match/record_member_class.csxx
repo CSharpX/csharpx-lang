@@ -1,0 +1,22 @@
+using System;
+
+var item = new Line("tea", 3, 7);
+Console.WriteLine(item.Total);
+Console.WriteLine(item.Describe());
+Console.WriteLine(item.Describe(2));
+var bulk = item with { Quantity = 5 };
+Console.WriteLine(bulk.ToString());
+Console.WriteLine(item == new Line("tea", 3, 7));
+Console.WriteLine(Line.Sample().Total);
+var (product, quantity, unit) = item;
+Console.WriteLine(product + quantity + unit);
+
+record Line(string Product, int Quantity, int Unit)
+{
+    public int Total => Quantity * this.Unit;
+    private int Fee { get => Total / 10; }
+    public int Due { get { return Total + Fee; } }
+    public string Describe() => Describe(0);
+    public string Describe(int extra) => Product + "=" + (Due + extra);
+    public static Line Sample() => new Line("water", 2, 4);
+}

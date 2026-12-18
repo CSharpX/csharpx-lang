@@ -1,0 +1,28 @@
+using System;
+using System.Text.Json;
+
+var ids = JsonSerializer.Deserialize<Entry<int>[]>("[{\"Value\":42,\"Echo\":999},null]");
+Console.WriteLine(JsonSerializer.Serialize(ids));
+var names = new[] { new Entry<string>("Ada") };
+var element = JsonSerializer.SerializeToElement(names);
+Console.WriteLine(element.GetRawText());
+Console.WriteLine(JsonSerializer.Deserialize<Entry<string>[]>(element.GetRawText())[0] == names[0]);
+var structRows = new[] { new Point<int>(42), new Point<int>(3) };
+var wire = JsonSerializer.Serialize(structRows);
+Console.WriteLine(wire);
+var copy = JsonSerializer.Deserialize<Point<int>[]>(wire);
+Console.WriteLine(copy[0] == structRows[0] && copy[1] == structRows[1]);
+var answer = JsonSerializer.Deserialize<Point<string>>("{\"Value\":\"correct\",\"Echo\":\"wrong\"}");
+Console.WriteLine(JsonSerializer.Serialize(answer));
+
+record Entry<T>(T Value)
+{
+    public T Echo => Value;
+    private int Secret => 8;
+    public int Method() => 3;
+}
+readonly record struct Point<T>(T Value)
+{
+    public T Echo => Value;
+    internal int Secret => 1;
+}

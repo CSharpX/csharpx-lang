@@ -135,6 +135,7 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
 | --- | --- | --- | --- |
 | `bool`, `int`, `long`, `double`, `string` | Yes | Yes | Yes |
 | [Positional record classes and structs](#positional-records) with supported properties | Yes | Yes | Yes |
+| [One-dimensional arrays of supported records](#record-arrays) | Yes | Yes | Yes |
 | `float` | Yes | No | Yes |
 | `JsonElement` | Yes | Yes | Already an element |
 | `bool[]`, `int[]`, `long[]`, `double[]`, `string[]`, `JsonElement[]` | Yes | Yes | No |
@@ -150,7 +151,7 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
 - Dictionary reads keep the last value for each name. String dictionaries
   require every value to be a string or null. Use an element dictionary for
   mixed values. Serializing an element preserves its raw source text.
-- `SerializeToElement` serializes a primitive or record and parses the resulting value.
+- `SerializeToElement` serializes a primitive, record or record array and parses the resulting value.
   It is useful for constructing heterogeneous objects without manual quoting.
 
 <a id="positional-record-classes"></a>
@@ -161,8 +162,14 @@ The compiler generates a reader and writers for positional
 [record classes](language.md#positional-record-classes) and mutable or
 readonly [record structs](language.md#positional-record-structs)
 whose properties all have type `bool`, `int`, `long`, `double`, `string` or
-`string?`. The reader calls the public positional constructor. The writers
-emit property names in declaration order and include null string values.
+`string?`. A closed generic record such as `Entry<string>` follows the same
+rules after type substitution. Use concrete type arguments at the JSON
+call site. A generic method cannot assume an unknown `T` supports JSON.
+The reader calls the public positional
+constructor. The writers emit positional properties in declaration order,
+including null strings, followed by public computed getters in declaration
+order. The reader ignores computed properties. Methods and nonpublic
+getters do not appear in JSON.
 
 ```csharp
 using System;
@@ -218,9 +225,43 @@ has zero reserved.
   property rejects a quoted number, a fractional number, an out-of-range
   integer or an explicit JSON null.
 
+### Record arrays
+
+Use `Deserialize<T[]>` for a list of objects. This example accepts a null
+element and recomputes `Available` from the stored quantity.
+
+```csharp
+using System;
+using System.Text.Json;
+
+string wire = "[{\"Code\":\"A\",\"Quantity\":5,\"Available\":false},null]";
+var rows = JsonSerializer.Deserialize<Stock<string>[]>(wire);
+Console.WriteLine(JsonSerializer.Serialize(rows));
+Console.WriteLine(JsonSerializer.SerializeToElement(rows).GetArrayLength());
+
+public record Stock<T>(T Code, int Quantity)
+{
+    public bool Available => Quantity > 0;
+}
+```
+
+```text
+[{"Code":"A","Quantity":5,"Available":true},null]
+2
+```
+
+The reader parses the input once and converts each element in order with
+the same rules as a single record. JSON `null` produces a null array for
+both record classes and structs. An empty array produces an array of
+length zero. Inside the array, only record classes accept null elements.
+An invalid element raises `JsonException` for the whole operation. No
+partial array is returned.
+
 The JSON contract is narrower than the record declaration syntax.
-`Deserialize<T>` reports `CSXX2023` for ordinary classes and structs, arrays of records
-and records containing `byte`, `uint`, `ulong` or `float` properties. Use
+`Deserialize<T>` reports `CSXX2023` for ordinary classes and structs,
+multidimensional arrays, and records with unsupported properties such as
+`byte`, `uint`, `ulong` or `float`. An unsupported public computed property
+also excludes the record and its array from automatic binding. Use
 `JsonElement` and construct the target type explicitly for those shapes.
 The preview has no property naming policies or attribute-based customization.
 

@@ -108,6 +108,7 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 {command} run HelloWorld
 {command} run examples/Primes --release
 {command} run examples/StockLedger --release
+{command} run examples/RecordStress --release
 ```
 
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`

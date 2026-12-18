@@ -6,7 +6,7 @@ const { argumentsAt } = require('./calls');
 const { splitType } = require('./types');
 const identifier = String.raw`@?[\p{L}_][\p{L}\p{N}_]*`;
 const qualified = String.raw`${identifier}(?:\.${identifier})*`;
-const generic = String.raw`<(?:[\p{L}\p{N}_@.,\s\[\]]|<[^;{}<>]*>)+>`;
+const generic = String.raw`<(?:[\p{L}\p{N}_@.,?\s\[\]]|<[^;{}<>]*>)+>`;
 const typeName = qualified + '(?:' + generic + ')?';
 // Recover at the next declaration if an edit removed a closing parenthesis.
 const recordFields = String.raw`(?:(?!\b(?:namespace|class|struct|interface|enum|record|delegate|var)\s+${identifier})[^();{}])*`;
@@ -16,13 +16,15 @@ const declarations = new RegExp(
     ')+)\\s*\\)\\s*(=(?![=>])|in\\b)|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
     'abstract|virtual|override|sealed|async|ref|out|params|required|readonly)\\s+)*)' +
-    '(?:record\\s+(?:(?:class|struct)\\s+)?(' + identifier + ')(?:' + generic + ')?\\s*\\(' + recordFields + '\\)?|' +
-    '(string\\s*\\?|' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*)?)\\s+(' + identifier + ')(' + generic +
+    '(?:record\\s+(?:(?:class|struct)\\s+)?(' + identifier + ')(?:\\s*' + generic + ')?\\s*\\(' + recordFields + '\\)?|' +
+    '(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*|\\s*\\?)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
     String.raw`\bdelegate\s+(?<result>${typeName}(?:\[\])?)\s+(?<delegate>${identifier})` +
     String.raw`(?<params>${generic})?\s*\((?<args>[^();{}]*)\)\s*;`, 'gu');
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
-const positional = new RegExp(String.raw`^\s*(bool|byte|int|uint|long|ulong|float|double|string(?:\s*\?)?)\s+(${identifier})\s*$`, 'u');
+const positional = new RegExp('^\\s*(' + identifier + ')(\\s*\\?)?\\s+(' + identifier + ')\\s*$', 'u');
+const typeParameter = new RegExp('^' + identifier + '$', 'u');
+const scalar = /^(?:bool|byte|int|uint|long|ulong|float|double|string)$/;
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const implicitElement = new RegExp('^\\[\\s*\\]\\s*\\{\\s*(?:(' + identifier + ')\\s*(?=[,}]|with\\s*\\{)|' +
     'new\\s+(' + typeName + ')\\s*(?=[({]))', 'u');
@@ -135,9 +137,12 @@ function recordDeclarations(rows, match, code, namespace, name, modifiers) {
     const prefix = header.slice(0, open);
     const struct = /\brecord\s+struct\b/.test(prefix);
     const readonly = /\breadonly\b/.test(modifiers);
-    if (prefix.includes('<') || (readonly && !struct) || (struct && /\b(?:sealed|abstract|ref|static)\b/.test(modifiers)) ||
-        (closed && /^\s*[:{]/.test(code.slice(match.index + header.length)))) return;
-    const offset = match.index + header.lastIndexOf(name, open);
+    const tail = closed && /^\s*(?:where\b[^;{}]*)?([:{;])/.exec(code.slice(match.index + header.length));
+    if ((readonly && !struct) || /\b(?:abstract|ref|static)\b/.test(modifiers) ||
+        (struct && /\bsealed\b/.test(modifiers)) || tail?.[1] === ':') return;
+    const [head, typeParams] = splitType(prefix);
+    if (typeParams.some(p => !typeParameter.test(p) || p === name) || new Set(typeParams).size !== typeParams.length) return;
+    const offset = match.index + head.lastIndexOf(name);
     const symbol = { namespace, offset, typeParams: [] };
     const member = { ...symbol, owner: name, access: 'public', public: true, instance: true };
     const setter = struct && !readonly ? 'public' : 'init';
@@ -150,23 +155,30 @@ function recordDeclarations(rows, match, code, namespace, name, modifiers) {
             if (closed) return;
             break;
         }
-        const type = pair[1].replace(/\s/g, '');
-        const offset = start + part.lastIndexOf(pair[2]);
-        fields.push({ ...member, kind: 'property', name: pair[2], type, setter, offset });
+        const [, base, nullable, id] = pair;
+        if ((!typeParams.includes(base) && !(nullable ? base === 'string' : scalar.test(base))) ||
+            typeParams.includes(id) || id === name) return;
+        const type = base + (nullable ? '?' : '');
+        const offset = start + part.lastIndexOf(id);
+        fields.push({ ...member, kind: 'property', name: id, type, setter, offset });
         start += part.length + 1;
     }
-    rows.push(struct ? { ...symbol, kind: 'struct', name, record: true, readonly }
-        : { ...symbol, kind: 'class', name, record: true, sealed: true });
+    const kind = struct ? 'struct' : 'class';
+    const owner = { ...symbol, kind, name, record: true, typeParams };
+    rows.push(struct ? { ...owner, readonly } : { ...owner, sealed: true });
     for (const field of fields) rows.push(field);
     if (!closed) return;
     const params = fields.map(({ name, type }) => ({ name, type }));
     rows.push({ ...member, kind: 'constructor', name, params });
     if (struct && params.length) rows.push({ ...member, kind: 'constructor', name, params: [] });
-    rows.push({ ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: name, name: 'other' }] },
+    const self = typeParams.length ? name + '<' + typeParams.join(', ') + '>' : name;
+    rows.push({ ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: self, name: 'other' }] },
         { ...member, kind: 'method', name: 'GetHashCode', type: 'int', params: [] },
         { ...member, kind: 'method', name: 'ToString', type: 'string', params: [] });
+    const printer = rows.length - 1;
     if (params.length) rows.push({ ...member, kind: 'method', name: 'Deconstruct', type: 'void',
         params: params.map(({ name, type }) => ({ name, type: 'out ' + type })) });
+    if (tail?.[1] === '{') return { ...owner, printer };
 }
 
 function scan(source, offset, allowLiteral = false) {
@@ -205,7 +217,12 @@ function scan(source, offset, allowLiteral = false) {
             continue;
         }
         if (record) {
-            if (depth === scope.depth) recordDeclarations(rows, match, code, scope.namespace, record, modifiers);
+            if (depth !== scope.depth) continue;
+            const body = recordDeclarations(rows, match, code, scope.namespace, record, modifiers);
+            if (body) {
+                owner = { ...body, depth: depth + 1 };
+                if (owner.offset <= offset) enclosing = owner;
+            }
             continue;
         }
         if (match.groups.delegate) {
@@ -263,6 +280,11 @@ function scan(source, offset, allowLiteral = false) {
         const type = constructor || raw.replace(/\s/g, '');
         const name = constructor || declared;
         const next = match.index + match[0].length;
+        // A conditional such as "flag ? row : fallback" does not declare
+        // a new row of type flag?. A nullable return type can precede a
+        // method name only at member depth.
+        if (type.endsWith('?') && (code[next] === ':' ||
+            (code[next] === '(' && (owner?.depth !== depth || method)))) continue;
         const start = match.index + match[0].indexOf(name, modifiers.length + (raw?.length || 0));
         const typeParams = generic ? generic.slice(1, -1).split(',').map(s => s.trim()) : [];
         const symbol = { name, type, namespace: scope.namespace, typeParams, offset: start };
@@ -295,6 +317,12 @@ function scan(source, offset, allowLiteral = false) {
                     : /\b(abstract|virtual|override)\b/.exec(modifiers)?.[0] || 'normal';
                 method = { ...symbol, kind: constructor ? 'constructor' : 'method', dispatch,
                     async: /\basync\b/.test(modifiers), external: /\bextern\b/.test(modifiers), params: [] };
+                if (start <= offset) activeMethod = method;
+                if (owner.record && name === 'ToString' && dispatch === 'override') {
+                    rows[owner.printer] = method;
+                } else rows.push(method);
+            } else if (owner.record && (code.startsWith('=>', next) || code[next] === '{')) {
+                method = { ...symbol, kind: 'property', setter: 'readonly' };
                 if (start <= offset) activeMethod = method;
                 rows.push(method);
             } else if (name === 'this' && code[next] === '[') {

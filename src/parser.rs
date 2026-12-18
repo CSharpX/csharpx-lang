@@ -1332,11 +1332,17 @@ mod tests {
     }
 
     #[test]
+    fn positional_generic_records_accept_member_bodies() {
+        read("record struct Label<T>(T Name);").unwrap();
+        read("record Label<T>(T Name) { public T Copy => Name; }").unwrap();
+    }
+
+    #[test]
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
             (
-                "record struct Label<T>(T Name);",
-                "positional record classes",
+                "record struct Label<T>(T[] Names);",
+                "positional record properties",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),

@@ -1,5 +1,15 @@
 # StoreApi latency under contention
 
+## Evaluating the 0.30 writer experiment
+
+The [append-window experiment](../benchmarks/store-arrivals/append-window/README.md)
+changes admission before a transaction. Use the [two-period replay](../benchmarks/store-arrivals/paired.md)
+to keep individual peak and recovery failures visible even if pooled
+percentiles fall. Check both mixed read and write distributions separately.
+The [WAL replay](../benchmarks/store-arrivals/wal-queue.md) can place a lower
+bound on scheduled latency given an observed blocking sync. It cannot
+predict the next stall on that volume. The SDK still uses the default writer.
+
 ## Interpreting the 0.29.1 development changes
 
 See the [Windows 11 measurements](windows-store-0291.md) for the first

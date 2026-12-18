@@ -18,7 +18,7 @@ def sql_group(rows):
                 slowest=sorted(rows, key=lambda r: -r[1]))
 
 
-def fixture(root):
+def fixture(root, calls=2, releases_ms=(0, 250, 500, 750)):
     """One serial seed, four arrivals, two qualifying batches and a late drain."""
     epoch = fixed.NS
     settings = dict(rate=4, seconds=1, clients=1, slots=1, workers=4, backlog=4,
@@ -34,11 +34,11 @@ def fixture(root):
         batches.append(writer.Batch(i, i, 1, 16, 1, 2, 0, t + MS, None, None, t + 2 * MS,
                                     t + 3 * MS, start, end, end + MS, end + 2 * MS))
         receipts.append(writer.Receipt(i, t + 1, t + 2, t + 3, t + 4, end + 3 * MS))
-        samples.append(writer.storage.Sample(start + 2 * MS, end - 2 * MS, 2, wal, 1, MS,
+        samples.append(writer.storage.Sample(start + 2 * MS, end - 2 * MS, calls, wal, 1, MS,
                                              0, 0, 2, MS, 0))
         if i > 1:
             due = (i - 2) * 250 * MS
-            rows.append(fixed.Row(due, due, t, end + 5 * MS, 0, "ok", i))
+            rows.append(fixed.Row(due, releases_ms[i - 2] * MS, t, end + 5 * MS, 0, "ok", i))
 
     groups = {kind: sql_group([]) for kind in backend.SQL_KINDS}
     groups["begin"] = sql_group([[epoch + b.begin_ns, MS] for b in batches])
@@ -96,12 +96,24 @@ class WindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             queue.window(timeline, 0, 10)
 
+    def test_floor_uses_full_run_nearest_ranks(self):
+        stalls = [dict(single_sync_floor=dict(releases=2, pending=1))]
+        floors = [300 * MS, 200 * MS] + [0] * 998
+        observed = fixed.distribution([350 * MS] * 1000)
+        result = queue.floor_summary(stalls, floors, observed)["scheduled"]
+        self.assertEqual((result["p99_ms"], result["p999_ms"], result["max_ms"]), (0, 200, 300))
+        with self.assertRaisesRegex(ValueError, "exceeds observed"):
+            queue.floor_summary(stalls, floors, dict(observed, p999_ms=199))
+
 
 class ReplayTests(unittest.TestCase):
     def setUp(self):
+        self.load_fixture()
+
+    def load_fixture(self, **options):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path, compiler = fixture(Path(tmp.name))
+        self.path, compiler = fixture(Path(tmp.name), **options)
         self.sidecar = self.path.with_suffix(".writer.json")
         self.output = self.path.with_suffix(".queue.json")
         self.args = [str(self.path), "--compiler", str(compiler)]
@@ -129,6 +141,9 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(first["vfs_window"]["elapsed_ns"], 696 * MS)
         self.assertEqual(first["vfs"]["wal_sync_ns"], 600 * MS)
         self.assertEqual(first["vfs"]["wal_sync_calls"], 2)
+        self.assertIsNone(first["single_sync_floor"])
+        self.assertEqual(result["single_sync_floor"]["batches"], 0)
+        self.assertEqual(result["single_sync_floor"]["scheduled"]["max_ms"], 0)
         self.assertEqual(first["wal_pending_overlap_ns"], dict(minimum=467 * MS, maximum=563 * MS))
         self.assertEqual(first["before"]["pending"], 1)
         self.assertEqual(first["commit"]["start"]["pending"], 0)
@@ -137,6 +152,49 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(late["after"])
         self.assertEqual(self.run_cli("--threshold-ms", "600")["stalls"], [])
         self.assertIsNone(self.run_cli("--context-ms", "200")["stalls"][0]["before"])
+
+    def test_single_sync_floors_across_disjoint_stalls(self):
+        # Distinct offers released together at 510 ms have different due times.
+        # A late release at 950 ms belongs to the second stall alone.
+        self.load_fixture(calls=1, releases_ms=(0, 510, 510, 950))
+        result = self.run_cli()
+        first, last = (s["single_sync_floor"] for s in result["stalls"])
+        self.assertEqual((first["start_ns"], first["end_ns"]), (213 * MS, 717 * MS))
+        self.assertEqual((first["releases"], first["pending"]), (2, 1))
+        self.assertEqual(first["observed_before_end"],
+                         dict(at_ns=717 * MS - 1, pending=2, in_flight=1))
+        self.assertEqual((last["releases"], last["pending"]), (1, 0))
+        floor = result["single_sync_floor"]
+        self.assertEqual((floor["batches"], floor["releases"], floor["pending_peak"]), (2, 3, 1))
+        self.assertEqual(floor["scheduled"], fixed.distribution([0, 207 * MS, 207 * MS, 22 * MS + 1]))
+        self.assertEqual(floor["observed_scheduled"], json.loads(self.path.read_bytes())["summary"]["scheduled"])
+        self.assertEqual(self.run_cli("--threshold-ms", "600")["single_sync_floor"]["releases"], 0)
+
+    def test_exact_boundaries_late_release_and_empty_guaranteed_interval(self):
+        self.load_fixture(calls=1, releases_ms=(0, 250, 710, 750))
+        data = json.loads(self.sidecar.read_bytes())
+        io = data["storage"]["samples"][1]
+        # Guaranteed interval (250, 710) excludes releases at both ends.
+        io[:4] = [165 * MS, 795 * MS, 1, 545 * MS]
+        self.sidecar.write_bytes(writer.serialize(data))
+        first = self.run_cli()["stalls"][0]
+        self.assertEqual(first["single_sync_floor"]["releases"], 0)
+        # A release at 710 ms remains outside even though it was due at 500 ms.
+        io[3] -= MS
+        self.sidecar.write_bytes(writer.serialize(data))
+        self.assertEqual(self.run_cli()["single_sync_floor"]["releases"], 0)
+        io[3] = 315 * MS
+        self.sidecar.write_bytes(writer.serialize(data))
+        self.assertIsNone(self.run_cli()["stalls"][0]["single_sync_floor"])
+
+    def test_reject_response_before_commit_or_previous_write_in_interval(self):
+        self.load_fixture(calls=1)
+        data = json.loads(self.sidecar.read_bytes())
+        for index, value in ((3, 716 * MS), (6, 2)):
+            report = json.loads(self.path.read_bytes())
+            report["rows"][1][index] = value
+            with self.assertRaisesRegex(ValueError, "writer order or response"):
+                queue.analyze(report, data, 50 * MS, 100 * MS)
 
     def test_queue_can_grow_outside_vfs_and_zero_lower_bound_is_inconclusive(self):
         data = json.loads(self.sidecar.read_bytes())

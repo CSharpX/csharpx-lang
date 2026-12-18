@@ -45,3 +45,36 @@ run even if no batch qualifies.
 Overlap describes timing on one host. It cannot establish causality, device
 service time or power-loss safety. Scheduling delays count toward elapsed
 time. Confirm changes with independent uninstrumented controls.
+
+## Lower bounds from a single WAL sync
+
+For each selected batch with **one** WAL xSync of duration W, the call must
+start by `last_ns - W` and end no earlier than `first_ns + W`. The stall's
+`single_sync_floor` reports those limits as `start_ns` and `end_ns`. It is
+`null` for multiple calls or an empty interval. Shorter calls can fit in
+several disjoint locations within the VFS window.
+
+Only requests with an actual release strictly between the limits count.
+A deadline inside the interval followed by a release at or beyond the end
+contributes zero. Distinct offers sharing a release timestamp count once
+each. Replay checks that each counted write belongs to a later batch and
+that its response came after the current writer finished COMMIT.
+
+- **Scheduled response time** runs from deadline to response. The single
+  writer cannot commit a later write during this sync, so the response time
+  is at least `end_ns - release_ns`. This excludes any release lag.
+- **Pending requests** immediately before `end_ns` number at least
+  `max(0, releases - clients)`. All counted requests are outstanding then,
+  and each client can have only one in flight. Compare `pending` with
+  `observed_before_end.pending` at the preceding nanosecond.
+
+The top-level `single_sync_floor` takes the largest pending bound across
+eligible batches. Its `scheduled` distribution combines the response bounds
+from all disjoint intervals and assigns zero to every other measured offer.
+P99 and P99.9 use the full run's nearest ranks. A zero bound leaves that
+rank unconstrained. Replay compares both ranks and the maximum with
+`observed_scheduled` and rejects contradictory evidence.
+
+These inequalities apply only to the recorded releases, client count and
+serial writer. They neither simulate a faster sync nor predict the effect
+of changing the writer or storage device.

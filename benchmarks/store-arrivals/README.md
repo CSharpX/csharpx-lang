@@ -8,6 +8,9 @@ table. It does not measure updates, deletes or a mixed backend workload.
 
 ## Diagnose a slow trial
 
+- [Run the append-window comparison](append-window/README.md) on a private
+  Windows volume, then [replay both periods](paired.md) with per-trial
+  latency, queue and recovery checks.
 - [Run ArrivalAudit](../../examples/ArrivalAudit/README.md) to summarize one
   or more verified trials with a native CSharpX program.
 - [Compare buffered and synchronized writes](FlushProbe/README.md) on the

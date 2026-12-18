@@ -1,0 +1,60 @@
+// A single writer owns this window. Delay only append bursts, before BEGIN.
+// After an update, delete, failed change or slow resumption, drain immediately.
+internal sealed class AppendWindow
+{
+    private int history;
+    private int samples;
+    private int warm;
+    private int cooldown;
+    private long busyUntil;
+
+    internal void Reset()
+    {
+        history = 0;
+        samples = 0;
+        warm = 0;
+        busyUntil = 0;
+    }
+
+    internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
+    {
+        if (cooldown > 0)
+        {
+            cooldown--;
+            return false;
+        }
+        if (samples < 16 || warm < 12 || now >= busyUntil) return false;
+        int ready = 1 + commands.Count / 3;
+        return ready >= 3 && ready < 6 && ready < capacity;
+    }
+
+    internal void Committed(long start, long end, int count, bool changed)
+    {
+        if (!changed)
+        {
+            Reset();
+            return;
+        }
+        long cost = end - start;
+        // Let a backlog drain after an outlier or a full rush of commands.
+        if (count >= 12 || cost >= Stopwatch.Frequency / 20)
+        {
+            Reset();
+            return;
+        }
+        busyUntil = count > 1 ? end + Stopwatch.Frequency / 20 : 0;
+        if (samples < 16) samples++;
+        if ((history & 0x8000) != 0) warm--;
+        history = (history << 1) & 0xffff;
+        if (cost >= 2 * Stopwatch.Frequency / 1000)
+        {
+            history |= 1;
+            warm++;
+        }
+    }
+
+    internal void Waited(long elapsed, bool accepted)
+    {
+        if (!accepted || elapsed >= 4 * Stopwatch.Frequency / 1000) cooldown = 64;
+    }
+}

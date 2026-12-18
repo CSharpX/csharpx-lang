@@ -1,7 +1,7 @@
 """Replay fixed-arrival queue depth around commits with slow aggregate WAL xSync."""
 
 import argparse
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from hashlib import sha256
 from heapq import merge
 from itertools import groupby
@@ -49,12 +49,48 @@ def window(timeline, start, end):
                 pending_nonempty_ns=nonempty, released=x - a, issued=y - b, completed=z - c)
 
 
+def single_sync_floor(timeline, batch, io, clients, floors):
+    """Bound only actual releases strictly inside every possible placement of xSync."""
+    start = io.last_ns - io.wal_sync_ns
+    end = io.first_ns + io.wal_sync_ns
+    if io.wal_sync_calls != 1 or start >= end:
+        return None
+    # Complete captures have one ordered release per row. Verified batches are
+    # serial and a later write cannot be acknowledged until this COMMIT returns.
+    first = bisect_right(timeline.released, start)
+    stop = bisect_left(timeline.released, end)
+    for index in range(first, stop):
+        row = timeline.rows[index]
+        check(row.note_id >= batch.first_id + batch.count and row.end_ns >= batch.committed_ns,
+              "Release inside WAL sync conflicts with writer order or response time")
+        check(floors[index] == 0, "Overlapping WAL sync evidence")
+        # Exclude any delay from the original deadline to actual release.
+        floors[index] = end - row.release_ns
+    pending = max(0, stop - first - clients)
+    before_end = snapshot(timeline, end - 1)
+    check(pending <= before_end["pending"], "Pending floor exceeds observed queue")
+    return dict(start_ns=start, end_ns=end, releases=stop - first,
+                pending=pending, observed_before_end=before_end)
+
+
+def floor_summary(stalls, floors, measured):
+    """Use the complete run as the denominator, including zeros outside stalls."""
+    intervals = [s["single_sync_floor"] for s in stalls if s["single_sync_floor"] is not None]
+    scheduled = writer.fixed.distribution(floors)
+    check(all(scheduled[key] <= measured[key] for key in ("p99_ms", "p999_ms", "max_ms")),
+          "Scheduled floor exceeds observed response times")
+    return dict(batches=len(intervals), releases=sum(i["releases"] for i in intervals),
+                pending_peak=max((i["pending"] for i in intervals), default=0),
+                scheduled=scheduled, observed_scheduled=measured)
+
+
 def analyze(report, data, threshold_ns, context_ns):
     """Join validated batches and samples by ordinal before removing serial warmup."""
     check(report["complete"] and not data["overwritten"],
           "A complete arrival run and a full storage trace are required")
     timeline = Timeline(list(map(writer.fixed.Row._make, report["rows"])))
     clients = report["settings"]["clients"]
+    floors = [0] * len(timeline.rows)
     stalls = []
     for raw, sample in zip(data["batches"], data["storage"]["samples"], strict=True):
         batch = writer.Batch._make(raw)
@@ -72,15 +108,17 @@ def analyze(report, data, threshold_ns, context_ns):
                            before=snapshot(timeline, batch.commit_ns - context_ns),
                            commit=commit, vfs=io._asdict(), vfs_window=envelope,
                            wal_pending_overlap_ns=dict(minimum=minimum, maximum=maximum),
+                           single_sync_floor=single_sync_floor(timeline, batch, io, clients, floors),
                            after=snapshot(timeline, batch.committed_ns + context_ns)))
     observed = window(timeline, 0, timeline.last)
+    floor = floor_summary(stalls, floors, report["summary"]["scheduled"])
     return dict(schema="store-wal-queue-v1", report_sha256=data["report_sha256"],
                 run_id=data["run_id"], trial=data["trial"], threshold_ns=threshold_ns,
                 context_ns=context_ns, warmup_batches=clients,
                 measured_batches=len(data["batches"]) - clients,
                 measured_requests=len(timeline.rows), observed_ns=timeline.last,
                 pending_peak=observed["pending_peak"], pending_nonempty_ns=observed["pending_nonempty_ns"],
-                slow_wal_batches=len(stalls), stalls=stalls)
+                single_sync_floor=floor, slow_wal_batches=len(stalls), stalls=stalls)
 
 
 def replay(args):

@@ -115,18 +115,24 @@ static int traced_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file, i
     return 0;
 }
 
+static int32_t storage_unavailable(const char *reason) {
+    fprintf(stderr, "SQLite storage probe unavailable (%s)\n", reason);
+    return 1;
+}
+
 int32_t StorageStart(void) {
 #ifdef _WIN32
     HMODULE dll = LoadLibraryExW(L"winsqlite3.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!dll) return 1;
+    if (!dll) return storage_unavailable("system winsqlite3.dll");
     FARPROC find = GetProcAddress(dll, "sqlite3_vfs_find");
     FARPROC reg = GetProcAddress(dll, "sqlite3_vfs_register");
-    if (!find || !reg) return 1;
+    if (!find || !reg) return storage_unavailable("missing winsqlite3 VFS exports");
     memcpy(&sqlite3_vfs_find, &find, sizeof find);
     memcpy(&sqlite3_vfs_register, &reg, sizeof reg);
 #endif
     platform_vfs = sqlite3_vfs_find(NULL);
-    if (!platform_vfs || platform_vfs->iVersion != 3 || platform_vfs->szOsFile <= 0) return 1;
+    if (!platform_vfs || platform_vfs->iVersion != 3 || platform_vfs->szOsFile <= 0)
+        return storage_unavailable("requires default VFS version 3");
     size_t align = _Alignof(FileTrace);
     trace_offset = ((size_t)platform_vfs->szOsFile + align - 1) / align * align;
     if (trace_offset + sizeof(FileTrace) > INT_MAX) return 1;
@@ -135,7 +141,9 @@ int32_t StorageStart(void) {
     probe_vfs.pNext = NULL;
     probe_vfs.szOsFile = (int)(trace_offset + sizeof(FileTrace));
     probe_vfs.xOpen = traced_open;
-    return sqlite3_vfs_register(&probe_vfs, 1);
+    if (sqlite3_vfs_register(&probe_vfs, 1) != 0)
+        return storage_unavailable("VFS registration failed");
+    return 0;
 }
 
 void StorageBegin(void) {

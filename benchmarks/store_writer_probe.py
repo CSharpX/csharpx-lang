@@ -1,6 +1,7 @@
 """Record StoreApi writer decisions in an isolated native fixed-arrival diagnostic."""
 
 import argparse
+from bisect import bisect_left
 from contextlib import nullcontext
 import json
 from pathlib import Path
@@ -234,10 +235,11 @@ def decision(b, history, cooldown, busy, saturated):
     return 0
 
 
-def check_batches(report, batches, receipts, capacity=None):
+def check_batches(report, batches, receipts, samples=None):
     commit = report["sqlite_trace"]["groups"]["commit"]
     calls = commit["calls"]
-    overwritten = max(0, calls - (capacity or CAPACITY))
+    capacity = CAPACITY if samples is None else storage.CAPACITY
+    overwritten = max(0, calls - capacity)
     require(len(batches) == calls - overwritten, "writer", "Ring length disagrees with SQL")
     clients = report["settings"]["clients"]
     next_id = batches[0].first_id
@@ -290,9 +292,18 @@ def check_batches(report, batches, receipts, capacity=None):
         begin -= report["epoch_ns"]
         if overwritten and start < batches[0].first_ns:
             continue
-        require(any(b.begin_ns <= begin <= b.sql_ns and b.commit_ns <= start and
-                    start + duration <= b.committed_ns and b.count == writes for b in batches),
-                "writer", "Native SQL interval disagrees with writer timing")
+        i = bisect_left(batches, start + duration, key=lambda b: b.committed_ns)
+        while i < len(batches) and batches[i].commit_ns <= start:
+            b = batches[i]
+            if b.begin_ns <= begin <= b.sql_ns and b.count == writes:
+                if samples is not None:
+                    s = samples[i]
+                    require(start <= s.first_ns <= s.last_ns <= start + duration,
+                            "writer", "Storage calls outside native SQL interval")
+                break
+            i += 1
+        else:
+            raise backend.Failure("writer", "Native SQL interval disagrees with writer timing")
     return overwritten
 
 
@@ -342,7 +353,8 @@ def sidecar(report, report_sha256, trial, batches, receipts, samples=None):
             (trial is None or type(trial) is str), "writer", "Invalid probe configuration")
     check_receipts(report, receipts)
     capacity = CAPACITY if samples is None else storage.CAPACITY
-    overwritten = check_batches(report, batches, receipts, capacity)
+    trace = storage.validate(batches, samples) if samples is not None else None
+    overwritten = check_batches(report, batches, receipts, samples)
     bins = windows(report, batches, receipts, overwritten)
     data = dict(schema="store-writer-probe-v1", run_id=report_sha256[:16], trial=trial,
                 report_sha256=report_sha256, helper_sha256=digest(HELPER), probe_sha256=digest(Path(__file__)),
@@ -352,8 +364,8 @@ def sidecar(report, report_sha256, trial, batches, receipts, samples=None):
                 total_batches=overwritten + len(batches), reasons=list(REASONS), window_ns=WINDOW,
                 batch_columns=list(Batch._fields), batches=batches,
                 receipt_columns=list(Receipt._fields), receipts=receipts, windows=bins)
-    if samples is not None:
-        data.update(schema="store-writer-probe-v2", storage=storage.validate(batches, samples))
+    if trace is not None:
+        data.update(schema="store-writer-probe-v2", storage=trace)
     return data
 
 

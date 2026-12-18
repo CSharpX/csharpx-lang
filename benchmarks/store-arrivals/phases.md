@@ -23,6 +23,9 @@ with dropped arrivals keeps its diagnostic data and returns a nonzero exit.
 nanoseconds relative to `epoch_ns`. The worst three seconds minimize
 completed HTTP responses over the full scheduled load. Runs shorter than
 three seconds have a null `worst_3s`. Warmup batches are excluded.
+The total spans the same interval as all HTTP windows combined. If the
+writer finishes recording a reply after that interval, `after_http`
+contains the remaining writer time. It is otherwise null.
 
 Each entry in `phase_ns` sums the actual intersection with the window.
 For example, a COMMIT spanning two windows contributes time to both.

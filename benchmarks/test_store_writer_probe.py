@@ -66,6 +66,13 @@ class WriterProbeTests(unittest.TestCase):
         for invalid in (samples[1:], samples[::-1]):
             with self.assertRaises(backend.Failure):
                 writer.storage.validate(batches, invalid)
+        # The writer clock alone would permit this. The native SQL clock
+        # starts inside the generated wrapper, after the alleged first I/O.
+        sql = report["sqlite_trace"]["groups"]["commit"]["slowest"][0]
+        sql[0] += 10
+        sql[1] -= 10
+        with self.assertRaisesRegex(backend.Failure, "outside native SQL"):
+            writer.sidecar(report, "a" * 64, None, batches, receipts, samples)
         for fields in (dict(first_ns=0), dict(last_ns=EPOCH), dict(write_ns=3*MS),
                        dict(other_sync_ns=1), dict(wal_sync_calls=0, wal_sync_ns=0),
                        dict(errors=1), dict(write_calls=-1), dict(db_sync_calls=True)):

@@ -30,8 +30,9 @@ def configure(project, helper, replace):
     edit("Program.csxx", "using var anchor =", "if (WriterProbe.StorageStart() != 0) return 1;\n    using var anchor =")
     edit("Program.csxx", "return WriterProbe.WriterFinish",
          "if (WriterProbe.StorageFinish() != 0) return 1;\n    return WriterProbe.WriterFinish")
-    edit("Notes.csxx", 'db.Execute("COMMIT");',
-         'WriterProbe.StorageBegin();\n                        db.Execute("COMMIT");\n                        WriterProbe.StorageEnd();')
+    edit("Notes.csxx", 'db.Execute("COMMIT");', """WriterProbe.StorageBegin();
+                        try { db.Execute("COMMIT"); }
+                        finally { WriterProbe.StorageEnd(); }""")
     code = replace(helper.read_text(encoding="utf-8"), "CAPACITY = 8192", f"CAPACITY = {CAPACITY}")
     helper.write_bytes((code + "\n" + HELPER.read_text(encoding="utf-8")).encode())
 

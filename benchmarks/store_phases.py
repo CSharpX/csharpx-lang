@@ -107,7 +107,8 @@ def analyze(path, client_sidecar=None):
     trial = tail.analyze(report)
     timeline = WriterTimeline(data, report["settings"]["clients"])
     windows = [timeline.join(w) for w in trial["windows_100ms"]]
-    end = max(windows[-1]["end_ns"], timeline.batches[-1].finished_ns if timeline.batches else 0)
+    end = windows[-1]["end_ns"]
+    finished = timeline.batches[-1].finished_ns if timeline.batches else 0
     return dict(schema="store-phases-v1", diagnostic_only=True, ranking_eligible=False,
                 status=trial["status"], settings=trial["settings"], run_id=data["run_id"],
                 epoch_ns=data["epoch_ns"], report_sha256=data["report_sha256"], writer_sha256=digest(sidecar),
@@ -115,6 +116,7 @@ def analyze(path, client_sidecar=None):
                 overwritten=data["overwritten"], retained_measured_batches=len(timeline.batches),
                 queue=trial["queue"], completed=trial["completed"], dropped=trial["dropped"],
                 total=timeline.window(0, end), windows_100ms=windows,
+                after_http=timeline.window(end, finished) if finished > end else None,
                 worst_3s=timeline.join(trial["worst_3s"]) if trial["worst_3s"] else None)
 
 

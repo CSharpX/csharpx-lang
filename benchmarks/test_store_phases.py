@@ -86,6 +86,20 @@ class Phases(unittest.TestCase):
         data.update(batches=[], overwritten=0)
         self.assertEqual(phases.WriterTimeline(data, 1).window(0, 10)["coverage"], "none")
 
+    def test_final_reply_outside_http_windows_is_reported_separately(self):
+        data = dict(trace(), run_id="test", report_sha256="test", epoch_ns=1000)
+        report = dict(settings=dict(clients=1))
+        window = dict(start_ns=0, end_ns=153, released=20, issued=20, completed=20,
+                      dropped=0, completed_rps=1, mean_inflight=1, queue_end=0, inflight_end=0)
+        trial = dict(status="ok", settings=report["settings"], windows_100ms=[window],
+                     completed=20, dropped=0, queue={}, worst_3s=None)
+        with patch.object(phases.writer, "verify", return_value=(report, data)), \
+                patch.object(phases.tail, "analyze", return_value=trial), patch.object(phases, "digest"):
+            result = phases.analyze(Path("diagnostic.json"))
+        self.assertEqual(result["total"]["covered_ns"], result["windows_100ms"][0]["covered_ns"])
+        self.assertEqual(result["after_http"]["covered_ns"], 2)
+        self.assertEqual(result["after_http"]["phase_ns"]["reply"], 2)
+
     def test_sidecars_verified_before_analysis_or_output(self):
         with TemporaryDirectory() as directory:
             report, client, out = (Path(directory)/name for name in ("t.json", "t.client.json", "out.json"))

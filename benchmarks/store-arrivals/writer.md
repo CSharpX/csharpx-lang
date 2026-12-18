@@ -44,6 +44,42 @@ python3 -B benchmarks/test_store_writer_probe.py
   `complete=false` and fail the command unless `--allow-drops` is present.
   A failed audit or a clock mismatch still fails with that option.
 
+## Time SQLite file calls
+
+Add `--trace-storage` to keep the entire batch history and measure file calls
+inside synchronous COMMIT. The same flag on replay requires a storage trace.
+Use a fresh directory on the intended volume for the database parent.
+
+```sh
+mkdir -p target/volume
+python3 -B benchmarks/store_writer_probe.py --trace-storage --database-dir target/volume --rate 1200 --seconds 120 --clients 32 --slots 64 --workers 4 --backlog 1200 --client-sidecar target/writer/S1.client.json --output target/writer/S1.json
+python3 -B benchmarks/store_writer_probe.py --trace-storage --client-sidecar target/writer/S1.client.json --verify target/writer/S1.json
+python3 -B benchmarks/store_phases.py target/writer/S1.json --output target/writer/S1.phases.json
+```
+
+The [extra native helper](../store_sync_probe.c) registers a process-local
+[SQLite VFS](https://www.sqlite.org/c3ref/vfs.html) before the first open.
+It delegates to the platform VFS, preserving the original flags, return codes,
+locks, WAL, automatic checkpoints and FULL synchronization. On Windows it uses
+the system copy of winsqlite3. The probe requires a version 3 VFS. Each
+thread records calls only between entry and exit of the writer's COMMIT.
+The helper never records filenames, byte contents or SQL. It emits the
+integers after shutdown of both database tasks.
+
+The v2 writer sidecar adds `storage.columns` and `storage.samples`. Match
+each sample to the corresponding batch in order, including warmups.
+The first and last times enclose measured calls. The remaining columns
+give call counts and elapsed nanoseconds for WAL, main database and other
+`xSync` calls and all `xWrite` calls, then the error count. Replay checks
+that each sample fits in its COMMIT, with successful writes and WAL sync,
+and that the measured durations fit inside the call envelope. Time inside
+a file call includes scheduling delays. It cannot identify device latency
+alone. Calls before or after COMMIT, such as setup and close, are excluded.
+
+This mode reserves space for 250,128 batches and 250,128 storage samples
+along with the existing receipts. The extra timestamps and memory affect
+timing. Use an uninstrumented build for acceptance runs.
+
 ## Read the timeline
 
 The [native helper](../store_writer_probe.c) stores integers only. The
@@ -52,7 +88,7 @@ handlers reserve separate receipt slots after receiving replies. Neither
 path logs request text. The temporary binary file is written only after
 the server drains and both database tasks finish.
 
-The batch ring retains the newest 8,192 groups, including serial warmups.
+The default batch ring retains the newest 8,192 groups, including serial warmups.
 `overwritten` counts lost groups. The receipt array covers the driver's
 maximum 250,000 arrivals plus 128 warmups. A receipt is recorded for each
 audited insert. Use `note_id` to join successful HTTP rows. This depends

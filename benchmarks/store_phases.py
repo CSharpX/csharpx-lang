@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import analyze_store_tail as tail
 import store_writer_probe as writer
+from store_sync import Sample
 from backend_soak import Failure, digest, require
 
 
@@ -38,12 +39,17 @@ class WriterTimeline:
         self.starts = [b.first_ns for b in self.batches]
         self.queued = [r.queued_ns for r in map(writer.Receipt._make, data["receipts"])]
         self.lost_prefix = data["overwritten"] > clients
+        self.storage = data.get("storage", {}).get("samples")
 
     def window(self, lo, hi):
         require(0 <= lo < hi, "phases", "Invalid interval")
         elapsed = dict.fromkeys(("pre_begin", "wait", "begin", "sql", "commit", "pre_reply", "reply", "gap"), 0)
         counts = dict(batches=0, rows=0, full_batches=0, ready_gt_16=0, max_ready=None,
                       count_ge_17=0, queued_17_before_commit=0, wait_attempts=0, timer_rejections=0)
+        if self.storage is not None:
+            io = dict.fromkeys(Sample._fields[2:-1], 0)
+            io.update(commit_ns=0, remaining_ns=0, slowest=None)
+            counts["storage_by_commit_start"] = io
         # Include the preceding group. Its transaction or following gap can cross lo.
         first = max(0, bisect_left(self.starts, lo) - 1)
         for i in range(first, bisect_left(self.starts, hi)):
@@ -64,6 +70,18 @@ class WriterTimeline:
                 # IDs start at 1. queued_ns follows publication of the third channel value.
                 j = b.first_id + 16 - 1
                 counts["queued_17_before_commit"] += j < len(self.queued) and self.queued[j] < b.commit_ns
+                if self.storage is not None:
+                    # A v2 probe retains all batches, including the serial warmups.
+                    # Whole-commit observations cannot be split at window boundaries.
+                    sample = Sample._make(self.storage[b.batch_id - 1])
+                    duration = b.committed_ns - b.commit_ns
+                    for field in Sample._fields[2:-1]:
+                        io[field] += getattr(sample, field)
+                    io["commit_ns"] += duration
+                    io["remaining_ns"] += duration - sum(sample[3:10:2])
+                    if io["slowest"] is None or duration > io["slowest"]["duration_ns"]:
+                        io["slowest"] = dict(batch_id=b.batch_id, start_ns=b.commit_ns,
+                                             duration_ns=duration, **sample._asdict())
         covered = sum(elapsed.values())
         if self.batches:
             span = min(hi, self.batches[-1].finished_ns) - max(lo, self.starts[0])

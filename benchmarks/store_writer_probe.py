@@ -13,10 +13,13 @@ from typing import NamedTuple
 
 import backend_soak as backend
 import store_arrivals as fixed
+import store_sync as storage
 from backend_soak import ROOT, digest, require
 
 HELPER = Path(__file__).with_suffix(".c")
 CAPACITY = 8192
+# Retain replay of ordinary v1 sidecars produced before the optional VFS probe.
+LEGACY_PROBE = "6a941501839c761b125753d453fc5cf8ab931451c214043115da4e7e209dca5c"
 WINDOW = 100_000_000
 REASONS = ("wait", "timer_cooldown", "insufficient_slow_commits", "saturated",
            "at_capacity", "large_queue", "idle_singleton")
@@ -112,7 +115,7 @@ def instrument(source):
     return source
 
 
-def prepare(work):
+def prepare(work, trace_storage=False):
     project = work / "source"
     project.mkdir()
     for path in (ROOT / "examples/StoreApi").iterdir():
@@ -137,6 +140,8 @@ def prepare(work):
     # fixed.build_application copies the .csxx and .csxxproj files.
     (work / "StoreApi").mkdir()
     shutil.copyfile(HELPER, work / "StoreApi/writer_probe.c")
+    if trace_storage:
+        storage.configure(project, work / "StoreApi/writer_probe.c", replace)
     return project
 
 
@@ -168,14 +173,14 @@ class Receipt(NamedTuple):
     received_ns: int
 
 
-def decode(raw, epoch):
+def decode(raw, epoch, trace_storage=False):
     header = struct.Struct("=6q")
     batch = struct.Struct("=16q")
     receipt = struct.Struct("=6q")
     require(len(raw) >= header.size, "writer", "Missing writer header")
     version, hz, capacity, total, overwritten, writes = header.unpack_from(raw)
     end = header.size + batch.size * min(total, capacity)
-    require(version == 1 and hz == fixed.NS and capacity == CAPACITY and 1 <= total <= writes <= 250128
+    require(version == 1 and hz == fixed.NS and capacity == (storage.CAPACITY if trace_storage else CAPACITY) and 1 <= total <= writes <= 250128
             and overwritten == max(0, total - capacity) and len(raw) == end + writes * receipt.size,
             "writer", "Invalid writer format, frequency, overwrite count or length")
     batches = []
@@ -229,10 +234,10 @@ def decision(b, history, cooldown, busy, saturated):
     return 0
 
 
-def check_batches(report, batches, receipts):
+def check_batches(report, batches, receipts, capacity=None):
     commit = report["sqlite_trace"]["groups"]["commit"]
     calls = commit["calls"]
-    overwritten = max(0, calls - CAPACITY)
+    overwritten = max(0, calls - (capacity or CAPACITY))
     require(len(batches) == calls - overwritten, "writer", "Ring length disagrees with SQL")
     clients = report["settings"]["clients"]
     next_id = batches[0].first_id
@@ -332,20 +337,24 @@ def windows(report, batches, receipts, overwritten):
     return bins
 
 
-def sidecar(report, report_sha256, trial, batches, receipts):
+def sidecar(report, report_sha256, trial, batches, receipts, samples=None):
     require(report["settings"]["sqlite_tail"] and not report["settings"]["passive_checkpoint"] and
             (trial is None or type(trial) is str), "writer", "Invalid probe configuration")
     check_receipts(report, receipts)
-    overwritten = check_batches(report, batches, receipts)
+    capacity = CAPACITY if samples is None else storage.CAPACITY
+    overwritten = check_batches(report, batches, receipts, capacity)
     bins = windows(report, batches, receipts, overwritten)
-    return dict(schema="store-writer-probe-v1", run_id=report_sha256[:16], trial=trial,
+    data = dict(schema="store-writer-probe-v1", run_id=report_sha256[:16], trial=trial,
                 report_sha256=report_sha256, helper_sha256=digest(HELPER), probe_sha256=digest(Path(__file__)),
                 clock="Stopwatch.GetTimestamp", epoch_ns=report["epoch_ns"],
                 seed_ns=report["seed_ns"], frequency_hz=fixed.NS,
-                complete=report["complete"], capacity=CAPACITY, overwritten=overwritten,
+                complete=report["complete"], capacity=capacity, overwritten=overwritten,
                 total_batches=overwritten + len(batches), reasons=list(REASONS), window_ns=WINDOW,
                 batch_columns=list(Batch._fields), batches=batches,
                 receipt_columns=list(Receipt._fields), receipts=receipts, windows=bins)
+    if samples is not None:
+        data.update(schema="store-writer-probe-v2", storage=storage.validate(batches, samples))
+    return data
 
 
 def serialize(data):
@@ -354,12 +363,17 @@ def serialize(data):
 
 def verify(path, writer_path, args):
     report = json.loads(path.read_bytes())
-    with TemporaryDirectory(prefix="CSharpX writer replay ") as tmp:
-        fixed.verify(report, prepare(Path(tmp)), args.compiler, database_dir=args.database_dir)
     data = json.loads(writer_path.read_bytes())
+    traced = data["schema"] == "store-writer-probe-v2"
+    require(traced or not getattr(args, "trace_storage", False), "writer", "Missing storage trace")
+    with TemporaryDirectory(prefix="CSharpX writer replay ") as tmp:
+        fixed.verify(report, prepare(Path(tmp), traced), args.compiler, database_dir=args.database_dir)
     batches = list(map(Batch._make, data["batches"]))
     receipts = list(map(Receipt._make, data["receipts"]))
-    expected = sidecar(report, digest(path), args.run_id or data["trial"], batches, receipts)
+    samples = list(map(storage.Sample._make, data["storage"]["samples"])) if traced else None
+    expected = sidecar(report, digest(path), args.run_id or data["trial"], batches, receipts, samples)
+    if not traced and data["probe_sha256"] == LEGACY_PROBE:
+        expected["probe_sha256"] = LEGACY_PROBE
     require(serialize(data) == serialize(expected), "writer", "Incorrect source, report, clock or summary")
     if args.client_sidecar:
         import store_client_probe as client
@@ -382,7 +396,7 @@ def run(args, writer_path):
         import store_client_probe as client
     with TemporaryDirectory(prefix="CSharpX writer ") as tmp:
         work = Path(tmp).resolve()
-        args.project = prepare(work)
+        args.project = prepare(work, args.trace_storage)
         with backend.database_workspace(args.database_dir, work) as database:
             with client.capture() if args.client_sidecar else nullcontext() as recording:
                 fixed.measure(args, work, report, database)
@@ -390,15 +404,17 @@ def run(args, writer_path):
         fixed.verify(report, args.project, args.compiler, database_dir=args.database_dir)
         with args.output.open("xb") as output:
             output.write(serialize(report))
-        batches, receipts = decode((work / "writer-probe.bin").read_bytes(), report["epoch_ns"])
+        batches, receipts = decode((work / "writer-probe.bin").read_bytes(), report["epoch_ns"], args.trace_storage)
+        samples = (storage.decode((work / "storage-probe.bin").read_bytes(), report["epoch_ns"])
+                   if args.trace_storage else None)
     try:
-        data = sidecar(report, digest(args.output), args.run_id, batches, receipts)
+        data = sidecar(report, digest(args.output), args.run_id, batches, receipts, samples)
     except backend.Failure:
         # Keep the diagnostic integers even on a failed consistency check.
         # This file is deliberately ineligible for success replay.
         with writer_path.open("xb") as output:
             output.write(serialize(dict(schema="store-writer-rejected-v1", verified=False,
-                                        report_sha256=digest(args.output), batches=batches, receipts=receipts)))
+                                        report_sha256=digest(args.output), batches=batches, receipts=receipts, samples=samples)))
         raise
     with writer_path.open("xb") as output:
         output.write(serialize(data))
@@ -418,6 +434,8 @@ def main():
     parser.add_argument("--allow-drops", action="store_true", help="Accept an explicitly incomplete trial")
     parser.add_argument("--sqlite-tail", action="store_true", default=True,
                         help="Required for clock and count checks. Always enabled.")
+    parser.add_argument("--trace-storage", action="store_true",
+                        help="Retain every commit and time native SQLite xSync and xWrite calls")
     parser.add_argument("--client-sidecar", type=Path, help="Also capture or verify the optional client probe")
     defaults = dict(rate=1200, seconds=15, clients=32, slots=64, workers=4, backlog=1200)
     for name in defaults:

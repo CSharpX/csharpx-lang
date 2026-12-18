@@ -324,6 +324,11 @@ jobs:
                  --clients 8 --slots 16 --workers 4 --backlog 128 --client-sidecar target/probe.client.json)
           "${probe[@]}" --output target/probe.json
           "${probe[@]}" --verify target/probe.json
+          sync_probe=("$python" -B benchmarks/store_writer_probe.py --compiler "$compiler" --trace-storage
+                      --rate 64 --seconds 1 --clients 8 --slots 16 --workers 4 --backlog 128)
+          "${sync_probe[@]}" --output target/storage.json
+          "${sync_probe[@]}" --verify target/storage.json
+          "$python" -B benchmarks/store_phases.py target/storage.json --output target/storage-phases.json
           "$python" -B benchmarks/analyze_store_tail.py target/probe.json --output target/probe-tail.json
           "$python" -B benchmarks/store_phases.py target/probe.json --output target/probe-phases.json
       - name: Compare incremental builds with clean builds after every edit

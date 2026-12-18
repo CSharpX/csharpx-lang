@@ -21,6 +21,25 @@ def trace():
 
 
 class Phases(unittest.TestCase):
+    def test_storage_is_charged_to_commit_start_once(self):
+        data = trace()
+        data["storage"] = dict(samples=[
+            [b.commit_ns, b.committed_ns, 1, n, 0, 0, 0, 0, 2, 1, 0]
+            for n, b in enumerate(data["batches"], 1)
+        ])
+        t = phases.WriterTimeline(data, 1)
+        before = t.window(0, 27)["storage_by_commit_start"]
+        self.assertIsNone(before["slowest"])
+        self.assertEqual(before["wal_sync_calls"], 0)
+        first = t.window(27, 30)["storage_by_commit_start"]
+        self.assertEqual(first["wal_sync_ns"], 2)
+        self.assertEqual(first["remaining_ns"], 17)
+        self.assertEqual(t.window(30, 47)["storage_by_commit_start"]["commit_ns"], 0)
+        total = t.window(0, 170)["storage_by_commit_start"]
+        self.assertEqual((total["commit_ns"], total["wal_sync_ns"], total["write_ns"]), (40, 9, 3))
+        self.assertEqual(total["slowest"]["batch_id"], 2)
+        self.assertNotIn("storage_by_commit_start", phases.WriterTimeline(trace(), 1).window(0, 170))
+
     def test_disjoint_intersections_allocate_wait_once(self):
         t = phases.WriterTimeline(trace(), 1)
         w = t.window(11, 30)

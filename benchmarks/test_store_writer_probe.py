@@ -50,6 +50,28 @@ def example(warmups=16):
 
 
 class WriterProbeTests(unittest.TestCase):
+    def test_storage_trace_cross_checks_wal_sync_and_batch_identity(self):
+        report, batches, receipts = example()
+        raw = b"".join(struct.pack("=11q", EPOCH + b.commit_ns + 1, EPOCH + b.committed_ns - 1,
+                                   1, MS, 1, 100, 0, 0, 3, 200, 0) for b in batches)
+        samples = writer.storage.decode(raw, EPOCH)
+        with patch.object(writer, "CAPACITY", 2):
+            data = writer.sidecar(report, "a" * 64, None, batches, receipts, samples)
+        self.assertEqual(data["schema"], "store-writer-probe-v2")
+        self.assertEqual(data["overwritten"], 0)
+        self.assertEqual(data["storage"]["samples"][0].first_ns, batches[0].commit_ns + 1)
+        for bad in (b"", raw[1:]):
+            with self.assertRaises(backend.Failure):
+                writer.storage.decode(bad, EPOCH)
+        for invalid in (samples[1:], samples[::-1]):
+            with self.assertRaises(backend.Failure):
+                writer.storage.validate(batches, invalid)
+        for fields in (dict(first_ns=0), dict(last_ns=EPOCH), dict(write_ns=3*MS),
+                       dict(other_sync_ns=1), dict(wal_sync_calls=0, wal_sync_ns=0),
+                       dict(errors=1), dict(write_calls=-1), dict(db_sync_calls=True)):
+            with self.subTest(fields=fields), self.assertRaises(backend.Failure):
+                writer.storage.validate(batches, [samples[0]._replace(**fields), *samples[1:]])
+
     def test_probe_rejects_experimental_waits_before_collecting_evidence(self):
         # A retained suffix cannot reconstruct when steady waiting was armed.
         with TemporaryDirectory() as tmp:

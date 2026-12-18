@@ -27,6 +27,15 @@ three seconds have a null `worst_3s`. Warmup batches are excluded.
 Each entry in `phase_ns` sums the actual intersection with the window.
 For example, a COMMIT spanning two windows contributes time to both.
 
+For a [storage trace](writer.md#time-sqlite-file-calls), each window also
+reports `storage_by_commit_start`. This assigns the complete file call
+counts, durations and enclosing COMMIT to the window containing its start,
+exactly once. A call can extend beyond the window. `remaining_ns` is the
+COMMIT time outside recorded file calls. `slowest` identifies the longest
+COMMIT that started in the window and its own call breakdown. It is null
+when none started. To investigate a queue peak, check preceding windows
+for a call still running at the peak. Use `phase_ns` for time intersections.
+
 | Phase | Interval |
 | --- | --- |
 | `pre_begin` | First command through BEGIN, excluding the optional wait |

@@ -1,0 +1,50 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Threading.Channels;
+
+var account = new Account(17);
+var first = new Invoice(account, new[] { new Line("tea", 2, 125), new Line("rice", 1, 450) });
+var renamed = account with { Name = "Blue Market" };
+var second = new Invoice(renamed, new[] { new Line("tea", 3, 125) });
+var batch = new Batch<Invoice>(new[] { first, second });
+
+var channel = Channel.CreateBounded<string>(1);
+await channel.Writer.WriteAsync(JsonSerializer.Serialize(batch));
+channel.Writer.Complete();
+var received = JsonSerializer.Deserialize<Batch<Invoice>>(await channel.Reader.ReadAsync());
+var totals = new Dictionary<Account, int>();
+foreach (var invoice in received.Items)
+{
+    if (!totals.TryGetValue(invoice.Buyer, out var cents))
+        cents = 0;
+    foreach (var line in invoice.Lines)
+        cents = checked(cents + line.Subtotal);
+    totals[invoice.Buyer] = cents;
+}
+
+if (totals.Count != 1 || totals[account] != 1075 || renamed.Source != "local" ||
+    received.Items[0].Buyer.Source != "wire")
+    return 1;
+Console.WriteLine($"{received.Items.Length} invoices, {totals.Count} account, {totals[renamed]} cents.");
+return 0;
+
+public record Batch<T>(T[] Items);
+public record Invoice(Account Buyer, Line[] Lines);
+public readonly record struct Line(string Product, int Quantity, int UnitPrice)
+{
+    public int Subtotal => checked(Quantity * UnitPrice);
+}
+
+public sealed record Account(int Id, string Name)
+{
+    public readonly string Source = "wire";
+
+    public Account(int id) : this(id, "New account")
+    {
+        Source = "local";
+    }
+
+    public bool Equals(Account? other) => other != null && Id == other.Id;
+    public override int GetHashCode() => Id;
+}

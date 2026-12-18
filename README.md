@@ -196,6 +196,14 @@ target/release/csxx run examples/StockLedger --release -- --json 5
 {"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}
 ```
 
+[InvoiceJournal](examples/InvoiceJournal/README.md) groups nested invoice
+records by account ID across a rename. It uses a delegating constructor,
+a readonly field, custom equality and a JSON channel in the development build.
+
+```sh
+target/release/csxx run examples/InvoiceJournal --release
+```
+
 [RecordStress](examples/RecordStress/README.md) sends batches of generic
 records through a bounded channel as JSON. Four producers share the channel.
 A single reader checks the sequence for each store and recomputes every total.

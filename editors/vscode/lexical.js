@@ -22,7 +22,7 @@ const declarations = new RegExp(
     String.raw`\bdelegate\s+(?<result>${typeName}(?:\[\])?)\s+(?<delegate>${identifier})` +
     String.raw`(?<params>${generic})?\s*\((?<args>[^();{}]*)\)\s*;`, 'gu');
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
-const positional = new RegExp('^\\s*(' + identifier + ')(\\s*\\?)?\\s+(' + identifier + ')\\s*$', 'u');
+const positional = new RegExp(String.raw`^\s*(${typeName})(\s*\?)?(\s*\[\s*\](?:\s*\?)?)?\s+(${identifier})\s*$`, 'u');
 const typeParameter = new RegExp('^' + identifier + '$', 'u');
 const scalar = /^(?:bool|byte|int|uint|long|ulong|float|double|string)$/;
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
@@ -128,6 +128,39 @@ function initializer(code, start, parenthesized) {
     return code.slice(start).trim();
 }
 
+// Commas inside a closed generic argument list do not separate properties.
+// Keep whitespace for source offsets, including in unfinished declarations.
+function* positions(text) {
+    if (!text.trim()) return;
+    let start = 0, depth = 0;
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] === '<') depth++;
+        if (text[i] === '>') depth--;
+        if (!depth && text[i] === ',') {
+            yield text.slice(start, i);
+            start = i + 1;
+        }
+    }
+    yield text.slice(start);
+}
+
+// A record field declaration can initialize multiple fields. Arguments of
+// calls and collection expressions within initializers are not declarations.
+function followingFields(rows, symbol, code, next) {
+    const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)(?=\s*[,=;])/uy;
+    let depth = 0;
+    for (let i = next; i < code.length; i++) {
+        const char = code[i];
+        if (char === ';' || char === '}' && !depth) break;
+        if ('([{'.includes(char)) depth++;
+        if (')]}'.includes(char)) depth--;
+        if (depth || char !== ',') continue;
+        following.lastIndex = i;
+        const field = following.exec(code);
+        if (field) rows.push({ ...symbol, name: field[1], offset: following.lastIndex - field[1].length });
+    }
+}
+
 // Consume a whole positional header, even while it is being typed. A
 // parameter must never become a local in the next top-level statement.
 function recordDeclarations(rows, match, code, namespace, name, modifiers) {
@@ -149,16 +182,16 @@ function recordDeclarations(rows, match, code, namespace, name, modifiers) {
     const fields = [];
     const args = header.slice(open + 1, closed ? -1 : undefined);
     let start = match.index + open + 1;
-    for (const part of args.trim() ? args.split(',') : []) {
+    for (const part of positions(args)) {
         const pair = positional.exec(part);
         if (!pair) {
             if (closed) return;
             break;
         }
-        const [, base, nullable, id] = pair;
-        if ((!typeParams.includes(base) && !(nullable ? base === 'string' : scalar.test(base))) ||
+        const [, base, nullable, array, id] = pair;
+        if (base === 'void' || (nullable && scalar.test(base) && base !== 'string') ||
             typeParams.includes(id) || id === name) return;
-        const type = base + (nullable ? '?' : '');
+        const type = (base + (nullable || '') + (array || '')).replace(/\s/g, '');
         const offset = start + part.lastIndexOf(id);
         fields.push({ ...member, kind: 'property', name: id, type, setter, offset });
         start += part.length + 1;
@@ -170,15 +203,16 @@ function recordDeclarations(rows, match, code, namespace, name, modifiers) {
     if (!closed) return;
     const params = fields.map(({ name, type }) => ({ name, type }));
     rows.push({ ...member, kind: 'constructor', name, params });
-    if (struct && params.length) rows.push({ ...member, kind: 'constructor', name, params: [] });
+    const defaultCtor = struct && params.length ? rows.length : undefined;
+    if (defaultCtor !== undefined) rows.push({ ...member, kind: 'constructor', name, params: [] });
     const self = typeParams.length ? name + '<' + typeParams.join(', ') + '>' : name;
     rows.push({ ...member, kind: 'method', name: 'Equals', type: 'bool', params: [{ type: self, name: 'other' }] },
         { ...member, kind: 'method', name: 'GetHashCode', type: 'int', params: [] },
         { ...member, kind: 'method', name: 'ToString', type: 'string', params: [] });
-    const printer = rows.length - 1;
+    const generated = new Map([['Equals', rows.length - 3], ['GetHashCode', rows.length - 2], ['ToString', rows.length - 1]]);
     if (params.length) rows.push({ ...member, kind: 'method', name: 'Deconstruct', type: 'void',
         params: params.map(({ name, type }) => ({ name, type: 'out ' + type })) });
-    if (tail?.[1] === '{') return { ...owner, printer };
+    if (tail?.[1] === '{') return { ...owner, generated, defaultCtor };
 }
 
 function scan(source, offset, allowLiteral = false) {
@@ -318,9 +352,10 @@ function scan(source, offset, allowLiteral = false) {
                 method = { ...symbol, kind: constructor ? 'constructor' : 'method', dispatch,
                     async: /\basync\b/.test(modifiers), external: /\bextern\b/.test(modifiers), params: [] };
                 if (start <= offset) activeMethod = method;
-                if (owner.record && name === 'ToString' && dispatch === 'override') {
-                    rows[owner.printer] = method;
-                } else rows.push(method);
+                const generated = constructor && /^\(\s*\)/.test(code.slice(next))
+                    ? owner.defaultCtor : owner.generated?.get(name);
+                if (generated !== undefined) rows[generated] = method;
+                else rows.push(method);
             } else if (owner.record && (code.startsWith('=>', next) || code[next] === '{')) {
                 method = { ...symbol, kind: 'property', setter: 'readonly' };
                 if (start <= offset) activeMethod = method;
@@ -331,11 +366,16 @@ function scan(source, offset, allowLiteral = false) {
             } else {
                 symbol.kind = code[next] === '{' ? 'property' : 'field';
                 if (/\brequired\b/.test(modifiers)) symbol.required = true;
+                if (symbol.kind === 'field' && /\breadonly\b/.test(modifiers)) symbol.setter = 'constructor';
                 if (symbol.kind === 'property') {
                     const setter = /^\{\s*get\s*;\s*(init|set)\s*;/u.exec(code.slice(next))?.[1];
                     symbol.setter = setter === 'set' ? 'public' : setter;
                 }
                 rows.push(symbol);
+                if (owner.record && symbol.kind === 'field') {
+                    followingFields(rows, symbol, code, next);
+                    continue;
+                }
                 const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)/uy;
                 following.lastIndex = next;
                 let field;
@@ -376,7 +416,7 @@ function scan(source, offset, allowLiteral = false) {
         }
     }
     return { code, source, offset, imports: active.imports, namespace: active.namespace,
-        owner: enclosing?.name, instance: activeMethod?.instance, rows, locals };
+        owner: enclosing?.name, instance: activeMethod?.instance, activeMethod, rows, locals };
 }
 
 module.exports = { scan, maskSource };

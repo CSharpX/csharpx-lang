@@ -31,18 +31,34 @@ const library = declarationsByFile.filter(row => (row.owner || row.name) !== 'Me
 const jsonSerializer = library.find(row => row.namespace === 'System.Text.Json' && row.name === 'JsonSerializer');
 const jsonScalars = new Set(['bool', 'int', 'long', 'double', 'string', 'string?']);
 
-// A struct can have an extra parameterless constructor. Check the actual
-// public properties, including computed getters, after type substitution.
-function jsonContract(owner, args) {
-    const params = owner.row.typeParams;
-    if (args && args.length !== params.length) return false;
-    return owner.members.every(m => {
-        if (m.kind !== 'property' || m.access !== 'public' || !m.instance) return true;
-        // On an unconstrained parameter, T? remains int for T = int.
-        const parameter = params.indexOf(m.type.replace(/\?$/, ''));
-        if (parameter >= 0) return !args || jsonScalars.has(args[parameter]);
-        return jsonScalars.has(m.type);
-    });
+// Follow the public property graph after substitution. Ordinary fields,
+// constructor overloads and private computed getters are not JSON members.
+// Cache visited shapes, including recursive records, and bound generic growth
+// while a declaration is incomplete or inconsistent with its dependencies.
+function jsonContract(owner, args, index) {
+    const seen = new Set();
+    const free = args ? [] : owner.row.typeParams;
+    function check(current, parameters) {
+        if (!current?.row.record || !current.constructors.length ||
+            parameters.length !== current.row.typeParams.length) return false;
+        const key = qualify(current.row.namespace, current.row.name) + '<' + parameters.join(',') + '>';
+        if (seen.has(key)) return true;
+        if (seen.size >= 256 || key.length > 4096) return false;
+        seen.add(key);
+        return current.members.every(m => {
+            if (m.kind !== 'property' || m.access !== 'public' || !m.instance) return true;
+            const type = specialize(m.type, current.row.typeParams, parameters).replace(/\s/g, '');
+            const item = type.replace(/\[\]\??$/, '');
+            if (jsonScalars.has(item) || free.includes(item.replace(/\?$/, ''))) return true;
+            if (item.endsWith(']') || item.endsWith(']?')) return false;
+            const [name, nested] = splitType(item.replace(/\?$/, ''));
+            const child = index.types.get(qualify(current.row.namespace, name)) ||
+                index.types.get(name) || index.unique.get(name);
+            if (item.endsWith('?') && child?.row.kind === 'struct') return false;
+            return check(child, nested);
+        });
+    }
+    return check(owner, args || free);
 }
 
 function jsonWriter(label, symbol, type, full) {
@@ -242,14 +258,14 @@ function declarations(buffer, project) {
     // An unqualified return type from another file may use its own imports.
     // Resolve a short name across namespaces only when unambiguous.
     const unique = new Map(), jsonRecords = new Map();
-    for (const [full, type] of types) {
+    for (const type of types.values()) {
         const name = type.row.name;
         unique.set(name, unique.has(name) ? null : type);
-        // Match src/generics/json_records.rs. Only a complete positional
-        // header has a constructor, including an empty parameter list.
-        if (type.row.record && type.constructors.length && jsonContract(type)) jsonRecords.set(full, type);
     }
     const index = { rows: buffer.rows, types, namespaces, unique, jsonRecords };
+    for (const [full, type] of types) {
+        if (type.row.record && jsonContract(type, null, index)) jsonRecords.set(full, type);
+    }
     indexes.set(project, index);
     return index;
 }
@@ -283,7 +299,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (jsonRecords.has(full)) {
             if (item.endsWith('?') && target.row.kind === 'struct') return false;
             if (args.length && !/>\??$/.test(item)) return false;
-            return jsonContract(target, args);
+            return jsonContract(target, args, index);
         }
         if (array) return false;
         const [key, entry] = args.map(t => t.replace(/\?$/, ''));
@@ -434,7 +450,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 return { ...item(name, 'Constructor', signature), symbol: row, params, typeParams };
             });
         if (first && isByteOnly(owner.row)) first.validTypeArgs = args => byteArgs(args, buffer.namespace);
-        if (first && owner.row.record) first.validTypeArgs = args => args.length === owner.row.typeParams.length;
+        if (first && owner.row.record && !args.length) first.validTypeArgs = args => args.length === owner.row.typeParams.length;
         return first && { ...first, overloads };
     }
 
@@ -648,7 +664,15 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const implicit = entriesFor(type, '', buffer.instance ? undefined : false);
         for (const entry of implicit) insert(visible, entry);
         if (buffer.instance) {
-            visible.set('this', { ...item('this', 'Keyword', type), type, symbol: types.get(type)?.row });
+            const current = types.get(type);
+            const self = { ...item('this', 'Keyword', type), type, symbol: current?.row };
+            if (current?.row.record && buffer.activeMethod?.kind === 'constructor') {
+                const choices = current.constructors.filter(row => row !== buffer.activeMethod &&
+                    !(current.row.kind === 'struct' && !row.params.length && row.offset === current.row.offset
+                        && current.members.some(m => m.name === 'Deconstruct')));
+                self.initializer = constructor({ ...current, constructors: choices }, current.row.typeParams);
+            }
+            visible.set('this', self);
             if (base) {
                 visible.set('base', { ...item('base', 'Keyword', base.type), type: base.type, symbol: base.owner.row,
                     throughBase: true, initializer: constructor(base.owner, base.args, true) });
@@ -841,12 +865,15 @@ function initializerProperties(left, buffer, project) {
     const member = property || members.find(entry => ['field', 'property'].includes(entry.symbol?.kind))?.symbol;
     if (!member) return;
     const type = declarations(buffer, project).types.get(qualify(member.namespace, member.owner))?.row;
-    if (type?.kind === 'struct' && (type.record || !/^System(?:\.|$)/.test(type.namespace))) {
-        const kind = type.record ? 'property' : 'field';
-        return members.filter(({ symbol, label }) => symbol?.kind === kind &&
-            (!type.record || symbol.setter === 'init' || symbol.setter === 'public') && !assigned.has(label));
+    if (type?.record) {
+        return members.filter(({ symbol, label }) => !assigned.has(label) &&
+            ((symbol?.kind === 'property' && ['init', 'public'].includes(symbol.setter)) ||
+                (symbol?.kind === 'field' && symbol.setter !== 'constructor')));
     }
-    if (!property || (copy && !type?.record)) return;
+    if (type?.kind === 'struct' && !/^System(?:\.|$)/.test(type.namespace)) {
+        return members.filter(({ symbol, label }) => symbol?.kind === 'field' && !assigned.has(label));
+    }
+    if (!property || copy) return;
     return members.filter(({ symbol, label }) => !assigned.has(label) &&
         (symbol?.setter === 'init' || (!copy && (symbol?.setter === 'public' || symbol?.kind === 'field'))));
 }
@@ -873,8 +900,8 @@ function lookup(buffer, offset, project, exact) {
     if (exact) {
         const tail = /^[@\p{L}\p{N}_]*/u.exec(buffer.code.slice(offset))[0];
         const name = word + tail;
-        if (name === 'base' && /^\s*\(/.test(buffer.code.slice(offset + tail.length))) {
-            const init = entries.find(entry => entry.throughBase)?.initializer;
+        if ((name === 'base' || name === 'this') && /^\s*\(/.test(buffer.code.slice(offset + tail.length))) {
+            const init = entries.find(entry => entry.label === name)?.initializer;
             if (init) return [init];
         }
         return entries.filter(entry => entry.label === name);

@@ -1,5 +1,19 @@
 {
   "scopeName": "source.csharpx",
+  "repository": {
+    "record-type-arguments": {
+      "begin": "<",
+      "end": ">|(?=[);{}])",
+      "patterns": [
+        { "include": "source.cs#comment" },
+        { "include": "#record-type-arguments" },
+        { "include": "source.cs#type-builtin" },
+        { "include": "source.cs#type-nullable-suffix" },
+        { "include": "source.cs#punctuation-comma" },
+        { "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*", "name": "entity.name.type.parameter.cs" }
+      ]
+    }
+  },
   "patterns": [
     {
       "begin": "(?<![.@\\p{L}\\p{N}_])(record)\\s+(?:(?:(class)\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_]*)|(struct)\\s+(@?[\\p{L}_][\\p{L}\\p{N}_]*))\\s*(?:<\\s*@?[\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*,\\s*@?[\\p{L}_][\\p{L}\\p{N}_]*)*\\s*>\\s*)?(\\()",
@@ -18,8 +32,9 @@
         { "include": "source.cs#type-builtin" },
         { "include": "source.cs#type-nullable-suffix" },
         { "include": "source.cs#punctuation-comma" },
+        { "include": "#record-type-arguments" },
         {
-          "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\??\\s+@?[\\p{L}_])",
+          "match": "@?[\\p{L}_][\\p{L}\\p{N}_]*(?=\\s*\\??(?:\\s+@?[\\p{L}_]|\\s*[.<\\[]))",
           "name": "entity.name.type.parameter.cs"
         },
         {

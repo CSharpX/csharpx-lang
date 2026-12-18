@@ -251,6 +251,56 @@ test('generic record struct members keep annotations, access and overload naviga
     assert.equal(definition(source, source.indexOf('this.Value') + 6).offset, source.indexOf('Value'));
 });
 
+test('record fields, constructor delegation and equality use source declarations', () => {
+    for (const form of ['record', 'record struct']) {
+        const source = form + ' Row<T>(T Value) { ' +
+            'public int Fee = Add(1, 2), Tax = 2; public readonly int Amount; private int secret; ' +
+            'public Row() : this(default) {} public Row(T value, int amount) : this(value) { Amount = amount; } ' +
+            'public bool Equals(Row<T> rhs) => Amount == rhs.Amount; ' +
+            'public override int GetHashCode() => Amount; ' +
+            'private static int Add(int x, int y) => x + y; } var r = new Row<string>("a"); ';
+        const hints = source + 'new Row<string>(';
+        assert.deepEqual(signatureHelp(hints, hints.length).signatures.map(s => s.label),
+            ['Row<string>(string Value)', 'Row<string>()', 'Row<string>(string value, int amount)']);
+        const delegate = source.indexOf('this(value)');
+        assert.deepEqual(signatureHelp(source, delegate + 5).signatures.map(s => s.label),
+            ['Row<T>(T Value)', 'Row<T>()']);
+        assert.equal(definition(source, delegate + 1).offset, source.indexOf('Row<T>'));
+        assert.deepEqual(labels(source + 'r with { '), ['Value', 'Fee', 'Tax']);
+        assert.deepEqual(labels(source + 'new Row<int>(1) { Fee = 1, '), ['Value', 'Tax']);
+        assert.deepEqual(labels(source + 'r.sec'), []);
+        assert.deepEqual(labels(source + 'r.Am'), ['Amount']);
+        for (const name of ['Tax', 'Fee', 'Equals', 'GetHashCode']) {
+            const use = source + 'r.' + name;
+            assert.equal(definition(use, use.length).offset, source.indexOf(name), name);
+        }
+        const call = source + 'r.Equals(';
+        assert.deepEqual(signatureHelp(call, call.length).signatures.map(s => s.label),
+            ['bool Equals(Row<string> rhs)']);
+        const unpack = source + 'r.Deconstruct(';
+        assert.equal(signatureHelp(unpack, unpack.length).signatures[0].label, 'void Deconstruct(out string Value)');
+    }
+});
+
+test('nested JSON contracts follow record and array properties and exclude stored fields', () => {
+    const source = 'using System.Text.Json; record Row<T>(T Value); record Pair<K, V>(K Key, V Value); ' +
+        'record Page<T>(Pair<T, string>[] Items, Row<string> Info, int[] Codes) { public float Score; } ' +
+        'record Chain(int Id, Chain? Next); record Bad(Page<byte> Unsupported); record Hidden(float Value); ' +
+        'record Outer(Hidden[] Invalid); ';
+    const json = source + 'JsonSerializer.Deserialize<';
+    const targets = labels(json);
+    for (const name of ['Page', 'Pair', 'Row', 'Chain']) assert.ok(targets.includes(name), name);
+    for (const name of ['Bad', 'Outer', 'Hidden']) assert.ok(!targets.includes(name), name);
+    const good = json + 'Page<int>>(text)';
+    assert.deepEqual(labels(good + '.Items[0].Value.'), stringMembers);
+    assert.deepEqual(labels(good + '.Info.Value.'), stringMembers);
+    assert.deepEqual(labels(good + '.Codes.'), arrayMembers);
+    const bad = json + 'Page<float>>(text)';
+    assert.equal(signatureHelp(bad, bad.length - 1), null);
+    const item = source + 'Page<string> p; p.Items';
+    assert.equal(definition(item, item.length).offset, source.indexOf('Items'));
+});
+
 test('record remains contextual and incomplete positional headers do not leak locals', () => {
     for (const word of ['record', 'with', 'init', 'required']) {
         assert.ok(labels(word).includes(word));
@@ -263,7 +313,9 @@ test('record remains contextual and incomplete positional headers do not leak lo
     assert.equal(hover(named, named.length), 'string Item.record');
     assert.deepEqual(labels('record Item(string Ghost); Ghos'), []);
     assert.deepEqual(labels('string note = "record Ghost(int X);"; /* record Gone(); */ new Gh'), []);
-    for (const invalid of ['record struct Bad<T>(U X);', 'record struct Bad<T, T>(T X);',
+    // A non-parameter name can denote a record declared later or in another file.
+    assert.deepEqual(labels('record Box<T>(U Item); record U(string Name); Box<int> b; b.Item.Na'), ['Name']);
+    for (const invalid of ['record struct Bad<T>(T[,] X);', 'record struct Bad<T, T>(T X);',
         'record struct Bad(int X) : IFoo;', 'sealed record struct Bad(int X);',
         'record Bad<T>(T T);', 'record Bad(int? X);',
         'record Bad(int X = 1);', 'class Outer { record Bad(int X); }']) {
@@ -290,6 +342,14 @@ test('the TextMate record pattern distinguishes declarations from ordinary ident
     assert.deepEqual(header.exec('record struct Point<T>(').slice(4), ['struct', 'Point', '(']);
     assert.equal(header.exec('record class Pair<Key, Value>(')[3], 'Pair');
     assert.equal(rule.beginCaptures[5].name, 'entity.name.type.struct.cs');
+    const type = new RegExp(rule.patterns.find(p => p.name === 'entity.name.type.parameter.cs').match, 'u');
+    for (const named of ['Pair<T, string>[] Rows', 'Pair[] Items', 'Pair?[] More', 'Pair.Nested Value']) {
+        assert.equal(type.exec(named)[0], 'Pair');
+    }
+    assert.ok(rule.patterns.some(p => p.include === '#record-type-arguments'));
+    const nested = grammar.repository['record-type-arguments'];
+    assert.ok(nested.patterns.some(p => p.include === '#record-type-arguments'));
+    assert.ok(new RegExp(nested.end).test(')'));
     for (const value of ['var record = 1;', 'record.Read(', 'record(', '@record Note(', 'struct Point(']) {
         assert.equal(header.test(value), false);
     }
@@ -1611,6 +1671,41 @@ test('ref and out parameters retain the declared signature and infer out variabl
 });
 
 if (process.env.CSXX_TEST_COMPILER) {
+    test('record storage keeps source locations and constructor signatures across saved and dirty files', async t => {
+        const root = await workspace(t);
+        const file = path.join(root, 'Program.csxx');
+        const schema = path.join(root, 'Rows.csxx');
+        const declaration = 'namespace Api;\r\npublic record struct Row<T>(T Value) {\r\n' +
+            '    /* 🌎 */ public int Tag;\r\n    public readonly int Revision = 2;\r\n' +
+            '    public Row(T item, int tag) : this(item) { Tag = tag; }\r\n' +
+            '    public bool Equals(Row<T> other) => Tag == other.Tag;\r\n' +
+            '    public override int GetHashCode() => Tag;\r\n}';
+        await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+        await fs.writeFile(file, '');
+        await fs.writeFile(schema, declaration);
+        const symbols = new ProjectSymbols();
+        t.after(() => symbols.dispose());
+        const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+        for (const field of ['Tag', 'Count']) {
+            const text = declaration.replaceAll('Tag', field);
+            const docs = new Map();
+            if (field === 'Count') docs.set(schema, new Snapshot(schema, text, 2, true));
+            const rows = await symbols.read(file, root, compiler, docs);
+            const source = 'using Api; var row = new Row<string>("hello", 3); row.';
+            const init = source.slice(0, -1) + ' with { ';
+            assert.deepEqual(complete(init, init.length, rows).map(entry => entry.label), ['Value', field]);
+            const call = source.indexOf('"hello"');
+            assert.deepEqual(signatureHelp(source, call, rows).signatures.map(s => s.label),
+                ['Row<string>(string Value)', 'Row<string>()', 'Row<string>(string item, int tag)']);
+            for (const [label, line] of [[field, 2], ['Revision', 3], ['Equals', 5], ['GetHashCode', 6]]) {
+                const symbol = definition(source + label, source.length, rows);
+                const target = await location(symbol, source + label, file, docs);
+                assert.equal(target.file, schema);
+                assert.deepEqual(target.range.start, { line, character: text.split('\n')[line].indexOf(label) });
+            }
+        }
+    });
+
     test('generic record member navigation follows saved and unsaved sibling files', async t => {
         const root = await workspace(t);
         const file = path.join(root, 'Program.csxx');

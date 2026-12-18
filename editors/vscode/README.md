@@ -190,10 +190,31 @@ Inside `first with {`, the editor offers `Value` and `Revision`. Calculated
 properties have no setter. An explicit `ToString()` override has its own
 navigation target.
 
-The scanner recognizes numeric, Boolean, `string`, `string?` and type parameter
-properties. Use explicit constructor names and type arguments for the most
-accurate suggestions. Run `csxx check` for generic constraints, unsupported
-property types and invalid assignments.
+Try a delegating constructor and a stored field in a separate file.
+
+```csharp
+var item = new Line("tea");
+var copy = item with { Count = 3, Fee = 5 };
+System.Console.WriteLine(copy.ToString());
+
+public record Line(string Product, int Count)
+{
+    public readonly int Initial = Count;
+    public int Fee;
+    public Line(string product) : this(product, 1) { Fee = 2; }
+}
+```
+
+Signature Help shows both overloads at `new Line(` and the positional
+constructor at `: this(`. In `item with {`, completion offers `Product`,
+`Count` and `Fee`. The readonly field `Initial` retains its original value.
+**F12** opens the source declaration for a field or a custom `Equals`,
+`GetHashCode` or `ToString` method.
+
+The scanner accepts named types and one-dimensional arrays in positional
+headers. Use explicit constructor names and type arguments for the most
+accurate suggestions. Run `csxx check` to verify type names, constraints,
+constructor chains and assignments.
 
 ### Find required members
 
@@ -275,10 +296,11 @@ record TaskReport(string project, int completed, int total);
 ```
 
 This prints `CSharpX` and `True`. Try `JsonSerializer.Deserialize<` for
-supported types or `copy.` for the original member names. A positional
-record class qualifies when every property is `bool`, `int`, `long`, `double`,
-`string` or `string?`. Record structs, arrays of records, nested records
-and serializer options are outside this subset.
+supported types or `copy.` for the original member names. Completion follows
+nested positional records, record structs and one-dimensional arrays.
+Supported JSON leaves are `bool`, `int`, `long`, `double`, `string` and
+`string?`. Public computed getters participate in serialization. Stored
+fields stay outside the JSON contract. Serializer options are unsupported.
 
 ### Compose file tasks
 

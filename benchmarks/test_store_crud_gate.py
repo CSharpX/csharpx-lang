@@ -68,8 +68,8 @@ class CrudGate(unittest.TestCase):
         self.out = Path(tmp.name) / "verdict.json"
         self.paths = [Path(tmp.name) / f"paired-{n}.json" for n in (8, 32)]
 
-    def invoke(self):
-        argv = ["store_crud_gate.py", "--baseline", str(compare.ROOT), "--compiler", __file__,
+    def invoke(self, *flags, baseline=compare.ROOT):
+        argv = ["store_crud_gate.py", "--baseline", str(baseline), "--compiler", __file__, *flags,
                 "--verdict", str(self.out), *map(str, self.paths)]
         with patch.object(sys, "argv", argv), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             gate.main()
@@ -107,6 +107,37 @@ class CrudGate(unittest.TestCase):
         report = dict(variants=dict(baseline=arm(2.0, 2.0), candidate=arm(2.3, 1.0)))
         failures = [(m["group"], m["metric"]) for m in gate.metrics(report) if not m["passed"]]
         self.assertEqual(failures, [("GET", "p999_ms")])
+
+    def test_windows_gate_requires_a_selected_drive_and_distinct_sources(self):
+        baseline = self.out.parent / "baseline"
+        for name, path in compare.files(compare.ROOT).items():
+            copy = baseline / "examples" / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_bytes(path.read_bytes() + (b"\n" if name == "StoreApi/Notes.csxx" else b""))
+        sources = {k: compare.digest(p) for k, p in compare.files(baseline).items()}
+        for path, clients in zip(self.paths, (8, 32)):
+            report = fixture(clients, 1_000_000)
+            report["platform"] = "Windows-test"
+            if clients == 8:
+                gate.verify(report, clients, compare.ROOT, None, None)  # General replay allows A/A.
+                with self.assertRaisesRegex(ValueError, "distinct StoreApi"):
+                    gate.verify(report, clients, compare.ROOT, None, None, windows_volume=True)
+            report["variants"]["baseline"]["sources_sha256"] = sources
+            path.write_text(json.dumps(report), encoding="utf-8")
+        for change in (dict(platform="Linux"), dict(database_location=dict(custom=False, drive="D:")),
+                       dict(database_location=dict(custom=True, drive=""))):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Windows volume"):
+                gate.verify({**report, **change}, clients, baseline, None, None, windows_volume=True)
+        self.invoke("--windows-volume", baseline=baseline)
+        verdict = json.loads(self.out.read_bytes())
+        self.assertTrue(verdict["windows_volume_required"] and verdict["passed"])
+
+    def test_boolean_sql_schema_is_not_version_one(self):
+        report = fixture(8, 1_000_000)
+        sample = report["variants"]["candidate"]["samples"][0]
+        sample["sqlite_tail"]["raw"]["sql"]["schema"] = True
+        with self.assertRaisesRegex(ValueError, "integer SQLite trace schema"):
+            gate.verify(report, 8, compare.ROOT, None, None)
 
     def test_protocol_rejects_omitted_duplicate_and_changed_data(self):
         for body in ('{"clients":8,"clients":32}', '{}', '{"error":"database"}'):

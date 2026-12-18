@@ -1,0 +1,76 @@
+// Only the writer observes and changes this state. Measure completed appends,
+// independently of the duration of any one COMMIT.
+internal sealed class RateWindow
+{
+    private bool mixed;
+    private long epoch;
+    private int writes;
+    private bool active;
+    private long busyUntil;
+    private int cooldown;
+
+    internal void Reset()
+    {
+        epoch = 0;
+        writes = 0;
+        active = false;
+        busyUntil = 0;
+    }
+
+    internal void Conditional()
+    {
+        // Keep all subsequent writes on the immediate drain path.
+        mixed = true;
+    }
+
+    internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
+    {
+        if (mixed) return false;
+        if (cooldown > 0)
+        {
+            cooldown--;
+            return false;
+        }
+        if (!active || now >= busyUntil) return false;
+        int ready = 1 + commands.Count / 3;
+        if (ready >= 7 || ready >= capacity) return false;
+        // Never consume a second command before the first statement succeeds.
+        if (commands.TryPeek(out var next) && next != null)
+        {
+            Conditional();
+            return false;
+        }
+        return true;
+    }
+
+    internal void Committed(long start, long end, int count)
+    {
+        if (mixed) return;
+        if (count >= 16 || end - start >= Stopwatch.Frequency / 20)
+        {
+            Reset();
+            return;
+        }
+        busyUntil = end + 4 * Stopwatch.Frequency / 1000;
+        long elapsed = end - epoch;
+        if (epoch == 0 || elapsed >= Stopwatch.Frequency / 10)
+        {
+            epoch = end;
+            writes = 0;
+            active = false;
+            return;
+        }
+        writes += count;
+        if (elapsed >= Stopwatch.Frequency / 25)
+        {
+            active = writes * Stopwatch.Frequency >= 900 * elapsed;
+            epoch = end;
+            writes = 0;
+        }
+    }
+
+    internal void Waited(long elapsed, bool accepted)
+    {
+        if (!accepted || elapsed >= 8 * Stopwatch.Frequency / 1000) cooldown = 64;
+    }
+}

@@ -8,6 +8,8 @@ table. It does not measure updates, deletes or a mixed backend workload.
 
 ## Diagnose a slow trial
 
+- [Count WAL syncs for an alternative writer](sync-counts.md) on a
+  separate instrumented run. Keep these reports out of the latency gate.
 - [Run the append-window comparison](append-window/README.md) on a private
   Windows volume, then [replay both periods](paired.md) with per-trial
   latency, queue and recovery checks.

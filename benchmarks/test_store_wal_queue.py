@@ -246,6 +246,22 @@ class ReplayTests(unittest.TestCase):
                 self.sidecar.write_bytes(writer.serialize(data))
                 self.rejected()
 
+    def test_reject_rehashed_invalid_schema_or_missing_identity(self):
+        raw = self.path.read_bytes()
+        data = json.loads(self.sidecar.read_bytes())
+        for key in ("schema", "sqlite_trace", "compiler", "platform", "python"):
+            with self.subTest(key=key):
+                report = json.loads(raw)
+                if key == "sqlite_trace":
+                    report[key]["schema"] = True
+                else:
+                    report[key] = True if key == "schema" else ""
+                self.path.write_bytes(writer.serialize(report))
+                data["report_sha256"] = writer.digest(self.path)
+                data["run_id"] = data["report_sha256"][:16]
+                self.sidecar.write_bytes(writer.serialize(data))
+                self.rejected()
+
     def test_duplicate_field_rejected_even_if_last_value_is_valid(self):
         self.sidecar.write_bytes(b'{"overwritten":42,' + self.sidecar.read_bytes()[1:])
         self.rejected()

@@ -44,7 +44,11 @@ Use `python` on Windows. On the original host add `--database-dir PATH`
 to compare the redacted placement with that directory. The replay checks
 the recorded drive, relative event sequences, chronological intervals,
 source and driver hashes, scheduling, acknowledgments, SQLite counters,
-and trace overlap. Each trial records its binary digest separately as
+and trace overlap. Copies of the same relative due, release, issue and
+completion times are rejected even if the clock origin or client and note
+IDs change. Concurrent requests may finish out of order. A reply with a
+larger note ID cannot precede the issue of a smaller ID on the serial
+writer. Each trial records its binary digest separately as
 fresh builds can embed different timestamps.
 
 - **Exit 0** means both periods met the fixed-arrival criteria. Every
@@ -69,3 +73,11 @@ Recorded metadata cannot authenticate a physical disk, prove the
 independence of the two periods or reconstruct the original database.
 Keep separate evidence for [mixed CRUD](../store_crud_gate.py), GC,
 resource limits, recovery and durability before making release claims.
+
+For the mixed CRUD comparison, pass `--windows-volume` to
+`store_crud_gate.py` with the original baseline root and both paired
+reports. This requires Windows metadata, a custom database location with
+a drive letter and distinct StoreApi sources without the writer probe.
+The verdict records `windows_volume_required`. Omit the flag for A/A
+noise checks or general cross-platform replay. Neither mode identifies
+the physical device from a drive letter.

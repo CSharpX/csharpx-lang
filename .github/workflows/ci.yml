@@ -183,6 +183,10 @@ jobs:
           "$python" -B benchmarks/test_store_client_probe.py
           "$python" -B benchmarks/test_store_writer_probe.py
           "$python" -B benchmarks/test_store_wal_queue.py
+          "$python" -B benchmarks/test_store_sync_counts.py
+          sync_probe=("$python" -B benchmarks/store_sync_counts.py --compiler "$compiler" --rate 64 --seconds 1)
+          "${sync_probe[@]}" --output target/store-sync-counts.json
+          "${sync_probe[@]}" --verify target/store-sync-counts.json
           "$python" -B benchmarks/test_store_paired_arrivals.py
           "$python" -B benchmarks/store-arrivals/append-window/test_stage.py --compiler "$compiler"
           "$python" -B benchmarks/test_store_volume_overlap.py

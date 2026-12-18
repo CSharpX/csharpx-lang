@@ -19,7 +19,7 @@ SHARED = ("compiler", "compiler_sha256", "platform", "python", "database_locatio
 LIMIT_PERCENT = 10
 
 
-def verify(report, clients, baseline, compiler, database_dir):
+def verify(report, clients, baseline, compiler, database_dir, *, windows_volume=False):
     slots, records = PLAN[clients]
     expected = compare.settings(clients, 4, slots, records, 12, 2, sqlite_tail=True)
     fields = {"variants", "order", "sqlite_order", "paired_p99_ms", "paired_p999_ms"}
@@ -29,6 +29,14 @@ def verify(report, clients, baseline, compiler, database_dir):
     check(all(isinstance(report[key], str) and report[key].strip()
               for key in ("compiler", "platform", "python")), "Missing run identity")
     compare.verify(report, baseline, compiler, database_dir=database_dir)
+    if windows_volume:
+        location = report["database_location"]
+        check(report["platform"].startswith("Windows-") and location["custom"] and location["drive"],
+              "Expected a selected Windows volume")
+        a, b = (report["variants"][name]["sources_sha256"] for name in compare.VARIANTS)
+        check(a != b, "A and B must identify distinct StoreApi sources")
+        check("StoreApi/WriterProbe.csxx" not in a and "StoreApi/WriterProbe.csxx" not in b,
+              "Writer probes are diagnostic only")
 
     # Schema 3 stores the samples by variant. Cross-check the alternating
     # order against the actual trace timestamps, including each warmup.
@@ -38,6 +46,7 @@ def verify(report, clients, baseline, compiler, database_dir):
         for name in order:
             sample = report["variants"][name]["samples"][i]
             trace = sample["sqlite_tail"]["raw"]
+            check(type(trace["sql"]["schema"]) is int, "Expected an integer SQLite trace schema")
             lo, hi = trace["warmup_ns"]
             check(end < lo < hi <= trace["start_ns"], "Repeated, overlapping or out-of-order CRUD trial")
             if start is None:
@@ -72,13 +81,13 @@ def metrics(report):
     return rows
 
 
-def evaluate(paths, baseline, compiler=None, database_dir=None):
+def evaluate(paths, baseline, compiler=None, database_dir=None, *, windows_volume=False):
     runs = []
     identity = None
     for clients, path in zip(PLAN, paths, strict=True):
         data = path.read_bytes()
         report = json.loads(data, object_pairs_hook=unique_fields)
-        start, end = verify(report, clients, baseline, compiler, database_dir)
+        start, end = verify(report, clients, baseline, compiler, database_dir, windows_volume=windows_volume)
         variants = report["variants"]
         meta = {key: report[key] for key in SHARED}
         meta["sources_sha256"] = {name: v["sources_sha256"] for name, v in variants.items()}
@@ -94,6 +103,7 @@ def evaluate(paths, baseline, compiler=None, database_dir=None):
                          binary_sha256={name: v["binary_sha256"] for name, v in variants.items()},
                          metrics=metrics(report)))
     return dict(schema="store-crud-gate-v1", max_regression_percent=LIMIT_PERCENT,
+                windows_volume_required=windows_volume,
                 passed=all(m["passed"] for r in runs for m in r["metrics"]),
                 identity=identity, reports=runs)
 
@@ -103,12 +113,15 @@ def main():
     parser.add_argument("--baseline", required=True, type=Path, help="Original baseline source root")
     parser.add_argument("--compiler", type=Path, help="Also check the compiler file against both reports")
     parser.add_argument("--database-dir", type=Path, help="Also check recorded placement on the source host")
+    parser.add_argument("--windows-volume", action="store_true",
+                        help="Require a selected Windows drive and distinct uninstrumented StoreApi sources")
     parser.add_argument("--verdict", type=Path, help="New JSON file, also written for a measured regression")
     parser.add_argument("paired_8", type=Path)
     parser.add_argument("paired_32", type=Path)
     args = parser.parse_args()
     try:
-        result = evaluate([args.paired_8, args.paired_32], args.baseline, args.compiler, args.database_dir)
+        result = evaluate([args.paired_8, args.paired_32], args.baseline, args.compiler, args.database_dir,
+                          windows_volume=args.windows_volume)
         if args.verdict:
             with args.verdict.open("x", encoding="utf-8") as f:
                 json.dump(result, f, allow_nan=False, indent=2)

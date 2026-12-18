@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import sys
 
-from analyze_store_tail import MS, Timeline, check
+from analyze_store_tail import MS, Timeline, check, validate
 import store_writer_probe as writer
 
 
@@ -133,6 +133,9 @@ def replay(args):
           sha256(writer.serialize(report)).hexdigest() == report_hash and
           sha256(writer.serialize(data)).hexdigest() == writer_hash,
           "Failed, changed or noncanonical writer capture")
+    # A matching digest alone permits a re-encoded report with e.g. true
+    # for schema 1. Recompute the same strict evidence as the latency gate.
+    validate(report)
     result = analyze(report, data, args.threshold_ms * MS, args.context_ms * MS)
     result["writer_sha256"] = writer_hash
     return result

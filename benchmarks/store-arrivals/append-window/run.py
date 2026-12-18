@@ -13,11 +13,11 @@ from store_paired_arrivals import plan
 from store_crud_gate import PLAN
 
 
-def prepare(work):
+def prepare(work, rate_window=False):
     work.mkdir()
     (work / "data").mkdir()
-    candidate = work / "B"
-    project = stage.stage(candidate)
+    candidate = work / ("C" if rate_window else "B")
+    project = stage.stage(candidate, rate_window)
     for folder, scripts in (
         ("benchmarks", ("store_arrivals", "store_compare", "store_api", "backend_soak",
                         "store_crud_gate", "store_paired_arrivals", "analyze_store_tail",
@@ -32,14 +32,18 @@ def prepare(work):
     shutil.copytree(candidate, baseline)
     original = stage.ROOT / "examples/StoreApi/Notes.csxx"
     raw = original.read_bytes()
-    if stage.variant(raw.decode().replace("\r\n", "\n")).encode() != (project / original.name).read_bytes():
+    expected = stage.variant(raw.decode().replace("\r\n", "\n"), rate_window)
+    if expected.encode() != (project / original.name).read_bytes():
         raise ValueError("StoreApi changed during staging")
     (baseline / "examples/StoreApi/Notes.csxx").write_bytes(raw)
     return baseline, candidate
 
 
-def collect(work, compiler, smoke):
-    a, b = prepare(work)
+def collect(work, compiler, smoke, rate_window=False):
+    a, b = prepare(work, rate_window)
+    # Report names and replay always use B for the selected candidate.
+    arms = {"A": a, "B": b}
+    print(f"Candidate arm B uses policy {b.name}", flush=True)
     shared = ["--compiler", compiler, "--database-dir", work / "data"]
 
     def measure(root, script, path, *options):
@@ -54,7 +58,7 @@ def collect(work, compiler, smoke):
         fixed = work / f"fixed-{period}"
         fixed.mkdir()
         for filename, arm, rate in list(plan(period))[:2 if smoke else None]:
-            measure(work / arm, "store_arrivals.py", fixed / filename, "--clients", 32, "--slots", 64,
+            measure(arms[arm], "store_arrivals.py", fixed / filename, "--clients", 32, "--slots", 64,
                     "--rate", rate, "--backlog", rate, "--seconds", 2 if smoke else 120, "--sqlite-tail")
         mixed = work / f"mixed-{period}"
         mixed.mkdir()
@@ -74,6 +78,7 @@ def collect(work, compiler, smoke):
         mixed = work / f"mixed-{period}"
         verdicts.append(subprocess.call([
             sys.executable, "-B", b / "benchmarks/store_crud_gate.py", *shared, "--baseline", a,
+            "--windows-volume",
             "--verdict", work / f"crud-{period}.json", mixed / "paired-8.json", mixed / "paired-32.json"]))
     verdicts.append(subprocess.call([
         sys.executable, "-B", b / "benchmarks/store_paired_arrivals.py", *shared,
@@ -87,7 +92,9 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path, help="New directory under an existing private test directory")
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--rate-window", action="store_true", help="Compare A with rate-sensitive policy C")
     args = parser.parse_args()
     if not args.smoke and sys.platform != "win32":
         parser.error("The fixed-arrival decision requires a Windows volume. Use --smoke on other hosts.")
-    raise SystemExit(collect(args.work.resolve(), args.compiler.resolve(strict=True), args.smoke))
+    raise SystemExit(collect(args.work.resolve(), args.compiler.resolve(strict=True), args.smoke,
+                             args.rate_window))

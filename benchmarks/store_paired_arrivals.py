@@ -23,6 +23,15 @@ def plan(period):
         yield f"{index:02}-{arm}-{rate}.json", arm, rate
 
 
+def check_writer_order(rows):
+    # The single writer allocates IDs in order. Replies can race, but every
+    # smaller ID must have been issued by the time a larger one is observed.
+    latest_issue = 0
+    for row in sorted((r for r in rows if r[5] == "ok"), key=lambda r: r[6]):
+        check(latest_issue <= row[3], "Acknowledgment order contradicts serial note IDs")
+        latest_issue = max(latest_issue, row[2])
+
+
 def read_trial(path, project, compiler, database_dir, rate, candidate):
     with path.open("rb") as stream:
         raw = stream.read(64 * 1024 * 1024 + 1)
@@ -31,6 +40,7 @@ def read_trial(path, project, compiler, database_dir, rate, candidate):
     check(tail.matches(report["settings"], dict(tail.TARGET, rate=rate, backlog=rate)),
           f"Unexpected protocol for {path.name}")
     fixed.verify(report, project, compiler, database_dir=database_dir)
+    check_writer_order(report["rows"])
     check(report["runner_sha256"] == fixed.digest(Path(fixed.__file__)), "Use the current arrival driver")
     location = report["database_location"]
     check(report["platform"].startswith("Windows-") and location["custom"] and location["drive"],
@@ -85,9 +95,11 @@ def evaluate(periods, baseline, candidate, compiler, database_dir=None):
             name = f"P{period}/{filename}"
             check(last_end < trial["start_ns"], f"Repeated, reordered or overlapping trial {name}")
             last_end = trial["end_ns"]
-            # Raw rows are already relative to the epoch. A reserialized copy
-            # with a shifted clock or a different executable is still a duplicate.
-            events = hashlib.sha256(json.dumps(report["rows"], separators=(",", ":")).encode()).digest()
+            # Relative times survive clock shifts and client or note ID relabeling.
+            # Missing issue/end times on drops use a sentinel outside the clock range.
+            times = array("q", (t if t is not None else -1 for row in report["rows"] for t in row[:4]))
+            events = hashlib.sha256(times).digest()
+            del times
             check(events not in seen, f"Duplicate trial events in {name}")
             seen.add(events)
             meta = {k: report[k] for k in SHARED}

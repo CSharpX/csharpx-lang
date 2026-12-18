@@ -51,12 +51,23 @@ class Protocol(unittest.TestCase):
         with patch.object(tail, "TARGET", cfg):
             self.assertEqual(read(False)["status"], "ok")
             self.assertIn("Expected 144000 completed writes", read()["failures"])
+            reversed_ids = [rows[0]._replace(note_id=34), rows[1]._replace(note_id=33), *rows[2:]]
+            with self.assertRaisesRegex(ValueError, "serial note IDs"):
+                read(rows=reversed_ids)
             for changes in (dict(compiler_sha256="c"*64), dict(sources_sha256={}),
                             dict(drained_requests=1234), dict(sqlite=dict(integrity="ok", rows=1231)),
                             dict(settings=dict(cfg, backlog=1201)), dict(platform="Linux"),
                             dict(database_location=dict(custom=False, drive="D:"))):
                 with self.subTest(changes=changes), self.assertRaises((ValueError, fixed.backend.Failure)):
                     read(**changes)
+
+    def test_writer_order_allows_concurrent_reordering_but_checks_all_earlier_ids(self):
+        rows = [fixed.Row(0, 0, 1, 4, 0, "ok", 6), fixed.Row(1, 1),
+                fixed.Row(2, 2, 2, 8, 1, "ok", 5), fixed.Row(3, 3, 4, 9, 2, "ok", 4)]
+        paired.check_writer_order(rows)  # Tied timestamps cannot prove a contradiction.
+        rows[-1] = rows[-1]._replace(issue_ns=5)
+        with self.assertRaisesRegex(ValueError, "serial note IDs"):
+            paired.check_writer_order(rows)
 
     def series(self, counts=(12, 12)):
         # Cross-trial tests only. Individual files are replayed in the test above.
@@ -79,7 +90,7 @@ class Protocol(unittest.TestCase):
         t = data.get("origin", index) * 3
         times = [1_000_000] * 100
         times[-1] = data.get("slow_ns", times[-1])
-        rows = [[0, index, index, ns] for ns in times]
+        rows = [[0, index, index, ns, data.get("client", 0), "ok", i + 33] for i, ns in enumerate(times)]
         report = dict.fromkeys(paired.SHARED, "fixed")
         status = data.get("status", "ok")
         report.update(complete=status != "incomplete", rows=rows,
@@ -151,7 +162,8 @@ class Protocol(unittest.TestCase):
         self.series()
         path = self.periods[1]/"04-B-1200.json"
         original = self.reports[path]
-        for change in (dict(origin=202), dict(index=202, origin=203), dict(source="X"),
+        for change in (dict(origin=202), dict(index=202, origin=203), dict(index=202, origin=203, client=1),
+                       dict(source="X"),
                        dict(change=dict(compiler_sha256="changed")), dict(change=dict(database_location="elsewhere"))):
             self.reports[path] = dict(original, **change)
             with self.subTest(change=change), self.assertRaises(SystemExit) as failure:

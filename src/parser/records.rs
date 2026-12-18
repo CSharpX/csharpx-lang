@@ -164,6 +164,10 @@ pub(super) fn validate(
     let same_type = |ty: &Type| {
         *ty == receiver || (!value && matches!(ty, Type::Annotated(t) if **t == receiver))
     };
+    ensure!(
+        value || !matches!(params, [(_, ty, _)] if same_type(ty)),
+        "{loc}: error CSXX2002: the primary constructor conflicts with the record copy constructor"
+    );
     let explicit_zero = methods
         .iter()
         .any(|m| m.name == "<ctor>" && m.params.is_empty());

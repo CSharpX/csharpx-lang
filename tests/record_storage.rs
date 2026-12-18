@@ -222,6 +222,8 @@ fn invalid_delegations_and_invalid_storage_access_are_diagnosed() {
             "return; record struct R(int X) { public R() : this(true) {} public R(bool a) : this() {} }",
             "CSXX2020",
         ),
+        ("return; record R(R? Next);", "CSXX2002"),
+        ("return; record R<T>(R<T> Next);", "CSXX2002"),
         ("return; record R(int X) { public int X; }", "CSXX2002"),
         (
             "var r = new R(new S(1)); r.Value.X++; record struct R(S Value); record struct S(int X);",

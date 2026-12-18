@@ -123,6 +123,11 @@ worker changes. Operations that only notify an existing heap, such as a
 group signal, have no separate heap. A channel promise that produces a new
 managed result or exception graph does have one.
 
+Native task-group notifications can [request a GC poll](tasks.md#task-allocation-pressure)
+even below the managed heap threshold. The profile counts the managed
+group and its input snapshot. The native job, signal and observer slots
+are excluded from `allocated_bytes` and `peak_bytes`.
+
 Starting in 0.23, an asynchronous HTTP accept adds a separate
 [`type = listener` event](listener-profile.md) for the request lifecycle.
 Its `heap_id` identifies the accept job. Count only `type = heap` events

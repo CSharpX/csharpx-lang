@@ -91,6 +91,59 @@ static void readiness_pressure(Frame *roots, int op) {
     assert(!channels && !bytes && !atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
 }
 
+static size_t subscriptions(Task *task) {
+    size_t count = 0;
+    for (struct Observer *node = task->job->observers; node; node = node->next) ++count;
+    return count;
+}
+
+static void group_pressure(Frame *roots, int any) {
+    static const int64_t references[] = {1, 0};
+    enum { WIDTH = 64, ROUNDS = 2048 };
+    roots->count = 5;
+    void *reader = roots->roots[0] = csxx_queue_new(100);
+    CancelToken *token = roots->roots[1] = csxx_cancel_new(102);
+    Array *inputs = roots->roots[2] = csxx_array(WIDTH, sizeof(Task *), references);
+    roots->roots[3] = csxx_array(4 * min_interval, 1, NULL);
+    csxx_channel_init(reader, 0);
+    Task *read = csxx_channel_async(reader, CHANNEL_READ, 0, 0, token, 42, 43);
+    for (int i = 0; i < WIDTH; ++i) *(Task **)csxx_at(inputs, i, sizeof(Task *)) = read;
+    Task *kept = roots->roots[4] = csxx_when(inputs, any, 0, NULL, 42);
+    csxx_gc_collect(roots);
+    assert(threshold - bytes > ROUNDS * kept->object.size);
+    assert(subscriptions(read) == WIDTH);
+
+    // Every group observes the same pending read in all input positions.
+    // The ordinary managed threshold alone would let every observer survive.
+    for (int i = 0; i < ROUNDS; ++i) {
+        Task *dropped = csxx_when(inputs, any, 0, NULL, 42);
+        assert(dropped && !csxx_task_ready(dropped));
+        if (csxx_gc_due) {
+            csxx_gc_collect(roots);
+            assert(subscriptions(read) == WIDTH && !csxx_task_ready(kept));
+        }
+    }
+    assert((subscriptions(read) - WIDTH) * sizeof(struct Observer) < min_interval);
+    assert(queue_state(reader)->channel->pending == 1 && !csxx_cancelled(token));
+
+    // Cancel while some dropped groups may still be subscribed.
+    csxx_cancel(token);
+    assert(csxx_task_ready(kept) && !subscriptions(read));
+    if (any) {
+        assert(csxx_task_wait(kept) == (uintptr_t)read && !csxx_pending);
+        assert(!csxx_task_wait(read));
+    } else {
+        assert(!csxx_task_wait(kept));
+    }
+    assert(csxx_pending && ((Instance *)csxx_pending)->class_tag == 42);
+    csxx_pending = NULL;
+    csxx_gc_collect(roots);
+    Task *cached = csxx_when(inputs, any, 0, NULL, 42);
+    assert(cached && !cached->group && !task_pressure && csxx_gc_due == stress);
+    csxx_gc_collect(NULL);
+    assert(!channels && !bytes && !atomic_load(&live_jobs) && !atomic_load(&live_cancel_states));
+}
+
 static uint64_t settle_read(const uint64_t *args) {
     void *token = (void *)(uintptr_t)args[1];
     if (args[2]) csxx_cancel(token);
@@ -154,6 +207,8 @@ int main(void) {
     string_result_pressure(roots);
     readiness_pressure(roots, CHANNEL_READABLE);
     readiness_pressure(roots, CHANNEL_WRITABLE);
+    group_pressure(roots, 0);
+    group_pressure(roots, 1);
     for (int round = 0; round < 32; ++round) grouped_publication(roots, round & 1);
     for (int round = 0; round < 100; ++round) {
         roots->count = 3;

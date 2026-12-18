@@ -183,9 +183,14 @@ void *csxx_when(void *array, int32_t any, int64_t stride, const int64_t *layout,
     group->task.group = 1;
     // The synthetic job can be waited on or used as a dependency but never
     // executes user code, owns a heap or consumes a pool admission slot.
-    Signal *s = calloc(1, sizeof(Signal) + (size_t)count * sizeof(struct Observer));
+    size_t signal_bytes = sizeof(Signal) + (size_t)count * sizeof(struct Observer);
+    Signal *s = calloc(1, signal_bytes);
     Job *job = calloc(1, sizeof(Job));
     if (!s || !job) FAIL("out of memory");
+    // The managed snapshot only accounts for the input pointers. Charge
+    // the native graph too, so discarded subscriptions can be unlinked at
+    // a safepoint even when the ordinary heap interval is large.
+    charge_task_bytes(sizeof *job + signal_bytes);
     group->task.job = s->job = job;
     group->signal = s;
     s->count = count;

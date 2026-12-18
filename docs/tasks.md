@@ -287,6 +287,15 @@ thresholds and `CSXX_GC_STRESS=1` still apply, and actual collection
 remains at compiler safepoints. The charge is a scheduling hint. It
 neither reserves that much memory nor limits a job's native allocations.
 
+When `Task.WhenAll` or `Task.WhenAny` allocates a native notification
+graph, the caller's heap also charges the sizes of the signal, job
+and observer array toward the same threshold. Each input position has
+an observer slot, including duplicate handles. A collection can then
+unsubscribe discarded groups even on a large live heap. Inputs continue
+running and reachable groups stay subscribed. The [cached completion
+paths](task-composition.md#runtime-limits) allocate no notification graph.
+These native bytes stay outside [managed allocation counts](gc-profile.md#schema-1).
+
 The [task GC benchmark](performance.md#sqlite-connection-reuse-and-task-gc-in-019)
 compares this policy with the 0.18 behavior on a retained object graph.
 

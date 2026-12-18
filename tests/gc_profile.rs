@@ -178,6 +178,48 @@ static class Stack {
 }
 
 #[test]
+fn native_group_observers_request_a_poll_below_the_managed_threshold() {
+    // Keep two groups alive while dropping 512 groups of 64 aliases.
+    // Together their observer slots reach 1 MiB while the snapshots stay below it.
+    run(
+        r#"using System;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+var idle = Channel.CreateBounded<int>(1);
+var stop = new CancellationTokenSource();
+var pending = idle.Reader.WaitToReadAsync(stop.Token);
+var inputs = new Task<bool>[64];
+for (int i = 0; i < inputs.Length; i++) inputs[i] = pending;
+var all = Task.WhenAll(inputs);
+var any = Task.WhenAny(inputs);
+for (int i = 0; i < 256; i++) {
+    Task.WhenAll(inputs);
+    Task.WhenAny(inputs);
+}
+if (pending.IsCompleted || all.IsCompleted || any.IsCompleted) return 1;
+stop.Cancel();
+if (await any != pending) return 2;
+try { await all; return 3; }
+catch (OperationCanceledException error) { Console.WriteLine("canceled"); }
+idle.Writer.Complete();
+await idle.Reader.Completion;
+return 0;"#,
+        "canceled\n",
+        &[(1, false), (4, true)],
+        |heaps, _| {
+            assert_eq!(heaps.len(), 2); // Caller and the channel cancellation graph.
+            let main = heaps[0];
+            assert!(n(main, "allocated_bytes") < 1024 * 1024);
+            assert!(n(main, "collections") > 0);
+            assert!(n(main, "reclaimed_bytes") > 0);
+            assert!(n(main, "transferred_in") > 0);
+        },
+    );
+}
+
+#[test]
 fn sequential_overlapping_and_suspended_heaps_transfer_results_and_exceptions_once() {
     let source = r#"using System;
 using System.Threading.Tasks;

@@ -274,3 +274,32 @@ fn reject_unshareable_items_incompatible_outputs_and_mutated_handles() {
         );
     }
 }
+
+#[test]
+fn wrapped_string_blocks_keep_snapshot_order_through_growth_and_clear() {
+    run(
+        r#"using System;
+using System.Collections.Concurrent;
+var queue = new ConcurrentQueue<string>();
+for (int i = 0; i < 64; i++) queue.Enqueue("item-" + i);
+for (int i = 0; i < 157; i++) {
+    if (!queue.TryPeek(out var first) || first != "item-" + i) return 1;
+    if (!queue.TryDequeue(out var next) || first != next) return 2;
+    queue.Enqueue("item-" + (64 + i));
+}
+for (int i = 221; i < 366; i++) queue.Enqueue("item-" + i);
+var copy = queue.ToArray();
+if (copy.Length != 209) return 3;
+for (int i = 157; i < 293; i++) {
+    if (!queue.TryDequeue(out var item) || item != "item-" + i) return 4;
+}
+queue.Clear();
+if (!queue.IsEmpty) return 5;
+for (int i = 0; i < copy.Length; i++) {
+    if (copy[i] != "item-" + (i + 157)) return 6;
+}
+Console.WriteLine("wrapped");
+return 0;"#,
+        "wrapped\n",
+    );
+}

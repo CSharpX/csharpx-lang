@@ -206,20 +206,25 @@ static int channel_write_locked(QueueState *q, uint64_t bits, int32_t text) {
     return 1;
 }
 
-static int channel_read_locked(QueueState *q, int32_t remove, uint64_t *result) {
+// Under pool_lock transfer the owned native payload together with its type.
+// The reader can allocate on its own heap after releasing the scheduler.
+// A peek only borrows the payload and must finish copying before unlocking.
+static int channel_read_locked(QueueState *q, int32_t remove, uint64_t *result, int *text) {
     if (!q->count) {
         // A zero-capacity channel has no buffered items. A pending writer
         // can be observed with TryPeek, but completes only on actual receipt.
         ChannelWait *writer = q->channel->waiters[CHANNEL_WRITE].first;
         if (!q->capacity && writer) {
-            *result = queue_decode(writer->bits, writer->text, remove);
+            *result = writer->bits;
+            *text = writer->text;
             if (remove) channel_finish(writer, 0, CHANNEL_OK);
             return 1;
         }
         *result = 0;
         return 0;
     }
-    *result = queue_decode(queue_take(q, remove), q->text, remove);
+    *result = queue_take(q, remove);
+    *text = q->text;
     if (remove) {
         ChannelList *waiters = q->channel->waiters;
         ChannelWait *writer = waiters[CHANNEL_WRITE].first;
@@ -244,9 +249,12 @@ static int32_t channel_push(QueueState *q, uint64_t bits, int32_t text) {
 }
 
 static int32_t channel_read(QueueState *q, int32_t remove, uint64_t *result) {
+    int text = 0;
     lock_pool();
-    int success = channel_read_locked(q, remove, result);
+    int success = channel_read_locked(q, remove, result, &text);
+    if (text && !remove) *result = queue_decode(*result, text, 0);
     unlock_pool();
+    if (text && remove) *result = queue_decode(*result, text, 1);
     return success;
 }
 
@@ -321,6 +329,9 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
     CancelState *cancel = token ? checked_token(token)->state : NULL;
     Task *task = allocate(sizeof(Task), GC_TASK);
     task->result_ref = op == CHANNEL_READ && text;
+    // Keep native text out of the managed task result until decoded.
+    uint64_t received = 0;
+    int owned_text = 0;
     int error = CHANNEL_OK;
     lock_pool();
     if (cancel && atomic_load_explicit(&cancel->cancelled, memory_order_acquire)) {
@@ -329,7 +340,7 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
         ChannelList *waiters = q->channel->waiters;
         int ready;
         switch (op) {
-            case CHANNEL_READ: ready = channel_read_locked(q, 1, &task->result); break;
+            case CHANNEL_READ: ready = channel_read_locked(q, 1, &received, &owned_text); break;
             case CHANNEL_WRITE: ready = channel_write_locked(q, bits, text); break;
             case CHANNEL_READABLE:
                 ready = q->count || (!q->capacity && waiters[CHANNEL_WRITE].first);
@@ -357,6 +368,7 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
         }
     }
     unlock_pool();
+    if (op == CHANNEL_READ) task->result = queue_decode(received, owned_text, 1);
     if (error) {
         void *saved = csxx_pending;
         const char *message = channel_message(error);

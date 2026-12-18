@@ -92,6 +92,12 @@ The scheduler lock protects waiter lists and queue changes. Parked readers
 and writers are served in FIFO order within each direction. Task execution
 after wakeup can occur in a different order.
 
+Removing a buffered string or accepting one from a parked writer transfers
+its native copy under that lock. The reader releases the lock before
+allocating the managed string and freeing the transferred copy. A peek
+borrows the bytes, so it must finish copying while the lock is held.
+Delivery to an already parked reader uses the promise's detached heap.
+
 Capacity limits buffered items only. Each suspended write retains a copy of
 its payload. Limit producer concurrency as well as channel capacity. A new
 operation that would have to wait when the channel already has 65,536

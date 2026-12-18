@@ -60,7 +60,9 @@ remaining items. Scalar bits are stored directly. String contents are
 copied into native storage at enqueue and into the reader's heap on a
 successful read. Embedded NULs and UTF-16 lengths are preserved.
 
-Queue storage grows in blocks of 64 items. A drained queue may keep
+Queue storage grows in blocks of 64 items. Each block is circular. A
+single-block queue can reuse the front slots as readers remove entries,
+even under a steady load that never drains the queue. A drained queue may keep
 one empty block until `Clear` or final release. Queued storage is outside
 the managed heap figures reported by `CSXX_GC_STATS`. Budget for it
 separately and limit outstanding input in the application. For a capacity limit use the

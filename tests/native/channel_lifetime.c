@@ -9,6 +9,22 @@
 #include "../../runtime/channels.c"
 #include <assert.h>
 
+static void reuse_bounded_storage(void) {
+    void *handle = csxx_queue_new(100);
+    csxx_channel_init(handle, QUEUE_SLOTS);
+    QueueState *q = queue_state(handle);
+    for (int i = 0; i < QUEUE_SLOTS; ++i) assert(channel_push(q, (uint64_t)i, 0));
+    QueueBlock *first = q->head;
+    for (uint64_t i = 0; i < 4096; ++i) {
+        uint64_t bits;
+        assert(channel_read(q, 1, &bits) && bits == i);
+        assert(channel_push(q, i + QUEUE_SLOTS, 0));
+        assert(q->head == first && q->tail == first && !first->next);
+    }
+    csxx_gc_collect(NULL);
+    assert(!channels && !bytes);
+}
+
 static uint64_t send_large(const uint64_t *args) {
     static const char data[TASK_CHARGE] = "payload";
     Text *value = csxx_string(data, sizeof data);
@@ -256,6 +272,7 @@ static void grouped_publication(Frame *roots, int cancel_first) {
 int main(void) {
     Frame *roots = calloc(1, sizeof(Frame) + 5 * sizeof(void *));
     assert(roots);
+    reuse_bounded_storage();
     string_result_pressure(roots);
     readiness_pressure(roots, CHANNEL_READABLE);
     readiness_pressure(roots, CHANNEL_WRITABLE);

@@ -7,7 +7,7 @@ enum { QUEUE_DISPOSED = -2, QUEUE_CLOSED = -1 };
 enum QueueProperty { QUEUE_COUNT, QUEUE_CAPACITY, QUEUE_ADDING_COMPLETED, QUEUE_COMPLETED };
 typedef struct QueueBlock {
     struct QueueBlock *next;
-    int first, end;
+    int first, count;
     uint64_t items[QUEUE_SLOTS];
 } QueueBlock;
 
@@ -110,12 +110,18 @@ int32_t csxx_queue_equal(void *a, void *b) {
     return queue_state(a) == queue_state(b);
 }
 
+// A block is a ring. A bounded producer/consumer stream that stays
+// within one block can reuse its vacated slots even if it never empties.
+static int queue_slot(const QueueBlock *block, int offset) {
+    return (block->first + offset) % QUEUE_SLOTS;
+}
+
 static void free_blocks(QueueBlock *block, int text) {
     while (block) {
         QueueBlock *next = block->next;
         if (text) {
-            for (int i = block->first; i < block->end; ++i)
-                free((void *)(uintptr_t)block->items[i]);
+            for (int i = 0; i < block->count; ++i)
+                free((void *)(uintptr_t)block->items[queue_slot(block, i)]);
         }
         free(block);
         block = next;
@@ -200,14 +206,15 @@ static void queue_append(QueueState *q, uint64_t bits, int32_t text) {
     if (q->count == INT32_MAX) FAIL("queue capacity exceeded");
     if (q->count && q->text != text) FAIL("inconsistent queue payload type");
     q->text = text;
-    if (!q->tail || q->tail->end == QUEUE_SLOTS) {
+    if (!q->tail || q->tail->count == QUEUE_SLOTS) {
         QueueBlock *block = calloc(1, sizeof *block);
         if (!block) FAIL("out of memory");
         if (q->tail) q->tail->next = block;
         else q->head = block;
         q->tail = block;
     }
-    q->tail->items[q->tail->end++] = bits;
+    q->tail->items[queue_slot(q->tail, q->tail->count)] = bits;
+    ++q->tail->count;
     ++q->count;
 }
 
@@ -216,13 +223,14 @@ static uint64_t queue_take(QueueState *q, int32_t remove) {
     uint64_t bits = head->items[head->first];
     if (remove) {
         --q->count;
-        if (++head->first == head->end) {
+        head->first = queue_slot(head, 1);
+        if (!--head->count) {
             if (head->next) {
                 q->head = head->next;
                 free(head);
             } else {
                 // Keep one empty block for alternating enqueue/dequeue.
-                head->first = head->end = 0;
+                head->first = 0;
             }
         }
     }
@@ -291,8 +299,8 @@ void *csxx_queue_snapshot(void *value, int64_t stride, const int64_t *layout) {
     Array *copy = csxx_array(q->count, stride, layout);
     unsigned char *slot = copy->data;
     for (QueueBlock *block = q->head; block; block = block->next) {
-        for (int i = block->first; i < block->end; ++i) {
-            uint64_t bits = block->items[i];
+        for (int i = 0; i < block->count; ++i) {
+            uint64_t bits = block->items[queue_slot(block, i)];
             if (q->text && bits) {
                 const QueueText *text = (const QueueText *)(uintptr_t)bits;
                 bits = (uintptr_t)copy_text(text->data, text->bytes, text->units);

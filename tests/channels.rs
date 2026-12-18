@@ -288,3 +288,36 @@ fn channel_diagnostics_refer_to_the_user_source() {
         );
     }
 }
+
+#[test]
+fn removed_text_survives_immediate_slot_refill_and_rendezvous() {
+    run(
+        r#"using System;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+for (int width = 0; width <= 1; width++) {
+    var pipe = Channel.CreateBounded<string>(width);
+    for (int n = 0; n < 128; n++) {
+        if (width == 1 && !pipe.Writer.TryWrite("old")) return 1;
+        string payload = "a\0★-" + n;
+        var pending = pipe.Writer.WriteAsync(payload);
+        if (pending.IsCompleted) return 2;
+        if (width == 1 && await pipe.Reader.ReadAsync() != "old") return 3;
+        if (!pipe.Reader.TryPeek(out var head) || head != payload) return 4;
+        if ((n & 1) == 0) {
+            if (await pipe.Reader.ReadAsync() != payload) return 5;
+        } else {
+            if (!pipe.Reader.TryRead(out var value) || value != payload) return 6;
+        }
+        await pending;
+        if (head != payload) return 7;
+    }
+    pipe.Writer.Complete();
+    await pipe.Reader.Completion;
+}
+Console.WriteLine("transferred");
+return 0;"#,
+        "transferred\n",
+        "64",
+    );
+}

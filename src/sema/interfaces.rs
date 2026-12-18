@@ -216,7 +216,11 @@ impl Checker<'_> {
             } else {
                 (&rhs, &lhs)
             };
-            if matches!(null.kind, E::Null) && !value.ty.reference() {
+            if matches!(null.kind, E::Null) {
+                if value.ty.reference() {
+                    let value = if lhs.ty == Null { rhs } else { lhs };
+                    return Ok(null_test(value, op == "=="));
+                }
                 ensure!(
                     !matches!(&value.ty, Type::Struct(name) if name.starts_with('<')
                         && self.expansion.parameter_constraint(name) == Some(false)),

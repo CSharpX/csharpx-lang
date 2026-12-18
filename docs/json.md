@@ -161,15 +161,24 @@ a POST request. Parse a JSON response with `JsonDocument.Parse(response.Body)`.
 The compiler generates a reader and writers for positional
 [record classes](language.md#positional-record-classes) and mutable or
 readonly [record structs](language.md#positional-record-structs)
-whose properties all have type `bool`, `int`, `long`, `double`, `string` or
-`string?`. A closed generic record such as `Entry<string>` follows the same
-rules after type substitution. Use concrete type arguments at the JSON
-call site. A generic method cannot assume an unknown `T` supports JSON.
-The reader calls the public positional
-constructor. The writers emit positional properties in declaration order,
-including null strings, followed by public computed getters in declaration
-order. The reader ignores computed properties. Methods and nonpublic
-getters do not appear in JSON.
+with these property types.
+
+- `bool`, `int`, `long`, `double` and `string`
+- Other supported positional record classes and structs
+- One-dimensional arrays of these scalars or records
+
+Reference annotations such as `string?` or `Customer?` are allowed. A closed
+generic record such as `Entry<string>` follows the same rules after type
+substitution. Use concrete type arguments at the JSON call site. A generic
+method cannot assume an unknown `T` supports JSON.
+
+The reader calls the positional constructor and ignores computed properties.
+The writer emits positional properties in declaration order, including nulls,
+followed by public computed getters in declaration order. Extra instance
+fields, methods and nonpublic getters do not appear in JSON. Additional
+constructors do not change the constructor used for JSON. This differs
+from System.Text.Json, which can select a public parameterless constructor
+when several constructors exist. Field initializers still run.
 
 ```csharp
 using System;
@@ -219,8 +228,9 @@ has zero reserved.
 - The reader converts every matching property in input order. The last
   valid duplicate wins. An invalid value still raises `JsonException` even
   when a later duplicate is valid, as in `{"Id":false,"Id":7}`.
-- Missing values use `default(T)`, so numbers become zero, booleans become
-  false and strings become null, including unannotated strings.
+- Missing values use `default(T)`. Numbers become zero and booleans become
+  false. Strings, arrays and record classes become null, even for unannotated
+  references. A missing record struct receives a zero-initialized value.
 - An incompatible value raises `JsonException`. For example, an `int`
   property rejects a quoted number, a fractional number, an out-of-range
   integer or an explicit JSON null.
@@ -257,11 +267,43 @@ length zero. Inside the array, only record classes accept null elements.
 An invalid element raises `JsonException` for the whole operation. No
 partial array is returned.
 
-The JSON contract is narrower than the record declaration syntax.
+### Nested records
+
+This example reads an order with a customer and an array of line items.
+The compiler specializes the row type before generating the reader.
+
+```csharp
+using System;
+using System.Text.Json;
+
+string body = "{\"Buyer\":{\"Name\":\"Ada\"},\"Lines\":[{\"Qty\":2},{\"Qty\":3}]}";
+var order = JsonSerializer.Deserialize<Order>(body);
+Console.WriteLine(order.Buyer.Name);
+Console.WriteLine(order.Lines[0].Qty + order.Lines[1].Qty);
+Console.WriteLine(JsonSerializer.Serialize(order));
+
+record Order(Customer Buyer, Line<int>[] Lines);
+record Customer(string Name);
+readonly record struct Line<T>(T Qty);
+```
+
+```text
+Ada
+5
+{"Buyer":{"Name":"Ada"},"Lines":[{"Qty":2},{"Qty":3}]}
+```
+
+Nested readers share the original document index, so no child is reparsed.
+Every matching property and every array element is validated, including
+earlier duplicates. The writer counts each object and array toward the same
+64-level limit as the reader. A cyclic graph or excessive nesting raises
+`JsonException`. The format does not preserve shared object identity.
+
 `Deserialize<T>` reports `CSXX2023` for ordinary classes and structs,
 multidimensional arrays, and records with unsupported properties such as
-`byte`, `uint`, `ulong` or `float`. An unsupported public computed property
-also excludes the record and its array from automatic binding. Use
+`byte`, `uint`, `ulong` or `float`. This check includes nested properties and
+public computed getters. A single unsupported property excludes the entire
+containing record and its array from automatic binding. Use
 `JsonElement` and construct the target type explicitly for those shapes.
 The preview has no property naming policies or attribute-based customization.
 

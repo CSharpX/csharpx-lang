@@ -1,0 +1,5 @@
+return;
+record Ticket(int Id)
+{
+    public Ticket() { Id = 1; }
+}

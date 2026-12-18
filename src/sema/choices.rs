@@ -137,7 +137,7 @@ impl Checker<'_> {
             ty: Null,
             kind: E::Null,
         };
-        let test = self.binary(loc, "!=", local(slot, value.ty.clone()), null())?;
+        let test = null_test(local(slot, value.ty.clone()), false);
         ensure!(
             discard || !matches!(access.kind, A::Assign(..)),
             "{loc}: error CSXX2007: a conditional assignment must be a statement"

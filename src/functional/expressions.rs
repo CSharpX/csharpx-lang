@@ -9,7 +9,7 @@ impl Context<'_> {
         if let Some(b) = self.vars.get(id) {
             return Some((b.value(at), b.ty.clone()));
         }
-        let this = self.vars.get("this")?;
+        let this = self.vars.get(RECEIVER)?;
         let ty = self.catalog.field(this.ty.as_ref()?, id)?;
         Some((member(this.value(at), id), Some(ty)))
     }
@@ -54,7 +54,7 @@ impl Context<'_> {
                 }
             }
             E::This => {
-                if let Some(b) = self.vars.get("this") {
+                if let Some(b) = self.vars.get(RECEIVER) {
                     *e = b.value(&at);
                     b.ty.clone()
                 } else {
@@ -317,7 +317,7 @@ impl Context<'_> {
             }
             E::Base => self
                 .vars
-                .get("this")
+                .get(RECEIVER)
                 .and_then(|b| b.ty.as_ref())
                 .and_then(|ty| self.catalog.base(ty)),
             E::Lambda(_) => unreachable!(),
@@ -678,7 +678,7 @@ impl Context<'_> {
         } else if self.in_lambda && !self.owner.is_empty() {
             let methods = self.catalog.methods(&owner, &method);
             if methods.iter().any(|m| m.instance)
-                && let Some(this) = self.vars.get("this")
+                && let Some(this) = self.vars.get(RECEIVER)
             {
                 obj = Some(Box::new(this.value(&at)));
                 receiver = this.ty.clone();

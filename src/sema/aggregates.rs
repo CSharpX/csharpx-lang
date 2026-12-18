@@ -5,19 +5,6 @@ use ast::Struct;
 
 pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
-// Generated printers are also checked for unused generic records. A
-// validation-only witness cannot be formatted and never reaches LLVM.
-pub(super) fn record_value(field: Expr) -> Expr {
-    if field.ty.validation_witness() {
-        Expr {
-            ty: Type::String,
-            kind: E::String(String::new()),
-        }
-    } else {
-        field
-    }
-}
-
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
         ty.byte_view() || !ty.contains_byte_view(),
@@ -140,6 +127,12 @@ impl Checker<'_> {
             && let Some((i, (_, field, _))) =
                 s.fields.iter().enumerate().find(|(_, (_, _, f))| f == name)
         {
+            if let Some((access, _)) = s.stored_field(i) {
+                ensure!(
+                    access.visible() || self.same_declaration(&ast::struct_members(key)),
+                    "{loc}: error CSXX2017: '{key}.{name}' is private"
+                );
+            }
             return Ok((i, field.clone()));
         }
         bail!("{loc}: error CSXX2010: '{ty}' has no field '{name}'")
@@ -271,14 +264,48 @@ impl Checker<'_> {
                 layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
+            if layout.record.is_some() {
+                let table = ast::struct_members(name);
+                let key = (table.as_str(), "<ctor>");
+                // Without an explicit parameterless constructor, new S()
+                // produces zero storage without running any field initializer.
+                if let Some(group) = self.symbols.get(&key)
+                    && (!args.is_empty() || group.iter().any(|(_, m)| m.params.is_empty()))
+                {
+                    let (id, method, arguments) =
+                        self.resolve_call(loc, key, Receiver::Instance, args)?;
+                    let slot = self.locals.len();
+                    self.locals.push(ty.clone());
+                    let init = Expr {
+                        ty: ty.clone(),
+                        kind: E::Struct(None, vec![]),
+                    };
+                    let call = self.instance_call(local(slot, ty.clone()), id, method, arguments);
+                    let result = Expr {
+                        ty: ty.clone(),
+                        kind: E::Struct(
+                            Some(Box::new(local(slot, ty.clone()))),
+                            self.struct_fields(&ty, fields)?,
+                        ),
+                    };
+                    return Ok(choices::sequence(
+                        slot,
+                        init,
+                        Expr {
+                            ty,
+                            kind: E::Sequence(Box::new(call), Box::new(result)),
+                        },
+                    ));
+                }
+            }
             ensure!(
-                args.is_empty() || args.len() == layout.fields.len(),
+                args.is_empty() || args.len() == layout.positional_fields().len(),
                 "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
-                layout.fields.len()
+                layout.positional_fields().len()
             );
             let mut values: Vec<_> = args
                 .iter()
-                .zip(&layout.fields)
+                .zip(layout.positional_fields())
                 .enumerate()
                 .map(|(i, (arg, (_, field, _)))| Ok((i, self.value_as(arg, field.clone())?)))
                 .collect::<Result<_>>()?;
@@ -310,6 +337,16 @@ impl Checker<'_> {
         let mut seen = HashSet::new();
         for (field, e) in fields {
             let (i, t) = self.field(&e.loc, ty, field)?;
+            if let Type::Struct(name) = ty {
+                ensure!(
+                    !matches!(
+                        self.layouts[name.as_str()].stored_field(i),
+                        Some((_, ast::Setter::Constructor))
+                    ),
+                    "{}: error CSXX2017: '{name}.{field}' is a readonly field",
+                    e.loc
+                );
+            }
             ensure!(
                 seen.insert(i),
                 "{}: error CSXX2002: duplicate initialization of '{field}'",
@@ -318,6 +355,68 @@ impl Checker<'_> {
             values.push((i, self.value_as(e, t)?));
         }
         Ok(values)
+    }
+
+    // C# prints arrays using the element type's metadata name, even when
+    // that type is itself a closed generic. Keep compiler markers private.
+    fn record_type_name(&self, ty: &Type) -> String {
+        match ty {
+            Byte => "System.Byte".into(),
+            Int => "System.Int32".into(),
+            UInt => "System.UInt32".into(),
+            Long => "System.Int64".into(),
+            ULong => "System.UInt64".into(),
+            Float => "System.Single".into(),
+            Double => "System.Double".into(),
+            Bool => "System.Boolean".into(),
+            Type::String => "System.String".into(),
+            Type::Array(inner) => format!("{}[]", self.record_type_name(inner)),
+            Type::Class(name) | Type::Struct(name)
+                if !self.expansion.closed_args(name).is_empty() =>
+            {
+                let args = self.expansion.closed_args(name);
+                let base = name.split('<').next().unwrap();
+                let arguments = args
+                    .iter()
+                    .map(|ty| self.record_type_name(ty))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("{base}`{}[{arguments}]", args.len())
+            }
+            _ => ty.to_string(),
+        }
+    }
+
+    // Generated printers are also checked for unused generic records. A
+    // validation-only witness cannot be formatted and never reaches LLVM.
+    pub(super) fn record_value(&mut self, loc: &Loc, field: Expr) -> Result<Expr> {
+        let text = |s: String| Expr {
+            ty: Type::String,
+            kind: E::String(s),
+        };
+        if field.ty.validation_witness() {
+            return Ok(text(String::new()));
+        }
+        if self.record_struct(&field.ty).is_some() {
+            return self.invoke(loc, field, "ToString", &[], false, None);
+        }
+        // Record references and arrays render null as an empty member.
+        // Capture getters once, including when only an array name is printed.
+        let slot = self.locals.len();
+        let array = match &field.ty {
+            Type::Class(owner) if self.contracts.records.contains(owner) => None,
+            Type::Array(_) => Some(text(self.record_type_name(&field.ty))),
+            _ => return Ok(field),
+        };
+        self.locals.push(field.ty.clone());
+        let get = || local(slot, field.ty.clone());
+        let test = null_test(get(), false);
+        let value = match array {
+            Some(description) => description,
+            None => self.invoke(loc, get(), "ToString", &[], false, None)?,
+        };
+        let result = self.choice(loc, test, value, text(String::new()))?;
+        Ok(choices::sequence(slot, field, result))
     }
 
     pub(super) fn record_text(
@@ -347,7 +446,7 @@ impl Checker<'_> {
                 loc,
                 "+",
                 text(format!("{separator}{name} = ")),
-                record_value(field),
+                self.record_value(loc, field)?,
             )?);
         }
         parts.push(text(
@@ -540,7 +639,7 @@ impl Checker<'_> {
             return Ok(target);
         }
         let mut base = &target;
-        while let E::Field(object, _) = &base.kind {
+        while let E::Field(object, index) = &base.kind {
             ensure!(
                 !object.ty.byte_memory(),
                 "{}: error CSXX2030: memory properties are read-only",
@@ -556,11 +655,26 @@ impl Checker<'_> {
                 "{}: error CSXX2017: KeyValuePair members are read-only",
                 expr.loc
             );
-            ensure!(
-                self.record_struct(&object.ty) != Some(ast::RecordStruct::ReadOnly),
-                "{}: error CSXX2017: a readonly record struct property can only be set in an initializer",
-                expr.loc
-            );
+            if let Type::Struct(key) = &object.ty
+                && let Some(layout) = self.layouts.get(key.as_str())
+                && let Some(record) = layout.record
+            {
+                let stored = layout.stored_field(*index);
+                ensure!(
+                    stored.is_some() || std::ptr::eq(base, &target),
+                    "{}: error CSXX2017: cannot mutate a field of a record struct property",
+                    expr.loc
+                );
+                let own_ctor = self.definition.method.name == "<ctor>"
+                    && matches!(&object.kind, E::Deref(r) if matches!(r.kind, E::Load(0)));
+                ensure!(
+                    own_ctor
+                        || (record != ast::RecordStruct::ReadOnly
+                            && !matches!(stored, Some((_, ast::Setter::Constructor)))),
+                    "{}: error CSXX2017: cannot assign a readonly record struct member",
+                    expr.loc
+                );
+            }
             base = object;
         }
         if let E::ObjectField(owner, index) = &base.kind {

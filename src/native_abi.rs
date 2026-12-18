@@ -177,6 +177,7 @@ mod tests {
             loc: loc.clone(),
             name: "Probe".into(),
             record: None,
+            stored_fields: vec![],
             type_params: vec![],
             rules: vec![],
             fields: vec![(loc, Type::Int, "Id".into())],

@@ -256,9 +256,17 @@ public static class JsonSerializer
     public static long DeserializeInt64(string json) => Deserialize(json).GetInt64();
     public static double DeserializeDouble(string json) => Deserialize(json).GetDouble();
 
-    public static JsonElement[] DeserializeElementArray(string json)
+    public static JsonElement[] DeserializeElementArray(string json) => ReadElementArray(Deserialize(json));
+
+    // Match the native reader's 64-level limit, including arrays of records.
+    private static void CheckDepth(int depth)
     {
-        var root = Deserialize(json);
+        if (depth >= 64)
+            throw new JsonException("JSON nesting is too deep.");
+    }
+
+    private static JsonElement[] ReadElementArray(JsonElement root)
+    {
         if (root.ValueKind == "Null")
             return null;
         return root.EnumerateArray();
@@ -315,9 +323,11 @@ public static class JsonSerializer
         return string.Join(",", parts);
     }
 
-    public static bool[] DeserializeBooleanArray(string json)
+    public static bool[] DeserializeBooleanArray(string json) => ReadBooleanArray(Deserialize(json));
+
+    private static bool[] ReadBooleanArray(JsonElement root)
     {
-        var items = DeserializeElementArray(json);
+        var items = ReadElementArray(root);
         if (items == null)
             return null;
         var result = new bool[items.Length];
@@ -326,19 +336,24 @@ public static class JsonSerializer
         return result;
     }
 
-    public static string Serialize(bool[] values)
+    public static string Serialize(bool[] values) => SerializeArray(values, 0);
+
+    private static string SerializeArray(bool[] values, int depth)
     {
         if (values == null)
             return "null";
+        CheckDepth(depth);
         var parts = new string[values.Length];
         for (int i = 0; i < values.Length; i++)
             parts[i] = Serialize(values[i]);
         return Join("[", parts, "]");
     }
 
-    public static int[] DeserializeInt32Array(string json)
+    public static int[] DeserializeInt32Array(string json) => ReadInt32Array(Deserialize(json));
+
+    private static int[] ReadInt32Array(JsonElement root)
     {
-        var items = DeserializeElementArray(json);
+        var items = ReadElementArray(root);
         if (items == null)
             return null;
         var result = new int[items.Length];
@@ -347,19 +362,24 @@ public static class JsonSerializer
         return result;
     }
 
-    public static string Serialize(int[] values)
+    public static string Serialize(int[] values) => SerializeArray(values, 0);
+
+    private static string SerializeArray(int[] values, int depth)
     {
         if (values == null)
             return "null";
+        CheckDepth(depth);
         var parts = new string[values.Length];
         for (int i = 0; i < values.Length; i++)
             parts[i] = Serialize(values[i]);
         return Join("[", parts, "]");
     }
 
-    public static long[] DeserializeInt64Array(string json)
+    public static long[] DeserializeInt64Array(string json) => ReadInt64Array(Deserialize(json));
+
+    private static long[] ReadInt64Array(JsonElement root)
     {
-        var items = DeserializeElementArray(json);
+        var items = ReadElementArray(root);
         if (items == null)
             return null;
         var result = new long[items.Length];
@@ -368,19 +388,24 @@ public static class JsonSerializer
         return result;
     }
 
-    public static string Serialize(long[] values)
+    public static string Serialize(long[] values) => SerializeArray(values, 0);
+
+    private static string SerializeArray(long[] values, int depth)
     {
         if (values == null)
             return "null";
+        CheckDepth(depth);
         var parts = new string[values.Length];
         for (int i = 0; i < values.Length; i++)
             parts[i] = Serialize(values[i]);
         return Join("[", parts, "]");
     }
 
-    public static double[] DeserializeDoubleArray(string json)
+    public static double[] DeserializeDoubleArray(string json) => ReadDoubleArray(Deserialize(json));
+
+    private static double[] ReadDoubleArray(JsonElement root)
     {
-        var items = DeserializeElementArray(json);
+        var items = ReadElementArray(root);
         if (items == null)
             return null;
         var result = new double[items.Length];
@@ -389,19 +414,24 @@ public static class JsonSerializer
         return result;
     }
 
-    public static string Serialize(double[] values)
+    public static string Serialize(double[] values) => SerializeArray(values, 0);
+
+    private static string SerializeArray(double[] values, int depth)
     {
         if (values == null)
             return "null";
+        CheckDepth(depth);
         var parts = new string[values.Length];
         for (int i = 0; i < values.Length; i++)
             parts[i] = Serialize(values[i]);
         return Join("[", parts, "]");
     }
 
-    public static string[] DeserializeStringArray(string json)
+    public static string[] DeserializeStringArray(string json) => ReadStringArray(Deserialize(json));
+
+    private static string[] ReadStringArray(JsonElement root)
     {
-        var items = DeserializeElementArray(json);
+        var items = ReadElementArray(root);
         if (items == null)
             return null;
         var result = new string[items.Length];
@@ -410,10 +440,13 @@ public static class JsonSerializer
         return result;
     }
 
-    public static string Serialize(string[] values)
+    public static string Serialize(string[] values) => SerializeArray(values, 0);
+
+    private static string SerializeArray(string[] values, int depth)
     {
         if (values == null)
             return "null";
+        CheckDepth(depth);
         var parts = new string[values.Length];
         for (int i = 0; i < values.Length; i++)
             parts[i] = Serialize(values[i]);

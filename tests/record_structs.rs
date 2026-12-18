@@ -199,14 +199,14 @@ fn reject_invalid_mutation_aliasing_and_unsupported_shapes() {
         ("return; record struct R(int Deconstruct);", "CSXX2002"),
         ("return; record struct R(int Clone);", "CSXX2002"),
         ("return; record struct R(ref int X);", "CSXX1002"),
-        ("return; record struct R(int[] Data);", "CSXX1002"),
+        ("return; record struct R(int[,] Data);", "CSXX1002"),
         (
             "return; record struct R(int X) : I; interface I {}",
             "CSXX1002",
         ),
         (
-            "return; record struct R(int X) { public int Y; }",
-            "CSXX1002",
+            "return; readonly record struct R(int X) { public int Y; }",
+            "CSXX2017",
         ),
     ] {
         fs::write(dir.path().join("Bad.csxx"), source).unwrap();

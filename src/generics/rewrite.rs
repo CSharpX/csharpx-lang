@@ -482,7 +482,7 @@ impl<'a> Rewrite<'a> {
 
 // Specialize just the supported JSON contracts. Guessing a layout for an
 // arbitrary class here would bypass its constructors and access checks.
-fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String> {
+fn json_target(loc: &Loc, args: &[Type], expansion: &mut Expansion) -> Result<String> {
     let [ty] = args else {
         bail!("{loc}: error CSXX2023: Deserialize requires one type argument");
     };
@@ -503,20 +503,15 @@ fn json_target(loc: &Loc, args: &[Type], expansion: &Expansion) -> Result<String
                 })
     };
     if let Type::Class(name) | Type::Struct(name) = value {
-        if let Some(target) = expansion.json_records.target(name, suffix) {
-            return Ok(target);
-        }
         // Validation witnesses stand for unknown type arguments. Avoid
         // exposing their internal names in source diagnostics.
-        if value.validation_witness()
-            || expansion
-                .closed
-                .get(name)
-                .is_some_and(|(_, types)| types.iter().any(Type::validation_witness))
-        {
+        if expansion.contains_witness(value) {
             bail!(
                 "{loc}: error CSXX2023: Deserialize requires a concrete JSON type with known type arguments"
             );
+        }
+        if expansion.record_name(name) {
+            return Ok(expansion.json_records.request(loc, name, suffix, ty));
         }
     }
     let name = match value {

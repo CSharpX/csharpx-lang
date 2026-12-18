@@ -40,10 +40,16 @@ impl Checker<'_> {
             !matches!(target.kind, E::Item { .. }),
             "{loc}: error CSXX2021: a collection indexer cannot be passed by reference"
         );
-        ensure!(
-            !matches!(&target.kind, E::Field(owner, _) if self.record_struct(&owner.ty).is_some()),
-            "{loc}: error CSXX2017: a record struct property cannot be passed by reference"
-        );
+        if let E::Field(owner, index) = &target.kind
+            && let Type::Struct(name) = &owner.ty
+            && let Some(layout) = self.layouts.get(name.as_str())
+            && layout.record.is_some()
+        {
+            ensure!(
+                matches!(layout.stored_field(*index), Some((_, setter)) if setter != ast::Setter::Constructor),
+                "{loc}: error CSXX2017: a record struct property or readonly field cannot be passed by reference"
+            );
+        }
         if let E::ObjectField(owner, index) = &target.kind
             && let Type::Class(class) = &owner.ty
         {

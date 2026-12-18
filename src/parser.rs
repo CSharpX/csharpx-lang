@@ -1341,7 +1341,7 @@ mod tests {
     fn explain_valid_csharp_outside_the_subset() {
         for (source, feature) in [
             (
-                "record struct Label<T>(T[] Names);",
+                "record struct Label<T>(T[,] Names);",
                 "positional record properties",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),

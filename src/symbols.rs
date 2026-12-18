@@ -68,16 +68,10 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(field);
                 }
             }
-            let struct_printers: std::collections::HashSet<_> = unit
+            let struct_methods: std::collections::HashMap<_, _> = unit
                 .classes
                 .iter()
-                .filter_map(|c| {
-                    let owner = crate::ast::struct_owner(&c.name)?;
-                    c.methods
-                        .iter()
-                        .any(|m| m.name == "ToString")
-                        .then_some(owner)
-                })
+                .filter_map(|c| Some((crate::ast::struct_owner(&c.name)?, &c.methods)))
                 .collect();
             for s in unit.structs {
                 let mut item = symbol(&s.name, "struct", "", &s.loc);
@@ -90,15 +84,21 @@ pub fn print(project: &Project) -> Result<()> {
                     }
                 }
                 entries.push(item);
-                for (loc, ty, name) in &s.fields {
-                    let kind = if s.record.is_some() {
+                for (index, (loc, ty, name)) in s.fields.iter().enumerate() {
+                    let stored = s.stored_field(index);
+                    let kind = if s.record.is_some() && stored.is_none() {
                         "property"
                     } else {
                         "field"
                     };
                     let mut field = symbol(name, kind, &s.name, loc);
                     field["type"] = Value::String(ty.to_string());
-                    if s.record.is_some() {
+                    if let Some((access, setter)) = stored {
+                        field["instance"] = json!(true);
+                        field["public"] = json!(access.visible());
+                        field["access"] = json!(format!("{access:?}").to_ascii_lowercase());
+                        field["setter"] = json!(format!("{setter:?}").to_ascii_lowercase());
+                    } else if s.record.is_some() {
                         field["instance"] = json!(true);
                         field["access"] = json!("public");
                         field["setter"] = json!(if readonly { "init" } else { "public" });
@@ -106,7 +106,17 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(field);
                 }
                 for member in s.record_members() {
-                    if member.name == "ToString" && struct_printers.contains(&s.name) {
+                    if struct_methods.get(&s.name).is_some_and(|methods| {
+                        methods.iter().any(|m| {
+                            m.name == member.name
+                                && (m.name != "<ctor>" || m.base_args.is_some())
+                                && m.params.len() == member.params.len()
+                                && m.params
+                                    .iter()
+                                    .zip(&member.params)
+                                    .all(|((_, a, _), (b, _))| a == b)
+                        })
+                    }) {
                         continue;
                     }
                     let mut item = if member.name == "<ctor>" {
@@ -174,13 +184,18 @@ pub fn print(project: &Project) -> Result<()> {
                     entries.push(item);
                 }
                 for method in class.methods {
+                    // Positional struct constructors are already listed with
+                    // the source declaration, before user-defined overloads.
+                    if owner.is_some() && method.name == "<ctor>" && method.base_args.is_none() {
+                        continue;
+                    }
                     let owner = owner.as_deref().unwrap_or(&class.name);
                     let mut item = if let Some(property) = method.computed_property() {
                         let mut item = symbol(property, "property", owner, &method.loc);
                         item["setter"] = json!("readonly");
                         item
                     } else if method.name == "<ctor>" {
-                        symbol(&class.name, "constructor", &class.name, &method.loc)
+                        symbol(owner, "constructor", owner, &method.loc)
                     } else {
                         symbol(&method.name, "method", owner, &method.loc)
                     };
@@ -204,11 +219,9 @@ pub fn print(project: &Project) -> Result<()> {
                             .into_iter()
                             .enumerate()
                             .map(|(index, (_, ty, name))| {
-                                // Synthesized positional parameters have private names
-                                // internally. Show the source's property names.
-                                let name = if class.record
-                                    && matches!(method.name.as_str(), "<ctor>" | "Deconstruct")
-                                {
+                                // Deconstruct uses private output names internally.
+                                // Show the original positional property names.
+                                let name = if class.record && method.name == "Deconstruct" {
                                     &class.fields[index].name
                                 } else if name == "#other" {
                                     "other"

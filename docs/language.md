@@ -191,11 +191,11 @@ Console.WriteLine(category + id); // Books43
 public sealed record Product(string Category, int Id);
 ```
 
-The generated properties have `init` accessors. A `with` expression evaluates the receiver once, checks it for null and makes a shallow copy. It evaluates assignments in source order on the copy. A new instance is created even for `key with { }`. A null receiver throws `NullReferenceException` before any initializer runs. The original record remains a valid dictionary key. Ordinary classes do not support `with`. User-defined structs use the value-copy rules above.
+The generated properties have `init` accessors. A `with` expression evaluates the receiver once, checks it for null and makes a shallow copy. It evaluates assignments in source order on the copy. A new instance is created even for `key with { }`. A null receiver throws `NullReferenceException` before any initializer runs. Keep every member used in equality and hashing stable while the record is a dictionary key. Ordinary classes do not support `with`. User-defined structs use the value-copy rules above.
 
-The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. It lists properties in declaration order and leaves null string values blank.
+The constructor evaluates arguments from left to right. Use `==`, `!=` or the generated typed `Equals` method to compare values of the same record type. Two null references compare equal. A non-null record compares unequal to null. String properties compare by content. Floating-point properties use collection equality, so all NaNs compare equal and both signs of zero compare equal. Equal records produce equal `GetHashCode()` results. Do not persist hash codes or rely on a particular numeric result. Call `ToString()` explicitly for display. By default it lists positional properties followed by public fields and readable properties in declaration order. Null string values appear blank.
 
-The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` and `string?` properties. A positional declaration can end with a semicolon or have a [member body](#generic-records-and-members). All supported record classes are effectively sealed.
+The preview accepts `bool`, `byte`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `string` `string?`, enums, nested records and one-dimensional arrays of supported elements. A positional declaration can end with a semicolon or have a [member body](#generic-records-and-members). All supported record classes are effectively sealed.
 
 ## Positional record structs
 
@@ -221,11 +221,11 @@ public readonly record struct Product(string Name, int Grams);
 public record struct Sale(int Units, int Cents);
 ```
 
-The positional constructor evaluates arguments left to right. An object initializer runs afterwards and may replace a positional value. Both `new Sale()` and `default(Sale)` produce a zero-filled value, including `null` for any string properties. Record structs satisfy `struct` and `new()` constraints. They cannot satisfy a `class` constraint. An empty declaration such as `record struct Marker();` has a parameterless constructor and no `Deconstruct` method.
+The positional constructor evaluates arguments left to right. An object initializer runs afterwards and may replace a positional value. Without an explicit parameterless constructor, both `new Sale()` and `default(Sale)` produce a zero-filled value, including `null` for any string properties. Record structs satisfy `struct` and `new()` constraints. They cannot satisfy a `class` constraint. An empty declaration such as `record struct Marker();` has a parameterless constructor and no `Deconstruct` method.
 
 `with` takes a value snapshot before applying updates. The operators `==` and `!=`, typed `Equals` and `GetHashCode` use the same property comparisons as dictionary keys. String comparison uses content. Floating-point comparison treats all NaNs as equal and ignores the sign of zero. For a method call on a variable, the compiler locates the receiver before evaluating the arguments and reads it afterwards. A property returning a struct supplies a copy. Call `ToString()` explicitly for display.
 
-Use the same scalar and string property types as [record classes](#positional-record-classes). The preview also accepts [generic declarations and member bodies](#generic-records-and-members). It excludes interface lists, optional parameters and boxing. See the [JSON guide](json.md) for the subset of supported serialization types. The `abi --struct` command can check the layout of nonempty numeric record structs. The existing scalar-only native import rules still apply.
+Use the same supported property types as [record classes](#positional-record-classes). The preview also accepts [generic declarations and member bodies](#generic-records-and-members). It excludes interface lists, optional parameters and boxing. See the [JSON guide](json.md) for the subset of supported serialization types. The `abi --struct` command can check the layout of nonempty numeric record structs. The existing scalar-only native import rules still apply.
 
 ## Generic records and members
 
@@ -251,7 +251,7 @@ public readonly record struct Row<T>(T Name, int Quantity)
 
 The same syntax works for `record`, `record class` and mutable `record struct`.
 A type parameter used as a positional property must resolve to a supported
-scalar, string or enum. The [JSON contract](json.md#positional-records) has
+scalar, string, enum, record or array. The [JSON contract](json.md#positional-records) has
 a narrower set of property types. Different closed types are distinct.
 An unconstrained `T?` can annotate a string reference. Substituting `int`
 for that `T` still gives `int`. Nullable value types remain unsupported.
@@ -263,10 +263,56 @@ A computed getter adds no storage. It does not participate in equality,
 hashing or deconstruction. Mutable record struct methods can update their
 positional properties. A call on a property value operates on a copy.
 
-Keep the positional constructor and generated equality members. The
-preview excludes extra stored fields, additional auto-properties, explicit
-constructors, custom equality and inheritance. The [order ledger](../examples/RecordStress)
-uses a generic record array across a JSON channel boundary.
+### Fields and constructors
+
+An additional constructor must delegate with `: this(...)` and eventually
+reach the positional constructor. Field initializers can read positional
+parameters. They run once, before the delegating constructor bodies.
+A `with` copy preserves the stored fields without rerunning initializers.
+Deconstruction still returns only the positional values.
+
+```csharp
+public sealed record Account(int Id, string Name)
+{
+    public readonly string Source = "wire";
+
+    public Account(int id) : this(id, "New account") { Source = "local"; }
+
+    public bool Equals(Account? other) => other != null && Id == other.Id;
+    public override int GetHashCode() => Id;
+}
+```
+
+Mutable and readonly instance fields can be public, private or internal.
+In a readonly record struct all instance fields must be readonly. An
+explicit public parameterless struct constructor runs for `new S()`.
+The expression `default(S)` and zero-initialized array elements still
+bypass constructors and field initializers. Static fields, user-defined
+record copy constructors, additional auto-properties and record inheritance
+are outside this preview.
+
+### Equality and nested values
+
+By default all instance storage participates in equality and hashing,
+including private fields. Nested records use typed equality. Array
+properties use reference identity, so separately decoded arrays with
+equal contents need an explicit element comparison. A `with` copy shares
+those arrays. A cycle in a record graph can recurse indefinitely during
+generated equality, hashing or display.
+
+Supply typed `Equals` and `override int GetHashCode()` together to change
+the key. Use `public virtual bool Equals(R? other)` for an unsealed record
+class. Omit `virtual` for a sealed class or a record struct and use a
+non-nullable parameter for the struct. Equal keys must have equal hash
+codes. Keep custom methods consistent and avoid side effects. The
+operators and collection lookups use the typed implementation. There
+is no boxed `object.Equals` dispatch.
+
+The [invoice journal](../examples/InvoiceJournal/README.md) uses this
+account as a dictionary key after a nested JSON round trip. The
+[order ledger](../examples/RecordStress/README.md) sends generic record
+arrays between producers and a consumer. Both transfer JSON strings.
+A channel does not share mutable record graphs between heaps.
 
 ## Deconstruction
 

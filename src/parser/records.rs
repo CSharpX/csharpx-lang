@@ -37,14 +37,34 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
     }
 }
 
+#[derive(Default)]
+pub(super) struct Body {
+    pub fields: Vec<ClassField>,
+    pub initializers: Vec<(String, Expr)>,
+    pub methods: Vec<Method>,
+}
+
+fn record_type(name: &str, type_params: &[String]) -> Type {
+    if type_params.is_empty() {
+        Type::Struct(name.into())
+    } else {
+        Type::Generic(
+            name.into(),
+            type_params.iter().cloned().map(Type::Struct).collect(),
+        )
+    }
+}
+
 pub(super) fn validate(
     loc: &Loc,
     name: &str,
     params: &[(Loc, Type, String)],
     type_params: &[String],
     value: bool,
-    methods: &mut [Method],
+    sealed: bool,
+    body: &mut Body,
 ) -> Result<()> {
+    let methods = &mut body.methods;
     // Some of the synthesized C# members have no public CSharpX equivalent.
     // Their names still conflict with positional properties in C# source.
     let generated = |id: &str| {
@@ -84,14 +104,26 @@ pub(super) fn validate(
         !accessor(name),
         "{loc}: error CSXX2002: record name '{name}' conflicts with a generated accessor"
     );
-    let parameter = |ty: &Type| matches!(ty, Type::Struct(id) if type_params.contains(id));
     for (at, ty, id) in params {
+        // Name resolution and generic specialization distinguish records
+        // from ordinary classes. Here only check the source shape.
+        fn unannotated(t: &Type) -> &Type {
+            match t {
+                Type::Annotated(inner) => inner.as_ref(),
+                _ => t,
+            }
+        }
+        let element = match unannotated(ty) {
+            Type::Array(inner) => unannotated(inner),
+            t => t,
+        };
         ensure!(
-            ty.numeric()
-                || matches!(ty, Type::Bool | Type::String)
-                || parameter(ty)
-                || matches!(ty, Type::Annotated(inner) if **inner == Type::String || parameter(inner)),
-            "{at}: error CSXX1002: positional record properties require numeric, bool or string values"
+            element.numeric()
+                || matches!(
+                    element,
+                    Type::Bool | Type::String | Type::Struct(_) | Type::Generic(..)
+                ),
+            "{at}: error CSXX1002: positional record properties require scalars, records or one-dimensional arrays"
         );
         ensure!(
             id != name
@@ -106,22 +138,115 @@ pub(super) fn validate(
             "{at}: error CSXX2002: conflicting record property '{id}'"
         );
     }
+    let mut names = properties.clone();
+    for field in &body.fields {
+        let id = &field.name;
+        ensure!(
+            field.access != Access::Protected && !field.required,
+            "{}: error CSXX1002: protected or required record fields are not supported",
+            field.loc
+        );
+        ensure!(
+            id != name
+                && !type_params.contains(id)
+                && !generated(id)
+                && !accessor(id)
+                && !matches!(
+                    id.as_str(),
+                    "Clone" | "GetType" | "MemberwiseClone" | "ReferenceEquals"
+                )
+                && names.insert(id.clone()),
+            "{}: error CSXX2002: conflicting record field '{id}'",
+            field.loc
+        );
+    }
+    let receiver = record_type(name, type_params);
+    let same_type = |ty: &Type| {
+        *ty == receiver || (!value && matches!(ty, Type::Annotated(t) if **t == receiver))
+    };
+    let explicit_zero = methods
+        .iter()
+        .any(|m| m.name == "<ctor>" && m.params.is_empty());
+    for ctor in methods.iter().filter(|m| m.name == "<ctor>") {
+        ensure!(
+            !value || !ctor.params.is_empty() || ctor.access == Access::Public,
+            "{}: error CSXX2017: a parameterless record struct constructor must be public",
+            ctor.loc
+        );
+        ensure!(
+            !value
+                || params.is_empty()
+                || explicit_zero
+                || !ctor.base_args.as_ref().is_some_and(Vec::is_empty),
+            "{}: error CSXX2020: a record struct constructor must delegate to its primary or an explicit constructor",
+            ctor.loc
+        );
+        let copy_parameter = matches!(ctor.params.as_slice(), [(_, ty, _)] if same_type(ty));
+        ensure!(
+            value || !copy_parameter,
+            "{}: error CSXX1002: custom record copy constructors are not supported",
+            ctor.loc
+        );
+    }
+    let mut equality = false;
+    let mut hash = false;
     for member in methods {
         let at = &member.loc;
         let getter = member.computed_property();
         let id = getter.unwrap_or(&member.name);
-        let printer = id == "ToString"
-            && getter.is_none()
-            && member.dispatch == Dispatch::Override
+        let public_instance = getter.is_none()
+            && member.instance
+            && !member.is_async
             && member.access == Access::Public
-            && member.ret == Type::String
-            && member.params.is_empty()
             && member.type_params.is_empty();
+        let replacement = match id {
+            "Equals" => {
+                let dispatch = if value || sealed {
+                    Dispatch::Normal
+                } else {
+                    Dispatch::Virtual
+                };
+                let modifier = if dispatch == Dispatch::Virtual {
+                    "virtual "
+                } else {
+                    ""
+                };
+                ensure!(
+                    !equality
+                        && public_instance
+                        && member.dispatch == dispatch
+                        && member.ret == Type::Bool
+                        && matches!(member.params.as_slice(), [(_, ty, _)] if same_type(ty)),
+                    "{at}: error CSXX2002: expected one public {modifier}bool Equals({receiver} other) on record '{name}'"
+                );
+                equality = true;
+                true
+            }
+            "GetHashCode" => {
+                ensure!(
+                    !hash
+                        && public_instance
+                        && member.dispatch == Dispatch::Override
+                        && member.ret == Type::Int
+                        && member.params.is_empty(),
+                    "{at}: error CSXX2002: expected one public override int GetHashCode() on record '{name}'"
+                );
+                hash = true;
+                true
+            }
+            "ToString" => {
+                public_instance
+                    && member.dispatch == Dispatch::Override
+                    && member.ret == Type::String
+                    && member.params.is_empty()
+            }
+            _ => false,
+        };
         ensure!(
             id != name
                 && !type_params.iter().any(|param| param == id)
-                && (getter.is_some() || !properties.contains(id))
-                && (!generated(id) || printer)
+                && (getter.is_some() || !names.contains(id))
+                && (!generated(id) || replacement)
                 && !accessor(id)
                 && (value || id != "set_EqualityContract")
                 && !matches!(
@@ -131,14 +256,18 @@ pub(super) fn validate(
             "{at}: error CSXX2002: conflicting record member '{id}'"
         );
         ensure!(
-            (printer || member.dispatch == Dispatch::Normal)
+            (replacement || member.dispatch == Dispatch::Normal)
                 && member.access != Access::Protected
                 && !member.external,
             "{at}: error CSXX1002: unsupported modifier on record member '{id}'"
         );
-        // There is no base object dispatch slot for the generated printer.
+        // Records cannot be derived in this subset. Bind replacements directly.
         member.dispatch = Dispatch::Normal;
     }
+    ensure!(
+        equality == hash,
+        "{loc}: error CSXX2002: record '{name}' must define Equals and GetHashCode together"
+    );
     Ok(())
 }
 
@@ -149,9 +278,15 @@ fn public_getters(methods: &[Method]) -> impl Iterator<Item = (&Loc, &str)> {
         .filter_map(|m| Some((&m.loc, m.computed_property()?)))
 }
 
-// Include readable public properties in declaration order. Computed values
+// Include public fields and properties in declaration order. Computed values
 // have no backing field and never enter equality, copying or deconstruction.
-fn printer(loc: &Loc, name: &str, params: &[(Loc, Type, String)], methods: &[Method]) -> Method {
+fn printer(
+    loc: &Loc,
+    name: &str,
+    params: &[(Loc, Type, String)],
+    methods: &[Method],
+    fields: &[ClassField],
+) -> Method {
     let text = || expr(loc, E::Name("#recordText".into()));
     let mut format = vec![Stmt {
         loc: loc.clone(),
@@ -161,10 +296,19 @@ fn printer(loc: &Loc, name: &str, params: &[(Loc, Type, String)], methods: &[Met
             expr(loc, E::String(format!("{name} {{ "))),
         ),
     }];
+    let mut members: Vec<_> = public_getters(methods)
+        .chain(
+            fields
+                .iter()
+                .filter(|f| f.access == Access::Public)
+                .map(|f| (&f.loc, f.name.as_str())),
+        )
+        .collect();
+    members.sort_by_key(|(at, _)| (at.line, at.column));
     let properties = params
         .iter()
         .map(|(at, _, id)| (at, id.as_str()))
-        .chain(public_getters(methods));
+        .chain(members);
     for (index, (at, id)) in properties.enumerate() {
         let separator = if index == 0 { "" } else { ", " };
         let label = expr(at, E::String(format!("{separator}{id} = ")));
@@ -188,16 +332,54 @@ fn printer(loc: &Loc, name: &str, params: &[(Loc, Type, String)], methods: &[Met
     method(loc, "ToString", Type::String, vec![], S::Block(format))
 }
 
+// Bind the same primary constructor body against a class receiver or a
+// by-reference struct receiver. Initializers run once, before any delegating
+// constructor body. A with-expression copies the complete layout directly.
+fn primary(
+    loc: &Loc,
+    params: Vec<(Loc, Type, String)>,
+    initializers: Vec<(String, Expr)>,
+) -> Method {
+    let mut assignments = vec![];
+    let mut assign = |at: &Loc, id: &str, value| {
+        let member = expr(at, E::Member(Box::new(expr(at, E::This)), id.into()));
+        assignments.push(Stmt {
+            loc: at.clone(),
+            kind: S::Expr(expr(
+                at,
+                E::Assign(Box::new(member), "=".into(), Box::new(value)),
+            )),
+        });
+    };
+    for (at, _, id) in &params {
+        assign(at, id, expr(at, E::Name(id.clone())));
+    }
+    for (id, value) in initializers {
+        assign(&value.loc.clone(), &id, value);
+    }
+    method(loc, "<ctor>", Type::Void, params, S::Block(assignments))
+}
+
 pub(super) fn struct_table(
     loc: &Loc,
     name: &str,
     params: &[(Loc, Type, String)],
     type_params: &[String],
     rules: &[ParameterRule],
-    mut methods: Vec<Method>,
+    body: &mut Body,
 ) -> Class {
-    if public_getters(&methods).next().is_some() && !methods.iter().any(|m| m.name == "ToString") {
-        methods.push(printer(loc, name, params, &methods));
+    let mut methods = std::mem::take(&mut body.methods);
+    if !body.initializers.is_empty() || methods.iter().any(|m| m.name == "<ctor>") {
+        methods.push(primary(
+            loc,
+            params.to_vec(),
+            std::mem::take(&mut body.initializers),
+        ));
+    }
+    if (!body.fields.is_empty() || public_getters(&methods).next().is_some())
+        && !methods.iter().any(|m| m.name == "ToString")
+    {
+        methods.push(printer(loc, name, params, &methods, &body.fields));
     }
     Class {
         loc: loc.clone(),
@@ -219,35 +401,26 @@ pub(super) fn struct_table(
 pub(super) fn lower(
     loc: Loc,
     name: String,
-    mut params: Vec<(Loc, Type, String)>,
+    params: Vec<(Loc, Type, String)>,
     type_params: Vec<String>,
     rules: Vec<ParameterRule>,
-    mut custom: Vec<Method>,
+    body: Body,
 ) -> Result<Class> {
+    let Body {
+        fields: storage,
+        initializers,
+        methods: mut custom,
+    } = body;
     let mut fields = vec![];
-    let mut assignments = vec![];
     let text = if let Some(index) = custom.iter().position(|m| m.name == "ToString") {
         custom.remove(index)
     } else {
-        printer(&loc, &name, &params, &custom)
+        printer(&loc, &name, &params, &custom, &storage)
     };
-    for (at, ty, param) in &mut params {
-        // Use a private parameter name so even a property named @this
-        // cannot hide the implicit receiver in the synthesized body.
-        let id = std::mem::take(param);
-        *param = format!("#arg{id}");
-        let member = expr(at, E::Member(Box::new(expr(at, E::This)), id.clone()));
-        let value = expr(at, E::Name(param.clone()));
-        assignments.push(Stmt {
-            loc: at.clone(),
-            kind: S::Expr(expr(
-                at,
-                E::Assign(Box::new(member), "=".into(), Box::new(value)),
-            )),
-        });
+    for (at, ty, id) in &params {
         fields.push(ClassField {
             loc: at.clone(),
-            name: id,
+            name: id.clone(),
             ty: ty.clone(),
             access: Access::Public,
             property: true,
@@ -261,16 +434,9 @@ pub(super) fn lower(
         &loc,
         E::Call("#recordHash".into(), vec![expr(&loc, E::This)]),
     );
-    let self_type = if type_params.is_empty() {
-        Type::Struct(name.clone())
-    } else {
-        Type::Generic(
-            name.clone(),
-            type_params.iter().cloned().map(Type::Struct).collect(),
-        )
-    };
+    let self_type = record_type(&name, &type_params);
     let mut methods = vec![
-        method(&loc, "<ctor>", Type::Void, params, S::Block(assignments)),
+        primary(&loc, params, initializers),
         method(
             &loc,
             "Equals",
@@ -318,6 +484,10 @@ pub(super) fn lower(
             outputs,
             S::Block(stores),
         ));
+    }
+    fields.extend(storage);
+    if custom.iter().any(|m| m.name == "Equals") {
+        methods.retain(|m| !matches!(m.name.as_str(), "Equals" | "GetHashCode"));
     }
     methods.extend(custom);
     Ok(Class {

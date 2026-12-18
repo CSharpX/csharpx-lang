@@ -25,6 +25,7 @@ pub(crate) mod numbers;
 use numbers::Overflow;
 mod objects;
 mod overloads;
+mod record_equality;
 mod references;
 mod spans;
 mod tasks;
@@ -278,6 +279,7 @@ pub fn check(
     if !pending.0.is_empty() {
         return Err(pending.into());
     }
+    hierarchy::check_delegations(&definitions, &functions)?;
     if let Some(bodies) = bodies {
         bodies.save(&functions);
     }
@@ -305,6 +307,7 @@ pub fn check(
             "error CSXX2012: libraries cannot define an entry point"
         ),
     }
+    record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
     Ok(Program {
         stream_classes: classes
             .iter()
@@ -784,6 +787,9 @@ impl<'a> Checker<'a> {
                     ),
                     "{loc}: error CSXX1002: patterns require a literal constant or enum member"
                 );
+                if matches!(literal.kind, E::Null) && input.ty.reference() {
+                    return Ok(null_test(input, true));
+                }
                 self.binary(loc, op, input, literal)
             }
             A::Choice(test, yes, no) => {
@@ -1055,7 +1061,13 @@ impl<'a> Checker<'a> {
                         op == "=" || target.ty.reference(),
                         "{loc}: error CSXX2007: ??= requires reference storage"
                     );
+                    // A field initializer can use primary constructor parameters,
+                    // but never an implicit or explicit instance receiver.
+                    let previous = self.in_initializer;
+                    self.in_initializer |=
+                        self.record_ctor() && self.definition.method.base_args.is_none();
                     let value = self.value_as(rhs, target.ty.clone())?;
+                    self.in_initializer = previous;
                     if target.ty.byte_view() {
                         self.stack_budget.check_store(loc, &target, &value)?;
                     }
@@ -1251,6 +1263,23 @@ fn local(index: usize, ty: Type) -> Expr {
     Expr {
         ty,
         kind: E::Load(index),
+    }
+}
+
+// Compiler-generated null tests, patterns and conditional access must not
+// invoke a record's user-defined equality operator.
+fn null_test(value: Expr, equal: bool) -> Expr {
+    debug_assert!(value.ty.reference());
+    Expr {
+        ty: Bool,
+        kind: E::Binary(
+            if equal { "ref==" } else { "ref!=" }.into(),
+            Box::new(value),
+            Box::new(Expr {
+                ty: Null,
+                kind: E::Null,
+            }),
+        ),
     }
 }
 

@@ -1,0 +1,28 @@
+using System;
+
+var rows = new[] { new Entry<string>("hello"), new Entry<string>("tea", 2) };
+var copy = rows[0] with { Tag = 4 };
+rows[0].Bump();
+Console.WriteLine(rows[0].ToString());
+Console.WriteLine(copy.ToString());
+Console.WriteLine(copy == rows[0]);
+rows[1].Deconstruct(out string value, out int count);
+Console.WriteLine(value + count);
+Console.WriteLine(new Stamp().ToString());
+Console.WriteLine(default(Stamp).ToString());
+
+record struct Entry<T>(T Value, int Count)
+{
+    public T Snapshot = Value;
+    public int Tag;
+    private int extra = Count + 3;
+    public int Sum => Count + extra;
+    public Entry(T value) : this(value, 1) { Tag = 3; }
+    public void Bump() { Tag++; extra++; }
+}
+
+readonly record struct Stamp(int Id)
+{
+    public readonly int Code = Id + 1;
+    public Stamp() : this(7) { Code++; }
+}

@@ -100,8 +100,9 @@ impl Emitter {
         self.value(format_args!("call i32 @{op}(ptr {left}, ptr {right})"))
     }
 
-    // Compare declared fields, never padding bytes. Records have only
-    // scalar or string fields. Ordinary classes and arrays stop recursion.
+    // Compare declared fields, never padding bytes. User-defined equality
+    // and nested record classes are lowered to bounded HIR calls in sema.
+    // Ordinary classes and arrays compare by identity.
     pub(super) fn equals(&mut self, t: &Type, a: &str, b: &str) -> String {
         let value_type = ty(t);
         match t {

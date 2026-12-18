@@ -1,0 +1,6 @@
+var ticket = new Ticket(1);
+ticket.Copy = 2;
+record struct Ticket(int Id)
+{
+    public readonly int Copy = Id;
+}

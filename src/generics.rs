@@ -45,43 +45,6 @@ impl Template {
             Declaration::Method { method: m, .. } => (&m.loc, &m.name, &m.type_params),
         }
     }
-
-    // The parser accepts parameters in positional property types. Enforce
-    // the same value restrictions when their arguments become concrete.
-    // An unused type parameter does not contribute to the record layout.
-    fn check_record_arguments(&self, args: &[Type], loc: &Loc) -> Result<()> {
-        let (_, name, params) = self.signature();
-        let check = |ty: &Type, property: &str| -> Result<()> {
-            let ty = match ty {
-                Type::Annotated(inner) => inner.as_ref(),
-                _ => ty,
-            };
-            if let Type::Struct(id) = ty
-                && let Some(index) = params.iter().position(|p| p == id)
-            {
-                let arg = &args[index];
-                ensure!(
-                    arg.shareable_element() || *arg == Type::String || arg.validation_witness(),
-                    "{loc}: error CSXX2014: record property '{name}.{property}' requires a numeric, bool, enum or string argument for '{id}', found '{arg}'"
-                );
-            }
-            Ok(())
-        };
-        match &self.declaration {
-            Declaration::Struct(s) if s.record.is_some() => {
-                for (_, ty, property) in &s.fields {
-                    check(ty, property)?;
-                }
-            }
-            Declaration::Class(c) if c.record => {
-                for field in &c.fields {
-                    check(&field.ty, &field.name)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
 }
 
 // A generic class adds a separate scope for each closed receiver type.
@@ -107,6 +70,7 @@ pub(crate) struct Expansion {
     record_peers: HashMap<usize, usize>,
     classes: HashSet<String>,
     static_classes: HashSet<String>,
+    record_types: HashSet<String>,
     json_records: json_records::Contracts,
     // Concrete type names and their type argument nesting depth.
     depths: HashMap<String, usize>,
@@ -127,7 +91,7 @@ pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Progr
 
 fn expand(files: &mut [File]) -> Result<Expansion> {
     let mut expansion = Expansion::collect(files)?;
-    expansion.json_records = json_records::Contracts::collect(files, &expansion.templates);
+    expansion.json_records = json_records::Contracts::collect(files);
     for file in files.iter_mut() {
         let mut global = Rewrite::new(&mut expansion, "", &[], &[]);
         for s in &mut file.structs {
@@ -194,6 +158,20 @@ impl Expansion {
         let mut this = Self::default();
         this.index_bounds(files)?;
         let mut declared = HashSet::new();
+        for file in files.iter() {
+            this.record_types.extend(
+                file.classes
+                    .iter()
+                    .filter(|c| c.record)
+                    .map(|c| c.name.clone()),
+            );
+            this.record_types.extend(
+                file.structs
+                    .iter()
+                    .filter(|s| s.record.is_some())
+                    .map(|s| s.name.clone()),
+            );
+        }
         let classes: HashSet<_> = files
             .iter()
             .flat_map(|file| &file.classes)
@@ -405,7 +383,6 @@ impl Expansion {
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }
-        template.check_record_arguments(&key.1, loc)?;
         if crate::stdlib::is_queue(base) {
             // Unused open bodies are checked against compiler-only witness
             // types. The actual element is rechecked at specialization.
@@ -449,8 +426,6 @@ impl Expansion {
                 self.classes.insert(name.clone());
             }
         }
-        self.json_records
-            .specialize(&template.declaration, &name, &key.1);
         self.pending.push_back((id, key.1.clone(), name.clone()));
         if let Some(&peer) = self.record_peers.get(&id) {
             // Intern the first half before requesting its partner.
@@ -526,12 +501,77 @@ impl Expansion {
                     }
                 }
             }
-            self.json_records.emit(files);
+            self.validate_record_properties(files)?;
+            self.json_records.emit(files)?;
             self.complete_slots(files)?;
             if self.pending.is_empty() {
                 return Ok(());
             }
         }
+    }
+
+    pub(crate) fn closed_args(&self, name: &str) -> &[Type] {
+        self.closed
+            .get(name)
+            .map_or(&[], |(_, args)| args.as_slice())
+    }
+
+    fn contains_witness(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Array(item) | Type::Matrix(item) | Type::Task(item) => {
+                self.contains_witness(item)
+            }
+            Type::Struct(name) | Type::Class(name) => {
+                ty.validation_witness()
+                    || self
+                        .closed_args(name)
+                        .iter()
+                        .any(|arg| self.contains_witness(arg))
+            }
+            _ => false,
+        }
+    }
+
+    fn record_name(&self, name: &str) -> bool {
+        self.record_types.contains(name.split('<').next().unwrap())
+    }
+
+    // Check both direct and specialized positional types after rewriting.
+    // Only one-dimensional arrays are supported. A type parameter must
+    // not introduce jagged arrays or ordinary objects at specialization.
+    fn validate_record_properties(&self, files: &[File]) -> Result<()> {
+        if self.record_types.is_empty() {
+            return Ok(());
+        }
+        let check = |owner: &str, loc: &Loc, property: &str, ty: &Type| -> Result<()> {
+            let element = match ty {
+                Type::Array(inner) => inner.as_ref(),
+                _ => ty,
+            };
+            let record = matches!(element, Type::Struct(n) | Type::Class(n) if self.record_name(n));
+            let base = owner.split('<').next().unwrap();
+            ensure!(
+                record
+                    || element.shareable_element()
+                    || *element == Type::String
+                    || element.validation_witness(),
+                "{loc}: error CSXX2014: record property '{base}.{property}' requires a scalar, record or one-dimensional array, found '{ty}'"
+            );
+            Ok(())
+        };
+        for file in files {
+            for c in file.classes.iter().filter(|c| c.record) {
+                for f in c.fields.iter().filter(|f| f.property) {
+                    check(&c.name, &f.loc, &f.name, &f.ty)?;
+                }
+            }
+            for s in file.structs.iter().filter(|s| s.record.is_some()) {
+                for (loc, ty, id) in s.positional_fields() {
+                    check(&s.name, loc, id, ty)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     // Check unused bodies against types exposing only the declared constraints.

@@ -273,6 +273,12 @@ impl Checker<'_> {
         self.convert(loc, self.this(loc)?, Type::Class(parent.clone()))
     }
 
+    pub(super) fn record_ctor(&self) -> bool {
+        self.definition.method.name == "<ctor>"
+            && (self.contracts.records.contains(&self.definition.class)
+                || ast::struct_owner(&self.definition.class).is_some())
+    }
+
     pub(super) fn ctor_prefix(&mut self) -> Result<Option<Stmt>> {
         let method = &self.definition.method;
         if method.name != "<ctor>" {
@@ -280,6 +286,17 @@ impl Checker<'_> {
         }
         let args = method.base_args.as_deref().unwrap_or_default();
         let loc = &method.loc;
+        if self.record_ctor() && method.base_args.is_some() {
+            let receiver = self.this(loc)?;
+            let key = (self.definition.class.as_str(), "<ctor>");
+            self.in_initializer = true;
+            let (index, target, arguments) =
+                self.resolve_call(loc, key, Receiver::Instance, args)?;
+            self.in_initializer = false;
+            return Ok(Some(Stmt::Expr(
+                self.instance_call(receiver, index, target, arguments),
+            )));
+        }
         let Some(parent) = self.contracts.parents.get(&self.definition.class) else {
             ensure!(
                 args.is_empty(),
@@ -304,4 +321,44 @@ impl Checker<'_> {
             kind: E::InstanceCall(index, Box::new(receiver), arguments),
         })))
     }
+}
+
+// Each delegating constructor has exactly one resolved prefix call. Inspect
+// the bound bodies (including cache hits) so conversions and overloads select
+// the same edge as code generation, even across incremental builds.
+pub(super) fn check_delegations(definitions: &[Definition], functions: &[Function]) -> Result<()> {
+    let mut checked = HashSet::new();
+    for (start, def) in definitions.iter().enumerate() {
+        if def.method.base_args.is_none() || checked.contains(&start) {
+            continue;
+        }
+        let mut index = start;
+        let mut path = HashSet::new();
+        while definitions[index].method.base_args.is_some() && !checked.contains(&index) {
+            ensure!(
+                path.insert(index),
+                "{}: error CSXX2020: circular constructor delegation",
+                definitions[index].method.loc
+            );
+            let Stmt::Block(body) = &functions[index].body else {
+                break;
+            };
+            let Some(Stmt::Located(_, first)) = body.first() else {
+                break;
+            };
+            let Stmt::Expr(prefix) = first.as_ref() else {
+                break;
+            };
+            match prefix.kind {
+                E::Call(id, _) | E::InstanceCall(id, _, _)
+                    if definitions[id].class == def.class =>
+                {
+                    index = id
+                }
+                _ => break,
+            }
+        }
+        checked.extend(path);
+    }
+    Ok(())
 }

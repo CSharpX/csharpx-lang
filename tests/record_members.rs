@@ -178,7 +178,10 @@ fn custom_members_respect_access_mutability_and_reserved_names() {
             "return; record R(int X) { public int Extra { get; init; } }",
             "CSXX1002",
         ),
-        ("return; record R(int X) { public int Extra; }", "CSXX1002"),
+        (
+            "return; record R(int X) { public static int Extra; }",
+            "CSXX1003",
+        ),
         (
             "return; record R(int X) { public void Reset() { X = 1; } }",
             "CSXX2017",

@@ -335,9 +335,9 @@ impl Reader<'_> {
                 "method_declaration" if interface => methods.push(self.interface_method(member)?),
                 _ if interface => return Err(self.unsupported(member)),
                 "method_declaration" | "constructor_declaration" => {
-                    methods.push(self.method(member, &name, using_interop)?);
+                    methods.push(self.method(member, &name, using_interop, false)?);
                 }
-                "field_declaration" => self.class_fields(member, &mut fields)?,
+                "field_declaration" => self.class_fields(member, &mut fields, None)?,
                 "property_declaration" => fields.push(self.property(member)?),
                 _ => return Err(self.unsupported(member)),
             }
@@ -409,36 +409,65 @@ impl Reader<'_> {
         let rules = self.parameter_rules(node, &type_params)?;
         let loc = self.loc(id);
         let name = self.type_name(id)?;
-        let fields = self.parameters(list)?;
-        let mut methods = vec![];
+        let mut fields = self.parameters(list)?;
+        let mut members = super::records::Body::default();
         if let Some(body) = body {
             for member in named(body) {
                 match member.kind() {
-                    "method_declaration" => methods.push(self.method(member, &name, false)?),
-                    "property_declaration" => methods.push(self.record_getter(member)?),
+                    "method_declaration" | "constructor_declaration" => {
+                        members
+                            .methods
+                            .push(self.method(member, &name, false, true)?);
+                    }
+                    "field_declaration" => self.class_fields(
+                        member,
+                        &mut members.fields,
+                        Some(&mut members.initializers),
+                    )?,
+                    "property_declaration" => members.methods.push(self.record_getter(member)?),
                     _ => return Err(self.unsupported(member)),
                 }
             }
         }
-        super::records::validate(&loc, &name, &fields, &type_params, value, &mut methods)?;
+        super::records::validate(
+            &loc,
+            &name,
+            &fields,
+            &type_params,
+            value,
+            flags.sealed,
+            &mut members,
+        )?;
         if value {
             ensure!(
                 !flags.sealed,
                 "{loc}: error CSXX1003: a record struct cannot be declared sealed"
             );
-            if !methods.is_empty() {
-                file.classes.push(super::records::struct_table(
+            let mut stored_fields = vec![];
+            if !members.methods.is_empty() || !members.fields.is_empty() {
+                let table = super::records::struct_table(
                     &loc,
                     &name,
                     &fields,
                     &type_params,
                     &rules,
-                    methods,
-                ));
+                    &mut members,
+                );
+                file.classes.push(table);
+                for field in members.fields {
+                    ensure!(
+                        !flags.readonly || field.setter == Setter::Constructor,
+                        "{}: error CSXX2017: fields in a readonly record struct must be readonly",
+                        field.loc
+                    );
+                    stored_fields.push((field.access, field.setter));
+                    fields.push((field.loc, field.ty, field.name));
+                }
             }
             file.structs.push(Struct {
                 loc,
                 name,
+                stored_fields,
                 record: Some(if flags.readonly {
                     RecordStruct::ReadOnly
                 } else {
@@ -459,7 +488,7 @@ impl Reader<'_> {
                 fields,
                 type_params,
                 rules,
-                methods,
+                members,
             )?);
         }
         Ok(())
@@ -530,7 +559,12 @@ impl Reader<'_> {
         })
     }
 
-    fn class_fields(&self, node: Node, fields: &mut Vec<ClassField>) -> Result<()> {
+    fn class_fields(
+        &self,
+        node: Node,
+        fields: &mut Vec<ClassField>,
+        mut initializers: Option<&mut Vec<(String, Expr)>>,
+    ) -> Result<()> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
         let [decl, semi] = decl else {
@@ -541,10 +575,18 @@ impl Reader<'_> {
         }
         let ty = self.ty(self.field(*decl, "type")?, false)?;
         for field in named(*decl).skip(1) {
-            let id = self.only_child(field)?;
+            let (id, name) = match (parts(field).as_slice(), initializers.as_deref_mut()) {
+                ([id], _) => (*id, self.ident(*id)?),
+                ([id, eq, value], Some(values)) if eq.kind() == "=" => {
+                    let name = self.ident(*id)?;
+                    values.push((name.clone(), self.expr(*value)?));
+                    (*id, name)
+                }
+                _ => return Err(self.unsupported(field)),
+            };
             fields.push(ClassField {
                 loc: self.loc(id),
-                name: self.ident(id)?,
+                name,
                 ty: ty.clone(),
                 access: flags.access,
                 property: false,
@@ -709,7 +751,7 @@ impl Reader<'_> {
         })
     }
 
-    fn method(&self, node: Node, class: &str, using_interop: bool) -> Result<Method> {
+    fn method(&self, node: Node, class: &str, using_interop: bool, record: bool) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
         let children = parts(node);
         let (import, declaration) = match children.as_slice() {
@@ -763,13 +805,27 @@ impl Reader<'_> {
                 let [colon, base, args] = parts(*init)[..] else {
                     return Err(self.unsupported(*init));
                 };
-                if colon.kind() != ":" || base.kind() != "base" || args.kind() != "argument_list" {
+                if record && base.kind() != "this" {
+                    bail!(
+                        "{}: error CSXX2020: a positional record constructor must delegate with ': this(...)'",
+                        self.loc(*init)
+                    );
+                }
+                if colon.kind() != ":"
+                    || (!record && base.kind() != "base")
+                    || args.kind() != "argument_list"
+                {
                     return Err(self.unsupported(*init));
                 }
                 (Some(self.arguments(args)?), rest)
             }
             _ => (None, rest),
         };
+        ensure!(
+            !constructor || !record || base_args.is_some(),
+            "{}: error CSXX2020: a positional record constructor must delegate with ': this(...)'",
+            self.loc(*id)
+        );
         let rules = self.parameter_rules(node, &type_params)?;
         let rest = &rest[rest
             .iter()

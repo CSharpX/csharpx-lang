@@ -1,0 +1,21 @@
+using System;
+
+var invoice = new Invoice("tea");
+var copy = invoice with { Count = 5 };
+Console.WriteLine(invoice.ToString());
+Console.WriteLine(copy.ToString());
+Console.WriteLine(copy == (invoice with { Count = 5 }));
+Console.WriteLine(invoice == new Invoice("tea", 2) { Fee = 3 });
+invoice.Deconstruct(out string item, out int count);
+Console.WriteLine(item + count);
+Console.WriteLine(new Invoice().ToString());
+
+record Invoice(string Item, int Count)
+{
+    private readonly int code = Count;
+    public int Fee = Count + 1;
+    public int Total => Fee + Count;
+    public readonly string Label = Item + Count;
+    public Invoice(string item) : this(item, 2) { code = 42; }
+    public Invoice() : this("coffee") { Fee++; }
+}

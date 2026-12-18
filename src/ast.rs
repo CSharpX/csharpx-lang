@@ -101,6 +101,8 @@ pub struct Struct {
     pub loc: Loc,
     pub name: String,
     pub record: Option<RecordStruct>,
+    // Explicit fields follow positional properties in the native layout.
+    pub stored_fields: Vec<(Access, Setter)>,
     pub type_params: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub fields: Vec<(Loc, Type, String)>,
@@ -135,6 +137,15 @@ pub struct RecordMember {
 }
 
 impl Struct {
+    pub fn positional_fields(&self) -> &[(Loc, Type, String)] {
+        &self.fields[..self.fields.len() - self.stored_fields.len()]
+    }
+
+    pub fn stored_field(&self, index: usize) -> Option<(Access, Setter)> {
+        let offset = index.checked_sub(self.positional_fields().len())?;
+        self.stored_fields.get(offset).copied()
+    }
+
     pub fn record_members(&self) -> Vec<RecordMember> {
         if self.record.is_none() {
             return vec![];
@@ -147,11 +158,11 @@ impl Struct {
                 params,
             })
         };
-        if !self.fields.is_empty() {
+        if !self.positional_fields().is_empty() {
             add(
                 "<ctor>",
                 Type::Void,
-                self.fields
+                self.positional_fields()
                     .iter()
                     .map(|(_, ty, id)| (ty.clone(), id.clone()))
                     .collect(),
@@ -169,11 +180,11 @@ impl Struct {
         add("Equals", Type::Bool, vec![(receiver, "other".into())]);
         add("GetHashCode", Type::Int, vec![]);
         add("ToString", Type::String, vec![]);
-        if !self.fields.is_empty() {
+        if !self.positional_fields().is_empty() {
             add(
                 "Deconstruct",
                 Type::Void,
-                self.fields
+                self.positional_fields()
                     .iter()
                     .map(|(_, ty, id)| (Type::ByRef(Box::new(ty.clone()), true), id.clone()))
                     .collect(),

@@ -198,7 +198,7 @@ impl Uses {
             }
             E::OutVar(_, id) => self.declare(&expr.loc, id),
             E::Name(n) => self.name(n),
-            E::This => self.name("this"),
+            E::This => self.name(RECEIVER),
             E::Unary(op, v) if op == "await" => {
                 self.awaits |= self.boundary.is_none();
                 self.expr(v);

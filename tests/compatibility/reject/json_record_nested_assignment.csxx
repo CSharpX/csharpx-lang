@@ -1,0 +1,5 @@
+using System.Text.Json;
+var order = JsonSerializer.Deserialize<Order>("{\"Buyer\":{\"Name\":\"Ada\"}}");
+order.Buyer.Name = "Eve";
+record Order(Customer Buyer);
+record Customer(string Name);

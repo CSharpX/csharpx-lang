@@ -1,0 +1,21 @@
+using System;
+using System.Text.Json;
+
+var payload = "{\"Rows\":[{\"Buyer\":{\"Name\":\"Ada\"},\"Lines\":[{\"Qty\":2},{\"Qty\":3}],\"Labels\":[\"rush\",null]},null],\"Codes\":[4,9]}";
+var result = JsonSerializer.Deserialize<Batch<Order>>(payload);
+Console.WriteLine(result.Rows[0].Buyer.Name);
+Console.WriteLine(result.Rows[0].Lines[1].Qty);
+Console.WriteLine(result.Rows[0].Labels[1] == null && result.Rows[1] == null);
+Console.WriteLine(JsonSerializer.Serialize(result));
+var view = JsonSerializer.SerializeToElement(result);
+Console.WriteLine(view.GetProperty("Rows").GetArrayLength());
+var copy = JsonSerializer.Deserialize<Batch<Order>>(view.GetRawText());
+Console.WriteLine(copy.Codes[1]);
+Console.WriteLine(JsonSerializer.Serialize(JsonSerializer.Deserialize<Order>("{}")));
+try { JsonSerializer.Deserialize<Order>("{\"Lines\":[null]}"); }
+catch (JsonException) { Console.WriteLine("invalid line"); }
+
+record Batch<T>(T[] Rows, int[] Codes);
+record Order(Customer Buyer, Line<int>[] Lines, string[] Labels);
+readonly record struct Line<T>(T Qty);
+record Customer(string Name);

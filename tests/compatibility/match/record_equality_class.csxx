@@ -1,0 +1,37 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Data;
+
+var a = new Key<string>(7, "old");
+var b = a with { Value = "new" };
+var c = a with { Id = 17 };
+Key<string>? absent = null;
+Console.WriteLine(a.Equals(b) && a == b && a != c);
+Console.WriteLine(a.GetHashCode());
+Console.WriteLine(a != absent && absent == null && !a.Equals(null));
+var map = new Dictionary<Key<string>, string>();
+map.Add(a, "first");
+map.Add(c, "collision");
+map[b] = "updated";
+Console.WriteLine(map.Count);
+Console.WriteLine(map[a]);
+Console.WriteLine(map[c]);
+Console.WriteLine(map.Remove(b));
+Console.WriteLine(new[] { a, c }.SequenceEqual(new[] { b, c }));
+Console.WriteLine(new Tag(5, "a") == new Tag(5, "b"));
+
+namespace Data
+{
+    public sealed record Key<T>(int Id, T Value)
+    {
+        public bool Equals(Key<T>? other) => other != null && Id == other.Id;
+        public override int GetHashCode() => Id % 10;
+    }
+
+    public record Tag(int Id, string Name)
+    {
+        public virtual bool Equals(Tag? other) => other != null && Id == other.Id;
+        public override int GetHashCode() => Id;
+    }
+}

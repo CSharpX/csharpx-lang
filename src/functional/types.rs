@@ -259,7 +259,13 @@ impl Catalog {
                     && let Some(value) = catalog.classes.get_mut(&owner)
                 {
                     value.fields.extend(shape.fields.clone());
-                    value.methods.extend(shape.methods.clone());
+                    // Replace only matching synthesized signatures. A secondary
+                    // constructor must not hide the implicit zero-argument one.
+                    for (id, overloads) in &shape.methods {
+                        let methods = value.methods.entry(id.clone()).or_default();
+                        methods.retain(|old| !overloads.iter().any(|m| m.params == old.params));
+                        methods.extend(overloads.iter().cloned());
+                    }
                     shape.fields.clone_from(&value.fields);
                 }
                 catalog.classes.insert(c.name.clone(), shape);

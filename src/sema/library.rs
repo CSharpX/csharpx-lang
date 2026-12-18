@@ -108,7 +108,8 @@ impl Checker<'_> {
         if name == "#recordValue"
             && let [field] = args
         {
-            return self.expr(field).map(aggregates::record_value).map(Some);
+            let value = self.expr(field)?;
+            return self.record_value(loc, value).map(Some);
         }
         if name == "#recordHash" {
             return self.intrinsic(loc, "Hash", args).map(Some);
@@ -136,11 +137,7 @@ impl Checker<'_> {
             if !key.ty.reference() {
                 return Ok(Some(constant(Bool, 0)));
             }
-            let null = Expr {
-                ty: key.ty.clone(),
-                kind: E::Null,
-            };
-            return super::binary(loc, "==", key, null).map(Some);
+            return Ok(Some(null_test(key, true)));
         }
         if crate::stdlib::is_queue(&self.definition.class)
             && let Some(op) = name.strip_prefix("Intrinsic.")

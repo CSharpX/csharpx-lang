@@ -19,6 +19,10 @@ pub(crate) use types::substitute;
 use types::*;
 use uses::{Captures, Uses};
 
+// The source identifier @this and the implicit instance receiver can
+// coexist, including in a positional record's generated constructor.
+const RECEIVER: &str = "#this";
+
 fn expr(at: &Loc, kind: E) -> Expr {
     Expr {
         loc: at.clone(),
@@ -295,9 +299,9 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                             .map(Type::Struct)
                             .collect(),
                     );
-                    let mut binding = Binding::plain(&method.loc, "this", Some(ty));
+                    let mut binding = Binding::plain(&method.loc, RECEIVER, Some(ty));
                     binding.storage.kind = E::This;
-                    context.vars.insert("this".into(), binding);
+                    context.vars.insert(RECEIVER.into(), binding);
                 }
                 context.body(&mut method.body, &method.params)?;
                 for c in &mut generated[first_generated..] {

@@ -38,6 +38,7 @@ pub(super) fn register(
         loc: class.loc.clone(),
         name: name.clone(),
         record: None,
+        stored_fields: vec![],
         type_params: vec![],
         rules: vec![],
         fields: class
@@ -245,7 +246,17 @@ impl Checker<'_> {
     // indexers and other rvalues instead return a snapshot of the receiver.
     fn record_receiver(&self, value: Expr) -> Expr {
         let mut root = &value;
-        while let E::Field(parent, _) = &root.kind {
+        while let E::Field(parent, index) = &root.kind {
+            if let Type::Struct(name) = &parent.ty
+                && let Some(layout) = self.layouts.get(name.as_str())
+                && layout.record.is_some()
+                && matches!(
+                    layout.stored_field(*index),
+                    None | Some((_, Setter::Constructor))
+                )
+            {
+                return value;
+            }
             if matches!(&parent.ty, Type::Struct(name) if crate::stdlib::is_pair(name)) {
                 return value;
             }
@@ -361,7 +372,7 @@ impl Checker<'_> {
                     });
                 }
                 ("ToString", []) => return self.record_text(loc, layout, receiver),
-                ("Deconstruct", _) if !layout.fields.is_empty() => {}
+                ("Deconstruct", _) if !layout.positional_fields().is_empty() => {}
                 _ => bail!(
                     "{loc}: error CSXX2008: no matching method '{owner}.{name}' with {} arguments",
                     args.len()
@@ -373,7 +384,7 @@ impl Checker<'_> {
             && let Some(layout) = self.layouts.get(owner.as_str())
             && (crate::stdlib::is_pair(owner) || layout.record.is_some())
         {
-            let fields = &layout.fields;
+            let fields = layout.positional_fields();
             ensure!(
                 args.len() == fields.len(),
                 "{loc}: error CSXX2008: '{owner}.Deconstruct' expects {} out arguments",

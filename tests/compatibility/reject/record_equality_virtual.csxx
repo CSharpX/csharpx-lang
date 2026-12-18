@@ -1,0 +1,7 @@
+return;
+
+record Item(int Id)
+{
+    public bool Equals(Item? other) => other != null && Id == other.Id;
+    public override int GetHashCode() => Id;
+}

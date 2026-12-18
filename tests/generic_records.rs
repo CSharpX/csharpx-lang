@@ -151,7 +151,7 @@ fn invalid_open_and_closed_records_are_rejected_before_codegen() {
             "CSXX2014",
         ),
         (
-            "var r = new R<int[]>(new[] { 1 }); record R<T>(T Value);",
+            "var r = new R<C[]>(new C[1]); class C {} record R<T>(T Value);",
             "record property 'R.Value'",
         ),
         (

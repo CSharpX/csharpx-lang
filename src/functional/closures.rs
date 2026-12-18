@@ -13,7 +13,7 @@ fn dotted(e: &Expr) -> Option<String> {
 impl Context<'_> {
     fn owner_type(&self) -> Type {
         self.vars
-            .get("this")
+            .get(RECEIVER)
             .and_then(|v| v.ty.clone())
             .unwrap_or_else(|| Type::Struct(self.owner.into()))
     }
@@ -216,11 +216,11 @@ impl Context<'_> {
                 && (self.catalog.field(&owner, id).is_some()
                     || self.catalog.methods(&owner, id).iter().any(|m| m.instance))
         }) {
-            uses.names.insert("this".to_owned());
+            uses.names.insert(RECEIVER.to_owned());
         }
         ensure!(
             forwarding
-                || !uses.names.contains("this")
+                || !uses.names.contains(RECEIVER)
                 || crate::ast::struct_owner(self.owner).is_none(),
             "{at}: error CSXX2025: a lambda in a record struct cannot capture this. Copy the value to a local first"
         );
@@ -238,7 +238,8 @@ impl Context<'_> {
             };
             ensure!(
                 !l.is_static,
-                "{at}: error CSXX2025: a static lambda cannot capture '{id}'"
+                "{at}: error CSXX2025: a static lambda cannot capture '{}'",
+                if id == RECEIVER { "this" } else { &id }
             );
             // Read-only and uninitialized bindings skip capture cell creation.
             b.check_capture(at, &id)?;

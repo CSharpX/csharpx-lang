@@ -1,0 +1,30 @@
+using System;
+using System.Collections.Generic;
+
+var a = new Entry<string>(2, "old");
+var b = a with { Value = "new" };
+var c = a with { Key = 7 };
+Console.WriteLine(a.Equals(b) && a == b && a != c);
+Console.WriteLine(a.GetHashCode());
+var list = new List<Entry<string>>();
+list.Add(a);
+Console.WriteLine(list.Contains(b) && !list.Contains(c));
+var map = new Dictionary<Entry<string>, int>();
+map.Add(a, 9);
+map.Add(c, 10);
+Console.WriteLine(map[b]);
+Console.WriteLine(map.Remove(b));
+Console.WriteLine(map[c]);
+Console.WriteLine(new Line(1, 2) == new Line(1, 4));
+
+readonly record struct Entry<T>(int Key, T Value)
+{
+    public bool Equals(Entry<T> other) => Key == other.Key;
+    public override int GetHashCode() => Key % 5;
+}
+
+record struct Line(int Id, int Price)
+{
+    public bool Equals(Line other) => Id == other.Id;
+    public override int GetHashCode() => Id;
+}

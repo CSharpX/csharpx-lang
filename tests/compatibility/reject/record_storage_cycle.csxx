@@ -1,0 +1,6 @@
+return;
+record Ticket(int Id)
+{
+    public Ticket() : this("default") { }
+    public Ticket(string name) : this() { }
+}

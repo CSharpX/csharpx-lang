@@ -372,6 +372,7 @@ impl Expansion {
                     loc: loc.clone(),
                     name: name.clone(),
                     record: None,
+                    stored_fields: vec![],
                     type_params: vec![],
                     rules: vec![],
                     fields: vec![],

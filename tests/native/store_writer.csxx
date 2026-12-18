@@ -146,7 +146,14 @@ for (int i = 0; i < 16; i++)
     window.Committed(now - ms, now, 8, true);
 if (window.ShouldWait(pending.Reader, 16, now)) return 23;
 
+// Reproduce the first database access after moving a non-empty
+// rollback-journal database to WAL. Its default sync mode can change.
 string path = "writer.db";
+using (var seed = new SqliteConnection(path))
+{
+    seed.Open();
+    seed.Execute("CREATE TABLE original(id INTEGER)");
+}
 using var db = new SqliteConnection(path);
 Notes.Initialize(db);
 string sync = db.ExecuteScalar("PRAGMA main.synchronous");

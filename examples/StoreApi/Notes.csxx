@@ -79,14 +79,17 @@ static class Notes
     private static void RequireSync(SqliteConnection db)
     {
         string level = db.ExecuteScalar("PRAGMA main.synchronous");
-        if (level == "0" || level == "1")
-        {
+        // An existing rollback-journal database can temporarily report FULL
+        // before its first schema access in WAL mode. Pin the level explicitly
+        // so the connection cannot fall back to a weaker WAL default.
+        if (level == "3") db.Execute("PRAGMA main.synchronous=EXTRA");
+        else if (level == "0" || level == "1" || level == "2")
             db.Execute("PRAGMA main.synchronous=FULL");
-            level = db.ExecuteScalar("PRAGMA main.synchronous");
-        }
+        else throw new SqliteException("Unknown SQLite synchronization level.", 1);
+        string actual = db.ExecuteScalar("PRAGMA main.synchronous");
         // Keep EXTRA when the system already selected it. Fail closed
         // on missing or unrecognized results, including unsupported pragmas.
-        if (level != "2" && level != "3")
+        if (actual != "3" && (actual != "2" || level == "3"))
             throw new SqliteException("StoreApi requires FULL or EXTRA synchronization.", 1);
     }
 

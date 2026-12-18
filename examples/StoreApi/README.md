@@ -96,8 +96,10 @@ The anchor enables WAL before creating the schema. The anchor, writer,
 reader and optional checkpoint connection require at least
 [`synchronous=FULL`](https://sqlite.org/pragma.html#pragma_synchronous).
 Every worker checks WAL when it opens or reopens its own connection.
-StoreApi raises OFF or NORMAL to FULL, checks the result and leaves EXTRA
-intact. It rejects an unknown mode or level. These checks happen before
+StoreApi sets FULL explicitly, even if the handle already reports FULL,
+and keeps EXTRA when selected. The check after setting the mode matters
+when an existing database switches to WAL. The initial reading may still
+reflect a rollback-journal default before the first schema access. It rejects an unknown mode or level. These checks happen before
 the first transaction on a handle. The library-wide defaults are unchanged.
 The additional WAL sync can increase commit latency on systems that
 previously used NORMAL. The storage must honor flush requests.

@@ -174,6 +174,7 @@ jobs:
           "$python" -B benchmarks/test_backend_soak.py
           "$python" -B benchmarks/test_store_compare.py
           "$python" -B benchmarks/test_store_crud_gate.py
+          "$python" -B benchmarks/test_store_commit_overlap.py
           "$python" -B benchmarks/store-arrivals/wait-policy/test_stage.py
           CSXX_TEST_COMPILER="$compiler" "$python" -B benchmarks/store-arrivals/insert-buffer/test_probe.py
           "$python" -B benchmarks/test_store_arrivals.py
@@ -183,6 +184,7 @@ jobs:
           "$python" -B benchmarks/test_store_writer_probe.py
           "$python" -B benchmarks/test_store_volume_overlap.py
           "$python" -B benchmarks/store-arrivals/wal-window/test_probe.py --compiler "$compiler"
+          "$python" -B benchmarks/store-arrivals/checkpoint-window/test_stage.py --compiler "$compiler"
           "$python" -B benchmarks/test_store_phases.py
           duration=(--smoke)
           if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
@@ -288,6 +290,9 @@ jobs:
             --baseline target/store-baseline --verdict target/store-crud-verdict.json \
             target/store-paired-8.json target/store-paired-32.json > target/store-crud.txt || status=$?
           if ((status > 1)) || [[ ! -s target/store-crud-verdict.json ]]; then exit 2; fi
+          python -B benchmarks/store_commit_overlap.py --compiler target/release/csxx.exe \
+            --baseline target/store-baseline --output target/store-commit-overlap.json \
+            target/store-paired-8.json target/store-paired-32.json >> target/store-crud.txt
           if ((status == 1)); then
             echo "::warning::Hosted Windows CRUD exceeded the 10% regression budget against 0.28"
           fi
@@ -304,6 +309,7 @@ jobs:
           path: |
             target/store-paired-*.json
             target/store-crud-verdict.json
+            target/store-commit-overlap.json
             target/store-paced-baseline.json
           if-no-files-found: error
       - name: Check database placement, cleanup and write budget rejection

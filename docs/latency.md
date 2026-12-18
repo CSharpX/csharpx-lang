@@ -633,3 +633,19 @@ It forces statement failures, silently skipped writes with trigger side
 effects, a deferred constraint failure at commit and loss of a transaction.
 The service verifier also checks that an unreadable row cannot poison the
 next reader or return another caller's data.
+
+## Interpreting the mixed write tail
+
+`store_commit_overlap.py` replays the two full paired reports through
+the [CRUD gate](../benchmarks/store_crud_gate.py). For each client count
+and arm it computes the pooled nearest-rank write P99.9, includes every
+write tied at that boundary, then intersects the request window with
+retained COMMIT intervals from that trial. The separate over-50-ms
+cohort uses a strict threshold. Warmup is excluded. Adjacent intervals
+are counted once. The output includes report hashes and the gate result.
+
+Only the longest SQL calls are retained. The measured overlap is a lower
+bound. It cannot associate a request with a specific transaction, separate
+WAL sync from checkpoint work, or prove a device stall. Use the native
+storage probe separately. The [checkpoint interval experiment](../benchmarks/store-arrivals/checkpoint-window/README.md)
+changes only the writer's automatic interval in a staged copy.

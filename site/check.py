@@ -77,6 +77,9 @@ def fixtures(folder):
     assert 'backend-stability.md' in draft["releases/index.html"]
     assert '<article id="CapacityApi">' in draft["examples/index.html"]
     assert '<article id="RewardPoints">' in draft["examples/index.html"]
+    assert '<article id="InvoiceJournal">' in draft["examples/index.html"]
+    assert 'href="../examples/#InvoiceJournal"' in draft["releases/index.html"]
+    assert "Positional record classes and structs" in draft["compatibility/index.html"]
     for feature in ("CSXX_BUILD_TRACE", "--no-cache", "incremental-builds.md", "RewardPoints", "OverflowException", "MaxBufferedBytes", "ListenBacklog", "CapacityApi", "Memory&lt;byte&gt;", "MemoryPool&lt;byte&gt;.Shared", "LeasedCopy", "ReadOnlySpan&lt;byte&gt;", "Span&lt;byte&gt;", "stackalloc", "csxx emit-header", "csxx abi"):
         assert feature in draft["releases/index.html"]
     assert "Not measured" in draft["benchmarks/index.html"]

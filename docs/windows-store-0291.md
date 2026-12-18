@@ -283,3 +283,35 @@ uses an independent 10% regression limit for each row and percentile.
 
 All eight comparisons passed. The eight-client GET P99 was close to
 the limit. This result does not offset the fixed-rate queue miss.
+
+## Follow-up with the 0.29.1 development sources
+
+These measurements used the Windows x64 SDK built by
+[CI 50211736244](https://github.com/CSharpX/csharpx-lang/actions/runs/50211736244)
+at `5effd60`, before changing the package version for the preview. The
+compiler still reported `0.29.0-alpha.1`. StoreApi explicitly sets FULL
+even on a connection that already reports FULL, preserves EXTRA and
+verifies the result. The platform checkpoint interval remains unchanged.
+
+Two 120-second runs on the same physical host completed all 144,000
+requests each at 1,200/s. With 32 clients, 64 slots, four workers and
+a backlog of 1,200, scheduled P99 was 8.927 and 8.321 ms, P99.9 was
+61.714 and 35.330 ms and the pending peaks were 99 and 93. Two further
+30-second runs at 400/s had P99.9 of 13.443 and 13.190 ms. Each run
+passed content, sequence and integrity checks.
+
+With that compiler held fixed, 12 alternating mixed pairs at each
+client count compared the applications at `e95596b` and `5effd60`.
+Pooled write P99.9 went from 9.819 to 9.605 ms at eight clients and
+11.161 to 10.955 ms at 32. All eight read and write ranks stayed
+within the 10% regression budget. A separate hosted comparison against
+0.28 exceeded that budget for eight-client GET P99 and P99.9.
+
+The results do not establish a latency guarantee. With the earlier
+compiler, both 1,200/s runs of the updated service exceeded 150 ms
+at P99.9 and reached pending peaks of 231 and 226. A separate VFS
+trace of the earlier service captured a 213.393 ms COMMIT including
+one 213.284 ms WAL sync and zero main database syncs. A larger automatic
+checkpoint interval reduced the frequency of main database syncs but
+missed the low-rate write and mixed read guards. It remains an
+[isolated experiment](../benchmarks/store-arrivals/checkpoint-window/README.md).

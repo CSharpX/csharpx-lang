@@ -290,8 +290,10 @@ def compatibility(preview):
                         f'<td>{h(codes) or "—"}</td><td>{evidence}</td></tr>')
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p>CSharpX supports a subset of C# 14 source syntax. Projects use native libraries
-        and cannot load CLR assemblies or NuGet packages. Records and blocking queue waits remain
-        outside the subset. See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
+        and cannot load CLR assemblies or NuGet packages. Positional record classes and structs
+        support fields, delegating constructors and typed equality. Record inheritance,
+        blocking queue waits and interpolation formats such as <code>N2</code> remain unsupported.
+        See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn comparisons</h2><p>{len(rows)} cases · {counts}</p><p>{preview.provenance()}</p>
         <p>Verification checks a fixture’s expected behavior. A verified difference still describes
         an unsupported construct. Shared rejections list both compilers’ diagnostic codes.</p>
@@ -308,6 +310,8 @@ def compatibility(preview):
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
+    "InvoiceJournal": ("Group invoices by account", "Send a nested record batch through a JSON channel. Custom equality keeps the account ID stable across a rename.",
+                       "2 invoices, 1 account, 1075 cents."),
     "RewardPoints": ("Calculate reward points", "A generic decoder reads payments in cents. A single array pass filters and totals qualifying purchases.", "Reward points = 92"),
     "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
     "LeasedCopy": ("Copy and verify a binary stream", "Rent one buffer and verify a short final block. For files, pass a source path and a new destination after --.",
@@ -360,7 +364,18 @@ def examples(preview):
 def releases(preview):
     return f"""<p>{preview.provenance()}</p>
         <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
-        <p><a href="../examples/#OrdersApi">OrdersApi</a> now awaits
+        <p>Use <a href="../examples/#InvoiceJournal">InvoiceJournal</a> to try
+        {link(preview.source + "/docs/language.md#generic-records-and-members", "generic positional records")},
+        constructor delegation, instance fields, custom key equality and
+        {link(preview.source + "/docs/json.md#positional-records", "nested JSON")}.
+        The VS Code extension recognizes record members.</p>
+        <p>Queues reuse vacated slots and channel readers can copy a removed string
+        after releasing the scheduler lock. StoreApi explicitly sets and verifies
+        FULL or EXTRA synchronization before writing to SQLite.
+        Review the {link(preview.source + "/docs/windows-store-0291.md", "Windows write latency results")}
+        before choosing a deployment volume. Occasional WAL sync delays remain an open issue.</p>
+        <h2>Earlier preview features</h2>
+        <p><a href="../examples/#OrdersApi">OrdersApi</a> awaits
         {link(preview.source + "/docs/postgres.md", "PostgreSQL queries, transactions and pool leases")}.
         Try scoped JWT permissions, fixed-window limits, TLS certificate rotation,
         JSON metrics and graceful shutdown. See the

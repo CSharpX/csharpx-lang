@@ -148,3 +148,45 @@ a queue count even on early exits, native storage and a linked C source.
 Native sources can also change linker settings. Run repeated unmodified
 controls with the same SQLite tracing, workload and database volume to
 measure overhead. Confirm any latency gain with the probes off.
+
+## Compare WAL synchronization with another file
+
+For a **diagnostic** run, use two processes on the same host and two
+different files on the same volume. The extra writer changes I/O load.
+Run [FlushProbe](FlushProbe) in durable mode first, for example for
+145 seconds at 20 Hz. While it is running, capture a 120-second
+`--trace-storage` trial using the same native SDK and clock. Select a
+fresh directory and new output names. Use two terminals in the checkout.
+
+```powershell
+csxx build benchmarks/store-arrivals/FlushProbe --release
+.\benchmarks\store-arrivals\FlushProbe\bin\Release\FlushProbe.exe durable D:\isolated\T1.bin 145 20 > target\T1.csv
+```
+
+```powershell
+python -B benchmarks/store_writer_probe.py --trace-storage --compiler (Get-Command csxx).Source --database-dir D:\isolated --rate 1200 --seconds 120 --clients 32 --slots 64 --workers 4 --backlog 1200 --output target\T1.json
+```
+
+Wait for both to exit successfully, then run the offline check. Preserve
+the original JSON, its `.writer.json` sidecar, the CSV and the compiler.
+
+```powershell
+python -B benchmarks/store_volume_overlap.py target\T1.json target\T1.csv --compiler (Get-Command csxx).Source
+```
+
+The [replay](../store_volume_overlap.py) checks both inputs and requires
+the independent schedule to span the whole arrival run. It reports
+measured batches with more than 100 ms in WAL synchronization, excluding
+warmups. Slots are zero-based. The count of slow independent flushes
+includes only calls wholly inside the measured period. Each VFS sample
+records a file-call interval and aggregate time spent in WAL sync.
+Intersect that interval with the independent flush intervals and subtract
+**all** the remaining file-call time, including gaps. Clamp at zero.
+For a batch with multiple overlaps, subtract this uncertainty only once
+from the union. A zero lower bound is inconclusive.
+
+Keep the file locations and process start times in the experiment log.
+The tool cannot establish common host or volume identity from timestamps
+alone. Overlap establishes concurrent elapsed time. Scheduling delays,
+filter drivers and device stalls can all contribute. Run the ordinary
+fixed-rate comparison separately with the independent probe stopped.

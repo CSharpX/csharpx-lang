@@ -35,6 +35,11 @@ def summary(samples):
 
 
 def verify(path, mode=None, seconds=None, hz=None):
+    return read_trace(path, mode, seconds, hz)[0]
+
+
+def read_trace(path, mode=None, seconds=None, hz=None):
+    """Return the validated summary and the exact flush intervals from the same bytes."""
     payload = path.read_bytes()
     # Windows PowerShell's legacy output redirection writes UTF-16 with a BOM.
     encoding = "utf-16" if payload[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
@@ -49,6 +54,7 @@ def verify(path, mode=None, seconds=None, hz=None):
     require(len(rows) - 1 == rate * duration, "Missing or extra rows")
     epoch = uint(rows[1][4])
     previous = epoch
+    intervals = []
     deltas = []
     timings = dict(dispatch=[], write=[], flush=[], service=[], scheduled=[])
     for i, row in enumerate(rows[1:]):
@@ -62,14 +68,16 @@ def verify(path, mode=None, seconds=None, hz=None):
         timings["flush"].append(end - written)
         timings["service"].append(end - issue)
         timings["scheduled"].append(end - due)
+        intervals.append((written, end))
         previous = end
     steps = [d for d in deltas if d]
     require(steps, "Clock never advanced")
-    return dict(schema=1, mode=kind, hz=rate, seconds=duration, slots=rate * duration,
+    report = dict(schema=1, mode=kind, hz=rate, seconds=duration, slots=rate * duration,
                 bytes=rate * duration * 4096, sha256=sha256(payload).hexdigest(),
                 measured_span_ns=previous - epoch, observed_step_gcd_ns=math.gcd(*steps),
                 min_positive_step_ns=min(steps), zero_steps=len(deltas)-len(steps),
                 timing_ns={name: summary(values) for name, values in timings.items()})
+    return report, epoch, intervals
 
 
 if __name__ == "__main__":

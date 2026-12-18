@@ -2,7 +2,10 @@
 
 Run a single native writer on a fresh, isolated file. Use the same
 volume and executable for both arms. Keep each run separate from
-StoreApi traffic. This diagnostic is outside application rankings.
+StoreApi traffic for the standalone comparison. A separate
+[same-volume experiment](../writer.md#compare-wal-synchronization-with-another-file)
+runs a durable probe alongside a traced writer to check clock overlap.
+Both diagnostics are outside application rankings.
 
 A CSharpX compiler containing FileStream.Flush(bool) is required.
 From this folder, use PowerShell and choose fresh names for the data and

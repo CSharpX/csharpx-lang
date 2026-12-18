@@ -212,3 +212,74 @@ They do not authenticate the hardware or substitute for a fresh run.
 | Paced run, A | `9219a95fb1bea956ab9384140d874fa43a65befb3aef9df8c67e04f5866898b0` |
 | Fixed-rate results manifest | `8cf3b7e874d06d003ca7d1dcedeb6a0fc051e4e60c6ea680729af9486b6cdfcc` |
 | Fixed-rate verdict | `0de6ec7e5ca5daae953ed3067cc74c9783c30825185b56fec81a5d8e3c0dac1d` |
+
+## Independent durable file alongside WAL sync
+
+A separate experiment on the same physical Windows volume used the x64
+compiler from [25cd568](https://github.com/CSharpX/csharpx-lang/commit/25cd568).
+A second native process wrote distinct 4 KiB pages to a fresh file at
+20 Hz for 145 seconds, calling `FileStream.Flush(true)` after every page
+and reading back all bytes at the end. Each traced StoreApi run offered
+1,200 writes/s for 120 seconds on loopback with 32 clients, 64 slots,
+four workers and a 1,200-request backlog. Each run completed 144,000
+measured writes and passed database validation. The extra writer changes
+the workload. These captures cannot qualify a release.
+
+| Trial | Scheduled P99 ms | P99.9 ms | Over 100 ms | Peak pending | WAL sync batches over 100 ms | Separate flushes over 100 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| T1 | 11.079 | 125.785 | 275 | 159 | 3 | 3 |
+| T2 | 9.300 | 99.484 | 141 | 144 | 2 | 2 |
+
+All five slow WAL batches contained one WAL sync each. Every one overlapped
+a different slow flush in the independent process. Conservative lower
+bounds for the overlapping time were 108.0181, 103.4677 and 110.5152 ms
+in T1 and 112.7595 and 102.3913 ms in T2. The [clock replay](../benchmarks/store-arrivals/writer.md#compare-wal-synchronization-with-another-file)
+subtracts every nanosecond outside WAL sync in the recorded file-call
+interval. Both queues exceeded 120. Shared elapsed time warrants looking
+beyond the SQL statements. It cannot distinguish host pauses from the
+operating system, filter drivers or storage device. The intervals between
+stalls varied across these captures.
+
+## Grouping on a busy volume
+
+The next series stopped the second writer and removed VFS instrumentation.
+Both arms used the same compiler, host and connection settings as T1 and T2.
+A used the shipping writer. B used a [private grouping experiment](../benchmarks/store-arrivals/wal-window)
+with the default 2 ms timer. The added rule targets three to five ready
+commands after a sustained window of commits taking at least 2 ms. No
+transaction is held while waiting. Each high-rate trial lasted 120 seconds.
+Each low-rate trial lasted 30 seconds with a backlog of 400. Both arms
+kept automatic checkpoints, FULL or stronger synchronization, a limit
+of 16 commands per transaction and replies after commit.
+
+| Trial | Offered/s | Measured commits | Scheduled P99 ms | P99.9 ms | Over 100 ms | Peak pending |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A1 | 1,200 | 43,153 | 9.237 | 125.736 | 183 | 228 |
+| B1 | 1,200 | 24,487 | 9.800 | 53.959 | 39 | 134 |
+| B2 | 1,200 | 24,405 | 9.873 | 47.039 | 3 | 108 |
+| A2 | 1,200 | 40,753 | 8.840 | 61.489 | 25 | 104 |
+| B3 | 400 | 9,943 | 9.104 | 13.363 | 0 | 2 |
+| A3 | 400 | 9,917 | 9.204 | 14.044 | 0 | 3 |
+| A4 | 400 | 9,941 | 9.005 | 13.623 | 0 | 3 |
+| B4 | 400 | 9,930 | 8.937 | 13.545 | 0 | 2 |
+
+All 624,000 requests completed without drops or errors. Each database
+passed content, sequence and integrity checks. Commit counts exclude the
+32 serial warmups. At 1,200/s, B used 41.7% fewer commits in total, with
+higher P99 and lower P99.9 in both pairs. One trial in **each** arm
+exceeded the queue budget of 120. Commit counts alone cannot measure
+WAL sync duration. Two pairs are insufficient to change the default.
+
+The same two arms ran 12 alternating mixed CRUD pairs at each client
+count, followed by two separate SQL profile pairs. The [pooled guard](latency.md#interpreting-the-0291-development-changes)
+uses an independent 10% regression limit for each row and percentile.
+
+| Clients | Operation | A → B P99 ms | Change | A → B P99.9 ms | Change |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 8 | GET | 0.9492 → 1.0436 | +9.95% | 1.3445 → 1.3691 | +1.83% |
+| 8 | Write | 6.1534 → 6.2531 | +1.62% | 9.3256 → 9.1947 | −1.40% |
+| 32 | GET | 1.9677 → 1.9651 | −0.13% | 3.5485 → 3.3065 | −6.82% |
+| 32 | Write | 8.0028 → 8.0494 | +0.58% | 11.5849 → 11.5294 | −0.48% |
+
+All eight comparisons passed. The eight-client GET P99 was close to
+the limit. This result does not offset the fixed-rate queue miss.

@@ -5,7 +5,10 @@
 See the [Windows 11 measurements](windows-store-0291.md) for the first
 comparison on a physical NVMe drive using the explicit synchronization
 minimum. Both policies missed the fixed-rate gate. The default wait
-rule remains in place. An independent [writer allocation experiment](../benchmarks/store-arrivals/insert-buffer)
+rule remains in place. A [same-volume probe](windows-store-0291.md#independent-durable-file-alongside-wal-sync)
+compares slow WAL syncs with another process. A separate
+[grouping test](windows-store-0291.md#grouping-on-a-busy-volume)
+measures the tradeoff between commit count and scheduled latency. An independent [writer allocation experiment](../benchmarks/store-arrivals/insert-buffer)
 measures the cost of binding one INSERT argument.
 
 The historical Windows measurements below predate the explicit FULL

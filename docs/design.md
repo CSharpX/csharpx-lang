@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.29 development preview and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.30 development build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
 
 ## Goals and scope
 
@@ -72,7 +72,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `ref` and `out` | `ptr` | Address of caller storage, valid through the call |
 | Local pointers | `ptr` | Non-escaping address of mutable scalar storage in an unsafe block |
 
-[Switch and pattern lowering](../src/parser/choices.rs) binds the input to a private slot and compiles ordered guards as short-circuit checks. The [branch emitter](../src/llvm/choices.rs) evaluates one alternative, restores the incoming temporary root set at each edge and merges the result using a typed `phi`. A `do` loop sends `continue` to the test. Its definite assignment pass joins breaks with the false edge after the first iteration.
+[Switch and pattern lowering](../src/parser/choices.rs) binds the input to a private slot and compiles ordered guards as short-circuit checks. Repeated paths use a lazy cache of rooted values scoped to the match. A failed `when` guard can suspend or modify the object. A later arm reuses a field already examined but reads a previously untested path on demand. The [branch emitter](../src/llvm/choices.rs) evaluates one alternative, restores the incoming temporary root set at each edge and merges the result using a typed `phi`. A `do` loop sends `continue` to the test. Its definite assignment pass joins breaks with the false edge after the first iteration.
 
 Rectangular arrays retain both dimensions even when the flattened count is zero. The runtime validates the product in 64 bits and each coordinate separately. The row-major data area uses the same element tracing map as a vector.
 
@@ -199,16 +199,16 @@ The [routing library](routing.md) maps request paths to delegates using literal 
 
 ## Roadmap
 
-The 0.29 preview is an implementation milestone. The last column records work that remains open.
+The 0.30 development build targets the [beta evaluation criteria](roadmap.md). The last column records work that remains open.
 
-| Area | Available in the preview | Next steps |
+| Area | Available in development | Next steps |
 | --- | --- | --- |
 | Core language | Interpolation, checked arithmetic, unsigned integers, byte views and bounded stack buffers, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
-| Objects | Single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | Pattern tests, switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
+| Objects | Positional record classes and structs, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
+| Control flow | [Nested property patterns](language.md#property-patterns), switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
 | Databases | SQLite, pooled PostgreSQL, async PostgreSQL commands and pool waits, transactions and positional parameters | Migrations and streaming rows |
-| JSON | Read-only document views, typed scalars, arrays and dictionaries | Streaming and user-defined type binding |
+| JSON | Read-only document views, typed scalars, arrays, nested positional records and dictionaries | Streaming and custom converters |
 | Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues and atomic updates | Managed graph sharing, general synchronization and task inspection |
 | Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |
 | Memory and C interoperability | [Tracing GC](memory.md), scoped scalar pointers, linked C calls, [headers and layout checks](native-abi.md) | Longer [soak runs](soak.md), native buffers and by-value struct calling conventions |

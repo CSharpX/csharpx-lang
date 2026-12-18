@@ -136,25 +136,25 @@ jobs:
         with:
           name: orders-soak-${{ matrix.os }}
           path: target/orders-report/*.json
-      - name: Rehearse StoreApi and OrdersApi rollback to the published 0.28 SDK
+      - name: Rehearse StoreApi and OrdersApi rollback to the published 0.29.1 SDK
         if: github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
           python=python3
           case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) sum=b63cb64f18c97c64acbb07724f2e81c085d39a4ce750e7a05397f712a900ede7 ;;
-            macOS-X64) sum=5db535bba3945bd5403b799c30c0e706b6fbf434aaa6aba5c2367d4ff462b5dc ;;
-            macOS-ARM64) sum=8ac420d9bb693357f018c03df67012c100ea293eb4f78d7592abb738efbd7713 ;;
-            Windows-X64) sum=186685db4cbf9456af39487ba75bfdada846982a3e520d0d3fc55c74c904bd60; python=python ;;
+            Linux-X64) sum=bfedc76c31864895d8c3d22dbf8f75179f7e74f1e729189bf5cbf34a192a66fe ;;
+            macOS-X64) sum=65b77fd8f5eaea7543f2886447ecf9afb1310655715aaa2df4da87e248a0dd8d ;;
+            macOS-ARM64) sum=7c912bea92a45a548546ca81ef9c525c04ec2492ca3961e969180ad80ae50879 ;;
+            Windows-X64) sum=8c553e241055a3f0285871270f275582d1fcd99f95a5edd66de370947954b072; python=python ;;
             *) exit 1 ;;
           esac
           candidate=(target/sdk/csharpx-sdk-*.zip)
           test "${#candidate[@]}" = 1
           name=${candidate[0]##*/}
           version=$("$python" -B -c 'from tools.package_managers import version; print(version())')
-          old=${name/csharpx-sdk-$version-/csharpx-sdk-0.28.0-alpha.1-}
+          old=${name/csharpx-sdk-$version-/csharpx-sdk-0.29.1-alpha.1-}
           mkdir -p target/rollback
           curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-            "https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/$old" -o "target/rollback/$old"
+            "https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/$old" -o "target/rollback/$old"
           if [[ "$RUNNER_OS" == macOS ]]; then
             echo "$sum  target/rollback/$old" | shasum -a 256 -c -
           else
@@ -182,6 +182,7 @@ jobs:
           "$python" -B benchmarks/test_store_series.py
           "$python" -B benchmarks/test_store_client_probe.py
           "$python" -B benchmarks/test_store_writer_probe.py
+          "$python" -B benchmarks/test_store_wal_queue.py
           "$python" -B benchmarks/test_store_volume_overlap.py
           "$python" -B benchmarks/store-arrivals/wal-window/test_probe.py --compiler "$compiler"
           "$python" -B benchmarks/store-arrivals/checkpoint-window/test_stage.py --compiler "$compiler"

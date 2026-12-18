@@ -1,4 +1,4 @@
-# Backend verification in 0.29
+# Backend verification in 0.30 development
 
 CSharpX compiles these programs through LLVM and Clang to native executables.
 The tests use IPv4 loopback. InventoryApi and StoreApi use SQLite.
@@ -126,7 +126,7 @@ python3 -B benchmarks/backend_soak.py --seconds 1800 --profile-load --process-re
 
 ## Rehearse an SDK rollback
 
-Main-branch CI checks the published 0.28 archive against a pinned hash
+Main-branch CI checks the published 0.29.1 archive against a pinned hash
 for each native host before testing rollback from the newly built SDK.
 The test uses isolated databases and runs both binaries on the same host.
 
@@ -136,7 +136,7 @@ SDK root first, then the candidate. Each must contain `bin` and `examples`.
 Set `PGBIN` or append `--bindir PATH` if PostgreSQL needs an explicit path.
 
 ```sh
-python3 -B tools/verify_backend_rollback.py /path/to/sdk-0.28 /path/to/sdk-0.29
+python3 -B tools/verify_backend_rollback.py /path/to/sdk-0.29.1 /path/to/sdk-0.30
 ```
 
 The [verifier](../tools/verify_backend_rollback.py) prints compiler versions

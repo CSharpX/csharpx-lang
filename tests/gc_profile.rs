@@ -694,3 +694,25 @@ fn process_reuse_budget_is_shared_and_refunded_across_task_suspension() {
     assert_eq!(out.stdout, b"ok\n");
     assert!(out.stderr.is_empty());
 }
+
+#[test]
+fn four_order_producers_transfer_json_batches_and_balance_every_heap() {
+    let (_dir, exe) = build(include_str!("../examples/RecordStress/Program.csxx"));
+    for (workers, stress) in [("1", "1"), ("4", "1"), ("4", "0")] {
+        let report = summary(
+            &exe,
+            "Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.\n",
+            &[
+                ("CSXX_WORKERS", workers),
+                ("CSXX_GC_STRESS", stress),
+                ("CSXX_GC_PROCESS_REUSE_BYTES", "8192"),
+                ("CSXX_GC_TASK_REUSE_BYTES", "4096"),
+            ],
+        );
+        assert!(n(&report, "heap_count") >= 5);
+        assert!(n(&report["totals"], "transferred_in") > 0);
+        if stress == "1" {
+            assert!(n(&report["totals"], "collections") > 0);
+        }
+    }
+}

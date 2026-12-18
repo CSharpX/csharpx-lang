@@ -470,8 +470,15 @@ impl Resolver<'_> {
             S::Expr(value) | S::Return(Some(value)) => self.expr(value)?,
             S::Unsafe(body) | S::Overflow(_, body) => self.stmt(body)?,
             S::Do(test, yes) | S::While(test, yes) | S::If(test, yes, _) => {
+                let section = matches!(test.qualifier, Some(Qualifier::CaseGuard));
+                if section {
+                    self.values.push(ValueScope::new([]));
+                }
                 self.expr(test)?;
                 self.stmt(yes)?;
+                if section {
+                    self.values.pop();
+                }
                 if let S::If(_, _, Some(no)) = &mut stmt.kind {
                     self.stmt(no)?;
                 }
@@ -618,7 +625,7 @@ impl Resolver<'_> {
                 self.expr(yes)?;
                 self.expr(no)?;
             }
-            E::Property(path, body) => {
+            E::Property(path, body, _) => {
                 for (_, member) in path {
                     self.expr(member)?;
                 }
@@ -665,7 +672,19 @@ impl Resolver<'_> {
                 self.expr(target)?;
                 self.expr(rhs)?;
             }
-            E::Present(inner)
+            E::Present(ty, value) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+                self.expr(value)?;
+            }
+            E::Capture(name, value) => {
+                self.expr(value)?;
+                if let Some(scope) = self.values.last_mut() {
+                    scope.names.insert(name.clone());
+                }
+            }
+            E::Position(inner, ..)
             | E::ByRef(inner, _)
             | E::Group(inner)
             | E::Unary(_, inner)
@@ -698,8 +717,10 @@ impl Resolver<'_> {
             }
             E::Switch(arms, other) => {
                 for (test, value) in arms {
+                    self.values.push(ValueScope::new([]));
                     self.expr(test)?;
                     self.expr(value)?;
+                    self.values.pop();
                 }
                 self.expr(other)?;
             }

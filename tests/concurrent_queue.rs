@@ -85,7 +85,24 @@ fn cooperative_retries_allow_a_single_worker_to_make_progress() {
 }
 
 #[test]
-fn bounded_queues_validate_disposal_and_reuse_without_the_task_runtime() {
+fn blocking_operators_match_roslyn() {
+    run(
+        include_str!("compatibility/match/blocking_wait.csxx"),
+        "42\n",
+    );
+    run(
+        include_str!("compatibility/match/blocking_cancellation.csxx"),
+        "False\n0\nFalse\ncanceled read\ncanceled write\n42\ncompleted read\ncompleted write\nrange\ndisposed\n",
+    );
+}
+
+#[test]
+fn blocking_waits_wake_without_starving_other_workers() {
+    run(include_str!("native/blocking_queue.csxx"), "blocking OK\n");
+}
+
+#[test]
+fn bounded_queues_validate_disposal_and_reuse() {
     run(
         r#"using System;
 using System.Collections.Concurrent;
@@ -191,20 +208,20 @@ fn reject_unshareable_items_incompatible_outputs_and_mutated_handles() {
     for (code, expected) in [
         ("var q = new BlockingCollection<int[]>(1);", "CSXX2027"),
         (
-            "var q = new BlockingCollection<int>(1); q.Take();",
-            "avoid blocking a worker",
+            "var q = new BlockingCollection<int>(1); q.GetConsumingEnumerable();",
+            "CSXX2008",
         ),
         (
-            "var q = new BlockingCollection<int>(1); q.Add(2);",
-            "avoid blocking a worker",
+            "var q = new BlockingCollection<int>(1); q.Add(true);",
+            "CSXX2003",
         ),
         (
-            "var q = new BlockingCollection<int>(); q.TryTake(out int value, 5);",
-            "without a timeout",
+            "var q = new BlockingCollection<int>(); q.TryTake(out int value, true);",
+            "CSXX2003",
         ),
         (
-            "var q = new BlockingCollection<int>(); q.TryAdd(1, 10);",
-            "without a timeout",
+            "var q = new BlockingCollection<int>(); q.TryAdd(1, 10, 20);",
+            "CSXX2003",
         ),
         (
             "var q = new BlockingCollection<int>(); q.BoundedCapacity = 5;",

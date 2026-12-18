@@ -205,6 +205,10 @@ while the method is suspended.
   resolution and worker availability affect when a continuation runs.
 - `Thread.Sleep`, synchronous file and network calls, and native code can
   block a worker. When every worker is blocked, ready tasks cannot run.
+- [BlockingCollection waits](bounded-queue.md#progress-on-the-worker-pool)
+  retain the calling stack and its private heap. If the last available
+  worker would block, the scheduler can start a bounded replacement.
+  Use [channels](channels.md) for asynchronous waits.
 - `.Wait()` and `.Result` keep the caller on its native stack. A waiting
   pool worker can execute other jobs until its dependency completes.
   Exceeding 64 nested synchronous waits on one worker is a fatal error.
@@ -221,7 +225,7 @@ fatal configuration errors.
 | Environment variable | Range | Default | Effect |
 | --- | --- | --- | --- |
 | `CSXX_FILE_WORKERS` | 1–32 | 4 | Maximum [file workers](file-async.md). Read on first file submission. |
-| `CSXX_WORKERS` | 1–128 | 128 | Maximum compute threads. |
+| `CSXX_WORKERS` | 1–128 | 128 | Compute worker limit for normal dispatch. Blocking collection waits may need up to eight additional threads, subject to the absolute limit of 128. |
 | `CSXX_MAX_JOBS` | 1–65,536 | 65,536 | Maximum unfinished jobs, including suspended continuations, pending timers, detached jobs, file operations and HTTP transfers. |
 | `CSXX_QUEUE_TIMEOUT_MS` | 0–60,000 | 5,000 | Maximum wait in milliseconds for a fresh compute submission from the initial thread when 256 compute jobs are running or queued. Zero rejects immediately. |
 

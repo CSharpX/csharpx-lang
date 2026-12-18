@@ -127,7 +127,7 @@ if (sizes.TryTake(out var length))
 - Type a comma after `data.Length` inside `ReadAsync` to see the `CancellationToken` overload. The editor offers `Result` on a pending `Task<int>` from `ReadAsync`. The `WriteAsync`, `CopyToAsync`, `FlushAsync` and `DisposeAsync` methods return plain `Task`.
 - Compare Signature Help for `input.CopyToAsync(output, 65536)` and `input.CopyToAsync(output, stop.Token)` with a `CancellationTokenSource` called `stop`. The latter uses the default buffer size. Open `examples/AsyncCopy/Program.csxx` for an explicit loop over a reusable buffer.
 - Type `FileMode.` inside `File.Open("copy.bin", FileMode.CreateNew)` to explore the mode enum. Press **F12** on the enum member to open `IO.txt`. The example uses `CreateNew` to avoid overwriting an existing destination.
-- Press **F12** on `TryTake` to open `Concurrent.txt`. `BlockingCollection<T>` supports immediate `TryAdd` and `TryTake` operations. Check `BoundedCapacity`, `Count`, `IsAddingCompleted` and `IsCompleted` to inspect its state. Blocking `Add` and `Take` are unavailable.
+- Press **F12** on `TryTake` to open `Concurrent.txt`. Compare `sizes.TryTake(out var value)` with `sizes.TryTake(out var value, 100, stop.Token)` in Signature Help. The first tries immediately. The second waits up to 100 ms or until cancellation. The synchronous `Add` and `Take` methods also accept a token.
 
 ### Explore positional records
 

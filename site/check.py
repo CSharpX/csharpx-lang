@@ -77,6 +77,7 @@ def fixtures(folder):
     assert 'backend-stability.md' in draft["releases/index.html"]
     assert '<article id="CapacityApi">' in draft["examples/index.html"]
     assert '<article id="RewardPoints">' in draft["examples/index.html"]
+    assert '<article id="BatchTotals">' in draft["examples/index.html"]
     assert '<article id="ParcelDesk">' in draft["examples/index.html"]
     assert '<article id="InvoiceJournal">' in draft["examples/index.html"]
     assert 'href="../examples/#InvoiceJournal"' in draft["releases/index.html"]

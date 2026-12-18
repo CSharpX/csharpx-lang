@@ -1,0 +1,33 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+
+using var queue = new BlockingCollection<int>(1);
+Console.WriteLine(queue.TryTake(out var empty, 0));
+Console.WriteLine(empty);
+queue.Add(42);
+Console.WriteLine(queue.TryAdd(9, 0));
+var source = new CancellationTokenSource();
+source.Cancel();
+int output = 10;
+try { queue.TryTake(out output, 0, source.Token); return 1; }
+catch (OperationCanceledException error) { if (output != 0) return 2; }
+try { queue.Take(source.Token); }
+catch (OperationCanceledException error) { Console.WriteLine("canceled read"); }
+try { queue.Add(9, source.Token); }
+catch (OperationCanceledException error) { Console.WriteLine("canceled write"); }
+queue.CompleteAdding();
+Console.WriteLine(queue.Take());
+try { queue.Take(); }
+catch (InvalidOperationException error) { Console.WriteLine("completed read"); }
+try { queue.Add(1); }
+catch (InvalidOperationException error) { Console.WriteLine("completed write"); }
+try { queue.TryTake(out var item, -2); }
+catch (ArgumentOutOfRangeException error) { Console.WriteLine("range"); }
+queue.Dispose();
+output = 20;
+try { queue.TryTake(out output, 0, source.Token); return 3; }
+catch (ObjectDisposedException error) { if (output != 20) return 4; }
+try { queue.Take(); }
+catch (ObjectDisposedException error) { Console.WriteLine("disposed"); }
+return 0;

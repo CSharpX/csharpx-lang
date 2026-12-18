@@ -453,7 +453,7 @@ impl Checker<'_> {
                 ),
             });
         }
-        if receiver.ty.integral() && name == "ToString" && args.len() <= 1 {
+        if receiver.ty.numeric() && name == "ToString" && args.len() <= 1 {
             let mut values = vec![receiver];
             if let [format] = args {
                 values.push(self.value_as(format, Type::String)?);

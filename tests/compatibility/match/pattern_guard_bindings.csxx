@@ -1,0 +1,40 @@
+using System;
+using System.Threading.Tasks;
+
+var source = new Source();
+for (int i = 0; i < 3; i++)
+{
+    string result = source switch
+    {
+        { Next.Name: string name } when await Guard.Skip(name) => "skip",
+        { Next: { Name: var name } row } when name != null => row.Name + ":" + name,
+        _ => "none"
+    };
+    Console.WriteLine(result);
+}
+Console.WriteLine(source.Reads);
+switch (source)
+{
+    case { Next: var row } when await Guard.Skip(row.Name):
+        Console.WriteLine("unexpected");
+        break;
+    case { Next: var row }:
+        Console.WriteLine(row.Name);
+        break;
+}
+Console.WriteLine(source.Reads);
+
+record Item(string Name);
+record Source()
+{
+    public int Reads;
+    public Item Next => new Item("v" + ++Reads);
+}
+static class Guard
+{
+    public static async Task<bool> Skip(string value)
+    {
+        await Task.Delay(1);
+        return value.Length == 0;
+    }
+}

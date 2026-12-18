@@ -741,6 +741,9 @@ impl<'a> Reader<'a> {
     fn invocation(&self, node: Node) -> Result<ExprKind> {
         let function = self.field(node, "function")?;
         let arguments = self.field(node, "arguments")?;
+        if function.kind() == "is_pattern_expression" {
+            return self.positional_is(node, function, arguments);
+        }
         if function.kind() == "member_access_expression"
             && self.text(function).ends_with("Run")
             && let Some(call) = self.worker_lambda(function, arguments)?
@@ -912,6 +915,7 @@ impl<'a> Reader<'a> {
                 Box::new(self.expr(self.field(node, "alternative")?)?),
             ),
             "is_pattern_expression" => self.is_pattern(node)?,
+            "is_expression" => self.typed_is(node)?,
             "lambda_expression" | "anonymous_method_expression" => self.lambda(node)?,
             "query_expression" => self.query(node)?,
             "switch_expression" => self.switch_expression(node)?,
@@ -1346,7 +1350,7 @@ mod tests {
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
-            (r#"var msg = $"value {1:N2}";"#, "interpolation format"),
+            (r#"var msg = $"value {1:C2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
             ("int Sum() => 1;", "local functions"),
             ("await foreach (var n in xs) {}", "await foreach"),

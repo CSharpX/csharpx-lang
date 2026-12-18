@@ -1,5 +1,13 @@
 {
   "match": {
+    "pattern_capture": { "stdout": "row-0\nrow-1\nrow-2\n2\n4\n3\n18\n18\n" },
+    "pattern_bindings": { "stdout": "bulk 8 8\nbulk\n4\nunnamed\nunit\n4\nTrue\nFalse\nFalse\n4\n4\n1\n" },
+    "pattern_guard_bindings": { "stdout": "v1:v1\nv2:v2\nv3:v3\n3\nv4\n4\n" },
+    "pattern_positional": { "stdout": "4\n-2\n0\nTrue\nTrue\n14\n8\nFalse\n2\n10\n4\n4\n4\n" },
+    "interpolation_format_number": { "stdout": "1,234.00\n" },
+    "interpolation_grouped": { "stdout": "1,234.00\n[     1,235][-1,236.00 ]255.0\n0 999.00 1,000.00 -1,000.000\n-2,147,483,648 4,294,967,295.0 -9,223,372,036,854,775,808.00 18,446,744,073,709,551,615.00\n1,000.12 999.88 1,000 -2 -0.00\nNaN Infinity -Infinity\n18,446,744,073,709,551,615.000\n999.875\n" },
+    "blocking_wait": { "stdout": "42\n" },
+    "blocking_cancellation": { "stdout": "False\n0\nFalse\ncanceled read\ncanceled write\n42\ncompleted read\ncompleted write\nrange\ndisposed\n" },
     "pair_unpack": { "stdout": "40\nWest7\nWest 07\n8\n2\n2\n" },
     "struct_with": { "stdout": "1 mutated 7 4\nupdated 7 8\nTrue\n" },
     "record": { "stdout": "Ada\n" },
@@ -182,6 +190,11 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "pattern_subsumed": { "roslyn": "CS8510", "csxx": "CSXX1003" },
+    "pattern_arm_scope": { "roslyn": "CS0103", "csxx": "CSXX2005" },
+    "pattern_or_binding": { "roslyn": "CS8780", "csxx": "CSXX1003" },
+    "pattern_unassigned": { "roslyn": "CS0165", "csxx": "CSXX2021" },
+    "pattern_duplicate_binding": { "roslyn": "CS0128", "csxx": "CSXX2002" },
     "pair_unpack_arity": { "roslyn": "CS1501", "csxx": "CSXX2008" },
     "pair_unpack_type": { "roslyn": "CS1503", "csxx": "CSXX2021" },
     "struct_with_duplicate": { "roslyn": "CS1912", "csxx": "CSXX2002" },
@@ -324,8 +337,5 @@
     "record_struct_copy": { "roslyn": "CS1612", "csxx": "CSXX2017" },
     "record_struct_nominal": { "roslyn": "CS0019", "csxx": "CSXX2007" }
   },
-  "unsupported": {
-    "interpolation_format_number": { "stdout": "1,234.00\n", "csxx": "CSXX1002" },
-    "blocking_wait": { "stdout": "42\n", "csxx": "CSXX2008" }
-  }
+  "unsupported": {}
 }

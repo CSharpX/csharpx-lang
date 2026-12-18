@@ -21,8 +21,16 @@ public sealed class BlockingCollection<T> : System.IDisposable
     public int Count { get; }
     public bool IsAddingCompleted { get; }
     public bool IsCompleted { get; }
+    public void Add(T item);
+    public void Add(T item, CancellationToken cancellationToken);
+    public T Take();
+    public T Take(CancellationToken cancellationToken);
     public bool TryAdd(T item);
+    public bool TryAdd(T item, int millisecondsTimeout);
+    public bool TryAdd(T item, int millisecondsTimeout, CancellationToken cancellationToken);
     public bool TryTake(out T item);
+    public bool TryTake(out T item, int millisecondsTimeout);
+    public bool TryTake(out T item, int millisecondsTimeout, CancellationToken cancellationToken);
     public void CompleteAdding();
     public T[] ToArray();
     public void Dispose();

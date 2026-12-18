@@ -111,6 +111,7 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 {command} run examples/RecordStress --release
 {command} run examples/InvoiceJournal --release
 {command} run examples/ParcelDesk --release
+{command} run examples/BatchTotals --release
 ```
 
 The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
@@ -119,6 +120,8 @@ if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
 See [first run](docs/first-run.md) to find the native executable and
 [ParcelDesk](examples/ParcelDesk/README.md) to route a JSON manifest.
+[BatchTotals](examples/BatchTotals/README.md) passes JSON lines to a worker
+and formats total weight with invariant digit grouping.
 Run `{command} build HelloWorld` twice to exercise [incremental builds](docs/incremental-builds.md).
 Use `--no-cache` to bypass the build cache for one command.
 

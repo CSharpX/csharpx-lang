@@ -1,0 +1,26 @@
+using System;
+
+var lines = new[] { new Line("bulk", 8), new Line(null, 4), null, new Line("unit", 1) };
+foreach (var line in lines)
+{
+    if (line is Line { Name: string name, Quantity: > 0 and var count } item && count > 1)
+        Console.WriteLine($"{name} {count} {item.Quantity}");
+    if (line is { Name: var maybe })
+        Console.WriteLine(maybe ?? "unnamed");
+    if (line is not { Name: { } key })
+        continue;
+    Console.WriteLine(key.Length);
+}
+var missing = lines[2];
+Console.WriteLine(missing is var alias && alias == null);
+Console.WriteLine(missing is Line actual);
+Console.WriteLine(lines[1] is { Name: string text });
+Console.WriteLine(lines[3] is { Name.Length: var length } ? length : 0);
+if (lines[3] is { Quantity: int n })
+{
+    n += 3;
+    Console.WriteLine(n);
+}
+Console.WriteLine(lines[3].Quantity);
+
+record Line(string Name, int Quantity);

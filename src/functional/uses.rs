@@ -134,8 +134,15 @@ impl Uses {
                 self.scopes.pop();
             }
             S::If(e, yes, no) => {
+                let section = matches!(e.qualifier, Some(Qualifier::CaseGuard));
+                if section {
+                    self.scopes.push(HashMap::new());
+                }
                 self.expr(e);
                 self.stmt(yes);
+                if section {
+                    self.scopes.pop();
+                }
                 if let Some(s) = no {
                     self.stmt(s);
                 }
@@ -203,7 +210,12 @@ impl Uses {
                 self.awaits |= self.boundary.is_none();
                 self.expr(v);
             }
-            E::Present(v)
+            E::Capture(id, value) => {
+                self.expr(value);
+                self.declare(&expr.loc, id);
+            }
+            E::Present(_, v)
+            | E::Position(v, ..)
             | E::Group(v)
             | E::ByRef(v, _)
             | E::Cast(_, v)
@@ -211,7 +223,7 @@ impl Uses {
             | E::Unary(_, v)
             | E::Member(v, _)
             | E::Increment(v, ..) => self.expr(v),
-            E::Property(path, body) => {
+            E::Property(path, body, _) => {
                 for (_, member) in path {
                     self.expr(member);
                 }
@@ -233,8 +245,10 @@ impl Uses {
             }
             E::Switch(cases, other) => {
                 for (k, v) in cases {
+                    self.scopes.push(HashMap::new());
                     self.expr(k);
                     self.expr(v);
+                    self.scopes.pop();
                 }
                 self.expr(other);
             }

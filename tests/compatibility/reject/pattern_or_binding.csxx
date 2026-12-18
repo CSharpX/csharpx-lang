@@ -1,0 +1,3 @@
+var row = new Row(4);
+bool ok = row is { Key: var n } or null;
+record Row(int Key);

@@ -180,20 +180,45 @@ impl Context<'_> {
                     .insert(id.clone(), Binding::plain(&at, id, t.clone()));
                 t.clone()
             }
-            E::Present(value) => {
+            E::Position(value, index, arity, _) => self.expr(value, None)?.and_then(|owner| {
+                self.catalog
+                    .methods(&owner, "Deconstruct")
+                    .into_iter()
+                    .find_map(|m| {
+                        if m.params.len() == *arity
+                            && let Type::ByRef(t, true) = &m.params[*index]
+                        {
+                            Some(*t.clone())
+                        } else {
+                            None
+                        }
+                    })
+            }),
+            E::Capture(id, value) => {
+                let ty = self.expr(value, None)?;
+                let mut binding = Binding::plain(&at, id, ty);
+                // Allocate the usual shared or local cell on the successful
+                // edge only. Each iteration then owns its own capture.
+                if self.should_box(&at, id, &mut binding)? {
+                    let inner=binding.ty.clone().ok_or_else(||anyhow!("{at}: error CSXX2025: cannot infer the type of captured pattern variable '{id}'"))?;
+                    let init = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    **value = self.cell(&at, inner, init, binding.shared).1;
+                    binding.cell = true;
+                }
+                self.vars.insert(id.clone(), binding);
+                Some(Bool)
+            }
+            E::Present(_, value) => {
                 self.expr(value, None)?;
                 Some(Bool)
             }
-            E::Property(path, body) => {
-                for (id, member) in path.iter_mut() {
+            E::Property(path, body, _) => {
+                for (id, member) in path {
                     let ty = self.expr(member, None)?;
                     self.vars
                         .insert(id.clone(), Binding::plain(&member.loc, id, ty));
                 }
                 self.expr(body, Some(&Bool))?;
-                for (id, _) in path {
-                    self.vars.remove(id);
-                }
                 Some(Bool)
             }
             E::Bind(id, init, body, _) | E::Guard(id, init, body) => {
@@ -201,6 +226,12 @@ impl Context<'_> {
                 self.vars.insert(id.clone(), Binding::plain(&at, id, ty));
                 let result = self.expr(body, expected)?;
                 self.vars.remove(id);
+                // A capture can depend on a path after the last member
+                // test. Keep those bindings until the entire match ends.
+                if id.starts_with("#input.") {
+                    let prefix = format!("{id}.");
+                    self.vars.retain(|key, _| !key.starts_with(&prefix));
+                }
                 result
             }
             E::Unary(op, x) if matches!(op.as_str(), "checked" | "unchecked") => {
@@ -258,8 +289,10 @@ impl Context<'_> {
             E::Switch(arms, other) => {
                 let mut ty = None;
                 for (guard, value) in arms {
+                    let saved = self.vars.clone();
                     self.expr(guard, None)?;
                     ty = common(ty, self.expr(value, expected)?);
+                    self.vars = saved;
                 }
                 common(ty, self.expr(other, expected)?)
             }

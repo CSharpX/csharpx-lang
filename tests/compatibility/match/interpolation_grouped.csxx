@@ -1,0 +1,15 @@
+using System;
+
+byte b = 255;
+int next = 1234;
+Console.WriteLine($"{next++:N2}");
+Console.WriteLine($"[{next++,10:n0}][{-next,-10:N}]{b:N1}");
+Console.WriteLine($"{0:N000} {999:N} {1000:n0002} {-1000:n3}");
+Console.WriteLine($"{int.MinValue:N0} {uint.MaxValue:N1} {long.MinValue:N2} {ulong.MaxValue:n}");
+double tie = 999.875;
+float one = 1000.125f;
+Console.WriteLine($"{one:N2} {tie:N2} {999.5:N0} {-2.5:n0} {-0.001:N2}");
+Console.WriteLine($"{double.Parse("NaN"):N} {float.Parse("Infinity"):N2} {double.Parse("-Infinity"):n0}");
+string pattern = "n3";
+Console.WriteLine(ulong.MaxValue.ToString(pattern));
+Console.WriteLine(tie.ToString(pattern));

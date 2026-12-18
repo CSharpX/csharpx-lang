@@ -58,13 +58,20 @@ impl Checker<'_> {
         };
         let string = Type::String;
         let handle = || Type::Class(LISTENER_HANDLE.into());
-        if name == "#formatInteger"
+        if name == "#formatNumber"
             && let [value, format] = args
         {
             let receiver = self.expr(value)?;
+            let grouped =
+                matches!(&format.kind, ast::ExprKind::String(s) if s.starts_with(['N', 'n']));
             ensure!(
-                receiver.ty.integral(),
-                "{loc}: error CSXX2007: interpolation format requires an integer, found '{}'",
+                receiver.ty.integral() || (grouped && receiver.ty.floating()),
+                "{loc}: error CSXX2007: interpolation format requires {}, found '{}'",
+                if grouped {
+                    "a numeric value"
+                } else {
+                    "an integer"
+                },
                 receiver.ty
             );
             return self

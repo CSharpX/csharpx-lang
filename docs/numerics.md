@@ -89,9 +89,24 @@ out-of-range floating conversions in portable code.
 surrounding ASCII whitespace. Unsigned zero accepts a minus sign.
 `TryParse` sets its output to zero on failure. `Parse` distinguishes
 `ArgumentNullException`, `FormatException` and `OverflowException`.
-Use `ToString()` for decimal output. `G`, `D` and `X` are supported in
+Use `ToString()` for default output. Integers support `G`, `D` and `X` in
 either case. `D` and `X` allow a minimum digit count from 0 through 99.
 For example, `uint.MaxValue.ToString("X8")` yields `FFFFFFFF`.
+
+For integers, `float` and `double`, `N` or `n` groups the whole part in
+threes with commas. The optional precision sets 0 through 99 fractional
+digits. Bare `N` uses two places and `N0` omits the decimal point.
+`ulong.MaxValue.ToString("N0")` yields `18,446,744,073,709,551,615`.
+Integer formatting preserves all bits without converting to floating point.
+Floating-point formatting rounds the stored binary value to the requested
+places, using ties to even. The sign of negative zero is preserved.
+`NaN`, `Infinity` and `-Infinity` keep their normal spelling.
+
+The one-string overload uses the default representation for a null or
+empty format. Other unsupported strings and out-of-range precisions
+throw `FormatException`. [Interpolation](language.md#text-processing)
+checks format clauses at compile time. Formatting uses invariant separators
+regardless of the user's regional settings.
 
 Unsigned values retain all their bits in arrays, dictionary keys and
 supported task results. The compiler uses LLVM `i32` and `i64` with

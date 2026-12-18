@@ -46,6 +46,58 @@ fn integer_formats_preserve_signedness_and_apply_before_alignment() {
 }
 
 #[test]
+fn number_format_defaults_to_invariant_separators() {
+    run_both(
+        include_str!("compatibility/match/interpolation_format_number.csxx"),
+        "1,234.00\n",
+    );
+}
+
+#[test]
+fn number_formats_group_after_rounding_and_preserve_integer_width() {
+    run_both(
+        include_str!("compatibility/match/interpolation_grouped.csxx"),
+        concat!(
+            "1,234.00\n[     1,235][-1,236.00 ]255.0\n",
+            "0 999.00 1,000.00 -1,000.000\n",
+            "-2,147,483,648 4,294,967,295.0 -9,223,372,036,854,775,808.00 ",
+            "18,446,744,073,709,551,615.00\n",
+            "1,000.12 999.88 1,000 -2 -0.00\nNaN Infinity -Infinity\n",
+            "18,446,744,073,709,551,615.000\n999.875\n",
+        ),
+    );
+}
+
+#[test]
+fn number_formats_handle_extreme_precision_and_recover_after_invalid_specifiers() {
+    run_both(
+        r#"using System;
+double huge = double.Parse("-1.7976931348623157E+308");
+string large = $"{huge:N99}";
+Console.WriteLine(large.Length);
+Console.WriteLine(large.Substring(0, 16));
+Console.WriteLine(large.Substring(412, 4));
+string exact = $"{ulong.MaxValue:n00099}";
+Console.WriteLine(exact.Length);
+Console.WriteLine(exact == ulong.MaxValue.ToString("N99"));
+float f = -0.0f;
+string absent = null;
+Console.WriteLine($"{f:N} {f:N0} {f.ToString(absent) == f.ToString()}");
+int n = 1000;
+foreach (var spec in new string[] { "N100", "n-", "N2\0", "N 1" }) {
+    try { Console.WriteLine(n.ToString(spec)); }
+    catch (FormatException) { Console.WriteLine($"{n++:N0}"); }
+    try { Console.WriteLine(f.ToString(spec)); }
+    catch (FormatException) { Console.WriteLine($"{f:N1}"); }
+}"#,
+        concat!(
+            "512\n-179,769,313,486\n.000\n126\nTrue\n-0.00 -0 True\n",
+            "1,000\n-0.0\n1,001\n-0.0\n1,002\n-0.0\n1,003\n-0.0\n",
+        ),
+    );
+}
+
+#[test]
 fn formatted_results_survive_collection_and_use_bounded_precision() {
     run_both(
         r#"using System;
@@ -142,7 +194,12 @@ fn reject_invalid_escapes_unsupported_clauses_and_nonprintable_operands() {
         (r#"$"\U0000007b""#, "CSXX1004"),
         (r#"$"\uD800{1}\uDC00""#, "CSXX1004"),
         (r#"$"{1:}""#, "CSXX1001"),
-        (r#"$"{1:N2}""#, "interpolation format must be"),
+        (r#"$"{1:C2}""#, "interpolation format must be"),
+        (r#"$"{1:n-1}""#, "interpolation format must be"),
+        (r#"$"{1:N2x}""#, "interpolation format must be"),
+        (r#"$"{1:N0100}""#, "precision must be between 0 and 99"),
+        (r#"$"{true:N2}""#, "format requires a numeric value"),
+        (r#"$"{"text":n}""#, "format requires a numeric value"),
         (r#"$"{1,8:G1}""#, "interpolation format must be"),
         (r#"$"{1:x-2}""#, "interpolation format must be"),
         (r#"$"{1:X2 }""#, "interpolation format must be"),

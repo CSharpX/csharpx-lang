@@ -305,6 +305,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         || postgres
         || listener
         || channels
+        || required.contains(BLOCKING)
         || streams
         || required.contains(ASYNC_DISPOSABLE)
         || [TASK, THREAD, TOKEN, TOKEN_SOURCE, CANCELED]

@@ -1,0 +1,3 @@
+var row = new Row(4);
+var key = row switch { { Key: var n } when n > 0 => n, _ => n };
+record Row(int Key);

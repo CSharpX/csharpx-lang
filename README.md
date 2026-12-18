@@ -65,9 +65,17 @@ Run `csxx doctor` to check native linking. Projects need Clang 15+ with host hea
 The public installers above stay on the verified 0.29.1 preview.
 
 ```sh
+target/release/csxx run examples/BatchTotals --release
 target/release/csxx run examples/ParcelDesk --release
 target/release/csxx build examples/ParcelDesk --release --print-path
 ```
+
+[BatchTotals](examples/BatchTotals/README.md) reads JSON Lines, transfers
+strings through a bounded blocking collection and matches positional
+records. It prints `1,595.50 kg, 1 rejected` using invariant `N2` formatting.
+The two programs listed as differences in the 0.29.1 comparison suite
+are now [positive test cases](tests/compatibility/README.md). These
+programs cover a small subset of the corresponding .NET APIs.
 
 [ParcelDesk](examples/ParcelDesk/README.md) uses nested property patterns
 to route parcels and send missing addresses to review. Follow the

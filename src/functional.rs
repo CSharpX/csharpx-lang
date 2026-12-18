@@ -495,8 +495,13 @@ impl Context<'_> {
                 self.vars = saved;
             }
             S::If(cond, body, otherwise) => {
+                let saved =
+                    matches!(cond.qualifier, Some(Qualifier::CaseGuard)).then(|| self.vars.clone());
                 self.expr(cond, None)?;
                 self.stmt(body)?;
+                if let Some(vars) = saved {
+                    self.vars = vars;
+                }
                 if let Some(s) = otherwise {
                     self.stmt(s)?;
                 }

@@ -245,12 +245,9 @@ impl<'a> Checker<'a> {
         args: &[ast::Expr],
         explicit: Option<&[Type]>,
     ) -> Result<(usize, &'a Method, Vec<Expr>)> {
-        if crate::stdlib::is_blocking_collection(class)
-            && (matches!(name, "Add" | "Take" | "GetConsumingEnumerable")
-                || matches!(name, "TryAdd" | "TryTake") && args.len() > 1)
-        {
+        if crate::stdlib::is_blocking_collection(class) && name == "GetConsumingEnumerable" {
             bail!(
-                "{loc}: error CSXX2008: blocking or timed BlockingCollection<T>.{name} is unsupported. Use TryAdd(item) or TryTake(out item) without a timeout to avoid blocking a worker"
+                "{loc}: error CSXX2008: BlockingCollection<T>.GetConsumingEnumerable is unsupported. Use TryTake(out item, -1) to drain until completion"
             );
         }
         let label = || {

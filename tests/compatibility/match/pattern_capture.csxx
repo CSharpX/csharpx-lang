@@ -1,0 +1,24 @@
+using System;
+using System.Threading.Tasks;
+
+var actions = new Func<int>[3];
+for (int i = 0; i < 3; i++)
+{
+    var row = new Point(i + 1, "row-" + i);
+    if (row is Point(var id, var label))
+    {
+        actions[i] = () => ++id;
+        Console.WriteLine(await Task.Run(() => label));
+    }
+}
+Console.WriteLine(actions[0]());
+Console.WriteLine(actions[2]());
+Console.WriteLine(actions[0]());
+var first = new Point(17, "one");
+if (first is { Value: var x })
+{
+    var future = Task.Run(() => ++x);
+    Console.WriteLine(await future);
+    Console.WriteLine(x);
+}
+record Point(int Value, string Key);

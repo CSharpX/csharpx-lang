@@ -31,6 +31,7 @@ declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
 declare ptr @csxx_format_integer(i64, i32, ptr)
 declare ptr @csxx_from_double(double, i32)
+declare ptr @csxx_format_double(double, i32, ptr)
 declare ptr @csxx_cancel_new(i64)
 declare void @csxx_cancel(ptr)
 declare i32 @csxx_cancelled(ptr)
@@ -53,6 +54,8 @@ declare i32 @csxx_queue_complete(ptr)
 declare ptr @csxx_queue_snapshot(ptr, i64, ptr)
 declare i32 @csxx_queue_push(ptr, i64, i32)
 declare i32 @csxx_queue_read(ptr, i32, ptr)
+declare i32 @csxx_queue_wait_push(ptr, i64, i32, i32, ptr)
+declare i32 @csxx_queue_wait_take(ptr, ptr, i32, ptr)
 declare void @csxx_queue_clear(ptr, i32)
 declare ptr @csxx_task_start_shared(ptr, i32, ptr, i64, i64, i64, i32)
 declare ptr @csxx_task_start_tokens(ptr, i32, ptr, i64, i64, i32)
@@ -233,6 +236,44 @@ impl Emitter {
         }
     }
 
+    fn queue_wait_options(&mut self, values: &[String]) -> String {
+        let timeout = &values[2];
+        let invalid = self.value(format_args!("icmp slt i32 {timeout}, -1"));
+        self.fault_if(
+            &invalid,
+            "System.ArgumentOutOfRangeException",
+            "millisecondsTimeout must be -1 or nonnegative",
+        );
+        let token = if let Some(token) = values.get(3) {
+            // The native ABI uses null for overloads without a token.
+            let null = self.value(format_args!("icmp eq ptr {token}, null"));
+            self.fault_if(
+                &null,
+                "System.ArgumentNullException",
+                "null cancellation token",
+            );
+            token.as_str()
+        } else {
+            "null"
+        };
+        format!("i32 {timeout}, ptr {token}")
+    }
+
+    fn check_queue_wait(&mut self, status: &str) {
+        let canceled = self.value(format_args!("icmp eq i32 {status}, -3"));
+        self.fault_if(
+            &canceled,
+            crate::stdlib::CANCELED,
+            "The operation was canceled.",
+        );
+        let unavailable = self.value(format_args!("icmp eq i32 {status}, -4"));
+        self.fault_if(
+            &unavailable,
+            "System.InvalidOperationException",
+            "Cannot block during shutdown or without a spare worker.",
+        );
+    }
+
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
         use Builtin::*;
         let mut values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
@@ -371,7 +412,17 @@ impl Emitter {
                 matches!(op, CheckedNumericCast),
             ),
             ScalarText if values.len() == 2 => {
-                let text = self.integer_text(&args[0].ty, values[0].clone(), &values[1]);
+                let t = &args[0].ty;
+                let text = if t.floating() {
+                    let n = self.numeric_cast(t, &Type::Double, values[0].clone(), false);
+                    self.value(format_args!(
+                        "call ptr @csxx_format_double(double {n}, i32 {}, ptr {})",
+                        i32::from(t == &Type::Float),
+                        values[1]
+                    ))
+                } else {
+                    self.integer_text(t, values[0].clone(), &values[1])
+                };
                 self.checked_pointer(&text);
                 text
             }
@@ -616,10 +667,20 @@ impl Emitter {
             QueuePush => {
                 let bits = self.pack(&args[1].ty, values[1].clone());
                 let text = i32::from(args[1].ty == Type::String);
-                let status = self.value(format_args!(
-                    "call i32 @csxx_queue_push(ptr {}, i64 {bits}, i32 {text})",
-                    values[0]
-                ));
+                let status = if values.len() > 2 {
+                    let options = self.queue_wait_options(&values);
+                    let status = self.value(format_args!(
+                        "call i32 @csxx_queue_wait_push(ptr {}, i64 {bits}, i32 {text}, {options})",
+                        values[0]
+                    ));
+                    self.check_queue_wait(&status);
+                    status
+                } else {
+                    self.value(format_args!(
+                        "call i32 @csxx_queue_push(ptr {}, i64 {bits}, i32 {text})",
+                        values[0]
+                    ))
+                };
                 if *result == Type::Bool {
                     self.check_queue_disposed(&args[0].ty, &status, false);
                     let closed = self.value(format_args!("icmp eq i32 {status}, -1"));
@@ -649,10 +710,18 @@ impl Emitter {
                 // Keep the native ABI independent of the element's width.
                 let slot = self.value("alloca i64");
                 let take = i32::from(remove);
-                let flag = self.value(format_args!(
-                    "call i32 @csxx_queue_read(ptr {}, i32 {take}, ptr {slot})",
-                    values[0]
-                ));
+                let flag = if values.len() > 2 {
+                    let options = self.queue_wait_options(&values);
+                    self.value(format_args!(
+                        "call i32 @csxx_queue_wait_take(ptr {}, ptr {slot}, {options})",
+                        values[0]
+                    ))
+                } else {
+                    self.value(format_args!(
+                        "call i32 @csxx_queue_read(ptr {}, i32 {take}, ptr {slot})",
+                        values[0]
+                    ))
+                };
                 self.check_queue_disposed(&args[0].ty, &flag, false);
                 let bits = self.value(format_args!("load i64, ptr {slot}"));
                 let item_value = self.unpack(item, bits);
@@ -664,6 +733,11 @@ impl Emitter {
                         ty(item),
                         values[1]
                     ));
+                }
+                // A canceled TryTake writes default(T) before throwing.
+                // Disposal and argument errors leave the destination intact.
+                if values.len() > 2 {
+                    self.check_queue_wait(&flag);
                 }
                 self.value(format_args!("icmp ne i32 {flag}, 0"))
             }

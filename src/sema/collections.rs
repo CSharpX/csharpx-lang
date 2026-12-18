@@ -48,8 +48,11 @@ impl<'a> Checker<'a> {
                     self.definition.method.ret.clone(),
                 )
             }
-            ("QueuePush", [value]) => {
+            ("QueuePush", [value, options @ ..]) => {
                 values.push(self.expr(value)?);
+                for arg in options {
+                    values.push(self.expr(arg)?);
+                }
                 (Builtin::QueuePush, self.definition.method.ret.clone())
             }
             ("QueueLimit", [capacity]) => {
@@ -57,7 +60,7 @@ impl<'a> Checker<'a> {
                 (Builtin::QueueLimit, Void)
             }
             ("QueueComplete", []) => (Builtin::QueueComplete, Void),
-            ("QueuePop" | "QueuePeek", [arg]) => {
+            ("QueuePop" | "QueuePeek", [arg, options @ ..]) => {
                 let Some(output) = self.argument(arg)? else {
                     bail!("{loc}: missing queue output parameter");
                 };
@@ -66,6 +69,9 @@ impl<'a> Checker<'a> {
                     "{loc}: expected queue output parameter"
                 );
                 values.push(output);
+                for arg in options {
+                    values.push(self.expr(arg)?);
+                }
                 (
                     Builtin::QueueRead {
                         remove: name == "QueuePop",

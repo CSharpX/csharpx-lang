@@ -1,7 +1,9 @@
+using System.Threading;
+
 namespace System.Collections.Concurrent;
 
-// The capacity and completion properties read the same native state as
-// TryAdd and TryTake. Waiting for capacity or for an item is not supported.
+// Waits and immediate attempts share the same native FIFO. A negative
+// one requests an indefinite wait, interrupted by cancellation or closure.
 public sealed class BlockingCollection<T> : System.IDisposable
 {
     public BlockingCollection() {}
@@ -13,8 +15,38 @@ public sealed class BlockingCollection<T> : System.IDisposable
         Intrinsic.QueueLimit(boundedCapacity);
     }
 
+    public void Add(T item) { TryAdd(item, -1); }
+    public void Add(T item, CancellationToken cancellationToken)
+    {
+        TryAdd(item, -1, cancellationToken);
+    }
+
+    public T Take()
+    {
+        if (!TryTake(out T item, -1))
+            throw new System.InvalidOperationException("The completed collection is empty.");
+        return item;
+    }
+
+    public T Take(CancellationToken cancellationToken)
+    {
+        if (!TryTake(out T item, -1, cancellationToken))
+            throw new System.InvalidOperationException("The completed collection is empty.");
+        return item;
+    }
+
     public bool TryAdd(T item) => Intrinsic.QueuePush(item);
+    public bool TryAdd(T item, int millisecondsTimeout)
+        => Intrinsic.QueuePush(item, millisecondsTimeout);
+    public bool TryAdd(T item, int millisecondsTimeout, CancellationToken cancellationToken)
+        => Intrinsic.QueuePush(item, millisecondsTimeout, cancellationToken);
+
     public bool TryTake(out T item) => Intrinsic.QueuePop(out item);
+    public bool TryTake(out T item, int millisecondsTimeout)
+        => Intrinsic.QueuePop(out item, millisecondsTimeout);
+    public bool TryTake(out T item, int millisecondsTimeout, CancellationToken cancellationToken)
+        => Intrinsic.QueuePop(out item, millisecondsTimeout, cancellationToken);
+
     public void CompleteAdding() => Intrinsic.QueueComplete();
     public T[] ToArray() => Intrinsic.QueueSnapshot();
     public void Dispose() => Intrinsic.QueueDispose();

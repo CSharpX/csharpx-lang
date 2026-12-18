@@ -16,6 +16,8 @@
 #endif
 #include <ctype.h>
 #include <errno.h>
+#include <fenv.h>
+#include <float.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -1561,24 +1563,52 @@ void *csxx_from_i64(int64_t value) {
     return csxx_string(number, length);
 }
 
-// Only standard decimal and hexadecimal integer formats are supported.
 // Read the length from Text so embedded NULs do not hide invalid suffixes.
-void *csxx_format_integer(int64_t value, int32_t bits, void *format) {
-    Text *spec = format;
+// Leading zeroes are allowed. An explicit N0 differs from a bare N.
+static int number_precision(const Text *spec, int fallback) {
+    if (!spec || spec->bytes <= 1) return fallback;
     int width = 0;
-    char kind = spec && spec->bytes ? spec->data[0] : 'D';
-    if (kind == 'G' || kind == 'g') {
-        if (spec->bytes != 1) goto invalid;
-    } else if (kind != 'D' && kind != 'd' && kind != 'X' && kind != 'x') {
-        goto invalid;
-    }
-    for (int i = 1; spec && i < spec->bytes; ++i) {
+    for (int i = 1; i < spec->bytes; ++i) {
         unsigned digit = (unsigned)(spec->data[i] - '0');
-        if (digit > 9 || width > 9) goto invalid;
+        if (digit > 9 || width > 9) return -1;
         width = width * 10 + (int)digit;
     }
+    return width;
+}
+
+// The integer digits include any sign. Group after rounding so a carry
+// across a power of ten also changes the number of separators.
+static Text *grouped_number(const char *number, int count, const char *fraction, int precision) {
+    int sign = number[0] == '-';
+    int separators = (count - sign - 1) / 3;
+    Text *out = new_text(count + separators + (precision ? 1 + precision : 0));
+    out->units = out->bytes;
+    char *next = out->data;
+    for (int i = 0; i < count; ++i) {
+        if (i > sign && (count - i) % 3 == 0) *next++ = ',';
+        *next++ = number[i];
+    }
+    if (precision) {
+        *next++ = '.';
+        if (fraction) memcpy(next, fraction, (size_t)precision);
+        else memset(next, '0', (size_t)precision);
+    }
+    return out;
+}
+
+void *csxx_format_integer(int64_t value, int32_t bits, void *format) {
+    Text *spec = format;
+    char kind = spec && spec->bytes ? spec->data[0] : 'D';
+    int grouped = kind == 'N' || kind == 'n';
+    if (kind == 'G' || kind == 'g') {
+        if (spec->bytes != 1) goto invalid;
+    } else if (!grouped && kind != 'D' && kind != 'd' && kind != 'X' && kind != 'x') {
+        goto invalid;
+    }
+    int precision = number_precision(spec, grouped ? 2 : 0);
+    if (precision < 0) goto invalid;
     char number[101]; // Sign, 99 digits and the trailing sentinel.
-    if (!width) width = 1; // Precision zero must still print a zero digit.
+    int width = grouped || !precision ? 1 : precision;
     // A negative int prints only its original 32 bits in hexadecimal.
     uint64_t raw = bits == 32 ? (uint32_t)value : (uint64_t)value;
     int n;
@@ -1587,9 +1617,10 @@ void *csxx_format_integer(int64_t value, int32_t bits, void *format) {
     else if (bits < 0) n = snprintf(number, sizeof number, "%.*" PRIu64, width, raw);
     else n = snprintf(number, sizeof number, "%.*" PRId64, width, value);
     if (n < 0 || (size_t)n >= sizeof number) FAIL("cannot format number");
+    if (grouped) return grouped_number(number, n, NULL, precision);
     return csxx_string(number, n);
 invalid:
-    runtime_fault(FAULT_FORMAT, "expected G, D or X with precision from 0 to 99 for D and X");
+    runtime_fault(FAULT_FORMAT, "expected G, D, X or N with precision from 0 to 99 for D, X and N");
     return NULL;
 }
 
@@ -1612,6 +1643,30 @@ void *csxx_from_double(double value, int32_t single) {
         return csxx_string(number, length);
     }
     FAIL("cannot round-trip number");
+}
+
+void *csxx_format_double(double value, int32_t single, void *format) {
+    Text *spec = format;
+    if (!spec || !spec->bytes) return csxx_from_double(value, single);
+    int precision = number_precision(spec, 2);
+    if ((spec->data[0] != 'N' && spec->data[0] != 'n') || precision < 0) {
+        runtime_fault(FAULT_FORMAT, "expected N with precision from 0 to 99");
+        return NULL;
+    }
+    if (!isfinite(value)) return csxx_from_double(value, single);
+    // One sign, 309 whole digits, one decimal point, 99 places and a sentinel.
+    char number[1 + (DBL_MAX_10_EXP + 1) + 1 + 99 + 1];
+    // Native callers can change this thread's rounding mode. Keep N formatting
+    // ties-to-even and restore the caller's mode before any allocation or fault.
+    int mode = fegetround();
+    if (mode < 0 || (mode != FE_TONEAREST && fesetround(FE_TONEAREST)))
+        FAIL("cannot select nearest rounding");
+    int n = snprintf(number, sizeof number, "%.*f", precision, value);
+    if (mode != FE_TONEAREST && fesetround(mode))
+        FAIL("cannot restore rounding mode");
+    if (n <= precision || (size_t)n >= sizeof number) FAIL("cannot format number");
+    int count = precision ? n - precision - 1 : n;
+    return grouped_number(number, count, number + n - precision, precision);
 }
 
 static int end_of_number(const char *s) {

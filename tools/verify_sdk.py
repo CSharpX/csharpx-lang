@@ -21,6 +21,26 @@ from verify_connections import exercise as verify_connections
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
+def verify_batch_totals(consumer, run):
+    project = "examples/BatchTotals"
+    run("run", project, "--release", expected="1,595.50 kg, 1 rejected\n")
+    program = Path(run("build", project, "--release", "--print-path").rstrip("\n"))
+    batch = consumer / "Station readings.jsonl"
+    lines = ['{"Station":"north","Grams":1000000}', 'null', 'bad',
+             '{"Station":null,"Grams":1}', '{"Station":" ","Grams":2}',
+             '{"Station":"雪","Grams":1000}']
+    batch.write_text("\n".join(lines * 64) + "\n", encoding="utf-8")
+    for path, status, out, err in [
+        (batch.name, 0, "64,064.00 kg, 256 rejected\n", ""),
+        ("NoSuchFile.jsonl", 2, "", "Could not read the batch.\n"),
+    ]:
+        result = subprocess.run([program, path], cwd=consumer, capture_output=True,
+                                env=dict(os.environ, CSXX_WORKERS="1", CSXX_GC_STRESS="1"),
+                                timeout=40, encoding="utf-8")
+        if (result.returncode, result.stdout, result.stderr) != (status, out, err):
+            raise SystemExit(f"Unexpected BatchTotals result {result!r}")
+
+
 def verify_parcel_desk(root, consumer, run):
     project = "examples/ParcelDesk"
     build = ("build", project, "--release")
@@ -162,6 +182,7 @@ def verify(root):
     run("run", "examples/Primes", "--release", expected="78498\n")
     verify_stock_ledger(run)
     verify_parcel_desk(root, consumer, run)
+    verify_batch_totals(consumer, run)
     run("run", "examples/RecordStress", "--release", "--", "4",
         expected="Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.\n")
     run("run", "examples/InvoiceJournal", "--release",

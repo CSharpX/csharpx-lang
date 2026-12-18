@@ -56,9 +56,11 @@ Console.WriteLine($"{group} {value}");
 Switch expressions require a final `_` arm. Statement sections can share
 ordinary case labels and end in `break`, `continue`, `return` or `throw`. The preview
 accepts up to 64 arms or labels, up to 64 terms per pattern group and a separate default section. It rejects fallthrough, `goto case`,
-nonterminal breaks targeting the switch, type bindings and list patterns.
-Duplicate literal spellings are checked. Full coverage and subsumption
-analysis are unavailable.
+nonterminal breaks targeting the switch and list patterns. The compiler
+checks duplicate literals and repeated pattern tokens, ignoring comments,
+spacing and binding names. It recognizes some unreachable arms after
+a catch-all for null, non-null values or both. A guarded arm never proves
+coverage. Full exhaustiveness and subsumption analysis remain unsupported.
 
 ### Property patterns
 
@@ -98,8 +100,59 @@ free of side effects because other C# compilers may order tests differently.
 
 Each clause accepts up to 64 members. One `is` or switch accepts up to
 64 distinct paths, counting prefixes such as `Buyer` in `Buyer.Id`.
-Explicit pattern types, variable bindings and positional patterns are
-outside this preview.
+
+### Pattern variables and positional records
+
+The 0.30 development compiler supports variable declarations in `is`,
+switch expressions and switch statements. Match an order by position,
+capture its quantity and require a non-null customer name.
+
+```csharp
+using System;
+var order = new Order(7, new Buyer("Ada"), 3);
+if (order is Order(var id, { Name: string buyer }, > 0 and var count)
+    && count < 10)
+{
+    Console.WriteLine($"{id} {buyer} {count}");
+}
+var action = order switch
+{
+    { Buyer.Name: var name } when name == "Ada" => "priority",
+    { Buyer.Name: string name } => name,
+    _ => "review"
+};
+Console.WriteLine(action);
+
+record Buyer(string? Name);
+record Order(int Id, Buyer? Buyer, int Count);
+```
+
+This prints `7 Ada 3` and `priority`. A `var` pattern accepts null, so
+`{ Buyer.Name: var name }` succeeds when the buyer exists but its name
+is null. The `string name` pattern requires a non-null string. A designation
+after a recursive pattern, such as `{ Count: > 0 } item`, binds the entire
+matched value. A binding on a struct copies its value.
+
+The compiler assigns variables only after the whole pattern succeeds.
+In `if (x is not { Name: string n }) return;` the following statements
+can use `n`. A failed match alone leaves it unassigned. A switch guard and
+its arm share a scope. A different arm can reuse the same name. Each
+iteration creates a fresh captured binding. The usual restrictions on
+[worker captures](tasks.md) apply. Bindings under `or` or a nested `not`
+are rejected.
+
+A stated pattern type must equal the static input type. Runtime downcasts,
+boxing and tests of nullable type annotations are unsupported. Positional
+patterns use the generated `Deconstruct` order of record classes and
+record structs, including closed generic records. Supply one pattern per
+positional property. Labels are optional at each position and must match
+the corresponding parameter name exactly. For `record Point(int X, int Y)`,
+`Point(X: var x, Y: 0)` and `Point(var x, Y: 0)` are equivalent.
+`Point(Y: 0, X: var x)` is an error because labels cannot reorder positions.
+Extra fields and computed getters do not add positions. Custom deconstructors
+and tuple values are unsupported. Use a final unguarded `_` in a switch expression.
+The limits are 64 positions per clause and 64 bindings per pattern.
+Each positional slot counts toward the 64 distinct paths per match.
 
 ## Nulls and construction
 
@@ -602,7 +655,7 @@ Use `using System;` and `using System.IO;` for short names or spell out the qual
 | [`ReadAsync`, `WriteAsync`, `CopyToAsync`, `FlushAsync`](streams.md#asynchronous-transfers) | Await transfers before reusing a buffer. File operations use the file worker pool. |
 | [`File.ReadAllBytes`, `File.WriteAllBytes`](streams.md) | Read or write a complete `byte[]`. The `Async` variants accept an optional cancellation token. |
 | [`Channel<T>`](channels.md) | Use `System.Threading.Channels` to exchange supported values with asynchronous reads, writes, cancellation and completion. |
-| [`BlockingCollection<T>`](bounded-queue.md) | Limit queued items with immediate `TryAdd` and `TryTake` operations. |
+| [`BlockingCollection<T>`](bounded-queue.md) | Limit queued items, attempt a transfer immediately or wait synchronously with an optional timeout and cancellation token. |
 | [`ConcurrentQueue<T>`](concurrent-queue.md) | Share a FIFO queue of scalars, enums or strings with workers using `System.Collections.Concurrent`. |
 | [`File.ReadAllTextAsync`, `File.ReadAllLinesAsync`](file-async.md) | Read UTF-8 text or a string array with an optional cancellation token. |
 | `File.WriteAllTextAsync`, `File.AppendAllTextAsync`, `File.WriteAllLinesAsync`, `File.AppendAllLinesAsync` | Queue a UTF-8 write or append. Line operations take a `string[]` and use the host newline. |
@@ -638,9 +691,9 @@ units. Screen columns can differ. Use a compile-time integer expression
 such as `2 + 3` whose result fits the supported range of −32767 to 32767.
 Variable widths and larger magnitudes produce `CSXX2009`.
 
-For `byte`, `int`, `uint`, `long` and `ulong`, an optional format follows
-the expression or width. The compiler uses the integer `ToString` formatter
-before applying alignment. Decimal precision counts digits without the sign.
+An optional format follows the expression or width. The compiler uses the
+numeric `ToString` formatter before applying alignment.
+For `byte`, `int`, `uint`, `long` and `ulong`, decimal precision counts digits without the sign.
 Negative hexadecimal values keep the original integer width.
 
 ```csharp
@@ -653,10 +706,23 @@ System.Console.WriteLine($"[{number,-6:x4}]"); // [002a  ]
 Use `G` or `g` for the default decimal representation. Use `D` or `d` for
 decimal and `X` or `x` for uppercase or lowercase hexadecimal. Decimal and
 hexadecimal formats accept an optional minimum precision from 0 through 99.
+
+Use `N` or `n` with those integers, `float` or `double` for invariant
+number formatting. Groups of three digits use a comma and the decimal
+point is a period. The precision sets the number of fractional places,
+from 0 through 99, with a default of two. Rounding occurs before grouping.
+
+```csharp
+System.Console.WriteLine($"{1234:N2}");        // 1,234.00
+System.Console.WriteLine($"{999.5:N0}");       // 1,000
+System.Console.WriteLine($"[{-1234,12:n1}]");  // [    -1,234.0]
+```
+
 The compiler checks the literal format and reports `CSXX1002` for unsupported
-formats such as `N2`, `G3` or `X100`. Applying an integer format to another
-type produces `CSXX2007`. Floating-point format clauses, custom patterns,
-raw interpolation and custom handlers remain unsupported.
+formats such as `C2`, `G3` or `X100`. A format applied to an incompatible
+type produces `CSXX2007`. See [numeric formatting](numerics.md#library-and-native-code)
+for dynamic formats. Culture selection, custom patterns, raw interpolation
+and custom handlers remain unsupported.
 
 ```csharp
 string record = " 12 :: Publish release ";

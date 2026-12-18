@@ -1230,10 +1230,22 @@ test('BlockingCollection specializes constructors, bounded operations and snapsh
     }
     const source = imports + 'using var queue = new BlockingCollection<string>(2); queue.';
     assert.deepEqual(labels(source), ['BoundedCapacity', 'Count', 'IsAddingCompleted', 'IsCompleted',
-        'TryAdd', 'TryTake', 'CompleteAdding', 'ToArray', 'Dispose']);
+        'Add', 'Take', 'TryAdd', 'TryTake', 'CompleteAdding', 'ToArray', 'Dispose']);
+    assert.deepEqual(labels(source + 'Take().'), stringMembers);
     assert.deepEqual(labels(source + 'TryTake(out var value); value.'), stringMembers);
     assert.deepEqual(labels(source + 'ToArray()[0].'), stringMembers);
     for (const [call, label] of [
+        ['Add("msg", ', 'void Add(string item, CancellationToken cancellationToken)'],
+        ['TryAdd("msg", 200, ', 'bool TryAdd(string item, int millisecondsTimeout, CancellationToken cancellationToken)'],
+        ['TryTake(out var result, ', 'bool TryTake(out string item, int millisecondsTimeout)']
+    ]) {
+        const code = source + call;
+        const hints = signatureHelp(code, code.length);
+        assert.equal(hints.signatures[hints.activeSignature].label, label);
+    }
+    for (const [call, label] of [
+        ['Add("first")', 'void Add(string item)'],
+        ['Take()', 'string Take()'],
         ['TryAdd("first")', 'bool TryAdd(string item)'],
         ['TryTake(out var value)', 'bool TryTake(out string item)'],
         ['CompleteAdding()', 'void CompleteAdding()'],

@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+
+// A waiting producer and consumer must each keep their own native stack.
+// Recursive dispatch on the same stack would block the inner loop forever.
+using var words = new BlockingCollection<string>(1);
+var sender = Task.Run(() => {
+    for (int i = 0; i < 256; i++) words.Add("packet\0🚀" + i);
+    words.Add(null);
+    words.CompleteAdding();
+});
+var reader = Task.Run(() => {
+    for (int i = 0; i < 256; i++)
+        if (words.Take() != "packet\0🚀" + i) throw new Exception("FIFO mismatch");
+    if (words.Take() != null || words.TryTake(out var value, -1) || value != null)
+        throw new Exception("Expected completed FIFO");
+});
+await sender;
+await reader;
+if (!words.IsCompleted) return 1;
+
+using var ready = new BlockingCollection<int>();
+using var empty = new BlockingCollection<int>(1);
+using var full = new BlockingCollection<int>(1);
+full.Add(91);
+var cancel = new CancellationTokenSource();
+var token = cancel.Token;
+var read = Task.Run(() => { ready.Add(1); return empty.Take(token); });
+var write = Task.Run(() => { ready.Add(2); full.Add(92, token); });
+if (ready.Take() + ready.Take() != 3) return 2;
+await Task.Delay(5);
+cancel.Cancel();
+try { await read; return 3; } catch (OperationCanceledException error) {}
+try { await write; return 4; } catch (OperationCanceledException error) {}
+if (empty.Count != 0 || full.Count != 1 || full.TryAdd(95, 3)) return 5;
+if (empty.TryTake(out int missing, 3) || missing != 0) return 6;
+try { full.TryAdd(1, -2); return 7; } catch (ArgumentOutOfRangeException error) {}
+try { full.TryAdd(2, 0, null); return 8; } catch (ArgumentNullException error) {}
+try { empty.Take(null); return 9; } catch (ArgumentNullException error) {}
+
+// Completion wakes a blocked writer and every reader on an empty collection.
+var closing = Task.Run(() => { ready.Add(3); full.Add(93); });
+var waiting = Task.Run(() => { ready.Add(4); return empty.Take(); });
+var timed = Task.Run(() => { ready.Add(5); return empty.TryTake(out var item, 60000); });
+if (ready.Take() + ready.Take() + ready.Take() != 12) return 10;
+await Task.Delay(5);
+full.CompleteAdding();
+empty.CompleteAdding();
+try { await closing; return 11; } catch (InvalidOperationException error) {}
+try { await waiting; return 12; } catch (InvalidOperationException error) {}
+if (await timed || full.Take() != 91 || !full.IsCompleted) return 13;
+
+var dropRead = new BlockingCollection<string>();
+var dropWrite = new BlockingCollection<string>(1);
+dropWrite.Add("retained");
+var first = Task.Run(() => { ready.Add(6); return dropRead.Take(); });
+var second = Task.Run(() => { ready.Add(7); dropWrite.Add("rejected"); });
+if (ready.Take() + ready.Take() != 13) return 14;
+await Task.Delay(5);
+dropRead.Dispose();
+dropWrite.Dispose();
+try { await first; return 15; } catch (ObjectDisposedException error) {}
+try { await second; return 16; } catch (ObjectDisposedException error) {}
+
+// An immediate operation also wakes a waiting peer.
+using var handoff = new BlockingCollection<long>(1);
+var one = Task.Run(() => { ready.Add(8); return handoff.Take(); });
+if (ready.Take() != 8) return 17;
+await Task.Delay(5);
+if (!handoff.TryAdd(5000000000L) || await one != 5000000000L) return 18;
+handoff.Add(1);
+var two = Task.Run(() => { ready.Add(9); return handoff.TryAdd(2, 60000); });
+if (ready.Take() != 9) return 19;
+await Task.Delay(5);
+if (!handoff.TryTake(out var id) || id != 1 || !await two || handoff.Take() != 2) return 20;
+var normal = new CancellationTokenSource();
+if (!handoff.TryAdd(3, 0, normal.Token) || handoff.Take(normal.Token) != 3) return 21;
+handoff.Add(4, normal.Token);
+if (!handoff.TryTake(out id, -1, normal.Token) || id != 4) return 22;
+
+// The runtime drains detached workers at exit. This one cannot receive
+// an item and must be interrupted during shutdown.
+var orphan = new BlockingCollection<int>();
+Task.Run(() => { ready.Add(10); orphan.Take(); });
+if (ready.Take() != 10) return 23;
+await Task.Delay(5);
+Console.WriteLine("blocking OK");
+return 0;

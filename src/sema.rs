@@ -619,8 +619,15 @@ impl<'a> Checker<'a> {
             }
             S::Expr(expr) => Stmt::Expr(self.statement_expr(expr)?),
             S::If(cond, yes, no) => {
+                let section = matches!(cond.qualifier, Some(ast::Qualifier::CaseGuard));
+                if section {
+                    self.scopes.push(Scope::default());
+                }
                 let cond = self.condition(cond)?;
                 let (yes, yes_exits) = self.embedded(yes)?;
+                if section {
+                    self.scopes.pop();
+                }
                 let no = if let Some(alt) = no {
                     let (stmt, no_exits) = self.embedded(alt)?;
                     terminated = yes_exits && no_exits;
@@ -762,15 +769,35 @@ impl<'a> Checker<'a> {
                 self.overflow = outer;
                 result
             }
-            A::Present(subject) => {
+            A::Present(expected, subject) => {
                 let value = self.expr(subject)?;
+                if let Some(ty) = expected {
+                    self.validate_type(loc, ty)?;
+                    ensure!(
+                        *ty == value.ty,
+                        "{loc}: error CSXX2007: pattern type '{ty}' must match the static input type '{}'. Runtime type narrowing is unsupported",
+                        value.ty
+                    );
+                }
                 if value.ty.reference() {
                     Ok(null_test(value, false))
                 } else {
                     Ok(constant(Bool, 1))
                 }
             }
-            A::Property(path, body) => self.property_test(path, body),
+            A::Position(subject, index, count, label) => {
+                self.pattern_position(loc, subject, *index, *count, label.as_deref())
+            }
+            A::Capture(name, subject) => {
+                let value = self.expr(subject)?;
+                ensure!(
+                    !value.ty.byte_view(),
+                    "{loc}: error CSXX2029: a pattern cannot bind a span"
+                );
+                let slot = self.uninitialized(loc, name, value.ty.clone())?;
+                Ok(choices::sequence(slot, value, constant(Bool, 1)))
+            }
+            A::Property(path, body, needed) => self.property_test(path, body, *needed),
             A::Bind(name, init, body, flags) => self.bind_pattern(loc, name, init, body, flags),
             A::Switch(arms, other) => self.switch_value(loc, arms, other),
             A::Pattern(op, input, literal) => {
@@ -1155,7 +1182,7 @@ impl<'a> Checker<'a> {
                     || self.record_struct(&receiver.ty).is_some()
                     || (method == "Deconstruct"
                         && matches!(&receiver.ty, Type::Struct(n) if crate::stdlib::is_pair(n)))
-                    || (receiver.ty.integral() && method == "ToString")
+                    || (receiver.ty.numeric() && method == "ToString")
                     || matches!(
                         receiver.ty,
                         Type::Class(_)

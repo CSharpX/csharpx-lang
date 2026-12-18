@@ -122,14 +122,15 @@ def main():
     env = dict(os.environ, CSXX_GC_STATS="0", CSXX_WORKERS="128",
                CSXX_MAX_JOBS="65536", CSXX_QUEUE_TIMEOUT_MS="5000")
     with TemporaryDirectory(prefix="csxx-tasks-") as directory:
-        for name in ("small_heap", "listener", "tasks", "channel_lifetime", "pooled_io"):
+        for name in ("small_heap", "listener", "tasks", "channel_lifetime", "blocking_lifetime", "pooled_io"):
             binary = Path(directory) / name
             source = sources / f"{name}.c"
             subprocess.run([os.environ.get("CSXX_CLANG", "clang"), *flags, source, "-lm", "-o", binary],
                            check=True, timeout=60)
             for stress in ("0", "1"):
                 env["CSXX_GC_STRESS"] = stress
-                out = subprocess.check_output([binary], env=env, timeout=60)
+                settings = dict(env, CSXX_WORKERS="1") if name == "blocking_lifetime" else env
+                out = subprocess.check_output([binary], env=settings, timeout=60)
                 expected = b"finished\n" * 8 if name == "tasks" else b""
                 if out != expected:
                     raise SystemExit(f"Unexpected {name} output: {out!r}")
@@ -163,6 +164,7 @@ def main():
                 ("stream_async", b"transfers OK\n"),
                 ("async_disposal", b"saved exits\n"),
                 ("queue", b"queues OK\n"),
+                ("blocking_queue", b"blocking OK\n"),
                 ("listener_async", b"recovered\n"),
                 ("channels", b"channels OK\n"),
                 ("sqlite", b"sqlite OK\n"),

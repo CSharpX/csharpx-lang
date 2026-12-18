@@ -333,7 +333,7 @@ fn nested_property_clauses_accept_the_full_member_limit() {
 }
 
 #[test]
-fn property_pattern_diagnostics_name_the_source_member_and_reject_bindings() {
+fn pattern_diagnostics_check_member_access_and_binding_scopes() {
     for (src, expected) in [
         (
             include_str!("compatibility/reject/property_pattern_missing.csxx"),
@@ -348,16 +348,96 @@ fn property_pattern_diagnostics_name_the_source_member_and_reject_bindings() {
             ":2:27: error CSXX2003",
         ),
         (
-            "var x = new Row(3) is Row { Id: 3 }; record Row(int Id);",
-            "without a type",
+            include_str!("compatibility/reject/pattern_arm_scope.csxx"),
+            "CSXX2005",
         ),
         (
-            "var x = new Row(3) is { Id: 3 } other; record Row(int Id);",
-            "or binding",
+            include_str!("compatibility/reject/pattern_duplicate_binding.csxx"),
+            "CSXX2002",
         ),
         (
-            "var x = new Row(3) is { Id: var n }; record Row(int Id);",
-            "variable bindings are unsupported",
+            include_str!("compatibility/reject/pattern_or_binding.csxx"),
+            "CSXX1003",
+        ),
+        (
+            include_str!("compatibility/reject/pattern_unassigned.csxx"),
+            "CSXX2021",
+        ),
+        (
+            include_str!("compatibility/reject/pattern_subsumed.csxx"),
+            "unreachable switch arm",
+        ),
+        (
+            "var x = new Row(3) is Wrong { Id: 3 }; record Row(int Id); record Wrong(int Id);",
+            "must match the static input type",
+        ),
+        (
+            "var x = new Row(3) is Row? r; record Row(int Id);",
+            "use a non-nullable type",
+        ),
+        (
+            "var r = new Row(1,2); switch(r) { case Row(_): break; } record Row(int X, int Y);",
+            "expects 2 positional patterns, got 1",
+        ),
+        (
+            "var x = new Row(3) is (var a,var b); record Row(int Id);",
+            "expects 1 positional patterns, got 2",
+        ),
+        (
+            "var x = new Row(1,2) is Row(Y: var a, X: var b); record Row(int X, int Y);",
+            "name 'Y' does not match Deconstruct parameter 'X' at position 1",
+        ),
+        (
+            "var x = new Row(1,2) is (X: _, X: > 0); record struct Row(int X, int Y);",
+            "name 'X' does not match Deconstruct parameter 'Y' at position 2",
+        ),
+        (
+            "var x = new Row(1) is (id: var a); record Row(int Id);",
+            "name 'id' does not match Deconstruct parameter 'Id' at position 1",
+        ),
+        (
+            "var x = new Row(1,2) is Row(X.Id: 1, Y: 2); record Row(int X, int Y);",
+            "expected a simple parameter name",
+        ),
+        (
+            "var x = new Row(1,2) switch { (1,2)=>1, (X: 1,Y: 2)=>2, _=>0 }; record Row(int X, int Y);",
+            "duplicate switch arm",
+        ),
+        (
+            "var x = new Row() is (var a,var b); class Row {}",
+            "positional patterns require a positional record",
+        ),
+        (
+            "var x = new Row(3) is { Id: not var n }; record Row(int Id);",
+            "nested 'not'",
+        ),
+        (
+            "var x = new Row(3) switch { { Id: 1 }=>1, {Id:1}=>2, _=>0 }; record Row(int Id);",
+            "duplicate switch arm",
+        ),
+        (
+            "var x = new Row(3) switch { var n=>1, _=>0 }; record Row(int Id);",
+            "unreachable switch arm",
+        ),
+        (
+            "Row r = null; switch (r) {case {Id: var n}: break; case {Id: 1}: break;} record Row(int Id);",
+            "unreachable switch label",
+        ),
+        (
+            "Row r = null; switch (r) {case {Id: var n}: break;} System.Console.WriteLine(n); record Row(int Id);",
+            "unknown local 'n'",
+        ),
+        (
+            "Row r = null; if (r is { Id: var n } || n == 0) {} record Row(int Id);",
+            "use of unassigned variable 'n'",
+        ),
+        (
+            "var r = new Row(1,2); if (r is { Id: var n, Amount: 0 }) {} System.Console.WriteLine(n); record struct Row(int Id,int Amount);",
+            "use of unassigned variable 'n'",
+        ),
+        (
+            "int i=2; while (i-- is var n && n>0) {} System.Console.WriteLine(n);",
+            "unknown local 'n'",
         ),
         (
             "var x = new Row(3) is { Id: [3] }; record Row(int Id);",
@@ -409,5 +489,104 @@ fn property_pattern_diagnostics_name_the_source_member_and_reject_bindings() {
     assert!(
         !out.status.success() && err.contains("64 distinct member paths"),
         "{err}"
+    );
+}
+
+#[test]
+fn successful_matches_publish_typed_positional_and_property_variables() {
+    profiles(
+        include_str!("compatibility/match/pattern_bindings.csxx"),
+        "bulk 8 8\nbulk\n4\nunnamed\nunit\n4\nTrue\nFalse\nFalse\n4\n4\n1\n",
+    );
+    profiles(
+        include_str!("compatibility/match/pattern_positional.csxx"),
+        "4\n-2\n0\nTrue\nTrue\n14\n8\nFalse\n2\n10\n4\n4\n4\n",
+    );
+}
+
+#[test]
+fn unguarded_switch_labels_support_positional_bindings_and_discards() {
+    profiles(
+        r#"using System;
+foreach (var r in new[] {new P(1,2), null})
+{
+    switch (r)
+    {
+        case P(var x, var y): Console.WriteLine(x + y); break;
+        default: Console.WriteLine("none"); break;
+    }
+    switch (r)
+    {
+        case P(_, _): Console.WriteLine("pair"); break;
+        default: Console.WriteLine("missing"); break;
+    }
+}
+switch (new S(4,5))
+{
+    case S(X: var x, Y: var y): Console.WriteLine(x * y); break;
+}
+switch (new Wrapper(new P(6,7), 8))
+{
+    case Wrapper((_, _), _): Console.WriteLine("nested"); break;
+}
+record P(int X, int Y);
+record struct S(int X, int Y);
+record Wrapper(P Pair, int Count);"#,
+        "3\npair\nnone\nmissing\n20\nnested\n",
+    );
+}
+
+#[test]
+fn pattern_bindings_survive_suspension_and_use_per_iteration_closure_cells() {
+    profiles(
+        include_str!("compatibility/match/pattern_guard_bindings.csxx"),
+        "v1:v1\nv2:v2\nv3:v3\n3\nv4\n4\n",
+    );
+    profiles(
+        include_str!("compatibility/match/pattern_capture.csxx"),
+        "row-0\nrow-1\nrow-2\n2\n4\n3\n18\n18\n",
+    );
+    profiles(
+        r#"using System;
+using System.Threading.Tasks;
+var actions = new Func<int>[3];
+int i = 0;
+while (i < 3 && new Point(i++) is { Value: var id } && await Gate.Check(id))
+{
+    actions[id] = () => ++id;
+    Console.WriteLine(await Task.Run(() => id));
+}
+Console.WriteLine(actions[2]());
+Console.WriteLine(actions[0]());
+Console.WriteLine(actions[1]());
+Console.WriteLine(actions[0]());
+record Point(int Value);
+static class Gate
+{
+    public static async Task<bool> Check(int i)
+    {
+        await Task.Delay(1);
+        return i >= 0;
+    }
+}"#,
+        "0\n1\n2\n3\n1\n2\n2\n",
+    );
+}
+
+#[test]
+fn typed_tests_use_the_static_type_and_match_only_non_null_values() {
+    profiles(
+        r#"using System;
+Point p = new Point(3);
+Console.WriteLine(p is Point);
+Console.WriteLine(p is not Point);
+Console.WriteLine(p is { X: int });
+string s = null;
+Console.WriteLine(s is string);
+Console.WriteLine(s is var value && value == null);
+int i = 3;
+while (i-- is var current && current > 0) Console.WriteLine(current);
+record Point(int X);"#,
+        "True\nFalse\nTrue\nFalse\nTrue\n3\n2\n1\n",
     );
 }

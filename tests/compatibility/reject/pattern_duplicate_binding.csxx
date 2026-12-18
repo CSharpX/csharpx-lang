@@ -1,0 +1,3 @@
+var row = new Row(4, 5);
+bool ok = row is (var id, var id);
+record Row(int First, int Second);

@@ -362,6 +362,7 @@ pub enum Qualifier {
     OutDiscard,       // An out declaration discard or a bare out _ awaiting name lookup.
     Deconstruction,   // An implicit Deconstruct call or an ambiguous '_' target.
     IterationDiscard, // A bare '_' in a foreach pattern must be a discard.
+    CaseGuard,        // Pattern names belong to this switch section and its guard.
     IterationElement, // Read-only local extracted from a foreach item.
     TaskLambda,       // Parser marker until the enclosing Task.Run has been resolved.
     Collection,       // A target-typed collection argument, not an inferred new[].
@@ -417,8 +418,13 @@ pub enum ExprKind {
     Switch(Vec<(Expr, Expr)>, Box<Expr>),
     Pattern(String, Box<Expr>, Box<Expr>),
     // Property patterns first check the subject without invoking user equality.
-    Present(Box<Expr>),
-    Property(Vec<(String, Expr)>, Box<Expr>), // path bindings and the terminal test
+    Present(Option<Type>, Box<Expr>),
+    // Match a synthesized record's positional data, excluding explicit fields.
+    // Subject, zero-based position, arity and optional Deconstruct label.
+    Position(Box<Expr>, usize, usize, Option<String>),
+    Property(Vec<(String, Expr)>, Box<Expr>, bool), // path, terminal test, needs value
+    // Runs only once the entire pattern has succeeded.
+    Capture(String, Box<Expr>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),

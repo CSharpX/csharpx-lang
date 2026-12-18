@@ -1,0 +1,49 @@
+using System;
+
+var jobs = new[] { new Job(1, new Box<int>(3, 7)), new Job(2, null), null };
+foreach (var job in jobs)
+{
+    var value = job switch
+    {
+        Job(var id, Box<int>(var low, var high)) when id > 0 => high - low,
+        (var id, null) => -id,
+        _ => 0
+    };
+    Console.WriteLine(value);
+}
+var sample = new Point(2, 4);
+Console.WriteLine(sample is (2, 4));
+Console.WriteLine(sample is Point(2, 4));
+if (sample is Point(var x, var y) { Sum: > 5 } point)
+    Console.WriteLine(point.Sum + x * y);
+if (jobs[0] is Job(var number, var box))
+    Console.WriteLine(number + box.High);
+Console.WriteLine(jobs[2] is Job(_, _));
+if (sample is Point(X: var left, Y: 4))
+    Console.WriteLine(left);
+if (jobs[0] is Job(Id: 1, Box<int>(var start, High: var end)))
+    Console.WriteLine(start + end);
+Console.WriteLine(sample switch { (X: 2, Y: var right) => right, _ => 0 });
+switch (sample)
+{
+    case (X: var key, > 0) when key == 3:
+        Console.WriteLine(0);
+        break;
+    case (> 0, Y: var key):
+        Console.WriteLine(key);
+        break;
+    default:
+        Console.WriteLine(-1);
+        break;
+}
+if (jobs[0] is not Job(var keyId, var counts)) return;
+Console.WriteLine(keyId + counts.Low);
+record Job(int Id, Box<int> Counts)
+{
+    public int Extra = 9;
+}
+record Box<T>(T Low, T High);
+readonly record struct Point(int X, int Y)
+{
+    public int Sum => X + Y;
+}

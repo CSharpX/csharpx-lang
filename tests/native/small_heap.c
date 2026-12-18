@@ -3,6 +3,21 @@
 #include "../../runtime/csxx.c"
 #include <assert.h>
 
+static void check_grouped_text(void) {
+    int original = fegetround();
+    assert(original >= 0);
+    assert(fesetround(FE_UPWARD) == 0);
+    Text *even = csxx_format_double(1000.125, 1, csxx_string("N2", 2));
+    assert(fegetround() == FE_UPWARD);
+    assert(even->bytes == 8 && even->units == 8 && !strcmp(even->data, "1,000.12"));
+    csxx_gc_collect(NULL);
+    assert(fesetround(FE_DOWNWARD) == 0);
+    Text *negative = csxx_format_double(-2.5, 0, csxx_string("N0", 2));
+    assert(fegetround() == FE_DOWNWARD);
+    assert(negative->bytes == 2 && negative->units == 2 && !strcmp(negative->data, "-2"));
+    assert(fesetround(original) == 0);
+}
+
 int main(void) {
     Frame *frame = calloc(1, sizeof(Frame) + sizeof(void *));
     assert(frame);
@@ -58,6 +73,8 @@ int main(void) {
     assert(stress ? !reuse.retained : reuse.retained > min_interval - size);
     assert(hash == csxx_hash(key, 0) && !memcmp(key->data, "kept\0key", 8));
     free(frame);
+    csxx_gc_collect(NULL);
+    check_grouped_text();
     csxx_gc_collect(NULL);
     assert(!heap && !bytes);
     return 0;

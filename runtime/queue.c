@@ -3,7 +3,7 @@
 enum { QUEUE_SLOTS = 64 };
 // Keep these values in sync with the LLVM queue intrinsics. A completed
 // collection still permits reads until the queue is empty.
-enum { QUEUE_DISPOSED = -2, QUEUE_CLOSED = -1 };
+enum { QUEUE_UNAVAILABLE = -4, QUEUE_CANCELED = -3, QUEUE_DISPOSED = -2, QUEUE_CLOSED = -1 };
 enum QueueProperty { QUEUE_COUNT, QUEUE_CAPACITY, QUEUE_ADDING_COMPLETED, QUEUE_COMPLETED };
 typedef struct QueueBlock {
     struct QueueBlock *next;
@@ -26,6 +26,9 @@ typedef struct {
     QueueBlock *head, *tail;
     int32_t count, text;
     int32_t capacity, closed, disposed;
+#ifdef CSXX_TASKS
+    int waiting;
+#endif
 #ifdef CSXX_CHANNELS
     struct ChannelState *channel;
 #endif
@@ -72,6 +75,100 @@ static void unlock_queue(QueueState *q) {
     if (pthread_mutex_unlock(&q->lock)) FAIL("cannot unlock queue");
 #endif
 }
+
+#ifdef CSXX_TASKS
+// Park the native stack without handing its GC heap or payload to another
+// worker. The caller retains the queue and token wrappers. The list holds
+// only native pointers and is protected by pool_lock. A wait holds the
+// queue lock before taking pool_lock, never in the opposite order.
+typedef struct QueueWait {
+    struct QueueWait *next;
+    QueueState *queue;
+    CancelState *cancel;
+    TaskCondition changed;
+} QueueWait;
+static QueueWait *queue_waits;
+
+// Called by cancellation and shutdown with pool_lock held.
+static void cancel_queue_waits(CancelState *state) {
+    for (QueueWait *w = queue_waits; w; w = w->next)
+        if (!state || state == w->cancel) wake_one(&w->changed);
+}
+
+// Called with the collection lock. ConcurrentQueue and uncontended
+// BlockingCollection operations do not take the scheduler lock.
+static void queue_changed(QueueState *q) {
+    if (!q->waiting) return;
+    lock_pool();
+    for (QueueWait *w = queue_waits; w; w = w->next)
+        if (w->queue == q) wake_one(&w->changed);
+    unlock_pool();
+}
+
+// A worker cannot recursively execute another blocking producer or
+// consumer on this stack. That job could in turn need the outer job to
+// resume first. Leave one runnable thread, up to a bounded reserve.
+static int queue_park(QueueState *q, CancelState *token, int64_t deadline) {
+    enum { MAX_REPLACEMENTS = 8 };
+    lock_pool();
+    if (token && atomic_load_explicit(&token->cancelled, memory_order_acquire)) {
+        unlock_pool();
+        return QUEUE_CANCELED;
+    }
+    if (pool.closing_queues || (in_worker && pool.count == pool.blocked + 1 &&
+        (pool.count >= MAX_WORKERS || pool.count >= pool.limit + MAX_REPLACEMENTS || !grow_pool()))) {
+        unlock_pool();
+        return QUEUE_UNAVAILABLE;
+    }
+    QueueWait waiter = {.next = queue_waits, .queue = q, .cancel = token};
+    init_condition(&waiter.changed);
+    queue_waits = &waiter;
+    ++q->waiting;
+    unlock_queue(q);
+    if (in_worker) {
+        ++pool.blocked;
+        --active_workers;
+        if (pool.head) wake_one(&work);
+    }
+    if (deadline) {
+        int64_t remaining = deadline - csxx_timestamp();
+        if (remaining > 0) wait_ns(&waiter.changed, remaining);
+    } else {
+        wait_for(&waiter.changed);
+    }
+    if (in_worker) {
+        ++active_workers;
+        --pool.blocked;
+    }
+    QueueWait **link = &queue_waits;
+    while (*link != &waiter) link = &(*link)->next;
+    *link = waiter.next;
+    drop_condition(&waiter.changed);
+    unlock_pool();
+    lock_queue(q);
+    --q->waiting;
+    return 1;
+}
+
+// Enter and leave with the collection lock held. Recheck after every
+// notification. A wakeup reserves neither an item nor a free slot.
+static int queue_wait(QueueState *q, int push, int32_t ms, void *token) {
+    CancelState *cancel = token ? checked_token(token)->state : NULL;
+    int64_t deadline = ms > 0 ? csxx_timestamp() + (int64_t)ms * 1000000 : 0;
+    for (;;) {
+        if (q->disposed) return QUEUE_DISPOSED;
+        if (cancel && atomic_load_explicit(&cancel->cancelled, memory_order_acquire))
+            return QUEUE_CANCELED;
+        if (push && q->closed) return QUEUE_CLOSED;
+        if (push ? q->count != q->capacity : q->count > 0) return 1;
+        if (q->closed || !ms || (deadline && csxx_timestamp() >= deadline)) return 0;
+        int status = queue_park(q, cancel, deadline);
+        if (status < 0) return status;
+    }
+}
+#else
+static void queue_changed(QueueState *q) { (void)q; }
+#endif
 
 void *csxx_queue_new(uint64_t tag) {
     QueueHandle *handle = allocate(sizeof(QueueHandle), GC_QUEUE);
@@ -171,6 +268,7 @@ int32_t csxx_queue_complete(void *value) {
     lock_queue(q);
     int32_t result = q->disposed ? QUEUE_DISPOSED : 1;
     q->closed = 1;
+    queue_changed(q);
     unlock_queue(q);
     return result;
 }
@@ -183,6 +281,7 @@ void csxx_queue_clear(void *value, int32_t dispose) {
     q->head = q->tail = NULL;
     q->count = 0;
     if (dispose) q->disposed = 1;
+    queue_changed(q);
     unlock_queue(q);
     free_blocks(head, text);
 }
@@ -262,6 +361,7 @@ int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
         return status;
     }
     queue_append(q, queue_encode(bits, text), text);
+    queue_changed(q);
     unlock_queue(q);
     return 1;
 }
@@ -280,12 +380,44 @@ int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
     }
     uint64_t bits = queue_take(q, remove);
     int32_t text = q->text;
-    if (remove) unlock_queue(q);
+    if (remove) {
+        queue_changed(q);
+        unlock_queue(q);
+    }
     bits = queue_decode(bits, text, remove);
     if (!remove) unlock_queue(q);
     *result = bits;
     return 1;
 }
+
+#ifdef CSXX_TASKS
+int32_t csxx_queue_wait_push(void *value, uint64_t bits, int32_t text, int32_t ms, void *token) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    int status = queue_wait(q, 1, ms, token);
+    if (status == 1) {
+        queue_append(q, queue_encode(bits, text), text);
+        queue_changed(q);
+    }
+    unlock_queue(q);
+    return status;
+}
+
+int32_t csxx_queue_wait_take(void *value, uint64_t *result, int32_t ms, void *token) {
+    QueueState *q = queue_state(value);
+    lock_queue(q);
+    int status = queue_wait(q, 0, ms, token);
+    int text = q->text;
+    uint64_t bits = 0;
+    if (status == 1) {
+        bits = queue_take(q, 1);
+        queue_changed(q);
+    }
+    unlock_queue(q);
+    *result = queue_decode(bits, text, 1);
+    return status;
+}
+#endif
 
 // A snapshot is one operation, including the count and the text copies.
 // The new array belongs entirely to the caller and needs no synchronization.

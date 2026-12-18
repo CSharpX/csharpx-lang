@@ -61,10 +61,52 @@ impl Checker<'_> {
         Ok(then(setup, self.expr(body)?))
     }
 
+    pub(super) fn pattern_position(
+        &mut self,
+        loc: &Loc,
+        subject: &ast::Expr,
+        index: usize,
+        arity: usize,
+        label: Option<&str>,
+    ) -> Result<Expr> {
+        // Generated Deconstruct copies exactly these properties in declaration
+        // order. Never infer a positional contract from arbitrary object layout.
+        let value = self.expr(subject)?;
+        let (count, name) = match &value.ty {
+            Type::Class(owner) if self.contracts.records.contains(owner) => {
+                let members = &self.objects[owner];
+                let n = members.iter().take_while(|f| f.property).count();
+                (n, members.get(index).map(|f| f.name.clone()))
+            }
+            Type::Struct(owner) if self.record_struct(&value.ty).is_some() => {
+                let fields = self.layouts[owner.as_str()].positional_fields();
+                (fields.len(), fields.get(index).map(|f| f.2.clone()))
+            }
+            ty => bail!(
+                "{loc}: error CSXX2007: positional patterns require a positional record, found '{ty}'"
+            ),
+        };
+        ensure!(
+            arity == count,
+            "{loc}: error CSXX2007: '{}' expects {count} positional patterns, got {arity}",
+            value.ty
+        );
+        let name = name.unwrap();
+        if let Some(label) = label {
+            ensure!(
+                label == name,
+                "{loc}: error CSXX2007: name '{label}' does not match Deconstruct parameter '{name}' at position {}",
+                index + 1
+            );
+        }
+        self.member(loc, value, &name)
+    }
+
     pub(super) fn property_test(
         &mut self,
         path: &[(String, ast::Expr)],
         body: &ast::Expr,
+        needed: bool,
     ) -> Result<Expr> {
         // Resolve even a discard for accessibility and type diagnostics.
         let mut bindings = Vec::with_capacity(path.len());
@@ -76,15 +118,31 @@ impl Checker<'_> {
                 "{loc}: error CSXX2007: invalid property pattern input '{}'",
                 value.ty
             );
+            let flag = ast::property_ready(name);
+            let ready = self.find(&flag);
             let slot = match self.find(name) {
                 Some(slot) => slot,
+                None if ready.is_some() => {
+                    // Cached members outlive an individual switch arm. Put
+                    // them next to their flag while keeping user names local.
+                    let scope = self
+                        .scopes
+                        .iter_mut()
+                        .rev()
+                        .find(|s| s.slots.contains_key(&flag))
+                        .unwrap();
+                    let slot = self.locals.len();
+                    self.locals.push(value.ty.clone());
+                    scope.slots.insert(name.clone(), slot);
+                    slot
+                }
                 None => self.declare(loc, name, value.ty.clone())?,
             };
-            bindings.push((slot, value, self.find(&ast::property_ready(name))));
+            bindings.push((slot, value, ready));
         }
 
         let test = self.condition(body)?;
-        if matches!(test.kind, E::Const(_)) {
+        if !needed && matches!(test.kind, E::Const(_)) {
             // A discard or an empty match on a value type needs no read.
             // Keep only the prefix ending at the last required null guard.
             bindings.pop();
@@ -182,7 +240,9 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let mut values = Vec::with_capacity(arms.len());
         for (guard, value) in arms {
+            self.scopes.push(Scope::default());
             values.push((self.condition(guard)?, self.expr(value)?));
+            self.scopes.pop();
         }
         let fallback = self.expr(other)?;
         let candidates = values.iter().map(|(_, value)| value).chain([&fallback]);

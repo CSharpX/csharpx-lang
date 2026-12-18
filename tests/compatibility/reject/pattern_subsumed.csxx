@@ -1,0 +1,8 @@
+var entry = new Item(1);
+int value = entry switch
+{
+    { Id: var id } => id,
+    { Id: 0 } => -1,
+    _ => -2
+};
+record Item(int Id);

@@ -202,6 +202,10 @@ typedef struct {
 #endif
 } CancelState;
 
+#ifdef CSXX_QUEUE
+static void cancel_queue_waits(CancelState *state);
+#endif
+
 #ifdef CSXX_CHANNELS
 static void cancel_channels(CancelState *state);
 static void discard_channel_watch(Job *job);
@@ -603,6 +607,9 @@ static void run_task(Job *job) {
 static struct {
     TaskThread threads[MAX_WORKERS];
     int count, limit, queued, outstanding, stopping, helpers;
+#ifdef CSXX_QUEUE
+    int blocked, closing_queues;
+#endif
     int max_jobs, queue_timeout_ms;
     Job *head, *tail;
     Job **timers;
@@ -787,6 +794,9 @@ void csxx_cancel(void *value) {
 #ifdef CSXX_CHANNELS
     cancel_channels(state);
 #endif
+#ifdef CSXX_QUEUE
+    cancel_queue_waits(state);
+#endif
 #ifdef CSXX_LISTENER
     listener_wake();
 #endif
@@ -853,7 +863,13 @@ static void dispatch(void) {
             wake_timer(pool.timers[0]);
         }
     }
-    if (!pool.head) {
+    if (!pool.head
+#ifdef CSXX_QUEUE
+        // A worker that wakes from a synchronous collection wait can
+        // overlap its replacement. Do not dispatch extra jobs on top.
+        || (pool.count > pool.limit && active_workers >= pool.limit)
+#endif
+    ) {
         if (pool.sleeping && local_timers) wait_ns(&work, remaining);
         else wait_for(&work);
         return;
@@ -870,6 +886,9 @@ static void dispatch(void) {
     --active_workers;
     if (job->continuation.resume) park_job(job);
     else finish_job(job);
+#ifdef CSXX_QUEUE
+    if (pool.count > pool.limit && pool.head) wake_one(&work);
+#endif
     wake_one(&space);
 }
 
@@ -988,6 +1007,12 @@ static void shutdown_files(void);
 
 static void shutdown_tasks(void) {
     lock_pool();
+#ifdef CSXX_QUEUE
+    // A detached task might otherwise wait for a producer that has
+    // already returned from Main. Do not park any new waits during drain.
+    pool.closing_queues = 1;
+    cancel_queue_waits(NULL);
+#endif
 #ifdef CSXX_POSTGRES
     pg_stop();
 #endif

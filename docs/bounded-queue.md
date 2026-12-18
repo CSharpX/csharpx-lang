@@ -1,9 +1,9 @@
 # Bounded producer and consumer queues
 
-The 0.17 preview of `System.Collections.Concurrent.BlockingCollection<T>`
-supports immediate attempts to add or take a value. Give the constructor a
-positive capacity to bound the number of pending items. A producer can use
-the return value from `TryAdd` to defer work when the queue is full.
+In 0.30, `System.Collections.Concurrent.BlockingCollection<T>` supports
+synchronous waits, integer millisecond timeouts and cancellation.
+Give the constructor a positive capacity to bound the number of pending
+items. Use the single-argument `TryAdd` or `TryTake` for an immediate result.
 
 ```csharp
 using System;
@@ -27,6 +27,10 @@ Console.WriteLine(messages.IsCompleted);      // True
 | `Count`, `BoundedCapacity` | Return the current number of items and the configured limit, respectively. |
 | `TryAdd(T item)` | Returns true on insertion or false if full. After completion of adding it throws `InvalidOperationException`, even if the queue is full. |
 | `TryTake(out T item)` | Removes the oldest item. An empty read returns false and writes the default value, including when adding has completed. |
+| `Add(T item)`, `Add(T item, CancellationToken token)` | Waits for space. Throws `InvalidOperationException` if adding has completed. |
+| `Take()`, `Take(CancellationToken token)` | Waits for the oldest item. Throws `InvalidOperationException` once a completed queue is empty. |
+| `TryAdd(T item, int millisecondsTimeout)` | Waits for space up to the timeout, returning false if still full. Also accepts a trailing `CancellationToken`. |
+| `TryTake(out T item, int millisecondsTimeout)` | Waits for data up to the timeout. A timeout or an empty completed queue returns false and writes the default value. Also accepts a trailing `CancellationToken`. |
 | `CompleteAdding()` | Closes admission permanently. Existing items remain available. Repeated calls are safe. |
 | `IsAddingCompleted` | True after `CompleteAdding()`. |
 | `IsCompleted` | True when adding has completed and all items have been taken. |
@@ -41,21 +45,73 @@ complete adding after all producers finish. Checking `Count` or
 `IsAddingCompleted` separately cannot reserve a slot. An empty queue can
 receive more work until adding has completed.
 
+## Timeouts and cancellation
+
+Zero tries immediately, `-1` waits indefinitely and a value below `-1`
+throws `ArgumentOutOfRangeException`. The wait checks a monotonic deadline
+after each wakeup. Scheduling and lock contention can delay the return.
+Cancellation raises `OperationCanceledException`, including when the token
+was canceled before the call. A canceled `TryTake` writes the default
+value to its destination. Invalid timeouts and disposal leave that
+destination unchanged. Cancellation cannot undo a completed transfer.
+
+This example waits for the producer to close admission, then exits the
+loop after draining the final item.
+
+```csharp
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+
+using var messages = new BlockingCollection<int>(1);
+var stop = new CancellationTokenSource();
+var token = stop.Token;
+var producer = Task.Run(() => {
+    try
+    {
+        messages.Add(42, token);
+        messages.Add(43, token);
+    }
+    finally { messages.CompleteAdding(); }
+});
+while (messages.TryTake(out var item, -1, token))
+    Console.WriteLine(item);
+await producer;
+```
+
+An abandoned consumer can leave a producer waiting for space. Arrange
+for a supervisor to cancel both sides on failure. A wait without a
+timeout or cancellation can last indefinitely.
+
 ## Progress on the worker pool
 
 The [BoundedQueue example](../examples/BoundedQueue/README.md) runs a
 producer and a consumer concurrently. A failed attempt uses
 `await Task.Delay(1)` to let other tasks run, including with a single
-worker. This is polling, with timer and scheduling overhead. There is no
-notification to resume exactly when an item or a slot becomes available.
-Keep a retry limit or cancellation policy if another worker can fail.
+worker. This is polling, with timer and scheduling overhead.
 
-Blocking `Add`, `Take`, `GetConsumingEnumerable` and overloads with a
-timeout or cancellation token are unsupported. The compiler reports
-`CSXX2008` for these calls. A synchronous wait or busy loop on a full
-queue can occupy the only worker that could run the consumer. The preview
-also omits custom backing collections and direct enumeration. Use
-`ToArray()` to enumerate a snapshot.
+Blocking calls sleep on native conditions. A transfer, completion,
+disposal or cancellation wakes affected waiters. A waiter rechecks the
+queue under its lock. There is no fairness guarantee between waiters.
+The calling worker keeps its own stack and heap until the call returns.
+When the last unblocked worker needs to wait, the scheduler can start a
+replacement to run the other side, even with `CSXX_WORKERS=1`. The pool
+retains these threads until exit. It permits up to eight above the
+configured worker count and at most 128 in total. Returning workers can
+briefly overlap replacements. Normal dispatch observes the configured
+limit again as running jobs finish.
+
+If the scheduler cannot provide a replacement when required, the wait
+throws `InvalidOperationException`. Normal shutdown also interrupts
+pending collection waits on detached tasks with this exception. For high
+fan-out or asynchronous pipelines, use [channels](channels.md). A cyclic
+dependency or an unrelated worker blocked in native code can still
+prevent progress.
+
+The preview omits `TimeSpan` overloads, `GetConsumingEnumerable`, custom
+backing collections and direct enumeration. Use `ToArray()` to enumerate
+a snapshot.
 
 ## Storage and ownership
 

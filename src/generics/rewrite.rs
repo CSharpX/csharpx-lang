@@ -276,7 +276,7 @@ impl<'a> Rewrite<'a> {
                 self.expr(yes)?;
                 self.expr(no)?;
             }
-            E::Property(path, body) => {
+            E::Property(path, body, _) => {
                 for (_, member) in path {
                     self.expr(member)?;
                 }
@@ -292,7 +292,17 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::Present(e)
+            E::Capture(name, value) => {
+                self.binding(loc, name)?;
+                self.expr(value)?;
+            }
+            E::Present(ty, value) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
+                self.expr(value)?;
+            }
+            E::Position(e, ..)
             | E::ByRef(e, _)
             | E::Group(e)
             | E::Unary(_, e)
@@ -417,6 +427,7 @@ impl<'a> Rewrite<'a> {
                         | Qualifier::OutDiscard
                         | Qualifier::Deconstruction
                         | Qualifier::IterationDiscard
+                        | Qualifier::CaseGuard
                         | Qualifier::IterationElement,
                     ) => {
                         unreachable!("non-call qualifier on method name")

@@ -1,0 +1,71 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: BatchTotals [readings.jsonl]");
+    return 2;
+}
+string[] lines = new[]
+{
+    "{\"Station\":\"north\",\"Grams\":1250000}",
+    "{\"Station\":\"south\",\"Grams\":345500}",
+    "{\"Station\":null,\"Grams\":40}"
+};
+if (args.Length == 1)
+{
+    try { lines = await File.ReadAllLinesAsync(args[0]); }
+    catch (IOException)
+    {
+        Console.Error.WriteLine("Could not read the batch.");
+        return 2;
+    }
+}
+
+using var input = new BlockingCollection<string>(8);
+var totals = Task.Run(() =>
+{
+    long grams = 0;
+    int rejected = 0;
+    while (input.TryTake(out var line, -1))
+    {
+        try
+        {
+            var reading = JsonSerializer.Deserialize<Reading>(line);
+            if (reading is Reading(string station, var weight) && station.Trim() != "" && weight > 0)
+            {
+                grams += weight;
+                continue;
+            }
+        }
+        catch (JsonException) {}
+        rejected++;
+    }
+    return $"{grams / 1000.0:N2} kg, {rejected} rejected";
+});
+
+bool timedOut = false;
+try
+{
+    foreach (var line in lines)
+        if (!input.TryAdd(line, 10000))
+        {
+            timedOut = true;
+            break;
+        }
+}
+finally { input.CompleteAdding(); }
+
+string result = await totals;
+if (timedOut)
+{
+    Console.Error.WriteLine("The batch worker stopped reading.");
+    return 1;
+}
+Console.WriteLine(result);
+return 0;
+
+public record Reading(string Station, int Grams);

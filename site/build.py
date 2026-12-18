@@ -291,12 +291,12 @@ def compatibility(preview):
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p>CSharpX supports a subset of C# 14 source syntax. Projects use native libraries
         and cannot load CLR assemblies or NuGet packages. Positional record classes and structs
-        support fields, delegating constructors and typed equality. Record inheritance,
-        blocking queue waits and interpolation formats such as <code>N2</code> remain unsupported.
+        support fields, delegating constructors and typed equality. Try invariant
+        <code>N2</code> formatting and bounded blocking queue waits. Record inheritance
+        and culture selection remain unsupported.
         See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn comparisons</h2><p>{len(rows)} cases · {counts}</p><p>{preview.provenance()}</p>
-        <p>Verification checks a fixture’s expected behavior. A verified difference still describes
-        an unsupported construct. Shared rejections list both compilers’ diagnostic codes.</p>
+        <p>Verification checks a fixture’s expected behavior. An empty difference group covers only the programs in this suite. Shared rejections list both compilers’ diagnostic codes.</p>
         {controls("Search features, examples or codes", {**labels, "boundary": "Language and library limits"})}
         <details class="boundaries"><summary>Language and library limits</summary>
         <table><thead><tr><th>Area</th><th>Supported</th><th>Differences</th></tr></thead>
@@ -310,6 +310,8 @@ def compatibility(preview):
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
     "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
+    "BatchTotals": ("Sum station readings", "Feed a worker through a bounded collection, match positional records and print kilograms with N2 formatting.",
+                    "1,595.50 kg, 1 rejected"),
     "ParcelDesk": ("Route a parcel manifest", "Use nested property patterns to select a delivery route or flag a missing address for review.",
                    "1 bike\n2 van\n3 depot\n4 review"),
     "InvoiceJournal": ("Group invoices by account", "Send a nested record batch through a JSON channel. Custom equality keeps the account ID stable across a rename.",

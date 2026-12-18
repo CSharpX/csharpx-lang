@@ -1,0 +1,5 @@
+using System;
+Row row = null;
+if (row is { Key: var key }) Console.WriteLine(key);
+Console.WriteLine(key);
+record Row(int Key);

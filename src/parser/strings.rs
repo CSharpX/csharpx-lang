@@ -106,7 +106,7 @@ impl Reader<'_> {
         // first, then count the resulting digits and sign when padding.
         let (value, clauses) = match clauses {
             [rest @ .., clause] if clause.kind() == "interpolation_format_clause" => {
-                (self.format_integer(value, *clause)?, rest)
+                (self.format_number(value, *clause)?, rest)
             }
             _ => (value, clauses),
         };
@@ -130,14 +130,16 @@ impl Reader<'_> {
         })
     }
 
-    fn format_integer(&self, value: Expr, clause: Node) -> Result<Expr> {
+    fn format_number(&self, value: Expr, clause: Node) -> Result<Expr> {
         let loc = self.loc(clause);
         let Some(spec) = self.text(clause).strip_prefix(':') else {
             return Err(self.unsupported(clause));
         };
         let format = match spec.as_bytes() {
             [b'G' | b'g'] => spec.to_owned(),
-            [b'D' | b'd' | b'X' | b'x', digits @ ..] if digits.iter().all(u8::is_ascii_digit) => {
+            [b'D' | b'd' | b'X' | b'x' | b'N' | b'n', digits @ ..]
+                if digits.iter().all(u8::is_ascii_digit) =>
+            {
                 // Leading zeroes do not affect precision. Materialize at most
                 // three ASCII bytes and never parse an unbounded integer.
                 let precision = spec[1..].trim_start_matches('0');
@@ -145,10 +147,16 @@ impl Reader<'_> {
                     precision.len() <= 2,
                     "{loc}: error CSXX1002: interpolation format precision must be between 0 and 99"
                 );
-                format!("{}{precision}", &spec[..1])
+                // N uses the default precision of two, while N0 omits the
+                // fractional part. Preserve an explicit zero for all formats.
+                if !digits.is_empty() && precision.is_empty() {
+                    format!("{}0", &spec[..1])
+                } else {
+                    format!("{}{precision}", &spec[..1])
+                }
             }
             _ => bail!(
-                "{loc}: error CSXX1002: interpolation format must be G, g, D, d, X or x with optional precision for D, d, X and x"
+                "{loc}: error CSXX1002: interpolation format must be G, D, X or N in either case, with optional precision for D, X and N"
             ),
         };
         let literal = Expr {
@@ -159,7 +167,7 @@ impl Reader<'_> {
         Ok(Expr {
             loc,
             qualifier: None,
-            kind: E::Call("#formatInteger".into(), vec![value, literal]),
+            kind: E::Call("#formatNumber".into(), vec![value, literal]),
         })
     }
 

@@ -1,6 +1,6 @@
 # Install the CSharpX preview
 
-The scripts target [v0.28.0-alpha.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.28.0-alpha.1).
+The scripts target [v0.29.1-alpha.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1).
 They install a prebuilt
 compiler, examples and documentation for your user account. You can build
 and run projects without Rust, Cargo or .NET.
@@ -17,7 +17,7 @@ In a fresh directory, download and review the script, then run it as your
 own user.
 
 ```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh
 sh install.sh
 export PATH="$HOME/.csharpx/bin:$PATH"
 ```
@@ -42,7 +42,7 @@ Use 64-bit PowerShell on Windows 10 or 11 with the system `tar.exe`.
 Download and review the script in a fresh directory before running it.
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -WithLLVM
 ```
 
@@ -96,10 +96,10 @@ Reinstalling the same compiler preserves edits to the bundled examples.
 The installers stop if a different compiler already occupies the same
 version directory. Back up your projects before removing an SDK.
 
-- On Unix, the SDK lives in `~/.csharpx/0.28.0-alpha.1`. Remove that
+- On Unix, the SDK lives in `~/.csharpx/0.29.1-alpha.1`. Remove that
   directory and the `~/.csharpx/bin/csxx` symlink if it points there.
   To stop using CSharpX entirely, remove the `# CSharpX SDK` block from
   the shell profile named by the installer.
-- On Windows, remove `%LOCALAPPDATA%\CSharpX\0.28.0-alpha.1\bin` from
+- On Windows, remove `%LOCALAPPDATA%\CSharpX\0.29.1-alpha.1\bin` from
   your user PATH, then delete the version directory. It includes any
   private toolchain installed with `-WithLLVM`.

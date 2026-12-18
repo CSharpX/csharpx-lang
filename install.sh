@@ -41,7 +41,7 @@ configure_path() {
 }
 
 main() {
-    version=0.28.0-alpha.1
+    version=0.29.1-alpha.1
     release="https://github.com/CSharpX/csharpx-lang/releases/download/v$version"
     assets=
     modify=yes

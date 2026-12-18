@@ -11,7 +11,7 @@ CSharpX is an experimental systems language with C# syntax. The Rust compiler, `
 
 ## Start in two commands
 
-Install the [0.28 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.28.0-alpha.1) once, then run these commands in a writable folder.
+Install the [0.29.1 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) once, then run these commands in a writable folder.
 
 ```sh
 csxx new HelloWorld
@@ -32,10 +32,10 @@ The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silico
 
 ### Windows x64 · PowerShell
 
-Download the [installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
+Download the [installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -WithLLVM
 ```
 
@@ -46,22 +46,22 @@ Developers with LLVM, the Visual Studio C++ Build Tools and Windows SDK can omit
 Run in an empty directory. The optional `--with-tools` flag asks `sudo apt-get` to install Clang, build tools, unzip, libcurl and SQLite development headers.
 
 ```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh
 sh install.sh --with-tools
 export PATH="$HOME/.csharpx/bin:$PATH"
 ```
 
-The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
+The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
 
 ### Downloads and setup
 
-[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.28.0-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/csharpx-0.28.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.28.0-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/csharpx-0.29.1.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.29 from source
+## Reproduce the preview from source
 
-The development build adds [monotonic timing](docs/tasks.md#measure-elapsed-time)
+The 0.29.1 preview includes [monotonic timing](docs/tasks.md#measure-elapsed-time)
 and [adaptive SQLite grouping](docs/latency.md#adaptive-grouping-in-029).
 The Windows comparison measures write P99 and P99.9 against the 0.28
 application on the same host. A [fixed-rate insert test](benchmarks/store-arrivals/README.md)
@@ -72,8 +72,8 @@ to test the intended deployment volume.
 See the [deployment check](docs/service-operations.md#verify-a-read-only-deployment)
 for the six-request HTTPS stock example.
 
-The installers above deliver the published **0.28 preview**. To reproduce
-the build locally, [build from source](#build-from-source) and run the
+To reproduce the published SDK, check out `v0.29.1-alpha.1` in a clean
+clone. Follow [build from source](#build-from-source) and run the
 commands below from the repository root.
 
 ```sh
@@ -180,16 +180,15 @@ verifies its CRC32 and checks a 64-bit buffer size. It uses
 reflects later writes to the original array. The [PNG benchmark](benchmarks/README.md)
 compares two compiler builds on the same validated headers.
 
-## On the development branch
+## Work with records
 
 [StockLedger](examples/StockLedger/README.md) uses [positional record classes](docs/language.md#positional-record-classes)
 for dictionary keys and a [readonly record struct](docs/language.md#positional-record-structs)
-for totals. It updates inventory balances with `with` copies. Build the
-compiler from this checkout to try it. The published 0.28 SDK predates
-these features.
+for totals. It updates inventory balances with `with` copies. Run the examples from the SDK directory with
+`csxx` on PATH or use the compiler built from source.
 
 ```sh
-target/release/csxx run examples/StockLedger --release -- --json 5
+csxx run examples/StockLedger --release -- --json 5
 ```
 
 ```json
@@ -198,10 +197,10 @@ target/release/csxx run examples/StockLedger --release -- --json 5
 
 [InvoiceJournal](examples/InvoiceJournal/README.md) groups nested invoice
 records by account ID across a rename. It uses a delegating constructor,
-a readonly field, custom equality and a JSON channel in the development build.
+a readonly field, custom equality and a JSON channel.
 
 ```sh
-target/release/csxx run examples/InvoiceJournal --release
+csxx run examples/InvoiceJournal --release
 ```
 
 [RecordStress](examples/RecordStress/README.md) sends batches of generic
@@ -209,7 +208,7 @@ records through a bounded channel as JSON. Four producers share the channel.
 A single reader checks the sequence for each store and recomputes every total.
 
 ```sh
-target/release/csxx run examples/RecordStress --release -- 4
+csxx run examples/RecordStress --release -- 4
 ```
 
 ```text
@@ -218,15 +217,17 @@ Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.
 
 ## What's in the preview
 
-The **0.28 preview** includes [asynchronous PostgreSQL](docs/postgres.md),
+The **0.29.1 preview** adds generic positional records, typed equality,
+[nested JSON](docs/json.md#positional-records) and queue storage reuse.
+It keeps [asynchronous PostgreSQL](docs/postgres.md),
 cancellable pool waits and [HTTPS service controls](docs/service-operations.md).
 [OrdersApi](examples/OrdersApi/README.md) demonstrates scoped JWT permissions,
 rate limiting, TLS rotation, metrics and graceful shutdown. Use test data.
 [Windows latency measurements](docs/latency.md) still show variability.
 
-[Release CI](https://github.com/CSharpX/csharpx-lang/actions/runs/49817860304)
-verified the four native SDK builds. The [207 Roslyn cases](https://csharpx.github.io/csharpx-lang/compatibility/)
-cover 127 matching programs, 78 shared rejections and 2 known differences.
+[Release CI](https://github.com/CSharpX/csharpx-lang/actions/runs/50317819442)
+verified the four native SDK builds. The [308 Roslyn cases](https://csharpx.github.io/csharpx-lang/compatibility/)
+cover 170 matching programs, 136 shared rejections and 2 known differences.
 
 The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.
 

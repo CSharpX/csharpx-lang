@@ -1,6 +1,8 @@
 # Bounds checks in scalar loops
 
-The 0.31 development compiler recognizes a small class of counted loops.
+The forward loop optimization dates to 0.31. See the [0.32 compiler
+guide](codegen32.md) for descending loops, inclusive upper bounds,
+guarded field accesses and the byte comparison shortcut.
 There is no new source syntax. The following method keeps the array's
 normal null check, does one loop comparison per iteration, and omits
 the separate comparison for `values[i]` on the ordinary payload path.
@@ -66,8 +68,8 @@ at the original evaluation point. A direct array store still evaluates
 its right-hand side before an index fault. A compound update still loads
 the old element first. Worker aliases retain their atomic access mode.
 
-Rectangular arrays, reference elements, mutable owners and variables
-passed by reference keep their existing access path. This optimization
+The loop proof excludes rectangular arrays, reference elements, mutable
+owners and variables passed by reference. This optimization
 neither changes the collector nor removes its polling points.
 
 ## Reproduce a comparison

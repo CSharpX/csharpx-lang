@@ -1682,12 +1682,12 @@ test('fault types follow using scopes and retain inherited Message and both cons
 
 test('namespace and exception completions distinguish File, fault types and custom subclasses', () => {
     assert.deepEqual(labels('using System.I'), ['IO']);
-    assert.deepEqual(labels('using System.IO.'), []);
+    assert.deepEqual(labels('using System.IO.'), ['Hashing']);
     assert.deepEqual(labels('using System; IO.'), []);
     assert.deepEqual(labels('using System; FileNot'), []);
     assert.deepEqual(labels('namespace A { using System.IO; } namespace B { FileNot'), []);
     assert.deepEqual(labels('System.IO.'),
-        ['File', 'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException']);
+        ['Hashing', 'File', 'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('try {} catch (System.IO.'), ['IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('throw new System.Collections.Generic.'), ['KeyNotFoundException']);
     const prefix = 'using System.IO; class MyFault : IOException {} class MyData {} ';
@@ -2729,7 +2729,7 @@ test('scalar spans specialize array, stack, constructor and slice signatures', (
 });
 
 test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation', () => {
-    const source = 'using System; using System.Buffers.Text; byte[] bytes = [52, 50]; ' +
+    const source = 'using System; using System.Buffers.Text; using System.IO.Hashing; byte[] bytes = [52, 50]; ' +
         'Span<byte> data = bytes.AsSpan(); ReadOnlySpan<byte> view = data; string text = "42"; ';
     assert.deepEqual(labels('System.Buffers.Text.'), ['Utf8Parser']);
     function check(expression, method, expected, file = 'System.txt') {
@@ -2744,6 +2744,10 @@ test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation',
         check(`text.${method}("4")`, method, `${method === 'IndexOf' ? 'int' : 'bool'} ${method}(string value)`);
     }
     check('data.IndexOf((byte)52)', 'IndexOf', 'int IndexOf(byte value)');
+    check('data.IndexOfAnyInRange((byte)0, (byte)31)', 'IndexOfAnyInRange',
+        'int IndexOfAnyInRange(byte lowInclusive, byte highInclusive)');
+    check('XxHash32.HashToUInt32(view, 17)', 'HashToUInt32',
+        'uint HashToUInt32(ReadOnlySpan<byte> source, int seed)', 'XxHash32.txt');
     check('view.SequenceEqual(data)', 'SequenceEqual', 'bool SequenceEqual(ReadOnlySpan<byte> other)');
     for (const type of ['int', 'long', 'uint', 'ulong', 'byte']) {
         check(`${type}.Parse(text)`, 'Parse', `${type} Parse(string s)`);
@@ -2759,7 +2763,7 @@ test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation',
 
 test('ReadOnlySpan<byte> retains read-only slice and index signatures across receiver chains', async () => {
     const source = 'using System; byte[] data = [1,2,3]; ReadOnlySpan<byte> bytes = data; ';
-    const members = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'SequenceEqual'];
+    const members = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'IndexOfAnyInRange', 'SequenceEqual'];
     const create = source + 'new ReadOnlySp';
     assert.equal(complete(create, create.length)[0].detail, 'ReadOnlySpan<T>()');
     assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.'), ['Empty']);
@@ -2793,7 +2797,7 @@ test('ReadOnlySpan<byte> retains read-only slice and index signatures across rec
 
 test('byte spans keep mutability, copy destinations and element types across slices', async () => {
     const source = 'using System; Span<byte> work = stackalloc byte[16]; ReadOnlySpan<byte> watch = work; ';
-    const read = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'SequenceEqual'];
+    const read = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'IndexOfAnyInRange', 'SequenceEqual'];
     const write = [...read, 'Fill', 'Clear'];
     assert.deepEqual(labels('stacka'), ['stackalloc']);
     assert.deepEqual(labels(source + 'Span<byte>.'), ['Empty']);

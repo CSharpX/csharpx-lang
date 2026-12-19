@@ -2,6 +2,7 @@
 
 The [original program](../benchmarks/workload/Program.csxx) and v1 input are frozen at [the 0.18 source](https://github.com/CSharpX/csharpx-lang/tree/c182ada4455d6b950dae1bc3f29a233a1f1bfd1e/benchmarks/workload). It reads a regular file through stdin, splits each line on tabs, parses three integers, aggregates counts and totals, then prints all groups. The Python generator computes the expected output directly from input numbers. Every trial checks **all columns for every route**, sorted to permit different iteration orders.
 
+See [the 0.32 experiment](../benchmarks/workload-vector/README.md) for serial and parallel results.
 For the 0.31 compiler and Rust comparisons, use the
 [native block and span experiment](../benchmarks/workload-span/README.md).
 It adds a same-source control for the array optimization and measures

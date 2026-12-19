@@ -98,6 +98,12 @@ impl<'a> Checker<'a> {
             .map(|arg| self.expr(arg))
             .collect::<Result<Vec<_>>>()?;
         let (op, ty) = match (name, values.as_slice()) {
+            // Specialized at the closed key type. For these scalar types
+            // equality costs one comparison and cannot call user code.
+            ("DirectKey", [key]) => {
+                let direct = matches!(key.ty, Bool | Byte | Int | UInt | Long | ULong);
+                return Ok(constant(Bool, i64::from(direct)));
+            }
             ("Hash", [_]) => (Builtin::Hash, Int),
             ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
             ("DefaultValue", [value]) => (Builtin::DefaultValue, value.ty.clone()),

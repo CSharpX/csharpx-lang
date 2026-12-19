@@ -224,6 +224,14 @@ impl Checker<'_> {
         let ty = view.ty.clone();
         let element = ty.view_element().expect("span method");
         let method = match (name, args) {
+            ("IndexOfAnyInRange", [lo, hi]) if element == Byte => {
+                let lo = self.value_as(lo, Byte)?;
+                let hi = self.value_as(hi, Byte)?;
+                return Ok(Expr {
+                    ty: Int,
+                    kind: E::Builtin(Builtin::ByteRange, vec![view, lo, hi]),
+                });
+            }
             ("IndexOf", [needle]) if element == Byte => {
                 let needle = self.value_as(needle, Byte)?;
                 return Ok(Expr {

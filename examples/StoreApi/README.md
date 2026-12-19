@@ -107,9 +107,19 @@ previously used NORMAL. The storage must honor flush requests.
 Each queue has a one-slot permit. A writer sends three nullable strings
 (ID, text and revision), registers the matching reply and returns the
 permit in `finally` before awaiting the result. A reader does the same
-with an ID. The queues have room for one command per listener slot.
+with a canonical positive 64-bit ID. The queues have room for one
+command per listener slot.
 Closing admission after the final request lets both tasks dispose their
 connections before process exit.
+
+For a valid GET with an available permit, [`MapGetReply`](../../docs/routing.md#waiting-for-a-string-reply)
+lets the listener slot track the channel read directly. The slot registers
+the reply before returning the permit. The reader still runs a bound SELECT
+for every lookup, including repeated IDs. It returns JSON, null for a
+missing row, or an empty string for a database error. The listener maps
+those results to 200, 404 and 503 once the reply is ready. An occupied
+permit sends the request through the ordinary async handler. A raw ID
+such as `01` or `+1` still returns 404 without submitting a query.
 
 The writer can [commit up to 16 queued commands](../../docs/latency.md)
 in one `BEGIN IMMEDIATE` transaction. On slow storage, it can wait once

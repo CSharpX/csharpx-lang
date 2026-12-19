@@ -48,7 +48,12 @@ routes.MapPost("/write/{id}", request => {
 });
 routes.MapGet("/sync", request => { throw new Exception("private sync error"); });
 routes.MapGet("/async", request => Faults.Fail());
-routes.MapGet("/ok", request => RouteResult.JsonAsync(200, "{}"));
+// Neither callback can bypass middleware. Only the ordinary handler
+// participates in the RouteNext chain and runs after authentication.
+routes.MapGetReply("/ok",
+    request => { throw new Exception("unexpected direct admission"); },
+    value => { throw new Exception("unexpected direct reply"); },
+    request => RouteResult.JsonAsync(200, "{}"));
 
 string auth = "bEaReR  " + token;
 string[] rejected = [null, "", token, "Bearer", "Bearer  ", "Basic " + token,

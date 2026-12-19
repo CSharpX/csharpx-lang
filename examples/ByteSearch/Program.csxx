@@ -1,0 +1,17 @@
+using System;
+using System.IO.Hashing;
+
+// Scan the first field of a UTF-8 log entry without splitting the row.
+// The input is "/orders/pending/42\t200\t17\n".
+byte[] bytes = [
+    47, 111, 114, 100, 101, 114, 115, 47, 112, 101, 110, 100, 105, 110, 103,
+    47, 52, 50, 9, 50, 48, 48, 9, 49, 55, 10
+];
+ReadOnlySpan<byte> row = bytes;
+int end = row.IndexOfAnyInRange((byte)0, (byte)31);
+if (end <= 0 || row[end] != 9) return 1;
+ReadOnlySpan<byte> route = row.Slice(0, end);
+uint hash = XxHash32.HashToUInt32(route);
+Console.WriteLine($"Route bytes {route.Length}");
+Console.WriteLine($"XXH32 {hash}");
+return 0;

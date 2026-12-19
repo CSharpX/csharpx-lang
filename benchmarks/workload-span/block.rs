@@ -8,16 +8,16 @@ const BLOCK: usize = 16 * 1024;
 const MAX_RECORD: usize = 1024 * 1024;
 
 #[derive(Default)]
-struct Totals {
-    requests: i64,
-    client_errors: i64,
-    server_errors: i64,
-    bytes: i64,
-    micros: i64,
-    peak_micros: i32,
+pub(crate) struct Totals {
+    pub(crate) requests: i64,
+    pub(crate) client_errors: i64,
+    pub(crate) server_errors: i64,
+    pub(crate) bytes: i64,
+    pub(crate) micros: i64,
+    pub(crate) peak_micros: i32,
 }
 
-type Routes = HashMap<Box<[u8]>, Totals>;
+pub(crate) type Routes = HashMap<Box<[u8]>, Totals>;
 
 #[inline]
 fn number(input: &mut &[u8], delimiter: u8) -> Result<i32, &'static str> {
@@ -86,7 +86,7 @@ fn parse(mut input: &[u8], routes: &mut Routes, line: &mut u64) -> Result<(), &'
     Ok(())
 }
 
-fn read(mut file: File, routes: &mut Routes, line: &mut u64) -> io::Result<()> {
+pub(crate) fn read(mut file: impl Read, routes: &mut Routes, line: &mut u64) -> io::Result<()> {
     let mut buffer = vec![0_u8; BLOCK];
     let mut pending = 0;
     loop {
@@ -141,7 +141,7 @@ fn main() -> io::Result<ExitCode> {
             return Ok(ExitCode::FAILURE);
         }
     };
-    let mut routes = Routes::new();
+    let mut routes = Routes::with_capacity(1024);
     let mut line = 1;
     if let Err(error) = read(File::open(path)?, &mut routes, &mut line) {
         if error.kind() != io::ErrorKind::InvalidData {
@@ -150,6 +150,10 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("Line {line}: {error}");
         return Ok(ExitCode::from(2));
     }
+    print_routes(routes)
+}
+
+pub(crate) fn print_routes(routes: Routes) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     for (route, row) in routes {
         output.write_all(&route)?;

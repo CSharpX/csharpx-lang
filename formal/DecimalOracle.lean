@@ -27,8 +27,10 @@ private def result (bs : List UInt8) (bits : Int) (part : Bool) : String := Id.r
 private def emit (bits : Int) (offset : Nat) (bs : List UInt8) : IO Unit := do
   let input := String.intercalate " " (["decimal", toString bits, toString offset,
     toString bs.length] ++ bs.map toString)
-  let word := if bs.length < 8 then "" else if (bs.take 8).all digit then
-    s!"{math 0 (bs.take 8)} " else "invalid "
+  let ds := (bs.take 8).takeWhile digit
+  let value := math 0 ds
+  let fullWord := if ds.length == 8 then s!"{value} " else "invalid "
+  let word := if bs.length < 8 then "" else s!"{ds.length} {value} {fullWord}"
   IO.println s!"{input}\t{word}{result bs bits false} {result bs bits true}"
 
 private def octets (s : String) : List UInt8 := s.toUTF8.data.toList
@@ -37,6 +39,9 @@ def main : IO Unit := do
   for lane in [:8] do
     for b in [:256] do
       emit 32 (lane + 1) ((octets "18395026").set lane (UInt8.ofNat b))
+    -- Bad digits can propagate carries and borrows through higher lanes.
+    for bad in [0, 47, 58, 127, 128, 185, 186, 255] do
+      emit (-32) (lane + 1) (List.replicate lane 57 ++ [bad] ++ List.replicate (7 - lane) 47)
   let strings := ["", " ", "+", "-", "0", "-0", "+0", "1", "-1", "1x", "255", "256",
     "-255", "00000255", "00000256", "00000000", "99999999", "10000000", "10000001",
     "999999999", "1000000000", "2147483647", "-2147483648", "-2147483649", "2147483648",

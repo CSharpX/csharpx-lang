@@ -1,0 +1,88 @@
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+using CSharpX.Routing;
+
+var routes = new Router();
+var inbox = Channel.CreateBounded<string>(1);
+string first = null;
+int starts = 0;
+int completed = 0;
+routes.MapGetReply("/items/{id}", request => {
+    string id = request.Param("id");
+    starts++;
+    if (id == "missing") return null;
+    if (id == "begin") throw new Exception("private begin detail");
+    if (id == "fault") return Messages.FailAsync();
+    if (id == "mapper" || id == "null") return Messages.CopyAsync(id);
+
+    // The first lookup cannot possibly complete until the second handler
+    // enters the server. Waiting on Result at admission would deadlock.
+    if (first == null)
+    {
+        first = id;
+        return inbox.Reader.ReadAsync();
+    }
+    inbox.Writer.TryWrite(first);
+    return Messages.CopyAsync(id);
+}, value => {
+    completed++;
+    if (value == "mapper") throw new Exception("private mapper detail");
+    if (value == "null") return null;
+    return new RouteResult(200, value, "text/plain");
+}, request => RouteResult.JsonAsync(404, "fallback"));
+try { routes.MapGetReply("/items/{n}", Messages.Begin, Messages.End, Messages.Fallback); return 1; }
+catch (ArgumentException error) {}
+try { routes.MapGetReply("/bad", null, Messages.End, Messages.Fallback); return 2; }
+catch (ArgumentNullException error) {}
+try { routes.MapGetReply("/bad", Messages.Begin, null, Messages.Fallback); return 3; }
+catch (ArgumentNullException error) {}
+try { routes.MapGetReply("/bad", Messages.Begin, Messages.End, null); return 4; }
+catch (ArgumentNullException error) {}
+
+if ((await routes.DispatchAsync("GET", "/items/demo", "")).StatusCode != 404 || starts != 0) return 5;
+if ((await routes.DispatchAsync("DELETE", "/items/demo", "")).Allow != "GET") return 6;
+using var listener = new HttpListener();
+listener.KeepAlive = true;
+listener.TimeoutMilliseconds = 10000;
+listener.MaxConnections = 7;
+listener.Start(0);
+var server = new RouteServer(listener, routes, 7, 7);
+var client = new HttpClient();
+client.TimeoutMilliseconds = 10000;
+string url = $"http://127.0.0.1:{listener.Port}/items/";
+var a = client.GetAsync(url + "a");
+var b = client.GetAsync(url + "b");
+var c = client.GetAsync(url + "missing");
+var d = client.GetAsync(url + "begin");
+var e = client.GetAsync(url + "fault");
+var f = client.GetAsync(url + "mapper");
+var g = client.GetAsync(url + "null");
+while (server.Advance(out var pending)) await pending;
+if ((await a).Body != "a" || (await b).Body != "b") return 7;
+if ((await c).Body != "fallback") return 8;
+var failures = await Task.WhenAll(d, e, f, g);
+foreach (var reply in failures)
+    if (reply.StatusCode != 500 || reply.Body != "{\"error\":\"handler failed\"}") return 9;
+if (server.Completed != 7 || server.ServerErrors != 4 || starts != 7 || completed != 4) return 10;
+Console.WriteLine("owner replies");
+return 0;
+
+static class Messages
+{
+    public static Task<string> Begin(RouteRequest request) => CopyAsync("example");
+    public static RouteResult End(string text) => new RouteResult(200, text);
+    public static Task<RouteResult> Fallback(RouteRequest request) => RouteResult.JsonAsync(404, "");
+    public static async Task<string> CopyAsync(string text)
+    {
+        await Task.Delay(1);
+        return text;
+    }
+    public static async Task<string> FailAsync()
+    {
+        await Task.Delay(1);
+        throw new Exception("private task detail");
+    }
+}

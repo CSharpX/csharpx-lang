@@ -1,0 +1,9 @@
+using System;
+
+namespace System.IO.Hashing;
+
+public static class XxHash32
+{
+    public static uint HashToUInt32(ReadOnlySpan<byte> source);
+    public static uint HashToUInt32(ReadOnlySpan<byte> source, int seed);
+}

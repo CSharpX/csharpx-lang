@@ -1,6 +1,9 @@
 import Lean
 import ByteView
 import ScalarSpan
+import ByteRange
+import Dictionary
+import PackedPrefix
 import Decimal
 import Packed
 import Collector
@@ -53,6 +56,17 @@ run_cmd do
     ``ScalarSpan.copy_spec, ``ScalarSpan.loop_guard, ``ScalarSpan.loop_elision,
     ``ScalarSpan.descriptor_guard, ``ScalarSpan.fast_path, ``ScalarSpan.span_loop,
     ``ScalarSpan.reverse_slot, ``ScalarSpan.unstable_counterexamples,
+    ``ScalarSpan.predecessor, ``ScalarSpan.inclusive_iff, ``ScalarSpan.descending_prefix,
+    ``ScalarSpan.descending_guard,
+    ``ByteRange.lane_iff, ``ByteRange.first_spec, ``ByteRange.split_first, ``ByteRange.mask_bound,
+    ``ByteRange.mask_zero, ``ByteRange.trailing_exact, ``ByteRange.half_exact,
+    ``ByteRange.block_exact, ``ByteRange.tail_exact, ``ByteRange.scan_exact, ``ByteRange.index_spec,
+    ``ByteRange.vector_safe, ``ByteRange.tail_safe, ``ByteRange.common_guard,
+    ``ByteRange.common_full, ``ByteRange.common_skip,
+    ``Dictionary.power_guard, ``Dictionary.bucket_exact, ``Dictionary.hash31,
+    ``Dictionary.cache_hit, ``Dictionary.cache_history, ``Dictionary.find_exact,
+    ``Packed.trailing_dvd, ``Packed.leading_digits, ``Packed.count_full, ``Packed.count_exact,
+    ``Packed.pad_input, ``Packed.pad_bytes, ``Packed.shift_safe, ``Packed.packed_prefix,
     ``Decimal.ascii_iff, ``Decimal.digit_iff, ``Decimal.digit_exact,
     ``Decimal.monotone, ``Decimal.digits_bound, ``Decimal.nine_digits,
     ``Decimal.accumulate_exact, ``Decimal.scan_eq_copy, ``Decimal.prefix_valid,

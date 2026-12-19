@@ -118,6 +118,61 @@ theorem loop_elision {α : Type} {n i : Int32} {steps : Nat} (valid : 0 ≤ n)
     (if i.toUInt32 < n.toUInt32 then access else fault) = access :=
   if_pos (loop_guard valid reached test).1
 
+-- Length - 1 is exactly -1 for an empty input. This also justifies
+-- normalizing the inclusive forward guard before applying loop_guard.
+theorem predecessor {n : Int32} (valid : 0 ≤ n) :
+    (n - 1).toInt = n.toInt - 1 := by
+  have lo := Int32.le_iff_toInt_le.mp valid
+  have hi := Int32.toInt_lt n
+  rw [Int32.toInt_zero] at lo
+  rw [Int32.toInt_sub, Int32.toInt_one, Int.bmod_eq_of_le] <;> omega
+
+theorem inclusive_iff {n i : Int32} (valid : 0 ≤ n) :
+    i ≤ n - 1 ↔ i < n := by
+  rw [Int32.le_iff_toInt_le, predecessor valid, Int32.lt_iff_toInt_lt]
+  omega
+
+-- Project a descending loop onto its counter using the same operational
+-- Prefix relation. Only the guard and body determine reachable heads.
+def descending : Loop Int32 Int32 Int32 32 where
+  signed := true
+  pc := fun n => 0 ≤ n
+  init := fun n => some (n - 1)
+  inv := fun n i => some (-1 ≤ i && i < n)
+  test := fun _ i => some (decide (0 ≤ i))
+  body := fun _ i => some (i - 1)
+  rank := fun _ i => some i.toBitVec
+  finish := fun _ i => some i
+  post := fun _ i => some (i == -1)
+
+theorem descending_prefix {n i : Int32} {steps : Nat} (valid : 0 ≤ n)
+    (reached : Prefix descending n (n - 1) i steps) :
+    -1 ≤ i.toInt ∧ i.toInt = n.toInt - 1 - steps := by
+  induction reached with
+  | here =>
+    have lo := Int32.le_iff_toInt_le.mp valid
+    rw [Int32.toInt_zero] at lo
+    rw [predecessor valid]
+    omega
+  | @next t u _ _ guard body ih =>
+    have pos : 0 ≤ t := by simpa [descending] using guard
+    have lo := Int32.le_iff_toInt_le.mp pos
+    rw [Int32.toInt_zero] at lo
+    have step : t - 1 = u := by simpa [descending] using body
+    rw [← step, predecessor pos]
+    omega
+
+theorem descending_guard {n i : Int32} {steps : Nat} (valid : 0 ≤ n)
+    (reached : Prefix descending n (n - 1) i steps) (test : 0 ≤ i) :
+    i.toUInt32 < n.toUInt32 ∧ (i - 1).toInt = i.toInt - 1 ∧
+    steps < n.toInt.toNat := by
+  have head := descending_prefix valid reached
+  have lo := Int32.le_iff_toInt_le.mp test
+  rw [Int32.toInt_zero] at lo
+  refine ⟨(unsigned_index _ _ valid).mpr ⟨test, ?_⟩, predecessor test, by omega⟩
+  rw [Int32.lt_iff_toInt_lt]
+  omega
+
 -- Guarded fallback for unproved indices. A disabled descriptor reports
 -- length zero, leaving the original checked path responsible for faults.
 theorem descriptor_guard (enabled : Bool) (i n : Int32) (valid : 0 ≤ n) :

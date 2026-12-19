@@ -6,7 +6,9 @@ For other workloads see the [native performance guide](../docs/performance.md),
 
 ## Native request log comparison
 
-[Compare CSharpX with optimized Rust](workload-span/README.md) on the same
+[Compare serial and parallel readers in 0.32](workload-vector/README.md).
+For the earlier experiment,
+[compare CSharpX with optimized Rust](workload-span/README.md) on the same
 input. The experiment isolates array and span indexing from managed
 allocation counts and checks each process against the reference result.
 

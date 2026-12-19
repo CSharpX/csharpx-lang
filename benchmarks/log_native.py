@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parent
 
 def build(directory, opts):
     env = workload.environment()
-    for key in ("CSXX_SPLIT_VIEWS", "CSXX_ARRAY_BOUNDS"):
+    env["CSXX_WORKERS"] = "8"
+    for key in ("CSXX_SPLIT_VIEWS", "CSXX_ARRAY_BOUNDS", "CSXX_INLINE"):
         env.pop(key, None)
     binaries, records, arguments = {}, {}, {}
 
@@ -24,41 +25,63 @@ def build(directory, opts):
         subprocess.run(args, cwd=directory, env=settings, check=True, timeout=180,
                        stdout=subprocess.DEVNULL)
 
-    def add(name, source, compiler, bounds=True):
+    def add(name, source, compiler, bounds=True, inline=True):
         source = ROOT / source
         exe = directory / name
         rust = source.suffix == ".rs"
         ir = None
+        dependencies = []
+        if name == "rust_parallel":
+            dependencies = [ROOT / "workload-span/block.rs"]
         if rust:
             flags = ["--edition=2024", "-C", "opt-level=2"]
             command("rustc", *flags, source, "-o", exe)
         else:
-            flags = ["--no-cache", "build", "Program.csxx", "--release"]
             tmp = directory / (name + "-source")
             tmp.mkdir()
-            shutil.copyfile(source, tmp / "Program.csxx")
+            project = source.parent.name in ("Parallel", "Single")
+            stem = source.parent.name if project else "Program"
+            if project:
+                root = ROOT / "workload-vector"
+                dependencies = [source.parent / (stem + ".csxxproj"), root / "Library/RequestLog.csxx",
+                                root / "Library/RequestLog.csxxproj"]
+                for file in [source, *dependencies]:
+                    dest = tmp / file.relative_to(root)
+                    dest.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(file, dest)
+                tmp = tmp / stem
+            else:
+                shutil.copyfile(source, tmp / "Program.csxx")
+            flags = ["--no-cache", "build", "." if project else "Program.csxx", "--release"]
             subprocess.run([compiler, *flags], cwd=tmp, check=True, timeout=180,
-                           env=dict(env, CSXX_ARRAY_BOUNDS=str(int(bounds))),
+                           env=dict(env, CSXX_ARRAY_BOUNDS=str(int(bounds)), CSXX_INLINE=str(int(inline))),
                            stdout=subprocess.DEVNULL)
-            ir = tmp / "obj/Release/Program.ll"
+            ir = tmp / f"obj/Release/{stem}.ll"
             code = ir.read_text(encoding="utf-8")
             if name.startswith("block") and ("call ptr @csxx_index_data(" in code) != bounds:
                 raise ValueError("array snapshot switch was not applied")
+            if name in ("no_inline", "block") and (" alwaysinline {" in code) != inline:
+                raise ValueError("inlining switch was not applied")
             if name == "span" and "call i32 @csxx_try_utf8(" not in code:
                 raise ValueError("missing UTF-8 parser")
             if name.endswith("text") and "call ptr @csxx_split_view(" not in code:
                 raise ValueError("missing split optimization")
-            shutil.copyfile(tmp / "bin/Release/Program", exe)
+            if project and not all("call i32 @csxx_" + op in code for op in ("byte_range(", "xxh32(")):
+                raise ValueError("missing checked byte-range scan or XXH32 operation")
+            shutil.copyfile(tmp / f"bin/Release/{stem}", exe)
         workload.finish_binary(exe, command)
         exe.chmod(0o755)
         binaries[name] = exe
-        file_input = source.name == "block.rs" or (not rust and source.parent.name != "workload")
+        file_input = source.name in ("block.rs", "parallel.rs") or (not rust and source.parent.name != "workload")
         arguments[name] = [str(directory / "input.tsv")] if file_input else []
         records[name] = dict(source=str(source.relative_to(ROOT)), flags=flags,
                              source_sha256=log_ab.digest(source), binary_sha256=log_ab.digest(exe),
                              binary_bytes=exe.stat().st_size, file_argument=bool(arguments[name]),
                              compiler=log_ab.version(compiler, "--version"),
-                             array_bounds=None if rust or name.startswith("previous_") else bounds)
+                             array_bounds=None if rust or name.startswith("previous_") else bounds,
+                             inline=None if rust or name.startswith("previous_") else inline,
+                             partitions=8 if name in ("parallel", "rust_parallel") else 1,
+                             dependencies={str(p.relative_to(ROOT)): log_ab.digest(p) for p in dependencies})
         if ir is not None:
             records[name]["ir_sha256"] = log_ab.digest(ir)
             records[name]["compiler_sha256"] = log_ab.digest(compiler)
@@ -66,6 +89,10 @@ def build(directory, opts):
     add("text", "workload/Program.csxx", opts.compiler)
     add("block", "workload-block/Program.csxx", opts.compiler)
     add("block_control", "workload-block/Program.csxx", opts.compiler, False)
+    add("no_inline", "workload-block/Program.csxx", opts.compiler, inline=False)
+    add("vector", "workload-vector/Single/Program.csxx", opts.compiler)
+    add("parallel", "workload-vector/Parallel/Program.csxx", opts.compiler)
+    add("rust_parallel", "workload-vector/parallel.rs", "rustc")
     add("span", "workload-span/Program.csxx", opts.compiler)
     add("rust", "workload/main.rs", "rustc")
     add("rust_reuse", "workload-span/reuse.rs", "rustc")
@@ -114,9 +141,12 @@ def measure(directory, opts):
              for a, b in (("block_control", "block"), ("previous_block", "block"),
                           ("previous_text", "text"), ("text", "block"),
                           ("rust_reuse", "block"), ("rust_reuse", "span"),
-                          ("rust_block", "block"), ("rust_block", "span"))
+                          ("rust_block", "block"), ("rust_block", "span"),
+                          ("no_inline", "block"), ("rust_block", "vector"),
+                          ("block", "vector"), ("previous_block", "vector"),
+                          ("vector", "parallel"), ("rust_parallel", "parallel"))
              if a in programs}
-    return dict(schema_version=1, case="log-v1-native", host=log_ab.host(), rows=info, rounds=rounds,
+    return dict(schema_version=1, case="log-v1-native", workers=8, host=log_ab.host(), rows=info, rounds=rounds,
                 warmups=opts.warmups, python=platform.python_version(),
                 clang=log_ab.version(env.get("CSXX_CLANG", "clang"), "--version"),
                 drivers={p: log_ab.digest(ROOT / p) for p in ("log_native.py", "log_ab.py", "workload.py")},

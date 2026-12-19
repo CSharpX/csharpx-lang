@@ -1,5 +1,6 @@
 import ByteView
 import ScalarSpan
+import Dictionary
 import Collector
 import Fifo
 import RattleScalar
@@ -107,6 +108,28 @@ private def heaps : IO Unit := do
       let live := (Collector.survivors g).foldl (fun a i => a + 2 ^ i) 0
       emit s!"heap {edges} {mask}" (toString live)
 
+-- List lookup supplies the result independently of capacity, chain
+-- layout, hashing, removed slots and the choice of key representation.
+private def maps : IO Unit := do
+  for capacity in ([4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64] : List Nat) do
+    let keys : List Int := [-2147483648] ++ (List.range 35).map (fun i => Int.ofNat (i * capacity))
+    let mut entries := keys.zip (List.range' 1 36)
+    for i in [:12] do
+      let k : Int := Int.ofNat (3 * i * capacity)
+      entries := entries.filter (fun e => e.1 != k)
+      if i % 2 == 0 then entries := (k, 100+i) :: entries
+    let probes : List Int := keys ++ [-1, 2147483647]
+    for key in probes do
+      let v := (Dictionary.lookup key entries).getD 0
+      emit s!"map {capacity} {key}" s!"{v} {v} {entries.length} {entries.length}"
+
+private def probes : IO Unit := do
+  for count in [:25] do
+    for start in [0, 3, 16] do
+      for stop in [:(count+1)] do
+        let found := if stop < count then toString stop else "-1"
+        emit s!"probe {count} {start} {stop}" s!"{stop} {found}"
+
 def main : IO Unit := do
   CSharpX.TaskState.emitCases
   ranges
@@ -116,6 +139,8 @@ def main : IO Unit := do
   emit "join" "joined"
   typedCopies 4
   typedCopies 8
+  maps
+  probes
   let words : List Int32 := [Int32.minValue, -2147483647, -1073741824, -256, -2, -1, 0, 1,
     255, 1073741824, Int32.maxValue]
   for x in words do

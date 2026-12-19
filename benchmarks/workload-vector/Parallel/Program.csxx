@@ -1,0 +1,89 @@
+using System;
+using System.IO;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+
+if (args.Length == 1 && args[0] == "--empty") return 0;
+bool copyRoute = args.Length > 1 && args[args.Length - 1] == "--copy-route";
+int argc = copyRoute ? args.Length - 1 : args.Length;
+int size = 16384;
+if (argc < 1 || argc > 2 || (argc == 2 && !int.TryParse(args[1], out size)) ||
+    size < 1 || size > 1048576)
+{
+    Console.Error.WriteLine("Usage: Program INPUT_PATH [block-size] [--copy-route]");
+    return 1;
+}
+
+try
+{
+    var jobs = Partitions.Start(args[0], size, copyRoute);
+    var parts = await Task.WhenAll(jobs);
+    var combined = new Dictionary<string, Totals>();
+    long rows = 0;
+    foreach (var part in parts)
+    {
+        if (part.Error != null)
+        {
+            Console.Error.WriteLine($"Line {rows + part.Line}: {part.Error}");
+            return 2;
+        }
+        rows += part.Line - 1;
+        part.MergeInto(combined);
+    }
+    foreach (var entry in combined) entry.Value.Print(entry.Key);
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+static class Partitions
+{
+    // Files must stay immutable. A cut is the first line start at or
+    // after its nominal byte offset. Coincident cuts produce empty jobs.
+    private static long Cut(Stream input, long at, byte[] scratch)
+    {
+        if (at == 0 || at >= input.Length) return at;
+        input.Position = at - 1;
+        while (input.Position < input.Length)
+        {
+            int n = input.Read(scratch, 0, scratch.Length);
+            if (n == 0) throw new IOException("Input shortened during partitioning");
+            int hit = scratch.AsSpan(0, n).IndexOf((byte)10);
+            if (hit >= 0) return input.Position - n + hit + 1;
+        }
+        return input.Length;
+    }
+
+    public static Task<RequestLog>[] Start(string path, int size, bool copy)
+    {
+        using var source = File.OpenRead(path);
+        var scratch = new byte[4096];
+        var jobs = new Task<RequestLog>[8];
+        long length = source.Length;
+        var cuts = new long[jobs.Length + 1];
+        for (int i = 1; i < jobs.Length; i++)
+            cuts[i] = Cut(source, length / jobs.Length * i, scratch);
+        cuts[jobs.Length] = length;
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            long lo = cuts[i];
+            long hi = cuts[i + 1];
+            jobs[i] = Task.Run(() => Partitions.Read(path, lo, hi, size, copy));
+        }
+        return jobs;
+    }
+
+    public static RequestLog Read(string path, long lo, long hi, int size, bool copy)
+    {
+        var result = new RequestLog(copy);
+        if (lo == hi) return result;
+        using var source = File.OpenRead(path);
+        source.Position = lo;
+        try { result.Read(source, size, hi - lo); }
+        catch (FormatException error) { result.Error = error.Message; }
+        return result;
+    }
+}

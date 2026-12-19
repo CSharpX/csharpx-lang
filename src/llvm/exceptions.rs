@@ -78,7 +78,12 @@ impl Emitter {
     }
 
     pub(super) fn check_exception(&mut self) {
-        let pending = self.value("load ptr, ptr @csxx_pending");
+        let pending = if self.local_tls {
+            let address = self.value("call ptr @csxx_pending_slot()");
+            self.value(format_args!("load ptr, ptr {address}"))
+        } else {
+            self.value("load ptr, ptr @csxx_pending")
+        };
         let failed = self.value(format_args!("icmp ne ptr {pending}, null"));
         self.propagate_if(&failed);
     }

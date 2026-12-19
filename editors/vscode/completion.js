@@ -10,7 +10,7 @@ const path = require('node:path');
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
 const declarationsByFile = [
-    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Utf8Parser.txt', 'IO.txt', 'Http.txt',
+    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Utf8Parser.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
     'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'
 ].flatMap(filename => {
     const file = path.join(__dirname, filename);
@@ -387,7 +387,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 });
             }
             for (let row of owner.members) {
-                if (isSpan(owner.row) && ['IndexOf', 'SequenceEqual'].includes(row.name) &&
+                if (isSpan(owner.row) && ['IndexOf', 'IndexOfAnyInRange', 'SequenceEqual'].includes(row.name) &&
                     !isByte(args[0], namespace)) continue;
                 if (owner === sequence && row.name !== 'GetEnumerator') continue;
                 if ((row.kind === 'indexer') !== index) continue;
@@ -836,24 +836,28 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             (entry.kind === 'Keyword' && jsonScalars.has(entry.label)) ||
             (entry.symbol && typeKinds.has(entry.symbol.kind) && (jsonRecords.has(entry.type) || jsonTarget(entry.type))));
     }
+    const containsType = (entry, predicate) => [...types.keys()].some(type =>
+        type.startsWith(entry.namespace + '.') && predicate(type));
     if (using) {
         // Only a synchronous declaration can also be a namespace import.
         // The parenthesized form accepts an existing resource as well.
         const contract = using.awaited ? 'IAsyncDisposable' : 'IDisposable';
         const matches = type => type === contract || type === 'System.' + contract;
+        const disposable = type => lineage(type, buffer.namespace).some(({ type, owner }) =>
+            matches(type) || owner.row.interfaces?.some(matches));
         return result.filter(entry => {
-            if (entry.kind === 'Module') return true;
+            if (entry.kind === 'Module') return !using.awaited || containsType(entry, disposable);
             if (receiver && !using.awaited) return false;
             if (entry.label === 'var') return true;
             if (entry.kind !== 'Class' && entry.kind !== 'Interface' &&
                 !(using.grouped && entry.kind === 'Variable')) return false;
-            return entry.type && lineage(entry.type, buffer.namespace).some(({ type, owner }) =>
-                matches(type) || owner.row.interfaces?.some(matches));
+            return entry.type && disposable(entry.type);
         });
     }
     if (exception) {
-        result = result.filter(entry => entry.kind === 'Module' || (entry.kind === 'Class' && entry.type &&
-            lineage(entry.type, '').some(base => base.type === 'System.Exception')));
+        const throwable = type => lineage(type, '').some(base => base.type === 'System.Exception');
+        result = result.filter(entry => entry.kind === 'Module' ? containsType(entry, throwable)
+            : entry.kind === 'Class' && entry.type && throwable(entry.type));
     }
     if (runCall) {
         const target = chain(buffer.code.slice(0, runCall.end));

@@ -1,10 +1,10 @@
-# CSharpX 0.29 preview language guide
+# CSharpX 0.32 development language guide
 
 CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current preview. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 
-For the 0.31 development compiler, see [method contracts](proofs.md)
+For the 0.32 development compiler, see [method contracts](proofs.md)
 for `Requires`, `Ensures`, `Invariant` and `Decreases`. Verification is
 opt-in. These attributes do not add checks to a running program.
 

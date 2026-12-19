@@ -143,8 +143,10 @@ static class Notes
 
     private static RouteResult Unavailable() => new RouteResult(503, "{\"error\":\"database unavailable\"}");
 
-    private static bool Positive(string value)
-        => long.TryParse(value, out var n) && n > 0 && value == $"{n}";
+    private static bool Positive(string value, out long n)
+        => long.TryParse(value, out n) && n > 0 && value == $"{n}";
+
+    private static bool Positive(string value) => Positive(value, out var n);
 
     // Reject misspelled or duplicate fields.
     private static string Parse(string body, bool update, out long revision)
@@ -162,27 +164,43 @@ static class Notes
         return text;
     }
 
-    public static async Task<RouteResult> ReadAsync(Channel<int> reader, ChannelWriter<string> keys,
+    // A busy permit falls back to the regular asynchronous path. Never
+    // wait for admission, SQLite or a result on the listener owner.
+    public static Task<string> TryRead(Channel<int> reader, ChannelWriter<long> keys,
         ChannelReader<string> rows, string id)
     {
-        if (!Positive(id)) return Missing();
-        if (!reader.Reader.TryRead(out var permit)) permit = await reader.Reader.ReadAsync();
-        Task<string> pending;
-        try
-        {
-            if (!keys.TryWrite(id)) throw new InvalidOperationException("Reader mailbox unavailable.");
-            pending = rows.ReadAsync();
-        }
+        if (!Positive(id, out var key) || !reader.Reader.TryRead(out var permit)) return null;
+        try { return Lookup(keys, rows, key); }
         finally { reader.Writer.TryWrite(permit); }
-        string json = await pending;
+    }
+
+    private static Task<string> Lookup(ChannelWriter<long> keys, ChannelReader<string> rows, long id)
+    {
+        if (!keys.TryWrite(id)) throw new InvalidOperationException("Reader mailbox unavailable.");
+        return rows.ReadAsync();
+    }
+
+    public static RouteResult Reply(string json)
+    {
         if (json == null) return Missing();
         if (json == "") return Unavailable();
         return new RouteResult(200, json);
     }
 
+    public static async Task<RouteResult> ReadAsync(Channel<int> reader, ChannelWriter<long> keys,
+        ChannelReader<string> rows, string id)
+    {
+        if (!Positive(id, out var key)) return Missing();
+        if (!reader.Reader.TryRead(out var permit)) permit = await reader.Reader.ReadAsync();
+        Task<string> pending;
+        try { pending = Lookup(keys, rows, key); }
+        finally { reader.Writer.TryWrite(permit); }
+        return Reply(await pending);
+    }
+
     // A separate task owns the read connection. Null denotes a missing
     // note and an empty string a database error. Every success is JSON.
-    public static async Task LookupAsync(string path, ChannelReader<string> keys, ChannelWriter<string> rows)
+    public static async Task LookupAsync(string path, ChannelReader<long> keys, ChannelWriter<string> rows)
     {
         try
         {
@@ -191,15 +209,16 @@ static class Notes
             db.CacheStatements = true;
             while (true)
             {
-                if (!keys.TryRead(out var id))
+                if (!keys.TryRead(out var key))
                 {
-                    if (!await keys.WaitToReadAsync()) break;
-                    continue;
+                    try { key = await keys.ReadAsync(); }
+                    catch (ChannelClosedException closed) { break; }
                 }
                 string json = null;
                 try
                 {
                     if (!db.IsOpen) OpenWorker(db);
+                    string id = $"{key}";
                     var row = db.Query("SELECT text, revision FROM notes WHERE id = ?", new string[] { id });
                     if (row.GetLength(0) != 0)
                         json = long.TryParse(row[0, 1], out var revision) && revision > 0

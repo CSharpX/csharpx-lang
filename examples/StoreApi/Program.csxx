@@ -33,12 +33,14 @@ try
     var replies = Channel.CreateBounded<long>(1);
     var reader = Channel.CreateBounded<int>(1);
     reader.Writer.TryWrite(1);
-    var keys = Channel.CreateBounded<string>(slots);
+    var keys = Channel.CreateBounded<long>(slots);
     var rows = Channel.CreateBounded<string>(1);
     var routes = new Router();
     routes.MapGet("/health", request => RouteResult.JsonAsync(200, "{\"ok\":true}"));
-    routes.MapGet("/notes/{id}", request =>
-        Notes.ReadAsync(reader, keys.Writer, rows.Reader, request.Param("id")));
+    routes.MapGetReply("/notes/{id}",
+        request => Notes.TryRead(reader, keys.Writer, rows.Reader, request.Param("id")),
+        Notes.Reply,
+        request => Notes.ReadAsync(reader, keys.Writer, rows.Reader, request.Param("id")));
     routes.MapPost("/notes", request =>
         Notes.WriteAsync(writer, commands.Writer, replies.Reader, "POST", null, request.Body, null));
     routes.MapPut("/notes/{id}", request =>

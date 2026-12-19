@@ -104,6 +104,26 @@ body for 204. `RouteServer` sends a generic JSON 500 if a handler throws,
 faults or returns null. Direct `DispatchAsync` callers observe handler
 exceptions themselves.
 
+## Waiting for a string reply
+
+`MapGetReply(template, tryBegin, complete, fallback)` is an opt-in GET
+overload for producers such as the [StoreApi reader](../examples/StoreApi/Program.csxx).
+All three delegates are required. Register it for an unscoped route.
+Authentication, rate limits, route priority and response logging still apply.
+
+* When serving directly through `RouteServer` without middleware,
+  `tryBegin` receives a `RouteRequest` and can return a `Task<string>`.
+  The slot tracks it alongside other pending operations. Return null
+  **before** submitting work to decline the request and invoke `fallback`.
+* `complete` maps the finished string, including a possible null, to a
+  `RouteResult`. Both callbacks run on the listener owner. Use nonblocking
+  admission and keep SQL and other blocking work on the producer. A fault,
+  a thrown callback or a null result from `complete` yields a generic 500.
+  The server never retries a failed operation through `fallback`.
+* The ordinary `Func<RouteRequest, Task<RouteResult>>` fallback also
+  serves direct `DispatchAsync` calls and the middleware chain. Provide
+  the same validation and response semantics for both paths.
+
 ## Serving concurrent requests
 
 Construct `RouteServer(listener, routes, slots, requestLimit)` after

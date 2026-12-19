@@ -36,6 +36,26 @@ if (args.Length > 0)
     return 0;
 }
 
+// The owner publishes exactly one scalar key and reserves its FIFO reply
+// before returning. Invalid IDs and a busy permit must leave both queues alone.
+var gate = Channel.CreateBounded<int>(1);
+var keys = Channel.CreateBounded<long>(2);
+var rows = Channel.CreateBounded<string>(1);
+if (Notes.TryRead(gate, keys.Writer, rows.Reader, "1") != null) return 72;
+gate.Writer.TryWrite(1);
+foreach (string invalid in new string[] { null, "", "1 ", "+1", "0", "01", "9223372036854775808" })
+    if (Notes.TryRead(gate, keys.Writer, rows.Reader, invalid) != null) return 73;
+if (keys.Reader.Count != 0 || gate.Reader.Count != 1) return 74;
+var firstRead = Notes.TryRead(gate, keys.Writer, rows.Reader, "9223372036854775807");
+var secondRead = Notes.TryRead(gate, keys.Writer, rows.Reader, "2");
+if (firstRead.IsCompleted || secondRead.IsCompleted || gate.Reader.Count != 1) return 75;
+if (await keys.Reader.ReadAsync() != 9223372036854775807L || await keys.Reader.ReadAsync() != 2) return 76;
+if (!rows.Writer.TryWrite(null) || !rows.Writer.TryWrite("")) return 77;
+if (Notes.Reply(await firstRead).StatusCode != 404 || Notes.Reply(await secondRead).StatusCode != 503) return 78;
+var fallback = Notes.ReadAsync(gate, keys.Writer, rows.Reader, "3");
+if (await keys.Reader.ReadAsync() != 3 || !rows.Writer.TryWrite("row")) return 79;
+if ((await fallback).Body != "row") return 80;
+
 // A failed maintenance connection must drain outstanding signals without
 // propagating an exception to a writer that already acknowledged its work.
 var unavailable = Channel.CreateBounded<int>(1);

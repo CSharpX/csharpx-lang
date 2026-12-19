@@ -1,4 +1,4 @@
-"""Replay pooled write P99.9 against retained SQLite COMMIT intervals.
+"""Replay pooled write and GET P99.9 against retained SQLite intervals.
 
 The retained intervals give a lower bound on clock overlap. They do not
 identify a request's transaction or measure the time spent in device I/O.
@@ -43,9 +43,40 @@ def summarize(samples, threshold_ns):
                 longest_retained_measured_commit_ns=longest or None)
 
 
+def summarize_get(samples, threshold_ns):
+    """Bound overlap with retained SQL independently for each GET in the tail.
+
+    The reader and writer can run concurrently. Do not sum their overlap
+    percentages or assign a SELECT to a request based on timing alone.
+    """
+    tail = read_majority = commit_majority = longest = 0
+    for sample in samples:
+        raw = sample["sqlite_tail"]["raw"]
+        start = raw["start_ns"]
+        calls = {kind: [(t, t + d) for t, d, *_ in raw["sql"]["groups"][kind]["slowest"]
+                        if t >= start] for kind in ("read", "commit")}
+        longest = max([longest] + [b - a for a, b in calls["read"]])
+        for offset, ns in zip(raw["offsets_ns"]["GET"], sample["latency_ns"]["GET"], strict=True):
+            if ns < threshold_ns:
+                continue
+            tail += 1
+            begin = start + offset
+            end = begin + ns
+            for kind, intervals in calls.items():
+                overlap = covered_ns((max(begin, a), min(end, b))
+                                     for a, b in intervals if a < end and b > begin)
+                if kind == "read":
+                    read_majority += 2 * overlap >= ns
+                else:
+                    commit_majority += 2 * overlap >= ns
+    return dict(p999_ns=threshold_ns, at_or_above=tail, read_overlap_50=read_majority,
+                commit_overlap_50=commit_majority, longest_retained_measured_read_ns=longest or None)
+
+
 def evaluate(paths, baseline, compiler):
     verdict = gate.evaluate(paths, baseline, compiler)
     results = []
+    get_results = []
     for path, run in zip(paths, verdict["reports"], strict=True):
         data = path.read_bytes()
         check(hashlib.sha256(data).hexdigest() == run["report_sha256"], "Report changed during replay")
@@ -56,7 +87,11 @@ def evaluate(paths, baseline, compiler):
             stats = summarize(variant["samples"], round(pooled["p999_ms"] * 1_000_000))
             check(stats["over_50ms"] == pooled["over_50ms"], "Inconsistent slow-write total")
             results.append(dict(clients=run["clients"], arm=arm, report_sha256=run["report_sha256"], **stats))
-    return dict(schema="store-commit-overlap-v1", crud_budget_passed=verdict["passed"], results=results)
+            get = variant["pooled"]["methods"]["GET"]
+            reads = summarize_get(variant["samples"], round(get["p999_ms"] * 1_000_000))
+            get_results.append(dict(clients=run["clients"], arm=arm, report_sha256=run["report_sha256"], **reads))
+    return dict(schema="store-commit-overlap-v1", crud_budget_passed=verdict["passed"],
+                results=results, get_results=get_results)
 
 
 if __name__ == "__main__":
@@ -73,3 +108,9 @@ if __name__ == "__main__":
         print(f'{row["clients"]:2} clients {row["arm"]:9} at/above pooled P99.9 '
               f'{row["overlap_90"]}/{row["at_or_above"]}, over 50 ms '
               f'{row["slow_overlap_90"]}/{row["over_50ms"]}')
+
+    print("GET at/above pooled P99.9 with >=50% retained SQL overlap (lower bounds)")
+    for row in result["get_results"]:
+        print(f'{row["clients"]:2} clients {row["arm"]:9} P99.9 {row["p999_ns"]/1e6:.3f} ms '
+              f'SELECT {row["read_overlap_50"]}/{row["at_or_above"]}, '
+              f'COMMIT {row["commit_overlap_50"]}/{row["at_or_above"]}')

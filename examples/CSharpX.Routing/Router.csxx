@@ -10,6 +10,8 @@ internal sealed class Endpoint
     public string Method;
     public string Scope;
     public Func<RouteRequest, Task<RouteResult>> Handler;
+    public Func<RouteRequest, Task<string>> TryBeginReply;
+    public Func<string, RouteResult> CompleteReply;
     public int Priority;
     public string Literal;
     public string[] Names;
@@ -134,13 +136,14 @@ public sealed class Router
         finally { next.Expire(); }
     }
 
-    private void Map(string method, string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
+    private Endpoint Map(string method, string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
     {
         var entry = new Endpoint(method, template, handler);
         entry.Scope = scope;
         foreach (var other in endpoints)
             if (entry.SameRoute(other)) throw new ArgumentException("Duplicate route for this method.");
         endpoints.Add(entry);
+        return entry;
     }
 
     private void MapScoped(string method, string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
@@ -152,6 +155,18 @@ public sealed class Router
 
     public void MapGet(string template, Func<RouteRequest, Task<RouteResult>> handler)
         => Map("GET", template, null, handler);
+
+    // A direct server dispatch can wait on the producer's promise itself.
+    // A normal handler remains available to DispatchAsync and middleware,
+    // and whenever tryBegin declines the request before starting work.
+    public void MapGetReply(string template, Func<RouteRequest, Task<string>> tryBegin,
+        Func<string, RouteResult> complete, Func<RouteRequest, Task<RouteResult>> fallback)
+    {
+        if (tryBegin == null || complete == null) throw new ArgumentNullException();
+        var entry = Map("GET", template, null, fallback);
+        entry.TryBeginReply = tryBegin;
+        entry.CompleteReply = complete;
+    }
 
     public void MapPost(string template, Func<RouteRequest, Task<RouteResult>> handler)
         => Map("POST", template, null, handler);
@@ -174,12 +189,21 @@ public sealed class Router
     public void MapDelete(string template, string scope, Func<RouteRequest, Task<RouteResult>> handler)
         => MapScoped("DELETE", template, scope, handler);
 
-    private Task<RouteResult> Run(RouteRequest request, Endpoint match)
+    private Task<RouteResult> Run(RouteRequest request, Endpoint match, RequestSlot slot)
     {
         if (match.Scope != null && !request.HasScope(match.Scope))
         {
             ForbiddenCount++;
             return RouteResult.JsonAsync(403, "{\"error\":\"forbidden\"}");
+        }
+        if (match.TryBeginReply != null && slot != null && middleware == null)
+        {
+            var pending = match.TryBeginReply(request);
+            if (pending != null)
+            {
+                slot.Defer(pending, match.CompleteReply);
+                return null;
+            }
         }
         return Invoke(request, match.Handler, 0);
     }
@@ -191,6 +215,9 @@ public sealed class Router
         => DispatchAsync(method, target, body, null);
 
     public Task<RouteResult> DispatchAsync(string method, string target, string body, string authorization)
+        => Dispatch(method, target, body, authorization, null);
+
+    internal Task<RouteResult> Dispatch(string method, string target, string body, string authorization, RequestSlot slot)
     {
         RequestCount++;
         if (limit != null && !limit.TryAcquire())
@@ -228,7 +255,7 @@ public sealed class Router
         {
             if (exact.Literal == path && exact.Method == method)
             {
-                return Run(request, exact);
+                return Run(request, exact, slot);
             }
         }
         var segments = path.Split("/");
@@ -272,6 +299,6 @@ public sealed class Router
         }
         for (int i = 1; i < segments.Length; i++)
             if (match.Names[i] != null) request.Bind(match.Names[i], segments[i]);
-        return Run(request, match);
+        return Run(request, match, slot);
     }
 }

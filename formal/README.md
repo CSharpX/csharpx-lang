@@ -1,10 +1,11 @@
 # Contract rules, runtime proofs and native replay
 
-Lean checks 158 named theorems about scalar contracts, closed programs,
-restricted ELF images, typed views, loop bounds, decimal conversion, heap
-collection, bounded queues, integer flags, task handoffs and write batches.
-A separate check compares five native programs with model predictions on
-22,579 inputs in each of two configurations.
+Lean checks 192 named theorems about scalar contracts, closed programs,
+restricted ELF images, typed views, loop bounds, vector scans, dictionary
+lookup, decimal conversion, heap collection, bounded queues, integer
+flags, task handoffs and write batches.
+A separate check compares six native programs with model predictions on
+32,139 inputs in each of two configurations.
 The proofs apply under each model's assumptions. Native comparisons cover
 finite samples.
 
@@ -163,6 +164,11 @@ descriptor, both expressions still select the original checked operation.
 For other indices, `descriptor_guard` requires a nonnegative in-range index
 as well as availability.
 
+An inclusive `i <= length - 1` can use the same upper test for nonnegative
+lengths, including zero. `descending_guard` handles a loop starting at
+`length - 1` with a signed `i >= 0` guard. It bounds every reachable
+index and proves that the decrement cannot underflow.
+
 The proofs reuse the [counting loop](Contracts.lean) and assume the
 [compiler](../src/hir/bounds.rs) establishes the same stable length and
 counter at every access, including through aliases and across control-flow
@@ -170,6 +176,46 @@ edges. `unstable_counterexamples` demonstrates why a counter overwrite
 or backing replacement invalidates that inference. The proof does not
 certify recognition of loops, GC rooting, pointer provenance, individual
 LLVM instructions or atomicity of overlapping copies under interference.
+
+### Byte scans and equality
+
+[ByteRange.lean](ByteRange.lean) models the scalar and sixteen-lane
+paths of [`scan_byte_range`](../runtime/csxx.c). For any three bytes,
+`lane_iff` shows that the unsigned wrapped subtraction and comparison
+detect the inclusive interval. If the low bound exceeds the high bound,
+the interval crosses 255 and zero. Two successive eight-byte masks
+preserve the order of the input. The least significant set bit of a
+nonzero mask identifies the first matching byte. `scan_exact` reduces
+any valid sequence of these blocks followed by a scalar tail to the
+reference scan. `index_spec` identifies the earliest match or proves
+absence. `vector_safe` includes all lanes, even those read past a match
+within the last loaded vector.
+
+For a zero-based loop comparing two byte ranges, `common_guard` proves
+the signed length guard and unsigned offset guard suffice on each side.
+`common_skip` justifies setting the counter to the length on a successful
+full equality probe. The fallback preserves the original loop. This
+assumes live, stable storage, an exact equality routine and a pure loop
+with the stated shape. Pointer legality, compiler pattern recognition,
+instruction selection and races with writers remain outside this model.
+
+### Dictionary bucket selection
+
+[Dictionary.lean](Dictionary.lean) proves that the [capacity test](../stdlib/Dictionary.csxx)
+recognizes exactly positive powers of two. The resulting masked index,
+including the fallback to remainder for other capacities, always agrees
+with the original remainder and lies within the bucket array. `hash31`
+bounds truncation to a nonnegative signed integer. `find_exact` shows
+that prefiltering by bucket and stored hash preserves key lookup on a
+list of occupied entries, even when distinct keys have the same hash.
+
+The string hash cache may start at zero or hold the correct deterministic
+hash of immutable bytes. `cache_history` allows readers to see either
+the initial empty value or a previously stored value. It covers zero
+as an actual hash. These proofs assume a valid projection of chains onto
+entries, correct equality, intact immutable keys and untorn reads. They
+do not prove the hash algorithm, distribution, resize or deletion code,
+cache initialization, GC movement or native synchronization.
 
 ### Decimal parsing and packed digits
 
@@ -191,6 +237,16 @@ a carry nor a borrow into the next test. On success, the wrapped
 multiply-adds yield the exact decimal value below 100,000,000.
 `packed_continuation` proves agreement with scalar accumulation when
 more digits follow, including overflow in the remainder.
+
+[PackedPrefix.lean](PackedPrefix.lean) extends the proof to a word with
+any suffix. Higher failure flags can be affected by a carry or borrow.
+Only the first failed lane determines where the prefix ends. `count_exact`
+proves this count against the longest initial sequence of ASCII digits.
+For a partial prefix the implementation shifts the subtracted lanes.
+`pad_bytes` and `pad_input` show that this supplies the existing decoder
+with the equivalent of leading ASCII zeroes. `shift_safe` excludes a
+shift by 64. `packed_prefix` proves the count and value for every word,
+including zero or eight initial digits.
 
 These arithmetic theorems assume the correct byte range, byte order,
 sign and target limits. The scan concerns the digit portion after
@@ -261,8 +317,8 @@ wakeup or shutdown behavior, linked block ownership, or channel semantics.
 
 ## Native evidence and trust boundary
 
-[Oracle.lean](Oracle.lean), [TaskHeapOracle.lean](TaskHeapOracle.lean)
-and [DecimalOracle.lean](DecimalOracle.lean)
+[Oracle.lean](Oracle.lean), [TaskHeapOracle.lean](TaskHeapOracle.lean),
+[DecimalOracle.lean](DecimalOracle.lean) and [ByteRangeOracle.lean](ByteRangeOracle.lean)
 emit an input and an expected observation per row. The
 [checker](../tools/check_formal.py) sends only inputs to each executable,
 then compares every observation and checks the coverage counts. It sets
@@ -274,14 +330,17 @@ then compares every observation and checks the coverage counts. It sets
 | [Oracle.csxx](Oracle.csxx) | 90 | Index and slice checks on a nested view, including both signed extremes |
 | [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 pairs of valid slices on six distinct bytes, first locally and then through worker aliases |
 | [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 slice pairs on six array-backed `int` and six stack-backed `long` values, comparing every resulting word |
+| [Oracle.csxx](Oracle.csxx) | 975 | Array equality loops, including every first mismatch and full matches for lengths 0–24 at three offsets, plus byte range scans on the same data |
+| [Oracle.csxx](Oracle.csxx) | 456 | Integer and string key probes across 12 starting capacities, including bucket collisions, growth, deletions, reuse and misses |
 | [Oracle.csxx](Oracle.csxx) | 1,944 | Queue operations at capacities 1, 63, 64, 65 and 129, including reuse, cancellation, completion and disposal |
 | [Oracle.csxx](Oracle.csxx) | 121 | Rattle flag oracle versus wrapped results, checked exceptions and signed and unsigned comparisons |
 | [CollectorOracle.c](CollectorOracle.c) | 4,096 | All 512 directed graphs on three objects and all eight root sets, including self-loops |
 | [TaskHeapOracle.c](TaskHeapOracle.c) | 7,680 | All 512 three-object graphs, three output modes and five ownership paths, with six snapshots per row |
 | [TaskStateOracle.c](TaskStateOracle.c) | 3,217 | All legal schedules up to six events for one dependency wait or cancellable delay |
-| [DecimalOracle.c](DecimalOracle.c) | 2,293 | Every byte value in each of eight positions plus 49 boundary or malformed inputs across five integer types, at the end of exact-sized allocations |
+| [DecimalOracle.c](DecimalOracle.c) | 2,357 | Every byte value in each of eight positions, 64 additional carry and borrow patterns plus 49 boundary or malformed inputs across five integer types, at the end of exact-sized allocations |
+| [ByteRangeOracle.c](ByteRangeOracle.c) | 8,065 | Every byte in each vector lane, every match position and misses for lengths 0–80, repeated hits and reversed ranges, including unaligned loads at the allocation boundary |
 
-The CSharpX runner also checks two worker handoff markers, for 5,293 lines
+The CSharpX runner also checks two worker handoff markers, for 6,724 lines
 in total. It uses an uncached optimized build. The C harnesses directly
 include the runtime and control the schedules themselves. The collector
 case allocates an instance, a pointer vector and a strided array. It checks
@@ -290,7 +349,11 @@ roots and requires an empty heap. The task harnesses replay deterministic
 operation orders. They do not measure thread timing.
 The decimal harness tests both whole fields and prefixes. It compares
 the private and shared read paths on unchanged bytes and checks the packed
-conversion directly whenever at least eight bytes are present.
+prefix count and conversion directly whenever at least eight bytes are
+present. The range harness compares a private scan with a shared scalar
+scan on the same bytes. The private implementation uses vectors only
+on supported targets. A scalar build still checks both against the
+independent Lean list search.
 
 [Audit.lean](Audit.lean) rejects duplicate entries, checks that every
 required result is a theorem and traverses its dependencies.

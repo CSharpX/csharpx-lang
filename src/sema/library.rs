@@ -372,6 +372,11 @@ impl Checker<'_> {
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
             }
+            (crate::stdlib::XXHASH32, "Intrinsic.XxHash32") => Some((
+                B::XxHash32,
+                UInt,
+                vec![Type::Struct(crate::stdlib::BYTE_VIEW.into()), Int],
+            )),
             (crate::stdlib::UTF8_PARSER, method) if method.starts_with("Intrinsic.Prefix") => {
                 let (bits, output) = match method {
                     "Intrinsic.PrefixByte" => (8, Byte),

@@ -57,7 +57,7 @@ Two `unsigned_` programs exercise aliases and task handoffs. One `readonly_`
 program and three rejection cases exercise array-backed byte views, aliasing,
 bounds, rejected writes, captures and field storage.
 
-The ten `span_` programs check `AsSpan`, mutable array and stack views, implicit
+The eleven `span_` programs check byte range search (including a wrapped interval), `AsSpan`, mutable array and stack views, implicit
 read-only conversion, index evaluation order, empty ranges, overlap in both
 directions, short destinations, span overloads, scalar type inference and
 stack locals whose last use precedes the first `await`. The fourteen rejections

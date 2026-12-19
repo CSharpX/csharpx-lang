@@ -87,6 +87,7 @@ const LISTENER_TYPES: &[&str] = &[
 ];
 pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
 pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
+pub const XXHASH32: &str = "System.IO.Hashing.XxHash32";
 pub const UTF8_PARSER: &str = "System.Buffers.Text.Utf8Parser";
 pub const ENCODING: &str = "System.Text.Encoding";
 const HTTP_TYPES: &[&str] = &[
@@ -181,6 +182,7 @@ pub fn types() -> HashSet<String> {
         CHANNEL_CLOSED,
         ENCODING,
         UTF8_PARSER,
+        XXHASH32,
         STOPWATCH,
         TASK,
         THREAD,
@@ -380,6 +382,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Json.csxx"),
         ),
         (
+            XXHASH32,
+            "stdlib/XxHash32.csxx",
+            include_str!("../stdlib/XxHash32.csxx"),
+        ),
+        (
             UTF8_PARSER,
             "stdlib/Utf8Parser.csxx",
             include_str!("../stdlib/Utf8Parser.csxx"),
@@ -437,6 +444,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         let views = memory
+            || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)
             || required.contains(READONLY_SPAN)
             || required.contains(SPAN);

@@ -876,7 +876,7 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (ty, "ToArray") if ty.byte_memory() => Some(Array(Box::new(Byte))),
         (Array(element), "AsSpan") => Some(named(stdlib::SPAN, vec![*element.clone()])),
         (ty, "Slice") if ty.span_view() => Some(ty.clone()),
-        (ty, "IndexOf") if ty.view_element() == Some(Byte) => Some(Int),
+        (ty, "IndexOf" | "IndexOfAnyInRange") if ty.view_element() == Some(Byte) => Some(Int),
         (ty, "SequenceEqual") if ty.view_element() == Some(Byte) => Some(Bool),
         (ty, "TryCopyTo") if ty.span_view() => Some(Type::Bool),
         (ty, "CopyTo" | "Fill" | "Clear") if ty.span_view() => Some(Type::Void),

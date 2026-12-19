@@ -59,26 +59,32 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.31 development
+## Try 0.32 development
 
 [Build from source](#build-from-source) on `main` to try these changes.
 The public installers above stay on the verified 0.29.1 preview.
 
 ```sh
+target/release/csxx run examples/ByteSearch --release
 target/release/csxx run examples/Utf8Fields --release
 target/release/csxx run examples/BatchTotals --release
 target/release/csxx run examples/ParcelDesk --release
 target/release/csxx build examples/ParcelDesk --release --print-path
 ```
 
+[ByteSearch](examples/ByteSearch/README.md) scans a UTF-8 log record
+with `IndexOfAnyInRange` and hashes the borrowed route with `XxHash32`.
+The [request log benchmark](benchmarks/workload-vector/README.md) compares
+one reader and eight file partitions with optimized Rust. See the
+[compiler guide](docs/codegen32.md) for inlining and loop guards, and
+the [Lean models](formal/README.md) for byte searches and dictionary lookup.
+
 [Utf8Fields](examples/Utf8Fields/README.md) totals signed stock movements.
 It [parses UTF-8 bytes](docs/utf8-parsing.md) directly into a
 stack-allocated `Span<int>`. The sample prints a net change of 140.
 [Scalar spans](docs/byte-views.md) support eight element types. The
 compiler can [remove redundant checks](docs/bounds-checks.md) in
-counted loops. Compare [request log measurements](benchmarks/workload-span/README.md)
-with two optimized Rust readers, or inspect the [Lean models](formal/README.md)
-for digit conversion, indexing and overlapping copies.
+counted loops.
 
 [BatchTotals](examples/BatchTotals/README.md) reads JSON Lines, transfers
 strings through a bounded blocking collection and matches positional
@@ -508,5 +514,7 @@ their Apache-2.0 license and upstream notices.
 
 The [eight-digit parser](runtime/third_party/rust/README.md) adapts Rust's
 standard library under its [MIT license](runtime/third_party/rust/LICENSE-MIT).
+The [XXH32 implementation](runtime/third_party/xxhash/README.md) adapts
+xxHash under its [BSD 2-Clause license](runtime/third_party/xxhash/LICENSE).
 
 [MIT](LICENSE) © 2026 CSharpX contributors. Dependencies retain their respective licenses.

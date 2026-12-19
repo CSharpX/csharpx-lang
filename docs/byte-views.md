@@ -1,4 +1,4 @@
-# Scalar spans in CSharpX 0.31
+# Scalar spans in CSharpX 0.32
 
 Use `System.Span<T>` for writing and `System.ReadOnlySpan<T>` for reading.
 Both describe a range in an array or bounded stack buffer. A slice shares
@@ -97,6 +97,24 @@ right-hand side if the index is invalid.
 `SequenceEqual(ReadOnlySpan<byte>)`. The index is relative to the view
 and is `-1` on a miss. Equality compares the lengths and all visible bytes.
 These operations are specific to bytes.
+
+`IndexOfAnyInRange(byte low, byte high)` returns the first relative index
+whose unsigned byte distance from `low` is at most the distance from
+`low` to `high`. Both distances wrap modulo 256. For example, 254 through
+1 includes 254, 255, 0 and 1. Empty spans and misses return -1. To find
+the first control byte in a log row use `row.IndexOfAnyInRange((byte)0, (byte)31)`.
+
+On little-endian SSE2 and NEON hosts, private data uses complete 16-byte
+vectors followed by a scalar tail. No load extends past the view. Shared
+storage uses individual atomic byte reads. As with `SequenceEqual`, a
+concurrent writer can change the result during the scan.
+
+With `using System.IO.Hashing;`, call `XxHash32.HashToUInt32(span)` or
+`XxHash32.HashToUInt32(span, seed)` with an `int` seed. The result is the
+unsigned 32-bit XXH32 digest of the visible bytes, including any zero
+bytes. The default seed is zero. This non-cryptographic hash is for
+lookup. Compare the full key after a match. For a runnable example see
+[ByteSearch](../examples/ByteSearch/README.md).
 
 ```csharp
 using System;

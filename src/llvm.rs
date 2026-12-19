@@ -38,6 +38,23 @@ fn lower(program: &Program, debug: bool) -> Emitter {
             .iter()
             .any(|s| s.name.starts_with("#Shared<"));
     ir.gc.analyze(program);
+    ir.inline = !debug && crate::frontend::optimization("CSXX_INLINE");
+    ir.local_vectors = !debug && !program.array_bounds.is_empty();
+    ir.task_layout = program.tasks;
+    if ir.local_vectors {
+        ir.globals
+            .push_str("declare i32 @csxx_private_equal(ptr, ptr, ptr, ptr, i32)\n");
+    }
+    ir.has_pool = program
+        .structs
+        .iter()
+        .any(|s| crate::stdlib::is_pool(&s.name));
+    // A coroutine can change workers at every resume. Cache addresses
+    // only if no CSharpX code can leave the main thread, even after inlining.
+    ir.local_tls = ir.inline && ir.gc.single_thread(program.entry);
+    if ir.local_tls {
+        ir.globals.push_str("declare ptr @csxx_due_slot() readnone nounwind willreturn speculatable\ndeclare ptr @csxx_pending_slot() readnone nounwind willreturn speculatable\n");
+    }
     for (ordinal, s) in program.structs.iter().enumerate() {
         if s.name == crate::stdlib::POSTGRES {
             let field = |name: &str| s.fields.iter().position(|(_, _, n)| n == name).unwrap();
@@ -266,6 +283,11 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     bounds: crate::hir::bounds::Facts,
+    local_vectors: bool,
+    task_layout: bool,
+    has_pool: bool,
+    inline: bool,
+    local_tls: bool,
     ranges: Vec<(usize, usize)>, // vector slot and induction slot of an active loop
     records: std::collections::HashSet<String>,
     postgres_property: Option<(usize, usize)>,
@@ -341,16 +363,9 @@ impl Emitter {
         } else if function.separate_frame {
             // Keep bounded stack storage out of the coroutine frame.
             " noinline"
-        } else if !debug
-            && function.source.as_ref().is_some_and(|(name, _)| {
-                matches!(
-                    name.as_str(),
-                    "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
-                )
-            })
-        {
-            // Expose the two range guards and the unchanged owner to LLVM.
-            // A shared cold throwing path otherwise prevents inlining.
+        } else if self.inline && !self.gc.polls(id) && self.bounds.inline(function) {
+            // Expose range guards and constants even when cold exception
+            // paths exceed LLVM's ordinary inlining budget.
             " alwaysinline"
         } else {
             ""
@@ -508,7 +523,15 @@ impl Emitter {
                 self.branch(&flag, start, end);
                 self.start(end);
             }
-            Stmt::While(test, body) => self.loop_body(Some(test), None, body),
+            Stmt::While(test, body) => {
+                if self.local_vectors
+                    && let Some(scan) = self.bounds.byte_comparison(test, body)
+                {
+                    self.compare_loop(&scan, test, body);
+                } else {
+                    self.loop_body(Some(test), None, body);
+                }
+            }
             Stmt::For(init, test, step, body) => {
                 if let Some(init) = init {
                     self.stmt(init);
@@ -682,6 +705,12 @@ impl Emitter {
                 let v = self.expr(base);
                 if let Some(slot) = self.bounds.vector(base) {
                     return self.vector_length(slot, &v);
+                }
+                if self.local_vectors
+                    && matches!(&base.kind, ExprKind::ObjectField(..))
+                    && matches!(base.ty, Type::Array(_))
+                {
+                    return self.field_length(&v);
                 }
                 self.check_length(&v, &base.ty);
                 let len = if base.ty == Type::String {

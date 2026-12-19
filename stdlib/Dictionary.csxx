@@ -7,7 +7,7 @@ public class Dictionary<TKey, TValue>
     private int[] buckets, links, hashes;
     private TKey[] keys;
     private TValue[] values;
-    private int free, used, version;
+    private int free, used, version, bucketMask;
     public int Count { get; private set; }
 
     public Dictionary()
@@ -27,6 +27,9 @@ public class Dictionary<TKey, TValue>
 
     private void Allocate(int capacity)
     {
+        // Keep exact caller-supplied capacities. For powers of two, the
+        // low bits select the same bucket without a remainder instruction.
+        bucketMask = (capacity & (capacity - 1)) == 0 ? capacity - 1 : -1;
         buckets = new int[capacity];
         links = new int[capacity];
         hashes = new int[capacity];
@@ -47,7 +50,7 @@ public class Dictionary<TKey, TValue>
             keys[i] = oldKeys[i];
             values[i] = oldValues[i];
             hashes[i] = oldHashes[i];
-            int bucket = hashes[i] % buckets.Length;
+            int bucket = Bucket(hashes[i]);
             links[i] = buckets[bucket];
             buckets[bucket] = i + 1;
         }
@@ -75,12 +78,15 @@ public class Dictionary<TKey, TValue>
 
     private int Hash(TKey key) => Intrinsic.Hash(key) & 2147483647;
 
+    private int Bucket(int hash) => bucketMask >= 0 ? hash & bucketMask : hash % buckets.Length;
+
     private int Find(TKey key, int hash)
     {
-        int slot = buckets[hash % buckets.Length] - 1;
+        int slot = buckets[Bucket(hash)] - 1;
         while (slot >= 0)
         {
-            if (hashes[slot] == hash && Intrinsic.Equal(keys[slot], key))
+            // Comparing an integer key directly saves a second array read.
+            if ((Intrinsic.DirectKey(key) || hashes[slot] == hash) && Intrinsic.Equal(keys[slot], key))
             {
                 return slot;
             }
@@ -121,7 +127,7 @@ public class Dictionary<TKey, TValue>
         {
             slot = used++;
         }
-        int bucket = hash % buckets.Length;
+        int bucket = Bucket(hash);
         keys[slot] = key;
         values[slot] = value;
         hashes[slot] = hash;
@@ -161,12 +167,13 @@ public class Dictionary<TKey, TValue>
     public bool Remove(TKey key)
     {
         int hash = Hash(key);
-        int bucket = hash % buckets.Length;
+        int bucket = Bucket(hash);
         int previous = -1;
         int slot = buckets[bucket] - 1;
         while (slot >= 0)
         {
-            if (hashes[slot] == hash && Intrinsic.Equal(keys[slot], key))
+            // Comparing an integer key directly saves a second array read.
+            if ((Intrinsic.DirectKey(key) || hashes[slot] == hash) && Intrinsic.Equal(keys[slot], key))
             {
                 if (previous < 0)
                 {

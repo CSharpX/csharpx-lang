@@ -13,6 +13,7 @@ struct Effects {
     faults: bool,
     handles: bool,
     suspends: bool,
+    spawns: bool,
 }
 
 impl Effects {
@@ -24,6 +25,7 @@ impl Effects {
             faults: self.faults || other.faults,
             handles: self.handles || other.handles,
             suspends: self.suspends || other.suspends,
+            spawns: self.spawns || other.spawns,
         }
     }
 }
@@ -137,6 +139,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     };
     // Async calls lower to Spawn, never a direct Call into a suspending
     // function. Only the method containing an await becomes a coroutine.
+    effects.spawns |= matches!(&e.kind, Builtin(Op::Spawn(_), _));
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
     // A fault can unwind through any number of otherwise pure helpers.
@@ -411,6 +414,12 @@ impl Collector {
         }
     }
 
+    // All non-entry coroutines are invoked through Spawn. Unreferenced
+    // Task.Delay overloads are present even in synchronous I/O programs.
+    pub(super) fn single_thread(&self, entry: Option<usize>) -> bool {
+        entry.is_some_and(|id| !self.suspends(id)) && !self.effects.iter().any(|e| e.spawns)
+    }
+
     pub(super) fn polls(&self, id: usize) -> bool {
         self.effects[id].polls
     }
@@ -570,7 +579,12 @@ impl Emitter {
             return;
         }
         debug_assert!(self.gc.temporaries.is_empty());
-        let flag = self.value("load i32, ptr @csxx_gc_due");
+        let flag = if self.local_tls {
+            let address = self.value("call ptr @csxx_due_slot()");
+            self.value(format_args!("load i32, ptr {address}"))
+        } else {
+            self.value("load i32, ptr @csxx_gc_due")
+        };
         let due = self.value(format_args!("icmp ne i32 {flag}, 0"));
         let collect = self.label("gc.collect");
         let resume = self.label("gc.resume");

@@ -1,5 +1,55 @@
 # StoreApi latency under contention
 
+## Diagnosing GET latency in 0.32
+
+The [Windows 0.31 run](https://github.com/CSharpX/csharpx-lang/actions/runs/50508159063)
+measured pooled GET P99.9 of 2.118 ms at eight clients and 4.181 ms at
+32 clients. The corresponding 0.28 application measured 1.549 and
+3.249 ms. Of the 13 and 37 candidate requests at or above those ranks,
+zero overlapped retained SELECT calls for at least half their duration.
+Five and zero respectively overlapped retained COMMIT calls that much.
+The trace omits shorter calls. Scheduling, queueing, networking and
+client delays also contribute to the observed time.
+
+Use the paired reports and matching source trees from one run.
+[The overlap tool](../benchmarks/store_commit_overlap.py) replays the
+same integrity checks as the CRUD gate. It leaves the write section in
+`results` and records GET statistics under `get_results`.
+
+```powershell
+python -B benchmarks/store_commit_overlap.py --baseline target/store-baseline --output target/store-commit-overlap.json target/store-paired-8.json target/store-paired-32.json
+```
+
+Each arm uses its own pooled GET P99.9, including ties. For each request,
+`read_overlap_50` and `commit_overlap_50` count whether the union of
+retained calls of that kind covers at least half the request interval.
+The tool excludes warmup and clips each call to the request boundaries.
+Counts are independent lower bounds. A read and a commit can overlap
+each other. Time overlap alone cannot identify which query served a GET.
+
+The [direct reply path](routing.md#waiting-for-a-string-reply) saves an
+async job that used to forward each successful lookup. A local macOS
+arm64 development run compared the 0.31 application at `49ed959` to
+the new application with the same 0.32 development compiler, router and
+four workers. Both used the FULL synchronization minimum. The paired
+driver alternated 12 rounds with `--sqlite-tail --sqlite-samples 2`,
+1,024 records and 32 slots at eight clients, then 3,072 records and
+64 slots at 32 clients. Times below are pooled milliseconds.
+
+| Clients | Metric | 0.31 | Direct reply |
+| ---: | --- | ---: | ---: |
+| 8 | GET P99 / P99.9 | 1.339 / 2.245 | 1.282 / 1.849 |
+| 8 | Write P99 / P99.9 | 2.131 / 16.467 | 2.062 / 15.671 |
+| 32 | GET P99 / P99.9 | 3.603 / 5.667 | 3.748 / 6.201 |
+| 32 | Write P99 / P99.9 | 9.531 / 22.150 | 9.650 / 31.001 |
+
+The 32-client write P99.9 exceeded the 10% budget. Of 111 such tail
+writes, 110 spent at least 90% of their duration overlapping a retained
+COMMIT. The paired median GET P99.9 difference at 32 clients had an
+interval spanning zero. These results leave the high-concurrency tail
+open and require a Windows rerun. The writer, sync checks and commit
+acknowledgement rules are unchanged.
+
 ## Evaluating the 0.30 writer experiment
 
 The [append-window experiment](../benchmarks/store-arrivals/append-window/README.md)

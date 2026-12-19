@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -131,6 +132,47 @@ static class Oracle
             " " + (x < y ? 1 : 0) + " " + (x <= y ? 1 : 0));
     }
 
+    private static void Probe(int count, int start, int mismatch)
+    {
+        byte[] a = new byte[24];
+        byte[] b = new byte[40];
+        for (int i = 0; i <= a.Length - 1; i++) a[i] = (byte)(65 + i);
+        for (int i = b.Length - 1; i >= 0; i--) b[i] = (byte)(65 + i - start);
+        if (mismatch < count) b[start + mismatch] = 9;
+        int n = 0;
+        while (n < count && a[n] == b[start + n]) n++;
+        ReadOnlySpan<byte> part = b.AsSpan(start, count);
+        Console.WriteLine(n + " " + part.IndexOfAnyInRange((byte)0, (byte)31));
+    }
+
+    private static void Map(int capacity, int key)
+    {
+        var ints = new Dictionary<int, int>(capacity);
+        var text = new Dictionary<string, int>(capacity);
+        for (int i = 0; i < 36; i++)
+        {
+            int k = i == 0 ? int.MinValue : (i - 1) * capacity;
+            ints.Add(k, i + 1);
+            text.Add("sku:" + k, i + 1);
+        }
+        for (int i = 0; i < 12; i++)
+        {
+            int k = 3 * i * capacity;
+            ints.Remove(k);
+            text.Remove("sku:" + k);
+            if (i % 2 == 0)
+            {
+                ints[k] = 100 + i;
+                text["sku:" + k] = 100 + i;
+            }
+        }
+        string name = "sku:" + key;
+        bool first = text.ContainsKey(name);
+        if (first != text.TryGetValue(name, out int x)) throw new Exception("unstable lookup");
+        ints.TryGetValue(key, out int y);
+        Console.WriteLine(x + " " + y + " " + ints.Count + " " + text.Count);
+    }
+
     public static void Queues()
     {
         var cancel = new CancellationTokenSource();
@@ -141,7 +183,15 @@ static class Oracle
         {
             string[] row = Console.ReadLine().Split(" ");
             if (row[0] == "end") return;
-            if (row[0] == "wordcopy")
+            if (row[0] == "probe")
+            {
+                Probe(int.Parse(row[1]), int.Parse(row[2]), int.Parse(row[3]));
+            }
+            else if (row[0] == "map")
+            {
+                Map(int.Parse(row[1]), int.Parse(row[2]));
+            }
+            else if (row[0] == "wordcopy")
             {
                 CopyWords(int.Parse(row[1]), int.Parse(row[2]), int.Parse(row[3]),
                     int.Parse(row[4]), int.Parse(row[5]));

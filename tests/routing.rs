@@ -52,6 +52,15 @@ fn packaged_routes_dispatch_and_isolate_handler_faults() {
     assert_eq!(run(&["run", "App", "--release"]), "dispatch\nisolated\n");
 }
 
+#[test]
+fn owner_waits_on_reply_promises_without_blocking_or_crossing_slots() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    packaged_app(root, include_str!("native/routing_reply.csxx"));
+    assert_eq!(cli(root, &["run", "App"]), "owner replies\n");
+    assert_eq!(cli(root, &["run", "App", "--release"]), "owner replies\n");
+}
+
 struct Server(Child);
 
 impl Drop for Server {

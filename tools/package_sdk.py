@@ -170,6 +170,7 @@ checking, and [closed programs](docs/closed-programs.md) for the
 {command} run examples/ByteViews --release
 {command} run examples/FrameInspector --release
 {command} run examples/Utf8Fields --release
+{command} run examples/ByteSearch --release
 {command} run examples/RewardPoints --release -- 199 -100 2000
 {command} run examples/LeasedCopy --release
 {command} run examples/PacketEditor --release
@@ -199,6 +200,7 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
 [unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
+[ByteSearch](examples/ByteSearch/README.md) finds and hashes a route in a byte span.
 [Utf8Fields](examples/Utf8Fields/README.md) parses [decimal byte ranges](docs/utf8-parsing.md)
 and uses a stack-allocated span of integers.
 [RewardPoints](examples/RewardPoints/README.md) infers the element type of
@@ -399,6 +401,10 @@ def verify_proof_assets(read):
             raise ValueError(f"Unexpected Rattle file {name}")
     if read("THIRD-PARTY-NOTICES.md").count(RATTLE_NOTICE.encode()) != 1:
         raise ValueError("Expected one complete Rattle attribution in THIRD-PARTY-NOTICES.md")
+    xxhash_license = (ROOT / "runtime/third_party/xxhash/LICENSE").read_bytes()
+    if (read("licenses/xxhash/LICENSE") != xxhash_license
+            or xxhash_license not in read("THIRD-PARTY-NOTICES.md")):
+        raise ValueError("Expected the xxHash BSD 2-Clause license")
     rust_license = (ROOT / "runtime/third_party/rust/LICENSE-MIT").read_bytes()
     if (read("licenses/rust/decimal/LICENSE-MIT") != rust_license
             or rust_license not in read("THIRD-PARTY-NOTICES.md")):
@@ -407,7 +413,7 @@ def verify_proof_assets(read):
                   "docs/utf8-parsing.md", "docs/bounds-checks.md"):
         if read(guide) != sdk_document(guide):
             raise ValueError(f"Unexpected SDK guide {guide}")
-    for project in ("VerifiedArithmetic", "VerifiedDispatch", "Utf8Fields"):
+    for project in ("VerifiedArithmetic", "VerifiedDispatch", "Utf8Fields", "ByteSearch"):
         for file in ("Program.csxx", "README.md", f"{project}.csxxproj"):
             name = f"examples/{project}/{file}"
             if read(name) != (ROOT / name).read_bytes():
@@ -439,9 +445,16 @@ def main():
                 "[Rust 1.97.1](https://github.com/rust-lang/rust/tree/1.97.1/library/core/src/num/imp/dec2flt). "
                 "See [LICENSE-MIT](licenses/rust/decimal/LICENSE-MIT).\n\n"
                 + rust_license.read_text(encoding="utf-8"))
+    xxhash = ROOT / "runtime/third_party/xxhash/LICENSE"
+    files["licenses/xxhash/LICENSE"] = xxhash
+    notices += ("\n## xxHash\n\n"
+                "The runtime adapts XXH32 from "
+                "[xxHash v0.8.3](https://github.com/Cyan4973/xxHash/tree/v0.8.3). "
+                "See the [BSD 2-Clause license](licenses/xxhash/LICENSE).\n\n"
+                + xxhash.read_text(encoding="utf-8"))
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
+        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",

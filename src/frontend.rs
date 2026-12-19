@@ -79,7 +79,7 @@ pub fn parse(path: &Path, text: &str, stamp: &[u8; 32]) -> Result<Vec<ast::File>
     result
 }
 
-fn optimization(name: &str) -> bool {
+pub(crate) fn optimization(name: &str) -> bool {
     std::env::var_os(name).is_none_or(|value| value != "0")
 }
 
@@ -115,6 +115,7 @@ impl<'a> Snapshot<'a> {
                 optimization("CSXX_LINQ_FUSION"),
                 optimization("CSXX_SPLIT_VIEWS"),
                 optimization("CSXX_ARRAY_BOUNDS"),
+                optimization("CSXX_INLINE"),
             ]
             .map(u8::from);
             let id = cache::key(&[&graph, &options]);

@@ -33,11 +33,15 @@ fn run(app: &Path, data: &[u8], block: usize, copy: bool, stress: bool) -> Outpu
 fn reusable_blocks_preserve_routes_numbers_and_utf8(program: &str) {
     let temp = tempfile::tempdir().unwrap();
     // "/Ab" and "/BA" collide under the experiment's hash (65*33+98 == 66*33+65).
+    // "/k350748" and "/k88870" both have seed-zero XXH32 764472466.
     // Block size one also cuts every CRLF and every multi-byte character.
     let input = concat!(
         "/Ab\t200\t2147483647\t2147483647\r\n",
         "/BA\t400\t17\t0003\n",
         "/Abc\t399\t0\t0\n",
+        "/k350748\t200\t7\t14\n",
+        "/k88870\t503\t10\t30\n",
+        "/k350748\t404\t1\t9\n",
         "/🚀\t500\t1\t5\r\n",
         "/Ab\t499\t1\t1\n",
         "/🚀\t200\t2\t3\n",
@@ -47,6 +51,8 @@ fn reusable_blocks_preserve_routes_numbers_and_utf8(program: &str) {
         "/Ab\t2\t1\t0\t2147483648\t2147483648\t2147483647\n",
         "/Abc\t1\t0\t0\t0\t0\t0\n",
         "/BA\t2\t1\t1\t22\t13\t10\n",
+        "/k350748\t2\t1\t0\t8\t23\t14\n",
+        "/k88870\t1\t0\t1\t10\t30\t30\n",
         "/🚀\t2\t0\t1\t3\t8\t5\n",
     ];
     for profile in ["Debug", "Release"] {
@@ -128,4 +134,26 @@ fn checked_span_parser() {
     let source = include_str!("../benchmarks/workload-span/Program.csxx");
     reusable_blocks_preserve_routes_numbers_and_utf8(source);
     malformed_records_do_not_print_partial_aggregates(source);
+}
+
+#[test]
+fn vector_and_partitioned_parsers() {
+    // Compile exactly the benchmark classes in an isolated directory.
+    // Combining the files lets both variants reuse the single-file harness.
+    for program in [
+        include_str!("../benchmarks/workload-vector/Single/Program.csxx"),
+        include_str!("../benchmarks/workload-vector/Parallel/Program.csxx"),
+    ] {
+        let library = include_str!("../benchmarks/workload-vector/Library/RequestLog.csxx");
+        let (_, types) = library
+            .split_once("public sealed class RequestLog")
+            .unwrap();
+        let combined = format!(
+            "using System.IO.Hashing;\nusing System.Text;\nusing System.Collections.Generic;\n{}\npublic sealed class RequestLog{}",
+            program.replace("using System.Collections.Generic;", ""),
+            types
+        );
+        reusable_blocks_preserve_routes_numbers_and_utf8(&combined);
+        malformed_records_do_not_print_partial_aggregates(&combined);
+    }
 }

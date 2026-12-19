@@ -252,6 +252,8 @@ pub enum Builtin {
     StartsWith,
     EndsWith,
     ByteIndexOf,
+    ByteRange,
+    XxHash32,
     ByteSequenceEqual,
     ParseSlice,
     Replace,

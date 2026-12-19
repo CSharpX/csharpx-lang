@@ -1,4 +1,4 @@
-# Parsing UTF-8 fields in CSharpX 0.31
+# Parsing UTF-8 fields in CSharpX 0.32
 
 For an integer field in a byte buffer, pass the relevant
 [span](byte-views.md) directly. A slice keeps the underlying storage
@@ -24,6 +24,12 @@ missing values, extra separators, overflow, CRLF and capacity limits.
 It uses a stack buffer for the decoded numbers. Reading a file into
 a byte array still allocates the array. For a large file, see the
 [reusable block reader](../benchmarks/workload-span/Program.csxx).
+
+The 0.32 private-buffer fast path can inspect eight available bytes
+at once. If a delimiter occurs in that word, it converts only the digit
+prefix. Longer fields still have to pass the overflow check. A short
+buffer or shared array can always take the scalar path. See the
+[packed prefix model](../formal/README.md) for the scope of the proof.
 
 ## Choose a grammar
 

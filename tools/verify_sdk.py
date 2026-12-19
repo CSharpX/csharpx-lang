@@ -247,6 +247,7 @@ def verify(root):
     run("run", probe, "--release", "--", "--layout", expected="32 8 0 4 8 16 20 24\n")
     run("run", probe, expected="ABI calls passed\n")
     run("run", "examples/ByteViews", "--release", expected="63\n65\nTrue\n")
+    run("run", "examples/ByteSearch", "--release", expected="Route bytes 18\nXXH32 3682637423\n")
     run("run", "examples/Utf8Fields", "--release",
         expected="Entries 5\nReceived 165\nShipped 25\nNet 140\n")
     run("test", "examples/Utf8Fields",

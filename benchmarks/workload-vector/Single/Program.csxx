@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+
+if (args.Length == 1 && args[0] == "--empty") return 0;
+
+bool copyRoute = args.Length > 1 && args[args.Length - 1] == "--copy-route";
+int argc = copyRoute ? args.Length - 1 : args.Length;
+int size = 16384;
+if (argc < 1 || argc > 2 || (argc == 2 && !int.TryParse(args[1], out size)) ||
+    size < 1 || size > 1048576)
+{
+    Console.Error.WriteLine("Usage: Program INPUT_PATH [block-size] [--copy-route]");
+    return 1;
+}
+
+var log = new RequestLog(copyRoute);
+try
+{
+    using var input = File.OpenRead(args[0]);
+    log.Read(input, size, input.Length);
+}
+catch (FormatException error)
+{
+    Console.Error.WriteLine($"Line {log.Line}: {error.Message}");
+    return 2;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+log.Print();
+return 0;

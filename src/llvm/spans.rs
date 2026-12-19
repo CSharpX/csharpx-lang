@@ -32,6 +32,15 @@ impl Emitter {
             &present,
             result,
             |ir| {
+                // This conversion is only defined on scalar vectors.
+                // A byte rental still needs the runtime's current lease
+                // check. The view always keeps the local owner alive.
+                if ir.local_vectors && (width != 1 || !ir.has_pool) {
+                    let count = ir.raw_length(owner);
+                    let storage = ir.array_storage(owner);
+                    let data = ir.payload(&storage);
+                    return ir.byte_view(owner, &count, &data);
+                }
                 let count = ir.value(format_args!("call i32 @csxx_length(ptr {owner})"));
                 // The nonmoving array may be a proxy for data in a different
                 // worker heap. Resolve that indirection once at construction.

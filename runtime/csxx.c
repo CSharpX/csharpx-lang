@@ -130,6 +130,14 @@ typedef struct Frame {
     void *roots[];
 } Frame;
 
+_Static_assert(offsetof(Array, pool_state) == 36, "LLVM array pool state ABI mismatch");
+_Static_assert(offsetof(Array, length) == 32, "LLVM array length ABI mismatch");
+#ifndef CSXX_TASKS
+_Static_assert(offsetof(Array, data) == 64, "LLVM scalar array ABI mismatch");
+#else
+_Static_assert(offsetof(Array, storage) == 64, "LLVM array storage ABI mismatch");
+_Static_assert(offsetof(Array, data) == 80, "LLVM worker array ABI mismatch");
+#endif
 _Static_assert(offsetof(Text, data) == 40, "LLVM text literal ABI mismatch");
 _Static_assert(offsetof(Instance, class_tag) == 40, "LLVM class tag ABI mismatch");
 _Static_assert(offsetof(Instance, data) == 48, "LLVM instance ABI mismatch");
@@ -145,6 +153,11 @@ static int trim_on_wait;
 #endif
 _Thread_local int32_t csxx_gc_due;
 _Thread_local void *csxx_pending;
+
+// Single-threaded builds may cache these TLS addresses. The cells themselves
+// remain mutable, including after a native call or a collection.
+void *csxx_due_slot(void) { return &csxx_gc_due; }
+void *csxx_pending_slot(void) { return &csxx_pending; }
 
 // A heap has one writer. Its counters follow the task across suspensions.
 // Only event output, ID assignment and final aggregation share a lock.
@@ -1568,9 +1581,60 @@ void *csxx_join(void *separator, void *values) {
     return out;
 }
 
+// XXH32, adapted from xxHash v0.8.3 by Yann Collet. BSD 2-Clause.
+// See runtime/third_party/xxhash/LICENSE. Hash raw bytes including NUL.
+// The public array path must not use a wide load on live worker storage.
+static inline uint32_t hash_word(const unsigned char *p, int shared) {
+    if (shared) {
+        uint32_t word = 0;
+        for (int j = 0; j < 4; j++)
+            word |= (uint32_t)__atomic_load_n(p + j, __ATOMIC_RELAXED) << (8 * j);
+        return word;
+    }
+    uint32_t word;
+    memcpy(&word, p, sizeof word);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = __builtin_bswap32(word);
+#endif
+    return word;
+}
+
+static inline uint32_t hash_rotate(uint32_t word, unsigned n) {
+    return (word << n) | (word >> (32 - n));
+}
+
+static inline uint32_t hash_bytes(const unsigned char *p, int32_t length, uint32_t seed, int shared) {
+    const uint32_t k1 = 0x9e3779b1U, k2 = 0x85ebca77U, k3 = 0xc2b2ae3dU;
+    const uint32_t k4 = 0x27d4eb2fU, k5 = 0x165667b1U;
+    int32_t n = length;
+    uint32_t h = seed + k5;
+    if (n >= 16) {
+        uint32_t words[4] = {seed + k1 + k2, seed + k2, seed, seed - k1};
+        do {
+            for (int j = 0; j < 4; ++j)
+                words[j] = hash_rotate(words[j] + hash_word(p + 4 * j, shared) * k2, 13) * k1;
+            p += 16;
+            n -= 16;
+        } while (n >= 16);
+        h = hash_rotate(words[0], 1) + hash_rotate(words[1], 7)
+            + hash_rotate(words[2], 12) + hash_rotate(words[3], 18);
+    }
+    h += (uint32_t)length;
+    for (; n >= 4; p += 4, n -= 4)
+        h = hash_rotate(h + hash_word(p, shared) * k3, 17) * k4;
+    for (; n > 0; p++, n--) {
+        uint32_t byte = shared ? __atomic_load_n(p, __ATOMIC_RELAXED) : *p;
+        h = hash_rotate(h + byte * k5, 11) * k1;
+    }
+    h = (h ^ (h >> 15)) * k2;
+    h = (h ^ (h >> 13)) * k3;
+    return h ^ (h >> 16);
+}
+
 // Class instances and arrays compare by identity. IDs are stable across
 // collections, independent of address layout, and may collide after wraparound.
-// Strings use FNV-1a over their actual UTF-8 bytes, including embedded NULs.
+// Immutable string objects have an otherwise unused identity word. A
+// zero hash is valid and simply recomputes. Never write to literals.
 uint32_t csxx_hash(void *value, int32_t nested) {
     Object *object = value;
     if (!object) {
@@ -1580,10 +1644,13 @@ uint32_t csxx_hash(void *value, int32_t nested) {
     if (object->kind != GC_STRING && object->kind != GC_LITERAL)
         return object->identity;
     Text *text = value;
-    uint32_t hash = UINT32_C(2166136261);
-    for (int32_t i = 0; i < text->bytes; ++i) {
-        hash = (hash ^ (unsigned char)text->data[i]) * UINT32_C(16777619);
+    if (object->kind == GC_STRING) {
+        uint32_t cached = __atomic_load_n(&object->identity, __ATOMIC_RELAXED);
+        if (cached) return cached;
     }
+    uint32_t hash = hash_bytes((const unsigned char *)text->data, text->bytes, 0, 0);
+    if (object->kind == GC_STRING)
+        __atomic_store_n(&object->identity, hash, __ATOMIC_RELAXED);
     return hash;
 }
 
@@ -1729,21 +1796,32 @@ static int number_space(unsigned char c) {
 // Copyright (c) The Rust Project Contributors, MIT. See third_party/rust.
 // The caller establishes eight readable, unshared bytes. memcpy works
 // even on an unaligned slice. All arithmetic intentionally wraps in u64.
-static int eight_digits(const unsigned char *p, uint32_t *out) {
+static inline int packed_prefix(const unsigned char *p, uint32_t *out) {
     uint64_t v;
     memcpy(&v, p, sizeof v);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     v = __builtin_bswap64(v);
 #endif
-    const uint64_t low = v - UINT64_C(0x3030303030303030);
-    if (((v + UINT64_C(0x4646464646464646)) | low) & UINT64_C(0x8080808080808080))
-        return 0;
+    uint64_t low = v - UINT64_C(0x3030303030303030);
+    uint64_t flags = ((v + UINT64_C(0x4646464646464646)) | low) & UINT64_C(0x8080808080808080);
+    // Valid low lanes cannot propagate carry or borrow. Only the first
+    // flag is meaningful. Discard the delimiter and left-pad with zeros.
+    int count = 8;
+    if (flags) {
+        count = __builtin_ctzll(flags) / 8;
+        if (!count) return 0;
+        low <<= (8 - count) * 8;
+    }
     const uint64_t pairs = low * 10 + (low >> 8);
     const uint64_t mask = UINT64_C(0x000000ff000000ff);
     uint64_t a = (pairs & mask) * UINT64_C(0x000f424000000064);
     uint64_t b = ((pairs >> 16) & mask) * UINT64_C(0x0000271000000001);
     *out = (uint32_t)((a + b) >> 32);
-    return 1;
+    return count;
+}
+
+static int eight_digits(const unsigned char *p, uint32_t *out) {
+    return packed_prefix(p, out) == 8;
 }
 
 static inline unsigned char read_octet(const unsigned char *p, int shared) {
@@ -1766,7 +1844,7 @@ static int parse_decimal(const char *data, int32_t length, int32_t bits,
     if (!shared && (consumed || length <= 9)) {
         uint32_t value = 0;
         const unsigned char *cursor = p, *limit = length > 9 ? p + 9 : end;
-        if (length >= 8 && eight_digits(cursor, &value)) cursor += 8;
+        if (length >= 8) cursor += packed_prefix(cursor, &value);
         while (cursor < limit && (unsigned)(*cursor - '0') < 10)
             value = value * 10 + (*cursor++ - '0');
         if (cursor == end || (consumed && cursor != p && (unsigned)(*cursor - '0') >= 10)) {
@@ -2381,6 +2459,14 @@ static int bytes_shared(Array *array) {
 #endif
 }
 
+// The compiler proved both ranges. A false result falls back to the
+// scalar loop, so never speculate on a sequence of shared byte loads.
+int32_t csxx_private_equal(Array *left, const unsigned char *a,
+                           Array *right, const unsigned char *b, int32_t n) {
+    return !bytes_shared(array_storage(left)) && !bytes_shared(array_storage(right))
+        && !memcmp(a, b, (size_t)n);
+}
+
 // The view retains its original heap-local owner. A worker proxy and its
 // backing array share the same stable payload, including after a handoff.
 void *csxx_span_data(Array *owner) {
@@ -2439,6 +2525,45 @@ static int view_shared(Array *owner) {
     (void)owner;
     return 0;
 #endif
+}
+
+// One vector compare produces 00/ff bytes. On little-endian hosts the
+// first nonzero byte is the least significant set bit divided by eight.
+// Unaligned loads never cross the end of the view. Keep the scalar path
+// for shared storage, short tails and targets without a baseline vector ISA.
+static int32_t scan_byte_range(const unsigned char *data, int32_t length,
+                          unsigned char lo, unsigned char hi, int shared) {
+    // Match byte IndexOfAnyInRange. An interval crossing 255 wraps
+    // through zero on both the vector and scalar paths.
+    int32_t i = 0;
+    unsigned char width = (unsigned char)(hi - lo);
+#if !defined(CSXX_SCALAR_SCAN) && (defined(__SSE2__) || defined(__ARM_NEON)) && \
+    defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (!shared) {
+        typedef unsigned char lanes __attribute__((vector_size(16)));
+        for (; length - i >= 16; i += 16) {
+            lanes bytes;
+            memcpy(&bytes, data + i, sizeof bytes);
+            lanes matches = (lanes)((bytes - lo) <= width);
+            uint64_t bits[2];
+            memcpy(bits, &matches, sizeof bits);
+            if (bits[0]) return i + __builtin_ctzll(bits[0]) / 8;
+            if (bits[1]) return i + 8 + __builtin_ctzll(bits[1]) / 8;
+        }
+    }
+#endif
+    for (; i < length; i++)
+        if ((unsigned char)(read_octet(data + i, shared) - lo) <= width) return i;
+    return -1;
+}
+
+int32_t csxx_byte_range(Array *owner, const unsigned char *data, int32_t length,
+                        int32_t lo, int32_t hi) {
+    return scan_byte_range(data, length, (unsigned char)lo, (unsigned char)hi, view_shared(owner));
+}
+
+uint32_t csxx_xxh32(Array *owner, const unsigned char *data, int32_t length, uint32_t seed) {
+    return hash_bytes(data, length, seed, view_shared(owner));
 }
 
 int32_t csxx_byte_index(Array *owner, const unsigned char *data, int32_t length, int32_t value) {

@@ -29,6 +29,8 @@ int main(void) {
         }
         if (len >= 8) {
             uint32_t value = 0;
+            int count = packed_prefix(p, &value);
+            printf("%d %" PRIu32 " ", count, value);
             if (eight_digits(p, &value)) printf("%" PRIu32 " ", value);
             else printf("invalid ");
         }

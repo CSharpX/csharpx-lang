@@ -36,6 +36,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut namespaces = HashSet::from([
         "System.Buffers".to_owned(),
         "System.Buffers.Text".to_owned(),
+        "System.IO.Hashing".to_owned(),
         "System.Linq".to_owned(),
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),

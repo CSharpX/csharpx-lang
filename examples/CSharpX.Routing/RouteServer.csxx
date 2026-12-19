@@ -12,6 +12,15 @@ internal sealed class RequestSlot
     public Task<HttpListenerContext> Accept;
     private HttpListenerResponse response;
     private Task<RouteResult> handler;
+    private Task<string> reply;
+    private Func<string, RouteResult> complete;
+
+    internal void Defer(Task<string> pending, Func<string, RouteResult> finish)
+    {
+        reply = pending;
+        complete = finish;
+    }
+
     private long logId;
     private string logMethod;
     public int Status { get; private set; }
@@ -57,15 +66,31 @@ internal sealed class RequestSlot
         }
         try
         {
-            handler = router.DispatchAsync(request.HttpMethod, request.RawUrl, request.Body, request.Authorization);
-            if (handler != null) return handler;
+            handler = router.Dispatch(request.HttpMethod, request.RawUrl, request.Body, request.Authorization, this);
+            if (handler == null && reply != null) return reply;
+            if (handler != null && reply == null) return handler;
         }
         catch (Exception error) {}
+        handler = null;
+        reply = null;
+        complete = null;
         return Send(Failure());
     }
 
     public Task Finish(Task operation)
     {
+        if (reply != null)
+        {
+            // Advance checks IsCompleted before entering this stage.
+            var ready = reply;
+            var finish = complete;
+            reply = null;
+            complete = null;
+            RouteResult resolved;
+            try { resolved = finish(ready.Result); }
+            catch (Exception error) { resolved = Failure(); }
+            return Send(resolved);
+        }
         if (handler == null)
         {
             operation.Wait();

@@ -1,0 +1,14 @@
+using System;
+
+byte[] input = [1, 2, 3, 40, 50, 60, 5, 6, 7, 8, 9, 10, 11, 255, 254, 101, 99, 100, 0];
+ReadOnlySpan<byte> row = input.AsSpan(1);
+Console.WriteLine(row.IndexOfAnyInRange((byte)99, (byte)100));
+Console.WriteLine(row.IndexOfAnyInRange((byte)254, (byte)255));
+Console.WriteLine(row.IndexOfAnyInRange((byte)0, (byte)0));
+Console.WriteLine(row.IndexOfAnyInRange((byte)20, (byte)19));
+Console.WriteLine(row.IndexOfAnyInRange((byte)61, (byte)98));
+Console.WriteLine(row.Slice(row.Length).IndexOfAnyInRange((byte)0, (byte)255));
+Span<byte> bytes = stackalloc byte[33];
+bytes.Fill(127);
+bytes[32] = 128;
+Console.WriteLine(bytes.IndexOfAnyInRange((byte)128, (byte)250));

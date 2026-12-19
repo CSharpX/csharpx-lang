@@ -1,5 +1,10 @@
 # Native performance measurements
 
+The [0.32 comparison](../benchmarks/workload-vector/README.md) measures
+one reader and eight partitions separately. It includes compiler controls
+for [inlining and bounds checks](codegen32.md) and a previous-compiler
+run of the same source.
+
 The [0.31 request log comparison](../benchmarks/workload-span/README.md)
 checks the same program across compilers, disables the array optimization
 as a control, and includes both reusable line and block readers in Rust.
@@ -248,10 +253,14 @@ and checksum work and cannot predict cold disk throughput.
   stress mode bypass reuse. GC byte counts describe the managed heap. RSS also includes retained
   blocks, allocator overhead, executable pages and other resident memory.
 
-String keys keep their existing FNV-1a hash over UTF-8 bytes. An equal hash
-still requires exact length and content equality. Keeping the hash calculation
-read-only preserves immutable literal storage and avoids shared mutable cache
-state when a task result changes heaps.
+In 0.32 string keys use XXH32 over UTF-8 bytes. A heap string caches
+a nonzero result in its unused identity word with relaxed atomic loads
+and stores. Zero hashes and read-only literals recompute. The hash is a
+lookup aid. A match still requires exact length and content equality.
+Bucket selection uses a mask for power-of-two capacities and remainder
+otherwise. Integer and Boolean keys compare directly inside a bucket,
+avoiding a separate hash-array read. Applications must synchronize
+mutations of a shared dictionary.
 
 ## Reproduce
 

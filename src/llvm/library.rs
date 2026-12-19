@@ -104,6 +104,8 @@ declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i64 @csxx_parse_slice(ptr, i32, i32, i32, i32)
 declare i32 @csxx_string_search(ptr, ptr, i32)
+declare i32 @csxx_byte_range(ptr, ptr, i32, i32, i32)
+declare i32 @csxx_xxh32(ptr, ptr, i32, i32)
 declare i32 @csxx_byte_index(ptr, ptr, i32, i32)
 declare i32 @csxx_byte_equal(ptr, ptr, i32, ptr, ptr, i32)
 declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
@@ -1058,6 +1060,21 @@ impl Emitter {
                 values[0], values[1], values[2], values[3], values[4], values[5]
             )),
             HttpReceive => self.value("call ptr @csxx_http_receive()"),
+            ByteRange => {
+                let range = self.utf8_range(&values[0]);
+                let lo = self.value(format_args!("zext i8 {} to i32", values[1]));
+                let hi = self.value(format_args!("zext i8 {} to i32", values[2]));
+                self.value(format_args!(
+                    "call i32 @csxx_byte_range({range}, i32 {lo}, i32 {hi})"
+                ))
+            }
+            XxHash32 => {
+                let range = self.utf8_range(&values[0]);
+                self.value(format_args!(
+                    "call i32 @csxx_xxh32({range}, i32 {})",
+                    values[1]
+                ))
+            }
             ByteIndexOf => {
                 let range = self.utf8_range(&values[0]);
                 let needle = self.value(format_args!("zext i8 {} to i32", values[1]));

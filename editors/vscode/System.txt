@@ -103,6 +103,7 @@ public struct ReadOnlySpan<T>
     public void CopyTo(Span<T> destination);
     public bool TryCopyTo(Span<T> destination);
     public int IndexOf(byte value);
+    public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
     public bool SequenceEqual(ReadOnlySpan<byte> other);
 }
 
@@ -121,6 +122,7 @@ public struct Span<T>
     public void CopyTo(Span<T> destination);
     public bool TryCopyTo(Span<T> destination);
     public int IndexOf(byte value);
+    public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
     public bool SequenceEqual(ReadOnlySpan<byte> other);
     public void Fill(T value);
     public void Clear();

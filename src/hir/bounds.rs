@@ -1,7 +1,7 @@
 //! Conservative slot facts for scalar vector and span indexing. Walk the
 //! resolved tree including exceptional control flow and nested calls.
 //! Aliasing the payload is fine. Aliasing the variable that names it is not.
-use super::{Expr, ExprKind as E, Function, Stmt, Type, walk::walk};
+use super::{Builtin, Expr, ExprKind as E, Function, Stmt, Type, walk::walk};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Role {
@@ -12,7 +12,16 @@ enum Role {
 }
 
 #[derive(Default, Debug, Clone)]
-pub(crate) struct Facts(Vec<Role>);
+pub(crate) struct Facts {
+    slots: Vec<Role>,
+    small_scanner: bool,
+}
+
+pub(crate) struct ByteComparison {
+    pub index: usize,
+    pub count: usize,
+    pub inputs: [(usize, Option<usize>); 2],
+}
 
 #[derive(Default, Clone)]
 struct Use {
@@ -67,30 +76,46 @@ pub(crate) fn analyze(function: &mut Function) -> Facts {
         return Facts::default();
     }
     let mut uses = vec![Use::default(); function.locals.len()];
-    walk(&mut function.body, &mut |e, statement| match &e.kind {
-        E::Index(a, i) if !matches!(i.kind, E::Const(_)) => {
-            if let Some(slot) = local(a) {
-                uses[slot].indexed = true;
+    let mut expressions = 0;
+    let mut leaf = true;
+    walk(&mut function.body, &mut |e, statement| {
+        expressions += 1;
+        match &e.kind {
+            E::Call(..)
+            | E::InstanceCall(..)
+            | E::CollectionInit(..)
+            | E::Item { .. }
+            | E::Builtin(Builtin::StackBytes(_), _) => leaf = false,
+            E::NewObject {
+                constructor: Some(_),
+                ..
+            } if !matches!(&e.ty, Type::Class(n) if n.starts_with("System.") && n.ends_with("Exception")) => {
+                leaf = false
             }
-        }
-        E::Assign { target, op, .. } => {
-            if let Some(slot) = storage(target) {
-                uses[slot].writes += 1;
-                if local(target).is_none()
-                    || ((vector(&target.ty) || target.ty.span_view())
-                        && (!statement || op.is_some()))
-                {
+            E::Index(a, i) if !matches!(i.kind, E::Const(_)) => {
+                if let Some(slot) = local(a) {
+                    uses[slot].indexed = true;
+                }
+            }
+            E::Assign { target, op, .. } => {
+                if let Some(slot) = storage(target) {
+                    uses[slot].writes += 1;
+                    if local(target).is_none()
+                        || ((vector(&target.ty) || target.ty.span_view())
+                            && (!statement || op.is_some()))
+                    {
+                        uses[slot].escaped = true;
+                    }
+                }
+            }
+            E::Address(slot) => uses[*slot].escaped = true,
+            E::Borrow(target) => {
+                if let Some(slot) = storage(target) {
                     uses[slot].escaped = true;
                 }
             }
+            _ => {}
         }
-        E::Address(slot) => uses[*slot].escaped = true,
-        E::Borrow(target) => {
-            if let Some(slot) = storage(target) {
-                uses[slot].escaped = true;
-            }
-        }
-        _ => {}
     });
     let mut roles = vec![Role::Other; uses.len()];
     for (id, u) in uses.iter().enumerate() {
@@ -110,27 +135,35 @@ pub(crate) fn analyze(function: &mut Function) -> Facts {
             }
         }
     }
-    Facts(roles)
-}
-
-fn initializer(mut s: &Stmt) -> Option<usize> {
-    while let Stmt::Located(_, inner) = s {
-        s = inner;
+    let small_scanner = leaf
+        && expressions <= 128
+        && function.param_count <= 6
+        && function.locals.len() <= 16
+        && matches!(
+            function.ret,
+            Type::Byte | Type::Int | Type::UInt | Type::Long | Type::ULong
+        )
+        && roles[..function.param_count]
+            .iter()
+            .any(|r| matches!(r, Role::Vector | Role::Span));
+    Facts {
+        slots: roles,
+        small_scanner,
     }
-    let Stmt::Expr(e) = s else { return None };
-    let E::Assign {
-        target,
-        op: None,
-        value,
-        ..
-    } = &e.kind
-    else {
-        return None;
-    };
-    local(target).filter(|_| matches!(value.kind, E::Const(0)))
 }
 
-fn advance(e: &Expr, index: usize) -> bool {
+fn expression(mut s: &Stmt) -> Option<&Expr> {
+    loop {
+        match s {
+            Stmt::Located(_, inner) => s = inner,
+            Stmt::Block(items) if items.len() == 1 => s = &items[0],
+            Stmt::Expr(e) => return Some(e),
+            _ => return None,
+        }
+    }
+}
+
+fn advance(e: &Expr, index: usize, step: &str) -> bool {
     let E::Assign {
         target, op, value, ..
     } = &e.kind
@@ -141,23 +174,25 @@ fn advance(e: &Expr, index: usize) -> bool {
         return false;
     }
     match op.as_deref() {
-        Some("+" | "checked+") => matches!(value.kind, E::Const(1)),
+        Some(op) if op.strip_prefix("checked").unwrap_or(op) == step => {
+            matches!(value.kind, E::Const(1))
+        }
         None => matches!(&value.kind, E::Binary(op, a, b)
-            if matches!(op.as_str(), "+" | "checked+") && local(a) == Some(index) && matches!(b.kind, E::Const(1))),
+            if op.strip_prefix("checked").unwrap_or(op) == step && local(a) == Some(index) && matches!(b.kind, E::Const(1))),
         _ => false,
     }
 }
 
 impl Facts {
     pub(crate) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
-        self.0
+        self.slots
             .iter()
             .enumerate()
             .filter_map(|(i, &role)| (role == Role::Vector).then_some(i))
     }
 
     pub(crate) fn vector(&self, e: &Expr) -> Option<usize> {
-        local(e).filter(|&slot| self.0.get(slot) == Some(&Role::Vector))
+        local(e).filter(|&slot| self.slots.get(slot) == Some(&Role::Vector))
     }
 
     // The guard and step may only read the matching counter and vector.
@@ -169,23 +204,127 @@ impl Facts {
         test: Option<&Expr>,
         step: Option<&Expr>,
     ) -> Option<(usize, usize)> {
-        let index = initializer(init?)?;
-        if self.0.get(index)? != &Role::Counter || !advance(step?, index) {
+        let E::Assign {
+            target,
+            op: None,
+            value,
+            ..
+        } = &expression(init?)?.kind
+        else {
             return None;
-        }
+        };
+        let index = local(target)?;
         let E::Binary(op, left, right) = &test?.kind else {
             return None;
         };
-        if op != "<" || local(left) != Some(index) {
+        if self.slots.get(index)? != &Role::Counter || local(left) != Some(index) {
             return None;
         }
-        let slot = match &right.kind {
-            E::Length(array) => self.vector(array)?,
-            // The compiler verifies the four-field Span layout, including
-            // its read-only Count at index 2, before emitting any function.
-            E::Field(view, 2) => local(view).filter(|&i| self.0.get(i) == Some(&Role::Span))?,
-            _ => return None,
+        let slot = if matches!(value.kind, E::Const(0)) && advance(step?, index, "+") {
+            match op.as_str() {
+                "<" => self.length(right)?,
+                "<=" => self.last(right)?,
+                _ => return None,
+            }
+        } else if op == ">=" && matches!(right.kind, E::Const(0)) && advance(step?, index, "-") {
+            self.last(value)?
+        } else {
+            return None;
         };
         Some((slot, index))
+    }
+
+    fn last(&self, e: &Expr) -> Option<usize> {
+        let E::Binary(op, length, one) = &e.kind else {
+            return None;
+        };
+        if !matches!(op.as_str(), "-" | "checked-") || !matches!(one.kind, E::Const(1)) {
+            return None;
+        }
+        self.length(length)
+    }
+
+    fn length(&self, e: &Expr) -> Option<usize> {
+        match &e.kind {
+            E::Length(array) => self.vector(array),
+            // The compiler verifies the four-field Span layout, including
+            // its read-only Count at index 2, before emitting any function.
+            E::Field(view, 2) => local(view).filter(|&i| self.slots.get(i) == Some(&Role::Span)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inline(&self, f: &Function) -> bool {
+        self.small_scanner
+            || f.source.as_ref().is_some_and(|(name, loc)| {
+                matches!(
+                    name.as_str(),
+                    "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
+                ) || (loc.file == std::path::Path::new("stdlib/Dictionary.csxx")
+                    && matches!(
+                        name.rsplit('.').next(),
+                        Some("TryGetValue" | "ContainsKey" | "Find" | "GetItem")
+                    ))
+            })
+    }
+
+    // Recognize only a comparison of two byte elements, allowing an
+    // independent offset on either side. No calls or indirect reads.
+    fn byte_input(&self, e: &Expr, i: usize) -> Option<(usize, Option<usize>)> {
+        let e = match &e.kind {
+            E::Widen(a) => a.as_ref(),
+            _ => e,
+        };
+        let E::Index(array, ix) = &e.kind else {
+            return None;
+        };
+        if e.ty != Type::Byte {
+            return None;
+        }
+        let array = self.vector(array)?;
+        if local(ix) == Some(i) {
+            return Some((array, None));
+        }
+        let E::Binary(op, left, right) = &ix.kind else {
+            return None;
+        };
+        if !matches!(op.as_str(), "+" | "checked+") {
+            return None;
+        }
+        let other = match (local(left)?, local(right)?) {
+            (a, b) if a == i && b != i => b,
+            (a, b) if b == i && a != i => a,
+            _ => return None,
+        };
+        Some((array, Some(other)))
+    }
+
+    pub(crate) fn byte_comparison(&self, test: &Expr, body: &Stmt) -> Option<ByteComparison> {
+        let E::Binary(and, bound, compare) = &test.kind else {
+            return None;
+        };
+        let E::Binary(lt, index, count) = &bound.kind else {
+            return None;
+        };
+        let E::Binary(eq, a, b) = &compare.kind else {
+            return None;
+        };
+        if and != "&&" || lt != "<" || eq != "==" || index.ty != Type::Int || count.ty != Type::Int
+        {
+            return None;
+        }
+        let index = local(index)?;
+        let count = local(count)?;
+        if self.slots.get(index)? != &Role::Counter
+            || count == index
+            || !advance(expression(body)?, index, "+")
+        {
+            return None;
+        }
+        Some(ByteComparison {
+            index,
+            count,
+            inputs: [self.byte_input(a, index)?, self.byte_input(b, index)?],
+        })
     }
 }

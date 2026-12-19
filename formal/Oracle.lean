@@ -2,6 +2,7 @@ import ByteView
 import Collector
 import Fifo
 import RattleScalar
+import TaskState
 
 open CSharpX ByteView Fifo
 
@@ -78,6 +79,7 @@ private def heaps : IO Unit := do
       emit s!"heap {edges} {mask}" (toString live)
 
 def main : IO Unit := do
+  CSharpX.TaskState.emitCases
   ranges
   copies
   emit "worker" "ready"

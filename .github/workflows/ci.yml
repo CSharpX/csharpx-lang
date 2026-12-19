@@ -455,6 +455,17 @@ jobs:
           mkdir -p target/proof-evidence
           target/release/csxx prove examples/VerifiedArithmetic --lean --deny-overflow --emit target/proof-evidence/arithmetic --timeout-ms 60000
           target/release/csxx build examples/StoreApi --prove --release --lean --llvm --emit target/proof-evidence/store --timeout-ms 60000
+      - name: Check and execute the exact closed Linux image
+        run: |
+          evidence=target/proof-evidence/dispatch
+          exe=$(target/release/csxx build examples/VerifiedDispatch --release --prove --elf \
+            --deny-overflow --timeout-ms 60000 --emit "$evidence" --print-path)
+          lean -DwarningAsError=true "$evidence/Whole.lean"
+          cmp "$exe" "$evidence/program.elf"
+          status=0
+          "$exe" || status=$?
+          echo "VerifiedDispatch exited with $status"
+          test "$status" -eq 42
       - uses: actions/upload-artifact@v7
         with:
           name: proof-evidence

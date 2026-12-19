@@ -4,7 +4,10 @@
 //! not an LLVM parser and takes only the compiler's own, unoptimized IR.
 use super::logic::{Graph, Sort, Term};
 use anyhow::{Context, Result, bail, ensure};
+use calls::Calls;
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod calls;
 
 fn word(ty: &str) -> Result<Sort> {
     Ok(match ty {
@@ -100,7 +103,8 @@ fn read(graph: &mut Graph, values: &Values, ty: Sort, text: &str) -> Result<Term
     let n = match text {
         "true" if ty == Sort::Bool => 1,
         "false" if ty == Sort::Bool => 0,
-        _ => text.parse::<i128>().context("unsupported LLVM operand")?,
+        _ if !text.starts_with('+') => text.parse::<i128>().context("unsupported LLVM operand")?,
+        _ => bail!("invalid LLVM integer literal"),
     };
     ensure!(
         (-(1 << (bits - 1))..(1i128 << bits)).contains(&n),
@@ -274,11 +278,20 @@ pub(super) fn execute(
     inputs: &[Term],
     ret: Sort,
 ) -> Result<(Term, Term)> {
+    Calls::new(ir)?.call(graph, id, inputs, ret)
+}
+
+fn body(
+    graph: &mut Graph,
+    calls: &mut Calls,
+    definition: &str,
+    id: usize,
+    inputs: &[Term],
+    ret: Sort,
+) -> Result<(Term, Term)> {
     let name = format!(" @csxx.{id}(");
-    let mut lines = ir.lines();
-    let header = lines
-        .find(|l| l.starts_with("define ") && l.contains(&name))
-        .context("missing LLVM body")?;
+    let mut lines = definition.lines();
+    let header = lines.next().context("missing LLVM header")?;
     let mut vals = parameters(graph, header, &name, inputs, ret)?;
     let mut path = graph.lit(Sort::Bool, 1);
     let mut safe = path;
@@ -292,7 +305,8 @@ pub(super) fn execute(
     let mut edges = vec![];
     let mut allow_phi = false;
     let mut failing = false;
-    for (count, line) in lines.by_ref().enumerate() {
+    for (count, line) in lines.enumerate() {
+        calls.tick()?;
         ensure!(
             count < 4096 && incoming.len() <= 128 && incoming.values().all(|e| e.len() <= 2),
             "LLVM validation budget exceeded"
@@ -309,10 +323,6 @@ pub(super) fn execute(
             ensure!(
                 current.is_none() && !seen.is_empty() && incoming.is_empty(),
                 "unterminated block, missing edge or loop in LLVM function"
-            );
-            ensure!(
-                !lines.any(|l| l.starts_with("define ") && l.contains(&name)),
-                "duplicate LLVM definition"
             );
             return Ok((graph.and(safe, coverage), result));
         }
@@ -411,10 +421,24 @@ pub(super) fn execute(
                     "invalid LLVM register"
                 );
                 let value = match expr {
-                    ["call", ..] => {
+                    ["call", "{", ..] => {
                         let pair = checked(graph, &vals, expr)?;
                         vals.insert(dest, pair);
                         continue;
+                    }
+                    ["call", ..] => {
+                        let call = line
+                            .trim_start()
+                            .strip_prefix(*dest)
+                            .and_then(|s| s.strip_prefix(" = call "))
+                            .context("malformed direct LLVM call")?;
+                        // Validate even statically untaken arms. Safety is a
+                        // semantic obligation only where this call executes.
+                        let (defined, result) = calls.direct(graph, &vals, call)?;
+                        let skip = graph.not(path);
+                        let valid = graph.or(skip, defined);
+                        safe = graph.and(safe, valid);
+                        result
                     }
                     ["extractvalue", "{", ty, "i1", "}", name, index] => {
                         let Some(&Value::Checked(low, overflow)) = vals.get(comma(name)?) else {

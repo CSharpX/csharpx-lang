@@ -104,6 +104,27 @@ pub fn emit_functions(program: &Program) -> String {
     lower(program, false).code
 }
 
+// No host bootstrap, argument conversion, startup constructors or C runtime.
+// Clang still lowers and optimizes the same CSharpX function bodies.
+pub fn emit_exit(program: &Program, entry: usize) -> String {
+    let ir = lower(program, false);
+    format!(
+        r#"target triple = "x86_64-unknown-linux-gnu"
+{}
+{}{}
+define void @_start() noreturn nounwind section ".csxx" {{
+entry:
+  %answer = call i32 @csxx.{entry}()
+  call void asm sideeffect "syscall", "{{rax}},{{rdi}},~{{rcx}},~{{r11}},~{{memory}}"(i64 231, i32 %answer)
+  unreachable
+}}
+"#,
+        library::DECLARATIONS,
+        ir.globals,
+        ir.code
+    )
+}
+
 pub fn emit(program: &Program, debug: bool) -> String {
     let mut ir = lower(program, debug);
     ir.emit_workers(program);

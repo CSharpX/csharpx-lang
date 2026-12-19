@@ -10,11 +10,11 @@ fn emit(body: &str) -> String {
 }
 
 fn emit_for(ty: &str, body: &str) -> String {
-    let source = format!(
-        "static class Test {{
-                static {ty} Probe({ty} x, {ty} y) {{ {body} }}
-            }}"
-    );
+    emit_class(&format!("static {ty} Probe({ty} x, {ty} y) {{ {body} }}"))
+}
+
+fn emit_class(members: &str) -> String {
+    let source = format!("static class Test {{ {members} }}");
     let file = parser::parse(Path::new("Probe.csxx"), &source).unwrap();
     let program = generics::check(vec![file], Mode::Validation).unwrap();
     assert!(program.entry.is_none());
@@ -276,4 +276,248 @@ fn phi_cannot_use_another_arms_temporary() {
     let edited = ir.replace("phi i32 [ %v7,", "phi i32 [ %v8,");
     assert_ne!(ir, edited);
     assert!(execute(&mut graph, &edited, 0, &[x, x], INT).is_err());
+}
+
+#[test]
+fn nested_calls_bind_actuals_and_keep_independent_slot_state() {
+    let ir = emit_class(
+        "static int Probe(int x, int y) => Choose(Bump(x), Bump(y), Less(x, y));
+         static int Bump(int n) { n += One(); return n; }
+         static int One() => 1;
+         static bool Less(int a, int b) => a < b;
+         static int Choose(int a, int b, bool pick) => pick ? a : b;",
+    );
+    for (x, y) in [
+        (-4, 9),
+        (99, 50),
+        (0, 0),
+        (i32::MAX, i32::MAX),
+        (i32::MIN, i32::MAX),
+    ] {
+        assert_eq!(run(&ir, x, y), Some(x.min(y).wrapping_add(1)));
+    }
+    if !z3_available() {
+        return;
+    }
+    let query = |text: &str| {
+        let mut g = Graph::default();
+        let x = g.input(INT, "x".into());
+        let y = g.input(INT, "y".into());
+        let (safe, actual) = execute(&mut g, text, 0, &[x, y], INT).unwrap();
+        let cond = g.app(Sort::Bool, "bvsle", &[x, y]);
+        let min = g.ite(cond, x, y);
+        let one = g.lit(INT, 1);
+        let expected = g.app(INT, "bvadd", &[min, one]);
+        let same = g.eq(actual, expected);
+        let goal = g.and(safe, same);
+        let (script, _) = g.script(goal, false);
+        solver::solve(&script, &[], 5000).unwrap()
+    };
+    assert!(matches!(query(&ir), Answer::Unsat));
+    // Changing a transitive body must alter the result even when the root
+    // body and every call site's signature stay byte-for-byte identical.
+    for damaged in [
+        ir.replace("ret i32 1", "ret i32 2"),
+        ir.replace("icmp slt", "icmp ult"),
+        ir.replace("add i32", "sub i32"),
+    ] {
+        assert_ne!(ir, damaged);
+        assert!(matches!(query(&damaged), Answer::Sat(_)));
+    }
+}
+
+#[test]
+fn callee_safety_follows_all_call_site_guards_even_when_result_unused() {
+    let ir = emit_class(
+        "static int Probe(int x, int y) { if (x < 0) Work(y); return x; }
+         static int Work(int n) => n == 32 ? 0 : Divide(n);
+         static int Divide(int n) => 10 / n;",
+    );
+    assert_eq!(run(&ir, 1, 0), Some(1));
+    assert_eq!(run(&ir, -1, 32), Some(-1));
+    assert_eq!(run(&ir, -1, 0), None);
+    assert_eq!(run(&ir, -1, 1), Some(-1));
+    // A shift by 32 or more is poison unless one of the guards rules it out.
+    let damaged = ir.replace("sdiv i32 10,", "shl i32 10,");
+    assert_ne!(damaged, ir);
+    assert_eq!(run(&damaged, -1, 33), None);
+    assert_eq!(run(&damaged, -1, 32), Some(-1));
+    assert_eq!(run(&damaged, 0, 33), Some(0));
+}
+
+const DIRECT: &str = "define internal i32 @csxx.0(i32 %arg0, i32 %arg1) {
+entry.0:
+  br i1 false, label %if.then.1, label %if.end.2
+if.then.1:
+  %v1 = call i32 @csxx.1(i32 %arg0, i32 %arg1)
+  ret i32 %v1
+if.end.2:
+  ret i32 %arg0
+}
+define internal i32 @csxx.1(i32 %arg0, i32 %arg1) {
+entry.0:
+  %v1 = add i32 %arg0, %arg1
+  ret i32 %v1
+}
+";
+
+fn rejected(text: &str) -> String {
+    let mut g = Graph::default();
+    let arg = g.lit(INT, 0);
+    format!(
+        "{:#}",
+        execute(&mut g, text, 0, &[arg, arg], INT).unwrap_err()
+    )
+}
+
+#[test]
+fn rejects_bad_calls_and_signatures_in_untaken_branches() {
+    assert_eq!(run(DIRECT, 7, 8), Some(7));
+    let original = "call i32 @csxx.1(i32 %arg0, i32 %arg1)";
+    for call in [
+        "call i64 @csxx.1(i32 %arg0, i32 %arg1)",
+        "call i32 @csxx.1(i32 %arg0)",
+        "call i32 @csxx.1(i32 %arg0, i32 %arg1, i32 0)",
+        "call i32 @csxx.1(i32 %arg0, i32 %arg1, )",
+        "call i32 @csxx.1(i64 0, i32 %arg1)",
+        "call i32 @csxx.1(i32 %arg0, i32 %unknown)",
+        "call i32 @csxx.1(i32 %arg0, i32 undef)",
+        "call i32 @csxx.1(i32 %arg0, i32 poison)",
+        "call i32 @csxx.1(i32 %arg0, i32 +1)",
+        "call i32 @csxx.1(i32 %arg0, ptr null)",
+        "call i32 @csxx.1(i32 %arg0, i32 %arg1) nounwind",
+        "call i32 @csxx.01(i32 %arg0, i32 %arg1)",
+        "call i32 @csxx.2(i32 %arg0, i32 %arg1)",
+        "call i32 @csxx.external(i32 %arg0, i32 %arg1)",
+        "call i32 @send(i32 %arg0, i32 %arg1)",
+        "call i32 %arg0(i32 %arg0, i32 %arg1)",
+        "call void @csxx.1(i32 %arg0, i32 %arg1)",
+        "tail call i32 @csxx.1(i32 %arg0, i32 %arg1)",
+    ] {
+        rejected(&DIRECT.replace(original, call));
+    }
+    for (from, to) in [
+        ("define internal i32 @csxx.1", "define i32 @csxx.1"),
+        ("define internal i32 @csxx.1", "declare i32 @csxx.1"),
+        ("define internal i32 @csxx.1", "define internal i64 @csxx.1"),
+        (
+            "define internal i32 @csxx.1(i32",
+            "define internal i32 @csxx.1(i64",
+        ),
+        ("add i32 %arg0, %arg1", "call i32 @external()"),
+        ("add i32 %arg0, %arg1", "load i32, ptr @global"),
+        ("add i32 %arg0, %arg1", "add nsw i32 %arg0, %arg1"),
+        (
+            "add i32 %arg0, %arg1",
+            "add i32 %arg0, %arg1\n  store i32 1, ptr @global",
+        ),
+    ] {
+        assert!(DIRECT.contains(from));
+        rejected(&DIRECT.replace(from, to));
+    }
+    let duplicate = &DIRECT[DIRECT.find("define internal i32 @csxx.1").unwrap()..];
+    rejected(&format!("{DIRECT}{duplicate}"));
+    rejected(&format!(
+        "{DIRECT}{}",
+        duplicate.replace("define ", "define\t")
+    ));
+    rejected(&format!("{DIRECT}declare i32 @csxx.1(i32, i32)\n"));
+}
+
+#[test]
+fn rejects_recursive_calls_and_bounds_transitive_expansion() {
+    for id in [0, 1] {
+        let cycle = DIRECT.replace(
+            "add i32 %arg0, %arg1",
+            &format!("call i32 @csxx.{id}(i32 %arg1, i32 %arg0)"),
+        );
+        assert!(rejected(&cycle).contains("recursive LLVM call"));
+    }
+    let chain = |depth: usize, fanout: usize| {
+        let mut code = DIRECT
+            .split("define internal i32 @csxx.1")
+            .next()
+            .unwrap()
+            .to_string();
+        for id in 1..=depth {
+            code.push_str(&format!(
+                "define internal i32 @csxx.{id}(i32 %arg0, i32 %arg1) {{\nentry.0:\n"
+            ));
+            if id != depth {
+                for i in 0..fanout {
+                    code.push_str(&format!(
+                        "  %v{i} = call i32 @csxx.{}(i32 %arg0, i32 %arg1)\n",
+                        id + 1
+                    ));
+                }
+            }
+            code.push_str("  ret i32 %arg0\n}\n");
+        }
+        code
+    };
+    assert!(rejected(&chain(34, 1)).contains("depth limit"));
+    assert!(rejected(&chain(12, 2)).contains("expansion limit"));
+    let heavy = chain(2, 16).replace(
+        "define internal i32 @csxx.2(i32 %arg0, i32 %arg1) {\nentry.0:",
+        &format!("define internal i32 @csxx.2(i32 %arg0, i32 %arg1) {{\nentry.0:\n  %slot0 = alloca i32{}",
+                 "\n  store i32 0, ptr %slot0".repeat(1024)),
+    );
+    assert!(rejected(&heavy).contains("instruction budget"));
+    let wide = DIRECT.replace(
+        "call i32 @csxx.1(i32 %arg0, i32 %arg1)",
+        &format!("call i32 @csxx.1({}i32 0)", "i32 0, ".repeat(256)),
+    );
+    assert!(rejected(&wide).contains("too many LLVM arguments"));
+}
+
+#[test]
+fn prior_definitions_and_mixed_width_arguments_preserve_signedness() {
+    let ir = emit_class(
+        "static long Extend(byte x, long y) => y + x;
+         static long Probe(int n) => Extend((byte)n, (long)n);",
+    );
+    let mut g = Graph::default();
+    let n = g.input(INT, "n".into());
+    let ret = Sort::Bits(64, true);
+    let (safe, actual) = execute(&mut g, &ir, 1, &[n], ret).unwrap();
+    let mask = g.lit(INT, 255);
+    let low = g.app(INT, "bvand", &[n, mask]);
+    let x = g.cast(low, ret, false);
+    let y = g.cast(n, ret, true);
+    let expected = g.app(ret, "bvadd", &[x, y]);
+    let same = g.eq(actual, expected);
+    let valid = g.and(safe, same);
+    if z3_available() {
+        let (script, _) = g.script(valid, false);
+        assert!(matches!(
+            solver::solve(&script, &[], 5000).unwrap(),
+            Answer::Unsat
+        ));
+    }
+}
+
+#[test]
+fn release_module_checks_a_parameterless_entry_and_its_reachable_helpers() {
+    let file = parser::parse(
+        Path::new("App.csxx"),
+        "static class App {
+            static int Next(int n) => n + 1;
+            static int Main() => Choose(41) - 42;
+            static int Choose(int x) => x < 0 ? 0 : Next(x);
+         }",
+    )
+    .unwrap();
+    let program = generics::check(vec![file], Mode::Application).unwrap();
+    let id = program.entry.unwrap();
+    let image = llvm::emit(&program, false);
+    assert!(image.contains("define i32 @main("));
+    let interpret = |text: &str| {
+        let mut g = Graph::default();
+        let (safe, status) = execute(&mut g, text, id, &[], INT).unwrap();
+        assert_eq!(eval(&g, safe), 1);
+        eval(&g, status)
+    };
+    assert_eq!(interpret(&image), 0);
+    let wrong = image.replace("add i32 %v1, 1", "add i32 %v1, 2");
+    assert_eq!(interpret(&wrong), 1);
 }

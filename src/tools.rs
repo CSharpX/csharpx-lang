@@ -29,7 +29,7 @@ fn sdk_tool(exe: &Path, name: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn tool(variable: &str, default: &str) -> Command {
+pub(crate) fn tool(variable: &str, default: &str) -> Command {
     if let Some(path) = env::var_os(variable) {
         return Command::new(path);
     }

@@ -46,7 +46,7 @@ pub(super) fn targets(files: &[ast::File]) -> Result<Vec<Target>> {
     Ok(targets)
 }
 
-fn resolve(program: &Program, name: &str, loc: &ast::Loc) -> Result<usize> {
+pub(super) fn resolve(program: &Program, name: &str, loc: &ast::Loc) -> Result<usize> {
     let mut matches = program.functions.iter().enumerate().filter(|(_, f)| {
         f.source.as_ref().is_some_and(|(n, l)| {
             n == name && loc.file == l.file && loc.line == l.line && loc.column == l.column
@@ -98,6 +98,7 @@ pub(super) struct Engine<'a> {
     root: &'a Spec,
     pub g: Graph,
     pub goals: Vec<Obligation>,
+    pub paths: std::collections::BTreeMap<usize, Term>,
     pub deny_overflow: bool,
     line: usize,
     stack: Vec<usize>,
@@ -121,6 +122,14 @@ impl Plan {
         Ok(Self(specs))
     }
 
+    pub fn predicates(&self, id: usize) -> (Vec<usize>, Vec<usize>) {
+        self.0
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| (s.of(K::Requires).collect(), s.of(K::Ensures).collect()))
+            .unwrap_or_default()
+    }
+
     pub fn entry_covered(&self, program: &Program) -> bool {
         self.0.iter().any(|spec| {
             Some(spec.id) == program.entry
@@ -137,7 +146,7 @@ impl Plan {
         target: &Target,
         deny_overflow: bool,
         ir: Option<&str>,
-    ) -> Result<Engine<'a>> {
+    ) -> Result<(Engine<'a>, Option<Term>)> {
         let spec = &self.0[index];
         let mut e = Engine {
             program,
@@ -145,6 +154,7 @@ impl Plan {
             root: spec,
             g: Graph::default(),
             goals: vec![],
+            paths: Default::default(),
             deny_overflow,
             line: target.loc.line,
             stack: vec![],
@@ -190,8 +200,13 @@ impl Plan {
             e.require(domain, safe, "LLVM safety and return coverage");
             let eq = e.g.eq(result, value);
             e.require(domain, eq, "LLVM return value equals HIR");
+            // A helper seen only while rejecting inadmissible inputs cannot
+            // supply a witness of coverage for a legal root invocation.
+            for path in e.paths.values_mut() {
+                *path = e.g.and(domain, *path);
+            }
         }
-        Ok(e)
+        Ok((e, (program.entry == Some(spec.id)).then_some(result)))
     }
 }
 
@@ -247,6 +262,10 @@ impl Engine<'_> {
 
     fn body(&mut self, id: usize, args: &[Term], pc: Term) -> Result<Term> {
         self.tick()?;
+        self.paths
+            .entry(id)
+            .and_modify(|seen| *seen = self.g.or(*seen, pc))
+            .or_insert(pc);
         let f = &self.program.functions[id];
         let ret = Sort::of(&f.ret)?;
         ensure!(

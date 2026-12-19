@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import package_managers as packages
-from package_sdk import sdk_document
+from package_sdk import sdk_document, verify_proof_assets
 
 ROOT = packages.ROOT
 
@@ -18,7 +18,10 @@ def verify_sdk(path, host):
     packages.check_archive(path, host)
     exe = "csxx.exe" if host == "windows" else "csxx"
     with ZipFile(path) as archive:
-        for file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "examples/Hello/Program.csxx",
+        if len(archive.namelist()) != len(set(archive.namelist())):
+            raise ValueError(f"Duplicate SDK entries in {path}")
+        verify_proof_assets(lambda name: archive.read(f"{path.stem}/{name}"))
+        for file in ("LICENSE", "examples/Hello/Program.csxx",
                      "examples/InventoryApi/Program.csxx", "examples/InventoryApi/Inventory.csxx",
                      "examples/InventoryClient/Program.csxx", "docs/backend-stability.md",
                      "examples/OrdersApi/Program.csxx", "examples/OrdersApi/Orders.csxx",
@@ -37,7 +40,7 @@ def verify_sdk(path, host):
                      "docs/memory.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
             # SDK guides point to source-only trees in the checked-out repository.
-            if not data or (file != "THIRD-PARTY-NOTICES.md" and data != sdk_document(file)):
+            if not data or data != sdk_document(file):
                 raise ValueError(f"Unexpected {file} in {path}")
         binary = archive.read(f"{path.stem}/bin/{exe}")
     # Check the actual host architecture before advertising a download.

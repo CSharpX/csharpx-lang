@@ -12,13 +12,19 @@ from tempfile import TemporaryDirectory
 
 FORMAL = Path(__file__).resolve().parents[1] / "formal"
 LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
-MODELS = ("ByteView", "Collector", "Contracts", "Fifo", "RattleScalar", "RattleWords", "CommitBatch")
+MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "Fifo",
+          "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf")
+ORACLES = ("Oracle.lean", "TaskHeapOracle.lean")
+NATIVE_ORACLES = {"heap": "CollectorOracle", "task": "TaskHeapOracle",
+                  "taskstate": "TaskStateOracle"}
 
 # Exact copies from anthropics/rattle at 3237c1496bb7566637d2bacf51c67d8c984d4e56.
-# The two smaller ports in formal/ are audited as local source.
+# The adapted ports in formal/ are audited as local source.
 RATTLE = {
     "LICENSE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
     "NOTICE": "e6699580b60364a323427dfd10c4d63876ae3bf20819d0369d8484189d345cb9",
+    "X86/Base/Prelude.lean": "afbc6cd311c51914431e5abcf806b6e7464e0c277a2f787265dde16626535375",
+    "X86/Base/Bits.lean": "f53c8487c090d92af36c510c129bd27b01f66423928eb74b498d6c4a332faa96",
     "X86/Base/Lts.lean": "787f154b7cf04748162d1c9ee2f925782f417e81b2f5311eb688fbd5ff32d92f",
     "X86/Proofs/Reachable.lean": "b6d5de078ec889d7953ddfdcaa936bd2b4daacb45637106262090e47bac1e16e",
 }
@@ -35,7 +41,7 @@ def run(directory, *command, env=None, stdin=None):
 
 def check_models(directory, lean):
     # Only freshly built local modules and the pinned toolchain are in scope.
-    for name in ("lean-toolchain", "Audit.lean", "Oracle.lean", *(f"{m}.lean" for m in MODELS)):
+    for name in ("lean-toolchain", "Audit.lean", *ORACLES, *(f"{m}.lean" for m in MODELS)):
         shutil.copyfile(FORMAL / name, directory / name)
     pin = (directory / "lean-toolchain").read_text(encoding="utf-8").strip().split(":v")[-1]
     env = dict(os.environ, LEAN_PATH=str(directory))
@@ -58,15 +64,22 @@ def check_models(directory, lean):
     for name in MODELS:
         run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
     report = run(directory, *command, "Audit.lean", env=env).strip()
-    if report != "Audited 89 theorems":
+    if report != "Audited 123 theorems":
         raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
     print(report)
-    rows = run(directory, *command, "--run", "Oracle.lean", env=env).splitlines()
-    cases = [row.split("\t") for row in rows]
+    cases = []
+    for name in ORACLES:
+        rows = run(directory, *command, "--run", name, env=env).splitlines()
+        cases.extend(row.split("\t") for row in rows)
     counts = Counter(command.split()[0] for command, _ in cases)
     if counts != {"add": 1352, "complete": 15, "copy": 1568, "dispose": 10, "heap": 4096, "index": 9,
-                  "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557, "worker": 1}:
+                  "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557,
+                  "task": 7680, "taskstate": 3217, "worker": 1}:
         raise SystemExit(f"Unexpected Lean oracle coverage {counts}")
+    for kind in NATIVE_ORACLES:
+        commands = {cmd for cmd, _ in cases if cmd.startswith(kind + " ")}
+        if len(commands) != counts[kind]:
+            raise SystemExit(f"Duplicate {kind} oracle inputs")
     return cases
 
 
@@ -88,12 +101,18 @@ def check_native(directory, compiler, cases):
     shutil.copyfile(FORMAL / "Oracle.csxx", directory / "Oracle.csxx")
     program = run(directory, compiler, "--no-cache", "build", "Oracle.csxx",
                   "--release", "--print-path").strip()
-    replay(directory, program, [c for c in cases if not c[0].startswith("heap ")], "end\n")
-    collector = directory / ("collector.exe" if os.name == "nt" else "collector")
-    libraries = [] if os.name == "nt" else ["-lm"]
-    run(directory, os.environ.get("CSXX_CLANG", "clang"), "-std=c11", "-O2",
-        FORMAL / "CollectorOracle.c", "-o", collector, *libraries)
-    replay(directory, collector, [c for c in cases if c[0].startswith("heap ")])
+    groups = {key: [] for key in NATIVE_ORACLES}
+    managed = []
+    for case in cases:
+        kind = case[0].split()[0]
+        groups.get(kind, managed).append(case)
+    replay(directory, program, managed, "end\n")
+    libraries = [] if os.name == "nt" else ["-pthread", "-lm"]
+    for kind, name in NATIVE_ORACLES.items():
+        binary = directory / (name + (".exe" if os.name == "nt" else ""))
+        run(directory, os.environ.get("CSXX_CLANG", "clang"), "-std=c11", "-O2",
+            FORMAL / (name + ".c"), "-o", binary, *libraries)
+        replay(directory, binary, groups[kind])
 
 
 def main():

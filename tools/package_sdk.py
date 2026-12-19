@@ -13,6 +13,22 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = "csxx.exe" if os.name == "nt" else "csxx"
 LICENSE_NAMES = ("license", "licence", "copying", "copyright", "notice", "unlicense")
+RATTLE_FILES = {
+    f"licenses/rattle/{name}": ROOT / "formal/third_party/rattle" / name
+    for name in ("LICENSE", "NOTICE")
+}
+RATTLE_NOTICE = """## Rattle
+
+Copyright 2026 Anthropic PBC
+
+The compiler embeds Lean source from
+[Rattle](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56).
+It includes `X86/Base/Prelude.lean` and `X86/Base/Bits.lean` for fixed-width
+words. CSharpX contributors adapted the ELF layout from
+`X86Demo/Compiler.lean` in `formal/Elf.lean` for a restricted exit-only
+image with a non-executable stack. Standalone evidence flattens module
+headers and imports. See the [Apache-2.0 license](licenses/rattle/LICENSE)
+and the [upstream notice](licenses/rattle/NOTICE)."""
 
 
 def capture(*args):
@@ -64,6 +80,8 @@ def dependencies(metadata):
         for path in sorted((rust / "licenses").glob("*.txt")):
             files[f"licenses/rust/licenses/{path.name}"] = path
         lines += ["", "See licenses/rust/COPYRIGHT-library.html for the Rust standard library."]
+    files.update(RATTLE_FILES)
+    lines.extend(["", RATTLE_NOTICE])
     return files, "\n".join(lines) + "\n"
 
 
@@ -118,16 +136,25 @@ The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
-See [first run](docs/first-run.md) to find the native executable and
-[VerifiedArithmetic](examples/VerifiedArithmetic/README.md) runs without
-proof tools. With Z3 available, try `{command} prove examples/VerifiedArithmetic`.
-See [contract verification](docs/proofs.md) for Lean replay and LLVM checking.
-
-[ParcelDesk](examples/ParcelDesk/README.md) to route a JSON manifest.
+See [first run](docs/first-run.md) to find the native executable.
+[ParcelDesk](examples/ParcelDesk/README.md) routes a JSON manifest.
 [BatchTotals](examples/BatchTotals/README.md) passes JSON lines to a worker
 and formats total weight with invariant digit grouping.
 Run `{command} build HelloWorld` twice to exercise [incremental builds](docs/incremental-builds.md).
 Use `--no-cache` to bypass the build cache for one command.
+
+## Run examples with contracts
+
+Both examples build and run without proof tools. Run
+`{command} run examples/VerifiedArithmetic --release` to see the accepted
+count. Use `{command} build examples/VerifiedDispatch --release --print-path`
+to locate the dispatcher's native executable. It prints nothing and exits
+with status 42 when it selects the second queue.
+
+With Z3 available, try `{command} prove examples/VerifiedArithmetic`.
+See [contract verification](docs/proofs.md) for Lean replay and LLVM
+checking, and [closed programs](docs/closed-programs.md) for the
+[VerifiedDispatch](examples/VerifiedDispatch/README.md) proof.
 
 ## Process JSON and launch concurrent tasks
 
@@ -362,6 +389,23 @@ def sdk_document(name):
                   repository_link, (ROOT / name).read_bytes())
 
 
+def verify_proof_assets(read):
+    """Validate the same proof materials before staging and after extraction."""
+    for name, path in RATTLE_FILES.items():
+        if read(name) != path.read_bytes():
+            raise ValueError(f"Unexpected Rattle file {name}")
+    if read("THIRD-PARTY-NOTICES.md").count(RATTLE_NOTICE.encode()) != 1:
+        raise ValueError("Expected one complete Rattle attribution in THIRD-PARTY-NOTICES.md")
+    for guide in ("docs/proofs.md", "docs/closed-programs.md"):
+        if read(guide) != sdk_document(guide):
+            raise ValueError(f"Unexpected SDK guide {guide}")
+    for project in ("VerifiedArithmetic", "VerifiedDispatch"):
+        for file in ("Program.csxx", "README.md", f"{project}.csxxproj"):
+            name = f"examples/{project}/{file}"
+            if read(name) != (ROOT / name).read_bytes():
+                raise ValueError(f"Unexpected SDK example {name}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", nargs="?", type=Path, default=ROOT / "target/sdk")
@@ -382,7 +426,7 @@ def main():
     files, notices = dependencies(metadata)
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
+        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "windows-store-0291", "windows-store-030",

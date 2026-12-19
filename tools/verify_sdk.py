@@ -11,6 +11,7 @@ import zlib
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from package_sdk import verify_proof_assets
 from verify_apps import verify_apps
 from verify_capacity_api import verify_capacity_api
 from verify_concurrent_api import verify_concurrent_api
@@ -126,7 +127,7 @@ def verify_payments(root, run):
 
 def verify_documentation(root):
     # Check the extracted SDK before any commands can create missing paths.
-    guides = [root / "README.md", *(root / "docs").glob("*.md"),
+    guides = [root / "README.md", root / "THIRD-PARTY-NOTICES.md", *(root / "docs").glob("*.md"),
               *(root / "examples").rglob("README.md")]
     for guide in guides:
         for link in re.findall(r"\]\(([^)\s]+)\)", guide.read_text(encoding="utf-8")):
@@ -153,7 +154,18 @@ def verify_incremental(compiler, consumer):
             raise SystemExit(f"Unexpected SDK rebuild: {result!r}")
 
 
+def verify_dispatch(root, run):
+    project = "examples/VerifiedDispatch"
+    program = Path(run("build", project, "--release", "--print-path").strip())
+    if program.parent.resolve() != (root / project / "bin/Release").resolve():
+        raise SystemExit(f"Unexpected VerifiedDispatch executable path {program}")
+    result = subprocess.run([program], cwd=root, capture_output=True, timeout=30)
+    if result.returncode != 42 or result.stdout or result.stderr:
+        raise SystemExit(f"Expected a silent VerifiedDispatch exit with status 42, got {result!r}")
+
+
 def verify(root):
+    verify_proof_assets(lambda name: (root / name).read_bytes())
     verify_documentation(root)
     executable = "csxx.exe" if os.name == "nt" else "csxx"
     compiler = shutil.which(executable)
@@ -181,6 +193,7 @@ def verify(root):
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")
+    verify_dispatch(root, run)
     run("run", "examples/Primes", "--release", expected="78498\n")
     verify_stock_ledger(run)
     verify_parcel_desk(root, consumer, run)

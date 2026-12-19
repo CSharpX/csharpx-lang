@@ -194,6 +194,9 @@ fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) 
     let snapshot = Snapshot::load(&project)?;
     let native_sources = !project.native_sources.is_empty();
     let product = if let Some(checks) = proof {
+        if checks.elf {
+            return proof::build_elf(&snapshot, &project, checks, options.release);
+        }
         proof::gate(&snapshot, mode, options.release, native_sources, checks)?
     } else {
         snapshot.product(mode, options.release, native_sources)?
@@ -305,7 +308,7 @@ fn execute() -> Result<ExitCode> {
         Action::Build {
             build,
             prove,
-            checks,
+            mut checks,
             print_path,
             json,
         } => {
@@ -313,6 +316,7 @@ fn execute() -> Result<ExitCode> {
                 prove || !checks.requested(),
                 "proof options on build require --prove"
             );
+            checks.normalize();
             let gate = prove.then_some(&checks);
             if print_path || json {
                 let profile = tools::profile(build.release);

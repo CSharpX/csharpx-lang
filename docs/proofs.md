@@ -3,8 +3,9 @@
 This experimental feature is available in 0.30 development builds. Write
 contracts as method attributes and implement their predicates as ordinary
 static methods. The compiler checks the **annotated methods** on every
-allowed input in the supported scalar subset. A success says nothing about
-an unannotated caller passing bad arguments.
+allowed input in the supported scalar subset. By default, an unannotated
+caller can still pass bad arguments. For an input-free application, see
+[checking a closed program and its Linux image](closed-programs.md).
 
 ## Try it
 
@@ -114,6 +115,8 @@ calls, pointers and IO are outside this proof language.
 | Add `--lean` | Lean checks each universal theorem and each concrete feasibility witness, with a transitive axiom report. |
 | Add `--llvm` | Check defined execution, return coverage and output agreement between typed code and unoptimized, non-debug LLVM for acyclic scalar roots. |
 | Add `--entry` | Require a covered parameterless entry point under no assumptions. |
+| Add `--whole` | Require a feasible path to every declared method, check LLVM and Lean, and compare the exact entry result with independent Lean execution of typed code. |
+| Add `--elf` | Include `--whole` and check the exact Linux x86-64 exit-only executable under a restricted machine model. |
 
 For a gated build, supply `--prove` alongside the optional proof flags.
 With `--llvm`, use `--release`. The compiler disables caches, lowers a
@@ -125,8 +128,13 @@ does not certify a subsequent successful link.
 The [LLVM checker](../src/proof/translation.rs) reads the compiler's own
 output and handles integer/Boolean instructions, checked overflow
 intrinsics, local slots, two-way branches, joins, casts and guarded failure
-paths. It rejects loops, ordinary calls, escaping addresses, unsupported
-instructions and flags, or excessive control flow. It does not prove
+paths. It expands direct internal scalar calls with fresh local slots
+and the actual argument terms. Safety of a callee is required on the
+paths where the caller invokes it. Each root is limited to 32 frames,
+512 invocations, 256 arguments per call and 16,384 expanded lines.
+The checker rejects loops, recursion, indirect or external calls, escaping
+addresses, unsupported instructions and flags, or excessive control flow.
+The LLVM comparison does not prove
 optimization passes, object generation, linking, runtime startup or machine
 code. `--llvm` is intentionally unavailable on the loop example.
 
@@ -134,7 +142,8 @@ code. `--llvm` is intentionally unavailable on the loop example.
 
 `--json` on `prove` produces a schema-1 report or a failure with
 `verified: false` and an error. `build --json` keeps its usual executable
-report. Pass `--emit DIR` and open the generated `DIR/report.json`. It lists source basenames and SHA-256 digests, method
+report. Pass `--emit DIR` and open the generated `DIR/report.json`. It
+lists indexed source basenames and SHA-256 digests, method
 locations, input symbol mappings, expected solver answers and digests for
 the generated files. In a fresh export, replay with these commands.
 
@@ -158,17 +167,19 @@ authenticating who produced them.
 | CSXX4002 | No inputs satisfy the preconditions |
 | CSXX4003 | A counterexample violates a required condition |
 | CSXX4004 | Missing tool, timeout, unknown result, malformed response or failed replay |
+| CSXX4005 | Closed image construction, independent evaluation or final image check failed |
 
 `--timeout-ms` defaults to 15,000. The deadline applies separately to each
-Z3 query including model extraction, and to the combined Lean replay.
+Z3 query including model extraction, and to each Lean replay.
 A timeout never discharges a goal.
 
 ## Trust boundary and Rattle reuse
 
 The design follows [Rattle's separation of contracts and program logic](https://github.com/anthropics/rattle/blob/main/rattle/README.md).
-The [proof suite](../formal/README.md) imports two pinned Rattle Lean modules
+The [proof suite](../formal/README.md) imports four pinned Rattle Lean modules
 and adapts the [word machine](../formal/RattleWords.md) and
-[scalar flags](../formal/RattleScalar.md). See the [source inventory](../formal/third_party/rattle/README.md).
+[scalar flags](../formal/RattleScalar.md) as well as the
+[ELF layout](../formal/Elf.lean). See the [source inventory](../formal/third_party/rattle/README.md).
 Rattle's AnTT proofs over its MIR and backend do not establish correctness
 of CSharpX's C# parser, lowering, LLVM pipeline or runtime.
 
@@ -179,7 +190,7 @@ a second rendering of those conditions and does not prove extraction
 correct. The generated proofs use `decide` or `bv_decide`. Their axiom
 allowlist includes `propext`, `Classical.choice`, `Quot.sound` and, for
 native reduction, `Lean.ofReduceBool` and `Lean.trustCompiler`. The
-separate reusable model theorems accept only the first three.
+separate reusable model theorems and `Whole.lean` accept only the first three.
 
 Prove universal arithmetic properties instead of repeatedly sampling the
 same inputs. Keep native differential tests to catch translation mistakes.

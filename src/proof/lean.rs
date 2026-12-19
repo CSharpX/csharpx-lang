@@ -160,7 +160,7 @@ pub(super) fn theorem(
     Ok(out)
 }
 
-fn audit(text: &str, expected: usize) -> Result<()> {
+fn audit(text: &str, expected: usize, allow_native: bool) -> Result<()> {
     // Lean 4.24 may reduce a goal without LRAT reflection. Smaller sets of
     // axioms are fine, but never admit sorryAx or arbitrary declarations.
     ensure!(
@@ -181,14 +181,9 @@ fn audit(text: &str, expected: usize) -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("malformed Lean axiom report for csxx_{index}"))?;
         for axiom in axioms.split(", ") {
             ensure!(
-                matches!(
-                    axiom,
-                    "propext"
-                        | "Classical.choice"
-                        | "Quot.sound"
-                        | "Lean.ofReduceBool"
-                        | "Lean.trustCompiler"
-                ),
+                matches!(axiom, "propext" | "Classical.choice" | "Quot.sound")
+                    || (allow_native
+                        && matches!(axiom, "Lean.ofReduceBool" | "Lean.trustCompiler")),
                 "unexpected axiom for csxx_{index}: {axiom}"
             );
         }
@@ -196,13 +191,34 @@ fn audit(text: &str, expected: usize) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check(source: &str, timeout_ms: u64, expected: usize) -> Result<()> {
+pub(super) fn pinned_version(timeout_ms: u64) -> Result<String> {
+    let version = solver::run(
+        Command::new("lean").arg("--version"),
+        String::new(),
+        solver::deadline(timeout_ms)?,
+    )?;
+    let version = version.trim();
+    ensure!(
+        version.starts_with("Lean (version 4.24.0,")
+            && version.contains("commit 797c613eb9b6d4ec95db23e3e00af9ac6657f24b,")
+            && !version.contains(['\r', '\n']),
+        "whole-program replay requires the pinned Lean 4.24.0 toolchain"
+    );
+    Ok(version.to_owned())
+}
+
+pub(super) fn check(
+    source: &str,
+    timeout_ms: u64,
+    expected: usize,
+    allow_native: bool,
+) -> Result<()> {
     let response = solver::run(
         Command::new("lean").args(["-DwarningAsError=true", "--stdin"]),
         source.to_owned(),
         solver::deadline(timeout_ms)?,
     )?;
-    audit(&response, expected)
+    audit(&response, expected, allow_native)
 }
 
 #[cfg(test)]
@@ -212,6 +228,9 @@ mod tests {
 
     #[test]
     fn audit_requires_the_expected_proofs_and_trusted_axioms_only() {
+        let strict = "'csxx_0' depends on axioms: [Lean.trustCompiler]";
+        assert!(audit(strict, 1, false).is_err());
+        let audit = |s: &str, n| audit(s, n, true);
         let first = "'csxx_0' does not depend on any axioms";
         let second = "'csxx_1' depends on axioms: [propext, Classical.choice, Lean.ofReduceBool, Lean.trustCompiler, Quot.sound]";
         assert!(audit(&format!("{first}\r\n{second}\r\n"), 2).is_ok());

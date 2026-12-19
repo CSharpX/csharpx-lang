@@ -1,0 +1,45 @@
+static class Program
+{
+    [Ensures(nameof(UsesSecondQueue))]
+    static int Main()
+    {
+        int queue = Dispatcher.Select(13, 9, 4, 16);
+        return queue == 0 ? 0 : checked(40 + queue);
+    }
+
+    static bool UsesSecondQueue(int status) => status == 42;
+}
+
+static class Dispatcher
+{
+    [Requires(nameof(Valid))]
+    [Ensures(nameof(Routed))]
+    public static int Select(int first, int second, int work, int capacity)
+    {
+        bool canUseFirst = Fits(first, work, capacity);
+        bool canUseSecond = Fits(second, work, capacity);
+        if (canUseFirst && (!canUseSecond || first <= second))
+        {
+            return 1;
+        }
+        return canUseSecond ? 2 : 0;
+    }
+
+    static bool Fits(int used, int work, int capacity) =>
+        work <= checked(capacity - used);
+
+    static bool Valid(int first, int second, int work, int capacity) =>
+        first >= 0 && first <= capacity &&
+        second >= 0 && second <= capacity && work > 0;
+
+    // Specify the policy by adding in a wider type, independently of Fits.
+    static bool Routed(int first, int second, int work, int capacity, int queue)
+    {
+        long lightest = first <= second ? first : second;
+        if (lightest + work > capacity)
+        {
+            return queue == 0;
+        }
+        return queue == (first <= second ? 1 : 2);
+    }
+}

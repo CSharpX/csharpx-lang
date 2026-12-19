@@ -94,11 +94,20 @@ target/release/csxx prove examples/VerifiedArithmetic
 target/release/csxx build examples/VerifiedArithmetic --release --prove
 ```
 
-The [proof guide](docs/proofs.md) covers counterexamples, optional Lean replay
-and acyclic LLVM checks. The [runtime models](formal/README.md) reuse parts
-of Rattle for integer flags, task publication and the StoreApi commit protocol.
-These checks cover specific contracts and models. The compiler, optimizer
-and complete runtime remain outside the proof.
+The [proof guide](docs/proofs.md) covers counterexamples, Lean replay and
+LLVM checks across direct calls. For [VerifiedDispatch](examples/VerifiedDispatch/README.md),
+check all six methods and the exact bytes of a Linux x86-64 executable
+with Z3, Lean 4.24.0 and Clang.
+
+```sh
+target/release/csxx build examples/VerifiedDispatch --release --prove --elf --deny-overflow --timeout-ms 60000 --emit dispatch-proof
+```
+
+The [closed program](docs/closed-programs.md) returns 42. Its image proof
+is restricted to an exit-only instruction sequence. The separate
+[runtime models](formal/README.md) cover task publication, cancellation,
+heap transfer and the StoreApi commit protocol. The complete compiler,
+runtime and operating system remain outside these proofs.
 
 ## Reproduce the preview from source
 

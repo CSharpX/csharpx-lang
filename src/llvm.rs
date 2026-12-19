@@ -18,7 +18,7 @@ mod shared;
 mod spans;
 mod tasks;
 
-pub fn emit(program: &Program, debug: bool) -> String {
+fn lower(program: &Program, debug: bool) -> Emitter {
     let mut ir = Emitter::default();
     ir.records.clone_from(&program.records);
     ir.stream_classes.clone_from(&program.stream_classes);
@@ -95,6 +95,17 @@ pub fn emit(program: &Program, debug: bool) -> String {
             ir.function(id, f, debug);
         }
     }
+    ir
+}
+
+// Validation accepts libraries without an entry point. Reuse exactly the
+// release lowering, stopping before the executable's bootstrap is emitted.
+pub fn emit_functions(program: &Program) -> String {
+    lower(program, false).code
+}
+
+pub fn emit(program: &Program, debug: bool) -> String {
+    let mut ir = lower(program, debug);
     ir.emit_workers(program);
     let faults = ir.fault_setup();
     let entry = program.entry.expect("only executable programs are emitted");

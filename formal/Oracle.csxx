@@ -1,0 +1,149 @@
+using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Read the input half of each Lean row. The caller retains the expected
+// outputs and compares them with this native program's entire stdout.
+byte[] bytes = new byte[6];
+byte[] alias = bytes;
+if (Oracle.Views(bytes, alias) != "worker") return 1;
+Console.WriteLine("ready");
+var worker = Task.Run(() => Oracle.Views(bytes, alias));
+if (worker.Result != "join") return 2;
+Console.WriteLine("joined");
+Oracle.Queues();
+return 0;
+
+static class Oracle
+{
+    public static string Views(byte[] data, byte[] alias)
+    {
+        // In the worker, the two proxies refer to one shared payload.
+        Span<byte> source = data;
+        Span<byte> destination = alias;
+        while (true)
+        {
+            string[] row = Console.ReadLine().Split(" ");
+            if (row[0] == "worker" || row[0] == "join") return row[0];
+            for (int i = 0; i < 6; i++) source[i] = (byte)(i + 1);
+            int start = int.Parse(row[1]);
+            try
+            {
+                Span<byte> inner = source.Slice(1, 4);
+                if (row[0] == "index")
+                {
+                    Console.WriteLine((int)inner[start]);
+                }
+                else if (row[0] == "slice")
+                {
+                    ReadOnlySpan<byte> part = inner.Slice(start, int.Parse(row[2]));
+                    int first = part.Length == 0 ? 0 : (int)part[0];
+                    Console.WriteLine(part.Length + " " + first);
+                }
+                else
+                {
+                    int dest = int.Parse(row[2]);
+                    int count = int.Parse(row[3]);
+                    int space = int.Parse(row[4]);
+                    bool ok = source.Slice(start, count).TryCopyTo(destination.Slice(dest, space));
+                    // Each original byte is a distinct decimal digit from 1 to 6.
+                    int result = ok ? 1 : 0;
+                    for (int i = 0; i < 6; i++) result = result * 10 + source[i];
+                    Console.WriteLine(result);
+                }
+            }
+            catch (IndexOutOfRangeException error) { Console.WriteLine("bounds"); }
+            catch (ArgumentOutOfRangeException error) { Console.WriteLine("range"); }
+        }
+    }
+
+    private static string Act(BlockingCollection<int> q, string[] row, CancellationToken token)
+    {
+        try
+        {
+            if (row[0] == "add")
+            {
+                int x = int.Parse(row[1]);
+                bool added = row[2] == "1" ? q.TryAdd(x, 0, token) : q.TryAdd(x);
+                return added ? "added" : "empty-or-full";
+            }
+            if (row[0] == "take")
+            {
+                int x = 0;
+                bool taken = row[1] == "1" ? q.TryTake(out x, 0, token) : q.TryTake(out x);
+                return taken ? "taken " + x : "empty-or-full";
+            }
+            q.CompleteAdding();
+            return "completed";
+        }
+        catch (OperationCanceledException error) { return "canceled"; }
+        catch (ObjectDisposedException error) { return "disposed"; }
+        catch (InvalidOperationException error) { return "closed"; }
+    }
+
+    // Compare actual wrapping results and checked exceptions with the
+    // independent X86 flag expressions. Include both interpretations of i32.
+    private static void Scalar(int x, int y)
+    {
+        uint a = (uint)x;
+        uint b = (uint)y;
+        uint sum = a + b;
+        uint diff = a - b;
+        int addCarry = 0;
+        int addOverflow = 0;
+        int borrow = 0;
+        int subOverflow = 0;
+        try { uint u = checked(a + b); }
+        catch (OverflowException error) { addCarry = 1; }
+        try { int s = checked(x + y); }
+        catch (OverflowException error) { addOverflow = 1; }
+        try { uint u = checked(a - b); }
+        catch (OverflowException error) { borrow = 1; }
+        try { int s = checked(x - y); }
+        catch (OverflowException error) { subOverflow = 1; }
+        Console.WriteLine("" + sum + " " + diff + " " + addCarry + " " + addOverflow + " " +
+            borrow + " " + subOverflow + " " + (a == b ? 1 : 0) + " " + (a <= b ? 1 : 0) +
+            " " + (x < y ? 1 : 0) + " " + (x <= y ? 1 : 0));
+    }
+
+    public static void Queues()
+    {
+        var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        BlockingCollection<int> q = null;
+        bool disposed = false;
+        while (true)
+        {
+            string[] row = Console.ReadLine().Split(" ");
+            if (row[0] == "end") return;
+            if (row[0] == "scalar")
+            {
+                Scalar(int.Parse(row[1]), int.Parse(row[2]));
+            }
+            else if (row[0] == "new")
+            {
+                q = new BlockingCollection<int>(int.Parse(row[1]));
+                disposed = false;
+                Console.WriteLine("ready");
+            }
+            else if (row[0] == "dispose")
+            {
+                q.Dispose();
+                disposed = true;
+                Console.WriteLine("discarded");
+            }
+            else
+            {
+                string result = Act(q, row, cancel.Token);
+                if (!disposed)
+                {
+                    int closed = q.IsAddingCompleted ? 1 : 0;
+                    int done = q.IsCompleted ? 1 : 0;
+                    result = result + " " + q.Count + " " + closed + " " + done;
+                }
+                Console.WriteLine(result);
+            }
+        }
+    }
+}

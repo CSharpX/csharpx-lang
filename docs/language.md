@@ -4,6 +4,10 @@ CSharpX uses a subset of C# 14 syntax. This document describes behavior implemen
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 
+For the 0.30 development compiler, see [method contracts](proofs.md)
+for `Requires`, `Ensures`, `Invariant` and `Decreases`. Verification is
+opt-in. These attributes do not add checks to a running program.
+
 ## Programs
 
 An executable has one entry point. Put top-level statements in one source file or define a static `Main` that returns `void` or `int`. An `async` entry point returns `Task` or `Task<int>`. A named entry point takes zero parameters or one `string[]`. Top-level statements see an implicit `string[] args`. Both forms exclude the executable name.

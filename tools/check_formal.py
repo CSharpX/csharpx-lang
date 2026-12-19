@@ -1,0 +1,119 @@
+"""Rebuild the Lean models, audit their assumptions and replay their cases natively."""
+
+import argparse
+from hashlib import sha256
+from collections import Counter
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+FORMAL = Path(__file__).resolve().parents[1] / "formal"
+LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
+MODELS = ("ByteView", "Collector", "Contracts", "Fifo", "RattleScalar", "RattleWords", "CommitBatch")
+
+# Exact copies from anthropics/rattle at 3237c1496bb7566637d2bacf51c67d8c984d4e56.
+# The two smaller ports in formal/ are audited as local source.
+RATTLE = {
+    "LICENSE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+    "NOTICE": "e6699580b60364a323427dfd10c4d63876ae3bf20819d0369d8484189d345cb9",
+    "X86/Base/Lts.lean": "787f154b7cf04748162d1c9ee2f925782f417e81b2f5311eb688fbd5ff32d92f",
+    "X86/Proofs/Reachable.lean": "b6d5de078ec889d7953ddfdcaa936bd2b4daacb45637106262090e47bac1e16e",
+}
+
+
+def run(directory, *command, env=None, stdin=None):
+    result = subprocess.run(command, cwd=directory, input=stdin, env=env, encoding="utf-8",
+                            capture_output=True, timeout=120)
+    if result.returncode:
+        details = result.stderr.strip() or result.stdout.strip()
+        raise SystemExit(f"{command[0]} failed ({result.returncode})\n{details[-4000:]}")
+    return result.stdout
+
+
+def check_models(directory, lean):
+    # Only freshly built local modules and the pinned toolchain are in scope.
+    for name in ("lean-toolchain", "Audit.lean", "Oracle.lean", *(f"{m}.lean" for m in MODELS)):
+        shutil.copyfile(FORMAL / name, directory / name)
+    pin = (directory / "lean-toolchain").read_text(encoding="utf-8").strip().split(":v")[-1]
+    env = dict(os.environ, LEAN_PATH=str(directory))
+    version = run(directory, lean, "--version", env=env).strip()
+    if not version.startswith(f"Lean (version {pin},") or f"commit {LEAN_COMMIT}," not in version:
+        raise SystemExit(f"Expected Lean {pin}, commit {LEAN_COMMIT}. Found {version}")
+    print(version)
+    command = [lean, "-DwarningAsError=true"]
+    for name, digest in RATTLE.items():
+        source = (FORMAL / "third_party" / "rattle" / name).read_bytes()
+        if sha256(source).hexdigest() != digest:
+            raise SystemExit(f"Rattle source or notice changed: {name}")
+        if not name.endswith(".lean"):
+            continue
+        dest = directory / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(source)
+        run(directory, *command, "-Dexperimental.module=true", "-o",
+            dest.with_suffix(".olean"), name, env=env)
+    for name in MODELS:
+        run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
+    report = run(directory, *command, "Audit.lean", env=env).strip()
+    if report != "Audited 89 theorems":
+        raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
+    print(report)
+    rows = run(directory, *command, "--run", "Oracle.lean", env=env).splitlines()
+    cases = [row.split("\t") for row in rows]
+    counts = Counter(command.split()[0] for command, _ in cases)
+    if counts != {"add": 1352, "complete": 15, "copy": 1568, "dispose": 10, "heap": 4096, "index": 9,
+                  "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557, "worker": 1}:
+        raise SystemExit(f"Unexpected Lean oracle coverage {counts}")
+    return cases
+
+
+def replay(directory, program, cases, end=""):
+    stdin = "".join(f"{command}\n" for command, _ in cases) + end
+    for workers, stress in (("4", "0"), ("1", "1")):
+        settings = f"{Path(program).name} CSXX_WORKERS={workers} CSXX_GC_STRESS={stress}"
+        env = dict(os.environ, CSXX_WORKERS=workers, CSXX_GC_STRESS=stress)
+        actual = run(directory, program, env=env, stdin=stdin).splitlines()
+        if len(actual) != len(cases):
+            raise SystemExit(f"{settings} expected {len(cases)} lines, got {len(actual)}")
+        for i, ((command, expected), got) in enumerate(zip(cases, actual), start=1):
+            if got != expected:
+                raise SystemExit(f"{settings} case {i} ({command}) expected {expected!r}, got {got!r}")
+        print(f"Matched {len(cases)} native observations with {settings}")
+
+
+def check_native(directory, compiler, cases):
+    shutil.copyfile(FORMAL / "Oracle.csxx", directory / "Oracle.csxx")
+    program = run(directory, compiler, "--no-cache", "build", "Oracle.csxx",
+                  "--release", "--print-path").strip()
+    replay(directory, program, [c for c in cases if not c[0].startswith("heap ")], "end\n")
+    collector = directory / ("collector.exe" if os.name == "nt" else "collector")
+    libraries = [] if os.name == "nt" else ["-lm"]
+    run(directory, os.environ.get("CSXX_CLANG", "clang"), "-std=c11", "-O2",
+        FORMAL / "CollectorOracle.c", "-o", collector, *libraries)
+    replay(directory, collector, [c for c in cases if c[0].startswith("heap ")])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lean", default="lean", help="Path to the pinned Lean 4 executable")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--compiler", type=Path, help="Path to a freshly built csxx")
+    mode.add_argument("--lean-only", action="store_true", help="Skip native replay")
+    args = parser.parse_args()
+    lean = shutil.which(args.lean)
+    if not lean:
+        raise SystemExit("Missing Lean executable. See formal/README.md for the required toolchain.")
+    with TemporaryDirectory(prefix="csxx-formal-") as temp:
+        directory = Path(temp)
+        cases = check_models(directory, Path(lean).absolute())
+        if args.lean_only:
+            print(f"Generated {len(cases)} cases. Native replay skipped.")
+        else:
+            check_native(directory, args.compiler.resolve(), cases)
+
+
+if __name__ == "__main__":
+    main()

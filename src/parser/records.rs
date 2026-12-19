@@ -18,6 +18,7 @@ fn binary(loc: &Loc, op: &str, left: Expr, right: Expr) -> Expr {
 
 fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, body: S) -> Method {
     Method {
+        contracts: vec![],
         loc: loc.clone(),
         name: name.into(),
         instance: true,

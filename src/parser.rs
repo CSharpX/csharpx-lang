@@ -6,6 +6,7 @@ use tree_sitter::{Node, Parser};
 
 mod aggregates;
 mod choices;
+mod contracts;
 mod declarations;
 mod deconstruction;
 mod enums;
@@ -155,6 +156,9 @@ impl<'a> Reader<'a> {
         }
         if node.is_extra() && node.kind() != "comment" || node.kind().starts_with("preproc_") {
             return Err(self.unsupported(node));
+        }
+        if node.kind() == "attribute" {
+            self.check_contract_target(node)?;
         }
         if depth > 128 {
             bail!(

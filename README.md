@@ -83,6 +83,23 @@ to route parcels and send missing addresses to review. Follow the
 project, or use `--json` for a machine-readable build result. The
 [roadmap](docs/roadmap.md) lists the remaining beta criteria.
 
+### Check a contract
+
+With Z3 on `PATH`, prove both methods in [VerifiedArithmetic](examples/VerifiedArithmetic/README.md).
+The counter loop uses an invariant and a decreasing measure. A failed
+contract blocks a build that requests `--prove`.
+
+```sh
+target/release/csxx prove examples/VerifiedArithmetic
+target/release/csxx build examples/VerifiedArithmetic --release --prove
+```
+
+The [proof guide](docs/proofs.md) covers counterexamples, optional Lean replay
+and acyclic LLVM checks. The [runtime models](formal/README.md) reuse parts
+of Rattle for integer flags, task publication and the StoreApi commit protocol.
+These checks cover specific contracts and models. The compiler, optimizer
+and complete runtime remain outside the proof.
+
 ## Reproduce the preview from source
 
 The 0.29.1 preview includes [monotonic timing](docs/tasks.md#measure-elapsed-time)
@@ -466,5 +483,8 @@ In PowerShell, use `$env:PATH = "$PWD\target\release;$env:PATH"` for the PATH st
 See [Contributing](docs/CONTRIBUTING.md) for tests, [source debugging](docs/CONTRIBUTING.md#debug-a-csharpx-program), benchmarks and packaging. The [editor guide](editors/vscode/README.md) covers VSIX installation, project diagnostics, completion and the standalone language server.
 
 ## License
+
+The [Rattle proof components](formal/third_party/rattle/README.md) retain
+their Apache-2.0 license and upstream notices.
 
 [MIT](LICENSE) © 2026 CSharpX contributors. Dependencies retain their respective licenses.

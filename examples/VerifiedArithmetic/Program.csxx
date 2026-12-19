@@ -1,0 +1,45 @@
+using System;
+
+int requested = 11;
+int available = 8;
+int accepted = Slots.Clamp(requested, available);
+int counted = Slots.Count(accepted);
+Console.WriteLine($"Requested {requested}, accepted {accepted}, counted {counted}.");
+
+static class Slots
+{
+    [Requires(nameof(ValidCapacity))]
+    [Ensures(nameof(Clamped))]
+    public static int Clamp(int requested, int capacity)
+    {
+        int wanted = NonNegative(requested);
+        return wanted > capacity ? capacity : wanted;
+    }
+
+    static int NonNegative(int requested) => requested < 0 ? 0 : requested;
+    static bool ValidCapacity(int requested, int capacity) => capacity >= 0;
+
+    static bool Clamped(int requested, int capacity, int result) =>
+        result >= 0 && result <= capacity &&
+        (requested < 0 ? result == 0 :
+         requested > capacity ? result == capacity : result == requested);
+
+    [Requires(nameof(ValidBound))]
+    [Ensures(nameof(Counted))]
+    [Invariant(nameof(InRange))]
+    [Decreases(nameof(Remaining))]
+    public static int Count(int bound)
+    {
+        int completed = 0;
+        while (completed < bound)
+        {
+            completed = checked(completed + 1);
+        }
+        return completed;
+    }
+
+    static bool ValidBound(int bound) => bound >= 0;
+    static bool Counted(int bound, int result) => result == bound;
+    static bool InRange(int bound, int completed) => completed >= 0 && completed <= bound;
+    static int Remaining(int bound, int completed) => bound - completed;
+}

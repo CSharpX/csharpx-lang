@@ -350,6 +350,7 @@ impl Reader<'_> {
                 field.loc
             );
         }
+        super::contracts::check(&methods, !type_params.is_empty())?;
         Ok(Class {
             delegate: false,
             record: false,
@@ -543,6 +544,7 @@ impl Reader<'_> {
             ),
         };
         Ok(Method {
+            contracts: vec![],
             loc: self.loc(*id),
             name: getter_name(&self.ident(*id)?),
             instance: true,
@@ -732,6 +734,7 @@ impl Reader<'_> {
             return Err(self.unsupported(node));
         }
         Ok(Method {
+            contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
             base_args: None,
@@ -754,13 +757,20 @@ impl Reader<'_> {
     fn method(&self, node: Node, class: &str, using_interop: bool, record: bool) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
         let children = parts(node);
-        let (import, declaration) = match children.as_slice() {
-            [list, rest @ ..] if !constructor && list.kind() == "attribute_list" => {
-                self.dll_import(*list, using_interop)?;
-                (true, rest)
+        let count = children.partition_point(|n| n.kind() == "attribute_list");
+        let (attributes, declaration) = children.split_at(count);
+        let mut contracts = vec![];
+        let mut import = false;
+        for &list in attributes {
+            if self.has_contract(list) {
+                self.contracts(list, &mut contracts)?;
+            } else if !constructor && attributes.len() == 1 {
+                self.dll_import(list, using_interop)?;
+                import = true;
+            } else {
+                return Err(self.unsupported(list));
             }
-            rest => (false, rest),
-        };
+        }
         let (flags, decl) = self.modifiers(node, declaration)?;
         let external = flags.external;
         ensure!(
@@ -884,6 +894,7 @@ impl Reader<'_> {
             _ => return Err(self.unsupported(node)),
         };
         Ok(Method {
+            contracts,
             is_async: flags.is_async,
             dispatch: flags.dispatch,
             base_args,

@@ -119,6 +119,10 @@ from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 
 See [first run](docs/first-run.md) to find the native executable and
+[VerifiedArithmetic](examples/VerifiedArithmetic/README.md) runs without
+proof tools. With Z3 available, try `{command} prove examples/VerifiedArithmetic`.
+See [contract verification](docs/proofs.md) for Lean replay and LLVM checking.
+
 [ParcelDesk](examples/ParcelDesk/README.md) to route a JSON manifest.
 [BatchTotals](examples/BatchTotals/README.md) passes JSON lines to a worker
 and formats total weight with invariant digit grouping.
@@ -354,7 +358,7 @@ def sdk_document(name):
         view = "tree" if path.is_dir() else "blob"
         return f"](https://github.com/CSharpX/csharpx-lang/{view}/main/{target}".encode()
 
-    return re.sub(rb"\]\(\.\./((?:benchmarks|runtime|src|tests|tools)/[^)#\s]+)",
+    return re.sub(rb"\]\(\.\./((?:benchmarks|formal|runtime|src|tests|tools)/[^)#\s]+)",
                   repository_link, (ROOT / name).read_bytes())
 
 
@@ -380,7 +384,7 @@ def main():
     for guide in (
         "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
-        "packages", "performance", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
+        "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "windows-store-0291", "windows-store-030",
     ):
         name = f"docs/{guide}.md"

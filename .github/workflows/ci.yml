@@ -418,18 +418,63 @@ jobs:
               --cpp-reader "$reader" --output "target/log-five-$reader.json"
           done
 
+  formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CSXX_REQUIRE_PROOF_TOOLS: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Z3 and verify the pinned Lean toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3 zstd
+          z3 -version
+          archive="$RUNNER_TEMP/lean-4.24.0-linux.tar.zst"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+            https://github.com/leanprover/lean4/releases/download/v4.24.0/lean-4.24.0-linux.tar.zst -o "$archive"
+          echo "b14f5e5159219dd1a1956c3b806813319f5e94ccd5bdfd56f54520609a5bb5ec  $archive" | sha256sum -c -
+          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
+          # Keep the host Clang on PATH for native builds.
+          mkdir -p "$RUNNER_TEMP/proof-bin"
+          ln -s "$RUNNER_TEMP/lean-4.24.0-linux/bin/lean" "$RUNNER_TEMP/proof-bin/lean"
+          echo "$RUNNER_TEMP/proof-bin" >> "$GITHUB_PATH"
+      - name: Check proof generation, diagnostics and Lean replay
+        run: |
+          lean --version
+          cargo test --locked --test proof
+          cargo test --locked --bin csxx proof::
+      - name: Audit runtime theorems and compare native observations
+        run: |
+          cargo build --release --locked
+          python3 -B tools/check_formal.py --compiler target/release/csxx
+      - name: Prove the arithmetic example with the release compiler
+        run: |
+          mkdir -p target/proof-evidence
+          target/release/csxx prove examples/VerifiedArithmetic --lean --deny-overflow --emit target/proof-evidence/arithmetic --timeout-ms 60000
+          target/release/csxx build examples/StoreApi --prove --release --lean --llvm --emit target/proof-evidence/store --timeout-ms 60000
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proof-evidence
+          path: target/proof-evidence/
+          if-no-files-found: error
+
   release-gate:
     if: always()
-    needs: [test, compatibility]
+    needs: [test, compatibility, formal]
     runs-on: ubuntu-24.04
     steps:
-      - name: Require all native, GC, concurrency, SDK and compatibility checks
+      - name: Require all native, GC, concurrency, SDK, compatibility and formal checks
         env:
           NATIVE: ${{ needs.test.result }}
           ORACLE: ${{ needs.compatibility.result }}
+          FORMAL: ${{ needs.formal.result }}
         run: |
           test "$NATIVE" = success
           test "$ORACLE" = success
+          test "$FORMAL" = success
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

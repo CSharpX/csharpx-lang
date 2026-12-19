@@ -179,6 +179,8 @@ def verify(root):
     verify_incremental(compiler, consumer)
     greeting = "Hello, CSharpX!\n"
     run("run", "examples/Hello", expected=greeting)
+    run("run", "examples/VerifiedArithmetic", "--release",
+        expected="Requested 11, accepted 8, counted 8.\n")
     run("run", "examples/Primes", "--release", expected="78498\n")
     verify_stock_ledger(run)
     verify_parcel_desk(root, consumer, run)

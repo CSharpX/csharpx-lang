@@ -6,6 +6,17 @@ using System.Threading.Channels;
 using System.Threading.Tasks;
 using CSharpX.Routing;
 
+// All paths, including rollback and an ambiguous commit failure, pass
+// through this gate. A reused result slot cannot leak a previous success.
+internal static class Receipt
+{
+    [Ensures(nameof(OnlyCommitted))]
+    internal static long Publish(bool committed, long result) => committed ? result : -2L;
+
+    private static bool OnlyCommitted(bool committed, long result, long reply) =>
+        (reply <= 0L || committed) && (committed ? reply == result : reply == -2L);
+}
+
 // Owned by the writer. On slow storage one shared flush can cost less
 // than two immediately consecutive commits, even with a short timer.
 internal sealed class CommitWindow
@@ -313,6 +324,7 @@ static class Notes
                     window.Waited(Stopwatch.GetTimestamp() - now, accepted);
                 }
                 int count = 1;
+                bool committed = false;
                 try
                 {
                     if (!db.IsOpen) OpenWorker(db);
@@ -339,6 +351,7 @@ static class Notes
                         }
                         long start = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
+                        committed = true;
                         window.Committed(start, Stopwatch.GetTimestamp(), count, changed);
                         if (maintenance != null && changed) commits++;
                     }
@@ -348,10 +361,10 @@ static class Notes
                     // A lost transaction or failed commit invalidates every
                     // pending result. Never replay ambiguous writes.
                     db.Close();
-                    for (int i = 0; i < count; i++) results[i] = -2;
+                    committed = false;
                 }
                 for (int i = 0; i < count; i++)
-                    if (!replies.TryWrite(results[i])) throw new InvalidOperationException("Writer reply unavailable.");
+                    if (!replies.TryWrite(Receipt.Publish(committed, results[i]))) throw new InvalidOperationException("Writer reply unavailable.");
                 // Coalesce work after acknowledging a durable group. A full
                 // channel already holds a request for the same database.
                 if (commits == 256)

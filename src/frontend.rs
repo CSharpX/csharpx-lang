@@ -223,31 +223,36 @@ impl<'a> Snapshot<'a> {
         }
         cache::trace("frontend", miss(), start);
         let program = self.analyze(mode)?;
-        let used = |name: &str| program.structs.iter().any(|s| s.name == name);
-        let features = tools::Runtime {
-            sqlite: used(stdlib::SQLITE_HANDLE),
-            postgres: used(stdlib::POSTGRES_HANDLE),
-            streams: used(stdlib::STREAM_HANDLE),
-            listener: used(stdlib::LISTENER),
-            http: used(stdlib::HTTP_CLIENT),
-            json: used(stdlib::JSON_ELEMENT),
-            tasks: program.tasks,
-            queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
-            channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
-        };
-        let ir = cache::measured("ir", || llvm::emit(&program, !release && !cfg!(windows)));
-        let header = native.then(|| native_abi::header(&program)).transpose()?;
-        let product = Product {
-            ir,
-            features,
-            header,
-        };
+        let product = lower_product(&program, release, native)?;
         cache::write("frontend", &key, &product);
         if !tests {
             cache::put("checked", &self.id, b"ok");
         }
         Ok(product)
     }
+}
+
+pub fn lower_product(program: &hir::Program, release: bool, native: bool) -> Result<Product> {
+    let used = |name: &str| program.structs.iter().any(|s| s.name == name);
+    let features = tools::Runtime {
+        sqlite: used(stdlib::SQLITE_HANDLE),
+        postgres: used(stdlib::POSTGRES_HANDLE),
+        streams: used(stdlib::STREAM_HANDLE),
+        listener: used(stdlib::LISTENER),
+        http: used(stdlib::HTTP_CLIENT),
+        json: used(stdlib::JSON_ELEMENT),
+        tasks: program.tasks,
+        queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
+        channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
+    };
+    let ir = cache::measured("ir", || llvm::emit(program, !release && !cfg!(windows)));
+    let header = native.then(|| native_abi::header(program)).transpose()?;
+    let product = Product {
+        ir,
+        features,
+        header,
+    };
+    Ok(product)
 }
 
 pub fn optimize(program: &mut hir::Program) {

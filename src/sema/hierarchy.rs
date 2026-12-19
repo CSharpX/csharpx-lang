@@ -13,6 +13,7 @@ fn same_params(a: &Method, b: &Method) -> bool {
 
 fn implicit_ctor(class: &Class) -> Method {
     Method {
+        contracts: vec![],
         is_async: false,
         loc: class.loc.clone(),
         name: "<ctor>".into(),

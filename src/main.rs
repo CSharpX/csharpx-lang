@@ -10,6 +10,7 @@ mod native_abi;
 mod packages;
 mod parser;
 mod project;
+mod proof;
 mod sema;
 mod split_views;
 mod stdlib;
@@ -70,6 +71,16 @@ enum Action {
     },
     /// Parse and type-check without invoking LLVM.
     Check(Input),
+    /// Prove all annotated scalar methods in a source file or project.
+    Prove {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        options: proof::Options,
+        /// Print a machine-readable success or failure report.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print source declarations and locations as JSON for editor tools.
     Symbols(Input),
     /// Print unoptimized LLVM IR to stdout.
@@ -88,6 +99,11 @@ enum Action {
     Build {
         #[command(flatten)]
         build: BuildArgs,
+        /// Require successful contract proofs before emitting native code.
+        #[arg(long)]
+        prove: bool,
+        #[command(flatten)]
+        checks: proof::Options,
         /// Write only the absolute executable path to stdout after a successful build.
         #[arg(long, conflicts_with = "json")]
         print_path: bool,
@@ -155,7 +171,10 @@ enum BuildMode {
     Report,
 }
 
-fn compile(options: BuildArgs, mode: BuildMode) -> Result<PathBuf> {
+fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) -> Result<PathBuf> {
+    if proof.is_some() {
+        cache::disable();
+    }
     let native = tools::BuildOptions {
         release: options.release,
         reserve_stdout: matches!(mode, BuildMode::Report),
@@ -172,11 +191,13 @@ fn compile(options: BuildArgs, mode: BuildMode) -> Result<PathBuf> {
     } else {
         sema::Mode::Application
     };
-    let product = Snapshot::load(&project)?.product(
-        mode,
-        options.release,
-        !project.native_sources.is_empty(),
-    )?;
+    let snapshot = Snapshot::load(&project)?;
+    let native_sources = !project.native_sources.is_empty();
+    let product = if let Some(checks) = proof {
+        proof::gate(&snapshot, mode, options.release, native_sources, checks)?
+    } else {
+        snapshot.product(mode, options.release, native_sources)?
+    };
     tools::build(
         &project,
         &product.ir,
@@ -273,14 +294,29 @@ fn execute() -> Result<ExitCode> {
                 .context("missing checked struct for ABI probe")?;
             println!("{}", native_abi::layout(layout)?);
         }
+        Action::Prove {
+            input,
+            options,
+            json,
+        } => {
+            cache::disable();
+            proof::run(input.path.as_deref(), options, json)?;
+        }
         Action::Build {
             build,
+            prove,
+            checks,
             print_path,
             json,
         } => {
+            anyhow::ensure!(
+                prove || !checks.requested(),
+                "proof options on build require --prove"
+            );
+            let gate = prove.then_some(&checks);
             if print_path || json {
                 let profile = tools::profile(build.release);
-                let path = compile(build, BuildMode::Report)?;
+                let path = compile(build, BuildMode::Report, gate)?;
                 let executable = path
                     .to_str()
                     .context("the executable path cannot be represented as UTF-8")?;
@@ -299,18 +335,18 @@ fn execute() -> Result<ExitCode> {
                     println!("{executable}");
                 }
             } else {
-                let path = compile(build, BuildMode::Application)?;
+                let path = compile(build, BuildMode::Application, gate)?;
                 eprintln!("Built {}", path.display());
             }
         }
         Action::Test(build) => {
-            let status = Command::new(compile(build, BuildMode::Tests)?)
+            let status = Command::new(compile(build, BuildMode::Tests, None)?)
                 .status()
                 .context("starting tests")?;
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
         Action::Run { build, args } => {
-            let status = Command::new(compile(build, BuildMode::Application)?)
+            let status = Command::new(compile(build, BuildMode::Application, None)?)
                 .args(args)
                 .status()
                 .context("starting executable")?;

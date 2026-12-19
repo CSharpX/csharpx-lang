@@ -258,7 +258,23 @@ pub enum Dispatch {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Contract {
+    pub loc: Loc,
+    pub kind: ContractKind,
+    pub predicate: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+    Invariant,
+    Decreases,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Method {
+    pub contracts: Vec<Contract>,
     pub is_async: bool,
     pub dispatch: Dispatch,
     pub base_args: Option<Vec<Expr>>,

@@ -150,6 +150,7 @@ pub fn check(
                 using_system: file.using_system,
                 using_io: file.using_io,
                 method: Method {
+                    contracts: vec![],
                     is_async: false,
                     loc: file.loc.clone(),
                     name: "<entry>".into(),

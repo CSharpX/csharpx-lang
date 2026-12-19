@@ -33,6 +33,7 @@ impl Reader<'_> {
             .transpose()?
             .unwrap_or_default();
         let invoke = Method {
+            contracts: vec![],
             is_async: false,
             dispatch: Dispatch::Normal,
             base_args: None,

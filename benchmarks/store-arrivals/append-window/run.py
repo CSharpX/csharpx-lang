@@ -39,11 +39,16 @@ def prepare(work, rate_window=False):
     return baseline, candidate
 
 
-def collect(work, compiler, smoke, rate_window=False):
-    a, b = prepare(work, rate_window)
+def collect(work, compiler, smoke, rate_window=False, burst_window=False):
+    if burst_window:
+        script = stage.HERE.parent / "burst-window/stage.py"
+        subprocess.run([sys.executable, "-B", script, work], check=True)
+        a, b = work / "A", work / "B"
+    else:
+        a, b = prepare(work, rate_window)
     # Report names and replay always use B for the selected candidate.
     arms = {"A": a, "B": b}
-    print(f"Candidate arm B uses policy {b.name}", flush=True)
+    print(f"Candidate arm B uses policy {'D' if burst_window else b.name}", flush=True)
     shared = ["--compiler", compiler, "--database-dir", work / "data"]
 
     def measure(root, script, path, *options):
@@ -92,9 +97,11 @@ if __name__ == "__main__":
     parser.add_argument("work", type=Path, help="New directory under an existing private test directory")
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--smoke", action="store_true")
-    parser.add_argument("--rate-window", action="store_true", help="Compare A with rate-sensitive policy C")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--rate-window", action="store_true", help="Compare A with rate-sensitive policy C")
+    policy.add_argument("--burst-window", action="store_true", help="Compare A with guarded burst policy D")
     args = parser.parse_args()
     if not args.smoke and sys.platform != "win32":
         parser.error("The fixed-arrival decision requires a Windows volume. Use --smoke on other hosts.")
     raise SystemExit(collect(args.work.resolve(), args.compiler.resolve(strict=True), args.smoke,
-                             args.rate_window))
+                             args.rate_window, args.burst_window))

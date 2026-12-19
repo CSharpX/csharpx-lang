@@ -86,6 +86,8 @@ class WriterProbeTests(unittest.TestCase):
             entry = (generated / "Program.csxx").read_text(encoding="utf-8")
             self.assertNotIn("--steady-wait", entry)
             self.assertIn("bool steadyWait = false;", entry)
+            self.assertNotIn("--burst-wait", entry)
+            self.assertIn("bool burstWait = false;", entry)
             self.assertIn("args.Length == 5 && !maintenance && !steadyWait", entry)
             self.assertIn('args[4] == "--passive-checkpoint"', entry)
 

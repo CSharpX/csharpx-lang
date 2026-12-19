@@ -716,3 +716,80 @@ fn four_order_producers_transfer_json_batches_and_balance_every_heap() {
         }
     }
 }
+
+#[test]
+fn pause_target_uses_per_heap_feedback_and_preserves_results() {
+    let (dir, exe) = build(
+        r#"using System;
+using System.Threading.Tasks;
+var jobs = new Task<int>[8];
+for (int i = 0; i < jobs.Length; i++) jobs[i] = Work.Run(i);
+var result = await Task.WhenAll(jobs);
+int total = 0;
+foreach (int n in result) total += n;
+Console.WriteLine(total);
+static class Work {
+    public static async Task<int> Run(int seed) {
+        int sum = seed;
+        for (int i = 0; i < 192; i++) {
+            byte[] scratch = new byte[16384];
+            scratch[0] = (byte)i;
+            if (i == 70) await Task.Delay(1);
+            sum += scratch[0];
+        }
+        return sum;
+    }
+}
+"#,
+    );
+    for (workers, start, stress) in [(1, 0, 0), (4, 1, 0), (4, 1, 1)] {
+        let path = dir.path().join(format!("events-{workers}-{stress}.json"));
+        let result = probe(&exe)
+            .env("CSXX_GC_TARGET_US", "50")
+            .env("CSXX_GC_PROFILE", &path)
+            .env("CSXX_PARALLEL_START", start.to_string())
+            .env("CSXX_GC_STRESS", stress.to_string())
+            .env("CSXX_WORKERS", workers.to_string())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "146716");
+        let json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let heaps = verify(&json);
+        let mut budgets = vec![1048576_u64; heaps.len()];
+        let mut count = 0;
+        for event in json["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "collection")
+        {
+            let b = &mut budgets[n(event, "heap_id") as usize];
+            let elapsed = n(event, "pause_ns");
+            if stress == 0 && elapsed != 0 {
+                if elapsed > 50000 {
+                    *b = (*b / 2).max(65536);
+                } else if elapsed < 25000 {
+                    *b = (*b * 2).min(1048576);
+                }
+            }
+            let live = n(event, "live_after_gc");
+            assert_eq!(n(event, "next_budget_bytes"), *b);
+            assert_eq!(n(event, "next_threshold_bytes"), live + live.max(*b));
+            count += 1;
+        }
+        assert!(count >= 16);
+    }
+    for (key, bad) in [
+        ("CSXX_GC_TARGET_US", "-1"),
+        ("CSXX_GC_TARGET_US", "1000001"),
+        ("CSXX_PARALLEL_START", "2"),
+    ] {
+        let out = probe(&exe).env(key, bad).output().unwrap();
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(key),
+            "{out:?}"
+        );
+    }
+}

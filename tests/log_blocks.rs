@@ -112,6 +112,18 @@ fn malformed_records_do_not_print_partial_aggregates(program: &str) {
             );
         }
     }
+    // A later reader can fail first. The earliest invalid record must win.
+    let input = (1..=800)
+        .map(|i| match i {
+            127 => "/bad\tX\t1\t2\n".to_string(),
+            650 => "/bad\t200\t-1\t2\n".to_string(),
+            _ => format!("/ok/{i}\t200\t1\t2\n"),
+        })
+        .collect::<String>();
+    let output = run(&app, input.as_bytes(), 17, false, true);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"Line 127: expected digits in field 2\n");
     let too_long = run(&app, &vec![b'x'; 1 << 20], 4096, false, false);
     assert_eq!(too_long.status.code(), Some(2));
     assert_eq!(too_long.stderr, b"Line 1: record too long\n");
@@ -139,10 +151,11 @@ fn checked_span_parser() {
 #[test]
 fn vector_and_partitioned_parsers() {
     // Compile exactly the benchmark classes in an isolated directory.
-    // Combining the files lets both variants reuse the single-file harness.
+    // Combining the files lets all variants reuse the single-file harness.
     for program in [
         include_str!("../benchmarks/workload-vector/Single/Program.csxx"),
         include_str!("../benchmarks/workload-vector/Parallel/Program.csxx"),
+        include_str!("../benchmarks/workload-vector/Balanced/Program.csxx"),
     ] {
         let library = include_str!("../benchmarks/workload-vector/Library/RequestLog.csxx");
         let (_, types) = library

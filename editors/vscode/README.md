@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.32.0.vsix
+code --install-extension target/sdk/csharpx-0.33.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.32 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.33 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.

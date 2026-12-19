@@ -189,6 +189,7 @@ jobs:
           "${sync_probe[@]}" --verify target/store-sync-counts.json
           "$python" -B benchmarks/test_store_paired_arrivals.py
           "$python" -B benchmarks/store-arrivals/append-window/test_stage.py --compiler "$compiler"
+          "$python" -B benchmarks/store-arrivals/burst-window/test_stage.py --compiler "$compiler"
           "$python" -B benchmarks/test_store_volume_overlap.py
           "$python" -B benchmarks/store-arrivals/wal-window/test_probe.py --compiler "$compiler"
           "$python" -B benchmarks/store-arrivals/checkpoint-window/test_stage.py --compiler "$compiler"
@@ -351,6 +352,7 @@ jobs:
           python=python3
           compiler=target/release/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/release/csxx.exe; fi
+          "$python" -B benchmarks/gc_pause.py --compiler "$compiler" --smoke --output target/gc-pause.json
           "$python" -B benchmarks/incremental-build/test_build.py
           "$python" -B benchmarks/incremental-build/measure.py --compiler "$compiler" --smoke --output target/build-smoke.json
       - name: Verify installers and first run with a clean user profile
@@ -367,6 +369,7 @@ jobs:
           python3 site/check.py --compiler target/release/csxx
           python3 benchmarks/log_ab.py --compiler target/release/csxx --rows 2048 --warmups 1 --rounds 2 --output target/log-smoke.json
           python3 -B benchmarks/log_native.py --compiler target/release/csxx --rows 2048 --warmups 1 --output target/log-native.json
+          python3 -B benchmarks/log_native.py --multicore --compiler target/release/csxx --rows 2048 --warmups 1 --output target/log-multicore.json
           # Exercise fixture generation, CRC rejection, measurements and profile checks.
           # The same compiler on both sides makes this a harness check only.
           python3 benchmarks/frame_views.py --baseline target/release/csxx --compiler target/release/csxx --headers 2048 --warmups 1 --rounds 2 --output target/frame-smoke.json

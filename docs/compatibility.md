@@ -1,4 +1,4 @@
-# C# source compatibility in CSharpX 0.32 development
+# C# source compatibility in CSharpX 0.33 development
 
 CSharpX follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,

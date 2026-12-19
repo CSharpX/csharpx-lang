@@ -183,6 +183,15 @@ fn advance(e: &Expr, index: usize, step: &str) -> bool {
     }
 }
 
+pub(crate) fn slice_helper(f: &Function) -> bool {
+    f.source.as_ref().is_some_and(|(name, _)| {
+        matches!(
+            name.as_str(),
+            "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
+        )
+    })
+}
+
 impl Facts {
     pub(crate) fn slots(&self) -> impl Iterator<Item = usize> + '_ {
         self.slots
@@ -256,15 +265,13 @@ impl Facts {
 
     pub(crate) fn inline(&self, f: &Function) -> bool {
         self.small_scanner
+            || slice_helper(f)
             || f.source.as_ref().is_some_and(|(name, loc)| {
-                matches!(
-                    name.as_str(),
-                    "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
-                ) || (loc.file == std::path::Path::new("stdlib/Dictionary.csxx")
+                loc.file == std::path::Path::new("stdlib/Dictionary.csxx")
                     && matches!(
                         name.rsplit('.').next(),
                         Some("TryGetValue" | "ContainsKey" | "Find" | "GetItem")
-                    ))
+                    )
             })
     }
 

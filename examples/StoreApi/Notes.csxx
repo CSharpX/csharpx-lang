@@ -17,6 +17,72 @@ internal static class Receipt
         (reply <= 0L || committed) && (committed ? reply == result : reply == -2L);
 }
 
+// Keep the decision separate from clocks and queue access. Each candidate
+// delay runs before BEGIN and only after the usual delay was declined.
+internal static class BurstGate
+{
+    internal static bool Admit(bool enabled, bool append, bool recent, bool cooling, int samples, int warm, int ready)
+        => enabled && append && recent && !cooling && samples == 16 &&
+            warm >= 12 && warm <= samples && ready >= 3 && ready <= 5;
+}
+
+internal sealed class BurstWindow
+{
+    private int mask;
+    private int samples;
+    private int warm;
+    private long epoch;
+    private int writes;
+    private bool active;
+    private long recentUntil;
+
+    internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now, bool append, bool cooling)
+    {
+        int ready = 1 + commands.Count / 3;
+        if (!BurstGate.Admit(ready < capacity, append, active && now < recentUntil,
+            cooling, samples, warm, ready)) return false;
+        // Only the head is visible without taking ownership of another command.
+        return commands.TryPeek(out var next) && next == null;
+    }
+
+    // Only successful append-only batches qualify. Discard the observation
+    // interval after a stall, a saturated batch, a conditional write or a
+    // failed member, including a savepoint failure inside a committed group.
+    internal void Observe(bool success, long start, long end, int count)
+    {
+        long elapsed = end - epoch;
+        long cost = end - start;
+        if (!success || count >= 12 || cost >= Stopwatch.Frequency / 20 ||
+            epoch == 0 || elapsed >= Stopwatch.Frequency / 10)
+        {
+            mask = 0;
+            samples = 0;
+            warm = 0;
+            writes = 0;
+            active = false;
+            recentUntil = 0;
+            epoch = success && count < 12 && cost < Stopwatch.Frequency / 20 ? end : 0;
+            return;
+        }
+        writes += count;
+        if (elapsed >= Stopwatch.Frequency / 25)
+        {
+            active = writes * Stopwatch.Frequency >= 900 * elapsed;
+            epoch = end;
+            writes = 0;
+        }
+        recentUntil = count > 1 ? end + Stopwatch.Frequency / 20 : 0;
+        if (samples < 16) samples++;
+        if ((mask & 0x8000) != 0) warm--;
+        mask = (mask << 1) & 0xffff;
+        if (cost >= 2 * Stopwatch.Frequency / 1000)
+        {
+            mask |= 1;
+            warm++;
+        }
+    }
+}
+
 // Owned by the writer. On slow storage one shared flush can cost less
 // than two immediately consecutive commits, even with a short timer.
 internal sealed class CommitWindow
@@ -34,6 +100,8 @@ internal sealed class CommitWindow
     {
         requireSteadyWindow = steadyWait;
     }
+
+    internal bool Cooling(long now) => cooldown > 0 || now < saturatedUntil;
 
     internal bool ShouldWait(ChannelReader<string> commands, int capacity, long now)
     {
@@ -298,14 +366,18 @@ static class Notes
         }
     }
 
-    public static async Task ProcessAsync(string path, ChannelReader<string> commands,
+    public static Task ProcessAsync(string path, ChannelReader<string> commands,
         ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait)
+        => ProcessAsync(path, commands, replies, passiveCheckpoint, steadyWait, false);
+
+    public static async Task ProcessAsync(string path, ChannelReader<string> commands,
+        ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait, bool burstWait)
     {
         Task maintenance = null;
         Channel<int> requests = null;
         try
         {
-            if (passiveCheckpoint && steadyWait)
+            if ((passiveCheckpoint && steadyWait) || (burstWait && (passiveCheckpoint || steadyWait)))
                 throw new ArgumentException("Use only one experimental writer policy.");
             if (passiveCheckpoint)
             {
@@ -322,6 +394,7 @@ static class Notes
             db.CacheStatements = true;
             var results = new long[16];
             var window = new CommitWindow(steadyWait);
+            BurstWindow burst = burstWait ? new BurstWindow() : null;
             while (true)
             {
                 if (!commands.TryRead(out var id))
@@ -335,6 +408,8 @@ static class Notes
                 // optional timer never holds a transaction or consumes a
                 // second command before the first statement succeeds.
                 long now = Stopwatch.GetTimestamp();
+                bool cooling = burstWait && window.Cooling(now);
+                bool inserts = id == null;
                 if (window.ShouldWait(commands, results.Length, now))
                 {
                     bool accepted = true;
@@ -342,8 +417,18 @@ static class Notes
                     catch (InvalidOperationException error) { accepted = false; }
                     window.Waited(Stopwatch.GetTimestamp() - now, accepted);
                 }
+                else if (burst != null && burst.ShouldWait(commands, results.Length, now, inserts, cooling))
+                {
+                    bool accepted = true;
+                    try { await Task.Delay(1); }
+                    catch (InvalidOperationException error) { accepted = false; }
+                    long elapsed = Stopwatch.GetTimestamp() - now;
+                    window.Waited(elapsed, accepted);
+                }
                 int count = 1;
                 bool committed = false;
+                long commitStart = 0;
+                long commitEnd = 0;
                 try
                 {
                     if (!db.IsOpen) OpenWorker(db);
@@ -366,12 +451,18 @@ static class Notes
                             commands.TryRead(out version);
                             count++;
                             results[count - 1] = IsolatedChange(db, id, text, version);
+                            if (id != null || results[count - 1] <= 0) inserts = false;
                             if (results[count - 1] > 0) changed = true;
                         }
                         long start = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
                         committed = true;
                         window.Committed(start, Stopwatch.GetTimestamp(), count, changed);
+                        if (burst != null)
+                        {
+                            commitStart = start;
+                            commitEnd = Stopwatch.GetTimestamp();
+                        }
                         if (maintenance != null && changed) commits++;
                     }
                 }
@@ -384,6 +475,7 @@ static class Notes
                 }
                 for (int i = 0; i < count; i++)
                     if (!replies.TryWrite(Receipt.Publish(committed, results[i]))) throw new InvalidOperationException("Writer reply unavailable.");
+                if (burst != null) burst.Observe(committed && inserts && results[0] > 0, commitStart, commitEnd, count);
                 // Coalesce work after acknowledging a durable group. A full
                 // channel already holds a request for the same database.
                 if (commits == 256)

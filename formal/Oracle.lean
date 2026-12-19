@@ -1,4 +1,6 @@
 import ByteView
+import FastSlice
+import BurstGate
 import ScalarSpan
 import Dictionary
 import Collector
@@ -19,6 +21,9 @@ private def ranges : IO Unit := do
   for s in edges do
     let ok := s.toUInt32 < v.count.toUInt32
     emit s!"index {s}" (if ok then toString (v.start + s + 1) else "bounds")
+    let tail := slice v s (v.count - s)
+    let first := if tail.count = 0 then 0 else tail.start + 1
+    emit s!"tail {s}" (if fits v s tail.count then s!"{tail.count} {first}" else "range")
     for n in edges do
       let sub := slice v s n
       let first := if sub.count = 0 then 0 else sub.start + 1
@@ -130,6 +135,24 @@ private def probes : IO Unit := do
         let found := if stop < count then toString stop else "-1"
         emit s!"probe {count} {start} {stop}" s!"{stop} {found}"
 
+private def workers : IO Unit := do
+  -- Bit i requests an exception in iteration i. A later successful
+  -- iteration must see a cleared pending slot, even after suspension.
+  for mask in [:32] do
+    let mut result := 0
+    for i in [:5] do
+      result := result * 10 + (if mask.testBit i then 9 else i + 1)
+    emit s!"tls {mask}" s!"{result} {result}"
+
+private def gates : IO Unit := do
+  for flags in [:16] do
+    for samples in [Int32.minValue, 15, 16, 17, Int32.maxValue] do
+      for warm in ([11, 12, 15, 16, 17] : List Int32) do
+        for ready in ([2, 3, 4, 5, 6] : List Int32) do
+          let input : BurstGate.Input := ⟨flags.testBit 0, flags.testBit 1, flags.testBit 2,
+            flags.testBit 3, samples, warm, ready⟩
+          emit s!"gate {flags} {samples} {warm} {ready}" (toString (BurstGate.admit input).toNat)
+
 def main : IO Unit := do
   CSharpX.TaskState.emitCases
   ranges
@@ -141,6 +164,8 @@ def main : IO Unit := do
   typedCopies 8
   maps
   probes
+  workers
+  gates
   let words : List Int32 := [Int32.minValue, -2147483647, -1073741824, -256, -2, -1, 0, 1,
     255, 1073741824, Int32.maxValue]
   for x in words do

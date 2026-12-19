@@ -115,8 +115,8 @@ for (int i = 0; i < 12; i++)
 # Keep paired trials tied to the exact writer variants, including the
 # pre-transaction wait, rollback paths, savepoints and post-COMMIT replies.
 POLICIES = (
-    ("B", APPEND_CASES, "61e053e6d0b84189b215e8795e3ee9f8a922f71af918a2e253ae14fae988a0e8"),
-    ("C", RATE_CASES, "05c118d0491ad5116f949742e52d3a261805bf213c8c74612ce382c3d956bfd1"),
+    ("B", APPEND_CASES, "95db0e9eb16586ff6b44ae7c934a6ef1ef80ca1429cb317e922eb6f1499183b1"),
+    ("C", RATE_CASES, "42b6aaa7c716f01bb5c305515f87680c4208da2ed0fba1761f3cab30b150ddc4"),
 )
 
 

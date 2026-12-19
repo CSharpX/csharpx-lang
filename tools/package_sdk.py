@@ -454,8 +454,8 @@ def main():
                 + xxhash.read_text(encoding="utf-8"))
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
+        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

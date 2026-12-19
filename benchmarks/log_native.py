@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parent
 def build(directory, opts):
     env = workload.environment()
     env["CSXX_WORKERS"] = "8"
-    for key in ("CSXX_SPLIT_VIEWS", "CSXX_ARRAY_BOUNDS", "CSXX_INLINE"):
+    for key in ("CSXX_SPLIT_VIEWS", "CSXX_ARRAY_BOUNDS", "CSXX_INLINE",
+                "CSXX_GC_TARGET_US", "CSXX_PARALLEL_START"):
         env.pop(key, None)
     binaries, records, arguments = {}, {}, {}
 
@@ -31,7 +32,7 @@ def build(directory, opts):
         rust = source.suffix == ".rs"
         ir = None
         dependencies = []
-        if name == "rust_parallel":
+        if name in ("rust_parallel", "rust_balanced"):
             dependencies = [ROOT / "workload-span/block.rs"]
         if rust:
             flags = ["--edition=2024", "-C", "opt-level=2"]
@@ -39,7 +40,7 @@ def build(directory, opts):
         else:
             tmp = directory / (name + "-source")
             tmp.mkdir()
-            project = source.parent.name in ("Parallel", "Single")
+            project = source.parent.name in ("Parallel", "Single", "Balanced")
             stem = source.parent.name if project else "Program"
             if project:
                 root = ROOT / "workload-vector"
@@ -72,7 +73,7 @@ def build(directory, opts):
         workload.finish_binary(exe, command)
         exe.chmod(0o755)
         binaries[name] = exe
-        file_input = source.name in ("block.rs", "parallel.rs") or (not rust and source.parent.name != "workload")
+        file_input = source.name in ("block.rs", "parallel.rs", "balanced.rs") or (not rust and source.parent.name != "workload")
         arguments[name] = [str(directory / "input.tsv")] if file_input else []
         records[name] = dict(source=str(source.relative_to(ROOT)), flags=flags,
                              source_sha256=log_ab.digest(source), binary_sha256=log_ab.digest(exe),
@@ -80,11 +81,30 @@ def build(directory, opts):
                              compiler=log_ab.version(compiler, "--version"),
                              array_bounds=None if rust or name.startswith("previous_") else bounds,
                              inline=None if rust or name.startswith("previous_") else inline,
-                             partitions=8 if name in ("parallel", "rust_parallel") else 1,
+                             partitions=8 if source.name in ("parallel.rs", "balanced.rs") or
+                             source.parent.name in ("Balanced", "Parallel") else 1,
                              dependencies={str(p.relative_to(ROOT)): log_ab.digest(p) for p in dependencies})
         if ir is not None:
             records[name]["ir_sha256"] = log_ab.digest(ir)
             records[name]["compiler_sha256"] = log_ab.digest(compiler)
+
+    if opts.multicore:
+        fixed = "workload-vector/Parallel/Program.csxx"
+        add("parallel", fixed, opts.compiler)
+        binaries["serial_start"] = binaries["parallel"]
+        arguments["serial_start"] = arguments["parallel"]
+        records["serial_start"] = dict(records["parallel"], parallel_start=0)
+        add("no_worker_inline", fixed, opts.compiler, inline=False)
+        add("balanced", "workload-vector/Balanced/Program.csxx", opts.compiler)
+        add("rust_parallel", "workload-vector/parallel.rs", "rustc")
+        add("rust_balanced", "workload-vector/balanced.rs", "rustc")
+        if opts.baseline:
+            add("previous_parallel", fixed, opts.baseline)
+        for name, record in records.items():
+            record["chunks"] = 64 if name.endswith("balanced") else 8
+            if not name.startswith(("rust", "previous_")):
+                record.setdefault("parallel_start", 1)
+        return binaries, records, arguments, env
 
     add("text", "workload/Program.csxx", opts.compiler)
     add("block", "workload-block/Program.csxx", opts.compiler)
@@ -118,23 +138,25 @@ def measure(directory, opts):
         raise ValueError("Request log fixture drift")
     samples = []
     names = list(programs)
+    settings = {name: dict(env, CSXX_PARALLEL_START=str(build["parallel_start"]))
+                if "parallel_start" in build else env for name, build in builds.items()}
     rounds = opts.groups * len(names) * 2
     for r in range(-opts.warmups, rounds):
         modes = ("empty", "workload") if r % 2 else ("workload", "empty")
         for mode in modes:
             for pos, name in enumerate(order(names, r)):
-                sample = workload.sample(programs[name], mode, data, expected, env, args[name], cpu=True)
+                sample = workload.sample(programs[name], mode, data, expected, settings[name], args[name], cpu=True)
                 samples.append(dict(phase="warmup" if r < 0 else "measured", round=r + 1,
                                     position=pos + 1, mode=mode, program=name, **sample))
     summary, profiles, elapsed = {}, {}, {}
     for name, program in programs.items():
         if not name.startswith("rust"):
-            profiles[name] = log_ab.profile(directory, name, program, args[name], data, expected, env, opts.rows)
+            profiles[name] = log_ab.profile(directory, name, program, args[name], data, expected, settings[name], opts.rows)
         elapsed[name] = [s["elapsed_ns"] for s in samples if s["program"] == name
                          and s["mode"] == "workload" and s["phase"] == "measured"]
         summary[name] = workload.summarize(samples, name, info)
         print(name, f"{median(elapsed[name])/1e6:.3f} ms", flush=True)
-    if (profiles["block"]["workload"]["totals"]["alloc_count"] !=
+    if "block" in profiles and (profiles["block"]["workload"]["totals"]["alloc_count"] !=
             profiles["block_control"]["workload"]["totals"]["alloc_count"]):
         raise ValueError("bounds optimization changed the managed allocation count")
     pairs = {f"{a}_to_{b}": log_ab.paired(elapsed[a], elapsed[b])
@@ -144,9 +166,13 @@ def measure(directory, opts):
                           ("rust_block", "block"), ("rust_block", "span"),
                           ("no_inline", "block"), ("rust_block", "vector"),
                           ("block", "vector"), ("previous_block", "vector"),
-                          ("vector", "parallel"), ("rust_parallel", "parallel"))
-             if a in programs}
-    return dict(schema_version=1, case="log-v1-native", workers=8, host=log_ab.host(), rows=info, rounds=rounds,
+                          ("vector", "parallel"), ("rust_parallel", "parallel"),
+                          ("previous_parallel", "parallel"), ("parallel", "balanced"),
+                          ("rust_balanced", "balanced"), ("no_worker_inline", "parallel"),
+                          ("serial_start", "parallel"))
+             if a in programs and b in programs}
+    return dict(schema_version=1, case="log-v1-multicore" if opts.multicore else "log-v1-native",
+                workers=8, host=log_ab.host(), rows=info, rounds=rounds,
                 warmups=opts.warmups, python=platform.python_version(),
                 clang=log_ab.version(env.get("CSXX_CLANG", "clang"), "--version"),
                 drivers={p: log_ab.digest(ROOT / p) for p in ("log_native.py", "log_ab.py", "workload.py")},
@@ -158,6 +184,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=log_ab.compiler_path, default="csxx")
     parser.add_argument("--baseline", type=log_ab.compiler_path)
+    parser.add_argument("--multicore", action="store_true",
+                        help="compare eight fixed partitions with 64 dynamically claimed ranges")
     parser.add_argument("--rows", type=int, choices=sorted(log_ab.FIXTURES), default=1000000)
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--groups", type=int, default=1)

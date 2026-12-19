@@ -154,8 +154,36 @@ The experimental policy requires 16 consecutive changed commits of at
 least 3 ms each to enable waiting. Waiting remains eligible with 12 to
 15 slow commits in the rolling window. Dropping below 12 disables it
 until another full slow window. All existing queue, cooldown and saturation
-checks still apply. This switch is mutually exclusive with
-`--passive-checkpoint`. It cannot shorten a flush already in progress.
+checks still apply. Choose at most one of `--steady-wait`, `--burst-wait`
+and `--passive-checkpoint`. No switch can shorten a flush already in progress.
+
+### Experimental insert bursts
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8091 0 64 --burst-wait
+```
+
+This opt-in policy keeps the usual 2 ms rule. When that rule declines,
+the writer may request **one 1 ms timer before BEGIN**. It requires all
+of the following conditions.
+
+* Three to five complete commands are ready, including the current one.
+  Both the current and the next ID indicate inserts. The writer only
+  peeks at the next ID. A conditional change farther back can still wait.
+* A completed observation interval of at least 40 ms and less than
+  100 ms reached 900 committed inserts per second. The most recent
+  group had multiple members and ended less than 50 ms ago.
+* At least 12 of the last 16 eligible commits took 2 ms or longer.
+  The regular cooldown and saturation checks permit a delay.
+
+A failed member, an update or delete, a commit taking at least 50 ms,
+a batch of at least 12 commands or an observation interval reaching
+100 ms clears the burst history. The usual timer rule remains independent.
+Both rules share the 64-group cooldown after timer rejection or a wait
+of at least 4 ms. The writer never combines the two delays. The timer
+can resume late. Commit, reply and checkpoint ordering stay unchanged.
+See the [evaluation protocol](../../docs/latency.md#testing-guarded-insert-bursts-in-033)
+before drawing conclusions about Windows write latency.
 
 ### Transaction outcomes
 

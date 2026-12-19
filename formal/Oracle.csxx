@@ -42,6 +42,12 @@ static class Oracle
                     int first = part.Length == 0 ? 0 : (int)part[0];
                     Console.WriteLine(part.Length + " " + first);
                 }
+                else if (row[0] == "tail")
+                {
+                    ReadOnlySpan<byte> tail = inner.Slice(start);
+                    int first = tail.Length == 0 ? 0 : (int)tail[0];
+                    Console.WriteLine(tail.Length + " " + first);
+                }
                 else
                 {
                     int dest = int.Parse(row[2]);
@@ -173,6 +179,41 @@ static class Oracle
         Console.WriteLine(x + " " + y + " " + ints.Count + " " + text.Count);
     }
 
+    // This ordinary callee also runs inside a coroutine. Its caller in
+    // the synchronous worker can reuse TLS addresses, but not their values.
+    private static int Sample(int[] values, int mask, int i)
+    {
+        if ((mask & (1 << i)) != 0) throw new InvalidOperationException("sample");
+        return values[i];
+    }
+
+    private static int Synchronous(int mask)
+    {
+        int result = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            int[] values = [1, 2, 3, 4, 5];
+            result *= 10;
+            try { result += Sample(values, mask, i); }
+            catch (InvalidOperationException error) { result += 9; }
+        }
+        return result;
+    }
+
+    private static async Task<int> Resumable(int mask)
+    {
+        int result = 0;
+        for (int i = 0; i < 5; i++)
+        {
+            int[] values = [1, 2, 3, 4, 5];
+            if (i == 2) await Task.Delay(1);
+            result *= 10;
+            try { result += Sample(values, mask, i); }
+            catch (InvalidOperationException error) { result += 9; }
+        }
+        return result;
+    }
+
     public static void Queues()
     {
         var cancel = new CancellationTokenSource();
@@ -183,7 +224,14 @@ static class Oracle
         {
             string[] row = Console.ReadLine().Split(" ");
             if (row[0] == "end") return;
-            if (row[0] == "probe")
+            if (row[0] == "tls")
+            {
+                int mask = int.Parse(row[1]);
+                var sync = Task.Run(() => Synchronous(mask));
+                var resume = Resumable(mask);
+                Console.WriteLine(sync.Result + " " + resume.Result);
+            }
+            else if (row[0] == "probe")
             {
                 Probe(int.Parse(row[1]), int.Parse(row[2]), int.Parse(row[3]));
             }

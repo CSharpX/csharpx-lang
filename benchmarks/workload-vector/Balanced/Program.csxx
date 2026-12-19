@@ -1,0 +1,109 @@
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Collections.Generic;
+
+if (args.Length == 1 && args[0] == "--empty") return 0;
+bool copyRoute = args.Length > 1 && args[args.Length - 1] == "--copy-route";
+int argc = copyRoute ? args.Length - 1 : args.Length;
+int size = 16384;
+if (argc < 1 || argc > 2 || (argc == 2 && !int.TryParse(args[1], out size)) ||
+    size < 1 || size > 1048576)
+{
+    Console.Error.WriteLine("Usage: Program INPUT_PATH [block-size] [--copy-route]");
+    return 1;
+}
+
+try
+{
+    using var stream = File.OpenRead(args[0]);
+    long length = stream.Length;
+    long[] counts = new long[64];
+    var jobs = Partitions.Start(args[0], length, size, copyRoute, counts);
+    var parts = await Task.WhenAll(jobs);
+    // Chunks complete out of order. Every earlier chunk was claimed
+    // before the first failed one. Join all readers before counting rows.
+    var first = parts[0];
+    foreach (var part in parts)
+        if (part.Failure < first.Failure) first = part;
+    if (first.Failure < counts.Length)
+    {
+        long line = 1;
+        for (int j = 0; j <= first.Failure; j++) line += counts[j];
+        Console.Error.WriteLine($"Line {line}: {first.Table.Error}");
+        return 2;
+    }
+    var combined = new Dictionary<string, Totals>();
+    foreach (var part in parts) part.Table.MergeInto(combined);
+    foreach (var entry in combined) entry.Value.Print(entry.Key);
+    return 0;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 1;
+}
+
+sealed class Reader
+{
+    public int Failure;
+    public RequestLog Table;
+}
+
+static class Partitions
+{
+    // Files must stay immutable. A cut is the first line start at or
+    // after its nominal byte offset. Coincident cuts produce empty jobs.
+    private static long Cut(Stream input, long at, byte[] scratch)
+    {
+        if (at == 0 || at >= input.Length) return at;
+        input.Position = at - 1;
+        while (input.Position < input.Length)
+        {
+            int n = input.Read(scratch, 0, scratch.Length);
+            if (n == 0) throw new IOException("Input shortened during partitioning");
+            int hit = scratch.AsSpan(0, n).IndexOf((byte)10);
+            if (hit >= 0) return input.Position - n + hit + 1;
+        }
+        return input.Length;
+    }
+
+    public static Task<Reader>[] Start(string path, long length, int size, bool copy, long[] counts)
+    {
+        var jobs = new Task<Reader>[8];
+        int next = -1;
+        for (int worker = 0; worker < jobs.Length; worker++)
+        {
+            jobs[worker] = Task.Run(() => {
+                using var file = File.OpenRead(path);
+                var scratch = new byte[4096];
+                var reader = new Reader();
+                reader.Failure = counts.Length;
+                var log = new RequestLog(copy);
+                reader.Table = log;
+                long width = length / counts.Length;
+                while (true)
+                {
+                    int i = Interlocked.Increment(ref next);
+                    if (i >= counts.Length) break;
+                    long lo = Cut(file, width * i, scratch);
+                    long hi = i + 1 == counts.Length ? length : Cut(file, width * (i + 1), scratch);
+                    if (hi == lo) continue;
+                    file.Position = lo;
+                    long before = log.Line;
+                    try { log.Read(file, size, hi - lo); }
+                    catch (FormatException error)
+                    {
+                        reader.Failure = i;
+                        log.Error = error.Message;
+                    }
+                    counts[i] = log.Line - before;
+                    if (log.Error != null) break;
+                }
+                return reader;
+            });
+        }
+        return jobs;
+    }
+}

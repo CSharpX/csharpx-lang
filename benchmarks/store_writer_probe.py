@@ -85,7 +85,6 @@ def instrument(source):
                 long begin = 0;
                 long sql = 0;
                 long commit = 0;
-                long commitEnd = 0;
                 int timer = 0;
                 if (window.ShouldWait(commands, results.Length, now, out var ready, out var reason))
                 {
@@ -105,6 +104,7 @@ def instrument(source):
                         commitEnd = Stopwatch.GetTimestamp();
                         committed = true;
                         window.Committed(commit, commitEnd, count, changed);"""),
+        ("commitStart = start;", "commitStart = commit;"),
         ("for (int i = 0; i < count; i++)\n                    if (!replies.TryWrite(Receipt.Publish(committed, results[i])))",
          """long replyStart = Stopwatch.GetTimestamp();
                 for (int i = 0; i < count; i++)
@@ -128,11 +128,13 @@ def prepare(work, trace_storage=False):
         if path.name == "Notes.csxx":
             code = instrument(code)
         elif path.name == "Program.csxx":
-            # The experimental policy can retain state from before a ring
-            # wrap. Reject it at startup instead of mislabeling its skips.
+            # The experimental policies can retain state from before a ring
+            # wrap. Reject them at startup instead of mislabeling their skips.
             code = replace(code, 'bool steadyWait = args.Length == 5 && args[4] == "--steady-wait";',
                            "bool steadyWait = false;")
-            code = replace(code, "--passive-checkpoint|--steady-wait", "--passive-checkpoint")
+            code = replace(code, 'bool burstWait = args.Length == 5 && args[4] == "--burst-wait";',
+                           "bool burstWait = false;")
+            code = replace(code, "--passive-checkpoint|--steady-wait|--burst-wait", "--passive-checkpoint")
             code = replace(code, "using System;", "using System;\nusing System.Diagnostics;")
             code = replace(code, "await processing;\n    return 0;",
                            "await processing;\n    return WriterProbe.WriterFinish(Stopwatch.Frequency);")

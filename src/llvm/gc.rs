@@ -30,13 +30,29 @@ impl Effects {
     }
 }
 
-fn expressions(items: &[Expr], calls: &[Effects]) -> Effects {
+// Collect the direct call graph on the first effects pass. Async arguments
+// run in the caller, but a spawned body begins a new native stack.
+struct Calls<'a> {
+    effects: &'a [Effects],
+    record: Option<(&'a mut Vec<usize>, &'a mut Vec<usize>)>,
+}
+
+impl Calls<'_> {
+    fn direct(&mut self, id: usize) -> Effects {
+        if let Some((out, _)) = &mut self.record {
+            out.push(id);
+        }
+        self.effects[id]
+    }
+}
+
+fn expressions(items: &[Expr], calls: &mut Calls<'_>) -> Effects {
     items.iter().fold(Effects::default(), |all, e| {
         all.combine(expression(e, calls))
     })
 }
 
-fn expression(e: &Expr, calls: &[Effects]) -> Effects {
+fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
     use crate::hir::Builtin as Op;
     use ExprKind::*;
     let mut effects = match &e.kind {
@@ -63,7 +79,7 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
         } => {
             let mut effects = expressions(args, calls);
             if let Some(id) = constructor {
-                effects = effects.combine(calls[*id]);
+                effects = effects.combine(calls.direct(*id));
             }
             fields.iter().fold(effects, |all, (_, value)| {
                 all.combine(expression(value, calls))
@@ -74,14 +90,16 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             .fold(expression(base, calls), |all, (_, value)| {
                 all.combine(expression(value, calls))
             }),
-        InstanceCall(id, receiver, args) => calls[*id]
+        InstanceCall(id, receiver, args) => calls
+            .direct(*id)
             .combine(expression(receiver, calls))
             .combine(expressions(args, calls)),
         CollectionInit(object, items) => {
             return items
                 .iter()
                 .fold(expression(object, calls), |all, (id, args)| {
-                    all.combine(calls[*id]).combine(expressions(args, calls))
+                    all.combine(calls.direct(*id))
+                        .combine(expressions(args, calls))
                 });
         }
         Item {
@@ -89,7 +107,8 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             index,
             get,
             ..
-        } => calls[*get]
+        } => calls
+            .direct(*get)
             .combine(expression(receiver, calls))
             .combine(expression(index, calls)),
         Struct(base, fields) => {
@@ -120,9 +139,9 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 set,
             } = &target.kind
             {
-                let mut invoked = calls[*set];
+                let mut invoked = calls.direct(*set);
                 if op.is_some() {
-                    invoked = invoked.combine(calls[*get]);
+                    invoked = invoked.combine(calls.direct(*get));
                 }
                 invoked.faults = true;
                 invoked
@@ -133,13 +152,18 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
             };
             store.combine(expression(value, calls))
         }
-        Call(id, args) => return calls[*id].combine(expressions(args, calls)),
+        Call(id, args) => return calls.direct(*id).combine(expressions(args, calls)),
         Builtin(_, args) => expressions(args, calls),
         String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
     };
     // Async calls lower to Spawn, never a direct Call into a suspending
     // function. Only the method containing an await becomes a coroutine.
-    effects.spawns |= matches!(&e.kind, Builtin(Op::Spawn(_), _));
+    if let Builtin(Op::Spawn(id), _) = &e.kind {
+        effects.spawns = true;
+        if let Some((_, workers)) = &mut calls.record {
+            workers.push(*id);
+        }
+    }
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
     // A fault can unwind through any number of otherwise pure helpers.
@@ -293,7 +317,12 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
     effects
 }
 
-fn iteration(test: Option<&Expr>, step: Option<&Expr>, body: &Stmt, calls: &[Effects]) -> Effects {
+fn iteration(
+    test: Option<&Expr>,
+    step: Option<&Expr>,
+    body: &Stmt,
+    calls: &mut Calls<'_>,
+) -> Effects {
     let mut effects = statement(body, calls);
     for e in test.into_iter().chain(step) {
         effects = effects.combine(expression(e, calls));
@@ -302,7 +331,7 @@ fn iteration(test: Option<&Expr>, step: Option<&Expr>, body: &Stmt, calls: &[Eff
     effects
 }
 
-fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
+fn statement(s: &Stmt, calls: &mut Calls<'_>) -> Effects {
     match s {
         Stmt::Throw(e) => Effects {
             throws: true,
@@ -349,6 +378,8 @@ fn statement(s: &Stmt, calls: &[Effects]) -> Effects {
 pub(super) struct Collector {
     pub(super) recover: bool,
     effects: Vec<Effects>,
+    pub(super) worker_tls: Vec<bool>,
+    pub(super) array_workers: bool,
     // A field path descends only into inline structs. Classes and arrays are references,
     // even when their element type is a struct containing another array.
     fields: HashMap<String, Vec<Vec<usize>>>,
@@ -367,21 +398,68 @@ impl Collector {
         // without polling, so calling it need not spill any roots.
         self.effects
             .resize(program.functions.len(), Effects::default());
+        let mut workers = Vec::new();
+        let count = if program.tasks {
+            program.functions.len()
+        } else {
+            0
+        };
+        let mut edges = vec![Vec::new(); count];
+        let mut record = program.tasks;
         loop {
             let mut changed = false;
             for (i, function) in program.functions.iter().enumerate() {
-                let effects = statement(&function.body, &self.effects);
+                let effects = statement(
+                    &function.body,
+                    &mut Calls {
+                        effects: &self.effects,
+                        record: record.then(|| (&mut edges[i], &mut workers)),
+                    },
+                );
                 changed |= self.effects[i] != effects;
                 self.effects[i] = effects;
             }
+            record = false;
             if !changed {
                 break;
             }
+        }
+        self.array_workers = workers.iter().any(|&id| {
+            let f = &program.functions[id];
+            f.locals[..f.param_count]
+                .iter()
+                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+        });
+        if !workers.is_empty() {
+            self.worker_tls = self.stable_regions(&edges, workers);
         }
         self.recover = program.tasks || self.effects.iter().any(|e| e.handles);
         for s in &program.structs {
             self.struct_paths(program, &s.name);
         }
+    }
+
+    // Inlining may move a helper into a coroutine. Exclude every direct
+    // descendant of every coroutine, even if also used by a worker.
+    // Spawn is not a direct call and starts a fresh thread-local context.
+    fn stable_regions(&self, edges: &[Vec<usize>], mut workers: Vec<usize>) -> Vec<bool> {
+        fn reachable(edges: &[Vec<usize>], mut todo: Vec<usize>) -> Vec<bool> {
+            let mut seen = vec![false; edges.len()];
+            while let Some(id) = todo.pop() {
+                if !seen[id] {
+                    seen[id] = true;
+                    todo.extend_from_slice(&edges[id]);
+                }
+            }
+            seen
+        }
+        workers.retain(|&id| self.polls(id) && !self.suspends(id));
+        let mut stable = reachable(edges, workers);
+        let suspending = (0..edges.len()).filter(|&id| self.suspends(id)).collect();
+        for (eligible, migrates) in stable.iter_mut().zip(reachable(edges, suspending)) {
+            *eligible &= !migrates;
+        }
+        stable
     }
 
     fn struct_paths(&mut self, program: &Program, name: &str) {
@@ -575,7 +653,11 @@ impl Emitter {
     }
 
     pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
-        if !iteration(test, step, body, &self.gc.effects).polls {
+        let mut calls = Calls {
+            effects: &self.gc.effects,
+            record: None,
+        };
+        if !iteration(test, step, body, &mut calls).polls {
             return;
         }
         debug_assert!(self.gc.temporaries.is_empty());

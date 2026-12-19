@@ -87,7 +87,11 @@ static Object *observe(Task *task, unsigned mode) {
 static void wait_progress(int64_t start) {
     int64_t elapsed = task_now() - start;
     if (elapsed < 0 || elapsed >= 10000) FAIL("task handoff timed out");
+    // Dispatch only signals space when a waiter is registered. Subscribe
+    // under the same lock as reserve_job, including on spurious wakeups.
+    ++pool.submitters;
     wait_ns(&space, (10000 - elapsed) * 1000000);
+    --pool.submitters;
 }
 
 static void scenario(Frame *roots, unsigned edges, unsigned mode, unsigned path) {

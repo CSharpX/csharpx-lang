@@ -5,6 +5,9 @@ with one of two private admission rules. The experiment measures whether
 waiting briefly to group inserts reduces commit pressure and how much it
 costs conditional writes.
 
+The same runner can exercise the [0.33 guarded burst policy](../burst-window/README.md)
+with `--burst-window`. Keep its reports separate from B and C.
+
 * **A** runs the checkout's normal writer.
 * **B** ([AppendWindow](AppendWindow.csxx), the default trial) can request
   one 1 ms delay before `BEGIN IMMEDIATE` when the first request is an
@@ -69,8 +72,8 @@ SHA-256 of the staged `examples/StoreApi/Notes.csxx` against these values. Each 
 
 | Policy | SHA-256 |
 | --- | --- |
-| B | `61e053e6d0b84189b215e8795e3ee9f8a922f71af918a2e253ae14fae988a0e8` |
-| C | `05c118d0491ad5116f949742e52d3a261805bf213c8c74612ce382c3d956bfd1` |
+| B | `95db0e9eb16586ff6b44ae7c934a6ef1ef80ca1429cb317e922eb6f1499183b1` |
+| C | `42b6aaa7c716f01bb5c305515f87680c4208da2ed0fba1761f3cab30b150ddc4` |
 
 The smoke command runs two short fixed-rate trials and a small eight-client
 comparison. It also works on macOS and Linux. Only a full Windows run

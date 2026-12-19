@@ -1,11 +1,11 @@
 # Contract rules, runtime proofs and native replay
 
-Lean checks 192 named theorems about scalar contracts, closed programs,
+Lean checks 219 named theorems about scalar contracts, closed programs,
 restricted ELF images, typed views, loop bounds, vector scans, dictionary
 lookup, decimal conversion, heap collection, bounded queues, integer
-flags, task handoffs and write batches.
-A separate check compares six native programs with model predictions on
-32,139 inputs in each of two configurations.
+flags, worker startup, task handoffs, thread-local access and write batches.
+A separate check compares eight native programs with model predictions on
+38,891 inputs in each of two configurations.
 The proofs apply under each model's assumptions. Native comparisons cover
 finite samples.
 
@@ -131,6 +131,15 @@ the backing length. `fits_iff` covers rejection and acceptance, including an
 empty tail. `slice_safe` preserves the backing identities and prevents signed
 start overflow. `index_safe` and `copy_addresses` cover absolute offsets and
 the descending loop index.
+
+[FastSlice.lean](FastSlice.lean) checks the unsigned comparisons in the
+[LLVM slice shortcut](../src/llvm/spans.rs). For a valid view, `guard_exact`
+agrees with the signed library test for both `Slice(start)` and
+`Slice(start, length)`. This includes an empty tail at the end of the
+view. A rejected start cannot be rescued by a wrapped subtraction.
+`fast_slice` proves the new view stays inside the original backing
+allocation and that a tail ends at the original endpoint. This assumes
+the emitter evaluates arguments once and uses the library on rejection.
 
 For one stable backing store, `move_exact` proves by induction that the
 directional byte loop in [`csxx_span_move`](../runtime/csxx.c) gives the
@@ -277,6 +286,16 @@ These results assume an accurate, stable graph and initially clear marks.
 Producing root maps and layouts, reference counting shared storage,
 reclamation side effects and allocator reuse require separate checks.
 
+[PauseBudget.lean](PauseBudget.lean) checks the 64-bit arithmetic in
+`tune_interval` and `gc_threshold` against unbounded natural numbers.
+For any sequence of observations, a valid interval stays between 64 KiB
+and 1 MiB. A disabled target leaves it unchanged. A high pause can only
+decrease it, a pause below half the target can only increase it, and the
+middle band leaves it unchanged. The next threshold adds at least the
+larger of live bytes and budget, subject to saturation at `SIZE_MAX`.
+It strictly exceeds live bytes when the latter are below that maximum.
+This proves neither a latency bound nor a cap on total heap size.
+
 ### Task ownership and resumption
 
 [TaskHeap.lean](TaskHeap.lean) applies the collector model to the objects
@@ -292,6 +311,40 @@ bounds wakeups and callbacks by one and covers both orders of publication
 and registration. It also distinguishes cancellation before and after a
 resumed worker samples its token. These results assume serialized scheduler
 operations and a single owner. They do not guarantee scheduling fairness.
+
+[WorkerStart.lean](WorkerStart.lean) starts with one admitted worker.
+The [scheduler](../runtime/tasks.c) reserves a slot under the lock before
+trying to start another worker outside the lock. `always_valid` bounds
+the sum of live workers and pending starts by the configured limit.
+Every attempt is pending, successful or failed. Shutdown needs zero
+outstanding jobs and no pending starts. `stale_snapshots` demonstrates
+why a second producer cannot rely on the worker count alone. The model
+assumes serialized changes and bounded input counts. It excludes initial
+startup, blocking-collection replacements, fairness and OS behavior.
+
+[ThreadSlots.lean](ThreadSlots.lean) reuses the collector's finite graph
+traversal to model synchronous call chains. `region_exact` characterizes
+the methods reachable from selected workers after excluding every
+descendant of every coroutine. This excludes shared callees even after
+inlining. During a synchronous segment, `reload_current` permits caching
+the addresses of the GC and exception cells. `stale_reads` shows how
+caching their values or retaining addresses across a migration fails.
+The proof assumes complete edges, correct root selection and a stable
+thread until suspension. It does not check HIR construction or LLVM.
+
+### Write batching
+
+[BurstGate.lean](BurstGate.lean) checks the signed thresholds and flags
+in [StoreApi](../examples/StoreApi/Notes.csxx). A 1 ms request requires
+the existing 2 ms rule to decline, a following append, all 16 samples,
+12 to 16 warm samples and a ready count of 3 to 5. The feature must be
+enabled, recent traffic must qualify and cooldown must be inactive.
+`erase_waits` projects silent waits before a transaction out of a finite
+writer trace. `reply_after_commit` then reuses the [receipt proof](CommitBatch.md)
+to show a positive reply still has an earlier confirmed commit. This
+assumes waiting has no effect on the writer's commit or reply state.
+Measuring time, maintaining the sample window, peeking into a concurrent
+channel and actual SQLite durability remain outside the model.
 
 ### Bounded queues
 
@@ -318,7 +371,8 @@ wakeup or shutdown behavior, linked block ownership, or channel semantics.
 ## Native evidence and trust boundary
 
 [Oracle.lean](Oracle.lean), [TaskHeapOracle.lean](TaskHeapOracle.lean),
-[DecimalOracle.lean](DecimalOracle.lean) and [ByteRangeOracle.lean](ByteRangeOracle.lean)
+[DecimalOracle.lean](DecimalOracle.lean), [ByteRangeOracle.lean](ByteRangeOracle.lean)
+and [RuntimeOracle.lean](RuntimeOracle.lean)
 emit an input and an expected observation per row. The
 [checker](../tools/check_formal.py) sends only inputs to each executable,
 then compares every observation and checks the coverage counts. It sets
@@ -327,21 +381,30 @@ then compares every observation and checks the coverage counts. It sets
 
 | Native check | Rows per run | Scope |
 | --- | ---: | --- |
-| [Oracle.csxx](Oracle.csxx) | 90 | Index and slice checks on a nested view, including both signed extremes |
+| [Oracle.csxx](Oracle.csxx) | 99 | Index, tail and slice checks on a nested view, including both signed extremes |
+| [Oracle.csxx](Oracle.csxx) | 32 | All five-step throw patterns in an allocating worker and a coroutine, with a shared callee |
 | [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 pairs of valid slices on six distinct bytes, first locally and then through worker aliases |
 | [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 slice pairs on six array-backed `int` and six stack-backed `long` values, comparing every resulting word |
 | [Oracle.csxx](Oracle.csxx) | 975 | Array equality loops, including every first mismatch and full matches for lengths 0–24 at three offsets, plus byte range scans on the same data |
 | [Oracle.csxx](Oracle.csxx) | 456 | Integer and string key probes across 12 starting capacities, including bucket collisions, growth, deletions, reuse and misses |
 | [Oracle.csxx](Oracle.csxx) | 1,944 | Queue operations at capacities 1, 63, 64, 65 and 129, including reuse, cancellation, completion and disposal |
 | [Oracle.csxx](Oracle.csxx) | 121 | Rattle flag oracle versus wrapped results, checked exceptions and signed and unsigned comparisons |
+| [StoreOracle.csxx](StoreOracle.csxx) | 2,000 | All 16 flag combinations against five values each of sample count, warm count and ready count, using the shipping BurstGate class |
+| [RuntimeOracle.c](RuntimeOracle.c) | 3,465 | GC tuning and saturation, including odd targets, clamp transitions and the unsigned maximum |
+| [RuntimeOracle.c](RuntimeOracle.c) | 990 | Expansion decisions for every valid worker and reservation count at limits 1–8 and demand up to limit plus one |
+| [RuntimeOracle.c](RuntimeOracle.c) | 256 | Reinstalling alternating job heaps on one thread with independent budgets, due flags and pending exceptions |
 | [CollectorOracle.c](CollectorOracle.c) | 4,096 | All 512 directed graphs on three objects and all eight root sets, including self-loops |
 | [TaskHeapOracle.c](TaskHeapOracle.c) | 7,680 | All 512 three-object graphs, three output modes and five ownership paths, with six snapshots per row |
 | [TaskStateOracle.c](TaskStateOracle.c) | 3,217 | All legal schedules up to six events for one dependency wait or cancellable delay |
 | [DecimalOracle.c](DecimalOracle.c) | 2,357 | Every byte value in each of eight positions, 64 additional carry and borrow patterns plus 49 boundary or malformed inputs across five integer types, at the end of exact-sized allocations |
 | [ByteRangeOracle.c](ByteRangeOracle.c) | 8,065 | Every byte in each vector lane, every match position and misses for lengths 0–80, repeated hits and reversed ranges, including unaligned loads at the allocation boundary |
 
-The CSharpX runner also checks two worker handoff markers, for 6,724 lines
-in total. It uses an uncached optimized build. The C harnesses directly
+The main CSharpX runner also checks two worker handoff markers, for 6,765
+lines in total. Both CSharpX runners use uncached optimized builds.
+The checker inspects the main runner's generated IR for worker TLS calls
+and rejects those calls inside coroutine bodies. It extracts `BurstGate`
+from StoreApi into a temporary copy of the second runner.
+The C harnesses directly
 include the runtime and control the schedules themselves. The collector
 case allocates an instance, a pointer vector and a strided array. It checks
 the survivor mask, repeats collection with the same roots, then drops all
@@ -354,6 +417,26 @@ present. The range harness compares a private scan with a shared scalar
 scan on the same bytes. The private implementation uses vectors only
 on supported targets. A scalar build still checks both against the
 independent Lean list search.
+
+### Negative controls
+
+`WorkerStart.stale_snapshots` and `ThreadSlots.stale_reads` are audited
+counterexamples. The following additional checks were run on isolated
+source copies during 0.33 development. They are outside the normal suite.
+To repeat a check, change only the indicated component in a disposable
+copy, leaving its specification and expected rows unchanged.
+
+| Mutation | Expected failure |
+| --- | --- |
+| Reject `start == Count` in the model's unsigned slice guard | The empty tail fails `guard_exact`. |
+| Include coroutine descendants instead of excluding them in the computed region | `region_exact` no longer holds. |
+| Shrink the budget when a pause equals its positive target | `tune_exact` fails in Lean. A native change disagrees on budget 65,537 and pause and target 1. |
+| Ignore reserved slots in the limit test | `expand_exact` fails. The native check accepts a second start with one live worker, one reservation, limit 2 and demand 3. |
+| Lower the warm count threshold to 11 | `admit_exact` fails. Native gate input `7 16 11 3` changes from 0 to 1. |
+| Return zero on threshold overflow | The native result disagrees at 2⁶³ live bytes. |
+| Restore a default budget instead of the saved job budget | The native slot replay loses the per-job interval. |
+
+### Audit
 
 [Audit.lean](Audit.lean) rejects duplicate entries, checks that every
 required result is a theorem and traverses its dependencies.

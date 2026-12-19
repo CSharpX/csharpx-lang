@@ -1,5 +1,12 @@
 # Native performance measurements
 
+The [0.33 comparison](../benchmarks/workload-vector/multicore.md) checks
+eight workers under two partition policies. It includes an unchanged
+0.32 program and the same 0.33 binary with serialized worker starts.
+Measure [per-heap GC pause feedback](gc-pause.md) separately. The
+[durable writer protocol](../benchmarks/store-arrivals/burst-window/README.md)
+uses fixed arrivals, mixed traffic and a separate timer trace.
+
 The [0.32 comparison](../benchmarks/workload-vector/README.md) measures
 one reader and eight partitions separately. It includes compiler controls
 for [inlining and bounds checks](codegen32.md) and a previous-compiler

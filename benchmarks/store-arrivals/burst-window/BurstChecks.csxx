@@ -1,0 +1,71 @@
+using System;
+using System.Diagnostics;
+using System.Threading.Channels;
+
+// Deterministic samples exercise boundary values even on fast storage.
+internal static class BurstChecks
+{
+    // One initial observation sets the epoch. The next 16 commits cover
+    // exactly 40 ms. 36 completed writes meet the 900/s threshold.
+    internal static void Prime(BurstWindow window, long end, int writes, int warm)
+    {
+        long ms = Stopwatch.Frequency / 1000;
+        long t = end - 40 * ms;
+        window.Observe(true, t - ms, t, 2);
+        for (int i = 0; i < 16; i++)
+        {
+            t += 5 * ms / 2;
+            window.Observe(true, t - (i < warm ? 2 * ms : 2 * ms - 1), t, i < writes - 32 ? 3 : 2);
+        }
+    }
+
+    internal static void Check()
+    {
+        long ms = Stopwatch.Frequency / 1000;
+        long t = Stopwatch.Frequency;
+        var queued = Channel.CreateBounded<string>(18);
+        var q = queued.Reader;
+        var window = new BurstWindow();
+        Prime(window, t, 36, 12);
+        for (int n = 0; n <= 15; n++)
+        {
+            bool expected = n >= 6 && n < 15;
+            if (window.ShouldWait(q, 16, t, true, false) != expected || q.Count != n)
+                throw new Exception("Wrong count of complete commands.");
+            if (n < 15) queued.Writer.TryWrite(null);
+        }
+        for (int i = 0; i < 9; i++) q.TryRead(out var ignored);
+        if (window.ShouldWait(q, 3, t, true, false) || window.ShouldWait(q, 16, t, false, false) ||
+            window.ShouldWait(q, 16, t, true, true) || window.ShouldWait(q, 16, t + 50 * ms, true, false) ||
+            !window.ShouldWait(q, 16, t + 50 * ms - 1, true, false))
+            throw new Exception("Capacity, head, cooldown or idle guard failed.");
+        var changes = Channel.CreateBounded<string>(6);
+        changes.Writer.TryWrite("1");
+        for (int i = 0; i < 5; i++) changes.Writer.TryWrite(null);
+        if (window.ShouldWait(changes.Reader, 16, t, true, false) ||
+            !changes.Reader.TryRead(out var first) || first != "1")
+            throw new Exception("Conditional command lost or delayed.");
+        for (int i = 0; i < 7; i++)
+        {
+            window = new BurstWindow();
+            Prime(window, t, i == 0 ? 35 : 36, i == 1 ? 11 : 12);
+            if (i == 2) window.Observe(true, t, t + ms, 2);
+            if (i == 3) window.Observe(false, t, t + 2 * ms, 2);
+            if (i == 4) window.Observe(true, t, t + 2 * ms, 12);
+            if (i == 5) window.Observe(true, t, t + 2 * ms, 1);
+            if (i == 6) window.Observe(true, t, t + 50 * ms, 2);
+            long instant = t + (i == 6 ? 50 : 2) * ms;
+            if (window.ShouldWait(q, 16, instant, true, false))
+                throw new Exception("Unqualified burst admitted.");
+        }
+        var slow = new CommitWindow(false);
+        slow.Waited(0, false);
+        for (int i = 0; i < 64; i++)
+            if (!slow.Cooling(t) || slow.ShouldWait(q, 16, t))
+                throw new Exception("Missing timer cooldown.");
+        if (slow.Cooling(t)) throw new Exception("Cooldown never ended.");
+        slow.Committed(t - ms, t, 12, true);
+        if (!slow.Cooling(t + 50 * ms - 1) || slow.Cooling(t + 50 * ms))
+            throw new Exception("Wrong saturation window.");
+    }
+}

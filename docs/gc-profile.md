@@ -26,6 +26,14 @@ Use a distinct path per process. Check the exit code and parse the entire
 file before interpreting results. An interrupted or failed write may leave
 an incomplete file.
 
+## Pause feedback
+
+With [pause feedback](gc-pause.md) enabled, individual collection records
+include `next_budget_bytes` and `next_threshold_bytes`. The former follows
+the logical task across suspension. The latter includes the live set.
+A target in microseconds is a tuning input. A collection still scans
+all reachable objects on the owning thread and can exceed the target.
+
 ## Bounded profiles for long runs
 
 In 0.26, set `CSXX_GC_PROFILE_MODE=summary` alongside the output path to

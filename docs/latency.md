@@ -1,5 +1,16 @@
 # StoreApi latency under contention
 
+## Testing guarded insert bursts in 0.33
+
+The [optional burst policy](../examples/StoreApi/README.md#experimental-insert-bursts)
+targets a short queue of inserts on a busy volume. The default stays
+unchanged. Earlier Windows trials saw fewer WAL syncs with longer waits
+and still missed [queue and low-rate tail budgets](windows-store-030.md#rate-sensitive-writer-follow-up).
+The [0.33 comparison](../benchmarks/store-arrivals/burst-window/README.md)
+adds a separate diagnostic showing whether the extra 1 ms timer was
+actually requested. Judge latency on uninstrumented builds. Keep the
+fixed-rate, mixed GET and write, restart and resource checks separate.
+
 ## Diagnosing GET latency in 0.32
 
 The [Windows 0.31 run](https://github.com/CSharpX/csharpx-lang/actions/runs/50508159063)

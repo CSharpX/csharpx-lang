@@ -145,6 +145,25 @@ _Static_assert(offsetof(Frame, roots) == 16, "LLVM root frame ABI mismatch");
 
 static _Thread_local Object *heap, *pending;
 static const size_t min_interval = 1024 * 1024;
+// Pause feedback belongs to a logical heap, even if it changes workers.
+// Zero target preserves the original allocation policy and clock-free path.
+static uint64_t pause_target_ns;
+static _Thread_local size_t gc_budget;
+
+static size_t tune_interval(size_t budget, uint64_t pause_ns, uint64_t target_ns) {
+    const size_t floor = 64 * 1024;
+    if (!target_ns) return budget;
+    if (pause_ns > target_ns) return budget / 2 < floor ? floor : budget / 2;
+    if (pause_ns < target_ns / 2) return budget > min_interval / 2 ? min_interval : budget * 2;
+    return budget;
+}
+
+static size_t gc_threshold(size_t live, size_t budget) {
+    // A large retained graph must buy at least its own size of allocation
+    // between normal polls. Avoid repeatedly tracing a mostly live heap.
+    size_t interval = live > budget ? live : budget;
+    return interval > SIZE_MAX - live ? SIZE_MAX : live + interval;
+}
 static _Thread_local size_t threshold, bytes, peak, collections, reclaimed;
 static _Thread_local int stress, stats;
 static size_t task_reuse_limit;
@@ -355,9 +374,7 @@ static void profile_finish(GcProfile *p, size_t high, size_t live) {
     CSXX_UNLOCK(profile_log);
 }
 
-static void profile_collection(uint64_t start, size_t slots, size_t retained) {
-    uint64_t end = profile_now();
-    uint64_t pause = end > start && start ? end - start : 0;
+static void profile_collection(uint64_t start, uint64_t pause, size_t slots, size_t retained) {
     uint64_t request = profile->requested_ns;
     uint64_t wait = start > request && request ? start - request : 0;
     profile->requested_ns = 0;
@@ -381,8 +398,12 @@ static void profile_collection(uint64_t start, size_t slots, size_t retained) {
         profile_event("collection", profile->id);
         fprintf(profile_log,
                 "\"live_after_gc\":%zu,\"reclaimed_bytes\":%zu,\"roots_scanned\":%zu,"
-                "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64 "}",
+                "\"pause_ns\":%" PRIu64 ",\"safepoint_wait_ns\":%" PRIu64,
                 bytes, freed, slots, pause, wait);
+        if (pause_target_ns)
+            fprintf(profile_log, ",\"next_budget_bytes\":%zu,\"next_threshold_bytes\":%zu",
+                    gc_budget, threshold);
+        fputc('}', profile_log);
     }
     CSXX_UNLOCK(profile_log);
 }
@@ -790,7 +811,8 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
         trim_on_wait = pool_setting("CSXX_GC_TRIM_ON_WAIT", 0, 0, 1);
 #endif
         if (atexit(release_heap) != 0) FAIL("cannot register runtime cleanup");
-        threshold = min_interval;
+        gc_budget = threshold = min_interval;
+        pause_target_ns = (uint64_t)pool_setting("CSXX_GC_TARGET_US", 0, 0, 1000000) * 1000;
         stress = enabled("CSXX_GC_STRESS");
         stats = enabled("CSXX_GC_STATS");
 #ifdef CSXX_SQLITE
@@ -854,7 +876,8 @@ static void mark_fields(const unsigned char *data, const int64_t *layout) {
 
 // Return the last survivor for O(1) attachment to a caller's heap.
 static Object *collect_heap(const Frame *frame) {
-    uint64_t start = profile ? profile_now() : 0;
+    int feedback = pause_target_ns && !stress;
+    uint64_t start = profile || feedback ? profile_now() : 0;
     size_t slots = 0;
     Object *last = NULL;
 #ifdef CSXX_TASKS
@@ -911,13 +934,16 @@ static Object *collect_heap(const Frame *frame) {
         }
     }
     ++collections;
-    size_t interval = bytes > min_interval ? bytes : min_interval;
-    threshold = interval > SIZE_MAX - bytes ? SIZE_MAX : bytes + interval;
+    uint64_t end = profile || feedback ? profile_now() : 0;
+    uint64_t pause = start && end > start ? end - start : 0;
+    if (feedback && pause)
+        gc_budget = tune_interval(gc_budget, pause, pause_target_ns);
+    threshold = gc_threshold(bytes, gc_budget);
     csxx_gc_due = 0;
 #ifdef CSXX_TASKS
     task_pressure = 0;
 #endif
-    if (profile) profile_collection(start, slots, reuse.retained);
+    if (profile) profile_collection(start, pause, slots, reuse.retained);
     return last;
 }
 

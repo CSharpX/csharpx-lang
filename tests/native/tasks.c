@@ -22,7 +22,7 @@ static Frame *roots(size_t count) {
 // completion of all outstanding disposal work before checking heap totals.
 static void drain(void) {
     lock_pool();
-    while (pool.outstanding) wait_for(&space);
+    while (pool.outstanding || pool.starting) wait_for(&space);
     unlock_pool();
 }
 
@@ -436,6 +436,66 @@ static uint64_t completed_transport(const uint64_t *args) {
     return args[0];
 }
 
+// Two workers compete for the last expansion slot. Neither parent helps
+// the pool until both submissions have returned and one child is running.
+static atomic_int producers, submitted, children, release_batch;
+
+static uint64_t gated_child(const uint64_t *args) {
+    assert(gc_budget == min_interval);
+    atomic_fetch_add(&children, 1);
+    while (!atomic_load(&release_batch)) csxx_sleep(1);
+    return args[0] + 1;
+}
+
+static uint64_t submit_child(const uint64_t *args) {
+    gc_budget = min_interval / 2;
+    atomic_fetch_add(&producers, 1);
+    while (atomic_load(&producers) < 2) csxx_sleep(1);
+    Task *task = csxx_task_start(gated_child, 1, args, 0, 0);
+    assert(task);
+    atomic_fetch_add(&submitted, 1);
+    while (!atomic_load(&release_batch)) csxx_sleep(1);
+    uint64_t result = csxx_task_wait(task);
+    assert(gc_budget == min_interval / 2 && !csxx_pending);
+    return result;
+}
+
+static void concurrent_expansion(void) {
+    lock_pool();
+    int saved = pool.limit;
+    assert(pool.count == 1 && saved >= 3 && !pool.outstanding);
+    pool.limit = 3;
+    unlock_pool();
+
+    uint64_t x = 20, y = 40, z = 60;
+    Task *a = csxx_task_start(submit_child, 1, &x, 0, 0);
+    Task *b = csxx_task_start(submit_child, 1, &y, 0, 0);
+    assert(a && b);
+    while (atomic_load(&submitted) < 2 || !atomic_load(&children)) csxx_sleep(1);
+
+    // Publishing a transport uses the lock-held expansion path. Neither
+    // publisher may exceed the shared limit or discard an admitted job.
+    Task *io = start_job(completed_transport, 1, &z, 0, 0, 0, 0, 1);
+    assert(io);
+    lock_pool();
+    assert(pool.count == 3 && !pool.starting && active_workers == 3);
+    assert(pool.outstanding == 5 && pool.queued == 1 && atomic_load(&children) == 1);
+    io->job->external_result = (void *)(uintptr_t)(z + 1);
+    ready_job(io->job);
+    assert(pool.count == 3 && !pool.starting && pool.queued == 2);
+    unlock_pool();
+
+    atomic_store(&release_batch, 1);
+    assert(csxx_task_wait(a) == x + 1 && csxx_task_wait(b) == y + 1);
+    assert(csxx_task_wait(io) == z && atomic_load(&children) == 2);
+    csxx_gc_collect(NULL);
+    assert_empty();
+    lock_pool();
+    assert(pool.count == 3 && !pool.starting && !pool.queued && !pool.helpers);
+    pool.limit = saved;
+    unlock_pool();
+}
+
 static void reject_at_capacity(void) {
     lock_pool();
     int saved = pool.max_jobs;
@@ -776,12 +836,43 @@ static void assert_stopped(void) {
     assert_empty();
     assert(!pool.count && !pool.queued && !pool.head && !pool.tail && pool.stopping);
     assert(!pool.sleeping && !pool.outstanding && !pool.timers);
+    assert(!pool.starting && !pool.submitters);
 #ifdef _WIN32
     assert(!deadline_waiter.thread && !deadline_waiter.stop && !deadline_waiter.clock);
 #endif
 #ifdef CSXX_DARWIN_WAITERS
     assert(!spare_waiters && !work.head && !work.tail && !space.head && !space.tail);
 #endif
+}
+
+// Force the two halves of a coroutine to run with another logical heap
+// in between. The budget is private to each job, independent of the OS thread.
+static void budget_round_trip(void) {
+    assert(!running_job && !heap && !threshold);
+    Job a = {0}, b = {0};
+    a.threshold = a.budget = min_interval;
+    b.threshold = b.budget = min_interval;
+    restore_heap(&a);
+    gc_budget = tune_interval(gc_budget, 101, 100);
+    threshold = gc_threshold(700, gc_budget);
+    detach_heap(&a);
+    assert(!gc_budget && !threshold);
+    restore_heap(&b);
+    assert(gc_budget == min_interval && threshold == min_interval);
+    assert(tune_interval(gc_budget, 500, 0) == min_interval);
+    assert(gc_threshold(SIZE_MAX / 2 + 1, gc_budget) == SIZE_MAX);
+    detach_heap(&b);
+    restore_heap(&a);
+    assert(gc_budget == min_interval / 2 && threshold == gc_budget + 700);
+    detach_heap(&a);
+    for (int count = 1; count <= MAX_WORKERS; ++count) {
+        for (int pending = 0; pending <= MAX_WORKERS - count; ++pending) {
+            int occupied = count + pending;
+            assert(!can_expand(count, pending, MAX_WORKERS, occupied));
+            assert(can_expand(count, pending, MAX_WORKERS, occupied + 1)
+                   == (occupied < MAX_WORKERS));
+        }
+    }
 }
 
 int main(int argc, char **argv) {
@@ -811,9 +902,11 @@ int main(int argc, char **argv) {
 #ifdef CSXX_DARWIN_WAITERS
     waiter_reuse();
 #endif
+    budget_round_trip();
     serial_reuse();
     failed_expansion();
     reject_at_capacity();
+    concurrent_expansion();
     collection_pressure();
     shared_round_trip();
     for (int i = 0; i < 10; ++i) round_trip();

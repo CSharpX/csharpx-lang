@@ -1,4 +1,9 @@
 import Lean
+import PauseBudget
+import WorkerStart
+import FastSlice
+import ThreadSlots
+import BurstGate
 import ByteView
 import ScalarSpan
 import ByteRange
@@ -27,6 +32,17 @@ run_cmd do
   let results := [
     ``X86.Lts.Reachable.trans, ``X86.Lts.Reachable.head, ``X86.Lts.Steps.snoc,
     ``X86.Lts.Steps.reaches, ``X86.Lts.Reachable.steps,
+    ``PauseBudget.tune_exact, ``PauseBudget.tune_valid, ``PauseBudget.direction,
+    ``PauseBudget.history, ``PauseBudget.threshold_exact, ``PauseBudget.threshold_progress,
+    ``WorkerStart.expand_exact, ``WorkerStart.preserve, ``WorkerStart.always_valid,
+    ``WorkerStart.stop_safe, ``WorkerStart.stale_snapshots,
+    ``ByteView.unsigned_start, ``ByteView.remaining, ``ByteView.guard_exact,
+    ``ByteView.fast_slice,
+    ``ThreadSlots.exclude_chain, ``ThreadSlots.no_async_caller, ``ThreadSlots.exclusion_closed,
+    ``ThreadSlots.region_exact, ``ThreadSlots.address_stable, ``ThreadSlots.reload_current,
+    ``ThreadSlots.resumed_cells, ``ThreadSlots.stale_reads,
+    ``BurstGate.admit_exact, ``BurstGate.delay_exact, ``BurstGate.erase_waits,
+    ``BurstGate.reply_after_commit,
     ``Closed.call_contracts, ``Closed.run_entry,
     ``Closed.Elf.header_length, ``Closed.Elf.load_elf, ``Closed.Elf.independent,
     ``Closed.Elf.sound, ``Closed.Elf.exit_status,

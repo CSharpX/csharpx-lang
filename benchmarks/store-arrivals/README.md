@@ -8,6 +8,9 @@ table. It does not measure updates, deletes or a mixed backend workload.
 
 ## Diagnose a slow trial
 
+- [Evaluate the guarded burst policy](burst-window/README.md) with the
+  existing Windows protocol. Count ordinary and burst timers separately
+  in an instrumented run.
 - [Count WAL syncs for an alternative writer](sync-counts.md) on a
   separate instrumented run. Keep these reports out of the latency gate.
 - [Run the append-window comparison](append-window/README.md) on a private

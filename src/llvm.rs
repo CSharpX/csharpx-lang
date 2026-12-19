@@ -23,21 +23,22 @@ fn lower(program: &Program, debug: bool) -> Emitter {
     let mut ir = Emitter::default();
     ir.records.clone_from(&program.records);
     ir.stream_classes.clone_from(&program.stream_classes);
-    ir.shared_arrays = program.functions.iter().any(|f| {
-        f.source
-            .as_ref()
-            .is_some_and(|(name, _)| name.contains("#worker"))
-            && f.locals[..f.param_count]
-                .iter()
-                .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
-    });
+    ir.gc.analyze(program);
+    ir.shared_arrays = ir.gc.array_workers
+        || program.functions.iter().any(|f| {
+            f.source
+                .as_ref()
+                .is_some_and(|(name, _)| name.contains("#worker"))
+                && f.locals[..f.param_count]
+                    .iter()
+                    .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
+        });
     ir.shared_references = ir.shared_arrays
         || !ir.stream_classes.is_empty()
         || program
             .structs
             .iter()
             .any(|s| s.name.starts_with("#Shared<"));
-    ir.gc.analyze(program);
     ir.inline = !debug && crate::frontend::optimization("CSXX_INLINE");
     ir.local_vectors = !debug && !program.array_bounds.is_empty();
     ir.task_layout = program.tasks;
@@ -49,10 +50,9 @@ fn lower(program: &Program, debug: bool) -> Emitter {
         .structs
         .iter()
         .any(|s| crate::stdlib::is_pool(&s.name));
-    // A coroutine can change workers at every resume. Cache addresses
-    // only if no CSharpX code can leave the main thread, even after inlining.
-    ir.local_tls = ir.inline && ir.gc.single_thread(program.entry);
-    if ir.local_tls {
+    // Reuse addresses only in code that cannot migrate between workers.
+    let single = ir.gc.single_thread(program.entry);
+    if ir.inline && (single || ir.gc.worker_tls.contains(&true)) {
         ir.globals.push_str("declare ptr @csxx_due_slot() readnone nounwind willreturn speculatable\ndeclare ptr @csxx_pending_slot() readnone nounwind willreturn speculatable\n");
     }
     for (ordinal, s) in program.structs.iter().enumerate() {
@@ -102,6 +102,9 @@ fn lower(program: &Program, debug: bool) -> Emitter {
         }
     }
     for (id, f) in program.functions.iter().enumerate() {
+        if ir.inline && ir.local_vectors && crate::hir::bounds::slice_helper(f) {
+            ir.slice_helpers.insert(id);
+        }
         if let Some(name) = &f.external {
             let args = f.locals.iter().map(ty).collect::<Vec<_>>().join(", ");
             writeln!(ir.globals, "declare {} @{name}({args})", ty(&f.ret)).unwrap();
@@ -110,6 +113,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
     }
     for (id, f) in program.functions.iter().enumerate() {
         if f.external.is_none() {
+            ir.local_tls = ir.inline && (single || ir.gc.worker_tls.get(id) == Some(&true));
             ir.bounds = program.array_bounds.get(id).cloned().unwrap_or_default();
             ir.function(id, f, debug);
         }
@@ -288,6 +292,7 @@ struct Emitter {
     has_pool: bool,
     inline: bool,
     local_tls: bool,
+    slice_helpers: std::collections::HashSet<usize>,
     ranges: Vec<(usize, usize)>, // vector slot and induction slot of an active loop
     records: std::collections::HashSet<String>,
     postgres_property: Option<(usize, usize)>,
@@ -363,6 +368,10 @@ impl Emitter {
         } else if function.separate_frame {
             // Keep bounded stack storage out of the coroutine frame.
             " noinline"
+        } else if self.slice_helpers.contains(&id) {
+            // Valid slices are already constructed at the call site.
+            // Keep the exception constructor out of the hot caller.
+            " cold noinline"
         } else if self.inline && !self.gc.polls(id) && self.bounds.inline(function) {
             // Expose range guards and constants even when cold exception
             // paths exceed LLVM's ordinary inlining budget.
@@ -840,6 +849,9 @@ impl Emitter {
                     self.save_vector(slot, &target.ty, &new);
                 }
                 if *postfix { old.unwrap() } else { new }
+            }
+            ExprKind::Call(id, args) if self.slice_helpers.contains(id) => {
+                self.slice_call(*id, &expr.ty, args)
             }
             ExprKind::Call(id, args) => {
                 let operands = self.arguments(args);

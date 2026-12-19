@@ -1,6 +1,6 @@
 //! A view carries the GC owner independently from the stable byte address.
 //! Slices keep both fields. Only Start and Count change when slicing.
-use super::{Emitter, Type, ty};
+use super::{Emitter, Expr, Type, ty};
 use std::fmt::Write;
 
 pub(super) fn validate_layout(s: &crate::ast::Struct) {
@@ -14,6 +14,44 @@ pub(super) fn validate_layout(s: &crate::ast::Struct) {
 }
 
 impl Emitter {
+    // The binder checks both reserved signatures. Evaluate operands once
+    // before testing bounds. Use the ordinary method for every invalid
+    // range so exception creation and dispatch are unchanged.
+    pub(super) fn slice_call(&mut self, id: usize, result: &Type, args: &[Expr]) -> String {
+        let view = self.expr(&args[0]);
+        let start = self.expr(&args[1]);
+        let length = args.get(2).map(|e| self.expr(e));
+        let count = self.value(format_args!("extractvalue %csxx.span {view}, 2"));
+        let room = self.value(format_args!("sub i32 {count}, {start}"));
+        let inside = self.value(format_args!("icmp ule i32 {start}, {count}"));
+        let valid = if let Some(n) = &length {
+            let fits = self.value(format_args!("icmp ule i32 {n}, {room}"));
+            self.value(format_args!("and i1 {inside}, {fits}"))
+        } else {
+            inside
+        };
+        self.select_branch(
+            &valid,
+            result,
+            |ir| {
+                let origin = ir.value(format_args!("extractvalue %csxx.span {view}, 1"));
+                let offset = ir.value(format_args!("add i32 {origin}, {start}"));
+                let updated = ir.value(format_args!(
+                    "insertvalue %csxx.span {view}, i32 {offset}, 1"
+                ));
+                let n = length.as_ref().unwrap_or(&room);
+                ir.value(format_args!("insertvalue %csxx.span {updated}, i32 {n}, 2"))
+            },
+            |ir| {
+                let mut operands = vec![format!("%csxx.span {view}"), format!("i32 {start}")];
+                if let Some(n) = &length {
+                    operands.push(format!("i32 {n}"));
+                }
+                ir.invoke(id, result, None, operands)
+            },
+        )
+    }
+
     fn byte_view(&mut self, owner: &str, count: &str, data: &str) -> String {
         let bits = self.value(format_args!("ptrtoint ptr {data} to i64"));
         let view = self.value(format_args!(

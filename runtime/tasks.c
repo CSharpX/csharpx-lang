@@ -228,7 +228,7 @@ _Static_assert(offsetof(CancelToken, class_tag) == offsetof(Instance, class_tag)
 static atomic_size_t live_cancel_states;
 static atomic_size_t live_jobs;
 static atomic_int blocked_submissions;
-static int deny_worker_start;
+static atomic_int deny_worker_start;
 #endif
 
 void *csxx_cancel_new(uint64_t class_tag) {
@@ -307,7 +307,7 @@ struct Job {
 #ifdef CSXX_CHANNELS
     struct ChannelWait *channel_watch;
 #endif
-    size_t threshold, peak, collections, reclaimed, task_pressure;
+    size_t threshold, budget, peak, collections, reclaimed, task_pressure;
     GcProfile *profile;
     uint64_t seen_large_result;
     int due;
@@ -546,6 +546,7 @@ static void restore_heap(Job *job) {
     collections = job->collections;
     reclaimed = job->reclaimed;
     threshold = job->threshold;
+    gc_budget = job->budget;
     stress = job->stress;
     csxx_gc_due = job->due;
     task_pressure = job->task_pressure;
@@ -565,6 +566,7 @@ static void detach_heap(Job *job) {
     job->collections = collections;
     job->reclaimed = reclaimed;
     job->threshold = threshold;
+    job->budget = gc_budget;
     job->stress = stress;
     job->due = csxx_gc_due;
     job->task_pressure = task_pressure;
@@ -573,7 +575,7 @@ static void detach_heap(Job *job) {
     running_job = NULL;
     profile = NULL;
     heap = NULL;
-    bytes = peak = collections = reclaimed = threshold = task_pressure = 0;
+    bytes = peak = collections = reclaimed = threshold = task_pressure = gc_budget = 0;
     stress = stats = csxx_gc_due = 0;
     csxx_pending = NULL;
 }
@@ -606,7 +608,8 @@ static void run_task(Job *job) {
 // executing user code, collecting a heap or disposing an abandoned graph.
 static struct {
     TaskThread threads[MAX_WORKERS];
-    int count, limit, queued, outstanding, stopping, helpers;
+    int count, starting, limit, queued, outstanding, stopping, helpers;
+    int submitters, parallel_start;
 #ifdef CSXX_QUEUE
     int blocked, closing_queues;
 #endif
@@ -889,7 +892,7 @@ static void dispatch(void) {
 #ifdef CSXX_QUEUE
     if (pool.count > pool.limit && pool.head) wake_one(&work);
 #endif
-    wake_one(&space);
+    if (pool.submitters) wake_one(&space);
 }
 
 static _Thread_local int wait_depth;
@@ -941,19 +944,35 @@ static int worker_limit(void) {
     return pool_setting("CSXX_WORKERS", MAX_WORKERS, 1, MAX_WORKERS);
 }
 
-static int grow_pool(void) {
+static int start_worker(TaskThread *thread) {
 #ifdef CSXX_TEST_TASKS
     if (deny_worker_start) return 0;
 #endif
-    TaskThread *thread = &pool.threads[pool.count];
 #ifdef _WIN32
     *thread = (HANDLE)_beginthreadex(NULL, 0, pool_worker, NULL, 0, NULL);
     if (!*thread) return 0;
 #else
     if (pthread_create(thread, NULL, pool_worker, NULL)) return 0;
 #endif
+    return 1;
+}
+
+// Called with pool_lock held, including the first guaranteed worker and
+// the bounded replacement path for blocking collections.
+static int grow_pool(void) {
+    if (!start_worker(&pool.threads[pool.count])) return 0;
     ++pool.count;
     return 1;
+}
+
+// All counts are bounded by MAX_JOBS. Pending starts consume a slot even
+// before pthread_create/_beginthreadex has returned to the parent.
+static int can_expand(int count, int starting, int limit, int demand) {
+    return count + starting < limit && count + starting < demand;
+}
+
+static int expansion_needed(void) {
+    return can_expand(pool.count, pool.starting, pool.limit, active_workers + pool.queued);
 }
 
 // Called with pool_lock held. A transport completion publishes its private
@@ -962,8 +981,35 @@ static void ready_job(Job *job) {
     enqueue(job);
     // Admission already guaranteed one worker. Failure to expand the pool
     // must not orphan an already accepted job or its continuation.
-    if (pool.count < pool.limit && pool.count < active_workers + pool.queued)
-        grow_pool();
+    if (expansion_needed()) grow_pool();
+}
+
+// Only ready compute submissions can give up the lock here. I/O publishers
+// and BlockingCollection replacements rely on an uninterrupted critical
+// section. Once published, the job may finish before this call returns.
+static void submit_compute(Job *job) {
+    lock_pool();
+    if (!pool.parallel_start) {
+        ready_job(job);
+        unlock_pool();
+        return;
+    }
+    enqueue(job);
+    if (!expansion_needed()) {
+        unlock_pool();
+        return;
+    }
+    ++pool.starting;
+    unlock_pool();
+    TaskThread thread;
+    int ok = start_worker(&thread);
+    lock_pool();
+    --pool.starting;
+    if (ok) pool.threads[pool.count++] = thread;
+    // Expansion failure cannot undo admission. A first worker was
+    // guaranteed under the lock before any handle was allocated.
+    if (!pool.starting && !pool.outstanding) wake_all(&space);
+    unlock_pool();
 }
 
 // Reserve a slot before allocating a handle or copying any references.
@@ -973,6 +1019,9 @@ static int reserve_job(int deferred) {
     lock_pool();
     if (!pool.limit) {
         pool.limit = worker_limit();
+#ifndef CSXX_QUEUE
+        pool.parallel_start = pool_setting("CSXX_PARALLEL_START", 1, 0, 1);
+#endif
         pool.max_jobs = pool_setting("CSXX_MAX_JOBS", MAX_JOBS, 1, MAX_JOBS);
         pool.queue_timeout_ms = pool_setting("CSXX_QUEUE_TIMEOUT_MS", 5000, 0, 60000);
     }
@@ -988,7 +1037,9 @@ static int reserve_job(int deferred) {
 #ifdef CSXX_TEST_TASKS
         ++blocked_submissions;
 #endif
+        ++pool.submitters;
         wait_ns(&space, (deadline - now) * 1000000);
+        --pool.submitters;
     }
     if (pool.stopping || pool.outstanding >= pool.max_jobs) goto rejected;
     if (!pool.count && !grow_pool()) goto rejected;
@@ -1023,7 +1074,7 @@ static void shutdown_tasks(void) {
     listener_exiting = 1;
     listener_wake();
 #endif
-    while (pool.outstanding) wait_for(&space);
+    while (pool.outstanding || pool.starting) wait_for(&space);
     pool.stopping = 1;
     wake_all(&work);
     unlock_pool();
@@ -1313,17 +1364,13 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     init_streams();
 #endif
     job->peak = job->bytes;
-    job->threshold = min_interval;
+    job->budget = job->threshold = min_interval;
     job->due = stress || job->bytes >= min_interval;
     if (job->profile && job->due && !job->profile->requested_ns)
         job->profile->requested_ns = profile_now();
     charge_launch(job);
     // Deferred jobs stay private until the HTTP loop publishes completion.
-    if (!io) {
-        lock_pool();
-        ready_job(job);
-        unlock_pool();
-    }
+    if (!io) submit_compute(job);
     return task;
 }
 

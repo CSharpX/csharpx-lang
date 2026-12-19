@@ -14,11 +14,13 @@ FORMAL = Path(__file__).resolve().parents[1] / "formal"
 LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
 MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "ScalarSpan",
           "ByteRange", "Decimal", "Packed", "PackedPrefix", "Dictionary", "Fifo",
-          "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf")
-ORACLES = ("Oracle.lean", "TaskHeapOracle.lean", "DecimalOracle.lean", "ByteRangeOracle.lean")
+          "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf", "PauseBudget",
+          "WorkerStart", "FastSlice", "ThreadSlots", "BurstGate")
+ORACLES = ("Oracle.lean", "TaskHeapOracle.lean", "DecimalOracle.lean", "ByteRangeOracle.lean",
+           "RuntimeOracle.lean")
 NATIVE_ORACLES = {"heap": "CollectorOracle", "task": "TaskHeapOracle",
                   "taskstate": "TaskStateOracle", "decimal": "DecimalOracle",
-                  "range": "ByteRangeOracle"}
+                  "range": "ByteRangeOracle", "policy": "RuntimeOracle"}
 
 # Exact copies from anthropics/rattle at 3237c1496bb7566637d2bacf51c67d8c984d4e56.
 # The adapted ports in formal/ are audited as local source.
@@ -66,7 +68,7 @@ def check_models(directory, lean):
     for name in MODELS:
         run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
     report = run(directory, *command, "Audit.lean", env=env).strip()
-    if report != "Audited 192 theorems":
+    if report != "Audited 219 theorems":
         raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
     print(report)
     cases = []
@@ -77,9 +79,13 @@ def check_models(directory, lean):
     if counts != {"add": 1352, "complete": 15, "copy": 1568, "dispose": 10, "heap": 4096, "index": 9,
                   "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557,
                   "task": 7680, "taskstate": 3217, "worker": 1, "decimal": 2357, "wordcopy": 1568,
-                  "range": 8065, "map": 456, "probe": 975}:
+                  "range": 8065, "map": 456, "probe": 975, "policy": 4711, "gate": 2000,
+                  "tail": 9, "tls": 32}:
         raise SystemExit(f"Unexpected Lean oracle coverage {counts}")
-    for kind in (*NATIVE_ORACLES, "wordcopy", "map", "probe"):
+    policies = Counter(cmd.split()[1] for cmd, _ in cases if cmd.startswith("policy "))
+    if policies != {"budget": 3465, "start": 990, "slots": 256}:
+        raise SystemExit(f"Unexpected runtime policy coverage {policies}")
+    for kind in (*NATIVE_ORACLES, "wordcopy", "map", "probe", "tail", "tls", "gate"):
         commands = {cmd for cmd, _ in cases if cmd.startswith(kind + " ")}
         if len(commands) != counts[kind]:
             raise SystemExit(f"Duplicate {kind} oracle inputs")
@@ -100,16 +106,41 @@ def replay(directory, program, cases, end=""):
         print(f"Matched {len(cases)} native observations with {settings}")
 
 
+def store_source():
+    # Replay the actual pure predicate, independently of the clock,
+    # transport, SQLite installation or the optional delay setting.
+    notes = (FORMAL.parent / "examples/StoreApi/Notes.csxx").read_text(encoding="utf-8")
+    start = notes.index("internal static class BurstGate\n{")
+    end = notes.index("\n}", start) + 2
+    return (FORMAL / "StoreOracle.csxx").read_text(encoding="utf-8") + "\n" + notes[start:end] + "\n"
+
+
+def build(directory, compiler, name):
+    env = dict(os.environ, CSXX_ARRAY_BOUNDS="1", CSXX_INLINE="1")
+    return run(directory, compiler, "--no-cache", "build", name + ".csxx",
+               "--release", "--print-path", env=env).strip()
+
+
 def check_native(directory, compiler, cases):
     shutil.copyfile(FORMAL / "Oracle.csxx", directory / "Oracle.csxx")
-    program = run(directory, compiler, "--no-cache", "build", "Oracle.csxx",
-                  "--release", "--print-path").strip()
+    program = build(directory, compiler, "Oracle")
+    ir = (directory / "obj/Release/Oracle.ll").read_text(encoding="utf-8")
+    slots = ("call ptr @csxx_pending_slot()", "call ptr @csxx_due_slot()")
+    if not all(op in ir for op in (*slots, "icmp ule i32", "presplitcoroutine")):
+        raise SystemExit("Oracle does not exercise optimized slices, worker TLS and suspension")
+    for body in ir.split("\ndefine ")[1:]:
+        function = body.partition("\n}")[0]
+        if "presplitcoroutine" in function and any(op in function for op in slots):
+            raise SystemExit("Coroutine unexpectedly reuses a thread-local address")
     groups = {key: [] for key in NATIVE_ORACLES}
+    groups["gate"] = []
     managed = []
     for case in cases:
         kind = case[0].split()[0]
         groups.get(kind, managed).append(case)
     replay(directory, program, managed, "end\n")
+    (directory / "StoreOracle.csxx").write_text(store_source(), encoding="utf-8")
+    replay(directory, build(directory, compiler, "StoreOracle"), groups["gate"], "end\n")
     libraries = [] if os.name == "nt" else ["-pthread", "-lm"]
     for kind, name in NATIVE_ORACLES.items():
         binary = directory / (name + (".exe" if os.name == "nt" else ""))

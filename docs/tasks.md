@@ -6,6 +6,23 @@ pending task suspends the current method and frees its worker for other
 jobs. Completed tasks use a fast path. Each job owns a private heap.
 Cancellation is cooperative.
 
+## Starting workers
+
+The first native worker starts under the pool lock so that a failed
+start can reject submission. A compute submission can then publish its
+job, reserve a worker slot and release the lock while the OS starts the
+thread. Other workers can take queued work during that call. The pool
+counts reserved slots against the worker limit, keeps an admitted job
+runnable on expansion failure and waits for all starts before joining
+threads at shutdown. This changes neither queue capacity nor ordering
+guarantees.
+
+Use `CSXX_PARALLEL_START=0` to keep thread creation under the lock for
+comparison. The default is `1` for programs without blocking collections.
+Blocking collection builds retain the serialized path to account for
+replacement workers. I/O completion publishers also retain their existing
+critical section. Worker creation remains lazy in both modes.
+
 ## Measure elapsed time
 
 ```csharp

@@ -247,6 +247,10 @@ def verify(root):
     run("run", probe, "--release", "--", "--layout", expected="32 8 0 4 8 16 20 24\n")
     run("run", probe, expected="ABI calls passed\n")
     run("run", "examples/ByteViews", "--release", expected="63\n65\nTrue\n")
+    run("run", "examples/Utf8Fields", "--release",
+        expected="Entries 5\nReceived 165\nShipped 25\nNet 140\n")
+    run("test", "examples/Utf8Fields",
+        expected="PASS Stock.TestSignedValuesAndWindowsLineEnding\nPASS Stock.TestRejectPartialRows\n")
     run("run", "examples/FrameInspector", "--release",
         expected="1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes\n")
     run("test", "examples/FrameInspector", expected="PASS Png.TestBigEndian\nPASS Png.TestCrc\n"

@@ -866,7 +866,7 @@ impl<'a> Reader<'a> {
             "stackalloc_expression" => {
                 let invalid = || {
                     anyhow!(
-                        "{loc}: error CSXX2029: use stackalloc byte[N] with a constant count and no initializer"
+                        "{loc}: error CSXX2029: use stackalloc T[N] with a constant count and no initializer"
                     )
                 };
                 let [_, array] = parts(node)[..] else {
@@ -876,7 +876,7 @@ impl<'a> Reader<'a> {
                 E::StackAlloc(element, self.operand(size.ok_or_else(invalid)?)?)
             }
             "implicit_stackalloc_expression" => {
-                bail!("{loc}: error CSXX2029: use an explicit stackalloc byte[N]")
+                bail!("{loc}: error CSXX2029: use an explicit stackalloc T[N]")
             }
             "array_creation_expression" | "implicit_array_creation_expression" => {
                 self.new_array(node)?

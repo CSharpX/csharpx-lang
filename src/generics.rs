@@ -377,9 +377,16 @@ impl Expansion {
             params.len()
         );
         ensure!(
-            !key.1.iter().any(Type::contains_byte_view),
-            "{loc}: error CSXX2028: a byte view cannot be used as a generic type argument"
+            !key.1.iter().any(Type::contains_span_view),
+            "{loc}: error CSXX2028: a span cannot be used as a generic type argument"
         );
+        if matches!(base, crate::stdlib::SPAN | crate::stdlib::READONLY_SPAN) {
+            let item = &key.1[0];
+            ensure!(
+                item.span_scalar(),
+                "{loc}: error CSXX2028: unsupported span element '{item}'. Use byte, bool, int, uint, long, ulong, float or double"
+            );
+        }
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }

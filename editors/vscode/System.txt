@@ -19,6 +19,8 @@ public struct Byte
     public static byte MaxValue;
     public static byte Parse(string s);
     public static bool TryParse(string s, out byte result);
+    public static byte Parse(ReadOnlySpan<byte> utf8Text);
+    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out byte result);
     public string ToString();
     public string ToString(string format);
 }
@@ -29,6 +31,9 @@ public sealed class String
     public string Trim();
     public string[] Split(string separator);
     public bool Contains(string value);
+    public int IndexOf(string value);
+    public bool StartsWith(string value);
+    public bool EndsWith(string value);
     public string Replace(string oldValue, string newValue);
     public string Substring(int startIndex);
     public string Substring(int startIndex, int length);
@@ -41,6 +46,8 @@ public struct Int32
     public static int MaxValue;
     public static int Parse(string s);
     public static bool TryParse(string s, out int result);
+    public static int Parse(ReadOnlySpan<byte> utf8Text);
+    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out int result);
     public string ToString();
     public string ToString(string format);
 }
@@ -51,6 +58,8 @@ public struct UInt32
     public static uint MaxValue;
     public static uint Parse(string s);
     public static bool TryParse(string s, out uint result);
+    public static uint Parse(ReadOnlySpan<byte> utf8Text);
+    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out uint result);
     public string ToString();
     public string ToString(string format);
 }
@@ -61,6 +70,8 @@ public struct Int64
     public static long MaxValue;
     public static long Parse(string s);
     public static bool TryParse(string s, out long result);
+    public static long Parse(ReadOnlySpan<byte> utf8Text);
+    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out long result);
     public string ToString();
     public string ToString(string format);
 }
@@ -71,11 +82,13 @@ public struct UInt64
     public static ulong MaxValue;
     public static ulong Parse(string s);
     public static bool TryParse(string s, out ulong result);
+    public static ulong Parse(ReadOnlySpan<byte> utf8Text);
+    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out ulong result);
     public string ToString();
     public string ToString(string format);
 }
 
-// Only byte elements are supported.
+// Scalar elements. IndexOf and SequenceEqual require byte elements.
 public struct ReadOnlySpan<T>
 {
     public ReadOnlySpan();
@@ -89,9 +102,11 @@ public struct ReadOnlySpan<T>
     public ReadOnlySpan<T> Slice(int start, int length);
     public void CopyTo(Span<T> destination);
     public bool TryCopyTo(Span<T> destination);
+    public int IndexOf(byte value);
+    public bool SequenceEqual(ReadOnlySpan<byte> other);
 }
 
-// Only byte elements are supported.
+// Scalar elements. IndexOf and SequenceEqual require byte elements.
 public struct Span<T>
 {
     public Span();
@@ -105,6 +120,8 @@ public struct Span<T>
     public Span<T> Slice(int start, int length);
     public void CopyTo(Span<T> destination);
     public bool TryCopyTo(Span<T> destination);
+    public int IndexOf(byte value);
+    public bool SequenceEqual(ReadOnlySpan<byte> other);
     public void Fill(T value);
     public void Clear();
 }
@@ -142,12 +159,12 @@ public struct ReadOnlyMemory<T>
     public T[] ToArray();
 }
 
-// Exposed only as instance calls on byte arrays with using System.
+// With using System, scalar arrays expose AsSpan and byte arrays also expose AsMemory.
 public static class MemoryExtensions
 {
-    public static Span<byte> AsSpan(this byte[] array);
-    public static Span<byte> AsSpan(this byte[] array, int start);
-    public static Span<byte> AsSpan(this byte[] array, int start, int length);
+    public static Span<T> AsSpan<T>(this T[] array);
+    public static Span<T> AsSpan<T>(this T[] array, int start);
+    public static Span<T> AsSpan<T>(this T[] array, int start, int length);
     public static Memory<byte> AsMemory(this byte[] array);
     public static Memory<byte> AsMemory(this byte[] array, int start);
     public static Memory<byte> AsMemory(this byte[] array, int start, int length);

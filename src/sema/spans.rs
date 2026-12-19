@@ -1,4 +1,4 @@
-//! Closed byte views over arrays or bounded stack storage. Only the compiler may
+//! Scalar views over arrays or bounded stack storage. Only the compiler may
 //! inspect the owner or manufacture a nonempty view.
 use super::*;
 use crate::{
@@ -7,48 +7,115 @@ use crate::{
 };
 
 impl Type {
-    pub(crate) fn byte_view(&self) -> bool {
-        matches!(self, Self::Struct(name) if matches!(name.as_str(), stdlib::BYTE_VIEW | stdlib::WRITABLE_VIEW))
+    // Ordinary generic expansion supplies unspellable value witnesses while
+    // validating open method bodies. Concrete instantiations are rechecked.
+    pub(crate) fn span_scalar(&self) -> bool {
+        self.numeric()
+            || *self == Bool
+            || (matches!(self, Self::Struct(_)) && self.validation_witness())
+    }
+
+    pub(crate) fn span_width(&self) -> u32 {
+        match self {
+            Byte | Bool => 1,
+            Int | UInt | Float => 4,
+            Long | ULong | Double => 8,
+            _ => unreachable!("expected a concrete span element"),
+        }
+    }
+
+    // All reserved scalar views use the same four-field ABI. Test for
+    // these layouts before and after generic expansion so the escape
+    // checker also sees views introduced by inference and specialization.
+    pub(crate) fn span_layout(name: &str) -> bool {
+        name.starts_with("System.Span<") || name.starts_with("System.ReadOnlySpan<")
+    }
+
+    pub(crate) fn span_view(&self) -> bool {
+        match self {
+            Self::Struct(name) => Self::span_layout(name),
+            Self::Generic(name, _) => matches!(name.as_str(), stdlib::SPAN | stdlib::READONLY_SPAN),
+            _ => false,
+        }
     }
 
     pub(crate) fn writable_view(&self) -> bool {
-        matches!(self, Self::Struct(name) if name == stdlib::WRITABLE_VIEW)
+        matches!(self, Self::Struct(name) if name.starts_with("System.Span<"))
+            || matches!(self, Self::Generic(name, _) if name == stdlib::SPAN)
     }
 
-    pub(crate) fn contains_byte_view(&self) -> bool {
+    pub(crate) fn view_element(&self) -> Option<Type> {
+        if !self.span_view() {
+            return None;
+        }
+        match self {
+            Self::Generic(_, args) => args.first().cloned(),
+            Self::Struct(name) => Some(match name.split_once('<')?.1.strip_suffix('>')? {
+                "byte" => Byte,
+                "bool" => Bool,
+                "int" => Int,
+                "uint" => UInt,
+                "long" => Long,
+                "ulong" => ULong,
+                "float" => Float,
+                "double" => Double,
+                witness if witness.starts_with('<') => Type::Struct(witness.into()),
+                _ => return None,
+            }),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn infer_view_element(&self, actual: &Type, allow_conversion: bool) -> Option<Type> {
+        if allow_conversion && let Type::Array(item) = actual {
+            return Some(*item.clone());
+        }
+        if self.writable_view() == actual.writable_view()
+            || allow_conversion && !self.writable_view()
+        {
+            return actual.view_element();
+        }
+        None
+    }
+
+    pub(crate) fn contains_span_view(&self) -> bool {
         match self {
             Self::ByRef(t, _)
             | Self::Pointer(t)
             | Self::Annotated(t)
             | Self::Task(t)
             | Self::Matrix(t)
-            | Self::Array(t) => t.contains_byte_view(),
-            Self::Generic(_, args) => args.iter().any(Self::contains_byte_view),
-            _ => self.byte_view(),
+            | Self::Array(t) => t.contains_span_view(),
+            Self::Generic(_, args) => self.span_view() || args.iter().any(Self::contains_span_view),
+            _ => self.span_view(),
         }
     }
 
     // C# 14 prefers a read-only view when neither parameter exactly
     // matches the argument. This is distinct from implicit conversion.
     pub(crate) fn prefers_view(&self, other: &Type, source: Option<&Type>) -> Option<bool> {
-        if self.byte_view() && other.byte_view() {
+        if self.span_view() && other.span_view() && self.view_element() == other.view_element() {
             return Some(!self.writable_view());
         }
         // A typed byte array uses a standard span conversion before a
         // Memory conversion. Untyped null and default have no such preference.
         if matches!(source, Some(Type::Array(t)) if **t == Byte)
-            && (self.byte_view() && other.byte_memory() || self.byte_memory() && other.byte_view())
+            && (self.span_view() && other.byte_memory() || self.byte_memory() && other.span_view())
         {
-            return Some(self.byte_view());
+            return Some(self.span_view());
         }
         None
     }
 
     pub(crate) fn view_of(&self, source: &Type) -> bool {
-        self.byte_view()
-            && (*source == Null
-                || matches!(source, Type::Array(t) if **t == Byte)
-                || !self.writable_view() && source.writable_view())
+        let Some(element) = self.view_element() else {
+            return false;
+        };
+        *source == Null
+            || matches!(source, Type::Array(t) if **t == element)
+            || (!self.writable_view()
+                && source.writable_view()
+                && source.view_element() == Some(element))
     }
 }
 
@@ -59,12 +126,12 @@ pub(super) fn check_extension(
     name: &str,
     qualifier: Option<&ast::Qualifier>,
 ) -> Result<()> {
-    if matches!(name, "AsSpan" | "AsMemory")
-        && matches!(receiver, Type::Array(element) if **element == Byte)
+    if let Type::Array(element) = receiver
+        && (name == "AsSpan" || (name == "AsMemory" && **element == Byte))
     {
         ensure!(
             matches!(qualifier, Some(ast::Qualifier::SpanExtension)),
-            "{loc}: error {}: import System to use byte[].{name}()",
+            "{loc}: error {}: import System to use {receiver}.{name}()",
             if name == "AsMemory" {
                 "CSXX2030"
             } else {
@@ -86,15 +153,15 @@ pub(super) fn validate_signature(def: &Definition) -> Result<()> {
     // For a definition with a return statement, diagnose at the offending
     // value after binding it so we can also point to its stack allocation.
     ensure!(
-        !method.ret.contains_byte_view() || (method.ret.byte_view() && returns_value(&method.body)),
+        !method.ret.contains_span_view() || (method.ret.span_view() && returns_value(&method.body)),
         "{}: error CSXX2028: returning '{}' is unsupported. Return an array or pass a destination buffer",
         method.loc,
         method.ret
     );
     for (loc, ty, _) in &method.params {
         ensure!(
-            !ty.contains_byte_view() || (ty.byte_view() && !method.external && !method.is_async),
-            "{loc}: error CSXX2028: only synchronous by-value byte view parameters are supported"
+            !ty.contains_span_view() || (ty.span_view() && !method.external && !method.is_async),
+            "{loc}: error CSXX2028: only synchronous by-value span parameters are supported"
         );
     }
     Ok(())
@@ -113,7 +180,7 @@ impl Checker<'_> {
             "Length" => Ok(length),
             "IsEmpty" => binary(loc, "==", length, constant(Int, 0)),
             _ => {
-                bail!("{loc}: error CSXX2028: this byte view has no accessible member '{name}'")
+                bail!("{loc}: error CSXX2028: this span has no accessible member '{name}'")
             }
         }
     }
@@ -124,13 +191,14 @@ impl Checker<'_> {
         ty: Type,
         args: &[ast::Expr],
     ) -> Result<Expr> {
+        let element = ty.view_element().expect("span constructor");
         match args {
             [] => Ok(Expr {
                 ty,
                 kind: E::Struct(None, Vec::new()),
             }),
             [source] | [source, _, _] => {
-                let owner = self.value_as(source, Type::Array(Box::new(Byte)))?;
+                let owner = self.value_as(source, Type::Array(Box::new(element)))?;
                 let view = array_view(owner, ty);
                 if args.len() == 1 {
                     Ok(view)
@@ -139,7 +207,7 @@ impl Checker<'_> {
                 }
             }
             _ => bail!(
-                "{loc}: error CSXX2028: expected {}(byte[]) or {}(byte[], int, int)",
+                "{loc}: error CSXX2028: expected {}({element}[]) or {}({element}[], int, int)",
                 display_view(&ty),
                 display_view(&ty)
             ),
@@ -154,37 +222,55 @@ impl Checker<'_> {
         args: &[ast::Expr],
     ) -> Result<Expr> {
         let ty = view.ty.clone();
+        let element = ty.view_element().expect("span method");
         let method = match (name, args) {
+            ("IndexOf", [needle]) if element == Byte => {
+                let needle = self.value_as(needle, Byte)?;
+                return Ok(Expr {
+                    ty: Int,
+                    kind: E::Builtin(Builtin::ByteIndexOf, vec![view, needle]),
+                });
+            }
+            ("SequenceEqual", [other]) if element == Byte => {
+                let rhs = self.value_as(other, Type::Struct(stdlib::BYTE_VIEW.into()))?;
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Builtin(Builtin::ByteSequenceEqual, vec![view, rhs]),
+                });
+            }
             ("Slice", [_]) => "Tail",
             ("Slice", [_, _]) => "Range",
             ("CopyTo" | "TryCopyTo", [dest]) => {
-                let target = self.value_as(dest, Type::Struct(stdlib::WRITABLE_VIEW.into()))?;
+                let target = self.value_as(dest, self.expansion.writable_span(loc, &element)?)?;
                 return Ok(Expr {
                     ty: if name == "TryCopyTo" { Bool } else { Void },
                     kind: E::Builtin(Builtin::ViewCopy, vec![view, target]),
                 });
             }
             ("Fill", [_]) | ("Clear", []) if ty.writable_view() => {
-                let byte = if let Some(value) = args.first() {
-                    self.value_as(value, Byte)?
+                let fill = if let Some(value) = args.first() {
+                    self.value_as(value, element)?
                 } else {
-                    constant(Byte, 0)
+                    Expr {
+                        ty: element,
+                        kind: E::Builtin(Builtin::DefaultValue, vec![]),
+                    }
                 };
                 return Ok(Expr {
                     ty: Void,
-                    kind: E::Builtin(Builtin::ViewFill, vec![view, byte]),
+                    kind: E::Builtin(Builtin::ViewFill, vec![view, fill]),
                 });
             }
             ("Fill" | "Clear", _) if !ty.writable_view() => {
-                bail!("{loc}: error CSXX2028: a ReadOnlySpan<byte> is read-only")
+                bail!("{loc}: error CSXX2028: a ReadOnlySpan<{element}> is read-only")
             }
             _ => bail!(
-                "{loc}: error CSXX2028: expected {}.Slice(int) or Slice(int, int), CopyTo(Span<byte>) or TryCopyTo(Span<byte>){}",
+                "{loc}: error CSXX2028: expected {}.Slice(int) or Slice(int, int), CopyTo(Span<{element}>) or TryCopyTo(Span<{element}>){}",
                 display_view(&ty),
                 if ty.writable_view() {
-                    ", Fill(byte) or Clear()"
+                    format!(", Fill({element}) or Clear()")
                 } else {
-                    ""
+                    String::new()
                 }
             ),
         };
@@ -193,7 +279,7 @@ impl Checker<'_> {
             .get(&(stdlib::BYTE_VIEW_OPS, method))
             .map(Vec::as_slice)
         else {
-            bail!("{loc}: missing byte view operation '{method}'");
+            bail!("{loc}: missing span operation '{method}'");
         };
         // Share the range check. Restoring write permission is legal only
         // when the receiver was writable and the result aliases it exactly.
@@ -209,7 +295,7 @@ impl Checker<'_> {
                     .iter()
                     .map(|(_, t, _)| t)
                     .eq(operands.iter().map(|v| &v.ty)),
-            "{loc}: incompatible byte view operation '{method}'"
+            "{loc}: incompatible span operation '{method}'"
         );
         Ok(cast_view(
             Expr {
@@ -226,8 +312,8 @@ impl Checker<'_> {
         };
         let loc = &node.loc;
         ensure!(
-            *element == Byte,
-            "{loc}: error CSXX2029: only stackalloc byte[N] is supported"
+            !element.validation_witness() && ty.view_element().as_ref() == Some(element),
+            "{loc}: error CSXX2029: use the same concrete scalar type on both sides, for example Span<int> data = stackalloc int[8]"
         );
         ensure!(
             self.loop_depth == 0,
@@ -240,7 +326,7 @@ impl Checker<'_> {
                 bail!("{loc}: error CSXX2029: stackalloc length must be a nonnegative int constant")
             }
         };
-        let bytes = self.stack_budget.reserve(loc, n)?;
+        let bytes = self.stack_budget.reserve(loc, n, element.span_width())?;
         Ok(Expr {
             ty,
             kind: E::Builtin(Builtin::StackBytes(bytes), vec![]),
@@ -248,12 +334,8 @@ impl Checker<'_> {
     }
 }
 
-fn display_view(ty: &Type) -> &'static str {
-    if ty.writable_view() {
-        "Span<byte>"
-    } else {
-        "ReadOnlySpan<byte>"
-    }
+fn display_view(ty: &Type) -> String {
+    ty.to_string().trim_start_matches("System.").into()
 }
 
 pub(super) fn array_view(owner: Expr, ty: Type) -> Expr {
@@ -276,7 +358,7 @@ pub(super) fn cast_view(view: Expr, ty: Type) -> Expr {
 
 pub(super) fn index(view: Expr, index: Expr) -> Expr {
     Expr {
-        ty: Byte,
+        ty: view.ty.view_element().expect("span index"),
         kind: E::Index(Box::new(view), Box::new(index)),
     }
 }
@@ -294,7 +376,7 @@ pub(super) struct StackBudget {
 
 impl StackBudget {
     fn origin(&self, value: &Expr) -> Option<&Loc> {
-        if !value.ty.byte_view() {
+        if !value.ty.span_view() {
             return None;
         }
         match &value.kind {
@@ -341,13 +423,13 @@ impl StackBudget {
             );
         }
         anyhow!(
-            "{loc}: error CSXX2028: returning a byte view is unsupported. Return the array and slice it in the caller"
+            "{loc}: error CSXX2028: returning a span is unsupported. Return the array and slice it in the caller"
         )
     }
 
-    fn reserve(&mut self, loc: &Loc, count: u64) -> Result<u32> {
+    fn reserve(&mut self, loc: &Loc, count: u64, width: u32) -> Result<u32> {
         let bytes = count
-            .checked_mul(size_of::<u8>() as u64)
+            .checked_mul(u64::from(width))
             .ok_or_else(|| anyhow!("{loc}: error CSXX2029: stackalloc byte count overflow"))?;
         ensure!(
             bytes <= 16 * 1024,

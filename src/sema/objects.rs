@@ -424,18 +424,20 @@ impl Checker<'_> {
                 ),
             };
         }
-        if name == "AsSpan" && matches!(&receiver.ty, Type::Array(item) if **item == Byte) {
-            let view =
-                spans::array_view(receiver, Type::Struct(crate::stdlib::WRITABLE_VIEW.into()));
+        if name == "AsSpan"
+            && let Type::Array(item) = &receiver.ty
+        {
+            let ty = self.expansion.writable_span(loc, item)?;
+            let view = spans::array_view(receiver, ty);
             return match args.len() {
                 0 => Ok(view),
                 1 | 2 => self.slice_view(loc, view, "Slice", args),
                 _ => {
-                    bail!("{loc}: error CSXX2028: byte[].AsSpan expects zero, one or two arguments")
+                    bail!("{loc}: error CSXX2028: AsSpan expects zero, one or two arguments")
                 }
             };
         }
-        if receiver.ty.byte_view() {
+        if receiver.ty.span_view() {
             return self.slice_view(loc, receiver, name, args);
         }
         if matches!(receiver.ty, Type::Task(_)) && name == "Wait" && args.is_empty() {
@@ -562,7 +564,7 @@ impl Checker<'_> {
             // Never allow direct updates to library storage. In particular a
             // forged span length or offset would bypass array bounds checks.
             Type::Struct(name)
-                if !ty.byte_view() && !ty.byte_memory() && !crate::stdlib::is_pair(name) =>
+                if !ty.span_view() && !ty.byte_memory() && !crate::stdlib::is_pair(name) =>
             {
                 E::Struct(Some(Box::new(receiver)), self.struct_fields(&ty, fields)?)
             }

@@ -1,0 +1,22 @@
+using System;
+
+namespace System.Buffers.Text;
+
+// Decimal prefix only. Callers choose which delimiters are legal.
+public static class Utf8Parser
+{
+    public static bool TryParse(ReadOnlySpan<byte> source, out int value, out int bytesConsumed) =>
+        Intrinsic.PrefixInt32(source, out value, out bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out long value, out int bytesConsumed) =>
+        Intrinsic.PrefixInt64(source, out value, out bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out uint value, out int bytesConsumed) =>
+        Intrinsic.PrefixUInt32(source, out value, out bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out ulong value, out int bytesConsumed) =>
+        Intrinsic.PrefixUInt64(source, out value, out bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out byte value, out int bytesConsumed) =>
+        Intrinsic.PrefixByte(source, out value, out bytesConsumed);
+}

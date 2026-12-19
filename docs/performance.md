@@ -1,5 +1,10 @@
 # Native performance measurements
 
+The [0.31 request log comparison](../benchmarks/workload-span/README.md)
+checks the same program across compilers, disables the array optimization
+as a control, and includes both reusable line and block readers in Rust.
+See [UTF-8 parsing](utf8-parsing.md) for the CSharpX API and its limits.
+
 The 0.11 and 0.14 runtime changes target streaming text programs. The
 [request log benchmark](../benchmarks/workload/README.md) reads tab-separated
 records, parses numbers, groups requests and writes per-route summaries.

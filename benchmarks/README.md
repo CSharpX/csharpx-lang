@@ -4,6 +4,12 @@ For other workloads see the [native performance guide](../docs/performance.md),
 [request log comparison](workload/README.md) and
 [log optimization experiments](../docs/log-performance.md).
 
+## Native request log comparison
+
+[Compare CSharpX with optimized Rust](workload-span/README.md) on the same
+input. The experiment isolates array and span indexing from managed
+allocation counts and checks each process against the reference result.
+
 ## Sustained HTTP and SQLite
 
 [Run the backend workload](backend-soak/README.md) to verify concurrent

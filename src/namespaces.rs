@@ -35,6 +35,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
         "System.Buffers".to_owned(),
+        "System.Buffers.Text".to_owned(),
         "System.Linq".to_owned(),
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),
@@ -324,9 +325,18 @@ impl Resolver<'_> {
                     }
                     *name = resolved;
                 }
+                if matches!(name.as_str(), stdlib::SPAN | stdlib::READONLY_SPAN) {
+                    let Type::Generic(_, args) = ty else {
+                        bail!("{loc}: error CSXX2028: a span requires one scalar element type");
+                    };
+                    let [element] = args.as_mut_slice() else {
+                        bail!("{loc}: error CSXX2028: a span requires one scalar element type");
+                    };
+                    // Preserve open parameters until ordinary method specialization.
+                    // Every concrete instantiation is checked before code generation.
+                    return self.ty(loc, element);
+                }
                 let closed = match name.as_str() {
-                    stdlib::SPAN => Some(stdlib::WRITABLE_VIEW),
-                    stdlib::READONLY_SPAN => Some(stdlib::BYTE_VIEW),
                     stdlib::MEMORY => Some(stdlib::WRITABLE_MEMORY),
                     stdlib::READONLY_MEMORY => Some(stdlib::BYTE_MEMORY),
                     stdlib::ARRAY_POOL => Some(stdlib::BYTE_ARRAY_POOL),
@@ -344,12 +354,7 @@ impl Resolver<'_> {
                             return Ok(());
                         }
                     }
-                    let code = if matches!(layout, stdlib::WRITABLE_VIEW | stdlib::BYTE_VIEW) {
-                        "CSXX2028"
-                    } else {
-                        "CSXX2030"
-                    };
-                    bail!("{loc}: error {code}: only {layout} is supported");
+                    bail!("{loc}: error CSXX2030: only {layout} is supported");
                 }
                 if matches!(
                     name.as_str(),
@@ -703,7 +708,7 @@ impl Resolver<'_> {
                     self.expr(owner)?;
                     if member == "Empty"
                         && let E::TypeName(t) = &owner.kind
-                        && (t.byte_view() || t.byte_memory())
+                        && (t.span_view() || t.byte_memory())
                     {
                         e.kind = E::Default(Some(t.clone()));
                     } else if member == "Shared"

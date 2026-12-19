@@ -10,7 +10,7 @@ const path = require('node:path');
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
 const declarationsByFile = [
-    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'IO.txt', 'Http.txt',
+    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Utf8Parser.txt', 'IO.txt', 'Http.txt',
     'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'
 ].flatMap(filename => {
     const file = path.join(__dirname, filename);
@@ -25,8 +25,8 @@ const declarationsByFile = [
 
 // MemoryExtensions is a navigation target for array extension methods.
 // Keep the static helper itself out of type completion.
-const byteArrayExtensions = declarationsByFile.filter(row => row.owner === 'MemoryExtensions')
-    .map(row => ({ ...row, params: row.params.slice(1) }));
+const arrayExtensions = declarationsByFile.filter(row => row.owner === 'MemoryExtensions')
+    .map(row => ({ ...row, typeParams: [], params: row.params.slice(1) }));
 const library = declarationsByFile.filter(row => (row.owner || row.name) !== 'MemoryExtensions');
 const jsonSerializer = library.find(row => row.namespace === 'System.Text.Json' && row.name === 'JsonSerializer');
 const jsonScalars = new Set(['bool', 'int', 'long', 'double', 'string', 'string?']);
@@ -96,9 +96,11 @@ const widenings = new Map([
     ['int', ['long', 'float', 'double']], ['uint', ['long', 'ulong', 'float', 'double']],
     ['long', ['float', 'double']], ['ulong', ['float', 'double']], ['float', ['double']], ['double', []]
 ]);
-const byteTypes = new Set(['System.Span', 'System.ReadOnlySpan', 'System.Memory', 'System.ReadOnlyMemory',
+const bufferTypes = new Set(['System.Span', 'System.ReadOnlySpan', 'System.Memory', 'System.ReadOnlyMemory',
     'System.Buffers.ArrayPool', 'System.Buffers.MemoryPool', 'System.Buffers.IMemoryOwner']);
-const isByteOnly = row => row && byteTypes.has(qualify(row.namespace, row.name));
+const isSpan = row => row.namespace === 'System' && ['Span', 'ReadOnlySpan'].includes(row.name);
+const isBufferType = row => row && bufferTypes.has(qualify(row.namespace, row.name));
+const isByteOnly = row => isBufferType(row) && !isSpan(row);
 const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
 const globals = [
@@ -320,7 +322,13 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         return jsonWriter(label, target.row, type, full);
     }
     const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
-    const byteArgs = (args, namespace) => args.length === 1 && isByte(args[0], namespace);
+    function isScalar(type, namespace) {
+        if (type === 'bool' || widenings.has(type)) return true;
+        const row = resolve(type, namespace)?.row;
+        return row?.namespace === 'System' && primitiveTypes.has('System.' + row.name) && row.name !== 'String';
+    }
+    const validBuffer = (row, args, namespace) => args.length === 1 &&
+        (isSpan(row) ? isScalar : isByte)(args[0], namespace);
 
     const sequence = types.get('System.Collections.Generic.IEnumerable');
     const grouping = types.get('System.Linq.IGrouping');
@@ -331,7 +339,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (type.endsWith('[,]')) return type.slice(0, -3);
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
-        if (!owner || (isByteOnly(owner.row) && !byteArgs(args, namespace))) return undefined;
+        if (!owner || (isBufferType(owner.row) && !validBuffer(owner.row, args, namespace))) return undefined;
         if (iteration && (owner === sequence || owner === ordered)) return args[0];
         if (iteration && owner === grouping) return args[1];
         if (iteration && owner === lookup) return 'System.Linq.IGrouping<' + args.join(', ') + '>';
@@ -360,11 +368,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         let element = vector ? type.slice(0, -2) : undefined;
         if (vector && instance && !index &&
             (buffer.imports.has('System') || buffer.namespace.startsWith('System.')) &&
-            isByte(element, namespace)) {
-            for (const row of byteArrayExtensions) entries.push(member(row, [], []));
+            isScalar(element, namespace)) {
+            for (const row of arrayExtensions) {
+                if (row.name === 'AsMemory' && !isByte(element, namespace)) continue;
+                entries.push(member(row, ['T'], [element]));
+            }
         }
         for (const { owner, args } of family) {
-            if (isByteOnly(owner.row) && !byteArgs(args, namespace)) continue;
+            if (isBufferType(owner.row) && !validBuffer(owner.row, args, namespace)) continue;
             if (owner === sequence || owner === ordered) element = args[0];
             if (owner === grouping) element = args[1];
             if (owner === lookup) element = 'System.Linq.IGrouping<' + args.join(', ') + '>';
@@ -376,6 +387,8 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 });
             }
             for (let row of owner.members) {
+                if (isSpan(owner.row) && ['IndexOf', 'SequenceEqual'].includes(row.name) &&
+                    !isByte(args[0], namespace)) continue;
                 if (owner === sequence && row.name !== 'GetEnumerator') continue;
                 if ((row.kind === 'indexer') !== index) continue;
                 if (instance !== undefined && (row.instance ?? row.kind !== 'method') !== instance) continue;
@@ -383,6 +396,18 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 if (!accessible(row, owner, family, throughBase)) continue;
                 if (owner.row.kind === 'delegate') row = invokeMember(row, owner.row, args);
                 const entry = member(row, owner.row.typeParams, args);
+                if (row.params?.[0]?.type === 'ReadOnlySpan<byte>' &&
+                    primitiveTypes.has(qualify(owner.row.namespace, owner.row.name))) {
+                    // The integer parser accepts byte arrays and both byte views.
+                    entry.byteInput = value => {
+                        const type = argumentType(value, buffer.locals) || follow(chain(maskSource(value))).type;
+                        if (!type) return false;
+                        if (type.endsWith('[]')) return isByte(type.slice(0, -2), buffer.namespace);
+                        const [name, args] = splitType(type);
+                        const view = resolve(name, buffer.namespace)?.row;
+                        return view && isSpan(view) && args.length === 1 && isByte(args[0], buffer.namespace);
+                    };
+                }
                 if (owner.row === jsonSerializer) {
                     entry.validJsonCall = (types, count) => count <= 1 && (!types.length ||
                         (row.name === 'Deserialize' && types.length === 1 && jsonTarget(types[0])));
@@ -449,7 +474,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 const signature = name + types + '(' + params.map(p => p.type + ' ' + p.name).join(', ') + ')';
                 return { ...item(name, 'Constructor', signature), symbol: row, params, typeParams };
             });
-        if (first && isByteOnly(owner.row)) first.validTypeArgs = args => byteArgs(args, buffer.namespace);
+        if (first && isBufferType(owner.row)) first.validTypeArgs = args => validBuffer(owner.row, args, buffer.namespace);
         if (first && owner.row.record && !args.length) first.validTypeArgs = args => args.length === owner.row.typeParams.length;
         return first && { ...first, overloads };
     }
@@ -981,6 +1006,10 @@ function indexer(buffer, offset, project) {
 // Resolve simple member arguments only when arity cannot distinguish two
 // overloads, e.g. CopyToAsync(output, size) and CopyToAsync(output, stop.Token).
 function callOverload(options, args, buffer, project) {
+    if (args[0]) {
+        const bytes = options.findIndex(entry => entry.byteInput?.(args[0]));
+        if (bytes >= 0) return bytes;
+    }
     const matching = options.filter(entry => entry.params?.length === args.length);
     if (matching.length < 2) return bestOverload(options, args, buffer.locals);
     const locals = [...buffer.locals];
@@ -1019,11 +1048,12 @@ function entryAt(source, offset, project) {
     if (!suffix) return entry;
     const args = argumentsAt(buffer.source, buffer.code, offset + suffix[0].length - 1);
     const types = splitType(suffix[1] || '')[1];
+    if (entry.validTypeArgs && !entry.validTypeArgs(types)) return;
     if (entry.validJsonCall && !entry.validJsonCall(types, args.length)) return;
     const options = overloads(entry, suffix[1], args);
     const selected = options[callOverload(options, args, buffer, project)];
-    if (entry.validJsonCall && types.length)
-        return { ...selected, detail: specialize(selected.detail, selected.symbol.typeParams, types) };
+    if (types.length && (entry.validJsonCall || entry.kind === 'Constructor'))
+        return { ...selected, detail: specialize(selected.detail, selected.typeParams || selected.symbol.typeParams, types) };
     return selected;
 }
 

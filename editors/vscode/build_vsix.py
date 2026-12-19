@@ -18,6 +18,7 @@ FILES = (
     "Concurrent.txt",
     "System.txt",
     "Buffers.txt",
+    "Utf8Parser.txt",
     "IO.txt",
     "Http.txt",
     "Sqlite.txt",

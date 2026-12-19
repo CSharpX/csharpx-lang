@@ -81,9 +81,9 @@ impl Context<'_> {
                 Some(t.clone())
             }
             E::Group(x) => self.expr(x, expected)?,
-            E::StackAlloc(_, count) => {
+            E::StackAlloc(element, count) => {
                 self.expr(count, Some(&Int))?;
-                Some(Type::Struct(stdlib::WRITABLE_VIEW.into()))
+                Some(named(stdlib::SPAN, vec![element.clone()]))
             }
             E::NewArray(ty, size, values) => {
                 if let Some(n) = size {
@@ -259,7 +259,7 @@ impl Context<'_> {
                 let t = self.expr(owner, None)?;
                 self.expr(i, None)?;
                 match &t {
-                    Some(view) if view.byte_view() => Some(Type::Byte),
+                    Some(view) if view.span_view() => view.view_element(),
                     Some(Type::Generic(n, args)) if n == stdlib::LOOKUP => args
                         .get(1)
                         .map(|t| named(stdlib::SEQUENCE, vec![t.clone()])),
@@ -874,12 +874,12 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         (ty, "TryCopyTo") if ty.byte_memory() => Some(Bool),
         (ty, "CopyTo") if ty.byte_memory() => Some(Void),
         (ty, "ToArray") if ty.byte_memory() => Some(Array(Box::new(Byte))),
-        (Array(element), "AsSpan") if **element == Byte => {
-            Some(Struct(stdlib::WRITABLE_VIEW.into()))
-        }
-        (ty, "Slice") if ty.byte_view() => Some(ty.clone()),
-        (ty, "TryCopyTo") if ty.byte_view() => Some(Type::Bool),
-        (ty, "CopyTo" | "Fill" | "Clear") if ty.byte_view() => Some(Type::Void),
+        (Array(element), "AsSpan") => Some(named(stdlib::SPAN, vec![*element.clone()])),
+        (ty, "Slice") if ty.span_view() => Some(ty.clone()),
+        (ty, "IndexOf") if ty.view_element() == Some(Byte) => Some(Int),
+        (ty, "SequenceEqual") if ty.view_element() == Some(Byte) => Some(Bool),
+        (ty, "TryCopyTo") if ty.span_view() => Some(Type::Bool),
+        (ty, "CopyTo" | "Fill" | "Clear") if ty.span_view() => Some(Type::Void),
         (String, "StartsWith" | "EndsWith" | "Contains" | "Equals") => Some(Bool),
         (String, "IndexOf") => Some(Int),
         (

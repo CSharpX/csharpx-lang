@@ -13,6 +13,9 @@ impl Checker<'_> {
         let string = Type::String;
         let (op, ty, params) = match name {
             "Trim" => (B::Trim, string, vec![]),
+            "StartsWith" => (B::StartsWith, Bool, vec![string]),
+            "EndsWith" => (B::EndsWith, Bool, vec![string]),
+            "IndexOf" => (B::StringIndexOf, Int, vec![string]),
             "Contains" => (B::Contains, Bool, vec![string]),
             "Replace" => (B::Replace, string.clone(), vec![string.clone(), string]),
             "Split" => (
@@ -369,6 +372,25 @@ impl Checker<'_> {
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
             }
+            (crate::stdlib::UTF8_PARSER, method) if method.starts_with("Intrinsic.Prefix") => {
+                let (bits, output) = match method {
+                    "Intrinsic.PrefixByte" => (8, Byte),
+                    "Intrinsic.PrefixInt32" => (32, Int),
+                    "Intrinsic.PrefixUInt32" => (32, UInt),
+                    "Intrinsic.PrefixInt64" => (64, Long),
+                    "Intrinsic.PrefixUInt64" => (64, ULong),
+                    _ => bail!("{loc}: invalid UTF-8 prefix parser"),
+                };
+                Some((
+                    B::TryParse { bits },
+                    Bool,
+                    vec![
+                        Type::Struct(crate::stdlib::BYTE_VIEW.into()),
+                        Type::ByRef(Box::new(output), true),
+                        Type::ByRef(Box::new(Int), true),
+                    ],
+                ))
+            }
             (crate::stdlib::ENCODING, "Intrinsic.DecodeUtf8") => Some((
                 B::DecodeUtf8,
                 string,
@@ -632,6 +654,36 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{name}' expects {} arguments",
             params.len()
         );
+        // Bind once. A null literal still selects the string overload.
+        if (matches!(op, B::TryParse { .. }) || matches!(op, B::Parse) && ty.integral())
+            && !matches!(args[0].kind, A::Default(None))
+        {
+            let first = self.expr(&args[0])?;
+            let target = if first.ty.view_element() == Some(Byte)
+                || matches!(&first.ty, Type::Array(t) if **t == Byte)
+            {
+                Type::Struct(crate::stdlib::BYTE_VIEW.into())
+            } else {
+                Type::String
+            };
+            let first = self.convert(&args[0].loc, first, target)?;
+            if matches!(op, B::Parse)
+                && let E::Builtin(B::Substring, parts) = first.kind
+            {
+                // No code can observe a fresh immutable substring in this position.
+                return Ok(Some(Expr {
+                    ty,
+                    kind: E::Builtin(B::ParseSlice, parts),
+                }));
+            }
+            let mut values = vec![first];
+            values
+                .extend(self.builtin_arguments(&args[1..], params.into_iter().skip(1).collect())?);
+            return Ok(Some(Expr {
+                ty,
+                kind: E::Builtin(op, values),
+            }));
+        }
         let args = self.builtin_arguments(args, params)?;
         Ok(Some(Expr {
             ty,

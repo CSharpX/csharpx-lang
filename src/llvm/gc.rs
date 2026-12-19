@@ -208,6 +208,10 @@ fn expression(e: &Expr, calls: &[Effects]) -> Effects {
                 | Op::ViewInteger
                 | Op::Join
                 | Op::Contains
+                | Op::StringIndexOf
+                | Op::StartsWith
+                | Op::EndsWith
+                | Op::ParseSlice
                 | Op::Replace
                 | Op::Substring
                 | Op::Hash

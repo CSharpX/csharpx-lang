@@ -1,5 +1,7 @@
 {
   "match": {
+    "utf8_span_parse": { "stdout": "3\n-42\n12345678\nTrue\nFalse\n0\nTrue\n-42 3\n-72\nFalse\n0 0\n255\nFalse\n0\n-1\nTrue\nempty\n" },
+    "text_ranges": { "stdout": "True\nTrue\n3\n5\n-1\n0\n-123\n4294967295\nformat\nrange\noverflow\nargument\n" },
     "pattern_capture": { "stdout": "row-0\nrow-1\nrow-2\n2\n4\n3\n18\n18\n" },
     "pattern_bindings": { "stdout": "bulk 8 8\nbulk\n4\nunnamed\nunit\n4\nTrue\nFalse\nFalse\n4\n4\n1\n" },
     "pattern_guard_bindings": { "stdout": "v1:v1\nv2:v2\nv3:v3\n3\nv4\n4\n" },
@@ -34,6 +36,8 @@
     "memory_views": { "stdout": "2 2 99 42\n4 99 10 42\n2 20 25\nTrue 0 True\n5 1 True\n" },
     "span_as_span": { "stdout": "2 42 3 4 4\nTrue\n5\n0\n0\n0\nnull range\noverflow\n" },
     "span_bounds": { "stdout": "True True True 0\nTrue\nTrue\n9 7 7\n" },
+    "span_generic": { "stdout": "11 22 33\n22222222 22222222\n11 11 22222222 33 44\n11 22222222 33 44 44\n27000000006 5 True\nFalse\n0\nTrue\nindex\nrange\nshort\n" },
+    "span_scalar": { "stdout": "True False False\n4294967295 0 4294967295\n18446744073709551615 0\nTrue\nTrue\nTrue\n" },
     "span_order": { "stdout": "1 2 2\n3 2\n255 3\n8\n254\n9 1\n0 0 1 9 2\n" },
     "span_overlap": { "stdout": "112345\nTrue\n123455\n123455\nFalse\nshort\n123455\n2349\n" },
     "span_prefix": { "stdout": "42\n" },
@@ -235,6 +239,9 @@
     "span_negative": { "roslyn": "CS0247", "csxx": "CSXX2029" },
     "span_return": { "roslyn": "CS8352", "csxx": "CSXX2028" },
     "span_reverse": { "roslyn": "CS0029", "csxx": "CSXX2003" },
+    "span_scalar_alias": { "roslyn": "CS8352", "csxx": "CSXX2028" },
+    "span_scalar_capture": { "roslyn": "CS8175", "csxx": "CSXX2028" },
+    "span_scalar_mismatch": { "roslyn": "CS0029", "csxx": "CSXX2003" },
     "span_wider_alias": { "roslyn": "CS8352", "csxx": "CSXX2028" },
     "span_wider_choice": { "roslyn": "CS8352", "csxx": "CSXX2028" },
     "span_wider_local": { "roslyn": "CS8352", "csxx": "CSXX2028" },

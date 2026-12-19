@@ -22,7 +22,7 @@ declare i32 @csxx_equal(ptr, ptr)
 declare i32 @csxx_hash(ptr, i32)
 declare i32 @csxx_strlen(ptr)
 declare ptr @csxx_read_line()
-declare ptr @csxx_split_view(ptr, ptr)
+declare ptr @csxx_split_view(ptr, ptr, ptr)
 declare i32 @csxx_view_length(ptr)
 declare ptr @csxx_view_text(ptr, i32)
 declare i64 @csxx_view_integer(ptr, i32, i32)
@@ -102,6 +102,12 @@ declare i64 @csxx_timestamp()
 declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
+declare i64 @csxx_parse_slice(ptr, i32, i32, i32, i32)
+declare i32 @csxx_string_search(ptr, ptr, i32)
+declare i32 @csxx_byte_index(ptr, ptr, i32, i32)
+declare i32 @csxx_byte_equal(ptr, ptr, i32, ptr, ptr, i32)
+declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
+declare i32 @csxx_try_utf8(ptr, ptr, i32, i32, ptr, ptr)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
 declare ptr @csxx_trim(ptr)
 declare ptr @csxx_split(ptr, ptr)
@@ -135,7 +141,9 @@ declare i32 @csxx_rank(ptr)
 declare i32 @csxx_dimension(ptr,i32)
 declare ptr @csxx_array(i32, i64, ptr)
 declare ptr @csxx_at(ptr, i32, i64)
+declare ptr @csxx_index_data(ptr, i64, ptr nocapture writeonly)
 declare ptr @csxx_span_data(ptr)
+declare ptr @csxx_span_words(ptr, i32)
 declare void @csxx_span_move(ptr, ptr, ptr, ptr, i32)
 declare void @csxx_span_fill(ptr, ptr, i32, i32)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
@@ -274,6 +282,13 @@ impl Emitter {
         );
     }
 
+    fn utf8_range(&mut self, span: &str) -> String {
+        let owner = self.value(format_args!("extractvalue %csxx.span {span}, 0"));
+        let len = self.value(format_args!("extractvalue %csxx.span {span}, 2"));
+        let data = self.span_address(span, None, &Type::Byte);
+        format!("ptr {owner}, ptr {data}, i32 {len}")
+    }
+
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
         use Builtin::*;
         let mut values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
@@ -293,7 +308,8 @@ impl Emitter {
         // checked when it is acquired, before evaluating later arguments.
         if self.gc.recover {
             match op {
-                Rank | Dimension | Trim | Split | SplitView | Substring | Contains | Replace => {
+                Rank | Dimension | Trim | Split | SplitView | Substring | ParseSlice
+                | StringIndexOf | StartsWith | EndsWith | Contains | Replace => {
                     self.check_length(&values[0], &args[0].ty)
                 }
                 Join => self.check_null(
@@ -311,7 +327,7 @@ impl Emitter {
                     "System.NullReferenceException",
                     "expected a cancellation token",
                 ),
-                Parse => self.check_null(
+                Parse if !args[0].ty.span_view() => self.check_null(
                     &values[0],
                     "System.ArgumentNullException",
                     "null numeric input",
@@ -331,7 +347,10 @@ impl Emitter {
                 }
                 _ => {}
             }
-            if matches!(op, Contains | Replace) {
+            if matches!(
+                op,
+                StringIndexOf | StartsWith | EndsWith | Contains | Replace
+            ) {
                 self.check_null(
                     &values[1],
                     "System.ArgumentNullException",
@@ -366,7 +385,7 @@ impl Emitter {
                 }
                 String::new()
             }
-            StackBytes(count) => self.stack_bytes(count),
+            StackBytes(bytes) => self.stack_bytes(bytes, result),
             ArrayOffset => {
                 let Type::Pointer(item) = result else {
                     unreachable!()
@@ -403,8 +422,8 @@ impl Emitter {
                 String::new()
             }
             ViewCast => values[0].clone(),
-            ViewCopy => self.copy_view(result, &values[0], &values[1]),
-            ViewFill => self.fill_view(&values[0], &values[1]),
+            ViewCopy => self.copy_view(result, &args[0].ty, &values[0], &values[1]),
+            ViewFill => self.fill_view(&args[1].ty, &values[0], &values[1]),
             NumericCast | CheckedNumericCast => self.numeric_cast(
                 &args[0].ty,
                 result,
@@ -1039,16 +1058,54 @@ impl Emitter {
                 values[0], values[1], values[2], values[3], values[4], values[5]
             )),
             HttpReceive => self.value("call ptr @csxx_http_receive()"),
+            ByteIndexOf => {
+                let range = self.utf8_range(&values[0]);
+                let needle = self.value(format_args!("zext i8 {} to i32", values[1]));
+                self.value(format_args!(
+                    "call i32 @csxx_byte_index({range}, i32 {needle})"
+                ))
+            }
+            ByteSequenceEqual => {
+                let a = self.utf8_range(&values[0]);
+                let b = self.utf8_range(&values[1]);
+                let same = self.value(format_args!("call i32 @csxx_byte_equal({a}, {b})"));
+                self.value(format_args!("icmp ne i32 {same}, 0"))
+            }
+            StringIndexOf | StartsWith | EndsWith => {
+                let mode = match op {
+                    StringIndexOf => 0,
+                    StartsWith => 1,
+                    _ => 2,
+                };
+                let found = self.value(format_args!(
+                    "call i32 @csxx_string_search(ptr {}, ptr {}, i32 {mode})",
+                    values[0], values[1]
+                ));
+                if mode == 0 {
+                    found
+                } else {
+                    self.value(format_args!("icmp ne i32 {found}, 0"))
+                }
+            }
             TryParse { bits } => {
                 let Type::ByRef(output, true) = &args[1].ty else {
                     unreachable!("TryParse requires an out parameter")
                 };
                 let code = integer_code(output);
                 debug_assert_eq!(code.abs(), i32::from(bits));
-                let ok = self.value(format_args!(
-                    "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {code})",
-                    values[0], values[1]
-                ));
+                let ok = if args[0].ty.span_view() {
+                    let range = self.utf8_range(&values[0]);
+                    let count = values.get(2).map_or("null", String::as_str);
+                    self.value(format_args!(
+                        "call i32 @csxx_try_utf8({range}, i32 {code}, ptr {}, ptr {count})",
+                        values[1]
+                    ))
+                } else {
+                    self.value(format_args!(
+                        "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {code})",
+                        values[0], values[1]
+                    ))
+                };
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
             }
             Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
@@ -1059,8 +1116,8 @@ impl Emitter {
                 ))
             }
             SplitView => self.value(format_args!(
-                "call ptr @csxx_split_view(ptr {}, ptr {})",
-                values[0], values[1]
+                "call ptr @csxx_split_view(ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2]
             )),
             ViewLength => self.value(format_args!(
                 "call i32 @csxx_view_length(ptr {})",
@@ -1113,9 +1170,20 @@ impl Emitter {
                     n
                 }
             }
-            Parse | ViewInteger => {
+            Parse | ViewInteger | ParseSlice => {
                 let bits = integer_code(result);
-                let n = if matches!(op, ViewInteger) {
+                let n = if matches!(op, ParseSlice) {
+                    let count = values.get(2).map_or("0", String::as_str);
+                    self.value(format_args!(
+                        "call i64 @csxx_parse_slice(ptr {}, i32 {}, i32 {count}, i32 {}, i32 {bits})",
+                        values[0], values[1], i32::from(values.len() == 3)
+                    ))
+                } else if args[0].ty.span_view() {
+                    let range = self.utf8_range(&values[0]);
+                    self.value(format_args!(
+                        "call i64 @csxx_parse_utf8({range}, i32 {bits})"
+                    ))
+                } else if matches!(op, ViewInteger) {
                     self.value(format_args!(
                         "call i64 @csxx_view_integer(ptr {}, i32 {}, i32 {bits})",
                         values[0], values[1]
@@ -1190,6 +1258,7 @@ impl Emitter {
                     | PoolReturn
                     | Substring
                     | Parse
+                    | ParseSlice
                     | ReadFile
                     | WriteFile { .. }
                     | DecodeUtf8

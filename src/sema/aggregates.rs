@@ -7,7 +7,7 @@ pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
-        ty.byte_view() || !ty.contains_byte_view(),
+        ty.span_view() || !ty.contains_span_view(),
         "{loc}: error CSXX2028: '{ty}' cannot be stored in arrays, tasks or indirect storage"
     );
     match ty {
@@ -62,7 +62,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
                 "{loc}: error CSXX2002: conflicting field '{name}'"
             );
             ensure!(
-                !ty.byte_view(),
+                !ty.span_view(),
                 "{loc}: error CSXX2028: a field cannot store or capture '{ty}'"
             );
             validate(loc, ty, &layouts)?;
@@ -151,7 +151,7 @@ impl Checker<'_> {
         {
             return self.owner_memory(loc, base);
         }
-        if base.ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
+        if base.ty.span_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
             return self.view_property(loc, base, name);
         }
         if let Type::Class(class) = &base.ty
@@ -251,7 +251,7 @@ impl Checker<'_> {
             );
             return self.construct_memory(loc, ty, args);
         }
-        if ty.byte_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
+        if ty.span_view() && self.definition.class != stdlib::BYTE_VIEW_OPS {
             ensure!(
                 fields.is_empty(),
                 "{loc}: error CSXX2028: '{ty}' has no writable fields"
@@ -502,7 +502,7 @@ impl Checker<'_> {
             "{loc}: error CSXX2015: pointers cannot escape into arrays"
         );
         ensure!(
-            !element.byte_view(),
+            !element.span_view(),
             "{loc}: error CSXX2028: arrays cannot contain '{element}'"
         );
         self.validate_type(loc, &element)?;
@@ -562,7 +562,7 @@ impl Checker<'_> {
 
     pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
-        if base.ty.byte_view() {
+        if base.ty.span_view() {
             let index = self.value_as(index, Int)?;
             return Ok(spans::index(base, index));
         }
@@ -625,12 +625,13 @@ impl Checker<'_> {
             );
         }
         if let E::Index(base, _) = &target.kind
-            && base.ty.byte_view()
+            && base.ty.span_view()
             && !base.ty.writable_view()
         {
             bail!(
-                "{}: error CSXX2028: a ReadOnlySpan<byte> index is read-only",
-                expr.loc
+                "{}: error CSXX2028: a ReadOnlySpan<{}> index is read-only",
+                expr.loc,
+                target.ty
             );
         }
         // A collection indexer returns its value by copy. A direct write
@@ -646,8 +647,8 @@ impl Checker<'_> {
                 expr.loc
             );
             ensure!(
-                !object.ty.byte_view(),
-                "{}: error CSXX2028: byte view properties are read-only",
+                !object.ty.span_view(),
+                "{}: error CSXX2028: span properties are read-only",
                 expr.loc
             );
             ensure!(
@@ -733,7 +734,7 @@ impl Checker<'_> {
         };
         let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
         let (item, first, cond, step) = match &ty_source {
-            ty if ty.byte_view() => {
+            ty if ty.span_view() => {
                 let item = spans::index(receiver(), index());
                 let length = self.view_property(loc, receiver(), "Length")?;
                 indexed(item, length)?
@@ -781,7 +782,7 @@ impl Checker<'_> {
                 (item, -1, cond, None)
             }
             _ => bail!(
-                "{loc}: error CSXX2010: foreach requires an array, byte view or iterable collection"
+                "{loc}: error CSXX2010: foreach requires an array, span or iterable collection"
             ),
         };
         self.scopes.push(Scope::default());

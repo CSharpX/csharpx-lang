@@ -1,4 +1,5 @@
 import ByteView
+import ScalarSpan
 import Collector
 import Fifo
 import RattleScalar
@@ -34,6 +35,34 @@ private def copies : IO Unit := do
           let mut result : Nat := if ok then 1 else 0
           for i in [:6] do result := result * 10 + (after i).toNat
           emit s!"copy {src} {dst} {n} {space}" (toString result)
+
+-- Every original element has a different repeated octet. Compare entire
+-- words to detect incorrect strides, short moves, and wrong directions.
+private def typedCopies (width : UInt64) : IO Unit := do
+  let v : View := { owner := 2, data := 0, start := 0, count := 6 }
+  let mem : Bytes := fun k => UInt8.ofNat (1 + k / width.toNat)
+  for src in [:7] do
+    for dst in [:7] do
+      for n in [:(7 - src)] do
+        for space in [:(7 - dst)] do
+          let fromView := slice v (Int32.ofNat src) (Int32.ofNat n)
+          let toView := slice v (Int32.ofNat dst) (Int32.ofNat space)
+          -- Use the pre-copy snapshot specification proved by copy_spec.
+          -- A functional directional loop would re-evaluate old states for
+          -- every loaded lane, unlike the mutable native array.
+          let ok := decide (fromView.count.toUInt32 ≤ toView.count.toUInt32)
+          let after := if ok then
+              snapshot (ScalarSpan.scaled fromView.start width)
+                (ScalarSpan.scaled toView.start width)
+                (ScalarSpan.scaled fromView.count width) mem
+            else mem
+          let mut result := toString ok.toNat
+          for i in [:6] do
+            let mut word := 0
+            for k in [:width.toNat] do
+              word := word * 256 + (after (i * width.toNat + k)).toNat
+            result := result ++ " " ++ toString word
+          emit s!"wordcopy {width} {src} {dst} {n} {space}" result
 
 private def observe : Event Nat → String
   | .added _ => "added"
@@ -85,6 +114,8 @@ def main : IO Unit := do
   emit "worker" "ready"
   copies
   emit "join" "joined"
+  typedCopies 4
+  typedCopies 8
   let words : List Int32 := [Int32.minValue, -2147483647, -1073741824, -256, -2, -1, 0, 1,
     255, 1073741824, Int32.maxValue]
   for x in words do

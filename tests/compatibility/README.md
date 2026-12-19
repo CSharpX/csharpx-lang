@@ -57,15 +57,16 @@ Two `unsigned_` programs exercise aliases and task handoffs. One `readonly_`
 program and three rejection cases exercise array-backed byte views, aliasing,
 bounds, rejected writes, captures and field storage.
 
-The eight `span_` programs check `AsSpan`, mutable array and stack views, implicit
+The ten `span_` programs check `AsSpan`, mutable array and stack views, implicit
 read-only conversion, index evaluation order, empty ranges, overlap in both
-directions, short destinations, span overloads and stack locals whose last
-use precedes the first `await`. The eleven rejections
+directions, short destinations, span overloads, scalar type inference and
+stack locals whose last use precedes the first `await`. The fourteen rejections
 cover stack returns, aliases assigned to wider scopes,
-negative lengths, arrays, fields, captured and suspended views, and attempts
-to regain write access. Separate [native tests](../writable_views.rs) check
-compiler-specific allocation budgets and lifetime restrictions. The shared
-programs initialize stack bytes before reading them.
+negative lengths, arrays, fields, captured and suspended views, element
+mismatches and attempts to regain write access. Separate [native byte
+tests](../writable_views.rs) and [scalar tests](../span31.rs) check allocation
+budgets, lifetime restrictions, wide copies and worker aliases. The shared
+programs initialize stack elements before reading them.
 
 The `memory_` matches exercise slicing and bounds, overlapping copies,
 overload selection, array inference, retention in fields and arrays,

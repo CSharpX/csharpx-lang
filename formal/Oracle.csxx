@@ -58,6 +58,30 @@ static class Oracle
         }
     }
 
+    private static void CopyWords(int width, int src, int dst, int count, int space)
+    {
+        if (width == 4)
+        {
+            int[] words = new int[6];
+            for (int i = 0; i < words.Length; i++) words[i] = 16843009 * (i + 1);
+            ReadOnlySpan<int> from = words;
+            Span<int> to = words;
+            bool ok = from.Slice(src, count).TryCopyTo(to.Slice(dst, space));
+            string result = ok ? "1" : "0";
+            for (int i = 0; i < words.Length; i++) result = result + " " + words[i];
+            Console.WriteLine(result);
+        }
+        else
+        {
+            Span<long> words = stackalloc long[6];
+            for (int i = 0; i < words.Length; i++) words[i] = 72340172838076673L * (i + 1);
+            bool ok = words.Slice(src, count).TryCopyTo(words.Slice(dst, space));
+            string result = ok ? "1" : "0";
+            for (int i = 0; i < words.Length; i++) result = result + " " + words[i];
+            Console.WriteLine(result);
+        }
+    }
+
     private static string Act(BlockingCollection<int> q, string[] row, CancellationToken token)
     {
         try
@@ -117,7 +141,12 @@ static class Oracle
         {
             string[] row = Console.ReadLine().Split(" ");
             if (row[0] == "end") return;
-            if (row[0] == "scalar")
+            if (row[0] == "wordcopy")
+            {
+                CopyWords(int.Parse(row[1]), int.Parse(row[2]), int.Parse(row[3]),
+                    int.Parse(row[4]), int.Parse(row[5]));
+            }
+            else if (row[0] == "scalar")
             {
                 Scalar(int.Parse(row[1]), int.Parse(row[2]));
             }

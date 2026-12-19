@@ -4,7 +4,7 @@ CSharpX uses a subset of C# 14 syntax. This document describes behavior implemen
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 
-For the 0.30 development compiler, see [method contracts](proofs.md)
+For the 0.31 development compiler, see [method contracts](proofs.md)
 for `Requires`, `Ensures`, `Invariant` and `Decreases`. Verification is
 opt-in. These attributes do not add checks to a running program.
 
@@ -195,7 +195,7 @@ or collection local can supply the type to `new`, for example
 | `int`, `long` | Signed 32-bit and 64-bit integers |
 | [`uint`, `ulong`](numerics.md) | Unsigned 32-bit and 64-bit integers |
 | [`Memory<byte>` and `ReadOnlyMemory<byte>`](byte-memory.md) | Managed ranges with `AsMemory`, `Slice`, `Span`, `ToArray` and checked copies. Use `System.Buffers` to rent arrays or disposable owners. [Asynchronous stream transfers](stream-memory.md) can use a range across awaits. |
-| [`Span<byte>` and `ReadOnlySpan<byte>`](byte-views.md) | Synchronous byte views over a tracked array or a bounded `stackalloc byte[N]` buffer. Both support `Slice`, `CopyTo` and `TryCopyTo`. A writable view adds index assignment, `Fill` and `Clear`. |
+| [`Span<T>` and `ReadOnlySpan<T>`](byte-views.md) | Synchronous views of scalar elements in a tracked array or a bounded `stackalloc T[N]` buffer. Both support `Slice`, `CopyTo` and `TryCopyTo`. A writable view adds index assignment, `Fill` and `Clear`. |
 | `float`, `double` | IEEE binary32 and binary64 arithmetic. Use `1.5f` or `1.5`. |
 | `string` | Immutable UTF-8 text. `Length` counts UTF-16 code units. Equality compares contents. |
 | `T[]` | One-dimensional, zero-based array with checked indexing. Assignment copies the reference. |
@@ -744,6 +744,8 @@ This prints `#12 Publish release`. The operations below preserve embedded NUL by
 | `s.Trim()` | Remove leading and trailing Unicode whitespace. |
 | `s.Contains(value)` | Case-sensitive ordinal search. An empty string matches every string. |
 | `s.Replace(oldValue, newValue)` | Replace non-overlapping occurrences from left to right. A null replacement removes matches. The old value must be nonempty. |
+| `s.IndexOf(text)`, `s.StartsWith(text)`, `s.EndsWith(text)` | Ordinal comparisons. String indices count UTF-16 code units. The overloads take a single string. |
+| `int.Parse(bytes)`, `int.TryParse(bytes, out int n)`, `Utf8Parser.TryParse(bytes, out int n, out int used)` | Parse a whole decimal field or a prefix from a byte span. See [UTF-8 parsing](utf8-parsing.md) for signedness, delimiters and other integer types. |
 | `s.Substring(startIndex)`, `s.Substring(startIndex, length)` | Select a slice by UTF-16 code units. Out-of-range indices and boundaries inside a surrogate pair raise `ArgumentOutOfRangeException`. |
 | `s.Split(separator)` | Split on one string, preserving empty fields. A null or empty separator yields a single element. |
 | `string.Join(separator, values)` | Combine the elements of a `string[]`. Null elements and a null separator contribute empty strings. |

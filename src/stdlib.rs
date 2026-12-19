@@ -87,6 +87,7 @@ const LISTENER_TYPES: &[&str] = &[
 ];
 pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
 pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
+pub const UTF8_PARSER: &str = "System.Buffers.Text.Utf8Parser";
 pub const ENCODING: &str = "System.Text.Encoding";
 const HTTP_TYPES: &[&str] = &[
     HTTP_CLIENT,
@@ -179,6 +180,7 @@ pub fn types() -> HashSet<String> {
         CHANNEL_WRITER,
         CHANNEL_CLOSED,
         ENCODING,
+        UTF8_PARSER,
         STOPWATCH,
         TASK,
         THREAD,
@@ -378,6 +380,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Json.csxx"),
         ),
         (
+            UTF8_PARSER,
+            "stdlib/Utf8Parser.csxx",
+            include_str!("../stdlib/Utf8Parser.csxx"),
+        ),
+        (
             ENCODING,
             "stdlib/Encoding.csxx",
             include_str!("../stdlib/Encoding.csxx"),
@@ -429,7 +436,10 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/BlockingCollection.csxx"),
         ),
     ] {
-        let views = memory || required.contains(READONLY_SPAN) || required.contains(SPAN);
+        let views = memory
+            || required.contains(UTF8_PARSER)
+            || required.contains(READONLY_SPAN)
+            || required.contains(SPAN);
         if !(required.contains(name)
             || name == READONLY_SPAN && views
             || name == MEMORY && memory
@@ -453,15 +463,17 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         // The reserved System namespace cannot be provided by user code.
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
-            // The byte view has a private layout and compiler-only operations.
+            // Span and Memory have private layouts and compiler-only operations.
             if name == ARRAY_POOL {
                 for class in &mut file.classes {
                     class.name.push_str("<byte>");
                 }
             }
             if matches!(name, READONLY_SPAN | MEMORY) {
-                for s in &mut file.structs {
-                    s.name.push_str("<byte>");
+                if name == MEMORY {
+                    for s in &mut file.structs {
+                        s.name.push_str("<byte>");
+                    }
                 }
                 for class in &mut file.classes {
                     class.name.insert(0, '#');

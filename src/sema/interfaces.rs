@@ -116,10 +116,11 @@ impl Checker<'_> {
             return self.convert_memory(loc, value, ty);
         }
         if ty.view_of(&value.ty) {
-            if value.ty.byte_view() {
+            if value.ty.span_view() {
                 return Ok(spans::cast_view(value, ty));
             }
-            let array = convert(loc, value, Type::Array(Box::new(Byte)))?;
+            let item = ty.view_element().expect("array to span conversion");
+            let array = convert(loc, value, Type::Array(Box::new(item)))?;
             return Ok(spans::array_view(array, ty));
         }
         if self.contracts.accepts(&ty, &value.ty) {

@@ -1,19 +1,19 @@
 namespace System;
 
-// Closed layouts reserved by the compiler. Only Owner belongs to the GC
+// Scalar layouts reserved by the compiler. Only Owner belongs to the GC
 // map. Data contains a native address into the non-moving array or the
 // current stack frame. Neither representation is exposed to user code.
-public struct Span
+public struct Span<T>
 {
-    public byte[] Owner;
+    public T[] Owner;
     public int Start;
     public int Count;
     public long Data;
 }
 
-public struct ReadOnlySpan
+public struct ReadOnlySpan<T>
 {
-    public byte[] Owner;
+    public T[] Owner;
     public int Start;
     public int Count;
     public long Data;
@@ -21,6 +21,8 @@ public struct ReadOnlySpan
 
 static class ByteViewOps
 {
+    // Shared by every element width. Offsets and lengths are always in
+    // elements. These helpers only forward the opaque Owner and Data fields.
     private static ReadOnlySpan<byte> Tail(ReadOnlySpan<byte> view, int start)
     {
         if (start < 0 || start > view.Count)

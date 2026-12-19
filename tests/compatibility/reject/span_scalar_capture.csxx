@@ -1,0 +1,6 @@
+using System;
+
+int[] data = [42];
+var view = data.AsSpan();
+Func<int> value = () => view[0];
+Console.WriteLine(value());

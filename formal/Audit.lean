@@ -1,5 +1,8 @@
 import Lean
 import ByteView
+import ScalarSpan
+import Decimal
+import Packed
 import Collector
 import Contracts
 import Fifo
@@ -46,6 +49,19 @@ run_cmd do
     ``RattleScalar.add_carry, ``RattleScalar.add_overflow, ``RattleScalar.sub_borrow,
     ``RattleScalar.sub_overflow, ``RattleScalar.comparisons, ``RattleScalar.add_widened,
     ``RattleScalar.sub_widened,
+    ``ScalarSpan.scaled_exact, ``ScalarSpan.scaled_range, ``ScalarSpan.element_address,
+    ``ScalarSpan.copy_spec, ``ScalarSpan.loop_guard, ``ScalarSpan.loop_elision,
+    ``ScalarSpan.descriptor_guard, ``ScalarSpan.fast_path, ``ScalarSpan.span_loop,
+    ``ScalarSpan.reverse_slot, ``ScalarSpan.unstable_counterexamples,
+    ``Decimal.ascii_iff, ``Decimal.digit_iff, ``Decimal.digit_exact,
+    ``Decimal.monotone, ``Decimal.digits_bound, ``Decimal.nine_digits,
+    ``Decimal.accumulate_exact, ``Decimal.scan_eq_copy, ``Decimal.prefix_valid,
+    ``Decimal.scan_exact, ``Decimal.outside_irrelevant, ``Decimal.final_limit,
+    ``Decimal.signed_result,
+    ``Packed.test_lanes, ``Packed.accepts_iff, ``Packed.choose_exact,
+    ``Packed.decode_pairs, ``Packed.make_pairs, ``Packed.pick_pairs,
+    ``Packed.decode_exact, ``Packed.octets_valid, ``Packed.reassemble,
+    ``Packed.packed_correct, ``Packed.packed_continuation,
     ``ByteView.fits_iff, ``ByteView.slice_safe, ``ByteView.unsigned_index,
     ``ByteView.index_safe, ``ByteView.copy_fits, ``ByteView.copy_addresses,
     ``ByteView.forward_exact, ``ByteView.backward_exact, ``ByteView.move_exact,

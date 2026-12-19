@@ -1,4 +1,4 @@
-//! Native, allocation and lifetime checks for the two closed byte views.
+//! Native, allocation and lifetime checks for spans of bytes.
 use serde_json::Value;
 use std::{fs, path::Path, process::Command};
 
@@ -58,6 +58,8 @@ shared!(span_as_span);
 shared!(span_writable);
 shared!(span_stack);
 shared!(span_bounds);
+shared!(span_generic);
+shared!(span_scalar);
 shared!(span_order);
 shared!(span_overlap);
 shared!(span_prefix);
@@ -294,7 +296,7 @@ fn stack_limits_and_repeated_allocations_are_checked_before_lowering() {
 }
 
 #[test]
-fn as_span_requires_system_and_a_byte_array() {
+fn as_span_requires_system_and_a_scalar_array() {
     for source in [
         "byte[] x = [1]; x.AsSpan().Clear();",
         "byte[] x = [1]; System.Span<byte> y = x.AsSpan();",
@@ -306,7 +308,7 @@ fn as_span_requires_system_and_a_byte_array() {
     }
     reject("CSXX2028", &["byte[] x = [1]; x.AsSpan(0, 1, 0);"]);
     reject("CSXX2003", &["byte[] x = [1]; x.AsSpan(1L);"]);
-    reject("CSXX2017", &["int[] x = [1]; x.AsSpan();"]);
+    reject("CSXX2028", &["string[] x = [\"one\"]; x.AsSpan();"]);
 }
 
 #[test]

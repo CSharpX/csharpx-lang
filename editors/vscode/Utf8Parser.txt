@@ -1,0 +1,17 @@
+using System;
+
+namespace System.Buffers.Text;
+
+// Decimal prefix only. Callers choose which delimiters are legal.
+public static class Utf8Parser
+{
+    public static bool TryParse(ReadOnlySpan<byte> source, out int value, out int bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out long value, out int bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out uint value, out int bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out ulong value, out int bytesConsumed);
+
+    public static bool TryParse(ReadOnlySpan<byte> source, out byte value, out int bytesConsumed);
+}

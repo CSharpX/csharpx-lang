@@ -12,11 +12,12 @@ from tempfile import TemporaryDirectory
 
 FORMAL = Path(__file__).resolve().parents[1] / "formal"
 LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
-MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "Fifo",
+MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "ScalarSpan",
+          "Decimal", "Packed", "Fifo",
           "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf")
-ORACLES = ("Oracle.lean", "TaskHeapOracle.lean")
+ORACLES = ("Oracle.lean", "TaskHeapOracle.lean", "DecimalOracle.lean")
 NATIVE_ORACLES = {"heap": "CollectorOracle", "task": "TaskHeapOracle",
-                  "taskstate": "TaskStateOracle"}
+                  "taskstate": "TaskStateOracle", "decimal": "DecimalOracle"}
 
 # Exact copies from anthropics/rattle at 3237c1496bb7566637d2bacf51c67d8c984d4e56.
 # The adapted ports in formal/ are audited as local source.
@@ -64,7 +65,7 @@ def check_models(directory, lean):
     for name in MODELS:
         run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
     report = run(directory, *command, "Audit.lean", env=env).strip()
-    if report != "Audited 123 theorems":
+    if report != "Audited 158 theorems":
         raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
     print(report)
     cases = []
@@ -74,9 +75,9 @@ def check_models(directory, lean):
     counts = Counter(command.split()[0] for command, _ in cases)
     if counts != {"add": 1352, "complete": 15, "copy": 1568, "dispose": 10, "heap": 4096, "index": 9,
                   "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557,
-                  "task": 7680, "taskstate": 3217, "worker": 1}:
+                  "task": 7680, "taskstate": 3217, "worker": 1, "decimal": 2293, "wordcopy": 1568}:
         raise SystemExit(f"Unexpected Lean oracle coverage {counts}")
-    for kind in NATIVE_ORACLES:
+    for kind in (*NATIVE_ORACLES, "wordcopy"):
         commands = {cmd for cmd, _ in cases if cmd.startswith(kind + " ")}
         if len(commands) != counts[kind]:
             raise SystemExit(f"Duplicate {kind} oracle inputs")

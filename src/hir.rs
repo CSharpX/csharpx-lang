@@ -1,9 +1,12 @@
 //! Resolved, typed program. Function and local indices are stable within one build.
 pub use crate::ast::Type;
+pub(crate) mod bounds;
 pub(crate) mod walk;
 
 #[derive(Debug)]
 pub struct Program {
+    // Derived from the final typed bodies, never cached with individual functions.
+    pub array_bounds: Vec<bounds::Facts>,
     pub records: std::collections::HashSet<String>,
     pub stream_classes: std::collections::HashSet<String>,
     pub tasks: bool,
@@ -245,6 +248,12 @@ pub enum Builtin {
     CompareOrdinal,
     DelegateTarget,
     Contains,
+    StringIndexOf,
+    StartsWith,
+    EndsWith,
+    ByteIndexOf,
+    ByteSequenceEqual,
+    ParseSlice,
     Replace,
     Split,
     SplitView,

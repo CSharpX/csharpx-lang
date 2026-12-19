@@ -425,8 +425,8 @@ fn readonly_properties_indices_and_layout_are_protected() {
 fn only_supported_byte_array_operations_bind() {
     reject(
         "CSXX2028",
-        "only System.ReadOnlySpan<byte>",
-        &["ReadOnlySpan<int> x = default;"],
+        "unsupported span element",
+        &["ReadOnlySpan<string> x = default;"],
     );
     reject(
         "CSXX2028",

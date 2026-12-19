@@ -2,6 +2,11 @@
 
 The [original program](../benchmarks/workload/Program.csxx) and v1 input are frozen at [the 0.18 source](https://github.com/CSharpX/csharpx-lang/tree/c182ada4455d6b950dae1bc3f29a233a1f1bfd1e/benchmarks/workload). It reads a regular file through stdin, splits each line on tabs, parses three integers, aggregates counts and totals, then prints all groups. The Python generator computes the expected output directly from input numbers. Every trial checks **all columns for every route**, sorted to permit different iteration orders.
 
+For the 0.31 compiler and Rust comparisons, use the
+[native block and span experiment](../benchmarks/workload-span/README.md).
+It adds a same-source control for the array optimization and measures
+a [UTF-8 prefix parser](utf8-parsing.md) with borrowed input.
+
 ## Reproduce the measurements
 
 Use a quiet 64-bit macOS or Linux host with Python 3.10+, Clang and a C linker. From the tagged checkout, select an installed 0.19 preview compiler. Supply the optional 0.18 compiler with `--baseline /path/to/0.18/bin/csxx` to measure that release alongside the candidates. The runner reports an absent baseline as unmeasured.
@@ -27,7 +32,7 @@ Compare A with B to isolate a compiler change and C with D to evaluate key handl
 
 The [HIR pass](../src/split_views.rs) recognizes a local assigned from `Split` with a single ASCII delimiter. It accounts for every reference, including nested calls, loop bodies, catch blocks and cleanup. The local has one defining statement and must feed at least one direct integral `Parse`. The other permitted uses are length and string reads into assignments. Writes, aliases, address-taking, unknown consumers, method arguments and multiple definitions preserve the ordinary array.
 
-A traced instance holds the immutable source string and an array of byte boundaries. The runtime checks an index at the original read, parses a bounded byte range with the regular integer parser and allocates strings only for materialized reads. A parse in an untaken branch stays unevaluated. The owner survives suspension and collection. The [regressions](../tests/split_views.rs) compare both compilation paths, including overflow, invalid syntax, range errors, UTF-8, trailing fields and more than 16 delimiters. The compiler can retain a large source longer than eager splitting. Repeated reads of a text field can also copy it repeatedly.
+A traced instance holds the immutable source string and an array of byte boundaries. In 0.31 a repeated definition in the same frame can reuse this private table if its payload fits within 1 KiB and has room for the new boundaries. A larger table is replaced on the next definition. The runtime checks an index at the original read, parses a bounded byte range with the regular integer parser and allocates strings only for materialized reads. A parse in an untaken branch stays unevaluated. The owner survives suspension and collection. The [regressions](../tests/split_views.rs) compare both compilation paths, including overflow, invalid syntax, range errors, UTF-8, trailing fields and more than 16 delimiters. The compiler can retain a large source longer than eager splitting. Repeated reads of a text field can also copy it repeatedly.
 
 ## Interpretation
 

@@ -1079,6 +1079,18 @@ int32_t csxx_dimension(void *value, int32_t axis) {
     return axis == 0 ? array->rows : array->columns;
 }
 
+// Snapshot immutable metadata without throwing, even for a null or returned
+// array. Resolve worker proxies before testing the pool state. A rented
+// buffer can be returned between accesses, so never cache its payload.
+// On a miss generated code uses csxx_at at the original evaluation point.
+void *csxx_index_data(Array *owner, int64_t stride, int32_t *length) {
+    *length = owner ? owner->length : 0;
+    if (!owner || owner->rank != 1 || owner->stride != stride || owner->layout) return NULL;
+    Array *storage = array_storage(owner);
+    if (stride == 1 && pool_state(storage)) return NULL;
+    return storage->data;
+}
+
 void *csxx_at(void *value, int32_t index, int64_t element_size) {
     Array *array = value;
     if (!array) {
@@ -1298,23 +1310,31 @@ static Text *slice(Text *text, int32_t start, int32_t end, int32_t units) {
     return copy_text(text->data + start, end - start, units);
 }
 
-void *csxx_substring(void *value, int32_t start, int32_t count, int32_t has_count) {
-    Text *text = value;
+static int substring_range(Text *text, int32_t start, int32_t count, int32_t has_count,
+                           int32_t *from, int32_t *until) {
     int32_t length = csxx_strlen(text);
     if (start < 0 || start > length) {
         runtime_fault(FAULT_RANGE, "substring start out of range");
-        return NULL;
+        return -1;
     }
     if (!has_count) count = length - start;
     if (count < 0 || count > length - start) {
         runtime_fault(FAULT_RANGE, "substring length out of range");
-        return NULL;
+        return -1;
     }
     int32_t first = advance_units(text, 0, start);
-    if (first < 0) return NULL;
+    if (first < 0) return -1;
     int32_t last = count == length - start ? text->bytes : advance_units(text, first, count);
-    if (last < 0) return NULL;
-    return slice(text, first, last, count);
+    if (last < 0) return -1;
+    *from = first;
+    *until = last;
+    return count;
+}
+
+void *csxx_substring(void *value, int32_t start, int32_t count, int32_t has_count) {
+    int32_t first, last;
+    int32_t units = substring_range(value, start, count, has_count, &first, &last);
+    return units < 0 ? NULL : slice(value, first, last, units);
 }
 
 // Unicode White_Space consists entirely of single UTF-16 units.
@@ -1416,6 +1436,31 @@ static int32_t match_count(const Search *s, int32_t *hits, int32_t capacity) {
         i = hit + s->needle->bytes;
     }
     return count;
+}
+
+// Ordinal string operations return UTF-16 offsets even for non-ASCII text.
+// find_match works on validated UTF-8 and never matches a continuation byte.
+int32_t csxx_string_search(void *value, void *pattern, int32_t op) {
+    const Text *text = value, *needle = pattern;
+    if (!text || !needle) FAIL("null string reference");
+    if (op != 0) {
+        if (needle->bytes > text->bytes) return 0;
+        int32_t start = op == 1 ? 0 : text->bytes - needle->bytes;
+        return memcmp(text->data + start, needle->data, (size_t)needle->bytes) == 0;
+    }
+    if (needle->bytes == 0) return 0;
+    Search s = search(text, needle);
+    int32_t at = find_match(&s, 0);
+    free(s.prefix);
+    if (at == text->bytes) return -1;
+    if (text->bytes == text->units) return at;
+    int32_t units = 0;
+    for (int32_t i = 0; i < at;) {
+        int width = scalar_width((unsigned char)text->data[i]);
+        units += width == 4 ? 2 : 1;
+        i += width;
+    }
+    return units;
 }
 
 int32_t csxx_contains(void *value, void *needle) {
@@ -1680,55 +1725,102 @@ static int number_space(unsigned char c) {
     return c == ' ' || (c >= '\t' && c <= '\r');
 }
 
-static int parse_integer_bytes(const char *data, int32_t length, int32_t bits, int64_t *result) {
+// Adapted from Rust 1.97.1 core::num::imp::dec2flt::{common,parse}.
+// Copyright (c) The Rust Project Contributors, MIT. See third_party/rust.
+// The caller establishes eight readable, unshared bytes. memcpy works
+// even on an unaligned slice. All arithmetic intentionally wraps in u64.
+static int eight_digits(const unsigned char *p, uint32_t *out) {
+    uint64_t v;
+    memcpy(&v, p, sizeof v);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    v = __builtin_bswap64(v);
+#endif
+    const uint64_t low = v - UINT64_C(0x3030303030303030);
+    if (((v + UINT64_C(0x4646464646464646)) | low) & UINT64_C(0x8080808080808080))
+        return 0;
+    const uint64_t pairs = low * 10 + (low >> 8);
+    const uint64_t mask = UINT64_C(0x000000ff000000ff);
+    uint64_t a = (pairs & mask) * UINT64_C(0x000f424000000064);
+    uint64_t b = ((pairs >> 16) & mask) * UINT64_C(0x0000271000000001);
+    *out = (uint32_t)((a + b) >> 32);
+    return 1;
+}
+
+static inline unsigned char read_octet(const unsigned char *p, int shared) {
+    return shared ? __atomic_load_n(p, __ATOMIC_RELAXED) : *p;
+}
+
+// A prefix accepts a leading sign only for signed targets and never skips
+// whitespace. Complete fields keep scanning after overflow so that a malformed
+// suffix takes precedence over a range error. No read relies on a sentinel.
+static int parse_decimal(const char *data, int32_t length, int32_t bits,
+                         int64_t *result, int32_t *consumed, int shared) {
     *result = 0;
-    // Positive codes retain the original ABI. -32 and -64 are uint and ulong.
-    if (!data || (bits != 8 && bits != 32 && bits != 64 && bits != -32 && bits != -64))
+    if (consumed) *consumed = 0;
+    if (!data || length <= 0 || (bits != 8 && bits != 32 && bits != 64 && bits != -32 && bits != -64))
         return INTEGER_INVALID;
     const unsigned char *p = (const unsigned char *)data;
     const unsigned char *end = p + length;
-    // Up to nine unsigned decimal digits fit the signed target widths.
-    // Only accept a complete field, preserving all sign and suffix checks.
-    if (length > 0 && length <= 9) {
+    // At most nine positive digits fit every target except byte. A
+    // tenth digit must restart the general checked path, never truncate.
+    if (!shared && (consumed || length <= 9)) {
         uint32_t value = 0;
-        const unsigned char *cursor = p;
-        while (cursor < end && (unsigned)(*cursor - '0') < 10)
+        const unsigned char *cursor = p, *limit = length > 9 ? p + 9 : end;
+        if (length >= 8 && eight_digits(cursor, &value)) cursor += 8;
+        while (cursor < limit && (unsigned)(*cursor - '0') < 10)
             value = value * 10 + (*cursor++ - '0');
-        if (cursor == end) {
+        if (cursor == end || (consumed && cursor != p && (unsigned)(*cursor - '0') >= 10)) {
             if (bits == 8 && value > UINT8_MAX) return INTEGER_OVERFLOW;
             *result = value;
+            if (consumed) *consumed = (int32_t)(cursor - p);
             return INTEGER_OK;
         }
     }
-    while (p < end && number_space(*p)) ++p;
-    int negative = p < end && *p == '-';
-    if (negative || (p < end && *p == '+')) ++p;
+    if (!consumed) {
+        while (p < end && number_space(read_octet(p, shared))) ++p;
+    }
+    int negative = 0;
+    if (p < end && (!consumed || bits == 32 || bits == 64)) {
+        unsigned char sign = read_octet(p, shared);
+        negative = sign == '-';
+        if (negative || sign == '+') ++p;
+    }
     const unsigned char *digits = p;
     uint64_t magnitude = 0;
     int overflow = 0;
-    while (p < end && (unsigned)(*p - '0') < 10) {
-        // Keep scanning after overflow to diagnose a malformed suffix.
-        unsigned digit = *p++ - '0';
+    uint32_t first;
+    if (!shared && end - p >= 8 && eight_digits(p, &first)) {
+        magnitude = first;
+        p += 8;
+    }
+    while (p < end) {
+        unsigned digit = (unsigned)read_octet(p, shared) - '0';
+        if (digit >= 10) break;
+        ++p;
         if (magnitude > UINT64_MAX / 10 ||
             (magnitude == UINT64_MAX / 10 && digit > UINT64_MAX % 10))
             overflow = 1;
         else magnitude = magnitude * 10 + digit;
     }
     if (p == digits) return INTEGER_INVALID;
-    while (p < end && number_space(*p)) ++p;
-    if (p != end) return INTEGER_INVALID; // Includes embedded NULs.
-    uint64_t limit;
-    if (bits == 8 || bits < 0) {
-        // A leading minus is valid for an unsigned zero.
-        limit = negative ? 0 : bits == 8 ? UINT8_MAX : bits == -32 ? UINT32_MAX : UINT64_MAX;
-    } else {
-        limit = (uint64_t)(bits == 32 ? INT32_MAX : INT64_MAX) + negative;
+    if (!consumed) {
+        while (p < end && number_space(read_octet(p, shared))) ++p;
+        if (p != end) return INTEGER_INVALID;
     }
+    uint64_t limit;
+    if (bits == 8 || bits < 0)
+        limit = negative ? 0 : bits == 8 ? UINT8_MAX : bits == -32 ? UINT32_MAX : UINT64_MAX;
+    else
+        limit = (uint64_t)(bits == 32 ? INT32_MAX : INT64_MAX) + negative;
     if (overflow || magnitude > limit) return INTEGER_OVERFLOW;
-    // The C ABI carries every bit, including ulong.MaxValue and long.MinValue.
     uint64_t raw = negative ? 0 - magnitude : magnitude;
     memcpy(result, &raw, sizeof raw);
+    if (consumed) *consumed = (int32_t)(p - (const unsigned char *)data);
     return INTEGER_OK;
+}
+
+static int parse_integer_bytes(const char *data, int32_t length, int32_t bits, int64_t *result) {
+    return parse_decimal(data, length, bits, result, NULL, 0);
 }
 
 static int parse_integer(Text *text, int32_t bits, int64_t *result) {
@@ -1749,6 +1841,12 @@ static int64_t checked_integer(const char *data, int32_t length, int32_t bits) {
     return number;
 }
 
+int64_t csxx_parse_slice(Text *text, int32_t start, int32_t count, int32_t has_count, int32_t bits) {
+    int32_t first, last;
+    if (substring_range(text, start, count, has_count, &first, &last) < 0) return 0;
+    return checked_integer(text->data + first, last - first, bits);
+}
+
 int64_t csxx_parse_i64(void *value, int32_t bits) {
     Text *text = value;
     return checked_integer(text ? text->data : NULL, text ? text->bytes : 0, bits);
@@ -1763,7 +1861,7 @@ typedef struct {
     int32_t ends[];
 } SplitView;
 
-void *csxx_split_view(void *value, void *separator) {
+void *csxx_split_view(void *value, void *separator, Instance *previous) {
     Text *text = value, *sep = separator;
     if (!text) FAIL("null string reference");
     if (!sep || sep->bytes != 1) FAIL("invalid split view separator");
@@ -1773,7 +1871,13 @@ void *csxx_split_view(void *value, void *separator) {
     if (count == INT32_MAX) FAIL("too many split fields");
     static const int64_t layout[] = {1, 0};
     int64_t size = sizeof(SplitView) + ((int64_t)count + 1) * sizeof(int32_t);
-    Instance *instance = csxx_object(size, layout, 0);
+    // Only a non-escaping compiler-private split has this layout. Keep
+    // small offsets across iterations but let a one-off large table die.
+    Instance *instance = previous;
+    if (!instance || instance->layout != layout ||
+        instance->object.size < sizeof(Instance) + (size_t)size ||
+        instance->object.size > sizeof(Instance) + 1024)
+        instance = csxx_object(size, layout, 0);
     SplitView *view = (SplitView *)instance->data;
     view->owner = text;
     view->length = count + 1;
@@ -1812,7 +1916,10 @@ static const char *view_field(void *value, int32_t index, int32_t *length) {
 void *csxx_view_text(void *value, int32_t index) {
     int32_t length;
     const char *data = view_field(value, index, &length);
-    return data ? csxx_string(data, length) : NULL;
+    if (!data) return NULL;
+    Text *owner = ((SplitView *)((Instance *)value)->data)->owner;
+    return owner->bytes == owner->units ? copy_text(data, length, length)
+                                        : csxx_string(data, length);
 }
 
 int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
@@ -2281,6 +2388,15 @@ void *csxx_span_data(Array *owner) {
     return can_borrow(array) ? array->data : NULL;
 }
 
+// The byte array pool never owns a wide scalar payload. Preserve the
+// local owner in the view and resolve its worker proxy exactly once.
+void *csxx_span_words(Array *owner, int32_t width) {
+    if (!owner || owner->rank != 1 || owner->layout || owner->stride != width ||
+        (width != 4 && width != 8))
+        FAIL("expected a scalar array with matching element size");
+    return array_storage(owner)->data;
+}
+
 // The compiler checks both spans before obtaining the addresses. A null
 // owner denotes local stack storage. Check sharing here because a worker
 // can acquire the array after its view was constructed.
@@ -2311,6 +2427,58 @@ void csxx_span_fill(Array *target, unsigned char *dst, int32_t count, int32_t va
     }
     for (int32_t i = 0; i < count; ++i)
         __atomic_store_n(dst + i, (unsigned char)value, __ATOMIC_RELAXED);
+}
+
+// Both views keep their owners alive, including when computing an out
+// address triggers a collection. Shared arrays use atomic byte reads.
+// An empty default span may have no address at all.
+static int view_shared(Array *owner) {
+#ifdef CSXX_TASKS
+    return owner && bytes_shared(byte_storage(owner));
+#else
+    (void)owner;
+    return 0;
+#endif
+}
+
+int32_t csxx_byte_index(Array *owner, const unsigned char *data, int32_t length, int32_t value) {
+    if (!length) return -1;
+    if (!view_shared(owner)) {
+        const unsigned char *found = memchr(data, value, (size_t)length);
+        return found ? (int32_t)(found - data) : -1;
+    }
+    for (int32_t i = 0; i < length; ++i)
+        if (read_octet(data + i, 1) == value) return i;
+    return -1;
+}
+
+int32_t csxx_byte_equal(Array *left, const unsigned char *a, int32_t n,
+                        Array *right, const unsigned char *b, int32_t m) {
+    if (n != m) return 0;
+    if (!n || a == b) return 1;
+    int x = view_shared(left), y = view_shared(right);
+    if (!x && !y) return memcmp(a, b, (size_t)n) == 0;
+    for (int32_t i = 0; i < n; ++i)
+        if (read_octet(a + i, x) != read_octet(b + i, y)) return 0;
+    return 1;
+}
+
+int64_t csxx_parse_utf8(Array *owner, const char *data, int32_t length, int32_t bits) {
+    int64_t value;
+    int status = parse_decimal(data, length, bits, &value, NULL, view_shared(owner));
+    if (status == INTEGER_INVALID) runtime_fault(FAULT_FORMAT, "invalid integer");
+    if (status == INTEGER_OVERFLOW) runtime_fault(FAULT_OVERFLOW, "integer out of range");
+    return value;
+}
+
+int32_t csxx_try_utf8(Array *owner, const char *data, int32_t length, int32_t bits,
+                      void *output, void *consumed) {
+    int64_t value;
+    int32_t count;
+    int status = parse_decimal(data, length, bits, &value, consumed ? &count : NULL, view_shared(owner));
+    store_integer(output, bits, value);
+    if (consumed) store_integer(consumed, 32, count);
+    return status == INTEGER_OK;
 }
 
 static void load_bytes(unsigned char *dest, Array *src, size_t offset, size_t n) {

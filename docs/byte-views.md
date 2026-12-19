@@ -1,9 +1,48 @@
-# Byte views in CSharpX 0.22
+# Scalar spans in CSharpX 0.31
 
-Use `System.Span<byte>` for writing and `System.ReadOnlySpan<byte>` for
-reading. Both are small values that describe a range in an array or a
-bounded stack buffer. Slicing and copying the descriptor leave the bytes
-in place. A read-only view observes writes through other aliases.
+Use `System.Span<T>` for writing and `System.ReadOnlySpan<T>` for reading.
+Both describe a range in an array or bounded stack buffer. A slice shares
+the original storage. A read-only view observes writes through other aliases.
+
+| Element types | Bytes per element |
+| --- | --- |
+| `byte`, `bool` | 1 |
+| `int`, `uint`, `float` | 4 |
+| `long`, `ulong`, `double` | 8 |
+
+Lengths, indices, slice offsets and copy counts use **elements** throughout.
+A writable view of four doubles has length 4 and occupies 32 payload bytes.
+Conversions preserve the element type. Even equally wide `int` and `uint`
+views cannot alias via a cast. Enums, references and user-defined structs
+are outside this scalar subset.
+
+```csharp
+using System;
+
+int[] data = [11, 22, 33, 44];
+Span<int> middle = data.AsSpan(1, 2);
+middle.Fill(7);
+Console.WriteLine(Views.First(data));   // 11
+Console.WriteLine(Views.First(middle)); // 7
+Console.WriteLine(data[2]);             // 7
+
+static class Views
+{
+    public static T First<T>(ReadOnlySpan<T> values) => values[0];
+}
+```
+
+Generic methods can infer `T` from arrays and from compatible span arguments.
+Specializations check the concrete element type. A span itself cannot be
+passed as an ordinary generic type argument such as `List<Span<int>>`.
+
+[Utf8Fields](../examples/Utf8Fields/README.md) parses stock movements from
+a UTF-8 file into a stack buffer of integers. Each call to
+`Utf8Parser.TryParse` returns the number of bytes in a numeric prefix.
+The example checks the delimiter and advances its input with `Slice`
+without allocating a string per field.
+
+## Editing a packet in place
 
 ```csharp
 using System;
@@ -30,19 +69,19 @@ payload in one buffer. Run it with `csxx run examples/PacketEditor --release`.
 
 | Syntax | Behavior |
 | --- | --- |
-| `Span<byte> s = array;` or `ReadOnlySpan<byte> r = array;` | A `byte[]` converts implicitly to either view. A null array produces an empty view. |
-| `ReadOnlySpan<byte> r = s;` | A writable view converts to read-only. The reverse conversion is rejected even with a cast. |
-| `array.AsSpan()`, `array.AsSpan(start)`, `array.AsSpan(start, length)` | Writable views of a byte array. Bring `System` into scope in the calling file. |
-| `new Span<byte>(array)`, `new Span<byte>(array, start, length)` | Full or checked subrange. Both constructors also work with `ReadOnlySpan<byte>`. Only the empty range at zero is valid on a null array. |
-| `default`, `new Span<byte>()`, `Span<byte>.Empty` | Empty views. The read-only equivalents work too. |
-| `s.Length`, `s.IsEmpty` | Visible byte count and whether the count is zero. |
-| `s[i]`, `foreach (byte b in s)` | Read a byte or iterate in order. Writable indexers support assignment, compound updates and increment or decrement. Iteration yields values. |
+| `Span<T> s = array;` or `ReadOnlySpan<T> r = array;` | A `T[]` converts implicitly to either view. A null array produces an empty view. |
+| `ReadOnlySpan<T> r = s;` | A writable view converts to read-only. The reverse conversion is rejected even with a cast. |
+| `array.AsSpan()`, `array.AsSpan(start)`, `array.AsSpan(start, length)` | Writable array views. Bring `System` into scope in the calling file. |
+| `new Span<T>(array)`, `new Span<T>(array, start, length)` | Full or checked subrange. Both constructors also work with `ReadOnlySpan<T>`. Only the empty range at zero is valid on a null array. |
+| `default`, `new Span<T>()`, `Span<T>.Empty` | Empty views. The read-only equivalents work too. |
+| `s.Length`, `s.IsEmpty` | Visible element count and whether the count is zero. |
+| `s[i]`, `foreach (var item in s)` | Read an element or iterate in order. Writable indexers support assignment and applicable compound updates. Iteration yields values. |
 | `s.Slice(start)`, `s.Slice(start, length)` | Share the backing storage, keeping the receiver's access rights. Offsets are relative to this view. |
-| `s.Fill(value)`, `s.Clear()` | Set every visible byte to a byte value or to zero. Both require a writable view. |
+| `s.Fill(value)`, `s.Clear()` | Write the given value or the element type's default value to every visible slot. Both require a writable view. |
 
-Use an explicit `byte[]` for collection expressions. By-value arguments
+Use an explicit `T[]` for collection expressions. By-value arguments
 and explicit casts support the same conversions as assignment. Exact
-overloads win, including a `byte[]` overload for an array. If only the
+overloads win, including a `T[]` overload for an array. If only the
 two view overloads match an array, the read-only overload wins.
 
 Range checks first require `0 <= start <= Length` and then
@@ -52,34 +91,66 @@ An empty slice at the end is valid. Indexing requires `0 <= i < Length`
 and throws `IndexOutOfRangeException` before evaluating an assignment's
 right-hand side if the index is invalid.
 
-## Moving bytes
+## Searching and parsing byte spans
 
-Both view types support `CopyTo(Span<byte>)` and `TryCopyTo(Span<byte>)`.
+`Span<byte>` and `ReadOnlySpan<byte>` support `IndexOf(byte)` and
+`SequenceEqual(ReadOnlySpan<byte>)`. The index is relative to the view
+and is `-1` on a miss. Equality compares the lengths and all visible bytes.
+These operations are specific to bytes.
+
+```csharp
+using System;
+using System.Buffers.Text;
+
+byte[] row = [52, 50, 44, 55];   // 42,7
+ReadOnlySpan<byte> data = row;
+int comma = data.IndexOf((byte)44);
+if (comma >= 0 && Utf8Parser.TryParse(data, out int first, out int used)
+    && used == comma)
+{
+    int second = int.Parse(data.Slice(comma + 1));
+    Console.WriteLine(first + second); // 49
+}
+```
+
+For `byte`, `int`, `uint`, `long` and `ulong`, `Parse` and `TryParse`
+accept a byte view containing an entire decimal integer.
+`System.Buffers.Text.Utf8Parser.TryParse` accepts a decimal prefix and
+reports the number of bytes consumed. Validate the delimiter before
+continuing. No substring or decoded field string is needed.
+
+## Moving elements
+
+Both view types support `CopyTo(Span<T>)` and `TryCopyTo(Span<T>)`.
 The destination may be an implicitly converted array. The count is the
 source length. The destination tail stays unchanged.
 
 - Overlap in either direction has the effect of copying the original
-  source bytes through a temporary buffer. Identical ranges work too.
+  source elements through a temporary buffer. Identical ranges work too.
 - A short destination stays untouched. `CopyTo` throws `ArgumentException`
   and `TryCopyTo` returns `false`. A successful `TryCopyTo` returns `true`.
-- Copying zero bytes succeeds without dereferencing either view.
-- Private storage uses native memory moves and fills. For arrays that
-  have been shared with workers, the runtime checks the backing storage
-  even when two views have different proxy owners. It chooses the copy
-  direction and uses relaxed byte atomics. The operation as a whole is
+- Copying zero elements succeeds without dereferencing either view.
+- When the program cannot share arrays, the backend lowers copying to
+  LLVM `memmove`. It widens the count to 64 bits before scaling by the
+  element width. On worker paths, potentially shared array payloads use
+  relaxed atomic reads and writes at the element width, including floating
+  point bit patterns. The copy direction accounts for overlapping storage
+  even if worker proxies have distinct owners. The operation as a whole is
   **not atomic**. Use disjoint ranges or synchronization for concurrent
   writers. A compound update also consists of separate reads and writes.
 
 ## Stack storage and lifetimes
 
-Write `Span<byte> work = stackalloc byte[256];` or use an explicit
-`ReadOnlySpan<byte>` local. Only a nonnegative constant length convertible
+Write `Span<int> work = stackalloc int[256];` or use an explicit
+`ReadOnlySpan<int>` local. Use the same concrete scalar type on both sides.
+Only a nonnegative constant length convertible
 by the supported constant rules to `int` is accepted. Initialize each
-byte before reading it. This compiler clears the storage defensively.
+element before reading it. This compiler clears the storage defensively.
 Portable C# code should never rely on the initial contents.
 
 The compiler checks the size before emitting LLVM. Each allocation is
-limited to 16,384 bytes. Each method has at most 64 allocation sites and
+limited to 16,384 bytes, for example 4,096 ints or 2,048 doubles.
+Each method has at most 64 allocation sites and
 a combined budget of 32,768 bytes across branches. Each site counts at
 least one 16-byte slot and rounds up to a multiple of 16. A zero-length
 view needs no backing allocation. These limits cover the requested stack
@@ -135,7 +206,8 @@ prevent this transformation. A view in the suspending statement, after it,
 in an async signature or directly in a `Task.Run` body is rejected.
 For more complex control flow, put the view in a synchronous helper that
 takes an array. A worker may construct its own view in such a helper.
-Use [`Memory<byte>`](byte-memory.md) across awaits. Other element types remain open.
+Use [`Memory<byte>`](byte-memory.md) across awaits for bytes. For other
+scalars keep the array and create a fresh view in a synchronous helper.
 
 ## GC and verification
 
@@ -145,8 +217,13 @@ resolves the address once when constructing an array view. The owner
 keeps the entire array alive, even for a small slice. A stack buffer has
 no managed owner. Only the compiler can construct this representation.
 
-Run `cargo test --locked --test byte_views --test writable_views` in
+Run `cargo test --locked --test byte_views --test writable_views --test span31` in
 the checkout. Tests compare overlapping subranges against a snapshot,
 force collections during argument and index evaluation, inspect
 coroutine IR and check allocation counts. The [PNG benchmark](../benchmarks/README.md)
 compares two Release compilers on an identical byte-view workload.
+
+The [scalar span model](../formal/ScalarSpan.lean) relates element ranges
+to byte offsets and overlapping copies. These results assume a valid
+backing allocation and stable contents while copying. The model does not
+verify arbitrary concurrent mutation or the native compiler as a whole.

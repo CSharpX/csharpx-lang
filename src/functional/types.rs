@@ -434,6 +434,11 @@ impl Catalog {
             | (Type::Matrix(a), Type::Matrix(b))
             | (Type::Task(a), Type::Task(b)) => self.bind(a, b, params, map, Variance::Invariant),
             (Type::ByRef(a, _), b) => self.bind(a, b, params, map, Variance::Invariant),
+            (a @ Type::Generic(_, left), b) if a.span_view() => {
+                if let Some(element) = a.infer_view_element(b, direction == Variance::Out) {
+                    self.bind(&left[0], &element, params, map, Variance::Invariant);
+                }
+            }
             (Type::Generic(a, left), b) => {
                 let Some((name, _)) = parts(b) else {
                     return;
@@ -523,7 +528,7 @@ impl Catalog {
         {
             return Some(Type::Struct(stdlib::WRITABLE_MEMORY.into()));
         }
-        if owner.byte_view() || owner.byte_memory() {
+        if owner.span_view() || owner.byte_memory() {
             return match id {
                 "Span" if owner.byte_memory() => Some(Type::Struct(
                     if owner.writable_memory() {

@@ -47,7 +47,7 @@ pub(in crate::sema) fn outline(
             if matches!(e.kind, E::Address(_)) || matches!(e.ty, Type::Pointer(_)) {
                 first_pointer.get_or_insert(i);
             }
-            if e.ty.byte_view() {
+            if e.ty.span_view() {
                 end = i + 1;
             }
             if matches!(e.kind, E::Builtin(Builtin::Await | Builtin::Delay, _)) {
@@ -59,7 +59,7 @@ pub(in crate::sema) fn outline(
         return Ok(None);
     }
     let loc = &method.loc;
-    let message = "a byte view must end before the first statement containing a suspension; move the view to a synchronous helper";
+    let message = "a span must end before the first statement containing a suspension; move the view to a synchronous helper";
     ensure!(
         method.name != "#run" && first_wait.is_some_and(|at| end <= at),
         "{loc}: error CSXX2028: {message}"
@@ -93,7 +93,7 @@ pub(in crate::sema) fn outline(
             "{loc}: error CSXX2028: {message} (pointer in prefix)"
         );
         if i < f.param_count || later.contains(&i) {
-            ensure!(!ty.byte_view(), "{loc}: error CSXX2028: {message}");
+            ensure!(!ty.span_view(), "{loc}: error CSXX2028: {message}");
             map.insert(i, locals.len());
             let borrow = Type::ByRef(Box::new(ty.clone()), false);
             locals.push(borrow.clone());

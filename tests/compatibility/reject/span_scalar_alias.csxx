@@ -1,0 +1,8 @@
+using System;
+
+Span<long> outer = default;
+{
+    Span<long> block = stackalloc long[8];
+    outer = block.Slice(1);
+}
+Console.WriteLine(outer[0]);

@@ -1,9 +1,10 @@
 # Contract rules, runtime proofs and native replay
 
-Lean checks 123 named theorems about scalar contracts, closed programs,
-restricted ELF images, byte views, heap collection, bounded queues, integer
-flags, task handoffs and write batches. A separate check compares four native
-programs with model predictions on 18,718 inputs in each of two configurations.
+Lean checks 158 named theorems about scalar contracts, closed programs,
+restricted ELF images, typed views, loop bounds, decimal conversion, heap
+collection, bounded queues, integer flags, task handoffs and write batches.
+A separate check compares five native programs with model predictions on
+22,579 inputs in each of two configurations.
 The proofs apply under each model's assumptions. Native comparisons cover
 finite samples.
 
@@ -142,6 +143,62 @@ loads and stores on shared arrays do not make a whole copy atomic. Pointer
 provenance, lifetime analysis, native `memmove` and LLVM lowering remain
 outside the model.
 
+### Scalar spans and elided bounds checks
+
+[ScalarSpan.lean](ScalarSpan.lean) uses the element counts in the same
+`View` structure. On a 64-bit target zero-extending a nonnegative
+`Int32` count before multiplying by the element width gives the exact
+byte count. This covers widths 1, 4 and 8, including the largest possible
+view. `element_address` includes the last byte of each element. `copy_spec`
+checks capacity in elements and proves snapshot and frame properties
+in bytes for two views of a stable payload. `reverse_slot` accounts for
+the order of subtraction in the shared whole-word loop.
+
+For a zero-based counter with a strict upper test and a unit step,
+`loop_guard` proves that every reachable iteration satisfies the unsigned
+index test and that the next index cannot wrap. `span_loop` then bounds
+each byte of the indexed element. `fast_path` proves the descriptor test
+equivalent to testing availability alone in this loop. With an invalid
+descriptor, both expressions still select the original checked operation.
+For other indices, `descriptor_guard` requires a nonnegative in-range index
+as well as availability.
+
+The proofs reuse the [counting loop](Contracts.lean) and assume the
+[compiler](../src/hir/bounds.rs) establishes the same stable length and
+counter at every access, including through aliases and across control-flow
+edges. `unstable_counterexamples` demonstrates why a counter overwrite
+or backing replacement invalidates that inference. The proof does not
+certify recognition of loops, GC rooting, pointer provenance, individual
+LLVM instructions or atomicity of overlapping copies under interference.
+
+### Decimal parsing and packed digits
+
+[Decimal.lean](Decimal.lean) proves the unsigned digit test, the quotient
+and remainder guard against overflow, and the exact result of the checked
+64-bit accumulator against an unbounded decimal fold. Nine digits fit in
+a signed 32-bit result. `final_limit` accounts for a narrower magnitude
+limit after accumulation. `signed_result` covers the extra negative
+magnitude, including `long.MinValue`. `scan_eq_copy` proves a count-bounded
+scan of a byte range gives the same magnitude as parsing its copied digit
+prefix. Changing bytes outside the range leaves the result unchanged.
+
+[Packed.lean](Packed.lean) models the 64-bit operations in
+[`eight_digits`](../runtime/csxx.c) adapted from
+[Rust 1.97.1](../runtime/third_party/rust/README.md). `packed_correct`
+proves for **every** word that the guard accepts exactly eight ASCII
+digits in little-endian byte order. A valid low byte produces neither
+a carry nor a borrow into the next test. On success, the wrapped
+multiply-adds yield the exact decimal value below 100,000,000.
+`packed_continuation` proves agreement with scalar accumulation when
+more digits follow, including overflow in the remainder.
+
+These arithmetic theorems assume the correct byte range, byte order,
+sign and target limits. The scan concerns the digit portion after
+sign handling. The native oracle also tests whitespace, sign recognition,
+prefix length, zeroed outputs, overflow and malformed suffix precedence.
+These lexical and ABI details, the compiled C implementation, unaligned
+loads, and concurrent mutation remain outside the proof.
+
 ### Heap-local mark and sweep
 
 [Collector.lean](Collector.lean) models [`mark`, `mark_fields` and
@@ -204,7 +261,8 @@ wakeup or shutdown behavior, linked block ownership, or channel semantics.
 
 ## Native evidence and trust boundary
 
-[Oracle.lean](Oracle.lean) and [TaskHeapOracle.lean](TaskHeapOracle.lean)
+[Oracle.lean](Oracle.lean), [TaskHeapOracle.lean](TaskHeapOracle.lean)
+and [DecimalOracle.lean](DecimalOracle.lean)
 emit an input and an expected observation per row. The
 [checker](../tools/check_formal.py) sends only inputs to each executable,
 then compares every observation and checks the coverage counts. It sets
@@ -215,19 +273,24 @@ then compares every observation and checks the coverage counts. It sets
 | --- | ---: | --- |
 | [Oracle.csxx](Oracle.csxx) | 90 | Index and slice checks on a nested view, including both signed extremes |
 | [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 pairs of valid slices on six distinct bytes, first locally and then through worker aliases |
+| [Oracle.csxx](Oracle.csxx) | 1,568 | All 784 slice pairs on six array-backed `int` and six stack-backed `long` values, comparing every resulting word |
 | [Oracle.csxx](Oracle.csxx) | 1,944 | Queue operations at capacities 1, 63, 64, 65 and 129, including reuse, cancellation, completion and disposal |
 | [Oracle.csxx](Oracle.csxx) | 121 | Rattle flag oracle versus wrapped results, checked exceptions and signed and unsigned comparisons |
 | [CollectorOracle.c](CollectorOracle.c) | 4,096 | All 512 directed graphs on three objects and all eight root sets, including self-loops |
 | [TaskHeapOracle.c](TaskHeapOracle.c) | 7,680 | All 512 three-object graphs, three output modes and five ownership paths, with six snapshots per row |
 | [TaskStateOracle.c](TaskStateOracle.c) | 3,217 | All legal schedules up to six events for one dependency wait or cancellable delay |
+| [DecimalOracle.c](DecimalOracle.c) | 2,293 | Every byte value in each of eight positions plus 49 boundary or malformed inputs across five integer types, at the end of exact-sized allocations |
 
-The CSharpX runner also checks two worker handoff markers, for 3,725 lines
+The CSharpX runner also checks two worker handoff markers, for 5,293 lines
 in total. It uses an uncached optimized build. The C harnesses directly
 include the runtime and control the schedules themselves. The collector
 case allocates an instance, a pointer vector and a strided array. It checks
 the survivor mask, repeats collection with the same roots, then drops all
 roots and requires an empty heap. The task harnesses replay deterministic
 operation orders. They do not measure thread timing.
+The decimal harness tests both whole fields and prefixes. It compares
+the private and shared read paths on unchanged bytes and checks the packed
+conversion directly whenever at least eight bytes are present.
 
 [Audit.lean](Audit.lean) rejects duplicate entries, checks that every
 required result is a theorem and traverses its dependencies.

@@ -30,6 +30,7 @@ def verify_sdk(path, host):
                      "stdlib/Jwt.csxx", "stdlib/Stopwatch.csxx", "docs/service-operations.md",
                      "docs/postgres.md", "docs/middleware.md", "docs/latency.md",
                      "examples/StoreApi/Program.csxx", "examples/StoreApi/Notes.csxx",
+                     "stdlib/Utf8Parser.csxx", "stdlib/ReadOnlySpan.csxx",
                      "examples/PacketEditor/Program.csxx", "docs/gc-profile.md",
                      "examples/AbiProbe/Program.csxx", "examples/AbiProbe/probe.c",
                      "examples/LeasedCopy/Program.csxx", "examples/CapacityApi/Program.csxx",

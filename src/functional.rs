@@ -150,7 +150,7 @@ impl Binding {
     }
     fn check_capture(&self, at: &Loc, id: &str) -> Result<()> {
         if let Some(ty) = &self.ty
-            && ty.contains_byte_view()
+            && ty.contains_span_view()
         {
             bail!(
                 "{at}: error CSXX2028: cannot capture '{id}' of type '{ty}' in a closure or task"
@@ -485,7 +485,7 @@ impl Context<'_> {
             S::ForEach(ty, id, source, body) => {
                 let src = self.expr(source, None)?;
                 let item = ty.clone().or_else(|| match src.as_ref()? {
-                    t if t.byte_view() => Some(Type::Byte),
+                    t if t.span_view() => t.view_element(),
                     t => element(t),
                 });
                 let saved = self.vars.clone();

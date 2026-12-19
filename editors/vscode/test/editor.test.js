@@ -19,7 +19,7 @@ function labels(text) {
     return complete(text, text.length).map(item => item.label);
 }
 
-const stringMembers = ['Length', 'Trim', 'Split', 'Contains', 'Replace', 'Substring'];
+const stringMembers = ['Length', 'Trim', 'Split', 'Contains', 'IndexOf', 'StartsWith', 'EndsWith', 'Replace', 'Substring'];
 const arrayMembers = ['Length', 'Rank', 'GetLength'];
 
 test('qualified standard library members and lexical symbols', () => {
@@ -2706,11 +2706,62 @@ test('worker overloads use signed and unsigned conversions independently', () =>
     for (const value of ['-1', '-1L', '0.5']) assert.deepEqual(result(value), [], value);
 });
 
+test('scalar spans specialize array, stack, constructor and slice signatures', () => {
+    for (const type of ['bool', 'int', 'uint', 'long', 'ulong', 'float', 'double']) {
+        const source = `using System; ${type}[] values; Span<${type}> work = stackalloc ${type}[4]; ` +
+            `ReadOnlySpan<${type}> view = work; `;
+        assert.deepEqual(labels(source + 'values.'), [...arrayMembers, 'AsSpan']);
+        assert.deepEqual(labels(source + 'view.Slice(1).'), ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo']);
+        assert.deepEqual(labels(source + 'work.'), [...labels(source + 'view.'), 'Fill', 'Clear']);
+        for (const [expression, signature] of [
+            ['values.AsSpan(1)', `Span<${type}> AsSpan(int start)`],
+            [`new Span<${type}>(values)`, `Span<${type}>(${type}[] array)`],
+            ['work.Slice(1).Fill(x)', `void Fill(${type} value)`],
+            ['view.CopyTo(work)', `void CopyTo(Span<${type}> destination)`]
+        ]) {
+            const call = source + expression;
+            const hints = signatureHelp(call, call.length - 1);
+            assert.equal(hints?.signatures[hints.activeSignature].label, signature);
+        }
+    }
+    assert.deepEqual(labels('using System; string[] text; text.AsSpan().'), []);
+    assert.deepEqual(labels('using System; struct Int32 {} Int32[] custom; custom.'), arrayMembers);
+});
+
+test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation', () => {
+    const source = 'using System; using System.Buffers.Text; byte[] bytes = [52, 50]; ' +
+        'Span<byte> data = bytes.AsSpan(); ReadOnlySpan<byte> view = data; string text = "42"; ';
+    assert.deepEqual(labels('System.Buffers.Text.'), ['Utf8Parser']);
+    function check(expression, method, expected, file = 'System.txt') {
+        const call = source + expression;
+        const pos = source.length + expression.indexOf(method);
+        const hints = signatureHelp(call, call.length - 1);
+        assert.equal(hints?.signatures[hints.activeSignature].label, expected);
+        assert.equal(hover(call, pos), expected);
+        assert.equal(path.basename(definition(call, pos).file), file);
+    }
+    for (const method of ['StartsWith', 'EndsWith', 'IndexOf']) {
+        check(`text.${method}("4")`, method, `${method === 'IndexOf' ? 'int' : 'bool'} ${method}(string value)`);
+    }
+    check('data.IndexOf((byte)52)', 'IndexOf', 'int IndexOf(byte value)');
+    check('view.SequenceEqual(data)', 'SequenceEqual', 'bool SequenceEqual(ReadOnlySpan<byte> other)');
+    for (const type of ['int', 'long', 'uint', 'ulong', 'byte']) {
+        check(`${type}.Parse(text)`, 'Parse', `${type} Parse(string s)`);
+        for (const input of ['bytes', 'view', 'data', 'data.Slice(1)', 'bytes.AsSpan()']) {
+            check(`${type}.Parse(${input})`, 'Parse', `${type} Parse(ReadOnlySpan<byte> utf8Text)`);
+        }
+        check(`${type}.TryParse(view, out ${type} n)`, 'TryParse',
+            `bool TryParse(ReadOnlySpan<byte> utf8Text, out ${type} result)`);
+        check(`Utf8Parser.TryParse(view, out ${type} n, out int used)`, 'TryParse',
+            `bool TryParse(ReadOnlySpan<byte> source, out ${type} value, out int bytesConsumed)`, 'Utf8Parser.txt');
+    }
+});
+
 test('ReadOnlySpan<byte> retains read-only slice and index signatures across receiver chains', async () => {
     const source = 'using System; byte[] data = [1,2,3]; ReadOnlySpan<byte> bytes = data; ';
-    const members = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo'];
+    const members = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'SequenceEqual'];
     const create = source + 'new ReadOnlySp';
-    assert.equal(complete(create, create.length)[0].detail, 'ReadOnlySpan<byte>()');
+    assert.equal(complete(create, create.length)[0].detail, 'ReadOnlySpan<T>()');
     assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.'), ['Empty']);
     assert.deepEqual(labels(source + 'ReadOnlySpan<byte>.Empty.'), members);
     assert.deepEqual(labels(source + 'bytes.'), members);
@@ -2718,7 +2769,7 @@ test('ReadOnlySpan<byte> retains read-only slice and index signatures across rec
     assert.deepEqual(labels(source + 'new System.ReadOnlySpan<byte>(data).'), members);
     assert.deepEqual(labels(source + 'var copy = bytes.Slice(1); copy[0].'), ['ToString']);
     assert.deepEqual(labels(source + 'foreach (var b in bytes) { b.'), ['ToString']);
-    assert.deepEqual(labels(source + 'ReadOnlySpan<int> other; other.'), []);
+    assert.deepEqual(labels(source + 'ReadOnlySpan<string> other; other.'), []);
     for (const [use, signature] of [
         ['new ReadOnlySpan<byte>()', 'ReadOnlySpan<byte>()'],
         ['new ReadOnlySpan<byte>(data)', 'ReadOnlySpan<byte>(byte[] array)'],
@@ -2731,7 +2782,7 @@ test('ReadOnlySpan<byte> retains read-only slice and index signatures across rec
         const info = signatureHelp(code, code.length - 1);
         assert.equal(info.signatures[info.activeSignature].label, signature);
     }
-    const invalid = source + 'new ReadOnlySpan<int>(';
+    const invalid = source + 'new ReadOnlySpan<string>(';
     assert.equal(signatureHelp(invalid, invalid.length), null);
     const call = source + 'bytes.Slice(0, 1)';
     const target = await location(definition(call, call.lastIndexOf('Slice')), call, 'Program.csxx');
@@ -2742,7 +2793,7 @@ test('ReadOnlySpan<byte> retains read-only slice and index signatures across rec
 
 test('byte spans keep mutability, copy destinations and element types across slices', async () => {
     const source = 'using System; Span<byte> work = stackalloc byte[16]; ReadOnlySpan<byte> watch = work; ';
-    const read = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo'];
+    const read = ['Length', 'IsEmpty', 'Slice', 'CopyTo', 'TryCopyTo', 'IndexOf', 'SequenceEqual'];
     const write = [...read, 'Fill', 'Clear'];
     assert.deepEqual(labels('stacka'), ['stackalloc']);
     assert.deepEqual(labels(source + 'Span<byte>.'), ['Empty']);
@@ -2753,12 +2804,12 @@ test('byte spans keep mutability, copy destinations and element types across sli
     assert.deepEqual(labels(source + 'new System.Span<byte>(data).'), write);
     assert.deepEqual(labels(source + 'var tail = work.Slice(2); tail[0].'), ['ToString']);
     assert.deepEqual(labels(source + 'foreach (var item in work) { item.'), ['ToString']);
-    assert.deepEqual(labels(source + 'Span<int> other; other.'), []);
+    assert.deepEqual(labels(source + 'Span<string> other; other.'), []);
     assert.deepEqual(labels(source + 'Span<string> wrong; wrong[0].'), []);
     assert.deepEqual(labels('using System; struct Span<T> { public T Own; } Span<int> custom; custom.'), ['Own']);
     const create = source + 'new Spa';
-    assert.equal(complete(create, create.length)[0].detail, 'Span<byte>()');
-    const invalid = source + 'new Span<int>(';
+    assert.equal(complete(create, create.length)[0].detail, 'Span<T>()');
+    const invalid = source + 'new Span<string>(';
     assert.equal(signatureHelp(invalid, invalid.length), null);
     for (const [use, signature] of [
         ['new Span<byte>(data)', 'Span<byte>(byte[] array)'],
@@ -2786,7 +2837,7 @@ test('byte spans keep mutability, copy destinations and element types across sli
 test('byte array AsSpan binds only with System and navigates to the selected overload', async () => {
     const source = 'using System; byte[] data = [1, 2]; ';
     assert.deepEqual(labels('byte[] data; data.'), arrayMembers);
-    assert.deepEqual(labels('using System; int[] other; other.'), arrayMembers);
+    assert.deepEqual(labels('using System; int[] other; other.'), [...arrayMembers, 'AsSpan']);
     assert.deepEqual(labels('using System; byte[,] grid; grid.'), arrayMembers);
     assert.deepEqual(labels('using System; struct Byte {} Byte[] other; other.'), arrayMembers);
     assert.deepEqual(labels('using System; MemoryExt'), []);
@@ -2806,7 +2857,7 @@ test('byte array AsSpan binds only with System and navigates to the selected ove
         const target = await location(definition(call, pos), call, 'Program.csxx');
         assert.equal(path.basename(target.file), 'System.txt');
         const line = (await fs.readFile(target.file, 'utf8')).split('\n')[target.range.start.line];
-        assert.ok(line.endsWith('AsSpan(this byte[] array' + (params && ', ' + params) + ');'), line);
+        assert.ok(line.endsWith('AsSpan<T>(this T[] array' + (params && ', ' + params) + ');'), line);
     }
 });
 
@@ -2862,7 +2913,7 @@ test('pool completion distinguishes rentals and disposable owners', () => {
     const source = 'using System.Buffers; var arrays = ArrayPool<byte>.Shared; var pool = MemoryPool<byte>.Shared; ';
     assert.deepEqual(labels('using System; ArrayP'), []);
     assert.deepEqual(labels('using System.Bu'), ['Buffers']);
-    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner']);
+    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'Text']);
     assert.deepEqual(labels(source + 'using IMe'), ['IMemoryOwner']);
     assert.deepEqual(labels(source + 'new MemoryP'), []);
     assert.deepEqual(labels(source + 'new ArrayP'), []);

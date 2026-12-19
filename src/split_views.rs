@@ -39,7 +39,12 @@ fn read(e: &Expr) -> Option<(usize, B)> {
             }
             return None;
         }
-        E::Builtin(B::Parse, args) if matches!(e.ty, Type::Int | Type::Byte | Type::Long) => {
+        E::Builtin(B::Parse, args)
+            if matches!(
+                e.ty,
+                Type::Int | Type::Long | Type::Byte | Type::UInt | Type::ULong
+            ) && args[0].ty == Type::String =>
+        {
             (&args[0], B::ViewInteger)
         }
         E::Assign {
@@ -88,10 +93,17 @@ pub fn optimize(program: &mut Program) {
             continue;
         }
         walk(&mut f.body, &mut |e, statement| {
-            if definition(e, statement).is_some_and(eligible)
+            if let Some(slot) = definition(e, statement).filter(|&slot| eligible(slot))
                 && let E::Assign { value, .. } = &mut e.kind
-                && let E::Builtin(op, _) = &mut value.kind
+                && let E::Builtin(op, args) = &mut value.kind
             {
+                // The view has no aliases. Only the immutable text values
+                // extracted from it can outlive this definition. Reuse this
+                // frame's traced scratch object on subsequent loop iterations.
+                args.push(Expr {
+                    ty: value.ty.clone(),
+                    kind: E::Load(slot),
+                });
                 *op = B::SplitView;
             }
             let Some((slot, op)) = read(e) else {

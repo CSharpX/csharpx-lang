@@ -84,3 +84,26 @@ catch (ArgumentOutOfRangeException) { Console.WriteLine("range"); }
         0,
     );
 }
+
+#[test]
+fn split_scratch_grows_without_replacing_retained_strings() {
+    build(
+        r#"using System;
+string retained = "";
+ulong sum = 0;
+for (int i = 0; i < 100; i++)
+{
+    string input = i % 2 == 0 ? "first|42" : "🚀|100|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18";
+    var fields = input.Split("|");
+    string current = fields[0];
+    if (i == 0) retained = current;
+    sum += ulong.Parse(fields[1]);
+}
+Console.WriteLine(retained);
+Console.WriteLine(sum);
+"#,
+        "first\n7100\n",
+        1,
+        0,
+    );
+}

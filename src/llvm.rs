@@ -3,6 +3,7 @@ use crate::hir::{Expr, ExprKind, Function, Program, Stmt, Type};
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write};
 
+mod bounds;
 mod choices;
 mod collections;
 mod coroutines;
@@ -75,8 +76,8 @@ fn lower(program: &Program, debug: bool) -> Emitter {
             s.name.clone(),
             s.fields.iter().map(|(_, t, _)| t.clone()).collect(),
         );
-        if Type::Struct(s.name.clone()).byte_view() {
-            // Both closed view types lower to %csxx.span. Their different
+        if Type::span_layout(&s.name) {
+            // All scalar views lower to %csxx.span. Their different
             // write permissions are enforced before code generation.
             spans::validate_layout(s);
         } else {
@@ -92,6 +93,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
     }
     for (id, f) in program.functions.iter().enumerate() {
         if f.external.is_none() {
+            ir.bounds = program.array_bounds.get(id).cloned().unwrap_or_default();
             ir.function(id, f, debug);
         }
     }
@@ -218,7 +220,7 @@ pub(super) fn ty(t: &Type) -> String {
         Type::Annotated(_) | Type::Generic(..) => {
             unreachable!("generic types must be specialized before lowering")
         }
-        Type::Struct(_) if t.byte_view() => "%csxx.span",
+        Type::Struct(_) if t.span_view() => "%csxx.span",
         Type::Struct(name) => return format!("%\"struct.{name}\""),
         Type::Task(_)
         | Type::Matrix(_)
@@ -263,6 +265,8 @@ impl Display for Label {
 
 #[derive(Default)]
 struct Emitter {
+    bounds: crate::hir::bounds::Facts,
+    ranges: Vec<(usize, usize)>, // vector slot and induction slot of an active loop
     records: std::collections::HashSet<String>,
     postgres_property: Option<(usize, usize)>,
     stream_classes: std::collections::HashSet<String>,
@@ -337,6 +341,17 @@ impl Emitter {
         } else if function.separate_frame {
             // Keep bounded stack storage out of the coroutine frame.
             " noinline"
+        } else if !debug
+            && function.source.as_ref().is_some_and(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
+                )
+            })
+        {
+            // Expose the two range guards and the unchanged owner to LLVM.
+            // A shared cold throwing path otherwise prevents inlining.
+            " alwaysinline"
         } else {
             ""
         };
@@ -355,12 +370,21 @@ impl Emitter {
         // Keep mutable locals in the entry block so mem2reg can construct SSA.
         for (i, t) in function.locals.iter().enumerate() {
             self.line(format_args!("%slot{i} = alloca {}", ty(t)));
+            // SplitView can read its own previous scratch table. Functions
+            // without safepoints skip init_roots, even on the first use.
+            if !self.gc.polls(id)
+                && i >= function.param_count
+                && matches!(t, Type::Array(elem) if **elem == Type::String)
+            {
+                self.line(format_args!("store ptr null, ptr %slot{i}"));
+            }
         }
         for (i, t) in param_types.iter().enumerate() {
             self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
         }
         self.begin_exceptions(function);
         self.init_roots(function.param_count);
+        self.init_bounds(id, function);
         self.stmt(&function.body);
         if self.open.is_some() {
             // Non-void fallthrough was rejected by the type checker. A loop
@@ -489,7 +513,14 @@ impl Emitter {
                 if let Some(init) = init {
                     self.stmt(init);
                 }
+                let depth = self.ranges.len();
+                self.ranges.extend(self.bounds.for_range(
+                    init.as_deref(),
+                    test.as_ref(),
+                    step.as_ref(),
+                ));
                 self.loop_body(test.as_ref(), step.as_ref(), body);
+                self.ranges.truncate(depth);
             }
             Stmt::Return(e) => self.return_value(e.as_ref()),
             Stmt::Unreachable => self.fail("CSharpX runtime error: invalid interface dispatch\n"),
@@ -649,6 +680,9 @@ impl Emitter {
             }
             ExprKind::Length(base) => {
                 let v = self.expr(base);
+                if let Some(slot) = self.bounds.vector(base) {
+                    return self.vector_length(slot, &v);
+                }
                 self.check_length(&v, &base.ty);
                 let len = if base.ty == Type::String {
                     "csxx_strlen"
@@ -733,12 +767,12 @@ impl Emitter {
                 if op.is_none()
                     && let ExprKind::Index(array, index) = &target.kind
                     // A span indexer acquires the checked address before the RHS.
-                    && !array.ty.byte_view()
+                    && !array.ty.span_view()
                 {
                     let base = self.expr(array);
                     let ix = self.expr(index);
                     let new = self.expr(value);
-                    let address = self.array_slot(&base, &ix, &target.ty);
+                    let address = self.index_slot(target, &base, &ix);
                     self.store_at(target, &new, &address);
                     return new;
                 }
@@ -773,6 +807,9 @@ impl Emitter {
                     (self.expr(value), None)
                 };
                 self.store_at(target, &new, &address);
+                if let Some(slot) = self.bounds.vector(target) {
+                    self.save_vector(slot, &target.ty, &new);
+                }
                 if *postfix { old.unwrap() } else { new }
             }
             ExprKind::Call(id, args) => {
@@ -878,10 +915,16 @@ impl Emitter {
             ExprKind::Index(array, index) => {
                 let base = self.expr(array);
                 let ix = self.expr(index);
-                if array.ty.byte_view() {
-                    self.span_slot(&base, &ix)
+                if array.ty.span_view() {
+                    if let (ExprKind::Load(view), ExprKind::Load(i)) = (&array.kind, &index.kind)
+                        && self.ranges.contains(&(*view, *i))
+                    {
+                        self.span_address(&base, Some(&ix), &target.ty)
+                    } else {
+                        self.span_slot(&base, &ix, &target.ty)
+                    }
                 } else {
-                    self.array_slot(&base, &ix, &target.ty)
+                    self.index_slot(target, &base, &ix)
                 }
             }
             _ => unreachable!("assignment target checked during binding"),

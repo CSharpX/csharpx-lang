@@ -1,0 +1,94 @@
+using System;
+using System.Buffers.Text;
+using System.IO;
+
+if (args.Length > 1)
+{
+    Console.Error.WriteLine("Usage: Utf8Fields [movements.csv]");
+    return 2;
+}
+
+byte[] row;
+if (args.Length == 0)
+{
+    // UTF-8 bytes for a single stock movement record: 120,-17,5,-8,40
+    row = new byte[] { 49, 50, 48, 44, 45, 49, 55, 44, 53, 44, 45, 56, 44, 52, 48 };
+}
+else
+{
+    try { row = File.ReadAllBytes(args[0]); }
+    catch (IOException)
+    {
+        Console.Error.WriteLine("Could not read the stock movements file.");
+        return 1;
+    }
+}
+
+Span<int> deltas = stackalloc int[16];
+int count = Stock.Parse(row, deltas);
+if (count == 0)
+{
+    Console.Error.WriteLine("Expected one row of 1 to 16 comma-separated signed integers.");
+    return 2;
+}
+Stock.Report(deltas.Slice(0, count));
+return 0;
+
+static class Stock
+{
+    public static int Parse(ReadOnlySpan<byte> row, Span<int> output)
+    {
+        if (!row.IsEmpty && row[row.Length - 1] == 10)
+        {
+            row = row.Slice(0, row.Length - 1);
+            if (!row.IsEmpty && row[row.Length - 1] == 13)
+                row = row.Slice(0, row.Length - 1);
+        }
+
+        int count = 0;
+        while (!row.IsEmpty && count < output.Length)
+        {
+            if (!Utf8Parser.TryParse(row, out int delta, out int used)) return 0;
+            output[count] = delta;
+            count++;
+            if (used == row.Length) return count;
+
+            // A decimal prefix is valid only before a comma or the end.
+            if (row[used] != 44) return 0;
+            row = row.Slice(used + 1);
+        }
+        return 0;
+    }
+
+    public static void Report(ReadOnlySpan<int> entries)
+    {
+        long received = 0;
+        long shipped = 0;
+        foreach (int delta in entries)
+        {
+            if (delta > 0) received += delta;
+            else shipped -= delta;
+        }
+        Console.WriteLine($"Entries {entries.Length}");
+        Console.WriteLine($"Received {received}");
+        Console.WriteLine($"Shipped {shipped}");
+        Console.WriteLine($"Net {received - shipped}");
+    }
+
+    public static bool TestSignedValuesAndWindowsLineEnding()
+    {
+        byte[] row = [45, 52, 50, 44, 55, 13, 10];
+        Span<int> deltas = stackalloc int[2];
+        return Parse(row, deltas) == 2 && deltas[0] == -42 && deltas[1] == 7;
+    }
+
+    public static bool TestRejectPartialRows()
+    {
+        Span<int> deltas = stackalloc int[2];
+        return Parse(new byte[] { 49, 120 }, deltas) == 0 &&
+            Parse(new byte[] { 49, 44 }, deltas) == 0 &&
+            Parse(new byte[] { 49, 44, 44, 50 }, deltas) == 0 &&
+            Parse(new byte[] { 49, 44, 50, 44, 51 }, deltas) == 0 &&
+            Parse(new byte[] { 10 }, deltas) == 0;
+    }
+}

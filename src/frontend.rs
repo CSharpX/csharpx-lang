@@ -114,6 +114,7 @@ impl<'a> Snapshot<'a> {
                 project.is_library,
                 optimization("CSXX_LINQ_FUSION"),
                 optimization("CSXX_SPLIT_VIEWS"),
+                optimization("CSXX_ARRAY_BOUNDS"),
             ]
             .map(u8::from);
             let id = cache::key(&[&graph, &options]);
@@ -261,5 +262,13 @@ pub fn optimize(program: &mut hir::Program) {
     }
     if optimization("CSXX_LINQ_FUSION") {
         sema::linq::optimize(program);
+    }
+    if optimization("CSXX_ARRAY_BOUNDS") {
+        // Run last. Any rewrite of the body would invalidate the slot facts.
+        program.array_bounds = program
+            .functions
+            .iter_mut()
+            .map(hir::bounds::analyze)
+            .collect();
     }
 }

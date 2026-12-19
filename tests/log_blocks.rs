@@ -6,12 +6,8 @@ use std::{
     process::{Command, Output},
 };
 
-fn build(root: &Path, profile: &str) -> PathBuf {
-    fs::write(
-        root.join("Program.csxx"),
-        include_str!("../benchmarks/workload-block/Program.csxx"),
-    )
-    .unwrap();
+fn build(root: &Path, profile: &str, program: &str) -> PathBuf {
+    fs::write(root.join("Program.csxx"), program).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_csxx"))
         .current_dir(root)
         .args(["build", "Program.csxx"])
@@ -34,8 +30,7 @@ fn run(app: &Path, data: &[u8], block: usize, copy: bool, stress: bool) -> Outpu
         .unwrap()
 }
 
-#[test]
-fn reusable_blocks_preserve_routes_numbers_and_utf8() {
+fn reusable_blocks_preserve_routes_numbers_and_utf8(program: &str) {
     let temp = tempfile::tempdir().unwrap();
     // "/Ab" and "/BA" collide under the experiment's hash (65*33+98 == 66*33+65).
     // Block size one also cuts every CRLF and every multi-byte character.
@@ -55,7 +50,7 @@ fn reusable_blocks_preserve_routes_numbers_and_utf8() {
         "/🚀\t2\t0\t1\t3\t8\t5\n",
     ];
     for profile in ["Debug", "Release"] {
-        let app = build(temp.path(), profile);
+        let app = build(temp.path(), profile, program);
         for copy in [false, true] {
             for (size, stress) in [(1, true), (7, false), (31, true), (16384, false)] {
                 let output = run(&app, input.as_bytes(), size, copy, stress);
@@ -75,10 +70,9 @@ fn reusable_blocks_preserve_routes_numbers_and_utf8() {
     }
 }
 
-#[test]
-fn malformed_records_do_not_print_partial_aggregates() {
+fn malformed_records_do_not_print_partial_aggregates(program: &str) {
     let temp = tempfile::tempdir().unwrap();
-    let app = build(temp.path(), "Release");
+    let app = build(temp.path(), "Release", program);
     let cases: &[(&[u8], &str)] = &[
         (b"\n", "invalid route"),
         (b"\t200\t1\t2\n", "empty route"),
@@ -120,4 +114,18 @@ fn malformed_records_do_not_print_partial_aggregates() {
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stderr.starts_with(b"Usage: "));
     }
+}
+
+#[test]
+fn checked_manual_parser() {
+    let source = include_str!("../benchmarks/workload-block/Program.csxx");
+    reusable_blocks_preserve_routes_numbers_and_utf8(source);
+    malformed_records_do_not_print_partial_aggregates(source);
+}
+
+#[test]
+fn checked_span_parser() {
+    let source = include_str!("../benchmarks/workload-span/Program.csxx");
+    reusable_blocks_preserve_routes_numbers_and_utf8(source);
+    malformed_records_do_not_print_partial_aggregates(source);
 }

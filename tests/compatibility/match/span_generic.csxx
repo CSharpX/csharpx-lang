@@ -1,0 +1,32 @@
+using System;
+
+int[] data = [11, 22, 33, 44, 55];
+Span<int> middle = data.AsSpan(1, 3);
+ReadOnlySpan<int> tail = middle.Slice(1);
+Console.WriteLine($"{Views.First(data)} {Views.First(middle)} {Views.First(tail)}");
+Views.Replace(middle, 22222222);
+Console.WriteLine($"{data[1]} {Views.First<int>(data.AsSpan(1))}");
+Views.Copy(data.AsSpan(0, 4), data.AsSpan(1));
+Console.WriteLine($"{data[0]} {data[1]} {data[2]} {data[3]} {data[4]}");
+Views.Copy(data.AsSpan(1), data.AsSpan());
+Console.WriteLine($"{data[0]} {data[1]} {data[2]} {data[3]} {data[4]}");
+Span<long> scratch = stackalloc long[5];
+scratch.Fill(9000000001L);
+scratch.Slice(1, 2).Clear();
+scratch[3] += 3L;
+long sum = 0;
+foreach (var x in scratch) sum += x;
+Console.WriteLine($"{sum} {scratch.Length} {scratch.Slice(5).IsEmpty}");
+Console.WriteLine(scratch.TryCopyTo(scratch.Slice(1)));
+Console.WriteLine(scratch[1]);
+Console.WriteLine(ReadOnlySpan<long>.Empty.IsEmpty);
+try { Console.WriteLine(middle[-1]); } catch (IndexOutOfRangeException) { Console.WriteLine("index"); }
+try { middle.Slice(1, int.MaxValue); } catch (ArgumentOutOfRangeException) { Console.WriteLine("range"); }
+try { scratch.CopyTo(scratch.Slice(2)); } catch (ArgumentException) { Console.WriteLine("short"); }
+
+static class Views
+{
+    public static T First<T>(ReadOnlySpan<T> source) => source[0];
+    public static void Replace<T>(Span<T> target, T value) => target[0] = value;
+    public static void Copy<T>(ReadOnlySpan<T> source, Span<T> destination) => source.CopyTo(destination);
+}

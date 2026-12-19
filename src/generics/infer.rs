@@ -27,6 +27,19 @@ pub(crate) enum Evidence {
 }
 
 impl Expansion {
+    // Implicit span construction (array.AsSpan or a CopyTo destination)
+    // can require a layout with no explicit Span<T> in the input.
+    pub(crate) fn writable_span(&self, loc: &Loc, item: &Type) -> Result<Type> {
+        let Some(&id) = self.type_templates.get(crate::stdlib::SPAN) else {
+            bail!("{loc}: error CSXX2028: missing System.Span<T> layout")
+        };
+        let key = (id, vec![item.clone()]);
+        if let Some(name) = self.method_name(&key) {
+            return Ok(Type::Struct(name.into()));
+        }
+        Err(Required(vec![(loc.clone(), id, key.1)]).into())
+    }
+
     pub(super) fn bind(
         &mut self,
         files: &mut [File],
@@ -225,6 +238,16 @@ impl Inference<'_> {
             | (Type::Task(a), Type::Task(b)) => self.collect(a, b, Invariant),
             (Type::ByRef(a, out), Type::ByRef(b, other)) if out == other => {
                 self.collect(a, b, Invariant)
+            }
+            (Type::Generic(name, params), _)
+                if matches!(
+                    name.as_str(),
+                    crate::stdlib::SPAN | crate::stdlib::READONLY_SPAN
+                ) =>
+            {
+                if let Some(element) = formal.infer_view_element(actual, direction == Out) {
+                    self.collect(&params[0], &element, Invariant);
+                }
             }
             (Type::Generic(name, params), Type::Struct(ty) | Type::Class(ty)) => {
                 let mut args = self.expansion.arguments(ty, name);

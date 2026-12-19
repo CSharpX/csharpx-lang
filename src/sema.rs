@@ -285,7 +285,7 @@ pub fn check(
         bodies.save(&functions);
     }
     functions.extend(wrappers);
-    if layouts.contains_key(crate::stdlib::BYTE_VIEW) {
+    if layouts.keys().any(|name| Type::span_layout(name)) {
         for (i, def) in definitions.iter().enumerate() {
             let id = functions.len();
             if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id)? {
@@ -310,6 +310,7 @@ pub fn check(
     }
     record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
     Ok(Program {
+        array_bounds: Vec::new(),
         stream_classes: classes
             .iter()
             .filter(|name| contracts.derives(name, crate::stdlib::STREAM))
@@ -572,7 +573,7 @@ impl<'a> Checker<'a> {
                 let iteration = matches!(value.qualifier, Some(ast::Qualifier::IterationElement));
                 let initializer = &value.loc;
                 let value = match ty {
-                    Some(ty) if ty.byte_view() && matches!(value.kind, A::StackAlloc(..)) => {
+                    Some(ty) if ty.span_view() && matches!(value.kind, A::StackAlloc(..)) => {
                         self.stack_bytes(value, ty.clone())?
                     }
                     Some(ty) if matches!(value.kind, A::Default(None)) => {
@@ -613,7 +614,7 @@ impl<'a> Checker<'a> {
                     self.readonly.insert(id, "using resource");
                 }
                 let value = self.convert(loc, value, ty)?;
-                if value.ty.byte_view() {
+                if value.ty.span_view() {
                     self.stack_budget.initialize(id, initializer, &value);
                 }
                 Stmt::Expr(store(id, value))
@@ -672,7 +673,7 @@ impl<'a> Checker<'a> {
                     value.is_some() == (ret != Void),
                     "{loc}: error CSXX2004: return does not match '{ret}'"
                 );
-                if ret.byte_view()
+                if ret.span_view()
                     && !matches!(
                         self.definition.class.as_str(),
                         crate::stdlib::BYTE_VIEW_OPS | crate::stdlib::MEMORY_OPS
@@ -756,10 +757,10 @@ impl<'a> Checker<'a> {
         let loc = &node.loc;
         match &node.kind {
             A::StackAlloc(..) => bail!(
-                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<byte> or ReadOnlySpan<byte> local initializer"
+                "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T> or ReadOnlySpan<T> local initializer"
             ),
             A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
-            A::Cast(ty, value) if ty.byte_view() || ty.byte_memory() => {
+            A::Cast(ty, value) if ty.span_view() || ty.byte_memory() => {
                 self.value_as(value, ty.clone())
             }
             A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone(), self.overflow),
@@ -792,7 +793,7 @@ impl<'a> Checker<'a> {
             A::Capture(name, subject) => {
                 let value = self.expr(subject)?;
                 ensure!(
-                    !value.ty.byte_view(),
+                    !value.ty.span_view(),
                     "{loc}: error CSXX2029: a pattern cannot bind a span"
                 );
                 let slot = self.uninitialized(loc, name, value.ty.clone())?;
@@ -1107,7 +1108,7 @@ impl<'a> Checker<'a> {
                         self.record_ctor() && self.definition.method.base_args.is_none();
                     let value = self.value_as(rhs, target.ty.clone())?;
                     self.in_initializer = previous;
-                    if target.ty.byte_view() {
+                    if target.ty.span_view() {
                         self.stack_budget.check_store(loc, &target, &value)?;
                     }
                     Ok(assign(
@@ -1178,7 +1179,7 @@ impl<'a> Checker<'a> {
                 receiver = self.member(loc, receiver, part)?;
             }
             ensure!(
-                receiver.ty.byte_view()
+                receiver.ty.span_view()
                     || receiver.ty.byte_memory()
                     || self.record_struct(&receiver.ty).is_some()
                     || (method == "Deconstruct"

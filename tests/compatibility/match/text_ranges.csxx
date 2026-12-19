@@ -1,0 +1,20 @@
+using System;
+
+string text = "A🚀中文:-123!";
+Console.WriteLine(text.StartsWith("A🚀"));
+Console.WriteLine(text.EndsWith("3!"));
+Console.WriteLine(text.IndexOf("中"));
+Console.WriteLine(text.IndexOf(":"));
+Console.WriteLine(text.IndexOf("fox"));
+Console.WriteLine(text.IndexOf(""));
+Console.WriteLine(int.Parse(text.Substring(6, 4)));
+Console.WriteLine(uint.Parse("x4294967295".Substring(1)));
+try { long.Parse(text.Substring(1, 0)); }
+catch (FormatException) { Console.WriteLine("format"); }
+try { int.Parse(text.Substring(-1, 0)); }
+catch (ArgumentOutOfRangeException) { Console.WriteLine("range"); }
+try { int.Parse("x2147483648".Substring(1)); }
+catch (OverflowException) { Console.WriteLine("overflow"); }
+string missing = null;
+try { text.StartsWith(missing); }
+catch (ArgumentNullException) { Console.WriteLine("argument"); }

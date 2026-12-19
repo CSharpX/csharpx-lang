@@ -1,8 +1,8 @@
 # Memory management in CSharpX
 
-All CSharpX 0.30 development applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+All CSharpX 0.31 development applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
 
-| Profile | Audience | 0.30 development status |
+| Profile | Audience | 0.31 development status |
 | --- | --- | --- |
 | Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
 | Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |
@@ -16,9 +16,11 @@ resources](backend-stability.md) independently of heap accounting.
 
 ## What to use today
 
-Use ordinary managed values for application code. Use `using` for deterministic cleanup of streams and database connections. The collector cannot guarantee when external resources will close. In a hot loop, reuse a `byte[]` buffer where possible. Both [byte views](byte-views.md) keep the array alive and slice it without copying bytes. Use `Span<byte>` for writes and `ReadOnlySpan<byte>` for reads. Writes through another alias remain visible. See [streams](streams.md) and [SQLite](sqlite.md).
+Use ordinary managed values for application code. Use `using` for deterministic cleanup of streams and database connections. The collector cannot guarantee when external resources will close. In a hot loop, reuse a `byte[]` buffer where possible. Both [span types](byte-views.md) keep the array alive and slice it without copying bytes. Use `Span<byte>` for writes and `ReadOnlySpan<byte>` for reads. Writes through another alias remain visible. See [streams](streams.md) and [SQLite](sqlite.md).
 
 For data that must survive suspension, store a [`Memory<byte>` or `ReadOnlyMemory<byte>`](byte-memory.md). Rent with `MemoryPool<byte>.Shared.Rent(size)` for a disposable owner. [LeasedCopy](../examples/LeasedCopy/README.md) shows how to keep one rental alive for the full copy and verification.
+
+The same borrowing rules apply to the other seven supported scalar element types. A stack allocation counts against the method budget by byte size, including the element width. [Utf8Fields](../examples/Utf8Fields/README.md) parses directly from a byte array into a stack-allocated integer span.
 
 For small synchronous scratch buffers, use `Span<byte> work = stackalloc byte[256];` outside loops and initialize the bytes before reading them. The compiler bounds each site and the combined stack buffers in one method. A view cannot survive a suspension or move into a worker. Copy results to an owned array when necessary. See [PacketEditor](../examples/PacketEditor/README.md) and the [native ABI guide](native-abi.md).
 

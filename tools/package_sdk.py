@@ -169,6 +169,7 @@ checking, and [closed programs](docs/closed-programs.md) for the
 {command} run examples/FileHash --release
 {command} run examples/ByteViews --release
 {command} run examples/FrameInspector --release
+{command} run examples/Utf8Fields --release
 {command} run examples/RewardPoints --release -- 199 -100 2000
 {command} run examples/LeasedCopy --release
 {command} run examples/PacketEditor --release
@@ -198,6 +199,8 @@ Pass URLs after `--` to run a batch of [asynchronous GETs](docs/http-async.md).
 and [asynchronous file reads](docs/file-async.md) to process two inputs.
 [FrameInspector](examples/FrameInspector/README.md) checks PNG headers with
 [unsigned integers](docs/numerics.md) and [read-only byte views](docs/byte-views.md).
+[Utf8Fields](examples/Utf8Fields/README.md) parses [decimal byte ranges](docs/utf8-parsing.md)
+and uses a stack-allocated span of integers.
 [RewardPoints](examples/RewardPoints/README.md) infers the element type of
 a decoder result and sums an array query in one pass. The sample values
 above earn 42 points. See [integral sums](docs/functions.md#filtering-projection-and-integer-totals)
@@ -396,10 +399,15 @@ def verify_proof_assets(read):
             raise ValueError(f"Unexpected Rattle file {name}")
     if read("THIRD-PARTY-NOTICES.md").count(RATTLE_NOTICE.encode()) != 1:
         raise ValueError("Expected one complete Rattle attribution in THIRD-PARTY-NOTICES.md")
-    for guide in ("docs/proofs.md", "docs/closed-programs.md"):
+    rust_license = (ROOT / "runtime/third_party/rust/LICENSE-MIT").read_bytes()
+    if (read("licenses/rust/decimal/LICENSE-MIT") != rust_license
+            or rust_license not in read("THIRD-PARTY-NOTICES.md")):
+        raise ValueError("Expected the Rust decimal conversion license")
+    for guide in ("docs/proofs.md", "docs/closed-programs.md",
+                  "docs/utf8-parsing.md", "docs/bounds-checks.md"):
         if read(guide) != sdk_document(guide):
             raise ValueError(f"Unexpected SDK guide {guide}")
-    for project in ("VerifiedArithmetic", "VerifiedDispatch"):
+    for project in ("VerifiedArithmetic", "VerifiedDispatch", "Utf8Fields"):
         for file in ("Program.csxx", "README.md", f"{project}.csxxproj"):
             name = f"examples/{project}/{file}"
             if read(name) != (ROOT / name).read_bytes():
@@ -424,12 +432,19 @@ def main():
     if not binary.is_file() or capture(binary, "--version") != f"csxx {version}":
         parser.error("Missing or outdated release compiler. Build with --build first.")
     files, notices = dependencies(metadata)
+    rust_license = ROOT / "runtime/third_party/rust/LICENSE-MIT"
+    files["licenses/rust/decimal/LICENSE-MIT"] = rust_license
+    notices += ("\n## Rust decimal conversion\n\n"
+                "The C runtime adapts is_8digits and parse_8digits from "
+                "[Rust 1.97.1](https://github.com/rust-lang/rust/tree/1.97.1/library/core/src/num/imp/dec2flt). "
+                "See [LICENSE-MIT](licenses/rust/decimal/LICENSE-MIT).\n\n"
+                + rust_license.read_text(encoding="utf-8"))
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
+        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
-        "windows-store-0291", "windows-store-030",
+        "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):
         name = f"docs/{guide}.md"
         files[name] = sdk_document(name)

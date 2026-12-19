@@ -111,21 +111,25 @@ for (int i = 0; i < 12; i++)
 """
 
 
+# Each digest pins the entire staged Notes.csxx, including GET handlers.
 # Keep paired trials tied to the exact writer variants, including the
 # pre-transaction wait, rollback paths, savepoints and post-COMMIT replies.
 POLICIES = (
-    ("B", APPEND_CASES, "359b55f43d42db99d3cf98695ffcf0a8f95eacf3fee06c73a5f047963b49f75f"),
-    ("C", RATE_CASES, "d8b2b018f80d49bdf6e3b03a71876c30d2738cd076631db841d101d6b7b8e9a2"),
+    ("B", APPEND_CASES, "61e053e6d0b84189b215e8795e3ee9f8a922f71af918a2e253ae14fae988a0e8"),
+    ("C", RATE_CASES, "05c118d0491ad5116f949742e52d3a261805bf213c8c74612ce382c3d956bfd1"),
 )
 
 
 def check(compiler):
     source = (stage.ROOT / "tests/native/store_writer.csxx").read_text(encoding="utf-8")
+    guide = Path(__file__).with_name("README.md").read_text(encoding="utf-8").splitlines()
     marker = "long now = Stopwatch.Frequency;"
     if source.count(marker) != 1:
         raise ValueError("Missing native writer test anchor")
     with TemporaryDirectory(prefix="append policy ") as folder:
         for policy, cases, expected in POLICIES:
+            if guide.count(f"| {policy} | `{expected}` |") != 1:
+                raise ValueError(f"Missing or stale policy {policy} digest in the trial guide")
             root = Path(folder) / policy
             baseline, candidate = run.prepare(root, rate_window=policy == "C")
             writer = Path("examples/StoreApi/Notes.csxx")

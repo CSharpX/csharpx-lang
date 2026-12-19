@@ -65,12 +65,12 @@ The first check tests both policies with one worker under normal and
 stress GC. It checks rate and queue boundaries, failed commits, rollback,
 reopen and checkpoint behavior. To stage only the application sources, use
 `python -B "$trial/stage.py" "$work-source" @policy`. The test checks the
-SHA-256 of the staged `examples/StoreApi/Notes.csxx` against these values.
+SHA-256 of the staged `examples/StoreApi/Notes.csxx` against these values. Each digest includes the GET handlers in the same file.
 
 | Policy | SHA-256 |
 | --- | --- |
-| B | `dcd18b794733a0bed3d1368a73cc92927fa1a4e0d3881354b7685f76a683b50b` |
-| C | `6ac4ba68f2bd349bb7244002bfba9a0329807603d9ca909504d9ab442fb7ffee` |
+| B | `61e053e6d0b84189b215e8795e3ee9f8a922f71af918a2e253ae14fae988a0e8` |
+| C | `05c118d0491ad5116f949742e52d3a261805bf213c8c74612ce382c3d956bfd1` |
 
 The smoke command runs two short fixed-rate trials and a small eight-client
 comparison. It also works on macOS and Linux. Only a full Windows run

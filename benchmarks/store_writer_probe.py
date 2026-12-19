@@ -85,7 +85,7 @@ def instrument(source):
                 long begin = 0;
                 long sql = 0;
                 long commit = 0;
-                long committed = 0;
+                long commitEnd = 0;
                 int timer = 0;
                 if (window.ShouldWait(commands, results.Length, now, out var ready, out var reason))
                 {
@@ -98,17 +98,19 @@ def instrument(source):
                     sql = Stopwatch.GetTimestamp();"""),
         ("""long start = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
+                        committed = true;
                         window.Committed(start, Stopwatch.GetTimestamp(), count, changed);""",
          """commit = Stopwatch.GetTimestamp();
                         db.Execute("COMMIT");
-                        committed = Stopwatch.GetTimestamp();
-                        window.Committed(commit, committed, count, changed);"""),
-        ("for (int i = 0; i < count; i++)\n                    if (!replies.TryWrite(results[i]))",
+                        commitEnd = Stopwatch.GetTimestamp();
+                        committed = true;
+                        window.Committed(commit, commitEnd, count, changed);"""),
+        ("for (int i = 0; i < count; i++)\n                    if (!replies.TryWrite(Receipt.Publish(committed, results[i])))",
          """long replyStart = Stopwatch.GetTimestamp();
                 for (int i = 0; i < count; i++)
-                    if (!replies.TryWrite(results[i]))"""),
-        ("// Coalesce work after", """WriterProbe.WriterObserveBatch(results[0], ready, results.Length, count, reason, timer,
-                    now, waitStart, waitEnd, begin, sql, commit, committed, replyStart, Stopwatch.GetTimestamp());
+                    if (!replies.TryWrite(Receipt.Publish(committed, results[i])))"""),
+        ("// Coalesce work after", """WriterProbe.WriterObserveBatch(Receipt.Publish(committed, results[0]), ready, results.Length, count, reason, timer,
+                    now, waitStart, waitEnd, begin, sql, commit, commitEnd, replyStart, Stopwatch.GetTimestamp());
                 // Coalesce work after"""),
     ]
     for old, new in edits:

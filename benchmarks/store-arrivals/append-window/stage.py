@@ -44,8 +44,8 @@ def variant(source, rate_window=False):
                             {later}"""),
         ("window.Committed(start, Stopwatch.GetTimestamp(), count, changed);", committed),
         ('db.Execute("ROLLBACK");', 'db.Execute("ROLLBACK");\n                        window.Reset();'),
-        ('db.Close();\n                    for (int i = 0; i < count; i++)',
-         'db.Close();\n                    window.Reset();\n                    for (int i = 0; i < count; i++)'),
+        ('db.Close();\n                    committed = false;',
+         'db.Close();\n                    committed = false;\n                    window.Reset();'),
     ])
     for before, after in edits:
         if source.count(before) != 1:

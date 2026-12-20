@@ -1,11 +1,11 @@
 # Contract rules, runtime proofs and native replay
 
-Lean checks 219 named theorems about scalar contracts, closed programs,
+Lean checks 263 named theorems about scalar contracts, closed programs,
 restricted ELF images, typed views, loop bounds, vector scans, dictionary
 lookup, decimal conversion, heap collection, bounded queues, integer
-flags, worker startup, task handoffs, thread-local access and write batches.
-A separate check compares eight native programs with model predictions on
-38,891 inputs in each of two configurations.
+flags, worker startup, task handoffs, thread-local access, log partitioning
+and write batches. A separate check compares nine native programs with model
+predictions on 50,312 inputs in each of two configurations.
 The proofs apply under each model's assumptions. Native comparisons cover
 finite samples.
 
@@ -33,7 +33,7 @@ are part of this check. The compiler retains its native LLVM pipeline.
 Use the [official Lean 4.24.0 release](https://github.com/leanprover/lean4/releases/tag/v4.24.0)
 at commit `797c613eb9b6d4ec95db23e3e00af9ac6657f24b`. Only the bundled Lean and
 Std libraries are needed. The [toolchain pin](lean-toolchain) also works with
-Elan. The native checks use Python 3, a fresh CSharpX compiler and Clang.
+Elan. The native checks use Python 3.9+, a fresh CSharpX compiler and Clang.
 From the repository root, run the following commands.
 
 ```sh
@@ -208,6 +208,41 @@ assumes live, stable storage, an exact equality routine and a pure loop
 with the stated shape. Pointer legality, compiler pattern recognition,
 instruction selection and races with writers remain outside this model.
 
+[ShortKey.lean](ShortKey.lean) proves that an eight-byte little-endian
+load fits in 64 bits and uniquely determines all eight bytes. For equal
+lengths from 8 through 16, the first and last words cover every input
+byte without reading past the end. `xor_exact` covers the private C
+comparison. `cache_exact` covers the length and two-word cache check.
+Two counterexamples show the need for the length check and the 16-byte
+upper limit. These results assume that the bytes stay fixed during the
+comparison and the cache represents the stored key accurately.
+
+### Parallel log reading
+
+[LogRanges.lean](LogRanges.lean) models the [Local reader](../benchmarks/workload-vector/Local/Program.csxx).
+`cut_first` finds the first line start at or beyond a nominal byte offset,
+or the end of the file. For all file lengths, including lengths below 64,
+`coverage` and `unique` assign each input byte to exactly one of 64
+half-open ranges. Consecutive cuts can coincide. `carry_exact` shows
+that the parsed prefix plus the bytes carried into the next read equal
+the pending bytes followed by the new input. Bytes beyond that prefix
+in a reused block cannot enter either result.
+
+Each successful atomic claim extends the assigned prefix by one.
+`exclusive` preserves ownership under any later claims. After a join,
+only the owning worker supplies each chunk's count. `joined` sums these
+private tables in the application's loop order. `reported_line` proves
+that selecting the minimum reported chunk across eight readers and
+counting through that chunk yields the serial first bad line, even if
+later chunks were never claimed. The failing worker's own count can be
+insufficient.
+
+The model assumes an immutable file, a correct line-start predicate,
+atomic serialized claims, initialized private arrays, faithful parsing
+and complete reports after the join. Byte offsets and counts use natural
+numbers. It does not verify the file system, native counter widths,
+memory publication, parser, task progress or aggregation code.
+
 ### Dictionary bucket selection
 
 [Dictionary.lean](Dictionary.lean) proves that the [capacity test](../stdlib/Dictionary.csxx)
@@ -296,6 +331,18 @@ larger of live bytes and budget, subject to saturation at `SIZE_MAX`.
 It strictly exceeds live bytes when the latter are below that maximum.
 This proves neither a latency bound nor a cap on total heap size.
 
+[ArrayCache.lean](ArrayCache.lean) checks the worker cache's 112 exact
+size classes for aligned total sizes from 136 through 1,024 bytes.
+`same_class` excludes collisions between different admitted sizes.
+`fits_exact` relates the subtraction guard to unbounded addition.
+`credits_balanced` tracks local and process byte credits under successful
+reservations, refunds and changes by other caches. A full trim refunds
+exactly the worker's retained bytes. `tuned_valid` preserves the interval
+bounds when an enabled pause target and cache limit cap the budget.
+The accounting proof assumes serialized successful credit changes and
+valid refunds. It excludes eligibility, object lifetime, data clearing,
+lock-free implementation details and failed allocations.
+
 ### Task ownership and resumption
 
 [TaskHeap.lean](TaskHeap.lean) applies the collector model to the objects
@@ -346,6 +393,17 @@ assumes waiting has no effect on the writer's commit or reply state.
 Measuring time, maintaining the sample window, peeking into a concurrent
 channel and actual SQLite durability remain outside the model.
 
+[DrainGate.lean](DrainGate.lean) checks the current signed field-count
+and batch-size arithmetic. For a batch of 1 to 16 requests, the observed
+prefix supplies at most enough complete triples to reach 16. Every
+scheduled read has three available fields, even when the original
+observation included a partial command. `same_commands` shows that
+later appends preserve this prefix and remain in the unconsumed suffix.
+This requires a single consumer. `wait_exact` permits the optional
+delay filter only for an append outside recovery with one or two complete
+queued triples. The filter does not itself authorize a wait.
+`failed_batch` reuses the receipt theorem for a batch sized by this policy.
+
 ### Bounded queues
 
 [Fifo.lean](Fifo.lean) follows the lock-serialized operations of
@@ -371,8 +429,8 @@ wakeup or shutdown behavior, linked block ownership, or channel semantics.
 ## Native evidence and trust boundary
 
 [Oracle.lean](Oracle.lean), [TaskHeapOracle.lean](TaskHeapOracle.lean),
-[DecimalOracle.lean](DecimalOracle.lean), [ByteRangeOracle.lean](ByteRangeOracle.lean)
-and [RuntimeOracle.lean](RuntimeOracle.lean)
+[DecimalOracle.lean](DecimalOracle.lean), [ByteRangeOracle.lean](ByteRangeOracle.lean),
+[RuntimeOracle.lean](RuntimeOracle.lean) and [LogOracle.lean](LogOracle.lean)
 emit an input and an expected observation per row. The
 [checker](../tools/check_formal.py) sends only inputs to each executable,
 then compares every observation and checks the coverage counts. It sets
@@ -390,9 +448,14 @@ then compares every observation and checks the coverage counts. It sets
 | [Oracle.csxx](Oracle.csxx) | 1,944 | Queue operations at capacities 1, 63, 64, 65 and 129, including reuse, cancellation, completion and disposal |
 | [Oracle.csxx](Oracle.csxx) | 121 | Rattle flag oracle versus wrapped results, checked exceptions and signed and unsigned comparisons |
 | [StoreOracle.csxx](StoreOracle.csxx) | 2,000 | All 16 flag combinations against five values each of sample count, warm count and ready count, using the shipping BurstGate class |
+| [StoreOracle.csxx](StoreOracle.csxx) | 5,104 | DrainGate take and wait decisions across 22 batch counts, 58 field counts and all four flag pairs |
+| [Local](../benchmarks/workload-vector/Local/Program.csxx) | 36 | Twelve log inputs at block sizes 1, 17 and 4,096, including CRLF, missing final LF, long keys and multiple bad rows |
 | [RuntimeOracle.c](RuntimeOracle.c) | 3,465 | GC tuning and saturation, including odd targets, clamp transitions and the unsigned maximum |
 | [RuntimeOracle.c](RuntimeOracle.c) | 990 | Expansion decisions for every valid worker and reservation count at limits 1–8 and demand up to limit plus one |
 | [RuntimeOracle.c](RuntimeOracle.c) | 256 | Reinstalling alternating job heaps on one thread with independent budgets, due flags and pending exceptions |
+| [RuntimeOracle.c](RuntimeOracle.c) | 5,210 | Size classes and capacity tests for every size from 0 to 1,040 and the unsigned maximum, at five credit snapshots |
+| [RuntimeOracle.c](RuntimeOracle.c) | 135 | Worker allocation intervals at five budgets, nine cache limits and three pause targets |
+| [RuntimeOracle.c](RuntimeOracle.c) | 936 | First and last little-endian loads and equality on private and shared bytes, all mismatch positions and full matches at eight alignments for lengths 8–16 |
 | [CollectorOracle.c](CollectorOracle.c) | 4,096 | All 512 directed graphs on three objects and all eight root sets, including self-loops |
 | [TaskHeapOracle.c](TaskHeapOracle.c) | 7,680 | All 512 three-object graphs, three output modes and five ownership paths, with six snapshots per row |
 | [TaskStateOracle.c](TaskStateOracle.c) | 3,217 | All legal schedules up to six events for one dependency wait or cancellable delay |
@@ -400,10 +463,14 @@ then compares every observation and checks the coverage counts. It sets
 | [ByteRangeOracle.c](ByteRangeOracle.c) | 8,065 | Every byte in each vector lane, every match position and misses for lengths 0–80, repeated hits and reversed ranges, including unaligned loads at the allocation boundary |
 
 The main CSharpX runner also checks two worker handoff markers, for 6,765
-lines in total. Both CSharpX runners use uncached optimized builds.
+lines in total. All three CSharpX executables use uncached optimized builds.
 The checker inspects the main runner's generated IR for worker TLS calls
 and rejects those calls inside coroutine bodies. It extracts `BurstGate`
-from StoreApi into a temporary copy of the second runner.
+and `DrainGate` from StoreApi into a temporary copy of the second runner.
+The third executable is an isolated build of the benchmark and its library.
+For each generated file the checker compares all route totals in key order
+or the expected error, exit status and absence of partial output. The
+17-byte block cases use the route-copy control.
 The C harnesses directly
 include the runtime and control the schedules themselves. The collector
 case allocates an instance, a pointer vector and a strided array. It checks
@@ -420,9 +487,10 @@ independent Lean list search.
 
 ### Negative controls
 
-`WorkerStart.stale_snapshots` and `ThreadSlots.stale_reads` are audited
-counterexamples. The following additional checks were run on isolated
-source copies during 0.33 development. They are outside the normal suite.
+`WorkerStart.stale_snapshots`, `ThreadSlots.stale_reads`, `ShortKey.gap`
+and `LogRanges.local_count_is_insufficient` are audited counterexamples.
+The following additional checks were run on isolated source copies
+during 0.33 and 0.34 development. They are outside the normal suite.
 To repeat a check, change only the indicated component in a disposable
 copy, leaving its specification and expected rows unchanged.
 
@@ -435,6 +503,14 @@ copy, leaving its specification and expected rows unchanged.
 | Lower the warm count threshold to 11 | `admit_exact` fails. Native gate input `7 16 11 3` changes from 0 to 1. |
 | Return zero on threshold overflow | The native result disagrees at 2⁶³ live bytes. |
 | Restore a default budget instead of the saved job budget | The native slot replay loses the per-job interval. |
+| Exclude size 1,024 from the array cache | `class_exact` fails. The native size test reports a miss instead of class 112. |
+| Subtract a retained count above the limit without checking it | The native capacity guard admits a request with 129 bytes retained against a limit of 128. |
+| Lower the cache budget floor to 65,535 | The native cap test returns 65,535 with budget 65,536, limit 1 and target 1. |
+| Compare only the first word of a short key | The shared and private results disagree when byte 15 differs. Extending the two-word model to 17 bytes also breaks `coverage`. |
+| Treat a command as two fields | `take_exact` fails. The native drain test tries to consume two commands from four fields. |
+| Permit a wait with nine fields | The native wait decision changes with an append outside recovery. |
+| Advance the claim counter by two | `claimed_prefix` fails. |
+| Exclude the failing chunk from the line sum | A file of 130 identical valid records followed by a malformed final record reports line 127 instead of 131 on the native reader. |
 
 ### Audit
 

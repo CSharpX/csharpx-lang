@@ -1,6 +1,8 @@
 import PauseBudget
 import WorkerStart
 import ThreadSlots
+import ArrayCache
+import ShortKey
 
 open CSharpX
 
@@ -31,6 +33,29 @@ private def reservations : IO Unit := do
             (Int32.ofNat limit) (Int32.ofNat demand)
           emit s!"start {count} {starting} {limit} {demand}" (toString ok.toNat)
 
+private def cache : IO Unit := do
+  let max := PauseBudget.maximum
+  for n in (List.range 1041).map UInt64.ofNat ++ [max] do
+    for (r, l) in [(0, 1024), (1023, 1024), (129, 128), (max - 136, max), (max, max)] do
+      let ok := ArrayCache.fits n r l
+      emit s!"cache {n} {r} {l}" s!"{ArrayCache.slot n} {ok.toNat}"
+  for budget in ([65536, 65537, 131072, 524288, 1048576] : List UInt64) do
+    for limit in [0, 1, 65535, 65536, 65537, 131072, 524287, 1048576, max] do
+      for target in [0, 1, max] do
+        emit s!"cap {budget} {limit} {target}" (toString (ArrayCache.cap budget limit target))
+
+-- The mismatch position equal to the length leaves both keys equal.
+-- Derive expected equality by a byte scan, independent of the two loads.
+private def keys : IO Unit := do
+  for n in [8:17] do
+    for pos in [:n+1] do
+      for pad in [:8] do
+        let a : ShortKey.Bytes := fun i => UInt8.ofNat (73*i + 13)
+        let b : ShortKey.Bytes := fun i => if i = pos then a i ^^^ 128 else a i
+        let same := (List.range n).all (fun i => a i == b i)
+        let read := fun bytes => s!"{ShortKey.word bytes 0} {ShortKey.word bytes (n-8)}"
+        emit s!"key {n} {pos} {pad}" s!"{same.toNat} {read a} {read b}"
+
 -- Interleave two saved task heaps on one thread. Each saved heap
 -- carries a different GC budget, due flag and pending exception.
 private def transfers : IO Unit := do
@@ -52,3 +77,5 @@ def main : IO Unit := do
   budgets
   reservations
   transfers
+  cache
+  keys

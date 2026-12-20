@@ -79,7 +79,10 @@ def instrument(source):
          "queued = Stopwatch.GetTimestamp();\n            pending = replies.ReadAsync();"),
         ("long result = await pending;", """long result = await pending;
         WriterProbe.WriterObserveReceipt(result, entered, permitStart, acquired, queued, Stopwatch.GetTimestamp());"""),
-        ("if (window.ShouldWait(commands, results.Length, now))\n                {",
+        ("""if (window.ShouldWait(commands, results.Length, now) &&
+                    (!drainReady || (DrainGate.MayWait(inserts, now < drainUntil, commands.Count) &&
+                        commands.TryPeek(out var nextId) && nextId == null)))
+                {""",
          """long waitStart = 0;
                 long waitEnd = 0;
                 long begin = 0;
@@ -134,7 +137,9 @@ def prepare(work, trace_storage=False):
                            "bool steadyWait = false;")
             code = replace(code, 'bool burstWait = args.Length == 5 && args[4] == "--burst-wait";',
                            "bool burstWait = false;")
-            code = replace(code, "--passive-checkpoint|--steady-wait|--burst-wait", "--passive-checkpoint")
+            code = replace(code, 'bool drainReady = args.Length == 5 && args[4] == "--drain-ready";',
+                           "bool drainReady = false;")
+            code = replace(code, "--passive-checkpoint|--steady-wait|--burst-wait|--drain-ready", "--passive-checkpoint")
             code = replace(code, "using System;", "using System;\nusing System.Diagnostics;")
             code = replace(code, "await processing;\n    return 0;",
                            "await processing;\n    return WriterProbe.WriterFinish(Stopwatch.Frequency);")

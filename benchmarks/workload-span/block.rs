@@ -45,7 +45,66 @@ fn number(input: &mut &[u8], delimiter: u8) -> Result<i32, &'static str> {
     Err("incomplete record")
 }
 
-fn parse(mut input: &[u8], routes: &mut Routes, line: &mut u64) -> Result<(), &'static str> {
+impl Totals {
+    #[inline]
+    pub(crate) fn record(
+        &mut self,
+        status: i32,
+        bytes: i32,
+        micros: i32,
+    ) -> Result<(), &'static str> {
+        self.requests += 1;
+        if status >= 500 {
+            self.server_errors += 1;
+        } else if status >= 400 {
+            self.client_errors += 1;
+        }
+        self.bytes = self
+            .bytes
+            .checked_add(i64::from(bytes))
+            .ok_or("byte total overflow")?;
+        self.micros = self
+            .micros
+            .checked_add(i64::from(micros))
+            .ok_or("time total overflow")?;
+        self.peak_micros = self.peak_micros.max(micros);
+        Ok(())
+    }
+}
+
+pub(crate) trait Lookup {
+    fn record(
+        &mut self,
+        key: &[u8],
+        status: i32,
+        bytes: i32,
+        micros: i32,
+    ) -> Result<(), &'static str>;
+}
+
+impl Lookup for Routes {
+    #[inline]
+    fn record(
+        &mut self,
+        route: &[u8],
+        status: i32,
+        bytes: i32,
+        micros: i32,
+    ) -> Result<(), &'static str> {
+        // Only miss paths copy and validate. A hit compares all route bytes
+        // with an already validated key, even when two hashes collide.
+        let totals = match self.get_mut(route) {
+            Some(row) => row,
+            None => {
+                std::str::from_utf8(route).map_err(|_| "invalid UTF-8")?;
+                self.entry(route.into()).or_default()
+            }
+        };
+        totals.record(status, bytes, micros)
+    }
+}
+
+fn parse(mut input: &[u8], routes: &mut impl Lookup, line: &mut u64) -> Result<(), &'static str> {
     while !input.is_empty() {
         let n = input.iter().position(|&b| b < 32).ok_or("invalid route")?;
         let (route, rest) = input.split_at(n);
@@ -57,37 +116,24 @@ fn parse(mut input: &[u8], routes: &mut Routes, line: &mut u64) -> Result<(), &'
         let bytes = number(&mut input, b'\t')?;
         let micros = number(&mut input, b'\n')?;
 
-        // Only miss paths copy and validate. A hit compares all route bytes
-        // with an already validated key, even when two hashes collide.
-        let totals = match routes.get_mut(route) {
-            Some(row) => row,
-            None => {
-                std::str::from_utf8(route).map_err(|_| "invalid UTF-8")?;
-                routes.entry(route.into()).or_default()
-            }
-        };
-        totals.requests += 1;
-        if status >= 500 {
-            totals.server_errors += 1;
-        } else if status >= 400 {
-            totals.client_errors += 1;
-        }
-        totals.bytes = totals
-            .bytes
-            .checked_add(i64::from(bytes))
-            .ok_or("byte total overflow")?;
-        totals.micros = totals
-            .micros
-            .checked_add(i64::from(micros))
-            .ok_or("time total overflow")?;
-        totals.peak_micros = totals.peak_micros.max(micros);
+        routes.record(route, status, bytes, micros)?;
         *line += 1;
     }
     Ok(())
 }
 
-pub(crate) fn read(mut file: impl Read, routes: &mut Routes, line: &mut u64) -> io::Result<()> {
-    let mut buffer = vec![0_u8; BLOCK];
+pub(crate) fn read(file: impl Read, routes: &mut Routes, line: &mut u64) -> io::Result<()> {
+    read_buffered(file, routes, line, &mut vec![0_u8; BLOCK])
+}
+
+pub(crate) fn read_buffered(
+    mut file: impl Read,
+    routes: &mut impl Lookup,
+    line: &mut u64,
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
+    assert!(buffer.len() >= BLOCK && buffer.len() <= MAX_RECORD);
+    let read_size = buffer.len();
     let mut pending = 0;
     loop {
         if pending == buffer.len() {
@@ -97,9 +143,9 @@ pub(crate) fn read(mut file: impl Read, routes: &mut Routes, line: &mut u64) -> 
                     "record too long",
                 ));
             }
-            buffer.resize(pending * 2, 0);
+            buffer.resize((pending * 2).min(MAX_RECORD), 0);
         }
-        let room = (buffer.len() - pending).min(BLOCK);
+        let room = (buffer.len() - pending).min(read_size);
         let count = file.read(&mut buffer[pending..pending + room])?;
         let filled = pending + count;
         let data = if count == 0 {

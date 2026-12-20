@@ -166,7 +166,7 @@ static size_t gc_threshold(size_t live, size_t budget) {
 }
 static _Thread_local size_t threshold, bytes, peak, collections, reclaimed;
 static _Thread_local int stress, stats;
-static size_t task_reuse_limit;
+static size_t task_reuse_limit, task_array_limit;
 #ifdef CSXX_TASKS
 static int trim_on_wait;
 #endif
@@ -222,7 +222,7 @@ typedef struct {
 
 static struct {
     DurationHistogram pauses, waits;
-    size_t max_heap, max_live, max_retained, max_task_retained, trimmed;
+    size_t max_heap, max_live, max_retained, max_task_retained, max_task_arrays, trimmed;
 } summary;
 
 static void record_duration(DurationHistogram *histogram, uint64_t ns) {
@@ -374,7 +374,8 @@ static void profile_finish(GcProfile *p, size_t high, size_t live) {
     CSXX_UNLOCK(profile_log);
 }
 
-static void profile_collection(uint64_t start, uint64_t pause, size_t slots, size_t retained) {
+static void profile_collection(uint64_t start, uint64_t pause, size_t slots,
+                               size_t retained, size_t arrays) {
     uint64_t request = profile->requested_ns;
     uint64_t wait = start > request && request ? start - request : 0;
     profile->requested_ns = 0;
@@ -387,6 +388,8 @@ static void profile_collection(uint64_t start, uint64_t pause, size_t slots, siz
     c->safepoint_wait_ns += wait;
     CSXX_LOCK(profile_log);
     if (profile_summary) {
+        retained += arrays;
+        if (arrays > summary.max_task_arrays) summary.max_task_arrays = arrays;
         record_duration(&summary.pauses, pause);
         record_duration(&summary.waits, wait);
         if (bytes > summary.max_live) summary.max_live = bytes;
@@ -403,6 +406,8 @@ static void profile_collection(uint64_t start, uint64_t pause, size_t slots, siz
         if (pause_target_ns)
             fprintf(profile_log, ",\"next_budget_bytes\":%zu,\"next_threshold_bytes\":%zu",
                     gc_budget, threshold);
+        if (task_array_limit)
+            fprintf(profile_log, ",\"task_array_retained_bytes\":%zu", arrays);
         fputc('}', profile_log);
     }
     CSXX_UNLOCK(profile_log);
@@ -608,10 +613,35 @@ static void dispose_objects(Object *list) {
 // Reuse exact sizes including headers. A worker can opt in during a single
 // run of one job. No free list may follow a suspended job or its OS thread.
 enum { MAX_REUSE = 128 };
+#ifdef CSXX_TASKS
+enum { MAX_TASK_ARRAY = 1024, TASK_ARRAY_SLOTS = (MAX_TASK_ARRAY - MAX_REUSE) / 8 };
+
+// Bin zero is never populated. No rounding or cross-size reuse.
+static size_t task_array_slot(size_t size) {
+    return size > MAX_REUSE && size <= MAX_TASK_ARRAY && !(size % 8)
+        ? (size - MAX_REUSE) / 8 : 0;
+}
+
+static int task_array_fits(size_t size, size_t retained, size_t limit) {
+    return retained <= limit && size <= limit - retained;
+}
+
+// Small caches benefit from smaller sweeps, but only when the caller
+// opted into feedback. Keep the existing lower bound and live-heap floor.
+static size_t task_array_budget(size_t budget, size_t limit, uint64_t target_ns) {
+    if (!limit || !target_ns) return budget;
+    if (limit < 65536) limit = 65536;
+    return budget > limit ? limit : budget;
+}
+#endif
 static _Thread_local struct {
     Object *heads[MAX_REUSE + 1];
     size_t retained, limit;
     int enabled;
+#ifdef CSXX_TASKS
+    Object *arrays[TASK_ARRAY_SLOTS + 1];
+    size_t array_retained, array_limit;
+#endif
 } reuse;
 
 // Lists stay thread-local. Only byte credits are shared, so these atomics
@@ -650,6 +680,17 @@ static void refund_reuse(size_t size) {
 }
 
 static void trim_reuse(int during_execution) {
+#ifdef CSXX_TASKS
+    if (reuse.array_retained) {
+        if (during_execution && profile_summary) profile->trimmed_bytes += reuse.array_retained;
+        for (int i = 1; i <= TASK_ARRAY_SLOTS; ++i) {
+            dispose_objects(reuse.arrays[i]);
+            reuse.arrays[i] = NULL;
+        }
+        refund_reuse(reuse.array_retained);
+        reuse.array_retained = 0;
+    }
+#endif
     if (!reuse.retained) return;
     if (during_execution && profile_summary) profile->trimmed_bytes += reuse.retained;
     for (int i = 0; i <= MAX_REUSE; ++i) {
@@ -661,10 +702,19 @@ static void trim_reuse(int during_execution) {
     reuse.retained = 0;
 }
 
-enum { ZEROED, COPYING_TEXT, RENT_BUFFER };
+enum { ZEROED, COPYING_TEXT, RENT_BUFFER, SCALAR_VECTOR };
 static Object *new_object(size_t size, uint16_t kind, int mode) {
     Object *buffer = mode == RENT_BUFFER ? take_buffer((int32_t)(size - sizeof(Array))) : NULL;
-    int cached = !buffer && size <= MAX_REUSE && kind <= GC_INSTANCE && reuse.heads[size];
+    Object **list = NULL;
+    size_t *retained = &reuse.retained;
+    if (!buffer && size <= MAX_REUSE && kind <= GC_INSTANCE) list = &reuse.heads[size];
+#ifdef CSXX_TASKS
+    else if (mode == SCALAR_VECTOR && reuse.array_retained) {
+        list = &reuse.arrays[task_array_slot(size)];
+        retained = &reuse.array_retained;
+    }
+#endif
+    Object *cached = list ? *list : NULL;
     // The stream lives from initial heap setup until all workers have joined.
     // Avoid a thread-local profile lookup in the usual uninstrumented path.
     if (profile_log) {
@@ -677,9 +727,9 @@ static Object *new_object(size_t size, uint16_t kind, int mode) {
         return buffer;
     }
     if (cached) {
-        Object *object = reuse.heads[size];
-        reuse.heads[size] = object->next;
-        reuse.retained -= size;
+        Object *object = cached;
+        *list = object->next;
+        *retained -= size;
         refund_reuse(size);
         // Only copy_text writes the full payload before the next safepoint.
         // It appends the NUL itself. All other objects start fully zeroed.
@@ -702,8 +752,26 @@ static int reusable_array(Array *array) {
 #endif
 }
 
+static int scalar_vector(int64_t width, const int64_t *layout) {
+    return !layout && (width == 1 || width == 4 || width == 8);
+}
+
 static void reclaim(Object *object) {
     size_t size = object->size;
+#ifdef CSXX_TASKS
+    if (reuse.array_limit && reuse.enabled && object->kind == GC_ARRAY) {
+        Array *array = (Array *)object;
+        size_t slot = task_array_slot(size);
+        if (slot && task_array_fits(size, reuse.array_retained, reuse.array_limit)
+                && array->rank == 1 && scalar_vector(array->stride, array->layout)
+                && reusable_array(array) && reserve_reuse(size)) {
+            object->next = reuse.arrays[slot];
+            reuse.arrays[slot] = object;
+            reuse.array_retained += size;
+            return;
+        }
+    }
+#endif
     // Skip ownership probes when the cache is disabled, full or too small.
     if (size <= MAX_REUSE && object->kind <= GC_INSTANCE && reuse.enabled &&
         size <= reuse.limit - reuse.retained &&
@@ -744,7 +812,11 @@ static void release_heap(void) {
     if (profile_log) {
         fprintf(profile_log, "\n],\"heap_count\":%zu,\"totals\":{", profile_heaps);
         profile_counts(&profile_totals);
+        if (task_array_limit)
+            fprintf(profile_log, ",\"task_array_reuse_limit_bytes\":%zu", task_array_limit);
         if (profile_summary) {
+            if (task_array_limit)
+                fprintf(profile_log, ",\"max_task_array_retained_bytes\":%zu", summary.max_task_arrays);
             fprintf(profile_log, ",\"max_heap_bytes\":%zu,\"max_live_after_gc\":%zu,"
                     "\"max_retained_bytes\":%zu,\"max_task_retained_bytes\":%zu,"
                     "\"trimmed_bytes\":%zu,\"reuse_limit_bytes\":%zu,"
@@ -806,6 +878,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
     if (!threshold) {
         reuse.limit = pool_setting("CSXX_GC_REUSE_BYTES", min_interval, 0, min_interval);
         task_reuse_limit = pool_setting("CSXX_GC_TASK_REUSE_BYTES", 0, 0, 65536);
+        task_array_limit = pool_setting("CSXX_GC_TASK_ARRAY_REUSE_BYTES", 0, 0, 1048576);
         int cap = pool_setting("CSXX_GC_PROCESS_REUSE_BYTES", -1, 0, 16 * 1024 * 1024);
 #ifdef CSXX_TASKS
         trim_on_wait = pool_setting("CSXX_GC_TRIM_ON_WAIT", 0, 0, 1);
@@ -821,7 +894,7 @@ static void *allocate_storage(size_t size, uint16_t kind, int mode) {
         profile_start();
         // Stress mode frees every dead allocation so memory checkers can
         // diagnose references that should have been kept in a root frame.
-        if (stress) reuse.limit = task_reuse_limit = 0;
+        if (stress) reuse.limit = task_reuse_limit = task_array_limit = 0;
         process_reuse.limit = stress ? 0 : (size_t)cap;
         process_reuse.tracked = cap >= 0 || profile_summary;
         reuse.enabled = reuse.limit != 0;
@@ -933,17 +1006,28 @@ static Object *collect_heap(const Frame *frame) {
             reclaim(object);
         }
     }
+    size_t arrays = 0;
+#ifdef CSXX_TASKS
+    // The final task pause includes releasing its remaining vector cache.
+    // Other trims happen at synchronization or suspension boundaries.
+    if (!reuse.enabled && reuse.array_retained) trim_reuse(1);
+    arrays = reuse.array_retained;
+#endif
     ++collections;
     uint64_t end = profile || feedback ? profile_now() : 0;
     uint64_t pause = start && end > start ? end - start : 0;
-    if (feedback && pause)
+    if (feedback && pause) {
         gc_budget = tune_interval(gc_budget, pause, pause_target_ns);
+#ifdef CSXX_TASKS
+        gc_budget = task_array_budget(gc_budget, reuse.array_limit, pause_target_ns);
+#endif
+    }
     threshold = gc_threshold(bytes, gc_budget);
     csxx_gc_due = 0;
 #ifdef CSXX_TASKS
     task_pressure = 0;
 #endif
-    if (profile) profile_collection(start, pause, slots, reuse.retained);
+    if (profile) profile_collection(start, pause, slots, reuse.retained, arrays);
     return last;
 }
 
@@ -1013,7 +1097,8 @@ static Array *new_array(int32_t length, int64_t element_size, const int64_t *lay
 }
 
 void *csxx_array(int32_t length, int64_t element_size, const int64_t *layout) {
-    return new_array(length, element_size, layout, ZEROED);
+    int mode = scalar_vector(element_size, layout) ? SCALAR_VECTOR : ZEROED;
+    return new_array(length, element_size, layout, mode);
 }
 
 Array *csxx_pool_rent(int32_t minimum) {
@@ -1090,7 +1175,7 @@ void *csxx_matrix(int32_t rows, int32_t columns, int64_t element_size, const int
         runtime_fault(FAULT_OVERFLOW, "array length overflow");
         return NULL;
     }
-    Array *array = csxx_array((int32_t)count, element_size, layout);
+    Array *array = new_array((int32_t)count, element_size, layout, ZEROED);
     array->rank = 2;
     array->rows = rows;
     array->columns = columns;
@@ -2603,12 +2688,43 @@ int32_t csxx_byte_index(Array *owner, const unsigned char *data, int32_t length,
     return -1;
 }
 
+// The caller checks for eight bytes before computing data. A concurrent
+// reader or stream lease must retain byte-granular atomic accesses.
+uint64_t csxx_read_u64le(Array *owner, const unsigned char *data) {
+    if (view_shared(owner)) {
+        uint64_t word = 0;
+        for (int i = 0; i < 8; ++i)
+            word |= (uint64_t)read_octet(data + i, 1) << (8 * i);
+        return word;
+    }
+    uint64_t word;
+    memcpy(&word, data, sizeof word);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    word = __builtin_bswap64(word);
+#endif
+    return word;
+}
+
+// For 8..16 private bytes the two bounded words cover the whole range.
+// Overlap is harmless for equality. memcpy permits unaligned addresses.
+static int short_equal(const unsigned char *a, const unsigned char *b, size_t n) {
+    uint64_t first, last, other_first, other_last;
+    memcpy(&first, a, 8);
+    memcpy(&last, a + (n - 8), 8);
+    memcpy(&other_first, b, 8);
+    memcpy(&other_last, b + (n - 8), 8);
+    return ((first ^ other_first) | (last ^ other_last)) == 0;
+}
+
 int32_t csxx_byte_equal(Array *left, const unsigned char *a, int32_t n,
                         Array *right, const unsigned char *b, int32_t m) {
     if (n != m) return 0;
     if (!n || a == b) return 1;
     int x = view_shared(left), y = view_shared(right);
-    if (!x && !y) return memcmp(a, b, (size_t)n) == 0;
+    if (!x && !y) {
+        if (n >= 8 && n <= 16) return short_equal(a, b, (size_t)n);
+        return memcmp(a, b, (size_t)n) == 0;
+    }
     for (int32_t i = 0; i < n; ++i)
         if (read_octet(a + i, x) != read_octet(b + i, y)) return 0;
     return 1;

@@ -1,0 +1,22 @@
+using System;
+using System.Buffers.Binary;
+
+byte[] bytes = [90, 1, 35, 69, 103, 137, 171, 205, 239, 165];
+ReadOnlySpan<byte> view = bytes.AsSpan(1);
+Console.WriteLine(BinaryPrimitives.ReadUInt64LittleEndian(view));
+Console.WriteLine(BinaryPrimitives.ReadUInt64LittleEndian(view.Slice(0, 8)));
+
+Span<byte> scratch = stackalloc byte[9];
+scratch.Fill(255);
+Console.WriteLine(BinaryPrimitives.ReadUInt64LittleEndian(scratch.Slice(1)));
+scratch.Clear();
+scratch[8] = 128;
+Console.WriteLine(BinaryPrimitives.ReadUInt64LittleEndian(scratch.Slice(1)));
+
+int errors = 0;
+for (int n = 0; n < 8; n++)
+{
+    try { BinaryPrimitives.ReadUInt64LittleEndian(view.Slice(0, n)); }
+    catch (ArgumentOutOfRangeException) { errors++; }
+}
+Console.WriteLine(errors);

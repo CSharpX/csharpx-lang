@@ -14,6 +14,7 @@ struct Effects {
     handles: bool,
     suspends: bool,
     spawns: bool,
+    transfers_bytes: bool,
 }
 
 impl Effects {
@@ -26,6 +27,7 @@ impl Effects {
             handles: self.handles || other.handles,
             suspends: self.suspends || other.suspends,
             spawns: self.spawns || other.spawns,
+            transfers_bytes: self.transfers_bytes || other.transfers_bytes,
         }
     }
 }
@@ -164,6 +166,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             workers.push(*id);
         }
     }
+    effects.transfers_bytes |= matches!(&e.kind, Builtin(Op::StreamTransfer, _));
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
     effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
     // A fault can unwind through any number of otherwise pure helpers.
@@ -380,6 +383,7 @@ pub(super) struct Collector {
     effects: Vec<Effects>,
     pub(super) worker_tls: Vec<bool>,
     pub(super) array_workers: bool,
+    pub(super) stream_leases: bool,
     // A field path descends only into inline structs. Classes and arrays are references,
     // even when their element type is a struct containing another array.
     fields: HashMap<String, Vec<Vec<usize>>>,
@@ -424,6 +428,13 @@ impl Collector {
                 break;
             }
         }
+        // An async transfer can expose a buffer to a native thread without a
+        // language-level array parameter. Follow calls from every job root,
+        // including jobs created inside an ordinary helper.
+        self.stream_leases = program
+            .entry
+            .is_none_or(|id| self.effects[id].transfers_bytes)
+            || workers.iter().any(|&id| self.effects[id].transfers_bytes);
         self.array_workers = workers.iter().any(|&id| {
             let f = &program.functions[id];
             f.locals[..f.param_count]

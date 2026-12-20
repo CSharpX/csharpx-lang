@@ -17,6 +17,20 @@ internal static class Receipt
         (reply <= 0L || committed) && (committed ? reply == result : reply == -2L);
 }
 
+// The writer has already removed its first command. Count only whole
+// triples still queued, and never exceed the 16 available result slots.
+internal static class DrainGate
+{
+    internal static int Take(int count, int fields)
+    {
+        if (count < 1 || count >= 16 || fields < 3) return 0;
+        return fields / 3 < 16 - count ? fields / 3 : 16 - count;
+    }
+
+    internal static bool MayWait(bool append, bool recovering, int fields)
+        => append && !recovering && fields >= 3 && fields < 9;
+}
+
 // Keep the decision separate from clocks and queue access. Each candidate
 // delay runs before BEGIN and only after the usual delay was declined.
 internal static class BurstGate
@@ -370,14 +384,19 @@ static class Notes
         ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait)
         => ProcessAsync(path, commands, replies, passiveCheckpoint, steadyWait, false);
 
-    public static async Task ProcessAsync(string path, ChannelReader<string> commands,
+    public static Task ProcessAsync(string path, ChannelReader<string> commands,
         ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait, bool burstWait)
+        => ProcessAsync(path, commands, replies, passiveCheckpoint, steadyWait, burstWait, false);
+
+    public static async Task ProcessAsync(string path, ChannelReader<string> commands,
+        ChannelWriter<long> replies, bool passiveCheckpoint, bool steadyWait, bool burstWait, bool drainReady)
     {
         Task maintenance = null;
         Channel<int> requests = null;
         try
         {
-            if ((passiveCheckpoint && steadyWait) || (burstWait && (passiveCheckpoint || steadyWait)))
+            if ((passiveCheckpoint && steadyWait) || (burstWait && (passiveCheckpoint || steadyWait)) ||
+                (drainReady && (passiveCheckpoint || steadyWait || burstWait)))
                 throw new ArgumentException("Use only one experimental writer policy.");
             if (passiveCheckpoint)
             {
@@ -395,6 +414,7 @@ static class Notes
             var results = new long[16];
             var window = new CommitWindow(steadyWait);
             BurstWindow burst = burstWait ? new BurstWindow() : null;
+            long drainUntil = 0;
             while (true)
             {
                 if (!commands.TryRead(out var id))
@@ -410,7 +430,9 @@ static class Notes
                 long now = Stopwatch.GetTimestamp();
                 bool cooling = burstWait && window.Cooling(now);
                 bool inserts = id == null;
-                if (window.ShouldWait(commands, results.Length, now))
+                if (window.ShouldWait(commands, results.Length, now) &&
+                    (!drainReady || (DrainGate.MayWait(inserts, now < drainUntil, commands.Count) &&
+                        commands.TryPeek(out var nextId) && nextId == null)))
                 {
                     bool accepted = true;
                     try { await Task.Delay(2); }
@@ -444,8 +466,19 @@ static class Notes
                         // Only this task consumes commands. Drain complete
                         // triples up to the limit without waiting for work or
                         // awaiting anything while holding the write lock.
-                        while (count < results.Length && commands.Count >= 3)
+                        int remaining = 0;
+                        while (count < results.Length)
                         {
+                            // Count takes the shared scheduler lock. A single
+                            // reader can consume the whole observed prefix,
+                            // refreshing only when that prefix runs out.
+                            if (remaining == 0)
+                            {
+                                int fields = commands.Count;
+                                remaining = drainReady ? DrainGate.Take(count, fields) : (fields >= 3 ? 1 : 0);
+                                if (remaining == 0) break;
+                            }
+                            remaining--;
                             commands.TryRead(out id);
                             commands.TryRead(out text);
                             commands.TryRead(out version);
@@ -458,7 +491,7 @@ static class Notes
                         db.Execute("COMMIT");
                         committed = true;
                         window.Committed(start, Stopwatch.GetTimestamp(), count, changed);
-                        if (burst != null)
+                        if (burst != null || drainReady)
                         {
                             commitStart = start;
                             commitEnd = Stopwatch.GetTimestamp();
@@ -476,6 +509,8 @@ static class Notes
                 for (int i = 0; i < count; i++)
                     if (!replies.TryWrite(Receipt.Publish(committed, results[i]))) throw new InvalidOperationException("Writer reply unavailable.");
                 if (burst != null) burst.Observe(committed && inserts && results[0] > 0, commitStart, commitEnd, count);
+                if (drainReady && (!committed || count >= 12 || commitEnd - commitStart >= 8 * Stopwatch.Frequency / 1000))
+                    drainUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20;
                 // Coalesce work after acknowledging a durable group. A full
                 // channel already holds a request for the same database.
                 if (commits == 256)

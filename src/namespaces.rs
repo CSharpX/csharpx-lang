@@ -35,6 +35,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut types = builtin_types.clone();
     let mut namespaces = HashSet::from([
         "System.Buffers".to_owned(),
+        "System.Buffers.Binary".to_owned(),
         "System.Buffers.Text".to_owned(),
         "System.IO.Hashing".to_owned(),
         "System.Linq".to_owned(),

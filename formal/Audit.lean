@@ -1,4 +1,8 @@
 import Lean
+import LogRanges
+import ArrayCache
+import DrainGate
+import ShortKey
 import PauseBudget
 import WorkerStart
 import FastSlice
@@ -43,6 +47,20 @@ run_cmd do
     ``ThreadSlots.resumed_cells, ``ThreadSlots.stale_reads,
     ``BurstGate.admit_exact, ``BurstGate.delay_exact, ``BurstGate.erase_waits,
     ``BurstGate.reply_after_commit,
+    ``LogRanges.seek_first, ``LogRanges.nominal_bounds, ``LogRanges.cut_first,
+    ``LogRanges.monotone, ``LogRanges.unique, ``LogRanges.coverage, ``LogRanges.reuse_prefix,
+    ``LogRanges.carry_exact, ``LogRanges.claimed_prefix, ``LogRanges.exclusive,
+    ``LogRanges.total_add, ``LogRanges.one_hot, ``LogRanges.joined, ``LogRanges.earlier_valid,
+    ``LogRanges.serial_failure, ``LogRanges.earliest_error, ``LogRanges.minimum,
+    ``LogRanges.reported_line, ``LogRanges.local_count_is_insufficient,
+    ``ArrayCache.class_exact, ``ArrayCache.same_class, ``ArrayCache.fits_exact,
+    ``ArrayCache.credit_roundtrip, ``ArrayCache.cap_exact, ``ArrayCache.tuned_valid,
+    ``ArrayCache.refund_exact, ``ArrayCache.credits_balanced, ``ArrayCache.trim,
+    ``DrainGate.wait_exact, ``DrainGate.take_exact, ``DrainGate.capacity,
+    ``DrainGate.triple_available, ``DrainGate.same_commands, ``DrainGate.failed_batch,
+    ``ShortKey.pack_bound, ``ShortKey.pack_exact, ``ShortKey.word_exact, ``ShortKey.coverage,
+    ``ShortKey.match_exact, ``ShortKey.loads_in_range, ``ShortKey.xor_exact,
+    ``ShortKey.cache_exact, ``ShortKey.length_required, ``ShortKey.gap,
     ``Closed.call_contracts, ``Closed.run_entry,
     ``Closed.Elf.header_length, ``Closed.Elf.load_elf, ``Closed.Elf.independent,
     ``Closed.Elf.sound, ``Closed.Elf.exit_status,

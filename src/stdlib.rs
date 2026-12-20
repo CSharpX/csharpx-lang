@@ -87,6 +87,7 @@ const LISTENER_TYPES: &[&str] = &[
 ];
 pub const HTTP_CLIENT: &str = "System.Net.Http.HttpClient";
 pub const HTTP_METHOD: &str = "System.Net.Http.HttpMethod";
+pub const BINARY_PRIMITIVES: &str = "System.Buffers.Binary.BinaryPrimitives";
 pub const XXHASH32: &str = "System.IO.Hashing.XxHash32";
 pub const UTF8_PARSER: &str = "System.Buffers.Text.Utf8Parser";
 pub const ENCODING: &str = "System.Text.Encoding";
@@ -182,6 +183,7 @@ pub fn types() -> HashSet<String> {
         CHANNEL_CLOSED,
         ENCODING,
         UTF8_PARSER,
+        BINARY_PRIMITIVES,
         XXHASH32,
         STOPWATCH,
         TASK,
@@ -382,6 +384,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Json.csxx"),
         ),
         (
+            BINARY_PRIMITIVES,
+            "stdlib/BinaryPrimitives.csxx",
+            include_str!("../stdlib/BinaryPrimitives.csxx"),
+        ),
+        (
             XXHASH32,
             "stdlib/XxHash32.csxx",
             include_str!("../stdlib/XxHash32.csxx"),
@@ -444,6 +451,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         let views = memory
+            || required.contains(BINARY_PRIMITIVES)
             || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)
             || required.contains(READONLY_SPAN)

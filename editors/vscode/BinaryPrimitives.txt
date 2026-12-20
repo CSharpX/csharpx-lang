@@ -1,0 +1,8 @@
+using System;
+
+namespace System.Buffers.Binary;
+
+public static class BinaryPrimitives
+{
+    public static ulong ReadUInt64LittleEndian(ReadOnlySpan<byte> source);
+}

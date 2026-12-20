@@ -156,17 +156,49 @@ fn vector_and_partitioned_parsers() {
         include_str!("../benchmarks/workload-vector/Single/Program.csxx"),
         include_str!("../benchmarks/workload-vector/Parallel/Program.csxx"),
         include_str!("../benchmarks/workload-vector/Balanced/Program.csxx"),
+        include_str!("../benchmarks/workload-vector/Local/Program.csxx"),
     ] {
         let library = include_str!("../benchmarks/workload-vector/Library/RequestLog.csxx");
         let (_, types) = library
             .split_once("public sealed class RequestLog")
             .unwrap();
         let combined = format!(
-            "using System.IO.Hashing;\nusing System.Text;\nusing System.Collections.Generic;\n{}\npublic sealed class RequestLog{}",
+            "using System.Buffers.Binary;\nusing System.IO.Hashing;\nusing System.Text;\nusing System.Collections.Generic;\n{}\npublic sealed class RequestLog{}",
             program.replace("using System.Collections.Generic;", ""),
             types
         );
         reusable_blocks_preserve_routes_numbers_and_utf8(&combined);
         malformed_records_do_not_print_partial_aggregates(&combined);
+        if program.contains("CacheShortKeys()") {
+            let temp = tempfile::tempdir().unwrap();
+            let app = build(temp.path(), "Release", &combined);
+            // The first three keys hit the same slot and have identical
+            // head and tail words. Both length and full equality matter.
+            let keys = [
+                "aaaaaaaa",
+                "aaaaaaaaa",
+                "aaaaaaaaaaaaaaaa",
+                "aaaaaaaaZaaaaaaaa",
+                "/äbcdefg",
+                "/abcdefg",
+                "/abcdefh",
+            ];
+            let mut data = String::new();
+            for _ in 0..1024 {
+                for key in keys {
+                    data.push_str(&format!("{key}\t503\t2\t4\n"));
+                }
+            }
+            let mut expected = keys.map(|k| format!("{k}\t1024\t0\t1024\t2048\t4096\t4"));
+            expected.sort();
+            for copy in [false, true] {
+                let result = run(&app, data.as_bytes(), 113, copy, false);
+                assert!(result.status.success(), "{result:?}");
+                let rows = String::from_utf8(result.stdout).unwrap();
+                let mut actual = rows.lines().collect::<Vec<_>>();
+                actual.sort_unstable();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 }

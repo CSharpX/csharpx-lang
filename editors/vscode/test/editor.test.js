@@ -2729,7 +2729,7 @@ test('scalar spans specialize array, stack, constructor and slice signatures', (
 });
 
 test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation', () => {
-    const source = 'using System; using System.Buffers.Text; using System.IO.Hashing; byte[] bytes = [52, 50]; ' +
+    const source = 'using System; using System.Buffers.Text; using System.Buffers.Binary; using System.IO.Hashing; byte[] bytes = [52, 50]; ' +
         'Span<byte> data = bytes.AsSpan(); ReadOnlySpan<byte> view = data; string text = "42"; ';
     assert.deepEqual(labels('System.Buffers.Text.'), ['Utf8Parser']);
     function check(expression, method, expected, file = 'System.txt') {
@@ -2746,6 +2746,9 @@ test('ordinal search and UTF-8 parsing resolve overloads, hover and navigation',
     check('data.IndexOf((byte)52)', 'IndexOf', 'int IndexOf(byte value)');
     check('data.IndexOfAnyInRange((byte)0, (byte)31)', 'IndexOfAnyInRange',
         'int IndexOfAnyInRange(byte lowInclusive, byte highInclusive)');
+    assert.deepEqual(labels('System.Buffers.Binary.'), ['BinaryPrimitives']);
+    check('BinaryPrimitives.ReadUInt64LittleEndian(view)', 'ReadUInt64LittleEndian',
+        'ulong ReadUInt64LittleEndian(ReadOnlySpan<byte> source)', 'BinaryPrimitives.txt');
     check('XxHash32.HashToUInt32(view, 17)', 'HashToUInt32',
         'uint HashToUInt32(ReadOnlySpan<byte> source, int seed)', 'XxHash32.txt');
     check('view.SequenceEqual(data)', 'SequenceEqual', 'bool SequenceEqual(ReadOnlySpan<byte> other)');
@@ -2917,7 +2920,7 @@ test('pool completion distinguishes rentals and disposable owners', () => {
     const source = 'using System.Buffers; var arrays = ArrayPool<byte>.Shared; var pool = MemoryPool<byte>.Shared; ';
     assert.deepEqual(labels('using System; ArrayP'), []);
     assert.deepEqual(labels('using System.Bu'), ['Buffers']);
-    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'Text']);
+    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'Text', 'Binary']);
     assert.deepEqual(labels(source + 'using IMe'), ['IMemoryOwner']);
     assert.deepEqual(labels(source + 'new MemoryP'), []);
     assert.deepEqual(labels(source + 'new ArrayP'), []);

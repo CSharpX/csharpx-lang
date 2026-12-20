@@ -1,13 +1,21 @@
 using System;
 
-// check_formal.py appends the shipping BurstGate class to a temporary
+// check_formal.py appends the shipping StoreApi gates to a temporary
 // copy of this runner. Never duplicate the implementation in the oracle.
 while (true)
 {
     string[] input = Console.ReadLine().Split(" ");
     if (input[0] == "end") return 0;
-    if (input[0] != "gate") return 2;
     int flags = int.Parse(input[1]);
+    if (input[0] == "drain")
+    {
+        int count = int.Parse(input[2]);
+        int fields = int.Parse(input[3]);
+        bool ok = DrainGate.MayWait((flags & 1) != 0, (flags & 2) != 0, fields);
+        Console.WriteLine(DrainGate.Take(count, fields) + " " + (ok ? 1 : 0));
+        continue;
+    }
+    if (input[0] != "gate") return 2;
     bool wait = BurstGate.Admit((flags & 1) != 0, (flags & 2) != 0,
         (flags & 4) != 0, (flags & 8) != 0, int.Parse(input[2]),
         int.Parse(input[3]), int.Parse(input[4]));

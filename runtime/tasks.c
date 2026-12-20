@@ -539,7 +539,8 @@ static void restore_heap(Job *job) {
     running_job = job;
     profile = job->profile;
     reuse.limit = task_reuse_limit;
-    reuse.enabled = reuse.limit != 0;
+    reuse.array_limit = task_array_limit;
+    reuse.enabled = reuse.limit != 0 || reuse.array_limit != 0;
     heap = job->objects;
     bytes = job->bytes;
     peak = job->peak;
@@ -560,6 +561,7 @@ static void detach_heap(Job *job) {
     if (pending) FAIL("cannot suspend a running collector");
     trim_reuse(1);
     reuse.enabled = 0;
+    reuse.array_limit = 0;
     job->objects = heap;
     job->bytes = bytes;
     job->peak = peak;
@@ -1364,8 +1366,8 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
     init_streams();
 #endif
     job->peak = job->bytes;
-    job->budget = job->threshold = min_interval;
-    job->due = stress || job->bytes >= min_interval;
+    job->budget = job->threshold = task_array_budget(min_interval, task_array_limit, pause_target_ns);
+    job->due = stress || job->bytes >= job->threshold;
     if (job->profile && job->due && !job->profile->requested_ns)
         job->profile->requested_ns = profile_now();
     charge_launch(job);

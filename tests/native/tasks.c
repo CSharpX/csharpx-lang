@@ -286,7 +286,8 @@ static uint64_t serial_job(const uint64_t *args) {
     static _Thread_local uint64_t generation;
     assert(generation++ == args[0]);
     assert(!heap && !pending && !csxx_pending && !bytes && !peak && !reclaimed && !collections);
-    assert(threshold == min_interval && csxx_gc_due == stress);
+    assert(threshold == task_array_budget(min_interval, task_array_limit, pause_target_ns));
+    assert(gc_budget == threshold && csxx_gc_due == stress);
     csxx_array(128, sizeof(int), NULL);
     if (args[0] & 1) csxx_pending = csxx_object(8, NULL, 1);
     return args[0];
@@ -441,7 +442,7 @@ static uint64_t completed_transport(const uint64_t *args) {
 static atomic_int producers, submitted, children, release_batch;
 
 static uint64_t gated_child(const uint64_t *args) {
-    assert(gc_budget == min_interval);
+    assert(gc_budget == task_array_budget(min_interval, task_array_limit, pause_target_ns));
     atomic_fetch_add(&children, 1);
     while (!atomic_load(&release_batch)) csxx_sleep(1);
     return args[0] + 1;
@@ -875,6 +876,74 @@ static void budget_round_trip(void) {
     }
 }
 
+// Exercise a private worker heap before thread creation. Force deterministic
+// sweep order, inspect both byte ledgers and keep aliases across collections.
+static void array_cache_rules(void) {
+    assert(!running_job && !heap && !threshold);
+    const size_t first = sizeof(Array) + 256, second = sizeof(Array) + 304;
+    Job owner = {0};
+    owner.threshold = owner.budget = min_interval;
+    restore_heap(&owner);
+    reuse.enabled = 1;
+    reuse.array_limit = first + second;
+    process_reuse.tracked = 1;
+    process_reuse.limit = first + second;
+    csxx_array(128, 1, NULL); // Swept after the two larger vectors fill the cache.
+    csxx_array(304, 1, NULL);
+    Array *packet = csxx_array(256, 1, NULL);
+    uint32_t identity = packet->object.identity;
+    memset(packet->data, 0xff, 256);
+    csxx_gc_collect(NULL);
+    assert(reuse.array_retained == first + second);
+    assert(atomic_load(&process_reuse.held) == first + second);
+
+    // A different element type can use the exact same allocation size.
+    Array *words = csxx_array(64, 4, NULL);
+    assert(words == packet && words->object.identity != identity && words->stride == 4);
+    assert(!words->storage && atomic_load(&words->owners) == 1);
+    for (int i = 0; i < 256; ++i) assert(words->data[i] == 0);
+    assert(reuse.array_retained == second && atomic_load(&process_reuse.held) == second);
+    Frame *frame = roots(1);
+    frame->roots[0] = words;
+    csxx_gc_collect(frame);
+    assert(reuse.array_retained == second);
+    free(frame);
+
+    // The worker drops its own reference. A proxy still owns the bytes.
+    Job reader = {0};
+    Array *proxy = (Array *)(uintptr_t)copy_shared(&reader, words);
+    csxx_gc_collect(NULL);
+    assert(array_storage(proxy) == words && atomic_load(&words->owners) == 1);
+    assert(reuse.array_retained == second);
+    dispose_objects(reader.objects);
+    trim_reuse(1);
+    assert(!reuse.array_retained && !atomic_load(&process_reuse.held));
+
+    // A rental, a matrix, a traced vector and non-bin sizes are ineligible.
+    static const int64_t layout[] = {1, 0};
+    csxx_array(32, 8, layout);
+    csxx_matrix(16, 16, 1, NULL);
+    csxx_pool_return(csxx_pool_rent(256), 0);
+    csxx_array(257, 1, NULL);
+    csxx_array(1024, 1, NULL);
+    csxx_gc_collect(NULL);
+    assert(!reuse.array_retained);
+
+    process_reuse.limit = first - 1;
+    csxx_array(256, 1, NULL);
+    csxx_gc_collect(NULL);
+    assert(!reuse.array_retained && !atomic_load(&process_reuse.held));
+    process_reuse.limit = first;
+    csxx_array(256, 1, NULL);
+    csxx_gc_collect(NULL);
+    assert(reuse.array_retained == first);
+    detach_heap(&owner);
+    assert(!reuse.array_retained && !reuse.array_limit && !atomic_load(&process_reuse.held));
+    assert(!owner.objects && !owner.bytes);
+    process_reuse.tracked = 0;
+    process_reuse.limit = 0;
+}
+
 int main(int argc, char **argv) {
     assert(atexit(assert_stopped) == 0);
     if (argc == 2) {
@@ -903,6 +972,7 @@ int main(int argc, char **argv) {
     waiter_reuse();
 #endif
     budget_round_trip();
+    array_cache_rules();
     serial_reuse();
     failed_expansion();
     reject_at_capacity();

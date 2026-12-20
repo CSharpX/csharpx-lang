@@ -105,6 +105,19 @@ fn lower(program: &Program, debug: bool) -> Emitter {
         if ir.inline && ir.local_vectors && crate::hir::bounds::slice_helper(f) {
             ir.slice_helpers.insert(id);
         }
+        if ir.inline
+            && f.param_count == 1
+            && f.ret == Type::ULong
+            && f.locals[0] == Type::Struct(crate::stdlib::BYTE_VIEW.into())
+            && f.source.as_ref().is_some_and(|(name, loc)| {
+                loc.file == std::path::Path::new("stdlib/BinaryPrimitives.csxx")
+                    && name == "System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian"
+            })
+        {
+            ir.read_le = Some(id);
+            ir.globals
+                .push_str("declare i64 @csxx_read_u64le(ptr, ptr)\n");
+        }
         if let Some(name) = &f.external {
             let args = f.locals.iter().map(ty).collect::<Vec<_>>().join(", ");
             writeln!(ir.globals, "declare {} @{name}({args})", ty(&f.ret)).unwrap();
@@ -292,6 +305,7 @@ struct Emitter {
     has_pool: bool,
     inline: bool,
     local_tls: bool,
+    read_le: Option<usize>,
     slice_helpers: std::collections::HashSet<usize>,
     ranges: Vec<(usize, usize)>, // vector slot and induction slot of an active loop
     records: std::collections::HashSet<String>,
@@ -368,8 +382,8 @@ impl Emitter {
         } else if function.separate_frame {
             // Keep bounded stack storage out of the coroutine frame.
             " noinline"
-        } else if self.slice_helpers.contains(&id) {
-            // Valid slices are already constructed at the call site.
+        } else if self.slice_helpers.contains(&id) || self.read_le == Some(id) {
+            // Valid byte reads and slices are already lowered at the call site.
             // Keep the exception constructor out of the hot caller.
             " cold noinline"
         } else if self.inline && !self.gc.polls(id) && self.bounds.inline(function) {
@@ -849,6 +863,9 @@ impl Emitter {
                     self.save_vector(slot, &target.ty, &new);
                 }
                 if *postfix { old.unwrap() } else { new }
+            }
+            ExprKind::Call(id, args) if self.read_le == Some(*id) => {
+                self.read_little_endian(*id, &args[0])
             }
             ExprKind::Call(id, args) if self.slice_helpers.contains(id) => {
                 self.slice_call(*id, &expr.ty, args)

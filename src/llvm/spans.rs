@@ -14,6 +14,31 @@ pub(super) fn validate_layout(s: &crate::ast::Struct) {
 }
 
 impl Emitter {
+    // Evaluate the view once. Retain the ordinary throwing implementation
+    // for short inputs, including default spans with no backing storage.
+    pub(super) fn read_little_endian(&mut self, id: usize, arg: &Expr) -> String {
+        let view = self.expr(arg);
+        let count = self.value(format_args!("extractvalue %csxx.span {view}, 2"));
+        let fits = self.value(format_args!("icmp sge i32 {count}, 8"));
+        self.select_branch(
+            &fits,
+            &Type::ULong,
+            |ir| {
+                let data = ir.span_address(&view, None, &Type::Byte);
+                if ir.shared_arrays || ir.gc.stream_leases || cfg!(target_endian = "big") {
+                    // A native stream lease can also make an array shared.
+                    let owner = ir.value(format_args!("extractvalue %csxx.span {view}, 0"));
+                    ir.value(format_args!(
+                        "call i64 @csxx_read_u64le(ptr {owner}, ptr {data})"
+                    ))
+                } else {
+                    ir.value(format_args!("load i64, ptr {data}, align 1"))
+                }
+            },
+            |ir| ir.invoke(id, &Type::ULong, None, vec![format!("%csxx.span {view}")]),
+        )
+    }
+
     // The binder checks both reserved signatures. Evaluate operands once
     // before testing bounds. Use the ordinary method for every invalid
     // range so exception creation and dispatch are unchanged.

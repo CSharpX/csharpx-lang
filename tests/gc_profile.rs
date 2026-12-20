@@ -31,6 +31,8 @@ fn probe(exe: &std::path::Path) -> Command {
         .env_remove("CSXX_GC_PROFILE_MODE")
         .env_remove("CSXX_GC_REUSE_BYTES")
         .env_remove("CSXX_GC_TASK_REUSE_BYTES")
+        .env_remove("CSXX_GC_TASK_ARRAY_REUSE_BYTES")
+        .env_remove("CSXX_GC_TARGET_US")
         .env_remove("CSXX_GC_PROCESS_REUSE_BYTES")
         .env_remove("CSXX_GC_TRIM_ON_WAIT")
         .env_remove("CSXX_GC_STATS")
@@ -536,6 +538,9 @@ fn bounded_summary_without_collections_and_invalid_configuration() {
         ("CSXX_GC_TASK_REUSE_BYTES", "65537"),
         ("CSXX_GC_TASK_REUSE_BYTES", "9999999999999999999999999999"),
         ("CSXX_GC_TASK_REUSE_BYTES", "32k"),
+        ("CSXX_GC_TASK_ARRAY_REUSE_BYTES", "1048577"),
+        ("CSXX_GC_TASK_ARRAY_REUSE_BYTES", "-1"),
+        ("CSXX_GC_TASK_ARRAY_REUSE_BYTES", "128KiB"),
         ("CSXX_GC_PROCESS_REUSE_BYTES", "-1"),
         ("CSXX_GC_PROCESS_REUSE_BYTES", "16777217"),
         ("CSXX_GC_PROCESS_REUSE_BYTES", "999999999999999"),
@@ -634,6 +639,89 @@ fn task_reuse_is_local_to_one_run_and_zeroes_arrays_and_cyclic_objects() {
             assert!(n(t, "collections") > 1000);
             assert_eq!(n(&report, "process_reuse_limit_bytes"), 0);
             assert_eq!(n(&report, "process_reuse_denied_bytes"), 0);
+        }
+    }
+}
+
+#[test]
+fn worker_array_cache_zeroes_mixed_bins_and_releases_combined_credit() {
+    let (_dir, exe) = build(
+        r#"using System;
+using System.Threading.Tasks;
+var jobs = new Task<int>[4];
+for (int i = 0; i < jobs.Length; i++) jobs[i] = Work.Run(i);
+int total = 0;
+var results = await Task.WhenAll(jobs);
+foreach (int value in results) total += value;
+Console.WriteLine(total);
+static class Work {
+    public static void Burst() {
+        for (int pass = 0; pass < 3; pass++) {
+            for (int i = 0; i < 256; i++) {
+                byte[] a = new byte[256];
+                int[] b = new int[76];
+                if (a[0] != 0 || a[255] != 0 || b[0] != 0 || b[75] != 0)
+                    throw new Exception("dirty array");
+                a[0] = 99;
+                a[255] = 33;
+                b[0] = -1;
+                b[75] = 1234;
+            }
+            var trigger = new byte[131072];
+        }
+    }
+    public static async Task<int> Run(int seed) {
+        var saved = new byte[256];
+        saved[0] = (byte)(40 + seed);
+        Burst();
+        Task.Delay(1).Wait();
+        Burst();
+        await Task.Delay(1);
+        Burst();
+        return saved[0];
+    }
+}"#,
+    );
+    for (workers, local, process, stress) in [
+        ("1", 0, 8192, false),
+        ("1", 8192, 335, false),
+        ("1", 8192, 720, false),
+        ("4", 8192, 16384, false),
+        ("4", 8192, 8192, true),
+    ] {
+        let report = summary(
+            &exe,
+            "166\n",
+            &[
+                ("CSXX_WORKERS", workers),
+                ("CSXX_GC_TARGET_US", "50"),
+                ("CSXX_GC_TASK_ARRAY_REUSE_BYTES", &local.to_string()),
+                ("CSXX_GC_PROCESS_REUSE_BYTES", &process.to_string()),
+                ("CSXX_GC_REUSE_BYTES", "0"),
+                ("CSXX_GC_STRESS", if stress { "1" } else { "0" }),
+            ],
+        );
+        let active = !stress && local != 0;
+        let hit = active && process >= 336;
+        if active {
+            assert_eq!(n(&report, "task_array_reuse_limit_bytes"), local);
+            assert_eq!(
+                n(&report, "max_task_array_retained_bytes"),
+                n(&report, "max_task_retained_bytes")
+            );
+        } else {
+            assert!(report.get("task_array_reuse_limit_bytes").is_none());
+        }
+        let high = n(&report, "max_task_retained_bytes");
+        assert!(high <= local.min(process));
+        assert_eq!(high > 0, hit);
+        assert_eq!(n(&report["totals"], "reused_bytes") > 0, hit);
+        if hit && workers == "1" {
+            assert_eq!(high, 720);
+            assert!(n(&report, "trimmed_bytes") > high);
+        }
+        if active && process < local {
+            assert!(n(&report, "process_reuse_denied_bytes") > 0);
         }
     }
 }
@@ -742,10 +830,18 @@ static class Work {
 }
 "#,
     );
-    for (workers, start, stress) in [(1, 0, 0), (4, 1, 0), (4, 1, 1)] {
-        let path = dir.path().join(format!("events-{workers}-{stress}.json"));
+    for (workers, start, stress, cache) in [
+        (1, 0, 0, 0),
+        (4, 1, 0, 0),
+        (4, 1, 1, 131072),
+        (4, 1, 0, 131072),
+    ] {
+        let path = dir
+            .path()
+            .join(format!("events-{workers}-{stress}-{cache}.json"));
         let result = probe(&exe)
             .env("CSXX_GC_TARGET_US", "50")
+            .env("CSXX_GC_TASK_ARRAY_REUSE_BYTES", cache.to_string())
             .env("CSXX_GC_PROFILE", &path)
             .env("CSXX_PARALLEL_START", start.to_string())
             .env("CSXX_GC_STRESS", stress.to_string())
@@ -756,7 +852,11 @@ static class Work {
         assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "146716");
         let json: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         let heaps = verify(&json);
-        let mut budgets = vec![1048576_u64; heaps.len()];
+        let mut caps = vec![1048576_u64; heaps.len()];
+        if stress == 0 && cache != 0 {
+            caps[1..].fill(cache);
+        }
+        let mut budgets = caps.clone();
         let mut count = 0;
         for event in json["events"]
             .as_array()
@@ -764,13 +864,14 @@ static class Work {
             .iter()
             .filter(|e| e["type"] == "collection")
         {
-            let b = &mut budgets[n(event, "heap_id") as usize];
+            let index = n(event, "heap_id") as usize;
+            let b = &mut budgets[index];
             let elapsed = n(event, "pause_ns");
             if stress == 0 && elapsed != 0 {
                 if elapsed > 50000 {
                     *b = (*b / 2).max(65536);
                 } else if elapsed < 25000 {
-                    *b = (*b * 2).min(1048576);
+                    *b = (*b * 2).min(caps[index]);
                 }
             }
             let live = n(event, "live_after_gc");

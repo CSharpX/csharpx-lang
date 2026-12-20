@@ -34,6 +34,13 @@ the logical task across suspension. The latter includes the live set.
 A target in microseconds is a tuning input. A collection still scans
 all reachable objects on the owning thread and can exceed the target.
 
+Enabling [task array reuse](gc-pause.md#task-array-reuse-in-034) adds the
+top-level `task_array_reuse_limit_bytes` to both schemas. Schema 1 records
+`task_array_retained_bytes` after each sweep, always zero for the main
+heap. Schema 2 records `max_task_array_retained_bytes`, the largest of
+these samples. The existing free list maxima, trims and process counters
+include both the small-object and task array caches.
+
 ## Bounded profiles for long runs
 
 In 0.26, set `CSXX_GC_PROFILE_MODE=summary` alongside the output path to
@@ -59,7 +66,7 @@ Omit the mode or choose `events` for the full schema 1 timeline.
 | `max_task_retained_bytes` | Same maximum limited to task heaps. |
 | `trimmed_bytes` | Sum of free list bytes released before waits and on task detach, including completion. Final disposal of the main heap is excluded. Repeated trims can exceed any individual cache limit. |
 | `reuse_limit_bytes`, `task_reuse_limit_bytes` | Effective main and task limits after stress mode overrides. |
-| `process_reuse_limit_bytes` | Optional combined limit for small-object free lists. `null` means only the per-heap limits apply. Stress mode reports zero. |
+| `process_reuse_limit_bytes` | Optional combined limit for all free lists. `null` means only the per-heap limits apply. Stress mode reports zero. |
 | `peak_process_retained_bytes` | Maximum bytes reserved simultaneously across those free lists, including insertions and trims in progress. |
 | `final_process_retained_bytes` | Outstanding reservations after the main cache is released and workers have joined. This must be zero on normal exit. |
 | `process_reuse_denied_bytes` | Cumulative size of otherwise eligible blocks freed because the combined budget lacked space. The same capacity may be denied many times. |
@@ -83,7 +90,8 @@ values fail with a diagnostic. All byte limits include object headers.
 | --- | ---: | --- |
 | `CSXX_GC_REUSE_BYTES` | 1048576 | 0 to 1048576 bytes on the main heap. Zero disables its free lists. |
 | `CSXX_GC_TASK_REUSE_BYTES` | 0 | 0 to 65536 bytes per running task. Suspended tasks retain no free list. |
-| `CSXX_GC_PROCESS_REUSE_BYTES` | unset | 0 to 16777216 bytes shared by all small-object free lists. Zero disables caching on every heap. |
+| `CSXX_GC_TASK_ARRAY_REUSE_BYTES` | 0 | 0 to 1048576 bytes per running task, shared across eligible array sizes above 128 bytes. |
+| `CSXX_GC_PROCESS_REUSE_BYTES` | unset | 0 to 16777216 bytes shared by all free lists. Zero disables free list caching on every heap. |
 | `CSXX_GC_TRIM_ON_WAIT` | 0 | In task-enabled programs, 1 releases the main free lists when entering a wait on a pending job. A job can finish before the thread actually sleeps. |
 
 For example, allow up to 256 KiB on the main heap and 64 KiB on each
@@ -103,7 +111,9 @@ minimum per heap, so an idle main heap can leave workers little room.
 The process limit and summary mode each enable atomic accounting. With
 both disabled, the runtime uses only local counters for these lists.
 
-Only swept strings, instances and private arrays up to 128 bytes qualify.
+The original small-object cache accepts swept strings, instances and
+private arrays up to 128 bytes. The separate task array cache accepts
+eligible private vectors through 1,024 bytes.
 Reallocation matches exact sizes, resets identity and initializes the new
 contents. Arrays with outstanding aliases on other heaps, array proxies,
 pooled storage and resource handles follow their normal disposal paths.
@@ -112,8 +122,10 @@ before lending their thread during synchronous waits, on suspension and
 on completion. Live roots and transferred results retain their usual lifetime.
 Final task sweeps skip cache insertion.
 
-These knobs cap dead storage on free lists. They leave collection thresholds,
-live heaps and the [shared byte pool](#shared-byte-pool) unchanged. Waiting
+These knobs cap dead storage on free lists, independently of live heaps
+and the [shared byte pool](#shared-byte-pool). Combining task array reuse
+with feedback also lowers the maximum task allocation budget when the
+array limit is below 1 MiB. Waiting
 can trade extra allocator work for lower retention. There is no background
 idle timer or guaranteed RSS drop after a trim. The host allocator may keep
 pages. `CSXX_GC_STRESS=1` disables all free lists and the byte pool cache.

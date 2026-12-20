@@ -1,0 +1,15 @@
+using System;
+
+namespace System.Buffers.Binary;
+
+public static class BinaryPrimitives
+{
+    public static ulong ReadUInt64LittleEndian(ReadOnlySpan<byte> source)
+    {
+        if (source.Length < 8) throw new ArgumentOutOfRangeException();
+        return (ulong)source[0] | ((ulong)source[1] << 8) |
+               ((ulong)source[2] << 16) | ((ulong)source[3] << 24) |
+               ((ulong)source[4] << 32) | ((ulong)source[5] << 40) |
+               ((ulong)source[6] << 48) | ((ulong)source[7] << 56);
+    }
+}

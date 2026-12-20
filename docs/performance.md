@@ -1,5 +1,11 @@
 # Native performance measurements
 
+The [0.34 results](../benchmarks/workload-vector/throughput.md) include
+four complete million-row comparisons with optimized Rust. They show
+both a faster reader with reusable buffers and a regression in the fixed
+reader. See [task array reuse](gc-pause.md#measurements-in-034) for the
+separate pause and allocation-throughput experiment.
+
 The [0.33 comparison](../benchmarks/workload-vector/multicore.md) checks
 eight workers under two partition policies. It includes an unchanged
 0.32 program and the same 0.33 binary with serialized worker starts.

@@ -33,7 +33,7 @@ def variant(source, rate_window=False):
         edits = []
     edits.extend([
         ("var window = new CommitWindow(steadyWait);",
-         f"""if (steadyWait || burstWait) throw new ArgumentException("{conflict}");
+         f"""if (steadyWait || burstWait || drainReady) throw new ArgumentException("{conflict}");
             var window = new {policy}();"""),
         ("bool cooling = burstWait && window.Cooling(now);", "bool cooling = false;"),
         ("long now = Stopwatch.GetTimestamp();",

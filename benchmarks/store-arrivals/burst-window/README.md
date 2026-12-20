@@ -1,10 +1,15 @@
-# Test guarded insert bursts on a persistent Windows volume
+# Test writer policies on a persistent Windows volume
 
 Policy D is [StoreApi's opt-in `--burst-wait` mode](../../../examples/StoreApi/README.md#experimental-insert-bursts).
 It adds one possible 1 ms wait before opening a transaction when both the
 recent insert rate and commit costs are high. Earlier [append-window trials](../../../docs/windows-store-030.md)
 missed at least one queue or tail budget. Fewer commits alone do not
 qualify D for default use.
+
+Policy E is [StoreApi's opt-in `--drain-ready` mode](../../../examples/StoreApi/README.md#experimental-queue-draining).
+It narrows the regular 2 ms wait and reduces queue checks while draining
+already published commands. Use the same controls and gates for both
+experiments.
 
 ## Reproduce the comparison
 
@@ -32,10 +37,36 @@ argument is supplied. Both use the same writer, WAL, FULL or EXTRA on
 each open, automatic checkpoints, per-command savepoints, a 16-command
 cap and replies after COMMIT. Use the original app to restore the default.
 
+### Queue draining
+
+To compare the default against **policy E**, use the setup above and
+fresh directories. The candidate always occupies arm `B`. Never combine
+reports from different policies.
+
+```powershell
+$drain = Read-Host "New directory for E under a private test folder"
+python -Bu "$trial/append-window/run.py" "$drain-smoke" --compiler $cc --drain-ready --smoke
+if ($LASTEXITCODE) { throw "Smoke failed" }
+python -Bu "$trial/append-window/run.py" $drain --compiler $cc --drain-ready
+```
+
+To freeze just the sources for diagnostic runs use
+`python -B "$trial/burst-window/stage.py" $drain --drain-ready` with a
+new destination. Run the probe below with `$work = $drain`. For E,
+`ordinary_attempts` counts the retained 2 ms requests. Both arms must
+have zero `burst_attempts`. The probe records actual attempts only.
+
+### Correctness and acceptance
+
 The [native fixture](test_stage.py) seeds synthetic history in a disposable
 build. It tests the 900/s boundary, just below and at 2 ms, incomplete
 triples, conditional writes, timer acceptance and rejection with one worker,
 failure recovery and reopened database contents under both GC modes.
+For E it checks the number of complete commands available across prefix
+and capacity boundaries, preloads one to 33 commands, tests a conditional
+miss in either of the first two positions, and observes the actual timer
+and 15-command prefix branches. It repeats savepoint, lost transaction,
+deferred COMMIT failure and FIFO visibility checks with E enabled.
 The timed applications contain no seeded history or test assertions.
 
 The smoke run only checks the drivers. The full [paired protocol](../paired.md)

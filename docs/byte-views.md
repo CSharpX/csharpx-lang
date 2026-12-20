@@ -91,6 +91,32 @@ An empty slice at the end is valid. Indexing requires `0 <= i < Length`
 and throws `IndexOutOfRangeException` before evaluating an assignment's
 right-hand side if the index is invalid.
 
+## Reading a little-endian word
+
+```csharp
+using System;
+using System.Buffers.Binary;
+
+byte[] data = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+ulong word = BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(1));
+Console.WriteLine(word); // 578437695752307201
+```
+
+The argument is evaluated once. The method consumes the first eight
+visible bytes without advancing the span. Fewer bytes, including a
+default span, throw `ArgumentOutOfRangeException`. The compiler can
+emit a guarded unaligned LLVM load for private little-endian data.
+When workers can share arrays or a native stream can borrow a buffer,
+the runtime checks the owner and reads shared bytes individually with
+atomic loads. Concurrent updates can produce a mixed word. Synchronize
+writers if a consistent snapshot is needed. Disabling inlining uses
+the ordinary [library body](../stdlib/BinaryPrimitives.csxx).
+
+For equal-length private spans of 8 through 16 bytes, `SequenceEqual`
+compares two words covering the full view. The overlapping head and
+tail approach also appears in [.NET SpanHelpers](https://github.com/dotnet/runtime/blob/main/src/libraries/System.Private.CoreLib/src/System/SpanHelpers.Byte.cs).
+CSharpX uses its native runtime and requires no .NET installation.
+
 ## Searching and parsing byte spans
 
 `Span<byte>` and `ReadOnlySpan<byte>` support `IndexOf(byte)` and

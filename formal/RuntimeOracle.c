@@ -8,6 +8,22 @@
 
 _Static_assert(sizeof(size_t) == sizeof(uint64_t), "64-bit target required");
 
+static Array *shared_bytes(size_t n) {
+    Array *owner = calloc(1, sizeof(Array) + n);
+    if (!owner) FAIL("cannot allocate key");
+    owner->length = (int32_t)n;
+    owner->rank = 1;
+    owner->stride = 1;
+    atomic_init(&owner->owners, 2);
+    return owner;
+}
+
+static uint64_t load_word(Array *owner, const unsigned char *data) {
+    uint64_t value = csxx_read_u64le(NULL, data);
+    if (value != csxx_read_u64le(owner, data)) FAIL("shared and private loads differ");
+    return value;
+}
+
 static void slots(size_t a, size_t b, int x, int y) {
     Object sentinels[2] = {0};
     Job left = {.budget = a, .due = x & 1, .error = x & 2 ? &sentinels[0] : NULL};
@@ -50,6 +66,34 @@ int main(void) {
             int x, y;
             if (scanf("%zu %zu %d %d", &a, &b, &x, &y) != 4) return 2;
             slots(a, b, x, y);
+        } else if (!strcmp(op, "cache")) {
+            size_t n, retained, limit;
+            if (scanf("%zu %zu %zu", &n, &retained, &limit) != 3) return 2;
+            printf("%zu %d\n", task_array_slot(n), task_array_fits(n, retained, limit));
+        } else if (!strcmp(op, "cap")) {
+            size_t budget, limit;
+            uint64_t target;
+            if (scanf("%zu %zu %" SCNu64, &budget, &limit, &target) != 3) return 2;
+            printf("%zu\n", task_array_budget(budget, limit, target));
+        } else if (!strcmp(op, "key")) {
+            size_t n, pos, pad;
+            if (scanf("%zu %zu %zu", &n, &pos, &pad) != 3 ||
+                n < 8 || n > 16 || pos > n || pad > 7) return 2;
+            // Exact ends make an over-read visible to address sanitizers.
+            Array *left = shared_bytes(n + pad), *right = shared_bytes(n + 7 - pad);
+            unsigned char *a = left->data + pad, *b = right->data + (7 - pad);
+            for (size_t i = 0; i < n; ++i) a[i] = b[i] = (unsigned char)(73 * i + 13);
+            if (pos < n) b[pos] ^= 128;
+            int same = short_equal(a, b, n);
+            int32_t len = (int32_t)n;
+            if (same != csxx_byte_equal(NULL, a, len, NULL, b, len) ||
+                same != csxx_byte_equal(left, a, len, right, b, len))
+                FAIL("shared and private comparisons differ");
+            printf("%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", same,
+                   load_word(left, a), load_word(left, a + n - 8),
+                   load_word(right, b), load_word(right, b + n - 8));
+            free(left);
+            free(right);
         } else return 2;
     }
     return feof(stdin) ? 0 : 2;

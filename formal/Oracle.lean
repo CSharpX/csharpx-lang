@@ -1,6 +1,7 @@
 import ByteView
 import FastSlice
 import BurstGate
+import DrainGate
 import ScalarSpan
 import Dictionary
 import Collector
@@ -152,6 +153,12 @@ private def gates : IO Unit := do
           let input : BurstGate.Input := ⟨flags.testBit 0, flags.testBit 1, flags.testBit 2,
             flags.testBit 3, samples, warm, ready⟩
           emit s!"gate {flags} {samples} {warm} {ready}" (toString (BurstGate.admit input).toNat)
+  let edges := [Int32.minValue, -1, Int32.maxValue]
+  for flags in [:4] do
+    for count in edges ++ (List.range 19).map Int32.ofNat do
+      for fields in edges ++ (List.range 55).map Int32.ofNat do
+        let wait := DrainGate.mayWait (flags.testBit 0) (flags.testBit 1) fields
+        emit s!"drain {flags} {count} {fields}" s!"{DrainGate.take count fields} {wait.toNat}"
 
 def main : IO Unit := do
   CSharpX.TaskState.emitCases

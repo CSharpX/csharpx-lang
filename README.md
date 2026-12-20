@@ -59,7 +59,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/
 
 Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
 
-## Try 0.33 development
+## Try 0.34 development
 
 [Build from source](#build-from-source) on `main` to try these changes.
 The public installers above stay on the verified 0.29.1 preview.
@@ -72,13 +72,13 @@ target/release/csxx run examples/ParcelDesk --release
 target/release/csxx build examples/ParcelDesk --release --print-path
 ```
 
-The [eight-worker benchmark](benchmarks/workload-vector/multicore.md)
-compares fixed partitions and dynamically claimed ranges with optimized
-Rust. See the [compiler changes](docs/codegen33.md) and
-[worker startup policy](docs/tasks.md#starting-workers).
-Try [GC pause feedback](docs/gc-pause.md) and the
-[StoreApi burst experiment](benchmarks/store-arrivals/burst-window/README.md)
-separately. Both are disabled by default.
+The [eight-worker benchmark](benchmarks/workload-vector/throughput.md)
+compares reusable buffers and short-key lookup with optimized Rust.
+See [checked little-endian reads](docs/byte-views.md#reading-a-little-endian-word)
+and the [previous scheduling experiments](benchmarks/workload-vector/multicore.md).
+[Worker array reuse and pause feedback](docs/gc-pause.md) and
+[StoreApi queue draining](docs/latency.md#testing-queue-draining-in-034)
+are independent experiments. Both are disabled by default.
 The [formal checks](formal/README.md) cover specific invariants of these
 policies. Timing targets require measurements on the deployment host.
 

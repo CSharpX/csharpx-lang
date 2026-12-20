@@ -15,9 +15,10 @@ LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
 MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "ScalarSpan",
           "ByteRange", "Decimal", "Packed", "PackedPrefix", "Dictionary", "Fifo",
           "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf", "PauseBudget",
-          "WorkerStart", "FastSlice", "ThreadSlots", "BurstGate")
+          "WorkerStart", "FastSlice", "ThreadSlots", "BurstGate", "DrainGate", "ArrayCache",
+          "LogRanges", "ShortKey")
 ORACLES = ("Oracle.lean", "TaskHeapOracle.lean", "DecimalOracle.lean", "ByteRangeOracle.lean",
-           "RuntimeOracle.lean")
+           "RuntimeOracle.lean", "LogOracle.lean")
 NATIVE_ORACLES = {"heap": "CollectorOracle", "task": "TaskHeapOracle",
                   "taskstate": "TaskStateOracle", "decimal": "DecimalOracle",
                   "range": "ByteRangeOracle", "policy": "RuntimeOracle"}
@@ -68,7 +69,7 @@ def check_models(directory, lean):
     for name in MODELS:
         run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
     report = run(directory, *command, "Audit.lean", env=env).strip()
-    if report != "Audited 219 theorems":
+    if report != "Audited 263 theorems":
         raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
     print(report)
     cases = []
@@ -79,22 +80,26 @@ def check_models(directory, lean):
     if counts != {"add": 1352, "complete": 15, "copy": 1568, "dispose": 10, "heap": 4096, "index": 9,
                   "join": 1, "new": 10, "scalar": 121, "slice": 81, "take": 557,
                   "task": 7680, "taskstate": 3217, "worker": 1, "decimal": 2357, "wordcopy": 1568,
-                  "range": 8065, "map": 456, "probe": 975, "policy": 4711, "gate": 2000,
-                  "tail": 9, "tls": 32}:
+                  "range": 8065, "map": 456, "probe": 975, "policy": 10992, "gate": 2000,
+                  "tail": 9, "tls": 32, "drain": 5104, "log": 36}:
         raise SystemExit(f"Unexpected Lean oracle coverage {counts}")
     policies = Counter(cmd.split()[1] for cmd, _ in cases if cmd.startswith("policy "))
-    if policies != {"budget": 3465, "start": 990, "slots": 256}:
+    if policies != {"budget": 3465, "start": 990, "slots": 256, "cache": 5210,
+                    "cap": 135, "key": 936}:
         raise SystemExit(f"Unexpected runtime policy coverage {policies}")
-    for kind in (*NATIVE_ORACLES, "wordcopy", "map", "probe", "tail", "tls", "gate"):
+    for kind in (*NATIVE_ORACLES, "wordcopy", "map", "probe", "tail", "tls", "gate", "drain", "log"):
         commands = {cmd for cmd, _ in cases if cmd.startswith(kind + " ")}
         if len(commands) != counts[kind]:
             raise SystemExit(f"Duplicate {kind} oracle inputs")
     return cases
 
 
+CONFIGURATIONS = (("4", "0"), ("1", "1"))
+
+
 def replay(directory, program, cases, end=""):
     stdin = "".join(f"{command}\n" for command, _ in cases) + end
-    for workers, stress in (("4", "0"), ("1", "1")):
+    for workers, stress in CONFIGURATIONS:
         settings = f"{Path(program).name} CSXX_WORKERS={workers} CSXX_GC_STRESS={stress}"
         env = dict(os.environ, CSXX_WORKERS=workers, CSXX_GC_STRESS=stress)
         actual = run(directory, program, env=env, stdin=stdin).splitlines()
@@ -107,18 +112,67 @@ def replay(directory, program, cases, end=""):
 
 
 def store_source():
-    # Replay the actual pure predicate, independently of the clock,
+    # Replay the actual pure predicates, independently of the clock,
     # transport, SQLite installation or the optional delay setting.
     notes = (FORMAL.parent / "examples/StoreApi/Notes.csxx").read_text(encoding="utf-8")
-    start = notes.index("internal static class BurstGate\n{")
-    end = notes.index("\n}", start) + 2
-    return (FORMAL / "StoreOracle.csxx").read_text(encoding="utf-8") + "\n" + notes[start:end] + "\n"
+    source = (FORMAL / "StoreOracle.csxx").read_text(encoding="utf-8")
+    for name in ("BurstGate", "DrainGate"):
+        start = notes.index(f"internal static class {name}\n{{")
+        end = notes.index("\n}", start) + 2
+        source += "\n" + notes[start:end] + "\n"
+    return source
 
 
 def build(directory, compiler, name):
     env = dict(os.environ, CSXX_ARRAY_BOUNDS="1", CSXX_INLINE="1")
     return run(directory, compiler, "--no-cache", "build", name + ".csxx",
                "--release", "--print-path", env=env).strip()
+
+
+def replay_logs(directory, compiler, cases):
+    # Exercise the same executable as the multicore benchmark without
+    # touching its cache or generating a million-line input.
+    root = FORMAL.parent / "benchmarks/workload-vector"
+    for name in ("Local", "Library"):
+        (directory / name).mkdir()
+        for path in (root / name).iterdir():
+            if path.suffix in (".csxx", ".csxxproj"):
+                shutil.copyfile(path, directory / name / path.name)
+    program = run(directory, compiler, "--no-cache", "build", "Local",
+                  "--release", "--print-path").strip()
+    path = directory / "requests.tsv"
+    for workers, stress in CONFIGURATIONS:
+        env = dict(os.environ, CSXX_WORKERS=workers, CSXX_GC_STRESS=stress)
+        settings = f"Local CSXX_WORKERS={workers} CSXX_GC_STRESS={stress}"
+        for command, expected in cases:
+            n, first, second, mode, wide, size = map(int, command.split()[1:])
+            # Pairs of keys with the same length share the leading bytes.
+            keys = {"r" * (4100 if wide and i == 0 else 6 + i % 9) + f"{i:02}": i
+                    for i in range(18)}
+            routes = list(keys)
+            lines = [f"{routes[i % 18]}\t{'x' if i+1 in (first, second) else '200'}\t11\t5"
+                     for i in range(n)]
+            newline = "\r\n" if mode == 1 else "\n"
+            text = newline.join(lines) + (newline if n and mode != 2 else "")
+            path.write_bytes(text.encode("ascii"))
+            args = [program, str(path), str(size)]
+            if size == 17:
+                args.append("--copy-route")
+            out = subprocess.run(args, cwd=directory, env=env, capture_output=True,
+                                 encoding="utf-8", timeout=30)
+            if out.returncode == 2 and not out.stdout:
+                got = out.stderr.removesuffix("\n")
+            elif out.returncode == 0 and not out.stderr:
+                rows = []
+                for row in out.stdout.splitlines():
+                    route, *fields = row.split("\t")
+                    rows.append((keys[route], fields))
+                got = "ok" + "".join(f" {key}/{'/'.join(fields)}" for key, fields in sorted(rows))
+            else:
+                raise SystemExit(f"{settings} {command} unexpected result {out!r}")
+            if got != expected:
+                raise SystemExit(f"{settings} {command} expected {expected!r}, got {got!r}")
+        print(f"Matched {len(cases)} native observations with {settings}")
 
 
 def check_native(directory, compiler, cases):
@@ -133,14 +187,15 @@ def check_native(directory, compiler, cases):
         if "presplitcoroutine" in function and any(op in function for op in slots):
             raise SystemExit("Coroutine unexpectedly reuses a thread-local address")
     groups = {key: [] for key in NATIVE_ORACLES}
-    groups["gate"] = []
+    groups.update(gate=[], drain=[], log=[])
     managed = []
     for case in cases:
         kind = case[0].split()[0]
         groups.get(kind, managed).append(case)
     replay(directory, program, managed, "end\n")
     (directory / "StoreOracle.csxx").write_text(store_source(), encoding="utf-8")
-    replay(directory, build(directory, compiler, "StoreOracle"), groups["gate"], "end\n")
+    replay(directory, build(directory, compiler, "StoreOracle"), groups["gate"] + groups["drain"], "end\n")
+    replay_logs(directory, compiler, groups["log"])
     libraries = [] if os.name == "nt" else ["-pthread", "-lm"]
     for kind, name in NATIVE_ORACLES.items():
         binary = directory / (name + (".exe" if os.name == "nt" else ""))

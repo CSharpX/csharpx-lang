@@ -1,5 +1,91 @@
 # StoreApi latency under contention
 
+## Testing queue draining in 0.34
+
+One Windows 11 trial on a persistent volume with `csxx 0.33.0-alpha.1`
+compared the default writer (A) with guarded bursts (D) in A-D-D-A
+order. Each arm completed 144,000 scheduled writes at 1,200/s with 32
+clients, 64 slots and four workers. D used fewer commits. All four runs
+exceeded the fixed-arrival limit of 120 queued requests.
+
+| Arm in order | Commits | Scheduled P99.9 (ms) | Dispatch lag P99.9 (ms) | Peak queue |
+| --- | ---: | ---: | ---: | ---: |
+| A | 38,234 | 116.687 | 89.837 | 146 |
+| D | 30,110 | 110.335 | 83.132 | 137 |
+| D | 29,610 | 145.935 | 134.949 | 213 |
+| A | 38,205 | 156.325 | 130.455 | 227 |
+
+At every peak all 32 clients had requests in flight. The table measures
+requests awaiting issue on the client. It cannot isolate writer queue
+length, disk latency or scheduling delay. Percentiles in different
+columns can represent different requests. This single period is
+diagnostic and cannot qualify a default change.
+
+[Policy E](../examples/StoreApi/README.md#experimental-queue-draining)
+tests whether draining existing work sooner can help. A preloaded group
+of 16 needs one channel count inside the transaction in place of 15.
+The usual pre-transaction delay is eligible only for two or three ready
+commands headed by two inserts. The writer also skips it after slow or
+failed transactions. These changes can increase the number of commits.
+They cannot bound the latency of an individual WAL sync.
+
+Use the [paired protocol for E](../benchmarks/store-arrivals/burst-window/README.md#queue-draining)
+on a persistent Windows volume. Keep the default until the fixed-rate
+and mixed CRUD gates, WAL recovery, resource limits and repeat periods
+pass. A short loopback replay checks the harness only.
+
+### First physical comparison of the default and policy E
+
+These diagnostic runs used the 0.34 StoreApi sources and the same
+0.33.0-alpha.1 Windows compiler in both arms. The host ran Windows 11
+Pro for Workstations build 26300 on a Core Ultra X7 358H. The database
+was on NTFS on a YMTC PC411-1TB-D NVMe drive. A loopback client shared
+the host with the server. Each trial used a fresh database, four workers,
+64 slots, 32 clients and 120 seconds of scheduled POST requests. The
+order was A-E-E-A at 1,200/s and E-A-A-E at 400/s. A uses the default.
+All 768,000 offers completed with zero drops. Validation covered the
+schedule, reply IDs, persisted data and the recorded database audit.
+
+| Writes/s | Arm | Scheduled P99 ms | P99.9 ms | Worst pending queue | Commits |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,200 | A | 17.141 | 209.976 | 329 | 78,016 |
+| 1,200 | E | 11.444 | 48.412 | 79 | 78,075 |
+| 400 | A | 14.456 | 133.508 | 55 | 75,411 |
+| 400 | E | 18.127 | 96.310 | 65 | 76,493 |
+
+Percentiles pool individual requests within each arm. Both high-rate E
+runs passed the individual budgets with peaks of 79 and 54. The longest
+traced SQL COMMIT in each of the four high-rate runs took 212.34, 8.96,
+64.07 and 295.97 ms in order. The much shorter worst COMMIT durations
+coincided with the smaller E peaks. These times include scheduling and
+other SQLite work. The runs do not isolate a device improvement.
+
+At 400/s E increased P99 by 25.4%, exceeding the 10% guard. In the
+separate mixed traffic experiment with 12 pairs per client count, write
+P99.9 fell 12.4% at eight clients and 3.3% at 32 clients. GET P99.9
+rose 6.4% at 32 clients. All eight mixed comparisons stayed within the
+guard. The candidate also passed short recovery and persistence checks
+with normal and stress GC. This series alone does not qualify E for
+default use. The [two-period plan](../benchmarks/store-arrivals/paired.md)
+requires separate runs in a prescribed order.
+
+A separate [VFS probe](../benchmarks/store-arrivals/burst-window/README.md#observe-actual-activation)
+recorded four 30-second runs at 1,200/s. The last column sums all WAL
+sync calls within a single COMMIT, then takes the largest such sum.
+Each trial had 20 database sync calls and 40 commits with multiple
+WAL syncs. All 144,000 inserts completed.
+
+| Arm in order | 2 ms timer requests | Commits | WAL sync calls | Largest WAL sum ms |
+| --- | ---: | ---: | ---: | ---: |
+| A | 6 | 9,672 | 9,712 | 72.089 |
+| E | 3 | 9,726 | 9,766 | 16.342 |
+| E | 2 | 9,717 | 9,757 | 77.350 |
+| A | 15 | 9,771 | 9,811 | 12.557 |
+
+Fewer timer requests did not consistently shorten the slowest WAL
+sync interval or reduce the number of syncs. Keep these instrumented
+traces separate from the fixed-rate timing verdict.
+
 ## Testing guarded insert bursts in 0.33
 
 The [optional burst policy](../examples/StoreApi/README.md#experimental-insert-bursts)

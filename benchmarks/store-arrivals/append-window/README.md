@@ -6,7 +6,8 @@ waiting briefly to group inserts reduces commit pressure and how much it
 costs conditional writes.
 
 The same runner can exercise the [0.33 guarded burst policy](../burst-window/README.md)
-with `--burst-window`. Keep its reports separate from B and C.
+with `--burst-window` or [0.34 queue draining](../burst-window/README.md#queue-draining)
+with `--drain-ready`. Keep each policy's reports in a separate directory.
 
 * **A** runs the checkout's normal writer.
 * **B** ([AppendWindow](AppendWindow.csxx), the default trial) can request
@@ -72,8 +73,8 @@ SHA-256 of the staged `examples/StoreApi/Notes.csxx` against these values. Each 
 
 | Policy | SHA-256 |
 | --- | --- |
-| B | `95db0e9eb16586ff6b44ae7c934a6ef1ef80ca1429cb317e922eb6f1499183b1` |
-| C | `42b6aaa7c716f01bb5c305515f87680c4208da2ed0fba1761f3cab30b150ddc4` |
+| B | `fbe709eb12cdb3019a2a7cbb2e37a0c6e88526010986e3f9a6df3ec83f197e24` |
+| C | `e36a90c89bb14d7437100f74c0c4a52c5bc9a1b3d5f0528ed8bc40b72b48d1fe` |
 
 The smoke command runs two short fixed-rate trials and a small eight-client
 comparison. It also works on macOS and Linux. Only a full Windows run

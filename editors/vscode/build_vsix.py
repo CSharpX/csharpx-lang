@@ -19,6 +19,7 @@ FILES = (
     "System.txt",
     "Buffers.txt",
     "Utf8Parser.txt",
+    "BinaryPrimitives.txt",
     "XxHash32.txt",
     "IO.txt",
     "Http.txt",

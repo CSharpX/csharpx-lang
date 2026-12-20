@@ -154,8 +154,32 @@ The experimental policy requires 16 consecutive changed commits of at
 least 3 ms each to enable waiting. Waiting remains eligible with 12 to
 15 slow commits in the rolling window. Dropping below 12 disables it
 until another full slow window. All existing queue, cooldown and saturation
-checks still apply. Choose at most one of `--steady-wait`, `--burst-wait`
-and `--passive-checkpoint`. No switch can shorten a flush already in progress.
+checks still apply. Choose at most one of `--steady-wait`, `--burst-wait`,
+`--drain-ready` and `--passive-checkpoint`. No switch can shorten a flush
+already in progress.
+
+### Experimental queue draining
+
+```sh
+csxx run examples/StoreApi --release -- notes.db 8091 0 64 --drain-ready
+```
+
+This policy limits the usual 2 ms timer to a queue with two or three
+complete commands, including the current one. The first two must be
+inserts. A conditional third command can still wait. A failed transaction,
+a group of at least 12 commands or a measured COMMIT of at least 8 ms
+suppresses this timer for 50 ms after publishing replies. The usual slow
+history and cooldown checks still apply. No new timer is added.
+
+After the first statement succeeds, the sole reader counts complete
+commands in the FIFO. It can process that many without recounting after
+each one. Producers can only append. The writer refreshes the count if it
+exhausts that prefix before reaching 16 commands. It never reserves unseen
+commands or waits for another field inside the transaction. A failure can
+therefore leave the unread suffix for a new transaction. The same savepoint,
+FULL or EXTRA sync, checkpoint and reply rules apply. See the
+[evaluation protocol](../../docs/latency.md#testing-queue-draining-in-034)
+before drawing conclusions about performance.
 
 ### Experimental insert bursts
 

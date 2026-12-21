@@ -9,7 +9,7 @@ internal static class DrainChecks
     {
         for (int fields = -1; fields <= 100; fields++)
         {
-            if (DrainGate.MayWait(true, false, fields) != (fields >= 3 && fields < 9) ||
+            if (DrainGate.MayWait(true, false, fields) != (fields >= 0 && fields < 9) ||
                 DrainGate.MayWait(false, false, fields) || DrainGate.MayWait(true, true, fields))
                 throw new Exception("Wrong wait decision.");
             for (int count = 0; count <= 17; count++)
@@ -24,7 +24,7 @@ internal static class DrainChecks
         Notes.Initialize(anchor);
         int expected = 0;
         // Negative sizes add a conditional miss in the first or second slot.
-        // Only the all-insert groups of two and three may request a timer.
+        // Only the all-insert groups of one to three outside recovery may request a timer.
         foreach (int size in new int[] { 1, 2, 3, -1, -2, 4, 12, 16, 33 })
         {
             int total = size < 0 ? 2 : size;

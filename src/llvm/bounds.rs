@@ -46,7 +46,11 @@ impl Emitter {
                 |ir| {
                     let len = ir.raw_length(owner);
                     ir.line(format_args!("store i32 {len}, ptr %index.tmp"));
-                    let storage = ir.array_storage(owner);
+                    let storage = if element.shareable_element() {
+                        ir.array_storage(owner)
+                    } else {
+                        owner.to_owned()
+                    };
                     let data = ir.payload(&storage);
                     if ir.has_pool && **element == Type::Byte {
                         let state =
@@ -98,7 +102,11 @@ impl Emitter {
                     &valid,
                     &Type::Null,
                     |ir| {
-                        let storage = ir.array_storage(base);
+                        let storage = if target.ty.shareable_element() {
+                            ir.array_storage(base)
+                        } else {
+                            base.to_owned()
+                        };
                         let data = ir.payload(&storage);
                         ir.value(format_args!(
                             "getelementptr {}, ptr {data}, i32 {ix}",

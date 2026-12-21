@@ -9,13 +9,13 @@ def take (count fields : Int32) : Int32 :=
   else if fields / 3 < 16 - count then fields / 3 else 16 - count
 
 def mayWait (append recovering : Bool) (fields : Int32) : Bool :=
-  append && !recovering && fields ≥ 3 && fields < 9
+  append && !recovering && fields ≥ 0 && fields < 9
 
 theorem wait_exact (a r : Bool) (f : Int32) :
-    mayWait a r f ↔ a ∧ ¬r ∧ (f.toInt / 3 = 1 ∨ f.toInt / 3 = 2) := by
+    mayWait a r f ↔ a ∧ ¬r ∧ 0 ≤ f.toInt ∧ f.toInt / 3 ≤ 2 := by
   simp only [mayWait, Bool.and_eq_true, Bool.not_eq_true', Bool.not_eq_true, and_assoc,
     decide_eq_true_eq, Int32.lt_iff_toInt_lt, ge_iff_le, Int32.le_iff_toInt_le,
-    show (3 : Int32).toInt = 3 by decide, show (9 : Int32).toInt = 9 by decide]
+    Int32.toInt_zero, show (9 : Int32).toInt = 9 by decide]
   cases a <;> cases r <;> simp <;> omega
 
 theorem take_exact (c f : Int32) :

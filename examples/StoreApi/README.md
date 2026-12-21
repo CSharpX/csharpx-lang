@@ -164,9 +164,11 @@ already in progress.
 csxx run examples/StoreApi --release -- notes.db 8091 0 64 --drain-ready
 ```
 
-This policy limits the usual 2 ms timer to a queue with two or three
-complete commands, including the current one. The first two must be
-inserts. A conditional third command can still wait. A failed transaction,
+This policy limits the usual 2 ms timer to at most three complete
+commands, including the current one. A single insert still requires a
+recent multi-command commit within 50 ms. The current command and any
+peeked second ID must be inserts. A conditional third command can still
+wait. A failed transaction,
 a group of at least 12 commands or a measured COMMIT of at least 8 ms
 suppresses this timer for 50 ms after publishing replies. The usual slow
 history and cooldown checks still apply. No new timer is added.

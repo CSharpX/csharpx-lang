@@ -81,7 +81,7 @@ def instrument(source):
         WriterProbe.WriterObserveReceipt(result, entered, permitStart, acquired, queued, Stopwatch.GetTimestamp());"""),
         ("""if (window.ShouldWait(commands, results.Length, now) &&
                     (!drainReady || (DrainGate.MayWait(inserts, now < drainUntil, commands.Count) &&
-                        commands.TryPeek(out var nextId) && nextId == null)))
+                        (!commands.TryPeek(out var nextId) || nextId == null))))
                 {""",
          """long waitStart = 0;
                 long waitEnd = 0;

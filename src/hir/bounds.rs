@@ -66,8 +66,15 @@ fn has_loop(s: &Stmt) -> bool {
     }
 }
 
+fn ref_element(t: &Type) -> bool {
+    matches!(
+        t,
+        Type::Class(_) | Type::String | Type::Array(_) | Type::Matrix(_) | Type::Task(_)
+    )
+}
+
 fn vector(t: &Type) -> bool {
-    matches!(t, Type::Array(item) if item.shareable_element())
+    matches!(t, Type::Array(item) if item.shareable_element() || ref_element(item))
 }
 
 pub(crate) fn analyze(function: &mut Function) -> Facts {
@@ -145,7 +152,12 @@ pub(crate) fn analyze(function: &mut Function) -> Facts {
         )
         && roles[..function.param_count]
             .iter()
-            .any(|r| matches!(r, Role::Vector | Role::Span));
+            .enumerate()
+            .any(|(i, r)| {
+                matches!(r, Role::Span)
+                    || (matches!(r, Role::Vector)
+                        && matches!(&function.locals[i], Type::Array(item) if item.shareable_element()))
+            });
     Facts {
         slots: roles,
         small_scanner,

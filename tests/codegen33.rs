@@ -169,3 +169,55 @@ sealed class Log {
     assert!(main.contains("phi %csxx.span"));
     assert!(ir.contains(") cold noinline {"));
 }
+
+#[test]
+fn sync_streams_keep_plain_byte_access_while_async_leases_stay_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Program.csxx"),
+        r#"using System;
+using System.IO;
+byte[] data = [1, 2, 3, 4];
+using var stream = new MemoryStream();
+stream.Write(data, 0, data.Length);
+stream.Position = 0;
+byte[] copy = new byte[4];
+Console.WriteLine(stream.Read(copy, 0, copy.Length));
+Span<byte> view = copy.AsSpan();
+view.Slice(0, 2).CopyTo(view.Slice(2));
+view.Slice(0, 1).Fill(9);
+Console.WriteLine(copy[0] + copy[2] + copy[3]);"#,
+    )
+    .unwrap();
+    let sync = run(dir.path(), true, true, "4\n12\n");
+    assert!(!sync.contains("load atomic i8"));
+    assert!(!sync.contains("call void @csxx_span_move("));
+    assert!(!sync.contains("call void @csxx_span_fill("));
+
+    fs::write(
+        dir.path().join("Program.csxx"),
+        r#"using System;
+using System.IO;
+using System.Threading.Tasks;
+byte[] data = [1, 2, 3, 4];
+using var stream = new MemoryStream();
+await stream.WriteAsync(data, 0, data.Length);
+stream.Position = 0;
+byte[] copy = new byte[4];
+Console.WriteLine(await stream.ReadAsync(copy, 0, copy.Length));
+Helper.Edit(copy);
+Console.WriteLine(copy[0] + copy[2] + copy[3]);
+static class Helper {
+    public static void Edit(byte[] copy) {
+        Span<byte> view = copy.AsSpan();
+        view.Slice(0, 2).CopyTo(view.Slice(2));
+        view.Slice(0, 1).Fill(9);
+    }
+}"#,
+    )
+    .unwrap();
+    let leased = run(dir.path(), true, true, "4\n12\n");
+    assert!(leased.contains("load atomic i8"));
+    assert!(leased.contains("call void @csxx_span_move("));
+    assert!(leased.contains("call void @csxx_span_fill("));
+}

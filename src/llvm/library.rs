@@ -104,10 +104,10 @@ declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i64 @csxx_parse_slice(ptr, i32, i32, i32, i32)
 declare i32 @csxx_string_search(ptr, ptr, i32)
-declare i32 @csxx_byte_range(ptr, ptr, i32, i32, i32)
-declare i32 @csxx_xxh32(ptr, ptr, i32, i32)
-declare i32 @csxx_byte_index(ptr, ptr, i32, i32)
-declare i32 @csxx_byte_equal(ptr, ptr, i32, ptr, ptr, i32)
+declare i32 @csxx_byte_range(ptr nocapture readonly, ptr nocapture readonly, i32, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_xxh32(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_index(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_equal(ptr nocapture readonly, ptr nocapture readonly, i32, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn
 declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
 declare i32 @csxx_try_utf8(ptr, ptr, i32, i32, ptr, ptr)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
@@ -285,7 +285,11 @@ impl Emitter {
     }
 
     fn utf8_range(&mut self, span: &str) -> String {
-        let owner = self.value(format_args!("extractvalue %csxx.span {span}, 0"));
+        let owner = if self.shared_arrays || self.gc.stream_leases {
+            self.value(format_args!("extractvalue %csxx.span {span}, 0"))
+        } else {
+            "null".into()
+        };
         let len = self.value(format_args!("extractvalue %csxx.span {span}, 2"));
         let data = self.span_address(span, None, &Type::Byte);
         format!("ptr {owner}, ptr {data}, i32 {len}")

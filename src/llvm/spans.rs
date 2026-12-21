@@ -231,7 +231,7 @@ impl Emitter {
         self.start(run);
         let from = self.span_address(source, None, &element);
         let to = self.span_address(dest, None, &element);
-        if width == 1 && (self.shared_arrays || !self.stream_classes.is_empty()) {
+        if width == 1 && (self.shared_arrays || self.gc.stream_leases) {
             let src = self.value(format_args!("extractvalue %csxx.span {source}, 0"));
             let dst = self.value(format_args!("extractvalue %csxx.span {dest}, 0"));
             self.line(format_args!(
@@ -280,7 +280,7 @@ impl Emitter {
         } else {
             value.to_owned()
         };
-        if width == 1 && (self.shared_arrays || !self.stream_classes.is_empty()) {
+        if width == 1 && (self.shared_arrays || self.gc.stream_leases) {
             let dst = self.value(format_args!("extractvalue %csxx.span {dest}, 0"));
             let value = self.value(format_args!("zext i8 {byte} to i32"));
             self.line(format_args!(

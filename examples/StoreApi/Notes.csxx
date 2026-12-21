@@ -28,7 +28,7 @@ internal static class DrainGate
     }
 
     internal static bool MayWait(bool append, bool recovering, int fields)
-        => append && !recovering && fields >= 3 && fields < 9;
+        => append && !recovering && fields >= 0 && fields < 9;
 }
 
 // Keep the decision separate from clocks and queue access. Each candidate
@@ -432,7 +432,7 @@ static class Notes
                 bool inserts = id == null;
                 if (window.ShouldWait(commands, results.Length, now) &&
                     (!drainReady || (DrainGate.MayWait(inserts, now < drainUntil, commands.Count) &&
-                        commands.TryPeek(out var nextId) && nextId == null)))
+                        (!commands.TryPeek(out var nextId) || nextId == null))))
                 {
                     bool accepted = true;
                     try { await Task.Delay(2); }

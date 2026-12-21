@@ -57,7 +57,7 @@ impl Emitter {
             }
             ExprKind::Index(..) | ExprKind::Cell(..) => {
                 (self.shared_arrays && e.ty.shareable_element())
-                    || (!self.stream_classes.is_empty() && e.ty == Type::Byte)
+                    || (self.gc.stream_leases && e.ty == Type::Byte)
             }
             ExprKind::Deref(_) => self.shared_references && e.ty.shareable_element(),
             _ => false,

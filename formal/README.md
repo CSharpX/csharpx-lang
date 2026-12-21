@@ -400,7 +400,7 @@ scheduled read has three available fields, even when the original
 observation included a partial command. `same_commands` shows that
 later appends preserve this prefix and remain in the unconsumed suffix.
 This requires a single consumer. `wait_exact` permits the optional
-delay filter only for an append outside recovery with one or two complete
+delay filter only for an append outside recovery with zero to two complete
 queued triples. The filter does not itself authorize a wait.
 `failed_batch` reuses the receipt theorem for a batch sized by this policy.
 

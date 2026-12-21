@@ -316,3 +316,54 @@ static class Probe {
     assert!(ir.contains("call ptr @csxx_index_data("));
     assert!(ir.contains("load atomic i8"));
 }
+
+#[test]
+fn reference_arrays_use_guarded_payloads_without_proxy_checks() {
+    let ir = differential(
+        r#"using System;
+using System.Threading.Tasks;
+Item[] items = [new Item(11), new Item(31)];
+string[] names = ["a", "b"];
+int[] shared = [1];
+Console.WriteLine(await Task.Run(() => Probe.Touch(shared)));
+Console.WriteLine(Probe.Sum(items, names, 1));
+Console.WriteLine(Probe.Sum(null, names, 0));
+Console.WriteLine(Probe.Sum(items, names, 2));
+Console.WriteLine(Probe.Sum(items, names, -1));
+sealed class Item
+{
+    public int Value;
+    public Item(int value) { Value = value; }
+}
+static class Probe
+{
+    public static int Touch(int[] data) => data[0];
+    public static int Sum(Item[] items, string[] names, int index)
+    {
+        int total = 0;
+        try
+        {
+            for (int i = 0; i < items.Length; i++) total += items[i].Value;
+            total += names[index].Length;
+            return total;
+        }
+        catch (NullReferenceException) { return -1; }
+        catch (IndexOutOfRangeException) { return -2; }
+    }
+}
+"#,
+        "1\n43\n-1\n-2\n-2\n",
+    );
+    let sum = ir
+        .split("define internal i32 @csxx.")
+        .skip(1)
+        .find(|body| body.contains("call ptr @csxx_index_data("))
+        .expect("Sum should snapshot its reference arrays");
+    assert_eq!(sum.matches("call ptr @csxx_index_data(").count(), 2);
+    assert!(sum.contains("getelementptr ptr, ptr"));
+    assert!(sum.contains("call ptr @csxx_at("));
+    assert!(
+        !sum.lines()
+            .any(|line| line.contains("getelementptr i8, ptr") && line.ends_with(", i64 64"))
+    );
+}

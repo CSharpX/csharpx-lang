@@ -34,9 +34,9 @@ try
         Console.Error.WriteLine($"Line {line}: {first.Table.Error}");
         return 2;
     }
-    var combined = new Dictionary<string, Totals>();
+    var combined = new Dictionary<string, Totals>(256);
     foreach (var part in parts) part.Table.MergeInto(combined);
-    foreach (var entry in combined) entry.Value.Print(entry.Key);
+    Totals.PrintAll(combined);
     return 0;
 }
 catch (Exception error)
@@ -110,6 +110,7 @@ static class Partitions
                     counts[i] = log.Line - before;
                     if (log.Error != null) break;
                 }
+                log.Finish();
                 return reader;
             });
         }

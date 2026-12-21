@@ -157,7 +157,7 @@ def check(compiler):
                 env = dict(os.environ, CSXX_GC_STRESS=stress, CSXX_WORKERS="1", CSXX_MAX_JOBS=str(jobs))
                 out = subprocess.check_output([exe, *args], cwd=work, env=env, text=True, timeout=120)
                 if mode == "drain":
-                    expected = "\n".join([expected] * 2 + ["full prefix"] * 3)
+                    expected = "\n".join([expected] * 3 + ["full prefix"] * 3)
                 if out.strip() != expected:
                     raise ValueError(f"Expected {expected!r}, got {out!r}")
                 database = work / {"timer": "admit.db", "drain": "drain.db"}.get(mode, "writer.db")

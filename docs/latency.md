@@ -24,9 +24,11 @@ diagnostic and cannot qualify a default change.
 [Policy E](../examples/StoreApi/README.md#experimental-queue-draining)
 tests whether draining existing work sooner can help. A preloaded group
 of 16 needs one channel count inside the transaction in place of 15.
-The usual pre-transaction delay is eligible only for two or three ready
-commands headed by two inserts. The writer also skips it after slow or
-failed transactions. These changes can increase the number of commits.
+The usual pre-transaction delay is eligible only for up to three ready
+commands when the current command and any peeked next ID are inserts; a
+solitary insert still requires an active burst within 50 ms. The writer
+also skips it after slow or failed transactions. These changes can
+increase the number of commits.
 They cannot bound the latency of an individual WAL sync.
 
 Use the [paired protocol for E](../benchmarks/store-arrivals/burst-window/README.md#queue-draining)

@@ -35,8 +35,10 @@ an array's payload directly, even in the task-enabled layout. If an
 array can cross the boundary, generated code still resolves a possible
 proxy and uses atomic loads and stores on shared scalars. These checks
 are independent of thread-local address reuse. Native stream transfers may use
-internal proxies, but they never return them to generated code. Byte pool checks
-and the original GC owner are preserved.
+internal proxies, but they never return them to generated code. Programs
+without worker array parameters or asynchronous stream transfers also keep
+plain byte and reference accesses when using synchronous streams. Byte pool
+checks and the original GC owner are preserved.
 
 ## Checked span slices
 

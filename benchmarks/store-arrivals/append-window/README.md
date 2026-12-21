@@ -73,8 +73,8 @@ SHA-256 of the staged `examples/StoreApi/Notes.csxx` against these values. Each 
 
 | Policy | SHA-256 |
 | --- | --- |
-| B | `fbe709eb12cdb3019a2a7cbb2e37a0c6e88526010986e3f9a6df3ec83f197e24` |
-| C | `e36a90c89bb14d7437100f74c0c4a52c5bc9a1b3d5f0528ed8bc40b72b48d1fe` |
+| B | `23399b51991e0c54dec05189b083877744022db658e6ebc63dcf4e2b6f1b713e` |
+| C | `94a8797ea8cbead8a036bcef3a07af9e15ec58efda55797e6769914496b33cab` |
 
 The smoke command runs two short fixed-rate trials and a small eight-client
 comparison. It also works on macOS and Linux. Only a full Windows run

@@ -11,6 +11,8 @@ public sealed class RequestLog
     public string Error;
     private bool copy;
     private Totals[] recent;
+    private ulong[] recentKeys;
+    private List<Totals> entries;
     private Encoding utf8;
     private Dictionary<string, Totals> text;
     private Dictionary<int, Totals> buckets;
@@ -33,7 +35,29 @@ public sealed class RequestLog
 
     public void CacheShortKeys()
     {
-        if (!copy) recent = new Totals[2048];
+        if (!copy)
+        {
+            recent = new Totals[2048];
+            recentKeys = new ulong[2048 * 2];
+            entries = new List<Totals>(256);
+        }
+    }
+
+    // Release worker-only lookup tables before transferring results across heaps.
+    public void Finish()
+    {
+        recent = null;
+        recentKeys = null;
+        if (!copy && entries != null)
+        {
+            buckets = null;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var row = entries[i];
+                row.Key = null;
+                row.Next = null;
+            }
+        }
     }
 
     // The caller can reuse scratch space for independent line-aligned ranges.
@@ -63,7 +87,8 @@ public sealed class RequestLog
                 {
                     if (block[pending - 1] == 13) throw new FormatException("incomplete CRLF");
                     block[pending] = 10;
-                    Parse(block, pending + 1, recent);
+                    if (!copy && recent != null) ParseCached(block, pending + 1, recent, recentKeys);
+                    else Parse(block, pending + 1);
                 }
                 return;
             }
@@ -77,8 +102,9 @@ public sealed class RequestLog
             }
             else
             {
-                Parse(block, end, recent);
-                for (int i = end; i < filled; i++) block[i - end] = block[i];
+                if (!copy && recent != null) ParseCached(block, end, recent, recentKeys);
+                else Parse(block, end);
+                block.AsSpan(end, filled - end).CopyTo(block);
                 pending = filled - end;
             }
         }
@@ -86,11 +112,10 @@ public sealed class RequestLog
 
     // Every complete region ends in LF. A field scan either consumes its
     // delimiter or rejects the record before moving beyond that sentinel.
-    private void Parse(byte[] block, int end, Totals[] recent)
+    private void Parse(byte[] block, int end)
     {
         int at = 0;
         bool hashRoute = !copy;
-        bool cache = hashRoute && recent != null;
         ReadOnlySpan<byte> input = block.AsSpan(0, end);
         while (at < end)
         {
@@ -100,41 +125,69 @@ public sealed class RequestLog
             if (length < 0 || remaining[length] != 9) throw new FormatException("invalid route");
             if (length == 0) throw new FormatException("empty route");
             var route = remaining.Slice(0, length);
-            // Two words cover all 8..16 bytes, including unaligned keys.
-            // The mixed value chooses a slot only. Never trust a hash hit.
-            bool shortKey = cache && length >= 8 && length <= 16;
-            ulong first = 0;
-            ulong last = 0;
-            int hash = 0;
-            if (shortKey)
-            {
-                first = BinaryPrimitives.ReadUInt64LittleEndian(route);
-                last = BinaryPrimitives.ReadUInt64LittleEndian(route.Slice(length - 8));
-                ulong mix = (first ^ (last * 11400714819323198485UL)) * 14029467366897019727UL;
-                hash = (int)((mix >> 50) ^ (uint)mix);
-            }
-            else if (hashRoute) hash = (int)XxHash32.HashToUInt32(route);
+            int hash = hashRoute ? (int)XxHash32.HashToUInt32(route) : 0;
             at += length + 1;
             int status = Number(input, ref at, 2);
             int bytes = Number(input, ref at, 3);
             int micros = Number(input, ref at, 4);
             Totals totals;
-            if (shortKey)
+            if (copy) totals = ResolveCopy(block, start, length);
+            else
             {
-                int slot = hash & (recent.Length - 1);
+                buckets.TryGetValue(hash, out var first);
+                totals = first;
+                while (totals != null && !route.SequenceEqual(totals.Key)) totals = totals.Next;
+                if (totals == null) totals = Insert(block, start, route, hash, first);
+            }
+            totals.Requests++;
+            if (status >= 500) totals.ServerErrors++;
+            else if (status >= 400) totals.ClientErrors++;
+            totals.Bytes += bytes;
+            totals.Micros += micros;
+            if (micros > totals.PeakMicros) totals.PeakMicros = micros;
+            Line++;
+        }
+    }
+
+    private void ParseCached(byte[] block, int end, Totals[] recent, ulong[] keys)
+    {
+        int at = 0;
+        ReadOnlySpan<byte> input = block.AsSpan(0, end);
+        while (at < end)
+        {
+            int start = at;
+            var remaining = input.Slice(at);
+            int length = remaining.IndexOfAnyInRange((byte)0, (byte)31);
+            if (length < 0 || remaining[length] != 9) throw new FormatException("invalid route");
+            if (length == 0) throw new FormatException("empty route");
+            var route = remaining.Slice(0, length);
+            at += length + 1;
+            int status = Number(input, ref at, 2);
+            int bytes = Number(input, ref at, 3);
+            int micros = Number(input, ref at, 4);
+            // Two words cover all 8..16 bytes, including unaligned keys.
+            // The mixed value chooses a slot only. Never trust a hash hit.
+            Totals totals;
+            if (length >= 8 && length <= 16)
+            {
+                ulong first = BinaryPrimitives.ReadUInt64LittleEndian(route);
+                ulong last = BinaryPrimitives.ReadUInt64LittleEndian(route.Slice(length - 8));
+                ulong mix = (first ^ (last * 11400714819323198485UL)) * 14029467366897019727UL;
+                int slot = (int)((mix >> 50) ^ (uint)mix) & (recent.Length - 1);
+                int pair = slot << 1;
                 totals = recent[slot];
-                if (totals == null || totals.First != first || totals.Last != last ||
-                    totals.Key.Length != length)
+                if (totals == null || totals.KeyLength != length ||
+                    keys[pair] != first || keys[pair + 1] != last)
                 {
                     // The backing dictionary owns the full key and validates
                     // UTF-8 on insertion. Replacement never drops a total.
                     totals = Resolve(block, start, route, (int)XxHash32.HashToUInt32(route));
-                    totals.First = first;
-                    totals.Last = last;
+                    keys[pair] = first;
+                    keys[pair + 1] = last;
                     recent[slot] = totals;
                 }
             }
-            else totals = Resolve(block, start, route, hash);
+            else totals = Resolve(block, start, route, (int)XxHash32.HashToUInt32(route));
             totals.Requests++;
             if (status >= 500) totals.ServerErrors++;
             else if (status >= 400) totals.ClientErrors++;
@@ -171,32 +224,39 @@ public sealed class RequestLog
 
     private Totals Resolve(byte[] block, int start, ReadOnlySpan<byte> routeBytes, int hash)
     {
-        int count = routeBytes.Length;
-        if (copy)
-        {
-            string route = utf8.GetString(block, start, count);
-            if (text.TryGetValue(route, out var existing)) return existing;
-            var created = new Totals();
-            text.Add(route, created);
-            return created;
-        }
-
+        if (copy) return ResolveCopy(block, start, routeBytes.Length);
         // A hash match alone is insufficient. The comparison also proves
         // that a repeated route has already passed strict UTF-8 decoding.
         buckets.TryGetValue(hash, out var first);
         var current = first;
         while (current != null)
         {
-            byte[] key = current.Key;
-            if (routeBytes.SequenceEqual(key)) return current;
+            if (routeBytes.SequenceEqual(current.Key)) return current;
             current = current.Next;
         }
+        return Insert(block, start, routeBytes, hash, first);
+    }
+
+    private Totals ResolveCopy(byte[] block, int start, int count)
+    {
+        string route = utf8.GetString(block, start, count);
+        if (text.TryGetValue(route, out var existing)) return existing;
+        var created = new Totals();
+        text.Add(route, created);
+        return created;
+    }
+
+    private Totals Insert(byte[] block, int start, ReadOnlySpan<byte> routeBytes, int hash, Totals first)
+    {
+        int count = routeBytes.Length;
         var row = new Totals();
         row.Route = utf8.GetString(block, start, count);
         row.Key = new byte[count];
+        row.KeyLength = count;
         routeBytes.CopyTo(row.Key);
         row.Next = first;
         buckets[hash] = row;
+        if (entries != null) entries.Add(row);
         return row;
     }
 
@@ -205,6 +265,15 @@ public sealed class RequestLog
         if (copy)
         {
             foreach (var entry in text) entry.Value.Merge(entry.Key, combined);
+            return;
+        }
+        if (entries != null)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var row = entries[i];
+                row.Merge(row.Route, combined);
+            }
             return;
         }
         foreach (var entry in buckets)
@@ -225,6 +294,15 @@ public sealed class RequestLog
             foreach (var entry in text) entry.Value.Print(entry.Key);
             return;
         }
+        if (entries != null)
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var row = entries[i];
+                row.Print(row.Route);
+            }
+            return;
+        }
         foreach (var entry in buckets)
         {
             var row = entry.Value;
@@ -240,8 +318,7 @@ public sealed class RequestLog
 public sealed class Totals
 {
     public long Requests, ClientErrors, ServerErrors, Bytes, Micros;
-    public int PeakMicros;
-    public ulong First, Last;
+    public int PeakMicros, KeyLength;
     public string Route;
     public byte[] Key;
     public Totals Next;
@@ -258,9 +335,23 @@ public sealed class Totals
         total.PeakMicros = Math.Max(total.PeakMicros, PeakMicros);
     }
 
+    public string Format(string route)
+    {
+        return route + "\t" + Requests + "\t" + ClientErrors + "\t" + ServerErrors +
+               "\t" + Bytes + "\t" + Micros + "\t" + PeakMicros;
+    }
+
     public void Print(string route)
     {
-        Console.WriteLine(route + "\t" + Requests + "\t" + ClientErrors + "\t" + ServerErrors +
-                          "\t" + Bytes + "\t" + Micros + "\t" + PeakMicros);
+        Console.WriteLine(Format(route));
+    }
+
+    public static void PrintAll(Dictionary<string, Totals> combined)
+    {
+        if (combined.Count == 0) return;
+        var lines = new string[combined.Count];
+        int i = 0;
+        foreach (var entry in combined) lines[i++] = entry.Value.Format(entry.Key);
+        Console.WriteLine(string.Join("\n", lines));
     }
 }

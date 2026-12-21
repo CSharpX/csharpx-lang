@@ -34,7 +34,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
                     .any(|t| matches!(t, Type::Array(_) | Type::Matrix(_)))
         });
     ir.shared_references = ir.shared_arrays
-        || !ir.stream_classes.is_empty()
+        || ir.gc.stream_leases
         || program
             .structs
             .iter()
@@ -44,7 +44,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
     ir.task_layout = program.tasks;
     if ir.local_vectors {
         ir.globals
-            .push_str("declare i32 @csxx_private_equal(ptr, ptr, ptr, ptr, i32)\n");
+            .push_str("declare i32 @csxx_private_equal(ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn\n");
     }
     ir.has_pool = program
         .structs
@@ -116,7 +116,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
         {
             ir.read_le = Some(id);
             ir.globals
-                .push_str("declare i64 @csxx_read_u64le(ptr, ptr)\n");
+                .push_str("declare i64 @csxx_read_u64le(ptr nocapture readonly, ptr nocapture readonly) readonly nounwind willreturn\n");
         }
         if let Some(name) = &f.external {
             let args = f.locals.iter().map(ty).collect::<Vec<_>>().join(", ");

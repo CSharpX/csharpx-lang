@@ -1,11 +1,23 @@
 name: Website
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'README.md'
+      - 'examples/**'
+      - 'editors/vscode/README.md'
+      - 'Cargo.toml'
+      - 'tools/site_release.py'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
     inputs:
       run:
-        description: Successful main CI run for the published release at HEAD
-        required: true
+        description: Optional main CI run ID for a published release at HEAD
+        required: false
+        default: ''
         type: string
       homebrew:
         description: Confirmed installation and first run from the published tap
@@ -33,16 +45,28 @@ jobs:
       - name: Verify release, CI and measurement provenance
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_RUN: ${{ inputs.run }}
-          TAP_TESTED: ${{ inputs.homebrew }}
+          CI_RUN: ${{ inputs.run || '' }}
+          TAP_TESTED: ${{ inputs.homebrew || false }}
         run: |
-          flags=()
-          if [[ "$TAP_TESTED" == true ]]; then flags+=(--homebrew); fi
-          python3 tools/site_release.py --run "$CI_RUN" "${flags[@]}" target/site-data
+          if [[ -n "$CI_RUN" ]]; then
+            flags=()
+            if [[ "$TAP_TESTED" == true ]]; then flags+=(--homebrew); fi
+            python3 tools/site_release.py --run "$CI_RUN" "${flags[@]}" target/site-data
+          else
+            python3 tools/site_release.py --public-release --homebrew target/site-data
+          fi
       - name: Build the static site and check internal links
         run: |
-          python3 site/build.py --manifest target/site-data/release.json \
-            --benchmarks target/site-data/benchmarks --output target/site
+          flags=()
+          if [[ -f target/site-data/release.json ]]; then
+            flags+=(--manifest target/site-data/release.json)
+          elif [[ -f target/site-data/public_release.json ]]; then
+            flags+=(--public-manifest target/site-data/public_release.json)
+          fi
+          if [[ -d target/site-data/benchmarks ]]; then
+            flags+=(--benchmarks target/site-data/benchmarks)
+          fi
+          python3 site/build.py "${flags[@]}" --output target/site
       - uses: actions/upload-pages-artifact@v5
         with:
           path: target/site

@@ -132,24 +132,46 @@ SOURCE = snippet("git clone https://github.com/CSharpX/")
 class Preview:
     """A trusted, published manifest from the workflow. No live network lookups."""
 
-    def __init__(self, manifest):
+    def __init__(self, manifest, public_manifest=None):
         self.assets = {}
         self.commit = "main"
+        self.benchmark_commit = "main"
+        self.sdk_version = VERSION
+        self.release_tag = TAG
+        self.release_url = RELEASE
+        self.download_url = DOWNLOAD
+        self.public_fallback = False
         self.compatibility = self.homebrew = False
-        self.published = bool(manifest)
-        if not manifest:
+        self.published = bool(manifest or public_manifest)
+        if not self.published:
             return
-        data = json.loads(read(manifest))
-        if data["version"] != VERSION or not re.fullmatch("[a-f0-9]{40}", data["commit"]):
-            raise ValueError("Manifest must identify the checked-out SDK version and a commit")
-        if type(data["run_id"]) is not int or data["run_id"] < 1:
-            raise ValueError("Invalid CI run ID")
-        self.date = datetime.fromisoformat(data["published_at"].replace("Z", "+00:00")).date()
-        self.run = f'{REPO}/actions/runs/{data["run_id"]}'
-        self.commit = data["commit"]
-        self.compatibility = data.get("compatibility") is True
-        self.homebrew = data.get("homebrew") is True
-        installers = packages.candidate_installers()
+        if manifest:
+            data = json.loads(read(manifest))
+            if data["version"] != VERSION or not re.fullmatch("[a-f0-9]{40}", data["commit"]):
+                raise ValueError("Manifest must identify the checked-out SDK version and a commit")
+            if type(data["run_id"]) is not int or data["run_id"] < 1:
+                raise ValueError("Invalid CI run ID")
+            self.date = datetime.fromisoformat(data["published_at"].replace("Z", "+00:00")).date()
+            self.run = f'{REPO}/actions/runs/{data["run_id"]}'
+            self.commit = data["commit"]
+            self.benchmark_commit = data["commit"]
+            self.compatibility = data.get("compatibility") is True
+            self.homebrew = data.get("homebrew") is True
+            installers = packages.candidate_installers()
+        else:
+            data = json.loads(read(public_manifest))
+            pub = packages.public_version()
+            if data["version"] != pub or not re.fullmatch("[a-f0-9]{40}", data["commit"]):
+                raise ValueError("Public manifest must match the pinned public SDK version and a commit")
+            self.public_fallback = True
+            self.sdk_version = pub
+            self.release_tag = f"v{pub}"
+            self.release_url = f"{REPO}/releases/tag/v{pub}"
+            self.download_url = f"{REPO}/releases/download/v{pub}"
+            self.date = datetime.fromisoformat(data["published_at"].replace("Z", "+00:00")).date()
+            self.benchmark_commit = data["commit"]
+            self.homebrew = data.get("homebrew") is True
+            installers = {name: (ROOT / name).read_bytes() for name in packages.INSTALLERS}
         for asset in data["assets"]:
             name = asset["name"]
             if (not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in self.assets
@@ -167,13 +189,16 @@ class Preview:
         return f"{REPO}/blob/{self.commit}"
 
     def has(self, os):
-        return any(f"csharpx-sdk-{VERSION}-{host}.zip" in self.assets
+        return any(f"csharpx-sdk-{self.sdk_version}-{host}.zip" in self.assets
                    for label, host in HOSTS.items() if label.startswith(os))
 
     def provenance(self):
         if not self.published:
             return "Development snapshot · No verified release manifest supplied."
-        return (f'{link(RELEASE, TAG)} · Published {self.date} · '
+        if self.public_fallback:
+            return (f'Docs track <code>main</code> ({TAG}) · Latest binary SDK: '
+                    f'{link(self.release_url, self.release_tag)} ({self.date})')
+        return (f'{link(self.release_url, self.release_tag)} · Published {self.date} · '
                 f'{link(REPO + "/commit/" + self.commit, self.commit[:10])} · '
                 f'{link(self.run, "Build and CI")}')
 
@@ -208,8 +233,8 @@ def installation(preview):
                 raise ValueError(f"Stale README download for {script}")
             # The source tree still targets the previous public release.
             # Use the script whose digest was checked against this manifest.
-            command = command.replace(public, DOWNLOAD)
-            recipe = code(command) + f'<p>{hint} Run in an empty folder. {link(DOWNLOAD + "/" + script, "Inspect script")}</p>'
+            command = command.replace(public, preview.download_url)
+            recipe = code(command) + f'<p>{hint} Run in an empty folder. {link(preview.download_url + "/" + script, "Inspect script")}</p>'
         else:
             recipe = '<p>Download the matching archive on the <a href="./download/">downloads page</a>.</p>'
         panels.append(f'<article id="{name}"><h4>{label}</h4>{recipe}</article>')
@@ -219,8 +244,12 @@ def installation(preview):
 
 def home(preview, summary):
     platforms, install = installation(preview)
-    version = (f'<a class="version external" href="{RELEASE}">CSharpX {TAG}</a>' if preview.published
-               else f'<span class="version">CSharpX {TAG} · Development</span>')
+    if preview.published and not preview.public_fallback:
+        version = f'<a class="version external" href="{preview.release_url}">CSharpX {TAG}</a>'
+    elif preview.public_fallback:
+        version = f'<a class="version external" href="{preview.release_url}">CSharpX {TAG} · SDK {preview.release_tag}</a>'
+    else:
+        version = f'<span class="version">CSharpX {TAG} · Development</span>'
     return template("index.html", version=version, source=preview.source, platforms=platforms,
                     install=install, quickstart=code(HELLO), greeting=h(OUTPUT), performance=summary)
 
@@ -228,16 +257,17 @@ def home(preview, summary):
 def downloads(preview):
     assets = preview.assets
     cards = []
-    names = {label: f"csharpx-sdk-{VERSION}-{host}.zip" for label, host in HOSTS.items()}
-    extension = json.loads(read(ROOT / "editors/vscode/package.json"))["version"]
+    sdk_ver = preview.sdk_version
+    names = {label: f"csharpx-sdk-{sdk_ver}-{host}.zip" for label, host in HOSTS.items()}
+    extension = sdk_ver.split("-")[0] if preview.public_fallback else json.loads(read(ROOT / "editors/vscode/package.json"))["version"]
     names.update({"VS Code extension": f"csharpx-{extension}.vsix",
-                  "Routing library": f"CSharpX.Routing.{VERSION}.csxxpkg",
+                  "Routing library": f"CSharpX.Routing.{sdk_ver}.csxxpkg",
                   "Unix installer": "install.sh", "PowerShell installer": "install.ps1",
                   "Checksum list": "SHA256SUMS"})
     for label, name in names.items():
         if name in assets:
             item = assets[name]
-            details = (f'<p>{link(DOWNLOAD + "/" + name, name)}</p>'
+            details = (f'<p>{link(preview.download_url + "/" + name, name)}</p>'
                        f'<p>{item["size"]:,} bytes</p><details><summary>SHA-256</summary>'
                        f'<code>{item["sha256"]}</code></details>')
         elif label in HOSTS:
@@ -329,7 +359,7 @@ def guides(preview):
             f'<h3>{link(source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>'
         )
     branch = f'<p class="provenance">{preview.provenance()} · {link(REPO + "/tree/main/docs", "docs/ on main")}</p>'
-    if preview.published:
+    if preview.published and not preview.public_fallback:
         branch += (f'<div class="switch" role="group" aria-label="Documentation links" hidden '
                    f'data-docs="{preview.source}/"><button type="button" aria-pressed="true">{TAG}</button>'
                    f'<button type="button" aria-pressed="false" data-main="{REPO}/blob/main/">View on main</button></div>'
@@ -626,7 +656,7 @@ def validate(files, preview):
             url = urlsplit(ref)
             if url.scheme == "https":
                 if ref.startswith(f"{REPO}/releases/download/"):
-                    asset = ref.removeprefix(DOWNLOAD + "/")
+                    asset = ref.removeprefix(preview.download_url + "/")
                     if asset not in preview.assets:
                         raise ValueError(f"{name} references unverified asset {ref}")
                 continue
@@ -640,10 +670,10 @@ def validate(files, preview):
                 raise ValueError(f"{name} has broken link {ref}")
 
 
-def build(manifest=None, reports=None):
-    preview = Preview(manifest)
+def build(manifest=None, reports=None, public_manifest=None):
+    preview = Preview(manifest, public_manifest)
     files = {name: read(SITE / name) for name in ("compiler.svg", "mark.svg", "style.css", "site.js")}
-    summary, results = benchmarks(reports, files, preview.commit, VERSION)
+    summary, results = benchmarks(reports, files, preview.benchmark_commit, preview.sdk_version)
     pages = {
         "": ("A native systems language with C# syntax", home(preview, summary)),
         "download": ("Download the SDK", downloads(preview)),
@@ -675,10 +705,11 @@ def build(manifest=None, reports=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, help="verified release JSON from the publishing workflow")
+    parser.add_argument("--public-manifest", type=Path, help="verified latest public release JSON for main builds")
     parser.add_argument("--benchmarks", type=Path, help="directory with source.json and measured reports")
     parser.add_argument("--output", type=Path, default=ROOT / "target/site")
     args = parser.parse_args()
-    files = build(args.manifest, args.benchmarks)
+    files = build(args.manifest, args.benchmarks, args.public_manifest)
     if args.output.exists() and any(args.output.iterdir()):
         parser.error("Choose a fresh output directory to avoid publishing stale data")
     for name, content in files.items():

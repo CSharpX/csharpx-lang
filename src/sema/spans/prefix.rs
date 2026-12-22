@@ -32,7 +32,7 @@ pub(in crate::sema) fn outline(
     id: usize,
 ) -> Result<Option<Function>> {
     let method = &def.method;
-    if !method.is_async && !def.class.is_empty() {
+    if !method.is_async && method.name != "<entry>" {
         return Ok(None);
     }
     let items = match &mut f.body {

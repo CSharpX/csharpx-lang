@@ -25,7 +25,7 @@ fn method_label(class: &str, name: &str) -> String {
     let class = owner.as_deref().unwrap_or(class);
     match name {
         "<ctor>" => class.to_owned(),
-        _ if class.is_empty() => name.to_owned(),
+        _ if class.is_empty() || class == ast::TOP_LEVEL_CLASS => name.to_owned(),
         _ if class == crate::stdlib::CHANNEL_FACTORY => {
             format!("{}.{name}", crate::stdlib::CHANNEL)
         }

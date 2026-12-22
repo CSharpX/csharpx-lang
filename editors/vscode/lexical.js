@@ -11,7 +11,7 @@ const typeName = qualified + '(?:' + generic + ')?';
 // Recover at the next declaration if an edit removed a closing parenthesis.
 const recordFields = String.raw`(?:(?!\b(?:namespace|class|struct|interface|enum|record|delegate|var)\s+${identifier})[^();{}])*`;
 const declarations = new RegExp(
-    '[{};]|\\b(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
+    '[{};]|\\b(?:global\\s+)?(using|namespace)\\s+(' + qualified + ')\\s*([;{])|' +
     '(?<![.@\\p{L}\\p{N}_])var\\s*\\(\\s*(' + identifier + '(?:\\s*,\\s*' + identifier +
     ')+)\\s*\\)\\s*(=(?![=>])|in\\b)|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
@@ -291,7 +291,7 @@ function scan(source, offset, allowLiteral = false) {
                 if (owner?.depth === depth) owner = undefined;
                 if (scopes.length > 1 && scope.depth === depth) scopes.pop();
                 depth--;
-            } else if (!method || owner?.depth !== depth) {
+            } else if (!method || (owner ? owner.depth !== depth : depth !== 0)) {
                 // An unbraced using or foreach body ends at this semicolon.
                 if (match.index < offset) {
                     while (locals.at(-1)?.depth > depth &&
@@ -318,7 +318,7 @@ function scan(source, offset, allowLiteral = false) {
         // a new row of type flag?. A nullable return type can precede a
         // method name only at member depth.
         if (type.endsWith('?') && (code[next] === ':' ||
-            (code[next] === '(' && (owner?.depth !== depth || method)))) continue;
+            (code[next] === '(' && ((owner ? owner.depth !== depth : depth !== 0) || method)))) continue;
         const start = match.index + match[0].indexOf(name, modifiers.length + (raw?.length || 0));
         const typeParams = generic ? generic.slice(1, -1).split(',').map(s => s.trim()) : [];
         const symbol = { name, type, namespace: scope.namespace, typeParams, offset: start };
@@ -341,6 +341,14 @@ function scan(source, offset, allowLiteral = false) {
             }
             rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers),
                 abstract: /\babstract\b/.test(modifiers), sealed: /\bsealed\b/.test(modifiers) });
+        } else if (!owner && depth === 0 && !scope.namespace && !method && !constructor && code[next] === '(') {
+            symbol.owner = '';
+            symbol.instance = false;
+            symbol.access = 'private';
+            method = { ...symbol, kind: 'method', dispatch: 'normal',
+                async: /\basync\b/.test(modifiers), external: /\bextern\b/.test(modifiers), params: [] };
+            if (start <= offset) activeMethod = method;
+            rows.push(method);
         } else if (owner?.depth === depth && !method) {
             symbol.owner = owner.name;
             symbol.instance = !/\bstatic\b/.test(modifiers);
@@ -390,7 +398,7 @@ function scan(source, offset, allowLiteral = false) {
         } else {
             // Neither 'item with { ... }' nor 'item is { ... }' declares a local.
             if ((name === 'with' || name === 'is') && code[next] === '{') continue;
-            const parameter = method && owner.depth === depth;
+            const parameter = method && (owner ? owner.depth === depth : depth === 0);
             const mode = /\b(ref|out|params)\b/.exec(modifiers)?.[0];
             if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
             if (!parameter && mode === 'out' && name === '_') continue;

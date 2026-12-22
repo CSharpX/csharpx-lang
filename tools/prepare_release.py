@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import package_managers as packages
+import package_pypi as pypi
 from package_sdk import sdk_document, verify_proof_assets
 
 ROOT = packages.ROOT
@@ -85,7 +86,8 @@ def prepare(inputs, output):
         staging.mkdir()
         files.extend(packages.installers(Path(directory) / "installers"))
         formula, _, local_manifest = packages.generate(inputs, Path(directory) / "packages")
-        files.extend([formula, local_manifest])
+        pypi_files = pypi.generate(inputs, Path(directory) / "pypi")
+        files.extend([formula, local_manifest, *pypi_files])
         checksums = []
         for file in sorted(files, key=lambda path: path.name):
             dest = staging / file.name

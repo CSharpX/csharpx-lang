@@ -46,11 +46,17 @@ pub enum Type {
     Null,
 }
 
+pub const TOP_LEVEL_CLASS: &str = "#top";
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Import {
     pub loc: Loc,
     pub scope: String,
     pub path: String,
+    #[serde(default)]
+    pub global: bool,
+    #[serde(default)]
+    pub implicit: bool,
 }
 
 /// A source unit represents one lexical namespace scope within a file.

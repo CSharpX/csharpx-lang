@@ -17,13 +17,15 @@ mod stdlib;
 mod symbols;
 mod target;
 mod tools;
+mod watch;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use frontend::Snapshot;
-use project::Project;
+use project::{NewOptions, Project};
 use std::{
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
@@ -39,12 +41,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Create a CSharpX console project or a source library.
+    /// Create a CSharpX project from a template (console, classlib, list).
     New {
-        directory: PathBuf,
-        /// Generate a library with a sample test.
+        /// Template short name (console, classlib, list) or project directory.
+        first: Option<String>,
+        /// Target directory when a template short name is provided first.
+        second: Option<PathBuf>,
+        /// Output directory for the generated project (default: current directory or --name).
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+        /// Name for the generated project (default: output directory name).
+        #[arg(short = 'n', long = "name")]
+        name: Option<String>,
+        /// Generate an explicit Program.Main entry point instead of top-level statements.
+        #[arg(long = "use-program-main")]
+        use_program_main: bool,
+        /// Generate a class library with a sample test.
         #[arg(long)]
         lib: bool,
+        /// List available project templates.
+        #[arg(long)]
+        list: bool,
     },
     /// Pack an independent library as a portable source archive.
     Pack {
@@ -54,7 +71,7 @@ enum Action {
         #[arg(long)]
         version: String,
         /// Output directory (default: bin/packages in the library).
-        #[arg(long)]
+        #[arg(short = 'o', long)]
         output: Option<PathBuf>,
     },
     /// Fetch missing packages and verify the pinned dependency graph.
@@ -65,24 +82,25 @@ enum Action {
         #[arg(long)]
         locked: bool,
         /// Package registry index path or HTTPS URL.
-        #[arg(long)]
+        #[arg(short = 's', long, visible_alias = "source")]
         registry: Option<String>,
     },
-    /// Add a local library or an immutable source package.
+    /// Add a package (`csxx add package <ID>`) or local library (`csxx add reference <PATH>`).
     Add {
-        /// A .csxxproj file, .csxxpkg file, HTTPS package URL or registry package ID.
-        reference: String,
+        /// Target (`package`, `reference`, project path, package ID, .csxxpkg, or .csxxproj).
+        #[arg(required = true, num_args = 1..=3)]
+        targets: Vec<String>,
         /// Expected SHA-256, required for direct HTTPS package URLs.
         #[arg(long)]
         sha256: Option<String>,
         /// Semantic version or range when adding a package.
-        #[arg(long)]
+        #[arg(short = 'v', long)]
         version: Option<String>,
         /// Package registry index path or HTTPS URL.
-        #[arg(long)]
+        #[arg(short = 's', long, visible_alias = "source")]
         registry: Option<String>,
         /// Project directory or manifest to edit (default: current directory).
-        #[arg(long)]
+        #[arg(short = 'p', long)]
         project: Option<PathBuf>,
     },
     /// Parse and type-check without invoking LLVM.
@@ -103,8 +121,8 @@ enum Action {
     EmitIr {
         #[command(flatten)]
         input: Input,
-        /// Target architecture triple or alias (e.g. aarch64-unknown-linux-gnu, wasm32-unknown-unknown).
-        #[arg(long)]
+        /// Target architecture triple or RID (e.g. linux-arm64, wasm32-unknown-unknown).
+        #[arg(short = 'r', long, visible_alias = "runtime")]
         target: Option<String>,
     },
     /// Print a C header for the project's scalar native imports.
@@ -117,7 +135,7 @@ enum Action {
         #[arg(long = "struct", value_name = "NAME")]
         name: String,
     },
-    /// Build a native executable for the host. Use --print-path to locate it.
+    /// Build a native executable or cross-target object. Use --print-path to locate it.
     Build {
         #[command(flatten)]
         build: BuildArgs,
@@ -133,6 +151,25 @@ enum Action {
         #[arg(long)]
         json: bool,
     },
+    /// Publish a self-contained native AOT binary (defaults to Release optimizations).
+    Publish {
+        #[command(flatten)]
+        build: BuildArgs,
+        /// Strip symbol table entries from the staged native binary where supported.
+        #[arg(long)]
+        strip: bool,
+        /// Require successful contract proofs before publishing.
+        #[arg(long)]
+        prove: bool,
+        #[command(flatten)]
+        checks: proof::Options,
+        /// Write only the absolute published executable path to stdout.
+        #[arg(long, conflicts_with = "json")]
+        print_path: bool,
+        /// Write the published executable path, output folder, and profile as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run public static bool TestName() methods in a separate executable.
     Test(BuildArgs),
     /// Build, then run the native executable.
@@ -140,6 +177,31 @@ enum Action {
         #[command(flatten)]
         build: BuildArgs,
         /// Arguments to pass to the program after --.
+        #[arg(last = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Watch project sources and automatically re-run `run`, `test`, `check`, or `build`.
+    Watch {
+        /// Optional action (`run`, `test`, `check`, `build`) or project path.
+        first: Option<String>,
+        /// Optional project path when an action (`run`, `test`, `check`, `build`) is given first.
+        second: Option<PathBuf>,
+        /// Project directory or .csxxproj file to watch.
+        #[arg(short = 'p', long)]
+        project: Option<PathBuf>,
+        /// Enable LLVM optimizations (-O2).
+        #[arg(long)]
+        release: bool,
+        /// Build configuration (`Debug` or `Release`).
+        #[arg(short = 'c', long)]
+        configuration: Option<String>,
+        /// Polling interval in milliseconds (default: 250).
+        #[arg(long, default_value_t = 250)]
+        poll_ms: u64,
+        /// Exit after running at most N iterations (useful for CI and scripts).
+        #[arg(long)]
+        max_runs: Option<usize>,
+        /// Arguments forwarded to the executable in `watch` / `watch run` mode after `--`.
         #[arg(last = true)]
         args: Vec<std::ffi::OsString>,
     },
@@ -159,31 +221,97 @@ enum Action {
     },
 }
 
-#[derive(Args)]
-struct Input {
+#[derive(Args, Clone)]
+pub(crate) struct Input {
     /// A .csxx file, .csxxproj, or project directory (default: current).
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
 }
 
-#[derive(Args)]
-struct BuildArgs {
+#[derive(Args, Clone)]
+pub(crate) struct BuildArgs {
     #[command(flatten)]
-    input: Input,
+    pub(crate) input: Input,
+    /// Project directory or .csxxproj file to build/run (alias matching `dotnet --project`).
+    #[arg(long)]
+    pub(crate) project: Option<PathBuf>,
     /// Enable LLVM optimizations (-O2).
     #[arg(long)]
-    release: bool,
-    /// Cross-compile for a target architecture triple or alias (e.g. aarch64-unknown-linux-gnu, wasm32-unknown-unknown).
+    pub(crate) release: bool,
+    /// Build configuration (`Debug` or `Release`).
+    #[arg(short = 'c', long)]
+    pub(crate) configuration: Option<String>,
+    /// Cross-compile for a target architecture triple or RID (e.g. aarch64-unknown-linux-gnu, linux-arm64, wasm32).
     #[arg(long)]
-    target: Option<String>,
+    pub(crate) target: Option<String>,
+    /// Target Runtime Identifier or triple (alias matching `dotnet -r|--runtime`).
+    #[arg(short = 'r', long)]
+    pub(crate) runtime: Option<String>,
     /// Emit a relocatable target object file (.o/.obj) without running the target OS linker.
     #[arg(long)]
-    emit_obj: bool,
+    pub(crate) emit_obj: bool,
+    /// Copy the compiled output artifact(s) into a custom directory.
+    #[arg(short = 'o', long)]
+    pub(crate) output: Option<PathBuf>,
 }
 
 impl Input {
     fn load(&self) -> Result<Project> {
         Project::load(self.path.as_deref())
     }
+}
+
+impl BuildArgs {
+    fn effective_path(&self) -> Result<Option<&Path>> {
+        if self.input.path.is_some() && self.project.is_some() {
+            bail!("specify either a positional project path or --project, not both");
+        }
+        Ok(self.project.as_deref().or(self.input.path.as_deref()))
+    }
+
+    fn effective_release(&self, default_release: bool) -> Result<bool> {
+        if let Some(cfg) = &self.configuration {
+            if cfg.eq_ignore_ascii_case("release") {
+                return Ok(true);
+            }
+            if cfg.eq_ignore_ascii_case("debug") {
+                ensure!(
+                    !self.release,
+                    "--release conflicts with --configuration Debug"
+                );
+                return Ok(false);
+            }
+            bail!("unsupported configuration '{cfg}' (expected Debug or Release)");
+        }
+        Ok(self.release || default_release)
+    }
+
+    fn effective_target(&self) -> Result<Option<target::TargetSpec>> {
+        if self.target.is_some() && self.runtime.is_some() {
+            bail!("specify either --target or --runtime (-r), not both");
+        }
+        self.target
+            .as_deref()
+            .or(self.runtime.as_deref())
+            .map(target::TargetSpec::parse)
+            .transpose()
+    }
+}
+
+fn parse_configuration(release_flag: bool, configuration: Option<&str>) -> Result<bool> {
+    if let Some(cfg) = configuration {
+        if cfg.eq_ignore_ascii_case("release") {
+            return Ok(true);
+        }
+        if cfg.eq_ignore_ascii_case("debug") {
+            ensure!(
+                !release_flag,
+                "--release conflicts with --configuration Debug"
+            );
+            return Ok(false);
+        }
+        bail!("unsupported configuration '{cfg}' (expected Debug or Release)");
+    }
+    Ok(release_flag)
 }
 
 fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Program> {
@@ -193,38 +321,117 @@ fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Progr
     Ok(program)
 }
 
-enum BuildMode {
+pub(crate) enum BuildMode {
     Application,
     Tests,
     Report,
 }
 
-fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) -> Result<PathBuf> {
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn stage_output(
+    built: &Path,
+    destination_dir: &Path,
+    release: bool,
+    strip: bool,
+) -> Result<PathBuf> {
+    fs::create_dir_all(destination_dir)
+        .with_context(|| format!("creating {}", destination_dir.display()))?;
+    let filename = built.file_name().context("missing output file name")?;
+    let staged = destination_dir.join(filename);
+    if built.canonicalize().ok() != staged.canonicalize().ok() {
+        fs::copy(built, &staged)
+            .with_context(|| format!("copying {} to {}", built.display(), staged.display()))?;
+    }
+    if !release
+        && !strip
+        && let Some(parent) = built.parent()
+    {
+        let stem = built
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let pdb = parent.join(format!("{stem}.pdb"));
+        if pdb.is_file() {
+            let dst_pdb = destination_dir.join(format!("{stem}.pdb"));
+            if pdb.canonicalize().ok() != dst_pdb.canonicalize().ok() {
+                let _ = fs::copy(&pdb, dst_pdb);
+            }
+        }
+        let dsym = parent.join(format!("{stem}.dSYM"));
+        if dsym.is_dir() {
+            let dst_dsym = destination_dir.join(format!("{stem}.dSYM"));
+            if dsym.canonicalize().ok() != dst_dsym.canonicalize().ok() {
+                let _ = copy_dir_all(&dsym, &dst_dsym);
+            }
+        }
+    }
+    if strip {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("strip");
+            if cfg!(target_os = "macos") {
+                cmd.arg("-x");
+            }
+            let status = cmd
+                .arg(&staged)
+                .status()
+                .context("invoking `strip` on published executable")?;
+            ensure!(status.success(), "`strip` failed on {}", staged.display());
+        }
+    }
+    Ok(staged)
+}
+
+pub(crate) fn compile(
+    options: BuildArgs,
+    mode: BuildMode,
+    proof: Option<&proof::Options>,
+) -> Result<PathBuf> {
+    compile_with_default_profile(options, mode, proof, false)
+}
+
+fn compile_with_default_profile(
+    options: BuildArgs,
+    mode: BuildMode,
+    proof: Option<&proof::Options>,
+    default_release: bool,
+) -> Result<PathBuf> {
     if proof.is_some() {
         cache::disable();
     }
-    let parsed_target = options
-        .target
-        .as_deref()
-        .map(target::TargetSpec::parse)
-        .transpose()?;
+    let release = options.effective_release(default_release)?;
+    let parsed_target = options.effective_target()?;
+    let input_path = options.effective_path()?.map(Path::to_path_buf);
     let native = tools::BuildOptions {
-        release: options.release,
+        release,
         reserve_stdout: matches!(mode, BuildMode::Report),
         target: parsed_target,
         emit_obj: options.emit_obj,
     };
     let tests = matches!(mode, BuildMode::Tests);
     if tests {
-        anyhow::ensure!(
+        ensure!(
             !options.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
             "`csxx test` executes on the host and cannot be combined with --emit-obj or a non-host --target"
         );
     }
     let mut project = if tests {
-        Project::load_for_check(options.input.path.as_deref())?
+        Project::load_for_check(input_path.as_deref())?
     } else {
-        options.input.load()?
+        Project::load(input_path.as_deref())?
     };
     let mode = if tests {
         project.name.push_str(".tests");
@@ -236,31 +443,178 @@ fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) 
     let native_sources = !project.native_sources.is_empty();
     let product = if let Some(checks) = proof {
         if checks.elf {
-            anyhow::ensure!(
+            ensure!(
                 !options.emit_obj
                     && parsed_target.is_none_or(|t| t.triple == "x86_64-unknown-linux-gnu"),
                 "--prove --elf produces a freestanding Linux x86_64 ELF only"
             );
-            return proof::build_elf(&snapshot, &project, checks, options.release);
+            return proof::build_elf(&snapshot, &project, checks, release);
         }
         proof::gate(
             &snapshot,
             mode,
-            options.release,
+            release,
             native_sources,
             checks,
             parsed_target,
         )?
     } else {
-        snapshot.product_for_target(mode, options.release, native_sources, parsed_target)?
+        snapshot.product_for_target(mode, release, native_sources, parsed_target)?
     };
-    tools::build(
+    let built = tools::build(
         &project,
         &product.ir,
         native,
         product.features,
         product.header.as_deref(),
-    )
+    )?;
+    if let Some(out_dir) = &options.output {
+        stage_output(&built, out_dir, release, false)
+    } else {
+        Ok(built)
+    }
+}
+
+fn print_new_templates() {
+    println!("These templates matched your input:\n");
+    println!(
+        "{:<22} {:<12} {:<10} Tags",
+        "Template Name", "Short Name", "Language"
+    );
+    println!(
+        "{:<22} {:<12} {:<10} --------------",
+        "---------------------", "----------", "--------"
+    );
+    println!(
+        "{:<22} {:<12} {:<10} Common/Console",
+        "Console App", "console", "[C#]"
+    );
+    println!(
+        "{:<22} {:<12} {:<10} Common/Library",
+        "Class Library", "classlib", "[C#]"
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_new(
+    first: Option<String>,
+    second: Option<PathBuf>,
+    output: Option<PathBuf>,
+    name: Option<String>,
+    use_program_main: bool,
+    lib_flag: bool,
+    list_flag: bool,
+) -> Result<()> {
+    if list_flag || first.as_deref() == Some("list") {
+        ensure!(
+            second.is_none()
+                && output.is_none()
+                && name.is_none()
+                && !use_program_main
+                && !lib_flag,
+            "`csxx new list` does not accept template creation options"
+        );
+        print_new_templates();
+        return Ok(());
+    }
+
+    let (library, positional_dir) = match first.as_deref() {
+        Some("console") => {
+            ensure!(!lib_flag, "cannot combine template 'console' with --lib");
+            (false, second)
+        }
+        Some("classlib" | "lib") => (true, second),
+        Some(dir_or_template) => {
+            ensure!(
+                second.is_none(),
+                "unknown template '{dir_or_template}' (supported templates: console, classlib, list)"
+            );
+            (lib_flag, Some(PathBuf::from(dir_or_template)))
+        }
+        None => (lib_flag, None),
+    };
+
+    ensure!(
+        !(positional_dir.is_some() && output.is_some()),
+        "specify either a directory argument or -o/--output, not both"
+    );
+    let directory = output
+        .or(positional_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let created = Project::create_with_options(NewOptions {
+        directory: &directory,
+        name: name.as_deref(),
+        library,
+        use_program_main,
+    })?;
+    let shown = if directory == Path::new(".") {
+        created.display().to_string()
+    } else {
+        directory.display().to_string()
+    };
+    eprintln!("Created {shown}");
+    Ok(())
+}
+
+fn run_add(
+    targets: Vec<String>,
+    project: Option<PathBuf>,
+    sha256: Option<String>,
+    version: Option<String>,
+    registry: Option<String>,
+) -> Result<()> {
+    enum Kind {
+        Auto,
+        Package,
+        Reference,
+    }
+    let (proj_override, kind, reference) = match targets.as_slice() {
+        [single] => {
+            ensure!(
+                !matches!(single.as_str(), "package" | "reference"),
+                "`csxx add {single}` requires a target name or path"
+            );
+            (None, Kind::Auto, single.as_str())
+        }
+        [verb, target] if verb == "package" => (None, Kind::Package, target.as_str()),
+        [verb, target] if verb == "reference" => (None, Kind::Reference, target.as_str()),
+        [proj, verb, target] if verb == "package" => {
+            (Some(PathBuf::from(proj)), Kind::Package, target.as_str())
+        }
+        [proj, verb, target] if verb == "reference" => {
+            (Some(PathBuf::from(proj)), Kind::Reference, target.as_str())
+        }
+        _ => bail!(
+            "expected `csxx add package <ID>`, `csxx add reference <PATH>`, or `csxx add <TARGET>`"
+        ),
+    };
+    ensure!(
+        !(proj_override.is_some() && project.is_some()),
+        "specify the target project either positionally or via --project, not both"
+    );
+    let target_project = project.or(proj_override);
+    let is_ref = match kind {
+        Kind::Reference => true,
+        Kind::Package => false,
+        Kind::Auto => reference.ends_with(".csxxproj") && !reference.contains("://"),
+    };
+    if is_ref {
+        ensure!(
+            sha256.is_none() && version.is_none() && registry.is_none(),
+            "--sha256, --version, and --registry/--source apply to packages only"
+        );
+        Project::add_reference(target_project.as_deref(), Path::new(reference))?;
+    } else {
+        Project::add_package_with_options(
+            target_project.as_deref(),
+            reference,
+            sha256.as_deref(),
+            version.as_deref(),
+            registry.as_deref(),
+        )?;
+    }
+    eprintln!("Added project dependency");
+    Ok(())
 }
 
 fn execute() -> Result<ExitCode> {
@@ -269,13 +623,16 @@ fn execute() -> Result<ExitCode> {
         cache::disable();
     }
     match cli.command {
-        Action::New { directory, lib } => {
-            if lib {
-                Project::create_library(&directory)?;
-            } else {
-                Project::create(&directory)?;
-            }
-            eprintln!("Created {}", directory.display());
+        Action::New {
+            first,
+            second,
+            output,
+            name,
+            use_program_main,
+            lib,
+            list,
+        } => {
+            run_new(first, second, output, name, use_program_main, lib, list)?;
         }
         Action::Pack {
             input,
@@ -296,28 +653,13 @@ fn execute() -> Result<ExitCode> {
             eprintln!("Verified dependencies of {}", project.name);
         }
         Action::Add {
-            reference,
+            targets,
             project,
             sha256,
             version,
             registry,
         } => {
-            if reference.ends_with(".csxxproj") && !reference.contains("://") {
-                anyhow::ensure!(
-                    sha256.is_none() && version.is_none() && registry.is_none(),
-                    "--sha256, --version, and --registry apply to packages only"
-                );
-                Project::add_reference(project.as_deref(), std::path::Path::new(&reference))?;
-            } else {
-                Project::add_package_with_options(
-                    project.as_deref(),
-                    &reference,
-                    sha256.as_deref(),
-                    version.as_deref(),
-                    registry.as_deref(),
-                )?;
-            }
-            eprintln!("Added project dependency");
+            run_add(targets, project, sha256, version, registry)?;
         }
         Action::Symbols(input) => {
             let project = Project::load_for_check(input.path.as_deref())?;
@@ -355,7 +697,7 @@ fn execute() -> Result<ExitCode> {
             let files = Snapshot::load(&project)?.resolve()?;
             // After binding, classes also have payload layouts. Only allow
             // declared, non-generic value types in the isolated probe.
-            anyhow::ensure!(
+            ensure!(
                 files
                     .iter()
                     .flat_map(|file| &file.structs)
@@ -385,20 +727,16 @@ fn execute() -> Result<ExitCode> {
             print_path,
             json,
         } => {
-            anyhow::ensure!(
+            ensure!(
                 prove || !checks.requested(),
                 "proof options on build require --prove"
             );
             checks.normalize();
             let gate = prove.then_some(&checks);
+            let release = build.effective_release(false)?;
+            let target_triple = build.effective_target()?.map(|t| t.triple);
             if print_path || json {
-                let profile = tools::profile(build.release);
-                let target_triple = build
-                    .target
-                    .as_deref()
-                    .map(target::TargetSpec::parse)
-                    .transpose()?
-                    .map(|t| t.triple);
+                let profile = tools::profile(release);
                 let path = compile(build, BuildMode::Report, gate)?;
                 let executable = path
                     .to_str()
@@ -414,7 +752,7 @@ fn execute() -> Result<ExitCode> {
                     }
                     println!("{report}");
                 } else {
-                    anyhow::ensure!(
+                    ensure!(
                         !executable.contains(['\n', '\r']),
                         "executable path contains a line break, use --json instead"
                     );
@@ -425,6 +763,82 @@ fn execute() -> Result<ExitCode> {
                 eprintln!("Built {}", path.display());
             }
         }
+        Action::Publish {
+            mut build,
+            strip,
+            prove,
+            mut checks,
+            print_path,
+            json,
+        } => {
+            ensure!(
+                prove || !checks.requested(),
+                "proof options on publish require --prove"
+            );
+            ensure!(
+                !build.emit_obj,
+                "`csxx publish` produces a deployable binary and cannot be combined with --emit-obj"
+            );
+            checks.normalize();
+            let gate = prove.then_some(&checks);
+            let release = build.effective_release(true)?;
+            let parsed_target = build.effective_target()?;
+            let explicit_out = build.output.take();
+            let input_path = build.effective_path()?.map(Path::to_path_buf);
+            let project_info = Project::load(input_path.as_deref())?;
+            let profile = tools::profile(release);
+            let publish_dir = explicit_out.unwrap_or_else(|| {
+                if let Some(spec) = parsed_target {
+                    project_info
+                        .directory
+                        .join("bin")
+                        .join(spec.triple)
+                        .join(profile)
+                        .join("publish")
+                } else {
+                    project_info
+                        .directory
+                        .join("bin")
+                        .join(profile)
+                        .join("publish")
+                }
+            });
+            let mode = if print_path || json {
+                BuildMode::Report
+            } else {
+                BuildMode::Application
+            };
+            let built = compile_with_default_profile(build, mode, gate, true)?;
+            let can_strip = strip
+                && parsed_target.is_none_or(|t| t.is_host())
+                && !parsed_target.is_some_and(|t| t.is_wasm());
+            let published = stage_output(&built, &publish_dir, release, can_strip)?;
+            if print_path || json {
+                let executable = published
+                    .to_str()
+                    .context("the published path cannot be represented as UTF-8")?;
+                if json {
+                    let mut report = serde_json::json!({
+                        "schema": 1,
+                        "profile": profile,
+                        "output": publish_dir.to_string_lossy(),
+                        "executable": executable,
+                    });
+                    if let Some(spec) = parsed_target {
+                        report["target"] = serde_json::Value::String(spec.triple.to_owned());
+                    }
+                    println!("{report}");
+                } else {
+                    ensure!(
+                        !executable.contains(['\n', '\r']),
+                        "executable path contains a line break, use --json instead"
+                    );
+                    println!("{executable}");
+                }
+            } else {
+                eprintln!("Published {}", published.display());
+            }
+        }
         Action::Test(build) => {
             let status = Command::new(compile(build, BuildMode::Tests, None)?)
                 .status()
@@ -432,12 +846,8 @@ fn execute() -> Result<ExitCode> {
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
         Action::Run { build, args } => {
-            let parsed_target = build
-                .target
-                .as_deref()
-                .map(target::TargetSpec::parse)
-                .transpose()?;
-            anyhow::ensure!(
+            let parsed_target = build.effective_target()?;
+            ensure!(
                 !build.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
                 "`csxx run` executes on the host and cannot be combined with --emit-obj or a non-host --target"
             );
@@ -446,6 +856,41 @@ fn execute() -> Result<ExitCode> {
                 .status()
                 .context("starting executable")?;
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
+        }
+        Action::Watch {
+            first,
+            second,
+            project,
+            release,
+            configuration,
+            poll_ms,
+            max_runs,
+            args,
+        } => {
+            let (kind, pos_path) = match first.as_deref().and_then(watch::WatchKind::parse) {
+                Some(kind) => (kind, second),
+                None => {
+                    ensure!(
+                        second.is_none(),
+                        "unknown watch action '{}' (supported: run, test, check, build)",
+                        first.as_deref().unwrap_or_default()
+                    );
+                    (watch::WatchKind::Run, first.map(PathBuf::from))
+                }
+            };
+            ensure!(
+                !(pos_path.is_some() && project.is_some()),
+                "specify either a positional project path or --project, not both"
+            );
+            let effective_release = parse_configuration(release, configuration.as_deref())?;
+            return watch::run(watch::WatchOptions {
+                kind,
+                path: project.or(pos_path),
+                release: effective_release,
+                args,
+                poll_ms,
+                max_runs,
+            });
         }
         Action::Fmt { input, check } => {
             tools::format(&Project::load_for_check(input.path.as_deref())?, check)?

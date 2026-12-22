@@ -31,7 +31,7 @@ target/debug/csxx run examples/Hello --release
 ```
 
 `check` isolates parsing and type checking. `emit-ir` prints the unoptimized
-LLVM IR before Clang runs. Both runs should print `Hello, CSharpX!`. Compare
+LLVM IR before Clang runs. Both runs should print `Hello, World!`. Compare
 the executables in `examples/Hello/bin/{Debug,Release}` if the result changes
 with optimization. For compiler panics, rerun with `RUST_BACKTRACE=1`.
 

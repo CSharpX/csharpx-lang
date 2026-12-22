@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "csharpx"
+version = "0.34.0a1"
+description = "Direct-to-LLVM native AOT compiler and SDK for the CSharpX systems language (csxx CLI)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "CSharpX Contributors" }]
+keywords = ["csharpx", "csharp", "compiler", "llvm", "aot", "systems-programming"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: C#",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Compilers",
+]
+
+[project.urls]
+Homepage = "https://csharpx.org"
+Documentation = "https://csharpx.org/guides/"
+Downloads = "https://csharpx.org/download/"
+Repository = "https://github.com/CSharpX/csharpx-lang"
+Issues = "https://github.com/CSharpX/csharpx-lang/issues"
+
+[project.scripts]
+csxx = "csharpx.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["csharpx*"]
+
+[tool.setuptools.package-data]
+csharpx = ["sdk/**/*"]

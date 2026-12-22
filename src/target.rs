@@ -101,9 +101,9 @@ impl TargetSpec {
             }
             "windows-x64" | "win-x64" | "x86_64-w64-mingw32" => "x86_64-pc-windows-msvc",
             "windows-arm64" | "win-arm64" | "aarch64-w64-mingw32" => "aarch64-pc-windows-msvc",
-            "wasm" | "wasm32" => "wasm32-unknown-unknown",
-            "wasi" | "wasm32-wasi" => "wasm32-wasip1",
-            "ios" | "ios-arm64" | "arm64-apple-ios" => "aarch64-apple-ios",
+            "wasm" | "wasm32" | "browser-wasm" => "wasm32-unknown-unknown",
+            "wasi" | "wasm32-wasi" | "wasi-wasm" => "wasm32-wasip1",
+            "ios" | "ios-arm64" | "iossimulator-arm64" | "arm64-apple-ios" => "aarch64-apple-ios",
             "android" | "android-arm64" | "aarch64-linux-android28" | "aarch64-linux-android24" => {
                 "aarch64-linux-android"
             }

@@ -1462,7 +1462,10 @@ mod tests {
             ("int[,,] values = new int[2,3,4];", "rank one and two"),
             (r#"var msg = $"value {1:C2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
-            ("int Sum() => 1;", "local functions"),
+            (
+                "class C { void Run() { int Sum() => 1; } }",
+                "local functions",
+            ),
             ("await foreach (var n in xs) {}", "await foreach"),
         ] {
             let error = read(source).unwrap_err().to_string();
@@ -1471,6 +1474,7 @@ mod tests {
                 "{source}: {error}"
             );
         }
+        read("int Sum() => 1;").unwrap();
     }
 
     #[test]

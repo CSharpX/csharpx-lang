@@ -61,13 +61,24 @@ impl Reader<'_> {
                     if !flags.is_static
                         && matches!(
                             kind,
-                            "class_declaration" | "method_declaration" | "property_declaration"
+                            "class_declaration"
+                                | "method_declaration"
+                                | "property_declaration"
+                                | "local_function_statement"
                         ) =>
                 {
                     flags.is_static = true
                 }
-                "async" if kind == "method_declaration" && !flags.is_async => flags.is_async = true,
-                "extern" if kind == "method_declaration" && !flags.external => {
+                "async"
+                    if matches!(kind, "method_declaration" | "local_function_statement")
+                        && !flags.is_async =>
+                {
+                    flags.is_async = true
+                }
+                "extern"
+                    if matches!(kind, "method_declaration" | "local_function_statement")
+                        && !flags.external =>
+                {
                     flags.external = true
                 }
                 "unsafe"
@@ -77,6 +88,7 @@ impl Reader<'_> {
                             "class_declaration"
                                 | "struct_declaration"
                                 | "method_declaration"
+                                | "local_function_statement"
                                 | "constructor_declaration"
                                 | "field_declaration"
                         ) =>
@@ -117,8 +129,12 @@ impl Reader<'_> {
                 {
                     flags.required = true
                 }
-                "public" if access.is_none() => access = Some(Access::Public),
-                "internal" if access.is_none() => access = Some(Access::Internal),
+                "public" if access.is_none() && kind != "local_function_statement" => {
+                    access = Some(Access::Public)
+                }
+                "internal" if access.is_none() && kind != "local_function_statement" => {
+                    access = Some(Access::Internal)
+                }
                 "private" | "protected"
                     if access.is_none()
                         && !matches!(
@@ -127,6 +143,7 @@ impl Reader<'_> {
                                 | "struct_declaration"
                                 | "interface_declaration"
                                 | "record_declaration"
+                                | "local_function_statement"
                         ) =>
                 {
                     access = Some(if word == "protected" {
@@ -1285,6 +1302,13 @@ impl Reader<'_> {
             params,
             body,
         })
+    }
+
+    pub(super) fn top_level_function(&self, node: Node, using_interop: bool) -> Result<Method> {
+        let mut method = self.method(node, "", using_interop, false, false)?;
+        method.instance = false;
+        method.access = Access::Internal;
+        Ok(method)
     }
 }
 #[cfg(test)]

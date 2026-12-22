@@ -67,8 +67,10 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         );
         namespaces.extend(ancestors(&file.namespace).map(str::to_owned));
         for c in &mut file.classes {
-            c.name = qualify(&file.namespace, &c.name);
-            types.insert(c.name.clone());
+            if !c.name.is_empty() {
+                c.name = qualify(&file.namespace, &c.name);
+                types.insert(c.name.clone());
+            }
         }
         for s in &mut file.structs {
             s.name = qualify(&file.namespace, &s.name);
@@ -95,6 +97,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         for (name, loc) in file
             .classes
             .iter()
+            .filter(|c| !c.name.is_empty())
             .map(|c| (&c.name, &c.loc))
             .chain(file.structs.iter().map(|s| (&s.name, &s.loc)))
         {
@@ -120,7 +123,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
                     import.path
                 );
             };
-            if path == "System.Linq" {
+            if path == "System.Linq" && !import.implicit {
                 required.insert(stdlib::LINQ.into());
             }
             import.path = path;
@@ -144,6 +147,164 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     Ok(())
 }
 
+fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match &expr.kind {
+        E::OutVar(_, name) | E::Capture(_, name, _) if !name.starts_with('#') && name != "_" => {
+            out.insert(name.clone());
+            if let E::Capture(_, _, inner) = &expr.kind {
+                collect_top_locals_expr(inner, out);
+            }
+        }
+        E::Capture(_, _, inner)
+        | E::Cast(_, inner)
+        | E::Position(inner, ..)
+        | E::ByRef(inner, _)
+        | E::Group(inner)
+        | E::Unary(_, inner)
+        | E::Increment(inner, ..)
+        | E::Present(_, inner)
+        | E::Member(inner, _) => collect_top_locals_expr(inner, out),
+        E::Pattern(_, a, b)
+        | E::Binary(_, a, b)
+        | E::Assign(a, _, b)
+        | E::Index(a, b)
+        | E::Bind(_, a, b, _)
+        | E::Guard(_, a, b) => {
+            collect_top_locals_expr(a, out);
+            collect_top_locals_expr(b, out);
+        }
+        E::Cell(a, b, c) | E::Choice(a, b, c) => {
+            collect_top_locals_expr(a, out);
+            collect_top_locals_expr(b, out);
+            collect_top_locals_expr(c, out);
+        }
+        E::Property(path, body, _) => {
+            for (_, m) in path {
+                collect_top_locals_expr(m, out);
+            }
+            collect_top_locals_expr(body, out);
+        }
+        E::Switch(arms, other) => {
+            for (t, v) in arms {
+                collect_top_locals_expr(t, out);
+                collect_top_locals_expr(v, out);
+            }
+            collect_top_locals_expr(other, out);
+        }
+        E::StackAlloc(_, count) => collect_top_locals_expr(count, out),
+        E::NewArray(_, size, values) => {
+            if let Some(n) = size {
+                collect_top_locals_expr(n, out);
+            }
+            for v in values {
+                collect_top_locals_expr(v, out);
+            }
+        }
+        E::NewMatrix(_, rows, cols, values) => {
+            collect_top_locals_expr(rows, out);
+            collect_top_locals_expr(cols, out);
+            for v in values {
+                collect_top_locals_expr(v, out);
+            }
+        }
+        E::Invoke(recv, _, args) | E::GenericInvoke(recv, _, _, args) => {
+            collect_top_locals_expr(recv, out);
+            for a in args {
+                collect_top_locals_expr(a, out);
+            }
+        }
+        E::Call(_, args) | E::GenericCall(_, _, args) => {
+            for a in args {
+                collect_top_locals_expr(a, out);
+            }
+        }
+        E::With(base, fields) => {
+            collect_top_locals_expr(base, out);
+            for (_, v) in fields {
+                collect_top_locals_expr(v, out);
+            }
+        }
+        E::CollectionInit(base, elements) => {
+            collect_top_locals_expr(base, out);
+            for a in elements.entries.iter().flatten() {
+                collect_top_locals_expr(a, out);
+            }
+        }
+        E::NewInstance(_, args, fields) => {
+            for a in args {
+                collect_top_locals_expr(a, out);
+            }
+            for (_, v) in fields {
+                collect_top_locals_expr(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            S::Block(inner) => collect_top_locals(inner, out),
+            S::Local(_, name, val) | S::Using(_, name, val, _) => {
+                out.insert(name.clone());
+                collect_top_locals_expr(val, out);
+            }
+            S::Uninitialized(_, name) => {
+                out.insert(name.clone());
+            }
+            S::ForEach(_, name, val, body) => {
+                out.insert(name.clone());
+                collect_top_locals_expr(val, out);
+                collect_top_locals(std::slice::from_ref(body), out);
+            }
+            S::For(init, test, step, body) => {
+                if let Some(s) = init {
+                    collect_top_locals(std::slice::from_ref(s), out);
+                }
+                for e in test.iter().chain(step.iter()) {
+                    collect_top_locals_expr(e, out);
+                }
+                collect_top_locals(std::slice::from_ref(body), out);
+            }
+            S::If(cond, yes, no) => {
+                collect_top_locals_expr(cond, out);
+                collect_top_locals(std::slice::from_ref(yes), out);
+                if let Some(n) = no {
+                    collect_top_locals(std::slice::from_ref(n), out);
+                }
+            }
+            S::While(cond, body) | S::Do(cond, body) => {
+                collect_top_locals_expr(cond, out);
+                collect_top_locals(std::slice::from_ref(body), out);
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                collect_top_locals(std::slice::from_ref(body), out);
+                for c in catches {
+                    if let Some(name) = &c.name {
+                        out.insert(name.clone());
+                    }
+                    collect_top_locals(std::slice::from_ref(&c.body), out);
+                }
+                if let Some(f) = finally {
+                    collect_top_locals(std::slice::from_ref(f), out);
+                }
+            }
+            S::Unsafe(body) | S::Overflow(_, body) => {
+                collect_top_locals(std::slice::from_ref(body), out);
+            }
+            S::Expr(e) | S::Return(Some(e)) | S::Throw(Some(e)) => {
+                collect_top_locals_expr(e, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
@@ -151,6 +312,16 @@ fn resolve_file(
     value_types: &HashSet<String>,
     enums: &HashMap<String, Type>,
 ) -> Result<()> {
+    let mut top_locals = HashSet::from(["args".to_owned()]);
+    if !file.top_level.is_empty() {
+        collect_top_locals(&file.top_level, &mut top_locals);
+    }
+    let top_methods: HashSet<String> = file
+        .classes
+        .iter()
+        .filter(|c| c.name == ast::TOP_LEVEL_CLASS)
+        .flat_map(|c| c.methods.iter().map(|m| m.name.clone()))
+        .collect();
     let mut resolver = Resolver {
         required,
         types,
@@ -162,6 +333,7 @@ fn resolve_file(
         method_params: &[],
         struct_params: HashSet::new(),
         values: vec![ValueScope::new(["args".to_owned()])],
+        top_fn_context: None,
     };
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
@@ -248,12 +420,18 @@ fn resolve_file(
             resolver
                 .values
                 .push(ValueScope::new(method.params.iter().map(|p| p.2.clone())));
+            resolver.top_fn_context = (class.name == ast::TOP_LEVEL_CLASS).then_some((
+                &method.name,
+                &top_locals,
+                &top_methods,
+            ));
             if let Some(args) = &mut method.base_args {
                 for arg in args {
                     resolver.expr(arg)?;
                 }
             }
             resolver.stmt(&mut method.body)?;
+            resolver.top_fn_context = None;
             resolver.method_params = &[];
             resolver.values.pop();
         }
@@ -290,6 +468,7 @@ struct Resolver<'a> {
     method_params: &'a [String],
     struct_params: HashSet<String>,
     values: Vec<ValueScope>,
+    top_fn_context: Option<(&'a str, &'a HashSet<String>, &'a HashSet<String>)>,
 }
 
 impl Resolver<'_> {
@@ -346,22 +525,28 @@ impl Resolver<'_> {
             if name.contains('.') {
                 continue;
             }
-            let mut found = None;
+            let mut explicit_found = None;
+            let mut implicit_found = None;
             for import in self.imports.iter().filter(|i| i.scope == scope) {
                 let candidate = qualify(&import.path, name);
                 if self.types.contains(&candidate) {
-                    if let Some(other) = &found
+                    let slot = if import.implicit {
+                        &mut implicit_found
+                    } else {
+                        &mut explicit_found
+                    };
+                    if let Some(other) = slot.as_ref()
                         && other != &candidate
                     {
                         bail!(
                             "{loc}: error CSXX2016: '{name}' is ambiguous between '{other}' and '{candidate}'"
                         );
                     }
-                    found = Some(candidate);
+                    *slot = Some(candidate);
                 }
             }
-            if found.is_some() {
-                return Ok(found);
+            if let Some(found) = explicit_found.or(implicit_found) {
+                return Ok(Some(found));
             }
         }
         Ok(None)
@@ -895,7 +1080,12 @@ impl Resolver<'_> {
                 }
             }
             E::TypeName(ty) => self.ty(loc, ty)?,
-            E::GenericInvoke(base, _, parameters, args) => {
+            E::GenericInvoke(base, method, parameters, args) => {
+                if self.imports.iter().any(|i| i.path == "System.Linq")
+                    && crate::functional::is_linq_method(method)
+                {
+                    self.required.insert(stdlib::LINQ.into());
+                }
                 self.expr(base)?;
                 for ty in parameters {
                     self.ty(loc, ty)?;
@@ -905,6 +1095,11 @@ impl Resolver<'_> {
                 }
             }
             E::Invoke(receiver, method, args) => {
+                if self.imports.iter().any(|i| i.path == "System.Linq")
+                    && crate::functional::is_linq_method(method)
+                {
+                    self.required.insert(stdlib::LINQ.into());
+                }
                 if let Some(q) = self.span_extension(method) {
                     e.qualifier = Some(q);
                 }
@@ -935,6 +1130,11 @@ impl Resolver<'_> {
                 }
             }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
+                if name == "System.Linq.Enumerable.Pair"
+                    && self.imports.iter().any(|i| i.path == "System.Linq")
+                {
+                    self.required.insert(stdlib::LINQ.into());
+                }
                 if let Some((owner, method)) = ast::call_parts(name) {
                     if let Some((ty, "UTF8")) = owner.rsplit_once('.')
                         && !generic
@@ -1138,6 +1338,18 @@ impl Resolver<'_> {
                 }
             }
             E::Name(name) if name == "_" => self.remember_underscore(loc),
+            E::Name(name) => {
+                if let Some((fn_name, top_locals, top_methods)) = self.top_fn_context
+                    && !self.values.iter().any(|scope| scope.names.contains(name))
+                    && !top_methods.contains(name)
+                    && top_locals.contains(name)
+                    && self.lookup(loc, name)?.is_none()
+                {
+                    bail!(
+                        "{loc}: error CSXX1002: top-level function '{fn_name}' cannot capture top-level variable '{name}'; pass it as a parameter"
+                    );
+                }
+            }
             E::This
             | E::Base
             | E::Integer(_)
@@ -1145,8 +1357,7 @@ impl Resolver<'_> {
             | E::Decimal(_)
             | E::Null
             | E::Bool(_)
-            | E::String(_)
-            | E::Name(_) => {}
+            | E::String(_) => {}
         }
         Ok(())
     }

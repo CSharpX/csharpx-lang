@@ -14,11 +14,11 @@ Use the fully qualified formula name from the
 
 ```sh
 brew install csharpx/tap/csharpx
-csxx new HelloWorld
+csxx new console -o HelloWorld
 csxx run HelloWorld
 ```
 
-The last command prints `Hello, CSharpX!`. Use a writable directory.
+The last command prints `Hello, World!`. Use a writable directory.
 The formula installs the whole SDK in `$(brew --prefix csharpx)/libexec`
 and exposes `csxx` on Homebrew's normal path.
 
@@ -53,7 +53,33 @@ registers `csxx`. The manifest requests `LLVM.LLVM` 15+ from the WinGet
 source. Install the Visual Studio C++ Build Tools with the Windows SDK
 separately. Open a new x64 developer terminal and run `csxx doctor`.
 If necessary, set `$env:CSXX_CLANG` to the full path of `clang.exe`.
-Then run `csxx new HelloWorld` and `csxx run HelloWorld`.
+Then run `csxx new console -o HelloWorld` and `csxx run HelloWorld`.
+
+## Python (`pip`, `pipx`, and `uv`)
+
+`tools/package_pypi.py` packages the four verified platform SDK archives as
+self-contained PEP 427 binary wheels (`.whl`) alongside a PEP 625 source
+distribution (`.tar.gz`). Each platform wheel bundles the verified `csxx`
+compiler binary and exposes the `csxx` console script entry point:
+
+- `csharpx-<pep440>-py3-none-macosx_11_0_arm64.whl` (Apple Silicon macOS)
+- `csharpx-<pep440>-py3-none-macosx_10_15_x86_64.whl` (Intel macOS)
+- `csharpx-<pep440>-py3-none-manylinux_2_35_x86_64.whl` (Linux x86-64)
+- `csharpx-<pep440>-py3-none-win_amd64.whl` (Windows x86-64)
+
+Install a wheel directly from a GitHub Release URL with `pip` or `uv tool`,
+or publish the staged wheels and sdist to PyPI with `twine upload`:
+
+```sh
+python3 -m pip install csharpx-<pep440>-py3-none-<platform>.whl
+# or isolated CLI environment via uv:
+uv tool install --from csharpx-<pep440>-py3-none-<platform>.whl csharpx
+```
+
+When installed from the `.tar.gz` source distribution on a supported host,
+the `csxx` launcher downloads `SHA256SUMS` and the matching GitHub Release
+SDK archive over HTTPS, verifies the SHA-256 digest before extraction, and
+caches the SDK under `~/.csharpx/pypi-<version>` (or `%LOCALAPPDATA%\CSharpX`).
 
 ## Release checks
 

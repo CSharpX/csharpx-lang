@@ -156,8 +156,13 @@ pub fn check(
             } else {
                 Void
             };
+            let top_class = if file.classes.iter().any(|c| c.name == ast::TOP_LEVEL_CLASS) {
+                ast::TOP_LEVEL_CLASS.into()
+            } else {
+                String::new()
+            };
             definitions.push(Definition {
-                class: Default::default(),
+                class: top_class,
                 using_system: file.using_system,
                 using_io: file.using_io,
                 method: Method {
@@ -498,8 +503,12 @@ impl<'a> Checker<'a> {
         if let Some(prefix) = prefix {
             body = Stmt::Block(vec![Stmt::Located(method.loc.line, Box::new(prefix)), body]);
         }
-        let name = if def.class.is_empty() {
-            "Program.Main".to_owned()
+        let name = if def.class.is_empty() || def.class == ast::TOP_LEVEL_CLASS {
+            if method.name == "<entry>" {
+                "Program.Main".to_owned()
+            } else {
+                format!("Program.{}", method.name)
+            }
         } else {
             format!("{}.{}", def.class, method.name)
         };
@@ -680,7 +689,8 @@ impl<'a> Checker<'a> {
                         ast::Disposal::Sync => ("using", crate::stdlib::DISPOSABLE),
                         ast::Disposal::Async => {
                             ensure!(
-                                self.definition.method.is_async || self.definition.class.is_empty(),
+                                self.definition.method.is_async
+                                    || self.definition.method.name == "<entry>",
                                 "{loc}: error CSXX2024: await using requires an async method or top-level statements"
                             );
                             ("await using", crate::stdlib::ASYNC_DISPOSABLE)
@@ -1293,7 +1303,7 @@ impl<'a> Checker<'a> {
             }
             A::Unary(op, arg) if op == "await" => {
                 ensure!(
-                    self.definition.method.is_async || self.definition.class.is_empty(),
+                    self.definition.method.is_async || self.definition.method.name == "<entry>",
                     "{loc}: error CSXX2024: await requires an async method or top-level statements"
                 );
                 tasks::await_task(loc, self.expr(arg)?)
@@ -1690,7 +1700,7 @@ impl<'a> Checker<'a> {
         ensure!(
             self.find(first).is_none()
                 && !self.scopes.iter().any(|s| s.declared.contains(first))
-                && !(class.is_empty() && first == "args"),
+                && !(self.definition.method.name == "<entry>" && first == "args"),
             "{loc}: error CSXX2008: '{first}' refers to a local variable"
         );
         ensure!(

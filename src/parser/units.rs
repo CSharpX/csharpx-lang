@@ -1,6 +1,6 @@
 //! Separate namespace scopes while preserving the imports visible at each declaration.
 use super::{Reader, named, parts};
-use crate::ast::{File, Import, Type};
+use crate::ast::{Class, File, Import, Method, Stmt, StmtKind, Type};
 use anyhow::{Result, bail, ensure};
 use tree_sitter::Node;
 
@@ -59,27 +59,54 @@ impl Reader<'_> {
         };
         let mut declarations = false;
         let mut file_scoped = false;
+        let mut saw_local_using = false;
+        let mut top_functions: Vec<Method> = vec![];
         for node in named(root) {
             match node.kind() {
                 "using_directive" => {
                     ensure!(
-                        !declarations && file.top_level.is_empty(),
+                        !declarations && file.top_level.is_empty() && top_functions.is_empty(),
                         "{}: error CSXX1003: using directives must come first",
                         self.loc(node)
                     );
-                    let path = match parts(node).as_slice() {
-                        [_, id, _] => self.callee(*id)?,
+                    let (global, path) = match parts(node).as_slice() {
+                        [kw, id, semi] if kw.kind() == "using" && semi.kind() == ";" => {
+                            saw_local_using = true;
+                            (false, self.callee(*id)?)
+                        }
+                        [g, kw, id, semi]
+                            if self.text(*g) == "global"
+                                && kw.kind() == "using"
+                                && semi.kind() == ";" =>
+                        {
+                            ensure!(
+                                file.namespace.is_empty(),
+                                "{}: error CSXX1003: global using directives cannot appear inside a namespace",
+                                self.loc(node)
+                            );
+                            ensure!(
+                                !saw_local_using,
+                                "{}: error CSXX1003: global using directives must precede non-global using directives",
+                                self.loc(node)
+                            );
+                            (true, self.callee(*id)?)
+                        }
                         _ => return Err(self.unsupported(node)),
                     };
                     file.imports.push(Import {
                         loc: self.loc(node),
                         scope: file.namespace.clone(),
                         path,
+                        global,
+                        implicit: false,
                     });
                 }
                 "file_scoped_namespace_declaration" => {
                     ensure!(
-                        file.namespace.is_empty() && !declarations && file.top_level.is_empty(),
+                        file.namespace.is_empty()
+                            && !declarations
+                            && file.top_level.is_empty()
+                            && top_functions.is_empty(),
                         "{}: error CSXX1003: a file-scoped namespace must precede all declarations",
                         self.loc(node)
                     );
@@ -106,13 +133,26 @@ impl Reader<'_> {
                     )?;
                     declarations = true;
                 }
-                "global_statement" => {
+                "global_statement" | "local_function_statement" => {
                     ensure!(
                         file.namespace.is_empty() && !declarations,
                         "{}: error CSXX1003: top-level statements must precede type and namespace declarations",
                         self.loc(node)
                     );
-                    self.push_statement(self.only_child(node)?, &mut file.top_level)?;
+                    let child = if node.kind() == "global_statement" {
+                        self.only_child(node)?
+                    } else {
+                        node
+                    };
+                    if child.kind() == "local_function_statement" {
+                        let interop = file
+                            .imports
+                            .iter()
+                            .any(|i| i.path == "System.Runtime.InteropServices");
+                        top_functions.push(self.top_level_function(child, interop)?);
+                    } else {
+                        self.push_statement(child, &mut file.top_level)?;
+                    }
                 }
                 "delegate_declaration" => {
                     file.classes.push(self.delegate(node)?);
@@ -144,6 +184,29 @@ impl Reader<'_> {
                 }
                 _ => bail!("{}", self.unsupported(node)),
             }
+        }
+        if !top_functions.is_empty() {
+            if file.top_level.is_empty() {
+                file.top_level.push(Stmt {
+                    loc: top_functions[0].loc.clone(),
+                    kind: StmtKind::Empty,
+                });
+            }
+            file.classes.push(Class {
+                delegate: false,
+                record: false,
+                loc: top_functions[0].loc.clone(),
+                name: crate::ast::TOP_LEVEL_CLASS.into(),
+                type_params: vec![],
+                rules: vec![],
+                static_class: true,
+                abstract_class: false,
+                sealed: false,
+                interface: false,
+                interfaces: vec![],
+                fields: vec![],
+                methods: top_functions,
+            });
         }
         file.top_level = super::using::scope(file.top_level)?;
         file.using_system = file.imports.iter().any(|i| i.path == "System");

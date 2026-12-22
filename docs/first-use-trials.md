@@ -12,7 +12,7 @@ development builds.
 ## First run
 
 Start a timer when the participant opens the site. Stop at the first
-successful `Hello, CSharpX!`. Record download time and time spent
+successful `Hello, World!`. Record download time and time spent
 installing native dependencies separately. Keep the full elapsed time,
 including false starts. Record assistance and abandoned attempts.
 

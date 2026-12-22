@@ -30,15 +30,7 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
     Ok(call(at, adapter, vec![item.clone()], vec![value]))
 }
 
-pub(super) fn extension(ty: &Type, method: &str) -> bool {
-    if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
-        return false;
-    }
-    if matches!(parts(ty), Some((stdlib::LIST | stdlib::HASH_SET, _)))
-        && matches!(method, "ToArray" | "Contains")
-    {
-        return false;
-    }
+pub(crate) fn is_linq_method(method: &str) -> bool {
     matches!(
         method,
         "Where"
@@ -106,6 +98,18 @@ pub(super) fn extension(ty: &Type, method: &str) -> bool {
             | "OrderByDescending"
             | "Aggregate"
     )
+}
+
+pub(super) fn extension(ty: &Type, method: &str) -> bool {
+    if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
+        return false;
+    }
+    if matches!(parts(ty), Some((stdlib::LIST | stdlib::HASH_SET, _)))
+        && matches!(method, "ToArray" | "Contains")
+    {
+        return false;
+    }
+    is_linq_method(method)
 }
 
 fn call(at: &Loc, method: &str, params: Vec<Type>, args: Vec<Expr>) -> Expr {

@@ -15,6 +15,7 @@ mod multicast;
 mod types;
 mod uses;
 mod workers;
+pub(crate) use linq::is_linq_method;
 pub(crate) use types::substitute;
 use types::*;
 use uses::{Captures, Uses};
@@ -207,6 +208,11 @@ pub fn lower(files: &mut [File]) -> Result<()> {
         let linq = file.imports.iter().any(|i| i.path == "System.Linq");
         let mut generated = vec![];
         if !file.top_level.is_empty() {
+            let top_owner = if file.classes.iter().any(|c| c.name == TOP_LEVEL_CLASS) {
+                TOP_LEVEL_CLASS
+            } else {
+                ""
+            };
             let mut body = Stmt {
                 loc: file.loc.clone(),
                 kind: S::Block(std::mem::take(&mut file.top_level)),
@@ -215,7 +221,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 catalog: &catalog,
                 generated: &mut generated,
                 serial: &mut serial,
-                owner: "",
+                owner: top_owner,
                 type_params: &[],
                 linq,
                 in_lambda: false,

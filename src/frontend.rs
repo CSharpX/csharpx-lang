@@ -18,13 +18,20 @@ pub struct Source<'a> {
     pub path: &'a Path,
     pub text: String,
     own: bool,
+    implicit_usings: bool,
+    owner_id: usize,
     stamp: Stamp,
 }
 
 type Units = Vec<ast::File>;
 type Stamp = [u8; 32];
 
-fn read<'a>(paths: &'a [PathBuf], owned: &HashSet<&PathBuf>) -> Result<Vec<Source<'a>>> {
+fn read<'a>(
+    paths: &'a [PathBuf],
+    owned: &HashSet<&PathBuf>,
+    implicit: &HashSet<PathBuf>,
+    owners: &HashMap<PathBuf, usize>,
+) -> Result<Vec<Source<'a>>> {
     paths
         .iter()
         .map(|path| {
@@ -40,6 +47,8 @@ fn read<'a>(paths: &'a [PathBuf], owned: &HashSet<&PathBuf>) -> Result<Vec<Sourc
                 text,
                 stamp,
                 own: owned.contains(path),
+                implicit_usings: implicit.contains(path),
+                owner_id: owners.get(path).copied().unwrap_or(0),
             })
         })
         .collect()
@@ -87,16 +96,18 @@ impl<'a> Snapshot<'a> {
     pub fn load(project: &'a Project) -> Result<Self> {
         cache::measured("sources", || {
             let owned: HashSet<_> = project.own_files.iter().collect();
+            let implicit = &project.implicit_usings_files;
+            let owners = &project.file_owners;
             let paths = &project.files;
             let sources = if paths.len() < 128 {
-                read(paths, &owned)?
+                read(paths, &owned, implicit, owners)?
             } else {
                 // Bound parallel I/O. Join in discovery order so scheduling
                 // never determines source positions or diagnostic priority.
                 thread::scope(|scope| -> Result<Vec<_>> {
                     let workers: Vec<_> = paths
                         .chunks(paths.len().div_ceil(4))
-                        .map(|part| scope.spawn(|| read(part, &owned)))
+                        .map(|part| scope.spawn(|| read(part, &owned, implicit, owners)))
                         .collect();
                     let mut sources = Vec::with_capacity(paths.len());
                     for worker in workers {
@@ -105,9 +116,11 @@ impl<'a> Snapshot<'a> {
                     Ok(sources)
                 })?
             };
-            let mut graph = Vec::with_capacity(33 * sources.len());
+            let mut graph = Vec::with_capacity(42 * sources.len());
             for source in &sources {
                 graph.push(u8::from(source.own));
+                graph.push(u8::from(source.implicit_usings));
+                graph.extend_from_slice(&(source.owner_id as u64).to_le_bytes());
                 graph.extend_from_slice(&source.stamp);
             }
             let options = [
@@ -172,9 +185,11 @@ impl<'a> Snapshot<'a> {
     }
 
     pub fn resolve(&self) -> Result<Vec<ast::File>> {
-        let mut files = Vec::new();
+        let mut parsed = Vec::with_capacity(self.sources.len());
+        let mut globals_by_owner: HashMap<usize, Vec<ast::Import>> = HashMap::new();
         for (source, units) in self.sources.iter().zip(self.trees()) {
-            for file in units? {
+            let units = units?;
+            for file in &units {
                 if !source.own
                     && (!file.top_level.is_empty()
                         || file.classes.iter().any(|c| {
@@ -187,6 +202,55 @@ impl<'a> Snapshot<'a> {
                         file.loc
                     );
                 }
+                for import in file.imports.iter().filter(|i| i.global) {
+                    let entry = globals_by_owner.entry(source.owner_id).or_default();
+                    if !entry.iter().any(|existing| existing.path == import.path) {
+                        entry.push(import.clone());
+                    }
+                }
+            }
+            parsed.push((source, units));
+        }
+        let mut files = Vec::new();
+        for (source, units) in parsed {
+            let shared_globals = globals_by_owner.get(&source.owner_id);
+            for mut file in units {
+                if let Some(globals) = shared_globals {
+                    for g in globals {
+                        if !file
+                            .imports
+                            .iter()
+                            .any(|i| i.scope.is_empty() && i.path == g.path)
+                        {
+                            file.imports.push(ast::Import {
+                                loc: g.loc.clone(),
+                                scope: String::new(),
+                                path: g.path.clone(),
+                                global: true,
+                                implicit: false,
+                            });
+                        }
+                    }
+                }
+                if source.implicit_usings {
+                    for &ns in crate::project::IMPLICIT_USINGS {
+                        if !file
+                            .imports
+                            .iter()
+                            .any(|i| i.scope.is_empty() && i.path == ns)
+                        {
+                            file.imports.push(ast::Import {
+                                loc: file.loc.clone(),
+                                scope: String::new(),
+                                path: ns.to_owned(),
+                                global: true,
+                                implicit: true,
+                            });
+                        }
+                    }
+                }
+                file.using_system = file.imports.iter().any(|i| i.path == "System");
+                file.using_io = file.imports.iter().any(|i| i.path == "System.IO");
                 files.push(file);
             }
         }

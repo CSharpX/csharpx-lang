@@ -3741,3 +3741,49 @@ test('stdio LSP supports references, prepareRename, cross-file rename and live u
     server.stdin.end(frame(undefined, 'exit'));
     assert.deepEqual(await exit, [0, null]);
 });
+
+test('implicit usings, global using and top-level helper functions resolve in editor', async t => {
+    if (!process.env.CSXX_TEST_COMPILER) return t.skip('Set CSXX_TEST_COMPILER to test implicit usings');
+    const compiler = path.resolve(process.env.CSXX_TEST_COMPILER);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'csharpx-implicit-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    await fs.writeFile(path.join(dir, 'App.csxxproj'), `<Project Sdk="CSharpX.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <LangVersion>14.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>\n`);
+    await fs.writeFile(path.join(dir, 'Globals.csxx'), 'global using System.Text.Json;\n');
+    const source = [
+        'int[] nums = [1, 2, 3];',
+        'var items = new List<int>();',
+        'var doc = JsonDocument.Parse("{}");',
+        'Console.WriteLine(Add(nums.Where(x => x > 1).Sum(), 10));',
+        'int Add(int left, int right) => left + right;',
+        ''
+    ].join('\n');
+    const file = path.join(dir, 'Program.csxx');
+    await fs.writeFile(file, source);
+    const editor = new Editor(() => {});
+    t.after(() => editor.dispose());
+    const doc = new Snapshot(file, source, 1);
+    editor.update(doc);
+    const project = { root: dir, compiler };
+
+    const listHover = await editor.lookup(doc, source.indexOf('List<int>') + 2, 'hover', project);
+    assert.equal(listHover, 'List<int>()');
+
+    const jsonHover = await editor.lookup(doc, source.indexOf('JsonDocument') + 2, 'hover', project);
+    assert.match(jsonHover, /System\.Text\.Json\.JsonDocument/);
+
+    const whereHover = await editor.lookup(doc, source.indexOf('Where') + 2, 'hover', project);
+    assert.match(whereHover, /Where/);
+
+    const addHover = await editor.lookup(doc, source.indexOf('Add(') + 1, 'hover', project);
+    assert.equal(addHover, 'int Add(int left, int right)');
+
+    const completions = await editor.lookup(doc, source.indexOf('Console.') + 'Console.'.length, 'completion', project);
+    assert.ok(completions.some(item => item.label === 'WriteLine'));
+});

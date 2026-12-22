@@ -122,7 +122,7 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 
 ```
 {command} doctor
-{command} new HelloWorld
+{command} new console -o HelloWorld
 {command} run HelloWorld
 {command} run examples/Primes --release
 {command} run examples/StockLedger --release
@@ -132,7 +132,7 @@ Windows. On Ubuntu install `libsqlite3-dev`.
 {command} run examples/BatchTotals --release
 ```
 
-The first two samples print `Hello, CSharpX!` and `78498`. To run `csxx`
+The first two samples print `Hello, World!` and `78498`. To run `csxx`
 from another directory, add the extracted `bin` directory to PATH. On Unix,
 if your extractor dropped executable permissions, run `chmod +x bin/csxx`.
 

@@ -7,18 +7,21 @@ Publisher: CSharpX
 PublisherUrl: https://github.com/CSharpX
 PublisherSupportUrl: $repository/issues
 PackageName: CSharpX SDK
-PackageUrl: $repository
+PackageUrl: https://csharpx.org
 License: MIT
 LicenseUrl: $repository/blob/v$version/LICENSE
-ShortDescription: Native compiler and project tools for the CSharpX language.
+ShortDescription: Direct-to-LLVM native AOT compiler and SDK for the CSharpX language.
 Description: |-
-  CSharpX compiles C#-style source to LLVM IR and native applications.
-  Building a program requires Clang, the Visual Studio C++ Build Tools
-  and the Windows SDK. Run csxx doctor in a developer terminal.
+  CSharpX compiles C# 14 source files (.csxx) directly to LLVM IR and self-contained native executables without a CLR or JIT.
+  Includes the .NET-familiar csxx CLI (new, build, run, test, publish, watch, add package, restore, prove, doctor), cross-compilation support, and Z3/Lean contract verification.
+  Native Windows builds use Clang with Visual Studio C++ Build Tools and the Windows SDK. Run csxx doctor in a developer terminal.
 Moniker: csharpx
 Tags:
+- aot
 - compiler
+- csharp
 - csharpx
+- dotnet
 - llvm
 - sdk
 ReleaseNotesUrl: $repository/releases/tag/v$version

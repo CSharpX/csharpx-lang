@@ -1,6 +1,6 @@
 class Csharpx < Formula
   desc "Native compiler and SDK for the CSharpX language"
-  homepage "$repository"
+  homepage "https://csharpx.org"
   version "$version"
   license "MIT"
 
@@ -34,7 +34,7 @@ class Csharpx < Formula
 
   test do
     assert_equal "csxx #{version}", shell_output("#{bin}/csxx --version").strip
-    system bin/"csxx", "new", "HelloWorld"
-    assert_equal "Hello, CSharpX!", shell_output("#{bin}/csxx run HelloWorld").strip
+    system bin/"csxx", "new", "console", "-o", "HelloWorld"
+    assert_equal "Hello, World!", shell_output("#{bin}/csxx run HelloWorld").strip
   end
 end

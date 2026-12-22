@@ -5,10 +5,12 @@ from hashlib import sha256
 from pathlib import Path
 import shutil
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
 import package_managers as packages
+import package_pypi as pypi
 
 
 def require(value, message):
@@ -66,6 +68,41 @@ def verify(assets, output, schemas):
     if shutil.which("ruby"):
         subprocess.run(["ruby", "-c", str(formula)], check=True, timeout=30)
     verify_winget(assets / packages.sdk_name("windows"), manifests, bundle, schemas)
+    verify_pypi(assets, output / "pypi")
+
+
+def verify_pypi(assets, output):
+    built = pypi.generate(assets, output)
+    py_ver = packages.pep440_version()
+    require(len(built) == len(packages.TARGETS) + 1, "Expected four wheels and one sdist")
+    for key in packages.TARGETS:
+        whl = output / packages.wheel_name(key)
+        require(whl.is_file(), f"Missing wheel {whl.name}")
+        exe = "csxx.exe" if key == "windows" else "csxx"
+        sdk_zip = assets / packages.sdk_name(key)
+        with ZipFile(sdk_zip) as src:
+            expected_bin = src.read(f"{sdk_zip.stem}/bin/{exe}")
+        with ZipFile(whl) as zf:
+            require(zf.testzip() is None, f"Corrupt wheel {whl}")
+            bundled_member = f"csharpx/sdk/bin/{exe}"
+            require(zf.read(bundled_member) == expected_bin, f"Wheel binary mismatch in {whl.name}")
+            if key != "windows":
+                require(bool((zf.getinfo(bundled_member).external_attr >> 16) & 0o111),
+                        f"Missing execute bit in {whl.name}")
+            dist = f"csharpx-{py_ver}.dist-info"
+            wheel_meta = zf.read(f"{dist}/WHEEL").decode("utf-8")
+            require(f"Tag: py3-none-{packages.WHEEL_TAGS[key]}\n" in wheel_meta,
+                    f"Unexpected wheel tag in {whl.name}")
+            entry_pts = zf.read(f"{dist}/entry_points.txt").decode("utf-8")
+            require("csxx = csharpx.cli:main" in entry_pts, f"Missing csxx entry point in {whl.name}")
+            record = zf.read(f"{dist}/RECORD").decode("utf-8").strip().splitlines()
+            require(record[-1] == f"{dist}/RECORD,,", f"Invalid RECORD trailer in {whl.name}")
+    sdist = output / packages.sdist_name()
+    require(sdist.is_file(), f"Missing sdist {sdist.name}")
+    with tarfile.open(sdist, "r:gz") as tf:
+        names = set(tf.getnames())
+        for expected in ("pyproject.toml", "PKG-INFO", "csharpx/__init__.py", "csharpx/cli.py"):
+            require(f"csharpx-{py_ver}/{expected}" in names, f"Missing {expected} in {sdist.name}")
 
 
 def check_installers(folder):

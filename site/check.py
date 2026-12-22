@@ -179,8 +179,8 @@ def programs(folder, compiler, home):
         return subprocess.check_output([compiler, *args], text=True, cwd=folder, timeout=90)
 
     # Never execute arbitrary commands extracted from the website.
-    assert build.HELLO == "csxx new HelloWorld\ncsxx run HelloWorld"
-    csxx("new", "HelloWorld")
+    assert build.HELLO == "csxx new console -o HelloWorld\ncsxx run HelloWorld"
+    csxx("new", "console", "-o", "HelloWorld")
     assert csxx("run", "HelloWorld") == build.OUTPUT + "\n"
     project = folder / "HelloWorld"
     program = project / "Program.csxx"

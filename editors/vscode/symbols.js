@@ -1,9 +1,48 @@
 'use strict';
 
 const path = require('node:path');
-const { readFile } = require('node:fs/promises');
+const { readFile, readdir } = require('node:fs/promises');
 const execute = require('node:util').promisify(require('node:child_process').execFile);
-const { targetFor, keyOf, canonicalKey } = require('./checks');
+const { targetFor, keyOf, canonicalKey, contains } = require('./checks');
+const { maskSource } = require('./lexical');
+
+const standardImplicitUsings = [
+    'System', 'System.Collections.Generic', 'System.IO', 'System.Linq',
+    'System.Net.Http', 'System.Threading', 'System.Threading.Tasks'
+];
+const globalUsingPattern = /\bglobal\s+using\s+([@\p{L}_][\p{L}\p{N}_@.]*)\s*;/gu;
+
+async function collectProjectImports(target, documents) {
+    if (!target.endsWith('.csxxproj')) return [];
+    const imports = new Set();
+    const targetKey = keyOf(target);
+    let xml;
+    for (const doc of documents.values()) {
+        if (keyOf(doc.file) === targetKey) { xml = doc.text; break; }
+    }
+    if (xml === undefined) xml = await readFile(target, 'utf8').catch(() => '');
+    if (/<ImplicitUsings>\s*(?:enable|true)\s*<\/ImplicitUsings>/i.test(xml)) {
+        for (const ns of standardImplicitUsings) imports.add(ns);
+    }
+    const projectDir = path.dirname(target);
+    const seen = new Set();
+    for (const doc of documents.values()) {
+        if (!doc.file.endsWith('.csxx') || !contains(projectDir, doc.file)) continue;
+        seen.add(keyOf(doc.file));
+        const masked = maskSource(doc.text);
+        if (masked) for (const m of masked.matchAll(globalUsingPattern)) imports.add(m[1]);
+    }
+    const entries = await readdir(projectDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith('.csxx')) continue;
+        const full = path.join(projectDir, entry.name);
+        if (seen.has(keyOf(full))) continue;
+        const text = await readFile(full, 'utf8').catch(() => '');
+        const masked = maskSource(text);
+        if (masked) for (const m of masked.matchAll(globalUsingPattern)) imports.add(m[1]);
+    }
+    return [...imports];
+}
 
 async function query(target, compiler, signal) {
     const { stdout } = await execute(compiler, ['symbols', target], {
@@ -57,15 +96,18 @@ class ProjectSymbols {
                 if (!entry.files.has(key)) key = await canonicalKey(doc);
                 if (key !== active && entry.files.has(key)) overlays.set(key, doc.declarations());
             }
+            const implicitImports = await collectProjectImports(target, documents);
+            const implicitKey = implicitImports.join(',');
             const view = entry.view;
-            if (view?.active === active && view.overlays.size === overlays.size &&
+            if (view?.active === active && view.implicitKey === implicitKey && view.overlays.size === overlays.size &&
                 [...overlays].every(([key, rows]) => view.overlays.get(key) === rows)) return view.rows;
             const rows = entry.rows.filter(row => {
                 const key = keyOf(row.file);
                 return key !== active && !overlays.has(key);
             });
             for (const declarations of overlays.values()) rows.push(...declarations);
-            entry.view = { active, overlays, rows };
+            if (implicitImports.length) rows.implicitImports = implicitImports;
+            entry.view = { active, implicitKey, overlays, rows };
             return rows;
         } catch {
             // Missing compiler, unsupported command, or incomplete manifest.

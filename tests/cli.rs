@@ -30,7 +30,7 @@ fn new_check_emit_build_and_run() -> std::io::Result<()> {
     let binary = app
         .join("bin/Debug/Hello World")
         .with_extension(env::consts::EXE_EXTENSION);
-    let hello = b"Hello, CSharpX!\n";
+    let hello = b"Hello, World!\n";
     assert_eq!(Command::new(binary).output()?.stdout, hello);
     let release = success(&app, &["run", "--release"]);
     assert_eq!(release.stdout, hello);
@@ -388,5 +388,207 @@ fn json_escapes_line_breaks_that_cannot_fit_in_a_path_record() -> std::io::Resul
     let failed = csxx(&folder, &["build", "Hello", "--release", "--print-path"]).output()?;
     assert!(!failed.status.success() && failed.stdout.is_empty());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("--json"));
+    Ok(())
+}
+
+#[test]
+fn dotnet_style_new_templates_implicit_usings_global_usings_and_top_level_functions()
+-> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+
+    // 1. `csxx new list`
+    let list = success(root, &["new", "list"]);
+    let list_text = String::from_utf8_lossy(&list.stdout);
+    assert!(list_text.contains("console") && list_text.contains("classlib"));
+
+    // 2. `csxx new console` in current directory -> exact C# `Console.WriteLine("Hello, World!");`
+    let in_place = root.join("InPlaceApp");
+    fs::create_dir(&in_place)?;
+    success(&in_place, &["new", "console"]);
+    assert_eq!(
+        fs::read_to_string(in_place.join("Program.csxx"))?,
+        "Console.WriteLine(\"Hello, World!\");\n"
+    );
+    assert!(!csxx(&in_place, &[]).output()?.status.success());
+    assert_eq!(success(&in_place, &["run"]).stdout, b"Hello, World!\n");
+
+    // 3. `csxx new console --use-program-main -o MainApp -n Custom.Cli`
+    success(
+        root,
+        &[
+            "new",
+            "console",
+            "--use-program-main",
+            "-o",
+            "MainApp",
+            "-n",
+            "Custom.Cli",
+        ],
+    );
+    let main_src = fs::read_to_string(root.join("MainApp/Program.csxx"))?;
+    assert!(main_src.contains("namespace Custom_Cli;"));
+    assert!(main_src.contains("static void Main(string[] args)"));
+    assert!(main_src.contains("Console.WriteLine(\"Hello, World!\");"));
+    assert_eq!(
+        success(root, &["run", "--project", "MainApp", "-c", "Release"]).stdout,
+        b"Hello, World!\n"
+    );
+
+    // 4. `<ImplicitUsings>`, `global using`, and top-level helper functions (sync, static, async, generic, LINQ)
+    fs::write(
+        in_place.join("Globals.csxx"),
+        "global using System.Text;\n\npublic record Banner(string Text);\n",
+    )?;
+    fs::write(
+        in_place.join("Program.csxx"),
+        r#"int[] items = [1, 2, 3, 4];
+int sum = items.Where(IsEven).Select(Double).Sum();
+var sb = new StringBuilder();
+sb.Append(Identity(new Banner("Top")).Text);
+sb.Append(':');
+sb.Append(await ComputeAsync(sum));
+Console.WriteLine(sb.ToString());
+
+bool IsEven(int n) => n % 2 == 0;
+static int Double(int n) => n * 2;
+T Identity<T>(T value) => value;
+async Task<int> ComputeAsync(int baseVal)
+{
+    await Task.Delay(1);
+    return baseVal + 30;
+}
+"#,
+    )?;
+    assert_eq!(success(&in_place, &["run"]).stdout, b"Top:42\n");
+
+    // 5. Top-level function capturing a top-level variable produces a clear diagnostic.
+    fs::write(
+        in_place.join("Program.csxx"),
+        "int factor = 3;\nConsole.WriteLine(Scale(7));\nint Scale(int x) => x * factor;\n",
+    )?;
+    let bad = csxx(&in_place, &["check"]).output()?;
+    assert!(!bad.status.success());
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        err.contains("cannot capture top-level variable 'factor'"),
+        "{err}"
+    );
+    Ok(())
+}
+
+#[test]
+fn dotnet_style_add_publish_and_watch_commands() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+
+    // 1. `csxx new classlib -o CalcKit` + `csxx add CalcApp reference CalcKit/CalcKit.csxxproj`
+    success(root, &["new", "classlib", "-o", "CalcKit"]);
+    success(root, &["new", "console", "-o", "CalcApp"]);
+    success(
+        root,
+        &["add", "CalcApp", "reference", "CalcKit/CalcKit.csxxproj"],
+    );
+    fs::write(
+        root.join("CalcApp/Program.csxx"),
+        "Console.WriteLine(CalcKitLibrary.Add(20, 22));\n",
+    )?;
+
+    // 2. `csxx pack` + `csxx add package`
+    success(
+        root,
+        &["pack", "CalcKit", "--version", "1.0.0", "-o", "pkgs"],
+    );
+    success(root, &["new", "console", "-o", "PkgConsumer"]);
+    success(
+        &root.join("PkgConsumer"),
+        &["add", "package", "../pkgs/CalcKit.1.0.0.csxxpkg"],
+    );
+    fs::write(
+        root.join("PkgConsumer/Program.csxx"),
+        "Console.WriteLine(CalcKitLibrary.Add(40, 2));\n",
+    )?;
+    assert_eq!(
+        success(root, &["run", "--project", "PkgConsumer"]).stdout,
+        b"42\n"
+    );
+
+    // 3. `csxx publish` (default Release + custom -o + --json)
+    let pub_dir = root.join("deploy");
+    let pub_out = success(
+        root,
+        &[
+            "publish",
+            "CalcApp",
+            "-o",
+            pub_dir.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_slice(&pub_out.stdout)?;
+    assert_eq!(report["profile"], "Release");
+    let published_exe = Path::new(report["executable"].as_str().unwrap());
+    assert!(published_exe.is_file());
+    assert_eq!(Command::new(published_exe).output()?.stdout, b"42\n");
+
+    // 4. `csxx watch` (`check`, `test`, `run` with `--max-runs 1`, and live reload with `--max-runs 2`)
+    success(
+        root,
+        &[
+            "watch",
+            "check",
+            "CalcApp",
+            "--max-runs",
+            "1",
+            "--poll-ms",
+            "20",
+        ],
+    );
+    success(
+        root,
+        &[
+            "watch",
+            "test",
+            "CalcKit",
+            "--max-runs",
+            "1",
+            "--poll-ms",
+            "20",
+        ],
+    );
+    let watched_one = success(
+        root,
+        &[
+            "watch",
+            "run",
+            "CalcApp",
+            "--max-runs",
+            "1",
+            "--poll-ms",
+            "20",
+        ],
+    );
+    assert_eq!(watched_one.stdout, b"42\n");
+
+    let program_path = root.join("CalcApp/Program.csxx");
+    let watcher = csxx(
+        root,
+        &["watch", "CalcApp", "--max-runs", "2", "--poll-ms", "25"],
+    )
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()?;
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    fs::write(
+        &program_path,
+        "Console.WriteLine(CalcKitLibrary.Add(50, 50));\n",
+    )?;
+    let finished = watcher.wait_with_output()?;
+    assert!(finished.status.success(), "{finished:?}");
+    let out_str = String::from_utf8_lossy(&finished.stdout).replace("\r\n", "\n");
+    assert!(
+        out_str.contains("42\n") && out_str.contains("100\n"),
+        "expected both initial and reloaded watch runs, got: {out_str:?}"
+    );
     Ok(())
 }

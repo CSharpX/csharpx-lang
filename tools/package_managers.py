@@ -19,6 +19,33 @@ TARGETS = {
     "linux": "x86_64-unknown-linux-gnu",
     "windows": "x86_64-pc-windows-msvc",
 }
+WHEEL_TAGS = {
+    "mac_arm": "macosx_11_0_arm64",
+    "mac_intel": "macosx_10_15_x86_64",
+    "linux": "manylinux_2_35_x86_64",
+    "windows": "win_amd64",
+}
+
+
+def pep440_version(ver=None):
+    """Map SemVer prereleases (0.34.0-alpha.1) to PEP 440 (0.34.0a1)."""
+    raw = ver or version()
+    if "-" not in raw:
+        return raw
+    base, pre = raw.split("-", 1)
+    match = re.fullmatch(r"(alpha|beta|rc)\.(\d+)", pre)
+    if not match:
+        raise ValueError(f"Cannot convert {raw!r} to a PEP 440 version")
+    tag = {"alpha": "a", "beta": "b", "rc": "rc"}[match[1]]
+    return f"{base}{tag}{match[2]}"
+
+
+def wheel_name(key, ver=None):
+    return f"csharpx-{pep440_version(ver)}-py3-none-{WHEEL_TAGS[key]}.whl"
+
+
+def sdist_name(ver=None):
+    return f"csharpx-{pep440_version(ver)}.tar.gz"
 
 
 def version():
@@ -52,8 +79,10 @@ def public_version(root=ROOT):
     published = pins.pop()
     base = f"{REPOSITORY}/releases/download/v{published}/"
     allowed = {*INSTALLERS, "SHA256SUMS", f"csharpx-{published.split('-')[0]}.vsix",
-               f"CSharpX.Routing.{published}.csxxpkg"}
+               f"CSharpX.Routing.{published}.csxxpkg", f"csharpx-winget-{published}.zip",
+               sdist_name(published)}
     allowed.update(f"csharpx-sdk-{published}-{host}.zip" for host in TARGETS.values())
+    allowed.update(wheel_name(key, published) for key in WHEEL_TAGS)
     downloads = {base + name for name in allowed}
     for doc in ("README.md", "docs/install.md"):
         text = (root / doc).read_text(encoding="utf-8")

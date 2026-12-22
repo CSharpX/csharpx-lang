@@ -148,7 +148,7 @@ def verify_incremental(compiler, consumer):
         stages = [json.loads(line.removeprefix("csxx-trace ")) for line in result.stderr.splitlines()
                   if line.startswith("csxx-trace ")]
         status = "disabled" if clean else "hit"
-        if (result.stdout != "Hello, CSharpX!\n"
+        if (result.stdout != "Hello, World!\n"
                 or not any(s["stage"] == "frontend" and s["status"] == status for s in stages)
                 or (clean and any(s["status"] == "hit" for s in stages))):
             raise SystemExit(f"Unexpected SDK rebuild: {result!r}")
@@ -186,10 +186,10 @@ def verify(root):
     print(run("doctor"), end="")
     # Build outside the installation so project discovery cannot see the checkout.
     consumer = root.parent / "Clean consumer"
-    subprocess.run([compiler, "new", consumer.name], cwd=root.parent, check=True, timeout=30)
-    run("run", str(consumer), expected="Hello, CSharpX!\n")
+    subprocess.run([compiler, "new", "console", "-o", consumer.name], cwd=root.parent, check=True, timeout=30)
+    run("run", str(consumer), expected="Hello, World!\n")
     verify_incremental(compiler, consumer)
-    greeting = "Hello, CSharpX!\n"
+    greeting = "Hello, World!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/VerifiedArithmetic", "--release",
         expected="Requested 11, accepted 8, counted 8.\n")

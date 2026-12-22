@@ -75,7 +75,7 @@ function method(s, type) {
 }
 const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
-const keywords = 'using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed readonly ' +
+const keywords = 'global using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed readonly ' +
     'class interface struct record with get set init required void ref out try catch throw finally return if else for foreach in while break ' +
     'continue new var byte int uint long ulong float double bool string true false null async await checked unchecked ' +
     'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
@@ -275,8 +275,10 @@ function declarations(buffer, project) {
 function candidates(buffer, project, receiver, { constructing, indexer, overriding, runCall, exception, using, deserialize, propertyPath } = {}) {
     const index = declarations(buffer, project);
     const { types, namespaces, jsonRecords } = index;
+    const imports = project.implicitImports?.length
+        ? new Set([...project.implicitImports, ...buffer.imports]) : buffer.imports;
     const visible = new Map(globals.map(entry => [entry.label, entry]));
-    for (const ns of buffer.imports) {
+    for (const ns of imports) {
         for (const [name, entry] of namespaces.get(ns) || []) {
             // A using directive imports the types in a namespace, not its child namespaces.
             if (entry.namespace && ns && ns !== buffer.namespace && !buffer.namespace.startsWith(ns + '.')) continue;
@@ -367,7 +369,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const seen = new Set();
         let element = vector ? type.slice(0, -2) : undefined;
         if (vector && instance && !index &&
-            (buffer.imports.has('System') || buffer.namespace.startsWith('System.')) &&
+            (imports.has('System') || buffer.namespace.startsWith('System.')) &&
             isScalar(element, namespace)) {
             for (const row of arrayExtensions) {
                 if (row.name === 'AsMemory' && !isByte(element, namespace)) continue;
@@ -437,7 +439,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 }
             }
         }
-        if (instance && !index && element && buffer.imports.has('System.Linq')) {
+        if (instance && !index && element && imports.has('System.Linq')) {
             for (let row of sequence.members) {
                 if (row.name === 'GetEnumerator') continue;
                 if (['Average', 'Sum'].includes(row.name) && !row.params.length &&
@@ -676,7 +678,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
 
     function groupedQuery(text) {
         const query = /^from\s+(\S+)\s+in\s+(.+?)\s+(?:(?:where|orderby)\s+.+?\s+)?group\s+(.+?)\s+by\s+(.+)$/su.exec(text);
-        if (!query || !buffer.imports.has('System.Linq')) return;
+        if (!query || !imports.has('System.Linq')) return;
         const input = follow(chain(query[2])).type;
         const element = input && elementType(input, buffer.namespace, true);
         if (!element) return;
@@ -709,6 +711,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (base) {
                 visible.set('base', { ...item('base', 'Keyword', base.type), type: base.type, symbol: base.owner.row,
                     throughBase: true, initializer: constructor(base.owner, base.args, true) });
+            }
+        }
+    } else if (!buffer.namespace) {
+        for (const row of [...project, ...buffer.rows]) {
+            if (!row.owner && !row.namespace && row.kind === 'method') {
+                insert(visible, member(row, [], []));
             }
         }
     }

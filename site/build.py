@@ -124,8 +124,8 @@ def snippet(first):
     return matches[0]
 
 
-HELLO = snippet("csxx new HelloWorld")
-OUTPUT = snippet("Hello, CSharpX!")
+HELLO = snippet("csxx new console -o HelloWorld")
+OUTPUT = snippet("Hello, World!")
 SOURCE = snippet("git clone https://github.com/CSharpX/")
 
 
@@ -260,8 +260,15 @@ def downloads(preview):
     sdk_ver = preview.sdk_version
     names = {label: f"csharpx-sdk-{sdk_ver}-{host}.zip" for label, host in HOSTS.items()}
     extension = sdk_ver.split("-")[0] if preview.public_fallback else json.loads(read(ROOT / "editors/vscode/package.json"))["version"]
+    py_ver = packages.pep440_version(sdk_ver)
     names.update({"VS Code extension": f"csharpx-{extension}.vsix",
                   "Routing library": f"CSharpX.Routing.{sdk_ver}.csxxpkg",
+                  "WinGet manifests": f"csharpx-winget-{sdk_ver}.zip",
+                  "Python wheel · macOS ARM64": packages.wheel_name("mac_arm", sdk_ver),
+                  "Python wheel · macOS Intel": packages.wheel_name("mac_intel", sdk_ver),
+                  "Python wheel · Linux x64": packages.wheel_name("linux", sdk_ver),
+                  "Python wheel · Windows x64": packages.wheel_name("windows", sdk_ver),
+                  "Python source package": f"csharpx-{py_ver}.tar.gz",
                   "Unix installer": "install.sh", "PowerShell installer": "install.ps1",
                   "Checksum list": "SHA256SUMS"})
     for label, name in names.items():
@@ -280,6 +287,12 @@ def downloads(preview):
         Manual ZIP archives require Clang 15+, system headers, and a host linker. Extract the archive,
         add its <code>bin</code> folder to <code>PATH</code>, and continue with <a href="../start/">Get Started</a>.</p>
         <section class="cards">{"".join(cards)}</section>
+        <h2>Package managers</h2>
+        <p><strong>Homebrew (macOS &amp; Linux x64):</strong> <code>brew install csharpx/tap/csharpx</code></p>
+        <p><strong>Python <code>pip</code> / <code>uv</code>:</strong> Install the matching platform <code>.whl</code> above directly with
+        <code>pip install &lt;wheel-url&gt;</code> or <code>uv tool install --from &lt;wheel-url&gt; csharpx</code>.</p>
+        <p><strong>WinGet (Windows x64):</strong> Extract <code>csharpx-winget-{h(sdk_ver)}.zip</code> and run
+        <code>winget install --manifest .\\csharpx-manifest --dependency-source winget</code>.</p>
         <h2>Host requirements</h2>
         <p>macOS uses the Xcode Command Line Tools. On Ubuntu 24.04, install <code>clang build-essential</code>,
         along with <code>libcurl4-openssl-dev</code> for HTTP clients and <code>libsqlite3-dev</code> for SQLite.

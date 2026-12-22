@@ -7,12 +7,13 @@ and `csxx build --help` if you have an earlier [SDK](https://github.com/CSharpX/
 
 ```sh
 csxx doctor
-csxx new HelloWorld
+csxx new console -o HelloWorld
 csxx run HelloWorld
 ```
 
-The program prints `Hello, CSharpX!`. Its source is in
-`HelloWorld/Program.csxx`. Edit the greeting, save and run
+The program prints `Hello, World!`. Its source is in
+`HelloWorld/Program.csxx` (or pass `--use-program-main` to scaffold an explicit
+`Program.Main` class). Edit the greeting, save and run
 `csxx check HelloWorld` to get source diagnostics without starting Clang.
 
 ## Launch outside the project

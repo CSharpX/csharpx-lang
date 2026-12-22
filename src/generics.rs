@@ -94,7 +94,16 @@ fn expand(files: &mut [File]) -> Result<Expansion> {
     let mut expansion = Expansion::collect(files)?;
     expansion.json_records = json_records::Contracts::collect(files);
     for file in files.iter_mut() {
-        let mut global = Rewrite::new(&mut expansion, "", &[], &[]);
+        let top_owner = if file
+            .classes
+            .iter()
+            .any(|c| c.name == crate::ast::TOP_LEVEL_CLASS)
+        {
+            crate::ast::TOP_LEVEL_CLASS
+        } else {
+            ""
+        };
+        let mut global = Rewrite::new(&mut expansion, top_owner, &[], &[]);
         for s in &mut file.structs {
             global.fields(s)?;
         }

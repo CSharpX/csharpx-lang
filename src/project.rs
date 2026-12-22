@@ -1,14 +1,31 @@
 use crate::packages::{DeclaredPackage, Dependency, PackageMode};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
 const SDK: &str = "CSharpX.Sdk";
-const PROGRAM: &str = "using System;\n\nConsole.WriteLine(\"Hello, CSharpX!\");\n";
+pub const PROGRAM: &str = "Console.WriteLine(\"Hello, World!\");\n";
+pub const IMPLICIT_USINGS: &[&str] = &[
+    "System",
+    "System.Collections.Generic",
+    "System.IO",
+    "System.Linq",
+    "System.Net.Http",
+    "System.Threading",
+    "System.Threading.Tasks",
+];
+
+#[derive(Clone, Copy)]
+pub struct NewOptions<'a> {
+    pub directory: &'a Path,
+    pub name: Option<&'a str>,
+    pub library: bool,
+    pub use_program_main: bool,
+}
 
 #[derive(Debug)]
 pub struct Project {
@@ -21,6 +38,10 @@ pub struct Project {
     pub own_files: Vec<PathBuf>,
     /// All CSharpX sources in the dependency graph, including own_files.
     pub files: Vec<PathBuf>,
+    /// Source files belonging to projects that enabled `<ImplicitUsings>`.
+    pub implicit_usings_files: HashSet<PathBuf>,
+    /// Compilation-unit owner ID per source file (for scoping `global using`).
+    pub file_owners: HashMap<PathBuf, usize>,
     /// Explicitly requested C sources from the same graph.
     pub native_sources: Vec<PathBuf>,
 }
@@ -29,6 +50,7 @@ pub struct Project {
 struct Manifest {
     name: String,
     is_library: bool,
+    implicit_usings: bool,
     registry: Option<String>,
     items: Vec<Item>,
 }
@@ -105,6 +127,7 @@ impl Project {
             Some("csxx") => Manifest {
                 name: default_name(&input)?,
                 is_library: false,
+                implicit_usings: false,
                 registry: None,
                 items: vec![],
             },
@@ -139,13 +162,23 @@ impl Project {
             .collect();
 
         let mut local_files = own_files.clone();
+        let mut implicit_usings_files = HashSet::new();
+        let mut file_owners = HashMap::new();
+        for file in &own_files {
+            file_owners.insert(file.clone(), 0);
+            if manifest.implicit_usings {
+                implicit_usings_files.insert(file.clone());
+            }
+        }
         let mut native_sources = Vec::new();
         let mut declared_packages = Vec::new();
 
         if !manifest.items.is_empty() {
-            let (extra_files, extra_native, pkgs) =
+            let (extra_files, extra_implicit, extra_owners, extra_native, pkgs) =
                 collect_graph(input, &directory, manifest.items)?;
             local_files.extend(extra_files);
+            implicit_usings_files.extend(extra_implicit);
+            file_owners.extend(extra_owners);
             native_sources = extra_native;
             declared_packages = pkgs;
         }
@@ -165,6 +198,14 @@ impl Project {
                 &declared_packages,
                 mode,
             )?;
+            let next_owner = file_owners.values().copied().max().unwrap_or(0) + 1;
+            let mut pkg_owners: HashMap<PathBuf, usize> = HashMap::new();
+            for pkg_file in &package_files {
+                let pkg_root = pkg_file.parent().unwrap_or(Path::new("")).to_path_buf();
+                let next_id = next_owner + pkg_owners.len();
+                let id = *pkg_owners.entry(pkg_root).or_insert(next_id);
+                file_owners.insert(pkg_file.clone(), id);
+            }
             if package_files.is_empty() {
                 local_files
             } else {
@@ -181,6 +222,8 @@ impl Project {
             directory,
             files,
             own_files,
+            implicit_usings_files,
+            file_owners,
             native_sources,
         })
     }
@@ -233,7 +276,7 @@ impl Project {
         let updated = insert_item(&original, &dependency.item())
             .with_context(|| format!("cannot update {}", input.display()))?;
         let proposed = parse_project(&input, &updated, None)?;
-        let (_, _, declared) = collect_graph(&input, directory, proposed.items)?;
+        let (_, _, _, _, declared) = collect_graph(&input, directory, proposed.items)?;
         let prepared = crate::packages::finish_prepare_add(
             directory,
             proposed.registry.as_deref(),
@@ -289,20 +332,39 @@ impl Project {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn create(path: &Path) -> Result<()> {
-        Self::create_project(path, false)
+        Self::create_with_options(NewOptions {
+            directory: path,
+            name: None,
+            library: false,
+            use_program_main: false,
+        })?;
+        Ok(())
     }
 
+    #[cfg(test)]
     pub fn create_library(path: &Path) -> Result<()> {
-        Self::create_project(path, true)
+        Self::create_with_options(NewOptions {
+            directory: path,
+            name: None,
+            library: true,
+            use_program_main: false,
+        })?;
+        Ok(())
     }
 
-    fn create_project(path: &Path, library: bool) -> Result<()> {
-        let directory = std::path::absolute(path)?;
-        let name = directory
+    pub fn create_with_options(options: NewOptions<'_>) -> Result<PathBuf> {
+        ensure!(
+            !(options.library && options.use_program_main),
+            "--use-program-main is only valid for the 'console' template"
+        );
+        let directory = std::path::absolute(options.directory)?;
+        let inferred = directory
             .file_name()
             .and_then(|s| s.to_str())
             .with_context(|| format!("invalid project directory {}", directory.display()))?;
+        let name = options.name.unwrap_or(inferred);
         ensure!(safe_name(name), "invalid project name '{name}'");
         ensure!(
             !directory.is_symlink(),
@@ -318,11 +380,17 @@ impl Project {
         );
 
         let project = directory.join(format!("{name}.csxxproj"));
-        let (output, program, source) = if library {
+        let (output, program, source) = if options.library {
             (
                 "Library",
                 directory.join("Library.csxx"),
                 library_source(name),
+            )
+        } else if options.use_program_main {
+            (
+                "Exe",
+                directory.join("Program.csxx"),
+                program_main_source(name),
             )
         } else {
             ("Exe", directory.join("Program.csxx"), PROGRAM.to_owned())
@@ -332,6 +400,8 @@ impl Project {
   <PropertyGroup>
     <OutputType>{output}</OutputType>
     <LangVersion>14.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
     <AssemblyName>{name}</AssemblyName>
   </PropertyGroup>
 </Project>
@@ -343,22 +413,58 @@ impl Project {
             let _ = fs::remove_file(&project);
             return Err(error);
         }
-        Ok(())
+        Ok(project)
+    }
+
+    pub fn watched_files(path: Option<&Path>) -> Vec<PathBuf> {
+        let Ok(input) = Self::input(path) else {
+            return vec![];
+        };
+        let mut tracked = vec![input.clone()];
+        if input.extension().is_some_and(|e| e == "csxxproj")
+            && let Some(dir) = input.parent()
+        {
+            let lock = dir.join("csxx.lock");
+            if lock.is_file() {
+                tracked.push(lock);
+            }
+            if let Ok(files) = find_files(dir, "csxx", true) {
+                tracked.extend(files);
+            }
+            if let Ok(c_files) = find_files(dir, "c", true) {
+                tracked.extend(c_files);
+            }
+        }
+        if let Ok(project) = Self::load_for_check(path) {
+            for file in project.files.into_iter().chain(project.native_sources) {
+                tracked.push(file);
+            }
+        }
+        tracked.sort_unstable();
+        tracked.dedup();
+        tracked
     }
 }
 
 // Traverse manifests in declaration order. A shared dependency in a diamond
 // is loaded once, but a reference back into the active path is a cycle.
-fn collect_graph(
-    root: &Path,
-    root_dir: &Path,
-    items: Vec<Item>,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<DeclaredPackage>)> {
+type CollectedGraph = (
+    Vec<PathBuf>,
+    HashSet<PathBuf>,
+    HashMap<PathBuf, usize>,
+    Vec<PathBuf>,
+    Vec<DeclaredPackage>,
+);
+
+fn collect_graph(root: &Path, root_dir: &Path, items: Vec<Item>) -> Result<CollectedGraph> {
     let root = root.canonicalize()?;
     let mut loaded = HashSet::from([root.clone()]);
     let mut source_roots = HashSet::from([root_dir.canonicalize()?]);
     let mut native_seen = HashSet::new();
     let mut extra_files = Vec::new();
+    let mut extra_implicit = HashSet::new();
+    let mut extra_owners = HashMap::new();
+    let mut next_owner = 1usize;
     let mut native_sources = Vec::new();
     let mut declared_packages = Vec::new();
     let mut stack = vec![Frame::new(root, items)];
@@ -422,11 +528,122 @@ fn collect_graph(
         let manifest = read_manifest(&path, Some("Library"))
             .with_context(|| format!("{at}: invalid ProjectReference '{}'", include.display()))?;
         if source_roots.insert(path.parent().unwrap().to_owned()) {
-            extra_files.extend(source_files(&path)?);
+            let owner_id = next_owner;
+            next_owner += 1;
+            for file in source_files(&path)? {
+                extra_owners.insert(file.clone(), owner_id);
+                if manifest.implicit_usings {
+                    extra_implicit.insert(file.clone());
+                }
+                extra_files.push(file);
+            }
         }
         stack.push(Frame::new(path, manifest.items));
     }
-    Ok((extra_files, native_sources, declared_packages))
+    Ok((
+        extra_files,
+        extra_implicit,
+        extra_owners,
+        native_sources,
+        declared_packages,
+    ))
+}
+
+fn csharp_identifier(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "abstract",
+        "as",
+        "base",
+        "bool",
+        "break",
+        "byte",
+        "case",
+        "catch",
+        "char",
+        "checked",
+        "class",
+        "const",
+        "continue",
+        "decimal",
+        "default",
+        "delegate",
+        "do",
+        "double",
+        "else",
+        "enum",
+        "event",
+        "explicit",
+        "extern",
+        "false",
+        "finally",
+        "fixed",
+        "float",
+        "for",
+        "foreach",
+        "goto",
+        "if",
+        "implicit",
+        "in",
+        "int",
+        "interface",
+        "internal",
+        "is",
+        "lock",
+        "long",
+        "namespace",
+        "new",
+        "null",
+        "object",
+        "operator",
+        "out",
+        "override",
+        "params",
+        "private",
+        "protected",
+        "public",
+        "readonly",
+        "ref",
+        "return",
+        "sbyte",
+        "sealed",
+        "short",
+        "sizeof",
+        "stackalloc",
+        "static",
+        "string",
+        "struct",
+        "switch",
+        "this",
+        "throw",
+        "true",
+        "try",
+        "typeof",
+        "uint",
+        "ulong",
+        "unchecked",
+        "unsafe",
+        "ushort",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "while",
+    ];
+    let mut ident = name.replace(|c: char| !c.is_alphanumeric(), "_");
+    if !ident.starts_with(char::is_alphabetic) && !ident.starts_with('_') {
+        ident.insert(0, '_');
+    }
+    if KEYWORDS.contains(&ident.as_str()) || ident == "System" {
+        ident.insert(0, '@');
+    }
+    ident
+}
+
+fn program_main_source(name: &str) -> String {
+    let ns = csharp_identifier(name);
+    format!(
+        "namespace {ns};\n\nclass Program\n{{\n    static void Main(string[] args)\n    {{\n        Console.WriteLine(\"Hello, World!\");\n    }}\n}}\n"
+    )
 }
 
 fn library_source(name: &str) -> String {
@@ -608,6 +825,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     let mut seen = HashSet::new();
     let mut name = None;
     let mut is_library = false;
+    let mut implicit_usings = false;
     let mut registry = None;
     let mut items = vec![];
     for node in doc.descendants().skip(1) {
@@ -621,7 +839,16 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 node.text().unwrap_or_default().trim().is_empty()
                     || matches!(
                         parent,
-                        Some("OutputType" | "LangVersion" | "AssemblyName" | "PackageRegistry")
+                        Some(
+                            "OutputType"
+                                | "LangVersion"
+                                | "AssemblyName"
+                                | "PackageRegistry"
+                                | "ImplicitUsings"
+                                | "Nullable"
+                                | "RootNamespace"
+                                | "InvariantGlobalization"
+                        )
                     ),
                 "{at}: unexpected text"
             );
@@ -693,7 +920,14 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
             }
             (
                 Some("PropertyGroup"),
-                "OutputType" | "LangVersion" | "AssemblyName" | "PackageRegistry",
+                "OutputType"
+                | "LangVersion"
+                | "AssemblyName"
+                | "PackageRegistry"
+                | "ImplicitUsings"
+                | "Nullable"
+                | "RootNamespace"
+                | "InvariantGlobalization",
             ) => {
                 let text = node
                     .children()
@@ -717,6 +951,35 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                     }
                     "LangVersion" => {
                         ensure!(value == "14.0", "{at}: only LangVersion 14.0 is supported")
+                    }
+                    "ImplicitUsings" => {
+                        implicit_usings = match value {
+                            "enable" | "true" => true,
+                            "disable" | "false" => false,
+                            _ => bail!("{at}: invalid ImplicitUsings '{value}'"),
+                        };
+                    }
+                    "Nullable" => {
+                        ensure!(
+                            matches!(value, "enable" | "disable" | "warnings" | "annotations"),
+                            "{at}: invalid Nullable '{value}'"
+                        );
+                    }
+                    "RootNamespace" => {
+                        ensure!(
+                            !value.is_empty()
+                                && value.split('.').all(|part| {
+                                    part.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                                        && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                }),
+                            "{at}: invalid RootNamespace '{value}'"
+                        );
+                    }
+                    "InvariantGlobalization" => {
+                        ensure!(
+                            matches!(value, "true" | "false"),
+                            "{at}: invalid InvariantGlobalization '{value}'"
+                        );
                     }
                     "PackageRegistry" => {
                         ensure!(
@@ -742,6 +1005,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     Ok(Manifest {
         name: name.map_or_else(|| default_name(path), Ok)?,
         is_library,
+        implicit_usings,
         registry,
         items,
     })

@@ -27,12 +27,12 @@ CSharpX is an experimental systems programming language with C# 14 syntax. Its R
 Install the verified [0.29.1 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) once (or [build 0.34 from source](#build-from-source)), then run these commands in a writable folder:
 
 ```sh
-csxx new HelloWorld
+csxx new console -o HelloWorld
 csxx run HelloWorld
 ```
 
 ```text
-Hello, CSharpX!
+Hello, World!
 ```
 
 You can also run a single `.csxx` file directly without creating a project file:
@@ -254,18 +254,18 @@ Key highlights among these standalone programs:
 Create applications and multi-project libraries with `.csxxproj` manifests, or package source libraries into SHA-256-pinned `.csxxpkg` archives for offline reproducible builds:
 
 ```sh
-csxx new App
-csxx new --lib MathKit
-csxx add MathKit/MathKit.csxxproj --project App
+csxx new console -o App
+csxx new classlib -o MathKit
+csxx add App reference MathKit/MathKit.csxxproj
 csxx test MathKit
 csxx check App
-csxx build App --release
+csxx publish App -c Release
 ```
 
 ```sh
 csxx pack examples/Catalog/Collections --version 1.0.0 --output packages
-csxx new Inventory
-csxx add packages/Demo.Collections.1.0.0.csxxpkg --project Inventory
+csxx new console -o Inventory
+csxx add Inventory package packages/Demo.Collections.1.0.0.csxxpkg
 csxx restore Inventory
 csxx symbols Inventory
 ```
@@ -276,19 +276,22 @@ See [project conventions and native tests](docs/language.md#projects-and-tests) 
 
 | Command | Result |
 | --- | --- |
-| `csxx new [--lib] <directory>` | Create a console application or source library |
-| `csxx add <reference> [--project path] [--version range] [--registry url] [--sha256 hash]` | Reference a local project, `.csxxpkg` archive, HTTPS URL, or SemVer registry package |
-| `csxx pack [path] --version x.y.z [--output dir]` | Package a source library (including transitive `PackageReference` metadata) |
-| `csxx restore [path] [--locked] [--registry url]` | Resolve SemVer dependencies, write or verify `csxx.lock`, and verify SHA-256 pins |
-| `csxx symbols [path]` | Emit declarations and source locations as JSON for tooling |
+| `csxx new [console\|classlib\|list] [-o dir] [-n name] [--use-program-main]` | Create a console app (`Console.WriteLine("Hello, World!");` or `Program.Main`) or source library |
+| `csxx add [project] package <id\|url\|file> [--version range] [-s url] [--sha256 hash]` | Add a SemVer registry package, `.csxxpkg` archive, or SHA-256-pinned HTTPS package |
+| `csxx add [project] reference <path.csxxproj>` | Reference a local source library project |
+| `csxx pack [path] --version x.y.z [-o dir]` | Package a source library (including transitive `PackageReference` metadata) |
+| `csxx restore [path] [--locked] [-s url]` | Resolve SemVer dependencies, write or verify `csxx.lock`, and verify SHA-256 pins |
+| `csxx build [path] [-c Debug\|Release] [-r rid] [--target triple] [-o dir] [--prove]` | Compile and link a native executable, `.wasm` module, or relocatable target object |
+| `csxx run [path] [--project path] [-c Debug\|Release] [-- args...]` | Build (reusing the incremental cache), execute, and forward the exit status |
+| `csxx test [path] [-c Debug\|Release]` | Build and run native test methods declared in the project |
+| `csxx publish [path] [-c Release\|Debug] [-r rid] [-o dir] [--strip] [--prove]` | Compile and stage a self-contained native AOT release binary into `publish/` |
+| `csxx watch [run\|test\|check\|build] [path] [-- args...]` | Watch `.csxx`, `.csxxproj`, and `.c` sources and automatically rebuild or restart |
 | `csxx check [path]` | Parse and type-check sources without invoking Clang |
 | `csxx prove [path] [--lean] [--whole] [--deny-overflow]` | Verify method contracts with Z3 and optional Lean 4 proof replay |
-| `csxx emit-ir [path] [--target triple]` | Print optimized-ready textual LLVM IR for the host or a cross-compilation target |
+| `csxx symbols [path]` | Emit declarations and source locations as JSON for tooling |
+| `csxx emit-ir [path] [-r rid]` | Print textual LLVM IR for the host or a cross-compilation target |
 | `csxx emit-header [path]` | Generate C11 prototypes for `[DllImport("__Internal")]` declarations |
 | `csxx abi [path] --struct <Name>` | Compare a struct's size, alignment, and field offsets between C and LLVM |
-| `csxx build [path] [--release] [--target triple] [--emit-obj] [--prove] [--print-path] [--json]` | Compile and link a native executable, `.wasm` module, or relocatable target object |
-| `csxx run [path] [--release] [-- args...]` | Build (reusing the incremental cache), execute, and forward the exit status |
-| `csxx test [path] [--release]` | Build and run native test methods declared in the project |
 | `csxx fmt [path] [--check]` | Format project `.csxx` sources with `clang-format` or check formatting |
 | `csxx doctor [--json]` | Verify host compiler versions, headers, and native linking |
 

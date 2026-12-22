@@ -127,9 +127,9 @@ def verify(folder, archive, with_llvm):
     selected = shutil.which("csxx.exe" if WINDOWS else "csxx", path=env["PATH"])
     if not selected or not binary.samefile(selected):
         raise SystemExit("PATH selects a different csxx")
-    run([*prefix, "new", "HelloWorld"], folder, env)
+    run([*prefix, "new", "console", "-o", "HelloWorld"], folder, env)
     output = run([*prefix, "run", "HelloWorld"], folder, env)
-    if output != "Hello, CSharpX!\n":
+    if output != "Hello, World!\n":
         raise SystemExit(f"Unexpected first run: {output!r}")
     if with_llvm:
         doctor = run([*prefix, "doctor"], folder, env)

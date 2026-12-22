@@ -64,11 +64,11 @@ below with your system toolchain.
 From an empty working directory, run
 
 ```sh
-csxx new HelloWorld
+csxx new console -o HelloWorld
 csxx run HelloWorld
 ```
 
-The program prints `Hello, CSharpX!`. Edit `HelloWorld/Program.csxx` and
+The program prints `Hello, World!`. Edit `HelloWorld/Program.csxx` and
 run the second command again. `csxx doctor` tests native compilation and
 linking. The optional formatter requires `clang-format`.
 

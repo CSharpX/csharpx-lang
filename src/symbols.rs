@@ -161,7 +161,8 @@ pub fn print(project: &Project) -> Result<()> {
                 if class.record {
                     item["record"] = Value::Bool(true);
                 }
-                if owner.is_none() {
+                let is_top_class = class.name == crate::ast::TOP_LEVEL_CLASS;
+                if owner.is_none() && !class.name.is_empty() && !is_top_class {
                     entries.push(item);
                 }
                 for field in &class.fields {
@@ -189,7 +190,11 @@ pub fn print(project: &Project) -> Result<()> {
                     if owner.is_some() && method.name == "<ctor>" && method.base_args.is_none() {
                         continue;
                     }
-                    let owner = owner.as_deref().unwrap_or(&class.name);
+                    let owner = if is_top_class {
+                        ""
+                    } else {
+                        owner.as_deref().unwrap_or(&class.name)
+                    };
                     let mut item = if let Some(property) = method.computed_property() {
                         let mut item = symbol(property, "property", owner, &method.loc);
                         item["setter"] = json!("readonly");

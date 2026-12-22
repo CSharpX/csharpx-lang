@@ -54,7 +54,9 @@ for (int i = 0; i < 23; i++) tooLarge += tooLarge;
 var excess = client.PostAsync(url, new StringContent("large"));
 var response = (await server.GetContextAsync()).Response;
 try { response.AddHeader("Allow", "GET\r\nX: value"); return 15; } catch (HttpListenerException error) {}
-try { response.AddHeader("Other", "value"); return 16; } catch (NotSupportedException error) {}
+try { response.AddHeader("Content-Length", "5"); return 16; } catch (HttpListenerException error) {}
+try { response.AddHeader("X-Custom", "bad\r\nvalue"); return 16; } catch (HttpListenerException error) {}
+response.AddHeader("X-Custom", "value");
 try { await response.CloseAsync(tooLarge + "!"); return 17; }
 catch (HttpListenerException error) { if (!error.Message.Contains("8 MiB")) return 18; }
 try { await excess; return 19; } catch (HttpRequestException error) {}

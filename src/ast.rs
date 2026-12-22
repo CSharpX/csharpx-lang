@@ -20,13 +20,18 @@ impl fmt::Display for Loc {
 pub enum Type {
     Void,
     Bool,
+    Char,
+    SByte,
     Byte,
+    Short,
+    UShort,
     Int,
     UInt,
     Long,
     ULong,
     Float,
     Double,
+    Decimal,
     String,
     Struct(String),
     Class(String),
@@ -100,6 +105,8 @@ pub struct ParameterRule {
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
+    #[serde(default)]
+    pub readonly: bool,
     pub record: Option<RecordStruct>,
     // Explicit fields follow positional properties in the native layout.
     pub stored_fields: Vec<(Access, Setter)>,
@@ -272,6 +279,17 @@ pub enum ContractKind {
     Decreases,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum FfiAttr {
+    Import {
+        library: String,
+        entry_point: Option<String>,
+    },
+    Export {
+        entry_point: Option<String>,
+    },
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Method {
     pub contracts: Vec<Contract>,
@@ -284,6 +302,8 @@ pub struct Method {
     pub rules: Vec<ParameterRule>,
     pub instance: bool,
     pub external: bool,
+    #[serde(default)]
+    pub ffi: Option<FfiAttr>,
     pub access: Access,
     pub ret: Type,
     pub params: Vec<(Loc, Type, String)>,
@@ -293,14 +313,23 @@ pub struct Method {
 // Computed properties are zero-argument instance methods with an internal
 // name that cannot collide with a user-callable identifier.
 const GETTER_PREFIX: &str = "#get_";
+const SETTER_PREFIX: &str = "#set_";
 
 pub fn getter_name(property: &str) -> String {
     format!("{GETTER_PREFIX}{property}")
 }
 
+pub fn setter_name(property: &str) -> String {
+    format!("{SETTER_PREFIX}{property}")
+}
+
 impl Method {
     pub fn computed_property(&self) -> Option<&str> {
         self.name.strip_prefix(GETTER_PREFIX)
+    }
+
+    pub fn computed_setter(&self) -> Option<&str> {
+        self.name.strip_prefix(SETTER_PREFIX)
     }
 
     /// Async signatures expose Task<T>, but the worker body itself returns T.
@@ -418,6 +447,7 @@ pub enum ExprKind {
     Default(Option<Type>),
     Integer(String),
     Float(String),
+    Decimal(String),
     Null,
     Bool(bool),
     String(String),
@@ -440,7 +470,7 @@ pub enum ExprKind {
     Position(Box<Expr>, usize, usize, Option<String>),
     Property(Vec<(String, Expr)>, Box<Expr>, bool), // path, terminal test, needs value
     // Runs only once the entire pattern has succeeded.
-    Capture(String, Box<Expr>),
+    Capture(Option<Type>, String, Box<Expr>),
     Unary(String, Box<Expr>),
     Binary(String, Box<Expr>, Box<Expr>),
     Member(Box<Expr>, String),
@@ -469,7 +499,10 @@ pub fn property_ready(path: &str) -> String {
 impl ExprKind {
     pub fn integer_bound(ty: Type, name: &str) -> Option<Self> {
         let (low, high) = match ty {
+            Type::SByte => (i64::from(i8::MIN), i64::from(i8::MAX)),
             Type::Byte => (0, i64::from(u8::MAX)),
+            Type::Short => (i64::from(i16::MIN), i64::from(i16::MAX)),
+            Type::UShort | Type::Char => (0, i64::from(u16::MAX)),
             Type::Int => (i64::from(i32::MIN), i64::from(i32::MAX)),
             Type::UInt => (0, i64::from(u32::MAX)),
             Type::Long => (i64::MIN, i64::MAX),
@@ -483,6 +516,20 @@ impl ExprKind {
                 "MaxValue" => high,
                 _ => return None,
             },
+        ))
+    }
+
+    pub fn decimal_bound(name: &str) -> Option<Self> {
+        Some(Self::Decimal(
+            match name {
+                "Zero" => "0m",
+                "One" => "1m",
+                "MinusOne" => "-1m",
+                "MaxValue" => "79228162514264337593543950335m",
+                "MinValue" => "-79228162514264337593543950335m",
+                _ => return None,
+            }
+            .to_owned(),
         ))
     }
 }
@@ -509,7 +556,11 @@ impl Type {
 
     pub fn integer_alias(name: &str) -> Option<Self> {
         Some(match name {
+            "sbyte" | "System.SByte" => Type::SByte,
             "byte" | "System.Byte" => Type::Byte,
+            "short" | "System.Int16" => Type::Short,
+            "ushort" | "System.UInt16" => Type::UShort,
+            "char" | "System.Char" => Type::Char,
             "int" | "System.Int32" => Type::Int,
             "uint" | "System.UInt32" => Type::UInt,
             "long" | "System.Int64" => Type::Long,
@@ -518,10 +569,24 @@ impl Type {
         })
     }
 
+    pub fn scalar_alias(name: &str) -> Option<Self> {
+        Self::integer_alias(name).or_else(|| {
+            Some(match name {
+                "bool" | "System.Boolean" => Type::Bool,
+                "float" | "System.Single" => Type::Float,
+                "double" | "System.Double" => Type::Double,
+                "decimal" | "System.Decimal" => Type::Decimal,
+                "string" | "System.String" => Type::String,
+                _ => return None,
+            })
+        })
+    }
+
     pub fn integer_width(&self) -> u32 {
         match self {
             Type::Bool => 1,
-            Type::Byte => 8,
+            Type::Byte | Type::SByte => 8,
+            Type::Short | Type::UShort | Type::Char => 16,
             Type::Int | Type::UInt => 32,
             Type::Long | Type::ULong => 64,
             Type::Enum(def) => {
@@ -536,7 +601,17 @@ impl Type {
     }
 
     pub fn unsigned(&self) -> bool {
-        matches!(self, Type::Byte | Type::UInt | Type::ULong)
+        matches!(
+            self,
+            Type::Byte | Type::UShort | Type::Char | Type::UInt | Type::ULong
+        )
+    }
+
+    pub fn narrow_promoted(&self) -> bool {
+        matches!(
+            self,
+            Type::Byte | Type::SByte | Type::Short | Type::UShort | Type::Char
+        )
     }
 
     pub fn shared_cell(&self) -> bool {
@@ -545,10 +620,24 @@ impl Type {
     pub fn validation_witness(&self) -> bool {
         matches!(self, Type::Struct(name) | Type::Class(name) if name.starts_with('<'))
     }
+    pub fn is_native_int(&self) -> bool {
+        matches!(
+            self,
+            Type::Struct(name)
+                if matches!(
+                    name.as_str(),
+                    crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR
+                )
+        )
+    }
     pub fn shareable_element(&self) -> bool {
         matches!(
             self,
-            Type::Byte
+            Type::Char
+                | Type::SByte
+                | Type::Byte
+                | Type::Short
+                | Type::UShort
                 | Type::Int
                 | Type::UInt
                 | Type::Long

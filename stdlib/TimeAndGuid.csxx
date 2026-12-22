@@ -1,0 +1,1112 @@
+namespace System;
+
+public readonly struct TimeSpan
+{
+    private readonly long ticks;
+
+    public long Ticks => ticks;
+
+    public static TimeSpan Zero => new TimeSpan(0L);
+    public static long TicksPerMillisecond => 10000L;
+    public static long TicksPerSecond => 10000000L;
+    public static long TicksPerMinute => 600000000L;
+    public static long TicksPerHour => 36000000000L;
+    public static long TicksPerDay => 864000000000L;
+
+    public TimeSpan(long ticks)
+    {
+        this.ticks = ticks;
+    }
+
+    public TimeSpan(int hours, int minutes, int seconds)
+    {
+        long totalSeconds = (long)hours * 3600L + (long)minutes * 60L + (long)seconds;
+        ticks = checked(totalSeconds * 10000000L);
+    }
+
+    public TimeSpan(int days, int hours, int minutes, int seconds)
+    {
+        long totalSeconds = ((long)days * 86400L) + ((long)hours * 3600L) + ((long)minutes * 60L) + (long)seconds;
+        ticks = checked(totalSeconds * 10000000L);
+    }
+
+    public TimeSpan(int days, int hours, int minutes, int seconds, int milliseconds)
+    {
+        long totalMillis = (((long)days * 86400L) + ((long)hours * 3600L) + ((long)minutes * 60L) + (long)seconds) * 1000L + (long)milliseconds;
+        ticks = checked(totalMillis * 10000L);
+    }
+
+    public int Days => (int)(ticks / 864000000000L);
+    public int Hours => (int)((ticks / 36000000000L) % 24L);
+    public int Minutes => (int)((ticks / 600000000L) % 60L);
+    public int Seconds => (int)((ticks / 10000000L) % 60L);
+    public int Milliseconds => (int)((ticks / 10000L) % 1000L);
+
+    public double TotalDays => (double)ticks / 864000000000.0;
+    public double TotalHours => (double)ticks / 36000000000.0;
+    public double TotalMinutes => (double)ticks / 600000000.0;
+    public double TotalSeconds => (double)ticks / 10000000.0;
+    public double TotalMilliseconds => (double)ticks / 10000.0;
+
+    private static TimeSpan FromUnits(double value, long scale)
+    {
+        double raw = value * (double)scale;
+        if (raw != raw || raw < -9223372036854775808.0 || raw >= 9223372036854775807.0)
+        {
+            throw new OverflowException("TimeSpan overflowed");
+        }
+        long rounded = raw >= 0.0 ? (long)(raw + 0.5) : (long)(raw - 0.5);
+        return new TimeSpan(rounded);
+    }
+
+    public static TimeSpan FromTicks(long value) => new TimeSpan(value);
+    public static TimeSpan FromMilliseconds(double value) => FromUnits(value, 10000L);
+    public static TimeSpan FromSeconds(double value) => FromUnits(value, 10000000L);
+    public static TimeSpan FromMinutes(double value) => FromUnits(value, 600000000L);
+    public static TimeSpan FromHours(double value) => FromUnits(value, 36000000000L);
+    public static TimeSpan FromDays(double value) => FromUnits(value, 864000000000L);
+
+    public TimeSpan Add(TimeSpan ts) => new TimeSpan(checked(ticks + ts.ticks));
+    public TimeSpan Subtract(TimeSpan ts) => new TimeSpan(checked(ticks - ts.ticks));
+    public TimeSpan Negate() => new TimeSpan(checked(-ticks));
+    public TimeSpan Duration() => new TimeSpan(ticks >= 0L ? ticks : checked(-ticks));
+
+    public int CompareTo(TimeSpan other) => ticks < other.ticks ? -1 : (ticks > other.ticks ? 1 : 0);
+    public bool Equals(TimeSpan other) => ticks == other.ticks;
+    public int GetHashCode() => ticks.GetHashCode();
+
+    private static string Pad2(long n) => n < 10L ? "0" + n.ToString() : n.ToString();
+
+    private static string Pad7(long n)
+    {
+        string s = n.ToString();
+        while (s.Length < 7)
+        {
+            s = "0" + s;
+        }
+        return s;
+    }
+
+    public string ToString()
+    {
+        bool neg = ticks < 0L;
+        ulong mag = neg ? (ulong)(-(ticks + 1L)) + 1UL : (ulong)ticks;
+        ulong days = mag / 864000000000UL;
+        ulong rem = mag % 864000000000UL;
+        long hh = (long)(rem / 36000000000UL);
+        rem = rem % 36000000000UL;
+        long mm = (long)(rem / 600000000UL);
+        rem = rem % 600000000UL;
+        long ss = (long)(rem / 10000000UL);
+        long frac = (long)(rem % 10000000UL);
+        string prefix = neg ? "-" : "";
+        string dayPart = days > 0UL ? days.ToString() + "." : "";
+        string fracPart = frac > 0L ? "." + Pad7(frac) : "";
+        return prefix + dayPart + Pad2(hh) + ":" + Pad2(mm) + ":" + Pad2(ss) + fracPart;
+    }
+
+    public static bool TryParse(string s, out TimeSpan result)
+    {
+        result = new TimeSpan(0L);
+        if (s == null)
+        {
+            return false;
+        }
+        string trimmed = s.Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+        bool neg = false;
+        int pos = 0;
+        if (trimmed[0] == '-')
+        {
+            neg = true;
+            pos = 1;
+        }
+        else if (trimmed[0] == '+')
+        {
+            pos = 1;
+        }
+        string body = trimmed.Substring(pos);
+        var parts = body.Split(":");
+        if (parts.Length < 2 || parts.Length > 3)
+        {
+            return false;
+        }
+        long days = 0L;
+        string first = parts[0];
+        int dot = first.IndexOf(".");
+        int hh = 0;
+        if (dot >= 0)
+        {
+            if (!long.TryParse(first.Substring(0, dot), out days) || days < 0L)
+            {
+                return false;
+            }
+            if (!int.TryParse(first.Substring(dot + 1), out hh))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (!int.TryParse(first, out hh))
+            {
+                return false;
+            }
+        }
+        if (!int.TryParse(parts[1], out int mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59)
+        {
+            return false;
+        }
+        int ss = 0;
+        long fracTicks = 0L;
+        if (parts.Length == 3)
+        {
+            string secText = parts[2];
+            int fdot = secText.IndexOf(".");
+            if (fdot >= 0)
+            {
+                if (!int.TryParse(secText.Substring(0, fdot), out ss))
+                {
+                    return false;
+                }
+                string frac = secText.Substring(fdot + 1);
+                if (frac.Length == 0 || frac.Length > 7)
+                {
+                    return false;
+                }
+                for (int i = 0; i < 7; i++)
+                {
+                    fracTicks *= 10L;
+                    if (i < frac.Length)
+                    {
+                        char c = frac[i];
+                        if (c < '0' || c > '9')
+                        {
+                            return false;
+                        }
+                        fracTicks += (long)(c - '0');
+                    }
+                }
+            }
+            else
+            {
+                if (!int.TryParse(secText, out ss))
+                {
+                    return false;
+                }
+            }
+            if (ss < 0 || ss > 59)
+            {
+                return false;
+            }
+        }
+        long total = (((days * 86400L) + ((long)hh * 3600L) + ((long)mm * 60L) + (long)ss) * 10000000L) + fracTicks;
+        result = new TimeSpan(neg ? -total : total);
+        return true;
+    }
+
+    public static TimeSpan Parse(string s)
+    {
+        if (s == null)
+        {
+            throw new ArgumentNullException("null TimeSpan text");
+        }
+        if (!TryParse(s, out TimeSpan value))
+        {
+            throw new FormatException("invalid TimeSpan format");
+        }
+        return value;
+    }
+}
+
+public readonly struct DateTime
+{
+    private readonly long ticks;
+    private readonly int kind;
+
+    public long Ticks => ticks;
+    public int Kind => kind;
+
+    public static DateTime UnixEpoch => new DateTime(621355968000000000L, 1);
+
+    public DateTime(long ticks)
+    {
+        if (ticks < 0L || ticks > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTime ticks out of range");
+        }
+        this.ticks = ticks;
+        this.kind = 0;
+    }
+
+    public DateTime(long ticks, int kind)
+    {
+        if (ticks < 0L || ticks > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTime ticks out of range");
+        }
+        this.ticks = ticks;
+        this.kind = kind;
+    }
+
+    public DateTime(int year, int month, int day)
+    {
+        ticks = DateToTicks(year, month, day);
+        kind = 0;
+    }
+
+    public DateTime(int year, int month, int day, int hour, int minute, int second)
+    {
+        ticks = DateToTicks(year, month, day) + TimeToTicks(hour, minute, second, 0);
+        kind = 0;
+    }
+
+    public DateTime(int year, int month, int day, int hour, int minute, int second, int millisecond)
+    {
+        ticks = DateToTicks(year, month, day) + TimeToTicks(hour, minute, second, millisecond);
+        kind = 0;
+    }
+
+    public static bool IsLeapYear(int year)
+    {
+        if (year < 1 || year > 9999)
+        {
+            throw new ArgumentOutOfRangeException("year out of range");
+        }
+        return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    }
+
+    public static int DaysInMonth(int year, int month)
+    {
+        if (month < 1 || month > 12)
+        {
+            throw new ArgumentOutOfRangeException("month out of range");
+        }
+        if (month == 2)
+        {
+            return IsLeapYear(year) ? 29 : 28;
+        }
+        if (month == 4 || month == 6 || month == 9 || month == 11)
+        {
+            return 30;
+        }
+        return 31;
+    }
+
+    internal static long DateToTicks(int year, int month, int day)
+    {
+        int dim = DaysInMonth(year, month);
+        if (day < 1 || day > dim)
+        {
+            throw new ArgumentOutOfRangeException("day out of range");
+        }
+        int y = year - 1;
+        int daysBeforeYear = y * 365 + y / 4 - y / 100 + y / 400;
+        int daysBeforeMonth = 0;
+        for (int m = 1; m < month; m++)
+        {
+            daysBeforeMonth += DaysInMonth(year, m);
+        }
+        return (long)(daysBeforeYear + daysBeforeMonth + (day - 1)) * 864000000000L;
+    }
+
+    internal static long TimeToTicks(int hour, int minute, int second, int millisecond)
+    {
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || millisecond < 0 || millisecond > 999)
+        {
+            throw new ArgumentOutOfRangeException("time component out of range");
+        }
+        long sec = (long)hour * 3600L + (long)minute * 60L + (long)second;
+        return sec * 10000000L + (long)millisecond * 10000L;
+    }
+
+    internal static void UnpackDate(long ticks, out int year, out int month, out int day, out int dayOfYear)
+    {
+        int n = (int)(ticks / 864000000000L);
+        int y400 = n / 146097;
+        n -= y400 * 146097;
+        int y100 = n / 36524;
+        if (y100 == 4)
+        {
+            y100 = 3;
+        }
+        n -= y100 * 36524;
+        int y4 = n / 1461;
+        n -= y4 * 1461;
+        int y1 = n / 365;
+        if (y1 == 4)
+        {
+            y1 = 3;
+        }
+        year = y400 * 400 + y100 * 100 + y4 * 4 + y1 + 1;
+        n -= y1 * 365;
+        dayOfYear = n + 1;
+        int m = 1;
+        while (m <= 12)
+        {
+            int dim = DaysInMonth(year, m);
+            if (n < dim)
+            {
+                break;
+            }
+            n -= dim;
+            m++;
+        }
+        month = m;
+        day = n + 1;
+    }
+
+    public static DateTime UtcNow => new DateTime(Intrinsic.UtcNowTicks(), 1);
+
+    public static DateTime Now
+    {
+        get
+        {
+            long utc = Intrinsic.UtcNowTicks();
+            int offsetMin = Intrinsic.LocalOffsetMinutes(utc);
+            return new DateTime(utc + (long)offsetMin * 600000000L, 2);
+        }
+    }
+
+    public static DateTime Today => Now.Date;
+
+    public int Year
+    {
+        get
+        {
+            UnpackDate(ticks, out int y, out int _, out int _, out int _);
+            return y;
+        }
+    }
+
+    public int Month
+    {
+        get
+        {
+            UnpackDate(ticks, out int _, out int m, out int _, out int _);
+            return m;
+        }
+    }
+
+    public int Day
+    {
+        get
+        {
+            UnpackDate(ticks, out int _, out int _, out int d, out int _);
+            return d;
+        }
+    }
+
+    public int DayOfYear
+    {
+        get
+        {
+            UnpackDate(ticks, out int _, out int _, out int _, out int doy);
+            return doy;
+        }
+    }
+
+    public int DayOfWeek => (int)(((ticks / 864000000000L) + 1L) % 7L);
+    public int Hour => (int)((ticks / 36000000000L) % 24L);
+    public int Minute => (int)((ticks / 600000000L) % 60L);
+    public int Second => (int)((ticks / 10000000L) % 60L);
+    public int Millisecond => (int)((ticks / 10000L) % 1000L);
+    public DateTime Date => new DateTime((ticks / 864000000000L) * 864000000000L, kind);
+    public TimeSpan TimeOfDay => new TimeSpan(ticks % 864000000000L);
+
+    public DateTime Add(TimeSpan value) => new DateTime(checked(ticks + value.Ticks), kind);
+    public DateTime Subtract(TimeSpan value) => new DateTime(checked(ticks - value.Ticks), kind);
+    public TimeSpan Subtract(DateTime value) => new TimeSpan(checked(ticks - value.ticks));
+    public DateTime AddTicks(long value) => new DateTime(checked(ticks + value), kind);
+    public DateTime AddMilliseconds(double value) => Add(TimeSpan.FromMilliseconds(value));
+    public DateTime AddSeconds(double value) => Add(TimeSpan.FromSeconds(value));
+    public DateTime AddMinutes(double value) => Add(TimeSpan.FromMinutes(value));
+    public DateTime AddHours(double value) => Add(TimeSpan.FromHours(value));
+    public DateTime AddDays(double value) => Add(TimeSpan.FromDays(value));
+
+    public DateTime ToUniversalTime()
+    {
+        if (kind == 1)
+        {
+            return this;
+        }
+        int offsetMin = Intrinsic.LocalOffsetMinutes(ticks);
+        return new DateTime(ticks - (long)offsetMin * 600000000L, 1);
+    }
+
+    public int CompareTo(DateTime other) => ticks < other.ticks ? -1 : (ticks > other.ticks ? 1 : 0);
+    public bool Equals(DateTime other) => ticks == other.ticks;
+    public int GetHashCode() => ticks.GetHashCode();
+
+    internal static string Pad2(int n) => n < 10 ? "0" + n.ToString() : n.ToString();
+
+    internal static string Pad4(int n)
+    {
+        string s = n.ToString();
+        while (s.Length < 4)
+        {
+            s = "0" + s;
+        }
+        return s;
+    }
+
+    internal static string Pad7(long n)
+    {
+        string s = n.ToString();
+        while (s.Length < 7)
+        {
+            s = "0" + s;
+        }
+        return s;
+    }
+
+    public string ToString() => ToString("s");
+
+    public string ToString(string format)
+    {
+        UnpackDate(ticks, out int y, out int m, out int d, out int _);
+        string date = Pad4(y) + "-" + Pad2(m) + "-" + Pad2(d);
+        if (format == "yyyy-MM-dd" || format == "d")
+        {
+            return date;
+        }
+        string time = Pad2(Hour) + ":" + Pad2(Minute) + ":" + Pad2(Second);
+        if (format == "O" || format == "o")
+        {
+            long frac = ticks % 10000000L;
+            string suffix = kind == 1 ? "Z" : "";
+            return date + "T" + time + "." + Pad7(frac) + suffix;
+        }
+        if (format == "u")
+        {
+            return date + " " + time + "Z";
+        }
+        string z = kind == 1 ? "Z" : "";
+        return date + "T" + time + z;
+    }
+
+    public static bool TryParse(string s, out DateTime result)
+    {
+        result = new DateTime(0L);
+        if (!DateTimeOffset.TryParseCore(s, out long clockTicks, out int _, out bool hasOffset, out long utcTicks))
+        {
+            return false;
+        }
+        if (hasOffset)
+        {
+            result = new DateTime(utcTicks, 1);
+        }
+        else
+        {
+            result = new DateTime(clockTicks, 0);
+        }
+        return true;
+    }
+
+    public static DateTime Parse(string s)
+    {
+        if (s == null)
+        {
+            throw new ArgumentNullException("null DateTime text");
+        }
+        if (!TryParse(s, out DateTime dt))
+        {
+            throw new FormatException("invalid DateTime format");
+        }
+        return dt;
+    }
+}
+
+public readonly struct DateTimeOffset
+{
+    private readonly long utcTicks;
+    private readonly short offsetMinutes;
+
+    public long UtcTicks => utcTicks;
+    public long Ticks => utcTicks + (long)offsetMinutes * 600000000L;
+    public TimeSpan Offset => new TimeSpan((long)offsetMinutes * 600000000L);
+
+    public static DateTimeOffset UnixEpoch => new DateTimeOffset(621355968000000000L, (short)0);
+
+    internal DateTimeOffset(long utcTicks, short offsetMinutes)
+    {
+        if (utcTicks < 0L || utcTicks > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTimeOffset ticks out of range");
+        }
+        this.utcTicks = utcTicks;
+        this.offsetMinutes = offsetMinutes;
+    }
+
+    private static short ValidateOffset(TimeSpan offset)
+    {
+        long t = offset.Ticks;
+        if (t % 600000000L != 0L)
+        {
+            throw new ArgumentException("DateTimeOffset offset must be whole minutes");
+        }
+        long mins = t / 600000000L;
+        if (mins < -840L || mins > 840L)
+        {
+            throw new ArgumentOutOfRangeException("DateTimeOffset offset out of range");
+        }
+        return (short)mins;
+    }
+
+    public DateTimeOffset(long ticks, TimeSpan offset)
+    {
+        short mins = ValidateOffset(offset);
+        long utc = ticks - (long)mins * 600000000L;
+        if (utc < 0L || utc > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTimeOffset ticks out of range");
+        }
+        utcTicks = utc;
+        offsetMinutes = mins;
+    }
+
+    public DateTimeOffset(DateTime dateTime)
+    {
+        if (dateTime.Kind == 1)
+        {
+            utcTicks = dateTime.Ticks;
+            offsetMinutes = (short)0;
+        }
+        else
+        {
+            int mins = Intrinsic.LocalOffsetMinutes(dateTime.Ticks);
+            utcTicks = dateTime.Ticks - (long)mins * 600000000L;
+            offsetMinutes = (short)mins;
+        }
+    }
+
+    public DateTimeOffset(int year, int month, int day, int hour, int minute, int second, TimeSpan offset)
+    {
+        short mins = ValidateOffset(offset);
+        long clock = System.DateTime.DateToTicks(year, month, day) + System.DateTime.TimeToTicks(hour, minute, second, 0);
+        long utc = clock - (long)mins * 600000000L;
+        if (utc < 0L || utc > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTimeOffset ticks out of range");
+        }
+        utcTicks = utc;
+        offsetMinutes = mins;
+    }
+
+    public DateTimeOffset(int year, int month, int day, int hour, int minute, int second, int millisecond, TimeSpan offset)
+    {
+        short mins = ValidateOffset(offset);
+        long clock = System.DateTime.DateToTicks(year, month, day) + System.DateTime.TimeToTicks(hour, minute, second, millisecond);
+        long utc = clock - (long)mins * 600000000L;
+        if (utc < 0L || utc > 3155378975999999999L)
+        {
+            throw new ArgumentOutOfRangeException("DateTimeOffset ticks out of range");
+        }
+        utcTicks = utc;
+        offsetMinutes = mins;
+    }
+
+    public static DateTimeOffset UtcNow => new DateTimeOffset(Intrinsic.UtcNowTicks(), (short)0);
+
+    public static DateTimeOffset Now
+    {
+        get
+        {
+            long utc = Intrinsic.UtcNowTicks();
+            int mins = Intrinsic.LocalOffsetMinutes(utc);
+            return new DateTimeOffset(utc, (short)mins);
+        }
+    }
+
+    public static DateTimeOffset FromUnixTimeSeconds(long seconds)
+    {
+        long utc = checked(621355968000000000L + seconds * 10000000L);
+        return new DateTimeOffset(utc, (short)0);
+    }
+
+    public static DateTimeOffset FromUnixTimeMilliseconds(long milliseconds)
+    {
+        long utc = checked(621355968000000000L + milliseconds * 10000L);
+        return new DateTimeOffset(utc, (short)0);
+    }
+
+    public long ToUnixTimeSeconds() => (utcTicks - 621355968000000000L) / 10000000L;
+    public long ToUnixTimeMilliseconds() => (utcTicks - 621355968000000000L) / 10000L;
+
+    public DateTime UtcDateTime => new DateTime(utcTicks, 1);
+    public DateTime DateTime => new DateTime(Ticks, 0);
+    public DateTime LocalDateTime
+    {
+        get
+        {
+            int mins = Intrinsic.LocalOffsetMinutes(utcTicks);
+            return new DateTime(utcTicks + (long)mins * 600000000L, 2);
+        }
+    }
+
+    public int Year => DateTime.Year;
+    public int Month => DateTime.Month;
+    public int Day => DateTime.Day;
+    public int DayOfYear => DateTime.DayOfYear;
+    public int DayOfWeek => DateTime.DayOfWeek;
+    public int Hour => DateTime.Hour;
+    public int Minute => DateTime.Minute;
+    public int Second => DateTime.Second;
+    public int Millisecond => DateTime.Millisecond;
+
+    public DateTimeOffset ToUniversalTime() => new DateTimeOffset(utcTicks, (short)0);
+    public DateTimeOffset ToOffset(TimeSpan offset) => new DateTimeOffset(utcTicks, ValidateOffset(offset));
+
+    public DateTimeOffset Add(TimeSpan timeSpan) => new DateTimeOffset(checked(utcTicks + timeSpan.Ticks), offsetMinutes);
+    public DateTimeOffset Subtract(TimeSpan timeSpan) => new DateTimeOffset(checked(utcTicks - timeSpan.Ticks), offsetMinutes);
+    public TimeSpan Subtract(DateTimeOffset value) => new TimeSpan(checked(utcTicks - value.utcTicks));
+    public DateTimeOffset AddMilliseconds(double milliseconds) => Add(TimeSpan.FromMilliseconds(milliseconds));
+    public DateTimeOffset AddSeconds(double seconds) => Add(TimeSpan.FromSeconds(seconds));
+    public DateTimeOffset AddMinutes(double minutes) => Add(TimeSpan.FromMinutes(minutes));
+    public DateTimeOffset AddHours(double hours) => Add(TimeSpan.FromHours(hours));
+    public DateTimeOffset AddDays(double days) => Add(TimeSpan.FromDays(days));
+
+    public int CompareTo(DateTimeOffset other) => utcTicks < other.utcTicks ? -1 : (utcTicks > other.utcTicks ? 1 : 0);
+    public bool Equals(DateTimeOffset other) => utcTicks == other.utcTicks;
+    public int GetHashCode() => utcTicks.GetHashCode();
+
+    private string FormatOffset()
+    {
+        int m = (int)offsetMinutes;
+        string sign = m < 0 ? "-" : "+";
+        if (m < 0)
+        {
+            m = -m;
+        }
+        return sign + System.DateTime.Pad2(m / 60) + ":" + System.DateTime.Pad2(m % 60);
+    }
+
+    public string ToString() => ToString("O");
+
+    public string ToString(string format)
+    {
+        long clock = Ticks;
+        System.DateTime.UnpackDate(clock, out int y, out int m, out int d, out int _);
+        string date = System.DateTime.Pad4(y) + "-" + System.DateTime.Pad2(m) + "-" + System.DateTime.Pad2(d);
+        if (format == "yyyy-MM-dd")
+        {
+            return date;
+        }
+        int hh = (int)((clock / 36000000000L) % 24L);
+        int mm = (int)((clock / 600000000L) % 60L);
+        int ss = (int)((clock / 10000000L) % 60L);
+        string time = System.DateTime.Pad2(hh) + ":" + System.DateTime.Pad2(mm) + ":" + System.DateTime.Pad2(ss);
+        string zone = offsetMinutes == (short)0 && (format == "u" || format == "s") ? "Z" : FormatOffset();
+        if (format == "O" || format == "o")
+        {
+            long frac = clock % 10000000L;
+            return date + "T" + time + "." + System.DateTime.Pad7(frac) + FormatOffset();
+        }
+        return date + "T" + time + zone;
+    }
+
+    internal static bool TryParseCore(string s, out long clockTicks, out int offsetMins, out bool hasOffset, out long utcOut)
+    {
+        clockTicks = 0L;
+        offsetMins = 0;
+        hasOffset = false;
+        utcOut = 0L;
+        if (s == null)
+        {
+            return false;
+        }
+        string t = s.Trim();
+        if (t.Length < 10 || t[4] != '-' || t[7] != '-')
+        {
+            return false;
+        }
+        if (!int.TryParse(t.Substring(0, 4), out int year)
+            || !int.TryParse(t.Substring(5, 2), out int month)
+            || !int.TryParse(t.Substring(8, 2), out int day))
+        {
+            return false;
+        }
+        if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > System.DateTime.DaysInMonth(year, month))
+        {
+            return false;
+        }
+        long dateTicks = System.DateTime.DateToTicks(year, month, day);
+        if (t.Length == 10)
+        {
+            clockTicks = dateTicks;
+            utcOut = dateTicks;
+            return true;
+        }
+        char sep = t[10];
+        if (sep != 'T' && sep != 't' && sep != ' ')
+        {
+            return false;
+        }
+        string rest = t.Substring(11);
+        if (rest.EndsWith("Z") || rest.EndsWith("z"))
+        {
+            hasOffset = true;
+            offsetMins = 0;
+            rest = rest.Substring(0, rest.Length - 1);
+        }
+        else
+        {
+            int tzPos = -1;
+            for (int i = 1; i < rest.Length; i++)
+            {
+                if (rest[i] == '+' || rest[i] == '-')
+                {
+                    tzPos = i;
+                    break;
+                }
+            }
+            if (tzPos > 0)
+            {
+                hasOffset = true;
+                int sign = rest[tzPos] == '-' ? -1 : 1;
+                string tz = rest.Substring(tzPos + 1);
+                rest = rest.Substring(0, tzPos);
+                int tzH = 0;
+                int tzM = 0;
+                if (tz.Length == 5 && tz[2] == ':')
+                {
+                    if (!int.TryParse(tz.Substring(0, 2), out tzH) || !int.TryParse(tz.Substring(3, 2), out tzM))
+                    {
+                        return false;
+                    }
+                }
+                else if (tz.Length == 4)
+                {
+                    if (!int.TryParse(tz.Substring(0, 2), out tzH) || !int.TryParse(tz.Substring(2, 2), out tzM))
+                    {
+                        return false;
+                    }
+                }
+                else if (tz.Length == 2)
+                {
+                    if (!int.TryParse(tz, out tzH))
+                    {
+                        return false;
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+                if (tzH < 0 || tzH > 14 || tzM < 0 || tzM > 59)
+                {
+                    return false;
+                }
+                offsetMins = sign * (tzH * 60 + tzM);
+            }
+        }
+        if (rest.Length < 5 || rest[2] != ':')
+        {
+            return false;
+        }
+        if (!int.TryParse(rest.Substring(0, 2), out int hh) || !int.TryParse(rest.Substring(3, 2), out int mm))
+        {
+            return false;
+        }
+        int ss = 0;
+        long fracTicks = 0L;
+        if (rest.Length > 5)
+        {
+            if (rest[5] != ':' || rest.Length < 8)
+            {
+                return false;
+            }
+            if (!int.TryParse(rest.Substring(6, 2), out ss))
+            {
+                return false;
+            }
+            if (rest.Length > 8)
+            {
+                if (rest[8] != '.')
+                {
+                    return false;
+                }
+                string frac = rest.Substring(9);
+                if (frac.Length == 0 || frac.Length > 7)
+                {
+                    return false;
+                }
+                for (int i = 0; i < 7; i++)
+                {
+                    fracTicks *= 10L;
+                    if (i < frac.Length)
+                    {
+                        char c = frac[i];
+                        if (c < '0' || c > '9')
+                        {
+                            return false;
+                        }
+                        fracTicks += (long)(c - '0');
+                    }
+                }
+            }
+        }
+        if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59)
+        {
+            return false;
+        }
+        clockTicks = dateTicks + System.DateTime.TimeToTicks(hh, mm, ss, 0) + fracTicks;
+        utcOut = clockTicks - (long)offsetMins * 600000000L;
+        return utcOut >= 0L && utcOut <= 3155378975999999999L;
+    }
+
+    public static bool TryParse(string input, out DateTimeOffset result)
+    {
+        result = new DateTimeOffset(0L, (short)0);
+        if (!TryParseCore(input, out long clockTicks, out int offsetMins, out bool hasOffset, out long utc))
+        {
+            return false;
+        }
+        if (!hasOffset)
+        {
+            offsetMins = Intrinsic.LocalOffsetMinutes(clockTicks);
+            utc = clockTicks - (long)offsetMins * 600000000L;
+            if (utc < 0L || utc > 3155378975999999999L)
+            {
+                return false;
+            }
+        }
+        result = new DateTimeOffset(utc, (short)offsetMins);
+        return true;
+    }
+
+    public static DateTimeOffset Parse(string input)
+    {
+        if (input == null)
+        {
+            throw new ArgumentNullException("null DateTimeOffset text");
+        }
+        if (!TryParse(input, out DateTimeOffset dto))
+        {
+            throw new FormatException("invalid DateTimeOffset format");
+        }
+        return dto;
+    }
+}
+
+public readonly struct Guid
+{
+    private readonly ulong lo;
+    private readonly ulong hi;
+
+    public static Guid Empty => new Guid(0UL, 0UL);
+
+    internal Guid(ulong lo, ulong hi)
+    {
+        this.lo = lo;
+        this.hi = hi;
+    }
+
+    public Guid(byte[] b)
+    {
+        if (b == null)
+        {
+            throw new ArgumentNullException("null Guid byte array");
+        }
+        if (b.Length != 16)
+        {
+            throw new ArgumentException("Guid byte array must be 16 bytes");
+        }
+        ulong a = 0UL;
+        ulong c = 0UL;
+        for (int i = 0; i < 8; i++)
+        {
+            a |= ((ulong)b[i]) << (i * 8);
+            c |= ((ulong)b[8 + i]) << (i * 8);
+        }
+        lo = a;
+        hi = c;
+    }
+
+    public Guid(string g)
+    {
+        Guid parsed = Parse(g);
+        lo = parsed.lo;
+        hi = parsed.hi;
+    }
+
+    public static Guid NewGuid()
+    {
+        var bytes = Intrinsic.RandomGuidBytes();
+        return new Guid(bytes);
+    }
+
+    public byte[] ToByteArray()
+    {
+        var b = new byte[16];
+        for (int i = 0; i < 8; i++)
+        {
+            b[i] = (byte)((lo >> (i * 8)) & 255UL);
+            b[8 + i] = (byte)((hi >> (i * 8)) & 255UL);
+        }
+        return b;
+    }
+
+    private static int HexVal(char c)
+    {
+        if (c >= '0' && c <= '9')
+        {
+            return (int)(c - '0');
+        }
+        if (c >= 'a' && c <= 'f')
+        {
+            return 10 + (int)(c - 'a');
+        }
+        if (c >= 'A' && c <= 'F')
+        {
+            return 10 + (int)(c - 'A');
+        }
+        return -1;
+    }
+
+    public static bool TryParse(string input, out Guid result)
+    {
+        result = Empty;
+        if (input == null)
+        {
+            return false;
+        }
+        string s = input.Trim();
+        if (s.Length == 38)
+        {
+            if ((s[0] == '{' && s[37] == '}') || (s[0] == '(' && s[37] == ')'))
+            {
+                s = s.Substring(1, 36);
+            }
+            else
+            {
+                return false;
+            }
+        }
+        string hex = s;
+        if (s.Length == 36)
+        {
+            if (s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-')
+            {
+                return false;
+            }
+            hex = s.Substring(0, 8) + s.Substring(9, 4) + s.Substring(14, 4) + s.Substring(19, 4) + s.Substring(24, 12);
+        }
+        if (hex.Length != 32)
+        {
+            return false;
+        }
+        var raw = new byte[16];
+        for (int i = 0; i < 16; i++)
+        {
+            int hiNib = HexVal(hex[i * 2]);
+            int loNib = HexVal(hex[i * 2 + 1]);
+            if (hiNib < 0 || loNib < 0)
+            {
+                return false;
+            }
+            raw[i] = (byte)((hiNib << 4) | loNib);
+        }
+        var b = new byte[16];
+        b[0] = raw[3];
+        b[1] = raw[2];
+        b[2] = raw[1];
+        b[3] = raw[0];
+        b[4] = raw[5];
+        b[5] = raw[4];
+        b[6] = raw[7];
+        b[7] = raw[6];
+        for (int i = 8; i < 16; i++)
+        {
+            b[i] = raw[i];
+        }
+        result = new Guid(b);
+        return true;
+    }
+
+    public static Guid Parse(string input)
+    {
+        if (input == null)
+        {
+            throw new ArgumentNullException("null Guid text");
+        }
+        if (!TryParse(input, out Guid g))
+        {
+            throw new FormatException("invalid Guid format");
+        }
+        return g;
+    }
+
+    private static char HexDigit(int nib) => nib < 10 ? (char)('0' + nib) : (char)('a' + (nib - 10));
+
+    private static void WriteHexByte(char[] dst, int pos, byte v)
+    {
+        dst[pos] = HexDigit((v >> 4) & 15);
+        dst[pos + 1] = HexDigit(v & 15);
+    }
+
+    public string ToString() => ToString("D");
+
+    public string ToString(string format)
+    {
+        var b = ToByteArray();
+        var order = new int[] { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+        if (format == "N" || format == "n")
+        {
+            var chars = new char[32];
+            for (int i = 0; i < 16; i++)
+            {
+                WriteHexByte(chars, i * 2, b[order[i]]);
+            }
+            return Intrinsic.CharsToString(chars);
+        }
+        var d = new char[36];
+        int p = 0;
+        for (int i = 0; i < 16; i++)
+        {
+            if (i == 4 || i == 6 || i == 8 || i == 10)
+            {
+                d[p++] = '-';
+            }
+            WriteHexByte(d, p, b[order[i]]);
+            p += 2;
+        }
+        string core = Intrinsic.CharsToString(d);
+        if (format == "B" || format == "b")
+        {
+            return "{" + core + "}";
+        }
+        if (format == "P" || format == "p")
+        {
+            return "(" + core + ")";
+        }
+        if (format == "D" || format == "d" || format == null || format.Length == 0)
+        {
+            return core;
+        }
+        throw new FormatException("unsupported Guid format specifier");
+    }
+
+    public bool Equals(Guid other) => lo == other.lo && hi == other.hi;
+
+    public int CompareTo(Guid other)
+    {
+        var a = ToByteArray();
+        var b = other.ToByteArray();
+        var order = new int[] { 3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15 };
+        for (int i = 0; i < 16; i++)
+        {
+            int idx = order[i];
+            if (a[idx] != b[idx])
+            {
+                return a[idx] < b[idx] ? -1 : 1;
+            }
+        }
+        return 0;
+    }
+
+    public int GetHashCode() => lo.GetHashCode() ^ hi.GetHashCode();
+}

@@ -214,18 +214,30 @@ impl<'a> Snapshot<'a> {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn product(&self, mode: sema::Mode, release: bool, native: bool) -> Result<Product> {
+        self.product_for_target(mode, release, native, None)
+    }
+
+    pub fn product_for_target(
+        &self,
+        mode: sema::Mode,
+        release: bool,
+        native: bool,
+        target: Option<crate::target::TargetSpec>,
+    ) -> Result<Product> {
         let start = Instant::now();
         let tests = matches!(mode, sema::Mode::Tests(_));
         let options = [tests, release, native].map(u8::from);
-        let key = cache::key(&[self.id.as_bytes(), &options]);
+        let triple = target.map_or("", |t| t.triple);
+        let key = cache::key(&[self.id.as_bytes(), &options, triple.as_bytes()]);
         if let Some(product) = cache::read("frontend", &key) {
             cache::trace("frontend", "hit", start);
             return Ok(product);
         }
         cache::trace("frontend", miss(), start);
         let program = self.analyze(mode)?;
-        let product = lower_product(&program, release, native)?;
+        let product = lower_product_for_target(&program, release, native, target)?;
         cache::write("frontend", &key, &product);
         if !tests {
             cache::put("checked", &self.id, b"ok");
@@ -234,7 +246,17 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+#[allow(dead_code)]
 pub fn lower_product(program: &hir::Program, release: bool, native: bool) -> Result<Product> {
+    lower_product_for_target(program, release, native, None)
+}
+
+pub fn lower_product_for_target(
+    program: &hir::Program,
+    release: bool,
+    native: bool,
+    target: Option<crate::target::TargetSpec>,
+) -> Result<Product> {
     let used = |name: &str| program.structs.iter().any(|s| s.name == name);
     let features = tools::Runtime {
         sqlite: used(stdlib::SQLITE_HANDLE),
@@ -246,8 +268,27 @@ pub fn lower_product(program: &hir::Program, release: bool, native: bool) -> Res
         tasks: program.tasks,
         queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
         channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
+        ffi: used(stdlib::INT_PTR)
+            || used(stdlib::UINT_PTR)
+            || program.functions.iter().any(|f| f.ffi.is_some()),
     };
-    let ir = cache::measured("ir", || llvm::emit(program, !release && !cfg!(windows)));
+    if let Some(spec) = target
+        && spec.is_wasm()
+        && (features.sqlite
+            || features.postgres
+            || features.streams
+            || features.listener
+            || features.http
+            || features.tasks
+            || features.queue
+            || features.channels)
+    {
+        anyhow::bail!(
+            "error CSXX4010: WebAssembly target '{}' does not support OS socket, thread pool, or database runtimes",
+            spec.triple
+        );
+    }
+    let ir = cache::measured("ir", || llvm::emit_for_target(program, !release, target));
     let header = native.then(|| native_abi::header(program)).transpose()?;
     let product = Product {
         ir,

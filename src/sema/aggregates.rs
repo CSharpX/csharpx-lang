@@ -21,11 +21,20 @@ fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
             // A WhenAny handle returns another handle on the same heap.
             // Only async methods and launches cross the worker ABI.
             if !matches!(**result, Type::Task(_)) {
-                tasks::validate_result(loc, result)?;
+                tasks::validate_result(layouts, loc, result)?;
             }
             validate(loc, result, layouts)?;
         }
         Type::ByRef(element, _) => validate(loc, element, layouts)?,
+        Type::Pointer(element) => {
+            if **element != Void {
+                validate(loc, element, layouts)?;
+                ensure!(
+                    crate::native_abi::is_unmanaged_value(element, layouts, &mut HashSet::new()),
+                    "{loc}: error CSXX2015: pointer target '{element}' must be an unmanaged value type"
+                );
+            }
+        }
         Type::Array(element) | Type::Matrix(element) => {
             ensure!(
                 !matches!(**element, Type::Pointer(_)),
@@ -109,6 +118,10 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
 }
 
 impl Checker<'_> {
+    pub(super) fn nullable_inner(&self, ty: &Type) -> Option<Type> {
+        self.expansion.nullable_inner(ty)
+    }
+
     pub(super) fn record_struct(&self, ty: &Type) -> Option<ast::RecordStruct> {
         if let Type::Struct(name) = ty {
             self.layouts.get(name.as_str())?.record
@@ -162,6 +175,15 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::QueueQuery(property), vec![base]),
             });
         }
+        if name == "StackTrace"
+            && let Type::Class(class) = &base.ty
+            && self.contracts.chain(class).any(|c| c == stdlib::EXCEPTION)
+        {
+            return Ok(Expr {
+                ty: Type::String,
+                kind: E::Builtin(crate::hir::Builtin::ExceptionStackTrace, vec![base]),
+            });
+        }
         if name == "IsCancellationRequested"
             && let Type::Class(class) = &base.ty
         {
@@ -189,25 +211,34 @@ impl Checker<'_> {
                 ),
             };
         }
-        let table;
-        let record = match &base.ty {
-            Type::Class(class) if self.contracts.records.contains(class) => Some(class),
-            Type::Struct(owner) if self.record_struct(&base.ty).is_some() => {
-                table = ast::struct_members(owner);
-                Some(&table)
+        let prop_owner = match &base.ty {
+            Type::Class(class) => Some(class.clone()),
+            Type::Struct(owner) => {
+                let table = ast::struct_members(owner);
+                self.objects.contains_key(&table).then_some(table)
             }
             _ => None,
         };
-        if let Some(record) = record
-            && let Some(group) = self.symbols.get(&(record, &ast::getter_name(name)))
-            && let &[(index, getter)] = group.as_slice()
-        {
-            ensure!(
-                self.accessible(getter.access, record, record, false),
-                "{loc}: error CSXX2017: '{}.{name}' is private",
-                base.ty
+        if let Some(prop_owner) = prop_owner {
+            let getter_id = ast::getter_name(name);
+            let is_base = matches!(
+                &base.kind,
+                E::AsInterface(inner)
+                    if matches!(inner.kind, E::Load(0)) && self.definition.method.instance
             );
-            return Ok(self.instance_call(base, index, getter, vec![]));
+            let found = self.contracts.chain(&prop_owner).find_map(|cand| {
+                let group = self.symbols.get(&(cand, getter_id.as_str()))?;
+                let &(index, getter) = group.iter().find(|(_, m)| m.instance)?;
+                Some((cand, index, getter))
+            });
+            if let Some((decl_owner, index, getter)) = found {
+                ensure!(
+                    self.accessible(getter.access, decl_owner, &prop_owner, is_base),
+                    "{loc}: error CSXX2017: '{}.{name}' is private",
+                    base.ty
+                );
+                return Ok(self.instance_call(base, index, getter, vec![]));
+            }
         }
         if let Type::Class(class) = &base.ty {
             let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
@@ -259,45 +290,42 @@ impl Checker<'_> {
             return self.construct_view(loc, ty, args);
         }
         let layout = self.layouts[name];
+        let table = ast::struct_members(name);
+        let key = (table.as_str(), "<ctor>");
+        // Without an explicit parameterless constructor, new S()
+        // produces zero storage without running any field initializer.
+        if let Some(group) = self.symbols.get(&key)
+            && (!args.is_empty() || group.iter().any(|(_, m)| m.params.is_empty()))
+        {
+            let (id, method, arguments) = self.resolve_call(loc, key, Receiver::Instance, args)?;
+            let slot = self.locals.len();
+            self.locals.push(ty.clone());
+            let init = Expr {
+                ty: ty.clone(),
+                kind: E::Struct(None, vec![]),
+            };
+            let call = self.instance_call(local(slot, ty.clone()), id, method, arguments);
+            let result = Expr {
+                ty: ty.clone(),
+                kind: E::Struct(
+                    Some(Box::new(local(slot, ty.clone()))),
+                    self.struct_fields(&ty, fields)?,
+                ),
+            };
+            return Ok(choices::sequence(
+                slot,
+                init,
+                Expr {
+                    ty,
+                    kind: E::Sequence(Box::new(call), Box::new(result)),
+                },
+            ));
+        }
         if layout.record.is_some() || stdlib::is_pair(name) {
             ensure!(
                 layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
-            if layout.record.is_some() {
-                let table = ast::struct_members(name);
-                let key = (table.as_str(), "<ctor>");
-                // Without an explicit parameterless constructor, new S()
-                // produces zero storage without running any field initializer.
-                if let Some(group) = self.symbols.get(&key)
-                    && (!args.is_empty() || group.iter().any(|(_, m)| m.params.is_empty()))
-                {
-                    let (id, method, arguments) =
-                        self.resolve_call(loc, key, Receiver::Instance, args)?;
-                    let slot = self.locals.len();
-                    self.locals.push(ty.clone());
-                    let init = Expr {
-                        ty: ty.clone(),
-                        kind: E::Struct(None, vec![]),
-                    };
-                    let call = self.instance_call(local(slot, ty.clone()), id, method, arguments);
-                    let result = Expr {
-                        ty: ty.clone(),
-                        kind: E::Struct(
-                            Some(Box::new(local(slot, ty.clone()))),
-                            self.struct_fields(&ty, fields)?,
-                        ),
-                    };
-                    return Ok(choices::sequence(
-                        slot,
-                        init,
-                        Expr {
-                            ty,
-                            kind: E::Sequence(Box::new(call), Box::new(result)),
-                        },
-                    ));
-                }
-            }
             ensure!(
                 args.is_empty() || args.len() == layout.positional_fields().len(),
                 "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
@@ -338,14 +366,19 @@ impl Checker<'_> {
         for (field, e) in fields {
             let (i, t) = self.field(&e.loc, ty, field)?;
             if let Type::Struct(name) = ty {
+                let stored = self.layouts[name.as_str()].stored_field(i);
                 ensure!(
-                    !matches!(
-                        self.layouts[name.as_str()].stored_field(i),
-                        Some((_, ast::Setter::Constructor))
-                    ),
+                    !matches!(stored, Some((_, ast::Setter::Constructor))),
                     "{}: error CSXX2017: '{name}.{field}' is a readonly field",
                     e.loc
                 );
+                if let Some((_, ast::Setter::Private)) = stored {
+                    ensure!(
+                        self.same_declaration(&ast::struct_members(name)),
+                        "{}: error CSXX2017: '{name}.{field}' setter is private",
+                        e.loc
+                    );
+                }
             }
             ensure!(
                 seen.insert(i),
@@ -361,13 +394,18 @@ impl Checker<'_> {
     // that type is itself a closed generic. Keep compiler markers private.
     fn record_type_name(&self, ty: &Type) -> String {
         match ty {
+            Char => "System.Char".into(),
+            SByte => "System.SByte".into(),
             Byte => "System.Byte".into(),
+            Short => "System.Int16".into(),
+            UShort => "System.UInt16".into(),
             Int => "System.Int32".into(),
             UInt => "System.UInt32".into(),
             Long => "System.Int64".into(),
             ULong => "System.UInt64".into(),
             Float => "System.Single".into(),
             Double => "System.Double".into(),
+            Decimal => "System.Decimal".into(),
             Bool => "System.Boolean".into(),
             Type::String => "System.String".into(),
             Type::Array(inner) => format!("{}[]", self.record_type_name(inner)),
@@ -397,7 +435,9 @@ impl Checker<'_> {
         if field.ty.validation_witness() {
             return Ok(text(String::new()));
         }
-        if self.record_struct(&field.ty).is_some() {
+        if self.record_struct(&field.ty).is_some()
+            || matches!(&field.ty, Type::Struct(n) if self.objects.contains_key(&ast::struct_members(n)))
+        {
             return self.invoke(loc, field, "ToString", &[], false, None);
         }
         // Record references and arrays render null as an empty member.
@@ -566,6 +606,39 @@ impl Checker<'_> {
             let index = self.value_as(index, Int)?;
             return Ok(spans::index(base, index));
         }
+        if base.ty == Type::String {
+            let ix = self.value_as(index, Int)?;
+            return Ok(Expr {
+                ty: Char,
+                kind: E::Builtin(crate::hir::Builtin::StringChar, vec![base, ix]),
+            });
+        }
+        if let Type::Pointer(elem) = &base.ty {
+            ensure!(
+                self.unsafe_depth > 0,
+                "{loc}: error CSXX2015: pointer indexing requires an unsafe block"
+            );
+            ensure!(
+                **elem != Void,
+                "{loc}: error CSXX2015: cannot index a 'void*' pointer"
+            );
+            let ix = promote_narrow(loc, self.expr(index)?)?;
+            ensure!(
+                ix.ty.integral(),
+                "{loc}: error CSXX2003: pointer index must be an integer, found '{}'",
+                ix.ty
+            );
+            let offset = enums::cast(loc, ix, Long, Overflow::Unchecked)?;
+            let elem_ty = (**elem).clone();
+            let ptr_ty = base.ty.clone();
+            return Ok(Expr {
+                ty: elem_ty,
+                kind: E::Deref(Box::new(Expr {
+                    ty: ptr_ty,
+                    kind: E::Binary("ptr+".into(), Box::new(base), Box::new(offset)),
+                })),
+            });
+        }
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
             if let Type::Class(class) = &base.ty
@@ -585,7 +658,7 @@ impl Checker<'_> {
                 });
             }
             if matches!(&base.ty, Type::Class(class) if class == stdlib::JSON_ELEMENT) {
-                let index = promote_byte(loc, index)?;
+                let index = promote_narrow(loc, index)?;
                 let method = match index.ty {
                     Int => "GetElement",
                     Type::String => "GetProperty",
@@ -617,10 +690,11 @@ impl Checker<'_> {
         if let E::Deref(reference) = &target.kind
             && matches!(reference.kind, E::Load(0))
             && self.definition.method.instance
-            && self.record_struct(&target.ty) == Some(ast::RecordStruct::ReadOnly)
+            && (self.record_struct(&target.ty) == Some(ast::RecordStruct::ReadOnly)
+                || matches!(&target.ty, Type::Struct(k) if self.layouts.get(k.as_str()).is_some_and(|s| s.readonly)))
         {
             bail!(
-                "{}: error CSXX2017: cannot replace a readonly record struct receiver",
+                "{}: error CSXX2017: cannot replace a readonly struct receiver",
                 expr.loc
             );
         }
@@ -658,23 +732,41 @@ impl Checker<'_> {
             );
             if let Type::Struct(key) = &object.ty
                 && let Some(layout) = self.layouts.get(key.as_str())
-                && let Some(record) = layout.record
             {
-                let stored = layout.stored_field(*index);
-                ensure!(
-                    stored.is_some() || std::ptr::eq(base, &target),
-                    "{}: error CSXX2017: cannot mutate a field of a record struct property",
-                    expr.loc
-                );
                 let own_ctor = self.definition.method.name == "<ctor>"
                     && matches!(&object.kind, E::Deref(r) if matches!(r.kind, E::Load(0)));
-                ensure!(
-                    own_ctor
-                        || (record != ast::RecordStruct::ReadOnly
-                            && !matches!(stored, Some((_, ast::Setter::Constructor)))),
-                    "{}: error CSXX2017: cannot assign a readonly record struct member",
-                    expr.loc
-                );
+                if let Some(record) = layout.record {
+                    let stored = layout.stored_field(*index);
+                    ensure!(
+                        stored.is_some() || std::ptr::eq(base, &target),
+                        "{}: error CSXX2017: cannot mutate a field of a record struct property",
+                        expr.loc
+                    );
+                    ensure!(
+                        own_ctor
+                            || (record != ast::RecordStruct::ReadOnly
+                                && !matches!(stored, Some((_, ast::Setter::Constructor)))),
+                        "{}: error CSXX2017: cannot assign a readonly record struct member",
+                        expr.loc
+                    );
+                } else if let Some((_, setter)) = layout.stored_field(*index) {
+                    ensure!(
+                        own_ctor
+                            || (!layout.readonly
+                                && !matches!(setter, ast::Setter::Constructor | ast::Setter::Init)),
+                        "{}: error CSXX2017: '{key}.{}' is read-only",
+                        expr.loc,
+                        layout.fields[*index].2
+                    );
+                    if setter == ast::Setter::Private {
+                        ensure!(
+                            self.same_declaration(&ast::struct_members(key)),
+                            "{}: error CSXX2017: '{key}.{}' setter is private",
+                            expr.loc,
+                            layout.fields[*index].2
+                        );
+                    }
+                }
             }
             base = object;
         }
@@ -737,6 +829,17 @@ impl Checker<'_> {
             ty if ty.span_view() => {
                 let item = spans::index(receiver(), index());
                 let length = self.view_property(loc, receiver(), "Length")?;
+                indexed(item, length)?
+            }
+            Type::String => {
+                let item = Expr {
+                    ty: Char,
+                    kind: E::Builtin(crate::hir::Builtin::StringChar, vec![receiver(), index()]),
+                };
+                let length = Expr {
+                    ty: Int,
+                    kind: E::Length(Box::new(receiver())),
+                };
                 indexed(item, length)?
             }
             Type::Array(elem) | Type::Matrix(elem) => {

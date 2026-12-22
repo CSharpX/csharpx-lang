@@ -156,7 +156,15 @@ pub(crate) fn analyze(function: &mut Function, slices: &std::collections::HashSe
         && function.locals.len() <= 16
         && matches!(
             function.ret,
-            Type::Byte | Type::Int | Type::UInt | Type::Long | Type::ULong
+            Type::Char
+                | Type::SByte
+                | Type::Byte
+                | Type::Short
+                | Type::UShort
+                | Type::Int
+                | Type::UInt
+                | Type::Long
+                | Type::ULong
         )
         && roles[..function.param_count]
             .iter()

@@ -120,7 +120,9 @@ impl Context<'_> {
         // A binding with no writes or address escapes has a stable value.
         // Put it in the ordinary packet, avoiding an allocation for scalars
         // and a lock plus a fresh byte copy on every string access.
-        if !usage.written && (t.shareable_element() || *t == Type::String) {
+        if !usage.written
+            && (t.shareable_element() || *t == Type::String || self.catalog.transferable_value(t))
+        {
             return Ok(false);
         }
         let parameter = |ty: &Type| matches!(ty,Type::Struct(n) if self.type_params.contains(n));
@@ -216,7 +218,10 @@ impl Context<'_> {
             ensure!(
                 b.shared
                     || (b.readonly
-                        && (ty.shareable_element() || ty == Type::String || handle(&ty))),
+                        && (ty.shareable_element()
+                            || ty == Type::String
+                            || handle(&ty)
+                            || self.catalog.transferable_value(&ty))),
                 "{at}: error CSXX2027: cannot capture '{id}' of type '{ty}' across tasks"
             );
             let key = format!("#arg{}", params.len());

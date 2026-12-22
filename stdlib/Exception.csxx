@@ -17,6 +17,8 @@ namespace System
             }
             Message = message;
         }
+
+        public virtual string ToString() => Intrinsic.ExceptionToString(this);
     }
 
     public class SystemException : Exception
@@ -99,6 +101,18 @@ namespace System
     {
         public UnauthorizedAccessException() : base("Access denied.") {}
         public UnauthorizedAccessException(string message) : base(message) {}
+    }
+
+    public class DllNotFoundException : SystemException
+    {
+        public DllNotFoundException() : base("Unable to load shared library.") {}
+        public DllNotFoundException(string message) : base(message) {}
+    }
+
+    public class EntryPointNotFoundException : SystemException
+    {
+        public EntryPointNotFoundException() : base("Unable to find native entry point.") {}
+        public EntryPointNotFoundException(string message) : base(message) {}
     }
 }
 

@@ -2,7 +2,10 @@
 use crate::{
     ast::{
         self, ExprKind as A, Loc, Method, StmtKind as S, Type,
-        Type::{Bool, Byte, Double, Float, Int, Long, Null, UInt, ULong, Void},
+        Type::{
+            Bool, Byte, Char, Decimal, Double, Float, Int, Long, Null, SByte, Short, UInt, ULong,
+            UShort, Void,
+        },
     },
     hir::{Expr, ExprKind as E, Function, Program, Stmt},
 };
@@ -34,10 +37,13 @@ use overloads::Receiver;
 
 impl Type {
     pub(crate) fn numeric(&self) -> bool {
-        self.integral() || self.floating()
+        self.integral() || self.floating() || *self == Decimal
     }
-    fn integral(&self) -> bool {
-        matches!(self, Byte | Int | UInt | Long | ULong)
+    pub(crate) fn integral(&self) -> bool {
+        matches!(
+            self,
+            SByte | Byte | Short | UShort | Int | UInt | Long | ULong
+        )
     }
     pub fn floating(&self) -> bool {
         matches!(self, Float | Double)
@@ -49,7 +55,7 @@ impl Type {
         )
     }
     fn printable(&self) -> bool {
-        self.numeric() || matches!(self, Bool | Type::String | Null | Type::Enum(_))
+        self.numeric() || matches!(self, Bool | Char | Type::String | Null | Type::Enum(_))
     }
 }
 
@@ -60,7 +66,11 @@ impl std::fmt::Display for Type {
             Type::Task(result) => return write!(f, "Task<{result}>"),
             Void => "void",
             Bool => "bool",
+            Char => "char",
+            SByte => "sbyte",
             Byte => "byte",
+            Short => "short",
+            UShort => "ushort",
             Int => "int",
             Long => "long",
             UInt => "uint",
@@ -68,6 +78,7 @@ impl std::fmt::Display for Type {
             Type::String => "string",
             Float => "float",
             Double => "double",
+            Decimal => "decimal",
             Null => "null",
             Type::Struct(name) | Type::Class(name) => name,
             Type::Enum(def) => &def.name,
@@ -160,6 +171,7 @@ pub fn check(
                     rules: vec![],
                     instance: false,
                     external: false,
+                    ffi: None,
                     access: ast::Access::Private,
                     ret,
                     params: vec![(
@@ -217,7 +229,6 @@ pub fn check(
     for (index, def) in definitions.iter().enumerate() {
         let m = &def.method;
         spans::validate_signature(def)?;
-        tasks::validate_method(m, &def.class)?;
         let key = (def.class.as_str(), m.name.as_str());
         let params = m
             .params
@@ -234,19 +245,60 @@ pub fn check(
             overloads::signature(&def.class, m)
         );
         symbols.entry(key).or_default().push((index, m));
-        if m.external {
-            ensure!(
-                crate::native_abi::valid_symbol(&m.name) && externals.insert(&m.name),
-                "{}: error CSXX2011: invalid, reserved or duplicate native symbol '{}'",
-                m.loc,
-                m.name
-            );
-            ensure!(
-                (m.ret == Void || m.ret.numeric())
-                    && m.params.iter().all(|(_, ty, _)| ty.numeric()),
-                "{}: error CSXX2011: native methods require numeric scalar types",
-                m.loc
-            );
+        if let Some(ffi) = &m.ffi {
+            match ffi {
+                ast::FfiAttr::Import {
+                    library,
+                    entry_point,
+                } => {
+                    let sym = entry_point.as_deref().unwrap_or(&m.name);
+                    if library == "__Internal" {
+                        ensure!(
+                            crate::native_abi::valid_symbol(sym)
+                                && externals.insert(("__Internal", sym)),
+                            "{}: error CSXX2011: invalid, reserved or duplicate native symbol '{sym}'",
+                            m.loc
+                        );
+                    } else {
+                        ensure!(
+                            !library.contains('\0')
+                                && !sym.contains('\0')
+                                && externals.insert((library.as_str(), sym)),
+                            "{}: error CSXX2011: invalid or duplicate dynamic native import '{library}:{sym}'",
+                            m.loc
+                        );
+                    }
+                    ensure!(
+                        crate::native_abi::is_ffi_type(&m.ret, true, false, &layouts)
+                            && m.params.iter().all(|(_, ty, _)| {
+                                crate::native_abi::is_ffi_type(ty, false, true, &layouts)
+                            }),
+                        "{}: error CSXX2011: native method '{}' requires unmanaged C-compatible types",
+                        m.loc,
+                        m.name
+                    );
+                }
+                ast::FfiAttr::Export { entry_point } => {
+                    if let Some(sym) = entry_point.as_deref() {
+                        ensure!(
+                            crate::native_abi::valid_symbol(sym)
+                                && externals.insert(("__Internal", sym)),
+                            "{}: error CSXX2011: invalid, reserved or duplicate native export symbol '{sym}'",
+                            m.loc
+                        );
+                    }
+                    ensure!(
+                        crate::native_abi::is_ffi_type(&m.ret, true, false, &layouts)
+                            && m.params.iter().all(|(_, ty, _)| {
+                                crate::native_abi::is_ffi_type(ty, false, true, &layouts)
+                                    && !matches!(ty, Type::ByRef(_, true))
+                            }),
+                        "{}: error CSXX2011: [UnmanagedCallersOnly] method '{}' requires unmanaged C-compatible types",
+                        m.loc,
+                        m.name
+                    );
+                }
+            }
         }
         if m.entry_point() && !def.class.contains('<') {
             ensure!(
@@ -258,6 +310,15 @@ pub fn check(
         }
     }
     let wrappers = contracts.bind(&definitions, &symbols)?;
+    let task_env = tasks::TaskEnv {
+        layouts: &layouts,
+        objects: &objects,
+        contracts: &contracts,
+        expansion,
+    };
+    for def in &definitions {
+        tasks::validate_method(&task_env, &def.method, &def.class)?;
+    }
     // A failed call blocks its enclosing body, but other methods can request
     // their own specializations in this round. Discard incomplete rounds.
     // A later round will have a different ordered symbol table.
@@ -361,6 +422,7 @@ struct Checker<'a> {
     contracts: &'a interfaces::Contracts,
     readonly: HashMap<usize, &'static str>,
     locals: Vec<Type>,
+    local_names: Vec<(usize, String, usize)>,
     scopes: Vec<Scope>,
     loop_depth: usize,
     stack_budget: spans::StackBudget,
@@ -390,6 +452,7 @@ impl<'a> Checker<'a> {
             contracts,
             readonly: HashMap::new(),
             locals: vec![],
+            local_names: vec![],
             scopes: vec![Scope::default()],
             loop_depth: 0,
             stack_budget: spans::StackBudget::default(),
@@ -409,6 +472,9 @@ impl<'a> Checker<'a> {
                 Type::Class(def.class.clone())
             };
             checker.locals.push(receiver);
+            checker
+                .local_names
+                .push((0, "this".to_owned(), method.loc.line));
             checker.readonly.insert(0, "this");
         }
         if method.ret != Void {
@@ -439,15 +505,27 @@ impl<'a> Checker<'a> {
         };
         let function = Function {
             source: Some((name, method.loc.clone())),
-            external: method.external.then(|| method.name.clone()),
+            external: match &method.ffi {
+                Some(ast::FfiAttr::Import {
+                    library,
+                    entry_point,
+                }) if library == "__Internal" => {
+                    Some(entry_point.clone().unwrap_or_else(|| method.name.clone()))
+                }
+                _ => None,
+            },
+            ffi: method.ffi.clone(),
             separate_frame: false,
             ret: method.result().clone(),
             param_count: method.params.len() + usize::from(method.instance),
             locals: checker.locals,
+            local_names: checker.local_names,
             body,
         };
         let check_exit = !terminated && !method.external && method.result() != &Void;
-        if (check_exit || !checker.tracked.is_empty()) && method.dispatch != ast::Dispatch::Abstract
+        if (check_exit || !checker.tracked.is_empty())
+            && !method.external
+            && method.dispatch != ast::Dispatch::Abstract
         {
             flow::check(&function, method, &checker.tracked)?;
         }
@@ -468,6 +546,7 @@ impl<'a> Checker<'a> {
         );
         let id = self.locals.len();
         self.locals.push(ty);
+        self.local_names.push((id, name.to_owned(), loc.line));
         self.scopes
             .last_mut()
             .unwrap()
@@ -587,8 +666,8 @@ impl<'a> Checker<'a> {
                     ensure!(
                         self.unsafe_depth > 0
                             && ty.as_ref() == Some(&value.ty)
-                            && matches!(value.kind, E::Address(_)),
-                        "{loc}: error CSXX2015: a pointer local requires an explicit type and the address of a matching scalar"
+                            && !matches!(value.kind, E::Null),
+                        "{loc}: error CSXX2015: a pointer local requires an explicit type and a valid pointer initializer"
                     );
                 }
                 let ty = ty.as_ref().unwrap_or(&value.ty).clone();
@@ -689,7 +768,14 @@ impl<'a> Checker<'a> {
                     let result = self.value_as(v, ret.clone())?;
                     return Err(self.stack_budget.return_error(&v.loc, &result));
                 }
-                Stmt::Return(value.as_ref().map(|v| self.value_as(v, ret)).transpose()?)
+                let ret_expr = value.as_ref().map(|v| self.value_as(v, ret)).transpose()?;
+                if let Some(ref expr) = ret_expr {
+                    ensure!(
+                        !matches!(expr.kind, E::Address(_)),
+                        "{loc}: error CSXX2015: cannot return the address of a local variable"
+                    );
+                }
+                Stmt::Return(ret_expr)
             }
             S::Break | S::Continue => {
                 ensure!(
@@ -763,7 +849,121 @@ impl<'a> Checker<'a> {
             A::Cast(ty, value) if ty.span_view() || ty.byte_memory() => {
                 self.value_as(value, ty.clone())
             }
-            A::Cast(ty, value) => enums::cast(loc, self.expr(value)?, ty.clone(), self.overflow),
+            A::Cast(ty, value) => {
+                self.validate_type(loc, ty)?;
+                let v = self.expr(value)?;
+                if v.ty == *ty {
+                    return Ok(v);
+                }
+                if matches!(ty, Type::Pointer(_)) || matches!(v.ty, Type::Pointer(_)) {
+                    ensure!(
+                        self.unsafe_depth > 0,
+                        "{loc}: error CSXX2015: pointer casts require an unsafe block"
+                    );
+                    let valid_ptr_int =
+                        |t: &Type| t.is_native_int() || matches!(t, Int | UInt | Long | ULong);
+                    ensure!(
+                        (matches!(ty, Type::Pointer(_))
+                            && (matches!(v.ty, Type::Pointer(_)) || valid_ptr_int(&v.ty)))
+                            || (matches!(v.ty, Type::Pointer(_)) && valid_ptr_int(ty)),
+                        "{loc}: error CSXX2015: cannot cast '{}' to '{ty}'",
+                        v.ty
+                    );
+                    return Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Builtin(crate::hir::Builtin::PtrCast, vec![v]),
+                    });
+                }
+                if ty.is_native_int() {
+                    let is_uint = matches!(ty, Type::Struct(n) if n == crate::stdlib::UINT_PTR);
+                    let raw = if v.ty.is_native_int() {
+                        let inner_ty = if matches!(&v.ty, Type::Struct(n) if n == crate::stdlib::UINT_PTR)
+                        {
+                            ULong
+                        } else {
+                            Long
+                        };
+                        Expr {
+                            ty: inner_ty,
+                            kind: E::Field(Box::new(v), 0),
+                        }
+                    } else {
+                        v
+                    };
+                    let target_int = if is_uint { ULong } else { Long };
+                    let casted = enums::cast(loc, raw, target_int, self.overflow)?;
+                    return Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Struct(None, vec![(0, casted)]),
+                    });
+                }
+                if v.ty.is_native_int()
+                    && (ty.numeric() || *ty == Char || matches!(ty, Type::Enum(_)))
+                {
+                    let inner_ty = if matches!(&v.ty, Type::Struct(n) if n == crate::stdlib::UINT_PTR)
+                    {
+                        ULong
+                    } else {
+                        Long
+                    };
+                    let raw = Expr {
+                        ty: inner_ty,
+                        kind: E::Field(Box::new(v), 0),
+                    };
+                    return enums::cast(loc, raw, ty.clone(), self.overflow);
+                }
+                if let Some(target_inner) = self.nullable_inner(ty) {
+                    if v.ty == Null || self.implicit(&v.ty, ty) {
+                        return self.convert(loc, v, ty.clone());
+                    }
+                    if let Some(src_inner) = self.nullable_inner(&v.ty) {
+                        let slot = self.locals.len();
+                        self.locals.push(v.ty.clone());
+                        let has = Expr {
+                            ty: Bool,
+                            kind: E::Field(Box::new(local(slot, v.ty.clone())), 1),
+                        };
+                        let raw = Expr {
+                            ty: src_inner,
+                            kind: E::Field(Box::new(local(slot, v.ty.clone())), 0),
+                        };
+                        let casted = enums::cast(loc, raw, target_inner, self.overflow)?;
+                        let wrapped = Expr {
+                            ty: ty.clone(),
+                            kind: E::Struct(None, vec![(0, casted), (1, constant(Bool, 1))]),
+                        };
+                        let empty = Expr {
+                            ty: ty.clone(),
+                            kind: E::Struct(None, vec![]),
+                        };
+                        return Ok(choices::sequence(
+                            slot,
+                            v,
+                            Expr {
+                                ty: ty.clone(),
+                                kind: E::Choice(
+                                    Box::new(has),
+                                    Box::new(wrapped),
+                                    Some(Box::new(empty)),
+                                ),
+                            },
+                        ));
+                    }
+                    let casted = enums::cast(loc, v, target_inner, self.overflow)?;
+                    return Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Struct(None, vec![(0, casted), (1, constant(Bool, 1))]),
+                    });
+                }
+                if self.nullable_inner(&v.ty).is_some() {
+                    let unwrapped = self.member(loc, v, "Value")?;
+                    if unwrapped.ty == *ty {
+                        return Ok(unwrapped);
+                    }
+                    return enums::cast(loc, unwrapped, ty.clone(), self.overflow);
+                }
+                enums::cast(loc, v, ty.clone(), self.overflow)
+            }
             A::Unary(op, value) if matches!(op.as_str(), "checked" | "unchecked") => {
                 let outer = self.overflow;
                 self.overflow = Overflow::explicit(op == "checked");
@@ -773,6 +973,20 @@ impl<'a> Checker<'a> {
             }
             A::Present(expected, subject) => {
                 let value = self.expr(subject)?;
+                if let Some(inner) = self.nullable_inner(&value.ty) {
+                    if let Some(ty) = expected {
+                        self.validate_type(loc, ty)?;
+                        ensure!(
+                            *ty == inner,
+                            "{loc}: error CSXX2007: pattern type '{ty}' must match the underlying type '{inner}' of '{}'",
+                            value.ty
+                        );
+                    }
+                    return Ok(Expr {
+                        ty: Bool,
+                        kind: E::Field(Box::new(value), 1),
+                    });
+                }
                 if let Some(ty) = expected {
                     self.validate_type(loc, ty)?;
                     ensure!(
@@ -790,8 +1004,17 @@ impl<'a> Checker<'a> {
             A::Position(subject, index, count, label) => {
                 self.pattern_position(loc, subject, *index, *count, label.as_deref())
             }
-            A::Capture(name, subject) => {
-                let value = self.expr(subject)?;
+            A::Capture(expected_ty, name, subject) => {
+                let mut value = self.expr(subject)?;
+                if let Some(expected) = expected_ty {
+                    self.validate_type(loc, expected)?;
+                    if self.nullable_inner(&value.ty).as_ref() == Some(expected) {
+                        value = Expr {
+                            ty: expected.clone(),
+                            kind: E::Field(Box::new(value), 0),
+                        };
+                    }
+                }
                 ensure!(
                     !value.ty.span_view(),
                     "{loc}: error CSXX2029: a pattern cannot bind a span"
@@ -809,6 +1032,53 @@ impl<'a> Checker<'a> {
                         "{loc}: error CSXX1002: patterns require a literal constant or enum member"
                     );
                 }
+                if let Some(inner) = self.nullable_inner(&input.ty) {
+                    if matches!(literal.kind, A::Null) {
+                        ensure!(
+                            op == "==",
+                            "{loc}: error CSXX2007: cannot use '{op} null' in a relational pattern"
+                        );
+                        let has = Expr {
+                            ty: Bool,
+                            kind: E::Field(Box::new(input), 1),
+                        };
+                        return Ok(Expr {
+                            ty: Bool,
+                            kind: E::Unary("!".into(), Box::new(has)),
+                        });
+                    }
+                    let literal = self.value_as(literal, inner.clone())?;
+                    let mut value = &literal;
+                    while let E::Widen(inner) | E::Unary(_, inner) = &value.kind {
+                        value = inner;
+                    }
+                    ensure!(
+                        matches!(
+                            value.kind,
+                            E::String(_) | E::Float(_) | E::Decimal(_) | E::Const(_)
+                        ),
+                        "{loc}: error CSXX1002: patterns require a literal constant or enum member"
+                    );
+                    let slot = self.locals.len();
+                    self.locals.push(input.ty.clone());
+                    let has = Expr {
+                        ty: Bool,
+                        kind: E::Field(Box::new(local(slot, input.ty.clone())), 1),
+                    };
+                    let raw = Expr {
+                        ty: inner,
+                        kind: E::Field(Box::new(local(slot, input.ty.clone())), 0),
+                    };
+                    let cmp = self.binary(loc, op, raw, literal)?;
+                    return Ok(choices::sequence(
+                        slot,
+                        input,
+                        Expr {
+                            ty: Bool,
+                            kind: E::Binary("&&".into(), Box::new(has), Box::new(cmp)),
+                        },
+                    ));
+                }
                 let literal = self.value_as(literal, input.ty.clone())?;
                 let mut value = &literal;
                 while let E::Widen(inner) | E::Unary(_, inner) = &value.kind {
@@ -817,7 +1087,7 @@ impl<'a> Checker<'a> {
                 ensure!(
                     matches!(
                         value.kind,
-                        E::Null | E::String(_) | E::Float(_) | E::Const(_)
+                        E::Null | E::String(_) | E::Float(_) | E::Decimal(_) | E::Const(_)
                     ),
                     "{loc}: error CSXX1002: patterns require a literal constant or enum member"
                 );
@@ -851,6 +1121,7 @@ impl<'a> Checker<'a> {
             A::Group(inner) => self.expr(inner),
             A::Bool(value) => Ok(constant(Bool, i64::from(*value))),
             A::Float(text) => numbers::real(loc, text),
+            A::Decimal(text) => numbers::decimal(loc, text),
             A::Default(Some(ty)) => {
                 self.validate_type(loc, ty)?;
                 Ok(Expr {
@@ -870,6 +1141,27 @@ impl<'a> Checker<'a> {
                 kind: E::String(text.clone()),
             }),
             A::Member(base, name) => {
+                if let A::TypeName(ty) = &base.kind {
+                    let table;
+                    let owner = match ty {
+                        Type::Class(owner) => owner.as_str(),
+                        Type::Task(inner) if **inner == Void => crate::stdlib::TASK,
+                        Type::Struct(owner)
+                            if self.objects.contains_key(&ast::struct_members(owner)) =>
+                        {
+                            table = ast::struct_members(owner);
+                            &table
+                        }
+                        _ => bail!("{loc}: error CSXX2017: '{ty}' has no static property '{name}'"),
+                    };
+                    return self.method_call(
+                        loc,
+                        (owner, &ast::getter_name(name)),
+                        Receiver::Static,
+                        &[],
+                        None,
+                    );
+                }
                 let receiver = self.expr(base)?;
                 self.member(loc, receiver, name)
             }
@@ -961,12 +1253,14 @@ impl<'a> Checker<'a> {
                     let table;
                     let owner = match ty {
                         Type::Class(owner) => owner,
-                        Type::Struct(owner) if self.record_struct(ty).is_some() => {
+                        Type::Struct(owner)
+                            if self.objects.contains_key(&ast::struct_members(owner)) =>
+                        {
                             table = ast::struct_members(owner);
                             &table
                         }
                         _ => bail!(
-                            "{loc}: error CSXX2008: expected a class or record struct as a static receiver"
+                            "{loc}: error CSXX2008: expected a class or struct with static methods as a static receiver"
                         ),
                     };
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
@@ -1001,15 +1295,26 @@ impl<'a> Checker<'a> {
                         self.unsafe_depth > 0,
                         "{loc}: error CSXX2015: pointer operations require an unsafe block"
                     );
+                    if op == "&"
+                        && let Some(id) = self.resolve_unmanaged_callback(loc, arg)?
+                    {
+                        return Ok(Expr {
+                            ty: Type::Pointer(Box::new(Void)),
+                            kind: E::Builtin(crate::hir::Builtin::CallbackPtr(id), vec![]),
+                        });
+                    }
                     let value = self.expr(arg)?;
                     if op == "&" {
                         let E::Load(slot) = value.kind else {
-                            bail!("{loc}: error CSXX2015: expected a scalar local");
+                            bail!("{loc}: error CSXX2015: expected an unmanaged local variable");
                         };
                         ensure!(
-                            (value.ty.numeric() || value.ty == Bool)
-                                && !self.readonly.contains_key(&slot),
-                            "{loc}: error CSXX2015: expected a mutable scalar local"
+                            crate::native_abi::is_unmanaged_value(
+                                &value.ty,
+                                self.layouts,
+                                &mut HashSet::new(),
+                            ) && !self.readonly.contains_key(&slot),
+                            "{loc}: error CSXX2015: expected a mutable unmanaged local variable"
                         );
                         return Ok(Expr {
                             ty: Type::Pointer(Box::new(value.ty)),
@@ -1019,6 +1324,10 @@ impl<'a> Checker<'a> {
                     let Type::Pointer(inner) = &value.ty else {
                         bail!("{loc}: error CSXX2015: expected a pointer");
                     };
+                    ensure!(
+                        **inner != Void,
+                        "{loc}: error CSXX2015: cannot dereference a 'void*' pointer"
+                    );
                     return Ok(Expr {
                         ty: *inner.clone(),
                         kind: E::Deref(Box::new(value)),
@@ -1029,7 +1338,22 @@ impl<'a> Checker<'a> {
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let mut value = promote_byte(loc, self.expr(arg)?)?;
+                if op == "-"
+                    && let A::Decimal(text) = &arg.kind
+                    && !text.starts_with('-')
+                {
+                    return numbers::decimal(loc, &format!("-{text}"));
+                }
+                let mut value = promote_narrow(loc, self.expr(arg)?)?;
+                if matches!(op.as_str(), "+" | "-")
+                    && value.ty == Type::Struct(crate::stdlib::TIME_SPAN.into())
+                {
+                    return if op == "+" {
+                        Ok(value)
+                    } else {
+                        self.invoke(loc, value, "Negate", &[], false, None)
+                    };
+                }
                 if op == "-" && value.ty == UInt {
                     value = convert(loc, value, Long)?;
                 }
@@ -1054,6 +1378,14 @@ impl<'a> Checker<'a> {
                         kind: E::Float(-n),
                     });
                 }
+                if op == "-"
+                    && let E::Decimal([lo, hi]) = value.kind
+                {
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Decimal([lo, hi ^ (1u64 << 63)]),
+                    });
+                }
                 Ok(Expr {
                     kind: E::Unary(self.overflow.operator(op, &ty), Box::new(value)),
                     ty,
@@ -1062,20 +1394,126 @@ impl<'a> Checker<'a> {
             A::Binary(op, lhs, rhs) => {
                 if matches!(op.as_str(), "==" | "!=") && matches!(lhs.kind, A::Default(None)) {
                     let rhs = self.expr(rhs)?;
-                    if self.record_struct(&rhs.ty).is_some() {
+                    if self.record_struct(&rhs.ty).is_some()
+                        || self.nullable_inner(&rhs.ty).is_some()
+                    {
                         let lhs = self.value_as(lhs, rhs.ty.clone())?;
                         return self.binary(loc, op, lhs, rhs);
                     }
                 }
-                let lhs = self.expr(lhs)?;
-                let rhs = if matches!(op.as_str(), "==" | "!=")
-                    && self.record_struct(&lhs.ty).is_some()
+                let mut lhs = self.expr(lhs)?;
+                let mut rhs = if matches!(op.as_str(), "==" | "!=")
+                    && (self.record_struct(&lhs.ty).is_some()
+                        || self.nullable_inner(&lhs.ty).is_some()
+                        || matches!(
+                            &lhs.ty,
+                            Type::Struct(n)
+                                if matches!(
+                                    n.as_str(),
+                                    crate::stdlib::TIME_SPAN
+                                        | crate::stdlib::DATE_TIME
+                                        | crate::stdlib::DATE_TIME_OFFSET
+                                        | crate::stdlib::GUID
+                                )
+                        ))
                     && matches!(rhs.kind, A::Default(None))
                 {
                     self.value_as(rhs, lhs.ty.clone())?
                 } else {
                     self.expr(rhs)?
                 };
+                if matches!(op.as_str(), "+" | "-") {
+                    if let Type::Pointer(elem) = &lhs.ty {
+                        ensure!(
+                            self.unsafe_depth > 0,
+                            "{loc}: error CSXX2015: pointer arithmetic requires an unsafe block"
+                        );
+                        ensure!(
+                            **elem != Void,
+                            "{loc}: error CSXX2015: pointer arithmetic requires a typed non-void pointer"
+                        );
+                        let step = promote_narrow(loc, rhs)?;
+                        ensure!(
+                            step.ty.integral(),
+                            "{loc}: error CSXX2007: pointer arithmetic requires an integer offset"
+                        );
+                        let offset = enums::cast(loc, step, Long, Overflow::Unchecked)?;
+                        let ptr_ty = lhs.ty.clone();
+                        return Ok(Expr {
+                            ty: ptr_ty,
+                            kind: E::Binary(
+                                if op == "+" { "ptr+" } else { "ptr-" }.into(),
+                                Box::new(lhs),
+                                Box::new(offset),
+                            ),
+                        });
+                    }
+                    if lhs.ty.is_native_int() && (rhs.ty.integral() || rhs.ty == lhs.ty) {
+                        let res_ty = lhs.ty.clone();
+                        let is_uint =
+                            matches!(&res_ty, Type::Struct(n) if n == crate::stdlib::UINT_PTR);
+                        let raw_ty = if is_uint { ULong } else { Long };
+                        let l = Expr {
+                            ty: raw_ty.clone(),
+                            kind: E::Field(Box::new(lhs), 0),
+                        };
+                        let r = if rhs.ty == res_ty {
+                            Expr {
+                                ty: raw_ty.clone(),
+                                kind: E::Field(Box::new(rhs), 0),
+                            }
+                        } else {
+                            enums::cast(loc, rhs, raw_ty, self.overflow)?
+                        };
+                        let res = binary_with(loc, op, l, r, self.overflow)?;
+                        return Ok(Expr {
+                            ty: res_ty,
+                            kind: E::Struct(None, vec![(0, res)]),
+                        });
+                    }
+                }
+                if matches!(op.as_str(), "+" | "-")
+                    && let (Type::Struct(left), Type::Struct(right)) = (&lhs.ty, &rhs.ty)
+                {
+                    let method = if op == "+" { "Add" } else { "Subtract" };
+                    if (right == crate::stdlib::TIME_SPAN
+                        && matches!(
+                            left.as_str(),
+                            crate::stdlib::TIME_SPAN
+                                | crate::stdlib::DATE_TIME
+                                | crate::stdlib::DATE_TIME_OFFSET
+                        ))
+                        || (op == "-"
+                            && left == right
+                            && matches!(
+                                left.as_str(),
+                                crate::stdlib::DATE_TIME | crate::stdlib::DATE_TIME_OFFSET
+                            ))
+                    {
+                        let table = ast::struct_members(left);
+                        if let Some(group) = self.symbols.get(&(table.as_str(), method))
+                            && let Some(&(id, m)) = group
+                                .iter()
+                                .find(|(_, m)| m.params.len() == 1 && m.params[0].1 == rhs.ty)
+                        {
+                            return Ok(self.instance_call(lhs, id, m, vec![rhs]));
+                        }
+                    }
+                }
+                if op == "+" && (lhs.ty == Type::String || rhs.ty == Type::String) {
+                    if lhs.ty != Type::String {
+                        lhs = match self.format_to_string(loc, lhs)? {
+                            Ok(formatted) => formatted,
+                            Err(raw) => raw,
+                        };
+                    }
+                    if rhs.ty != Type::String {
+                        rhs = match self.format_to_string(loc, rhs)? {
+                            Ok(formatted) => formatted,
+                            Err(raw) => raw,
+                        };
+                    }
+                }
                 self.binary(loc, op, lhs, rhs)
             }
             A::Assign(target, op, rhs) => {
@@ -1095,51 +1533,92 @@ impl<'a> Checker<'a> {
                     !iteration,
                     "{loc}: error CSXX1003: a foreach deconstruction must declare new iteration variables"
                 );
+                if op == "="
+                    && let Some(expr) = self.try_property_setter(loc, target, rhs)?
+                {
+                    return Ok(expr);
+                }
                 let target = self.target(target)?;
                 if op == "=" || op == "??=" {
+                    let target_nullable = self.nullable_inner(&target.ty);
                     ensure!(
-                        op == "=" || target.ty.reference(),
-                        "{loc}: error CSXX2007: ??= requires reference storage"
+                        op == "=" || target.ty.reference() || target_nullable.is_some(),
+                        "{loc}: error CSXX2007: ??= requires nullable or reference storage"
                     );
                     // A field initializer can use primary constructor parameters,
                     // but never an implicit or explicit instance receiver.
                     let previous = self.in_initializer;
                     self.in_initializer |=
                         self.record_ctor() && self.definition.method.base_args.is_none();
-                    let value = self.value_as(rhs, target.ty.clone())?;
+                    let raw_rhs = if op == "??=" && target_nullable.is_some() {
+                        Some(self.expr(rhs)?)
+                    } else {
+                        None
+                    };
+                    let unwrap_result = raw_rhs
+                        .as_ref()
+                        .is_some_and(|r| r.ty != Null && self.nullable_inner(&r.ty).is_none());
+                    let value = match raw_rhs {
+                        Some(r) => self.convert(&rhs.loc, r, target.ty.clone())?,
+                        None => self.value_as(rhs, target.ty.clone())?,
+                    };
                     self.in_initializer = previous;
                     if target.ty.span_view() {
                         self.stack_budget.check_store(loc, &target, &value)?;
                     }
-                    Ok(assign(
-                        target,
-                        (op == "??=").then(|| "??".into()),
-                        value,
-                        false,
-                    ))
+                    let assigned = assign(target, (op == "??=").then(|| "??".into()), value, false);
+                    if unwrap_result && let Some(inner) = target_nullable {
+                        return Ok(Expr {
+                            ty: inner,
+                            kind: E::Field(Box::new(assigned), 0),
+                        });
+                    }
+                    Ok(assigned)
                 } else {
                     let value = self.expr(rhs)?;
-                    update(
-                        loc,
-                        target,
-                        op.trim_end_matches('='),
-                        value,
-                        false,
-                        self.overflow,
-                    )
+                    let trimmed = op.trim_end_matches('=');
+                    if matches!(trimmed, "+" | "-")
+                        && let E::Load(slot) = target.kind
+                        && let (Type::Struct(left), Type::Struct(right)) = (&target.ty, &value.ty)
+                        && right == crate::stdlib::TIME_SPAN
+                        && matches!(
+                            left.as_str(),
+                            crate::stdlib::TIME_SPAN
+                                | crate::stdlib::DATE_TIME
+                                | crate::stdlib::DATE_TIME_OFFSET
+                        )
+                    {
+                        let method = if trimmed == "+" { "Add" } else { "Subtract" };
+                        let table = ast::struct_members(left);
+                        if let Some(group) = self.symbols.get(&(table.as_str(), method))
+                            && let Some(&(id, m)) = group
+                                .iter()
+                                .find(|(_, m)| m.params.len() == 1 && m.params[0].1 == value.ty)
+                        {
+                            let read_target = local(slot, target.ty.clone());
+                            let computed = self.instance_call(read_target, id, m, vec![value]);
+                            return Ok(assign(target, None, computed, false));
+                        }
+                    }
+                    update(loc, target, trimmed, value, false, self.overflow)
                 }
             }
             A::Increment(target, inc, prefix) => {
                 let target = self.target(target)?;
                 ensure!(
-                    target.ty.numeric() || matches!(target.ty, Type::Enum(_)),
+                    target.ty.numeric() || target.ty == Char || matches!(target.ty, Type::Enum(_)),
                     "{loc}: error CSXX2007: increment requires a numeric variable"
                 );
+                let step = if target.ty == Char {
+                    constant(Char, 1)
+                } else {
+                    constant(Int, 1)
+                };
                 update(
                     loc,
                     target,
                     if *inc { "+" } else { "-" },
-                    constant(Int, 1),
+                    step,
                     !*prefix,
                     self.overflow,
                 )
@@ -1181,10 +1660,9 @@ impl<'a> Checker<'a> {
             ensure!(
                 receiver.ty.span_view()
                     || receiver.ty.byte_memory()
-                    || self.record_struct(&receiver.ty).is_some()
-                    || (method == "Deconstruct"
-                        && matches!(&receiver.ty, Type::Struct(n) if crate::stdlib::is_pair(n)))
-                    || (receiver.ty.numeric() && method == "ToString")
+                    || matches!(receiver.ty, Type::Struct(_))
+                    || (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+                        && matches!(method, "ToString" | "GetHashCode" | "Equals")
                     || matches!(
                         receiver.ty,
                         Type::Class(_)
@@ -1215,11 +1693,20 @@ impl<'a> Checker<'a> {
                 || matches!(
                     explicit,
                     Some((
-                        "System.Byte"
+                        "System.Boolean"
+                            | "System.Char"
+                            | "System.SByte"
+                            | "System.Byte"
+                            | "System.Int16"
+                            | "System.UInt16"
                             | "System.Int32"
                             | "System.Int64"
                             | "System.UInt32"
-                            | "System.UInt64",
+                            | "System.UInt64"
+                            | "System.Single"
+                            | "System.Double"
+                            | "System.Decimal"
+                            | "System.String",
                         _
                     ))
                 ))
@@ -1242,6 +1729,21 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointer" {
+            ensure!(
+                type_args.is_none() && args.len() == 1,
+                "{loc}: error CSXX2011: Marshal.GetFunctionPointer expects one [UnmanagedCallersOnly] method group"
+            );
+            let Some(id) = self.resolve_unmanaged_callback(loc, &args[0])? else {
+                bail!(
+                    "{loc}: error CSXX2011: Marshal.GetFunctionPointer expects a static [UnmanagedCallersOnly] method"
+                );
+            };
+            return Ok(Expr {
+                ty: Type::Struct(crate::stdlib::INT_PTR.into()),
+                kind: E::Builtin(crate::hir::Builtin::CallbackPtr(id), vec![]),
+            });
+        }
         if explicit.is_none()
             && self.definition.method.instance
             && ast::struct_owner(class).is_some()
@@ -1251,7 +1753,10 @@ impl<'a> Checker<'a> {
         }
         let mut key = explicit.unwrap_or((class, name));
         let table;
-        if explicit.is_some() && self.layouts.get(key.0).is_some_and(|s| s.record.is_some()) {
+        if explicit.is_some()
+            && self.layouts.contains_key(key.0)
+            && self.objects.contains_key(&ast::struct_members(key.0))
+        {
             table = ast::struct_members(key.0);
             key.0 = &table;
         }
@@ -1263,6 +1768,15 @@ impl<'a> Checker<'a> {
         self.method_call(loc, key, receiver, args, type_args)
     }
 
+    pub(super) fn task_env(&self) -> tasks::TaskEnv<'a> {
+        tasks::TaskEnv {
+            layouts: self.layouts,
+            objects: self.objects,
+            contracts: self.contracts,
+            expansion: self.expansion,
+        }
+    }
+
     fn method_call(
         &mut self,
         loc: &Loc,
@@ -1271,12 +1785,17 @@ impl<'a> Checker<'a> {
         args: &[ast::Expr],
         type_args: Option<&[Type]>,
     ) -> Result<Expr> {
-        let (index, method, args) =
+        let (index, method, mut args) =
             self.resolve_generic_call(loc, key, receiver, args, type_args)?;
         if method.is_async {
+            if method.instance {
+                args.insert(0, self.this(loc)?);
+            }
             return tasks::spawn(
+                &self.task_env(),
                 loc,
                 index,
+                method.instance,
                 method.result().clone(),
                 args,
                 (key.0, &method.name),
@@ -1350,25 +1869,21 @@ fn update(
     mode: Overflow,
 ) -> Result<Expr> {
     let ty = target.ty.clone();
-    // Compound byte updates use promoted int arithmetic. Keep the lvalue
-    // intact for a single address evaluation and narrow only at the store.
-    if ty == Byte {
+    // Compound narrow integer/char updates use promoted int arithmetic. Keep the
+    // lvalue intact for a single address evaluation and narrow only at the store.
+    if ty.narrow_promoted() {
         let shift = matches!(op, "<<" | ">>" | ">>>");
         ensure!(
             shift || matches!(op, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^"),
-            "{loc}: error CSXX2007: invalid byte operator '{op}'"
+            "{loc}: error CSXX2007: invalid {ty} operator '{op}'"
         );
         let value = if shift {
-            value
+            convert(loc, value, Int)?
         } else {
-            convert(loc, value, Byte)?
+            let narrowed = convert(loc, value, ty.clone())?;
+            convert(loc, narrowed, Int)?
         };
-        return Ok(assign(
-            target,
-            Some(mode.operator(op, &Byte)),
-            convert(loc, value, Int)?,
-            postfix,
-        ));
+        return Ok(assign(target, Some(mode.operator(op, &ty)), value, postfix));
     }
     let result = binary_with(loc, op, target, value, mode)?;
     ensure!(
@@ -1385,10 +1900,20 @@ fn update(
 pub(crate) fn widens(source: &Type, target: &Type) -> bool {
     matches!(
         (source, target),
-        (Byte, Int | UInt | Long | ULong | Float | Double)
-            | (Int, Long | Float | Double)
-            | (UInt, Long | ULong | Float | Double)
-            | (Long | ULong, Float | Double)
+        (SByte, Short | Int | Long | Float | Double | Decimal)
+            | (
+                Byte,
+                Short | UShort | Int | UInt | Long | ULong | Float | Double | Decimal
+            )
+            | (Short, Int | Long | Float | Double | Decimal)
+            | (UShort, Int | UInt | Long | ULong | Float | Double | Decimal)
+            | (
+                Char,
+                UShort | Int | UInt | Long | ULong | Float | Double | Decimal
+            )
+            | (Int, Long | Float | Double | Decimal)
+            | (UInt, Long | ULong | Float | Double | Decimal)
+            | (Long | ULong, Float | Double | Decimal)
             | (Float, Double)
     )
 }
@@ -1397,11 +1922,228 @@ fn byte_constant(value: &Expr) -> bool {
     value.ty == Int && matches!(value.kind, E::Const(0..=255))
 }
 
-fn promote_byte(loc: &Loc, value: Expr) -> Result<Expr> {
-    if value.ty == Byte {
+fn promote_narrow(loc: &Loc, value: Expr) -> Result<Expr> {
+    if value.ty.narrow_promoted() {
         convert(loc, value, Int)
     } else {
         Ok(value)
+    }
+}
+
+impl Checker<'_> {
+    fn resolve_unmanaged_callback(&self, loc: &Loc, arg: &ast::Expr) -> Result<Option<usize>> {
+        let mut cur = arg;
+        while let A::Group(inner) = &cur.kind {
+            cur = inner;
+        }
+        let (table, owner_str, method_name) = match &cur.kind {
+            A::Name(name) if self.find(name).is_none() && !self.has_field(name) => {
+                (String::new(), self.definition.class.as_str(), name.as_str())
+            }
+            A::Member(base, name) => match &base.kind {
+                A::TypeName(Type::Class(c)) | A::TypeName(Type::Struct(c)) | A::Name(c) => {
+                    if self.layouts.contains_key(c.as_str()) {
+                        (ast::struct_members(c), "", name.as_str())
+                    } else {
+                        (String::new(), c.as_str(), name.as_str())
+                    }
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let owner = if table.is_empty() {
+            owner_str
+        } else {
+            table.as_str()
+        };
+        let Some(group) = self.symbols.get(&(owner, method_name)) else {
+            return Ok(None);
+        };
+        let mut matches_found = group
+            .iter()
+            .filter(|(_, m)| !m.instance && matches!(m.ffi, Some(ast::FfiAttr::Export { .. })));
+        let Some(&(id, m)) = matches_found.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            matches_found.next().is_none(),
+            "{loc}: error CSXX2011: ambiguous [UnmanagedCallersOnly] callback '{method_name}'"
+        );
+        ensure!(
+            self.accessible(m.access, owner, owner, false),
+            "{loc}: error CSXX2017: callback '{owner}.{method_name}' is inaccessible"
+        );
+        Ok(Some(id))
+    }
+
+    pub(super) fn format_to_string(
+        &mut self,
+        loc: &Loc,
+        value: Expr,
+    ) -> Result<std::result::Result<Expr, Expr>> {
+        if value.ty.printable() {
+            return Ok(Err(value));
+        }
+        if self.nullable_inner(&value.ty).is_some() || self.record_struct(&value.ty).is_some() {
+            return self
+                .invoke(loc, value, "ToString", &[], false, None)
+                .map(Ok);
+        }
+        match &value.ty {
+            Type::Struct(owner) => {
+                let table = ast::struct_members(owner);
+                let has_to_string =
+                    self.symbols
+                        .get(&(table.as_str(), "ToString"))
+                        .is_some_and(|group| {
+                            group.iter().any(|(_, m)| {
+                                m.instance
+                                    && m.access == ast::Access::Public
+                                    && m.params.is_empty()
+                                    && m.ret == Type::String
+                            })
+                        });
+                if has_to_string {
+                    self.invoke(loc, value, "ToString", &[], false, None)
+                        .map(Ok)
+                } else {
+                    Ok(Err(value))
+                }
+            }
+            Type::Class(class) => {
+                let has_to_string = self.contracts.chain(class).any(|owner| {
+                    self.symbols.get(&(owner, "ToString")).is_some_and(|group| {
+                        group.iter().any(|(_, m)| {
+                            m.instance
+                                && m.access == ast::Access::Public
+                                && m.params.is_empty()
+                                && m.ret == Type::String
+                        })
+                    })
+                });
+                if !has_to_string {
+                    return Ok(Err(value));
+                }
+                let slot = self.locals.len();
+                let ty = value.ty.clone();
+                self.locals.push(ty.clone());
+                let test = null_test(local(slot, ty.clone()), false);
+                let call = self.invoke(loc, local(slot, ty), "ToString", &[], false, None)?;
+                let empty = || Expr {
+                    ty: Type::String,
+                    kind: E::String(String::new()),
+                };
+                let non_null = self.coalesce(loc, call, empty())?;
+                let guarded = self.choice(loc, test, non_null, empty())?;
+                Ok(Ok(choices::sequence(slot, value, guarded)))
+            }
+            _ => Ok(Err(value)),
+        }
+    }
+
+    fn try_property_setter(
+        &mut self,
+        loc: &Loc,
+        target: &ast::Expr,
+        rhs: &ast::Expr,
+    ) -> Result<Option<Expr>> {
+        let wrap_setter_value = |this: &mut Self,
+                                 setter_owner: &str,
+                                 setter_name: &str,
+                                 recv: Option<Expr>|
+         -> Result<Option<Expr>> {
+            let found = this.contracts.chain(setter_owner).find_map(|cand| {
+                let group = this.symbols.get(&(cand, setter_name))?;
+                let &(id, m) = group
+                    .iter()
+                    .find(|(_, m)| m.instance == recv.is_some() && m.params.len() == 1)?;
+                Some((cand, id, m))
+            });
+            let Some((decl_owner, id, m)) = found else {
+                return Ok(None);
+            };
+            ensure!(
+                this.accessible(m.access, decl_owner, setter_owner, false),
+                "{loc}: error CSXX2017: setter on '{setter_owner}' is inaccessible"
+            );
+            let param_ty = m.params[0].1.clone();
+            let val = this.value_as(rhs, param_ty.clone())?;
+            let slot = this.locals.len();
+            this.locals.push(param_ty.clone());
+            let call = match recv {
+                Some(r) => this.instance_call(r, id, m, vec![local(slot, param_ty.clone())]),
+                None => Expr {
+                    ty: Void,
+                    kind: E::Call(id, vec![local(slot, param_ty.clone())]),
+                },
+            };
+            Ok(Some(choices::sequence(
+                slot,
+                val,
+                Expr {
+                    ty: param_ty.clone(),
+                    kind: E::Sequence(Box::new(call), Box::new(local(slot, param_ty))),
+                },
+            )))
+        };
+        match &target.kind {
+            A::Member(base, name) => {
+                let setter = ast::setter_name(name);
+                if let A::TypeName(ty) = &base.kind {
+                    let table;
+                    let owner = match ty {
+                        Type::Class(owner) => owner.as_str(),
+                        Type::Task(inner) if **inner == Void => crate::stdlib::TASK,
+                        Type::Struct(owner)
+                            if self.objects.contains_key(&ast::struct_members(owner)) =>
+                        {
+                            table = ast::struct_members(owner);
+                            &table
+                        }
+                        _ => return Ok(None),
+                    };
+                    return wrap_setter_value(self, owner, &setter, None);
+                }
+                if !self.symbols.keys().any(|&(_, m)| m == setter) {
+                    return Ok(None);
+                }
+                let saved = self.locals.len();
+                if self.target(target).is_ok() {
+                    self.locals.truncate(saved);
+                    return Ok(None);
+                }
+                self.locals.truncate(saved);
+                let recv = self.expr(base)?;
+                let owner = match &recv.ty {
+                    Type::Class(c) => c.clone(),
+                    Type::Struct(s) if self.objects.contains_key(&ast::struct_members(s)) => {
+                        ast::struct_members(s)
+                    }
+                    _ => return Ok(None),
+                };
+                wrap_setter_value(self, &owner, &setter, Some(recv))
+            }
+            A::Name(name)
+                if self.find(name).is_none()
+                    && !self.scopes.iter().any(|s| s.declared.contains(name)) =>
+            {
+                let setter = ast::setter_name(name);
+                if !self.symbols.keys().any(|&(_, m)| m == setter) {
+                    return Ok(None);
+                }
+                let class = self.definition.class.clone();
+                if let Some(res) = wrap_setter_value(self, &class, &setter, None)? {
+                    return Ok(Some(res));
+                }
+                if self.definition.method.instance && !self.in_initializer {
+                    let this = self.this(loc)?;
+                    return wrap_setter_value(self, &class, &setter, Some(this));
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
     }
 }
 
@@ -1412,8 +2154,10 @@ fn convert(loc: &Loc, mut value: Expr, ty: Type) -> Result<Expr> {
     if enums::zero(&value, &ty) {
         return Ok(constant(ty, 0));
     }
-    if matches!((&value.ty, &ty), (Int, Byte | UInt | ULong) | (Long, ULong))
-        && let E::Const(n) = value.kind
+    if matches!(
+        (&value.ty, &ty),
+        (Int, SByte | Byte | Short | UShort | UInt | ULong) | (Long, ULong)
+    ) && let E::Const(n) = value.kind
     {
         return numbers::narrow(loc, ty, n.into(), Overflow::Checked);
     }
@@ -1494,10 +2238,10 @@ fn binary_with(loc: &Loc, op: &str, mut lhs: Expr, mut rhs: Expr, mode: Overflow
     {
         return enums::binary(loc, op, lhs, rhs, mode);
     }
-    let ty = if lhs.ty.numeric() && rhs.ty.numeric() {
+    let ty = if (lhs.ty.numeric() || lhs.ty == Char) && (rhs.ty.numeric() || rhs.ty == Char) {
         if matches!(op, "<<" | ">>" | ">>>") {
-            lhs = promote_byte(loc, lhs)?;
-            rhs = promote_byte(loc, rhs)?;
+            lhs = promote_narrow(loc, lhs)?;
+            rhs = promote_narrow(loc, rhs)?;
             ensure!(
                 lhs.ty.integral() && rhs.ty == Int,
                 "{loc}: error CSXX2007: shifts require an integer and an int count"

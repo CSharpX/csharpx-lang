@@ -126,7 +126,13 @@ impl Reader<'_> {
         ))
     }
 
-    fn capture(&self, id: Node, subject: &Expr, properties: &mut Properties) -> Result<()> {
+    fn capture(
+        &self,
+        ty: Option<Type>,
+        id: Node,
+        subject: &Expr,
+        properties: &mut Properties,
+    ) -> Result<()> {
         if id.kind() != "discard" && self.text(id) != "_" {
             let name = self.local_name(id)?;
             ensure!(
@@ -136,7 +142,7 @@ impl Reader<'_> {
             );
             properties
                 .captures
-                .push(self.at(id, E::Capture(name, Box::new(subject.clone()))));
+                .push(self.at(id, E::Capture(ty, name, Box::new(subject.clone()))));
         }
         Ok(())
     }
@@ -240,7 +246,11 @@ impl Reader<'_> {
                     if Some(clause) == node.child_by_field_name("name")
                         || clause.kind() == "discard"
                     {
-                        self.capture(clause, subject, properties)?;
+                        let rec_ty = node
+                            .child_by_field_name("type")
+                            .map(|t| self.pattern_type(t))
+                            .transpose()?;
+                        self.capture(rec_ty, clause, subject, properties)?;
                     } else if clause.kind() == "positional_pattern_clause" {
                         self.positions(clause, subject, properties, &mut tests)?;
                     } else if clause.kind() == "property_pattern_clause" {
@@ -283,11 +293,13 @@ impl Reader<'_> {
                 return Ok(self.logical(node, "&&", tests));
             }
             ("declaration_pattern" | "declaration_expression", [ty, id]) => {
-                self.capture(*id, subject, properties)?;
                 if ty.kind() == "implicit_type" {
+                    self.capture(None, *id, subject, properties)?;
                     E::Bool(true)
                 } else {
-                    E::Present(Some(self.pattern_type(*ty)?), Box::new(subject.clone()))
+                    let parsed = self.pattern_type(*ty)?;
+                    self.capture(Some(parsed.clone()), *id, subject, properties)?;
+                    E::Present(Some(parsed), Box::new(subject.clone()))
                 }
             }
             ("type_pattern", [ty]) => {
@@ -319,12 +331,14 @@ impl Reader<'_> {
                         expr.kind,
                         E::Integer(_)
                             | E::Float(_)
+                            | E::Decimal(_)
+                            | E::ScalarConstant(..)
                             | E::Bool(_)
                             | E::Null
                             | E::String(_)
                             | E::Member(..)
                             | E::Cast(..)
-                    ) || matches!(&expr.kind, E::Unary(sign, n) if matches!(sign.as_str(),"+"|"-") && matches!(n.kind,E::Integer(_)|E::Float(_))),
+                    ) || matches!(&expr.kind, E::Unary(sign, n) if matches!(sign.as_str(),"+"|"-") && matches!(n.kind,E::Integer(_)|E::Float(_)|E::Decimal(_))),
                     "{}: error CSXX1002: patterns require a literal constant or enum member",
                     self.loc(literal)
                 );

@@ -78,6 +78,7 @@ fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> 
         is_async: false,
         instance: true,
         external: false,
+        ffi: None,
         base_args: None,
         dispatch: Dispatch::Normal,
     }

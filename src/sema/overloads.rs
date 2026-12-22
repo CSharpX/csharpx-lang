@@ -93,12 +93,19 @@ impl Argument {
 }
 
 impl<'a> Checker<'a> {
-    fn implicit(&self, source: &Type, target: &Type) -> bool {
+    pub(super) fn implicit(&self, source: &Type, target: &Type) -> bool {
         source == target
             || target.view_of(source)
             || target.memory_of(source)
             || widens(source, target)
-            || (*source == Null && target.reference())
+            || (*source == Null && (target.reference() || self.nullable_inner(target).is_some()))
+            || self.nullable_inner(target).is_some_and(|inner| {
+                if let Some(src_inner) = self.nullable_inner(source) {
+                    widens(&src_inner, &inner)
+                } else {
+                    *source == inner || widens(source, &inner)
+                }
+            })
             || self.contracts.accepts(target, source)
     }
 
@@ -117,7 +124,12 @@ impl<'a> Checker<'a> {
 
     fn accepts_argument(&self, value: &Argument, arg: &ast::Expr, target: &Type) -> bool {
         let accepts = |v: &Expr, ty: &Type| {
-            self.implicit(&v.ty, ty) || enums::zero(v, ty) || numbers::implicit_constant(v, ty)
+            self.implicit(&v.ty, ty)
+                || enums::zero(v, ty)
+                || numbers::implicit_constant(v, ty)
+                || self.nullable_inner(ty).is_some_and(|inner| {
+                    enums::zero(v, &inner) || numbers::implicit_constant(v, &inner)
+                })
         };
         match (value, &arg.kind, target) {
             (Argument::Items(items), _, Type::Array(ty)) => {

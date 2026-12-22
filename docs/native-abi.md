@@ -115,18 +115,16 @@ The second command reports those values independently from the hand-written
 exercises native calls across signed and unsigned limits, floating-point
 results and mixed argument lists.
 
+## C FFI 2.0: dynamic libraries, structs by value, pointers, and callbacks
+
+In addition to static `[DllImport("__Internal")]` links, CSharpX supports full C FFI 2.0 interoperability:
+
+- **Pointers and handles**: `IntPtr` (`nint`), `UIntPtr` (`nuint`), `void*`, and typed unmanaged pointers `T*` (with `p->Field`, `p[i]`, and pointer arithmetic inside `unsafe` methods or types).
+- **Target-aware struct-by-value & `ref`/`out` ABI**: Sequential unmanaged `struct` values can be passed and returned directly by value or by `ref`/`out`/`T*`, matching platform C calling conventions across AAPCS64 (including Homogeneous Floating-Point Aggregates), System V x86-64, Win64, and 32-bit WebAssembly.
+- **Dynamic library resolution**: `[DllImport("sqlite3", EntryPoint = "sqlite3_libversion")]` (and `NativeLibrary.Load`, `TryLoad`, `GetExport`, `Free`) resolves `.dylib`, `.so`, and `.dll` shared libraries lazily via `dlopen`/`dlsym` or `LoadLibraryW`/`GetProcAddress` (or static WebAssembly module imports on `wasm32`), raising catchable `DllNotFoundException` and `EntryPointNotFoundException` on failure.
+- **Reverse C-to-CSharpX callbacks**: Static methods marked `[UnmanagedCallersOnly]` (with optional `EntryPoint = "symbol"`) can be passed to C as native function pointers via `&ClassName.Method` or `Marshal.GetFunctionPointer<T>(&ClassName.Method)`, automatically bridging GC root frames across re-entrant native calls.
+- **`System.Runtime.InteropServices.Marshal`**: Provides `AllocHGlobal`, `FreeHGlobal`, `StringToCoTaskMemUTF8`, `PtrToStringUTF8`, `ReadByte`/`ReadInt32`/`ReadInt64`/`ReadIntPtr`, `Write*`, `Copy`, `SizeOf<T>()`, `StructureToPtr<T>`, and `PtrToStructure<T>`.
+
 ## Scope and verification
 
-A matching layout checks a default, sequential record with target padding.
-It cannot establish how a platform passes or returns that record in
-registers, or verify a separately declared C struct with custom packing.
-This preview keeps struct arguments and results, `ref`, `out`, raw pointer
-parameters, `nint`, `nuint`, string marshaling, callbacks, dynamic libraries
-and native access to [byte views](byte-views.md) outside the import ABI.
-Rebuild the C sources and the application together for each host.
-
-Run `cargo test --locked --test native_abi` in a source checkout. CI runs
-the same suite on Linux x64, Windows x64, macOS x64 and macOS arm64. Each
-job must compile, link and run the probe and the application, compare
-the independent measurements, and reject mismatched prototypes. A
-cross-compiled executable alone supplies no execution evidence.
+Run `cargo test --locked --test native_abi --test ffi2` in a source checkout to verify C header generation, host struct layout probes, dynamic `dlopen` loading, struct-by-value coercion, and re-entrant C callbacks under `CSXX_GC_STRESS=1`.

@@ -33,17 +33,25 @@ function check(doc) {
     if (settings) editor.checks.check(doc.file, settings.root, settings.compiler);
 }
 
-async function lookup(file, position, method, token) {
+async function lookup(file, position, method, token, extra) {
     const doc = editor.documents.get(file);
-    const empty = method === 'completion' ? [] : null;
+    const empty = method === 'completion' || method === 'references' ? [] : null;
     if (!doc || !file.endsWith('.csxx')) return empty;
     const offset = doc.offsetAt(position);
     if (offset === undefined) return empty;
-    const value = await editor.lookup(doc, offset, method, project(file), token);
+    const value = await editor.lookup(doc, offset, method, project(file), token, extra);
     if (!value) return empty;
-    if (method === 'signatureHelp') return value;
+    if (method === 'signatureHelp' || method === 'prepareRename') return value;
     if (method === 'hover') return { contents: { kind: 'plaintext', value } };
     if (method === 'definition') return { uri: pathToFileURL(value.file).href, range: value.range };
+    if (method === 'references') {
+        return value.map(entry => ({ uri: pathToFileURL(entry.file).href, range: entry.range }));
+    }
+    if (method === 'rename') {
+        return {
+            changes: Object.fromEntries(value.map(({ file: target, edits }) => [pathToFileURL(target).href, edits]))
+        };
+    }
     return value.map(entry => ({ ...entry, kind: kinds[entry.kind] }));
 }
 
@@ -76,6 +84,8 @@ function dispatch({ id, method, params = {} }) {
                     completionProvider: { triggerCharacters: ['.'] },
                     signatureHelpProvider: { triggerCharacters: ['(', ',', '['] },
                     definitionProvider: true,
+                    referencesProvider: true,
+                    renameProvider: { prepareProvider: true },
                     hoverProvider: true,
                     positionEncoding: 'utf-16'
                 },
@@ -90,7 +100,11 @@ function dispatch({ id, method, params = {} }) {
         case 'textDocument/didChange': {
             if (!doc) return;
             const next = doc.edit(params.textDocument.version, params.contentChanges);
-            if (next !== doc) editor.update(next);
+            if (next !== doc) {
+                editor.update(next);
+                const settings = project(file);
+                if (settings) editor.checks.schedule(file, settings.root, settings.compiler, options.checkDebounceMs);
+            }
             return;
         }
         case 'textDocument/didSave':
@@ -120,7 +134,10 @@ function dispatch({ id, method, params = {} }) {
         case 'textDocument/completion':
         case 'textDocument/hover':
         case 'textDocument/signatureHelp':
-        case 'textDocument/definition': {
+        case 'textDocument/definition':
+        case 'textDocument/references':
+        case 'textDocument/prepareRename':
+        case 'textDocument/rename': {
             const token = { isCancellationRequested: false };
             pending.set(id, token);
             const generation = editor.generation;
@@ -130,8 +147,13 @@ function dispatch({ id, method, params = {} }) {
                 if (generation !== editor.generation) return reject(-32801, 'Content modified');
                 respond();
             };
-            return lookup(file, params.position, method.slice('textDocument/'.length), token)
-                .then(value => finish(() => result(value)), error => finish(() => reject(-32603, error.message)));
+            const kind = method.slice('textDocument/'.length);
+            const extra = kind === 'references'
+                ? { includeDeclaration: params.context?.includeDeclaration !== false }
+                : kind === 'rename' ? { newName: params.newName } : undefined;
+            return lookup(file, params.position, kind, token, extra)
+                .then(value => finish(() => result(value)),
+                    error => finish(() => reject(error.code || -32603, error.message)));
         }
         case 'shutdown':
             shutdown = true;

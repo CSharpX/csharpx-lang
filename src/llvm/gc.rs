@@ -156,11 +156,13 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         }
         Call(id, args) => return calls.direct(*id).combine(expressions(args, calls)),
         Builtin(_, args) => expressions(args, calls),
-        String(_) | Const(_) | Float(_) | Null | Load(_) | Address(_) => return Effects::default(),
+        String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) | Address(_) => {
+            return Effects::default();
+        }
     };
     // Async calls lower to Spawn, never a direct Call into a suspending
     // function. Only the method containing an await becomes a coroutine.
-    if let Builtin(Op::Spawn(id), _) = &e.kind {
+    if let Builtin(Op::Spawn { id, .. }, _) = &e.kind {
         effects.spawns = true;
         if let Some((_, workers)) = &mut calls.record {
             workers.push(*id);
@@ -182,10 +184,33 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         | RecordCopy(..)
         | InstanceCall(..)
         | Item { .. } => true,
-        Unary(op, _) | Binary(op, ..) | Assign { op: Some(op), .. } => {
-            op.starts_with("checked") || matches!(op.as_str(), "/" | "%")
+        Unary(op, inner) => op.starts_with("checked") || (inner.ty == Type::Decimal && op == "/"),
+        Binary(op, lhs, _) => {
+            op.starts_with("checked")
+                || matches!(op.as_str(), "/" | "%")
+                || (lhs.ty == Type::Decimal && matches!(op.as_str(), "+" | "-" | "*"))
         }
-        Builtin(Op::ScalarText, args) => args.len() == 2,
+        Assign {
+            target,
+            op: Some(op),
+            ..
+        } => {
+            op.starts_with("checked")
+                || matches!(op.as_str(), "/" | "%")
+                || (target.ty == Type::Decimal && matches!(op.as_str(), "+" | "-" | "*"))
+        }
+        Builtin(Op::ScalarText, args) => {
+            args.len() == 2
+                || args
+                    .first()
+                    .is_some_and(|a| matches!(a.ty, Type::Char | Type::Decimal))
+        }
+        Builtin(Op::NumericCast, args) => {
+            (e.ty == Type::Decimal && args.first().is_some_and(|a| a.ty.floating()))
+                || args
+                    .first()
+                    .is_some_and(|a| a.ty == Type::Decimal && !e.ty.floating())
+        }
         Builtin(Op::ViewCopy, _) => e.ty == Type::Void,
         Builtin(op, _) => matches!(
             op,
@@ -193,11 +218,15 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::PoolCheck
                 | Op::PoolReturn
                 | Op::PoolRent
-                | Op::Spawn(_)
+                | Op::Spawn { .. }
                 | Op::WhenAll
                 | Op::WhenAny
                 | Op::FileAsync(_)
                 | Op::ListenReplyAsync
+                | Op::ListenReplyBytesAsync
+                | Op::ListenStreamChunkAsync
+                | Op::ListenStreamStartAsync
+                | Op::ListenWsRecvAsync
                 | Op::Ready
                 | Op::Delay
                 | Op::Sleep
@@ -215,6 +244,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::CheckedNumericCast
                 | Op::Parse
                 | Op::DecodeUtf8
+                | Op::EncodeUtf8
                 | Op::ReadBytes
                 | Op::WriteBytes
                 | Op::StreamOpen
@@ -245,6 +275,32 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::Replace
                 | Op::Substring
                 | Op::Hash
+                | Op::ExceptionStackTrace
+                | Op::ExceptionToString
+                | Op::StringChar
+                | Op::StringToCharArray
+                | Op::StringFromChars
+                | Op::RegexValidate
+                | Op::RegexMatch
+                | Op::EnvGet
+                | Op::EnvSet
+                | Op::EnvGetCwd
+                | Op::EnvSetCwd
+                | Op::ProcessRun
+                | Op::NatLibLoad {
+                    throw_on_fail: true
+                }
+                | Op::NatLibExport {
+                    throw_on_fail: true
+                }
+                | Op::MarshalAlloc
+                | Op::MarshalUtf8ToStr
+                | Op::MarshalRead { .. }
+                | Op::MarshalWrite { .. }
+                | Op::MarshalCopyToPtr
+                | Op::MarshalCopyFromPtr
+                | Op::StructureToPtr
+                | Op::PtrToStructure
         ),
         _ => false,
     };
@@ -260,7 +316,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             | Op::ChannelAsync(_)
             | Op::QueueSnapshot
             | Op::QueueQuery(crate::hir::QueueProperty::Completion)
-            | Op::Spawn(_)
+            | Op::Spawn { .. }
             | Op::WhenAll
             | Op::WhenAny
             | Op::FileAsync(_)
@@ -296,23 +352,49 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             | Op::ViewText
             | Op::Replace
             | Op::Join
-            | Op::Substring,
+            | Op::Substring
+            | Op::ExceptionStackTrace
+            | Op::ExceptionToString
+            | Op::StringToCharArray
+            | Op::StringFromChars
+            | Op::RandomGuidBytes
+            | Op::EnvGet
+            | Op::EnvAll
+            | Op::EnvGetCwd
+            | Op::EnvInfo(3 | 4 | 6)
+            | Op::ProcessRun
+            | Op::MarshalUtf8ToStr,
             _,
         ) => true,
+        Builtin(Op::QueuePush, args) => {
+            matches!(&args[1].ty, Type::Decimal | Type::Struct(_))
+        }
         Builtin(Op::QueueRead { .. }, args) => {
-            matches!(&args[1].ty, Type::ByRef(item, _) if **item == Type::String)
+            matches!(
+                &args[1].ty,
+                Type::ByRef(item, _)
+                    if matches!(
+                        **item,
+                        Type::String | Type::Class(_) | Type::Decimal | Type::Struct(_)
+                    )
+            )
         }
         Builtin(Op::Print { .. }, args) => args.first().is_some_and(|a| {
             matches!(
                 a.ty,
                 Type::Enum(_)
+                    | Type::Char
+                    | Type::SByte
                     | Type::Byte
+                    | Type::Short
+                    | Type::UShort
                     | Type::Int
                     | Type::Long
                     | Type::UInt
                     | Type::ULong
                     | Type::Float
                     | Type::Double
+                    | Type::Decimal
             )
         }),
         _ => false,
@@ -412,14 +494,29 @@ impl Collector {
         let mut record = program.tasks;
         loop {
             let mut changed = false;
+            let mut export_effects = Effects::default();
             for (i, function) in program.functions.iter().enumerate() {
-                let effects = statement(
+                if matches!(function.ffi, Some(crate::ast::FfiAttr::Export { .. })) {
+                    export_effects = export_effects.combine(self.effects[i]);
+                }
+            }
+            for (i, function) in program.functions.iter().enumerate() {
+                let mut effects = statement(
                     &function.body,
                     &mut Calls {
                         effects: &self.effects,
                         record: record.then(|| (&mut edges[i], &mut workers)),
                     },
                 );
+                if let Some(crate::ast::FfiAttr::Import { library, .. }) = &function.ffi {
+                    if library != "__Internal" {
+                        effects.faults = true;
+                        effects.allocates = true;
+                    }
+                    effects.allocates |= export_effects.allocates;
+                    effects.throws |= export_effects.throws;
+                    effects.faults |= export_effects.faults;
+                }
                 changed |= self.effects[i] != effects;
                 self.effects[i] = effects;
             }
@@ -507,6 +604,10 @@ impl Collector {
     // Task.Delay overloads are present even in synchronous I/O programs.
     pub(super) fn single_thread(&self, entry: Option<usize>) -> bool {
         entry.is_some_and(|id| !self.suspends(id)) && !self.effects.iter().any(|e| e.spawns)
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.active
     }
 
     pub(super) fn polls(&self, id: usize) -> bool {
@@ -658,7 +759,12 @@ impl Emitter {
             }
         }
         let length = self.value("getelementptr ptr, ptr %gc.frame, i64 1");
-        self.line(format_args!("store i64 {count}, ptr {length}"));
+        let count_ty = if self.target_arch == super::ffi::TargetArch::Wasm32 {
+            "i32"
+        } else {
+            "i64"
+        };
+        self.line(format_args!("store {count_ty} {count}, ptr {length}"));
         self.gc.capacity = self.gc.capacity.max(count);
         "%gc.frame"
     }

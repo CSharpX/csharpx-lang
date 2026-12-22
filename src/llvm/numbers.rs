@@ -84,14 +84,71 @@ impl Emitter {
             return self.value(format_args!("{op} double {integer} to {t}"));
         }
         // Out-of-range unchecked casts clamp to the integer bounds. NaN
-        // becomes zero. Narrow byte casts keep the low bits of an int.
-        if *to == Type::Byte {
+        // becomes zero. Narrow casts keep the low bits of an int.
+        if to.narrow_promoted() {
             let n = self.float_to_integer(&Type::Int, input, false);
-            return self.value(format_args!("trunc i32 {n} to i8"));
+            return self.value(format_args!("trunc i32 {n} to {t}"));
         }
         self.value(format_args!(
             "call {t} @llvm.{op}.sat.{t}.f64(double {input})"
         ))
+    }
+
+    pub(super) fn decimal_parts(&mut self, value: &str) -> (String, String) {
+        let lo = self.value(format_args!("trunc i128 {value} to i64"));
+        let shifted = self.value(format_args!("lshr i128 {value}, 64"));
+        let hi = self.value(format_args!("trunc i128 {shifted} to i64"));
+        (lo, hi)
+    }
+
+    pub(super) fn decimal_slot(&mut self) -> String {
+        use std::fmt::Write;
+        let id = self.next;
+        self.next += 1;
+        let slot = format!("%dec.tmp.{id}");
+        writeln!(self.stack_slots, "  {slot} = alloca i128, align 8").unwrap();
+        slot
+    }
+
+    pub(super) fn decimal_binary(&mut self, op: &str, left: &str, right: &str) -> String {
+        let (alo, ahi) = self.decimal_parts(left);
+        let (blo, bhi) = self.decimal_parts(right);
+        if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=") {
+            let cmp = self.value(format_args!(
+                "call i32 @csxx_decimal_cmp(i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi})"
+            ));
+            let pred = match op {
+                "==" => "eq",
+                "!=" => "ne",
+                "<" => "slt",
+                "<=" => "sle",
+                ">" => "sgt",
+                _ => "sge",
+            };
+            return self.value(format_args!("icmp {pred} i32 {cmp}, 0"));
+        }
+        if matches!(op, "/" | "%") {
+            let bhi_low = self.value(format_args!("and i64 {bhi}, 4294967295"));
+            let b_any = self.value(format_args!("or i64 {blo}, {bhi_low}"));
+            let zero = self.value(format_args!("icmp eq i64 {b_any}, 0"));
+            self.fault_if(&zero, "System.DivideByZeroException", "division by zero");
+        }
+        let code = match op {
+            "+" => 0,
+            "-" => 1,
+            "*" => 2,
+            "/" => 3,
+            "%" => 4,
+            _ => unreachable!("unsupported decimal operator {op}"),
+        };
+        let slot = self.decimal_slot();
+        self.line(format_args!(
+            "call void @csxx_decimal_op(i32 {code}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, ptr {slot})"
+        ));
+        if self.gc.recover {
+            self.check_exception();
+        }
+        self.value(format_args!("load i128, ptr {slot}, align 8"))
     }
 
     pub(super) fn numeric_cast(
@@ -101,6 +158,80 @@ impl Emitter {
         arg: String,
         checked: bool,
     ) -> String {
+        if from == to {
+            return arg;
+        }
+        if *to == Type::Decimal {
+            let slot = self.decimal_slot();
+            if from.floating() {
+                let single = i32::from(*from == Type::Float);
+                let wide = if *from == Type::Float {
+                    self.value(format_args!("fpext float {arg} to double"))
+                } else {
+                    arg
+                };
+                self.line(format_args!(
+                    "call void @csxx_decimal_from_f64(double {wide}, i32 {single}, ptr {slot})"
+                ));
+                if self.gc.recover {
+                    self.check_exception();
+                }
+            } else {
+                let unsigned = i32::from(from.unsigned());
+                let wide = self.numeric_cast(from, &Type::Long, arg, false);
+                self.line(format_args!(
+                    "call void @csxx_decimal_from_i64(i64 {wide}, i32 {unsigned}, ptr {slot})"
+                ));
+            }
+            return self.value(format_args!("load i128, ptr {slot}, align 8"));
+        }
+        if *from == Type::Decimal {
+            let (lo, hi) = self.decimal_parts(&arg);
+            if to.floating() {
+                let d = self.value(format_args!(
+                    "call double @csxx_decimal_to_f64(i64 {lo}, i64 {hi})"
+                ));
+                return if *to == Type::Float {
+                    self.value(format_args!("fptrunc double {d} to float"))
+                } else {
+                    d
+                };
+            }
+            let code = match to {
+                Type::Byte => 8,
+                Type::SByte => 108,
+                Type::Short => 16,
+                Type::UShort | Type::Char => -16,
+                Type::Int => 32,
+                Type::UInt => -32,
+                Type::Long => 64,
+                Type::ULong => -64,
+                Type::Enum(def) => {
+                    if def.wide {
+                        64
+                    } else {
+                        32
+                    }
+                }
+                _ => unreachable!("invalid decimal cast target {to}"),
+            };
+            // C# decimal-to-integer casts always throw OverflowException on out-of-range values
+            // unless explicitly inside unchecked, which truncates modulo 2^width or throws in .NET
+            // (in .NET, Decimal.op_Explicit always checks overflow even in unchecked; honor checked flag).
+            let raw = self.value(format_args!(
+                "call i64 @csxx_decimal_to_i64(i64 {lo}, i64 {hi}, i32 {code}, i32 {})",
+                i32::from(checked)
+            ));
+            if self.gc.recover {
+                self.check_exception();
+            }
+            let target = ty(to);
+            return if target == "i64" {
+                raw
+            } else {
+                self.value(format_args!("trunc i64 {raw} to {target}"))
+            };
+        }
         let source = ty(from);
         let target = ty(to);
         let op = if from.floating() && !to.floating() {

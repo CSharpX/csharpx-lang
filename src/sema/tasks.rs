@@ -2,29 +2,109 @@
 use super::*;
 use crate::hir::Builtin;
 
-fn input(ty: &Type) -> bool {
-    ty.numeric()
-        || matches!(ty, Bool | Type::String | Type::Enum(_))
-        || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
-        || matches!(ty, Type::Class(name) if crate::stdlib::is_queue(name))
-        // Only generic body validation uses these unspellable placeholders.
-        // Recheck the concrete specialization before generating any native code.
-        || matches!(ty, Type::Struct(name) if name.starts_with('<') && name.ends_with('>'))
-}
-
-fn allowed(ty: &Type, worker: bool) -> bool {
-    input(ty)
-        || worker
-            && (ty.shared_cell()
-                || matches!(ty,Type::Class(n) if n==crate::stdlib::TOKEN_SOURCE)
-                || matches!(ty, Type::Array(t) | Type::Matrix(t) if scalar(t)))
-}
-
-// Placeholders occur only when validating an open generic body. Check each
-// concrete specialization before its storage layout reaches LLVM.
 fn scalar(ty: &Type) -> bool {
     ty.shareable_element()
         || matches!(ty, Type::Struct(n) if n.starts_with('<') && n.ends_with('>'))
+}
+
+pub(super) struct TaskEnv<'a> {
+    pub layouts: &'a aggregates::Layouts<'a>,
+    pub objects: &'a objects::Members,
+    pub contracts: &'a interfaces::Contracts,
+    pub expansion: &'a crate::generics::Expansion,
+}
+
+fn valid_result(
+    layouts: &aggregates::Layouts<'_>,
+    ty: &Type,
+    visited: &mut HashSet<String>,
+) -> bool {
+    if ty.span_view() || ty.byte_memory() || matches!(ty, Type::Task(_)) {
+        return false;
+    }
+    if ty.numeric()
+        || matches!(
+            ty,
+            Void | Bool
+                | Char
+                | Type::String
+                | Type::Enum(_)
+                | Type::Array(_)
+                | Type::Matrix(_)
+                | Type::Class(_)
+        )
+        || ty.validation_witness()
+    {
+        return true;
+    }
+    if let Type::Struct(name) = ty
+        && let Some(layout) = layouts.get(name.as_str())
+    {
+        if !visited.insert(name.clone()) {
+            return true;
+        }
+        return layout
+            .fields
+            .iter()
+            .all(|(_, ft, _)| valid_result(layouts, ft, visited));
+    }
+    false
+}
+
+impl TaskEnv<'_> {
+    pub(super) fn allowed(&self, ty: &Type, worker: bool) -> bool {
+        self.allowed_inner(ty, worker, &mut HashSet::new())
+    }
+
+    fn allowed_inner(&self, ty: &Type, worker: bool, visited: &mut HashSet<String>) -> bool {
+        if ty.span_view() || ty.byte_memory() {
+            return false;
+        }
+        if ty.numeric()
+            || matches!(ty, Bool | Char | Type::String | Type::Enum(_))
+            || matches!(ty, Type::Class(name) if name == crate::stdlib::TOKEN)
+            || matches!(ty, Type::Class(name) if crate::stdlib::is_queue(name))
+            || ty.validation_witness()
+            || self.expansion.is_immutable_payload(ty, &mut HashSet::new())
+        {
+            return true;
+        }
+        if worker
+            && (ty.shared_cell()
+                || matches!(ty, Type::Class(n) if n == crate::stdlib::TOKEN_SOURCE)
+                || matches!(ty, Type::Array(t) | Type::Matrix(t) if scalar(t)))
+        {
+            return true;
+        }
+        if let Type::Struct(name) = ty
+            && let Some(layout) = self.layouts.get(name.as_str())
+        {
+            if !visited.insert(name.clone()) {
+                return true;
+            }
+            return layout
+                .fields
+                .iter()
+                .all(|(_, ft, _)| self.allowed_inner(ft, worker, visited));
+        }
+        false
+    }
+
+    fn allowed_receiver(&self, class: &str) -> bool {
+        if let Some(owner) = ast::struct_owner(class) {
+            return self.allowed(&Type::Struct(owner), false);
+        }
+        if self.contracts.is_interface(class) || self.contracts.abstracts.contains(class) {
+            return false;
+        }
+        let Some(fields) = self.objects.get(class) else {
+            return false;
+        };
+        fields.iter().all(|f| {
+            matches!(f.setter, ast::Setter::Constructor | ast::Setter::Init)
+                && self.allowed(&f.ty, true)
+        })
+    }
 }
 
 pub(super) fn validate_cell(class: &ast::Class) -> Result<()> {
@@ -39,55 +119,77 @@ pub(super) fn validate_cell(class: &ast::Class) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_result(loc: &Loc, ty: &Type) -> Result<()> {
+pub(super) fn validate_result(
+    layouts: &aggregates::Layouts<'_>,
+    loc: &Loc,
+    ty: &Type,
+) -> Result<()> {
     ensure!(
-        input(ty) || matches!(ty, Void | Type::Array(_) | Type::Matrix(_) | Type::Class(_)),
+        valid_result(layouts, ty, &mut HashSet::new()),
         "{loc}: error CSXX2024: unsupported task result '{ty}'"
     );
     Ok(())
 }
 
-pub(super) fn validate_method(method: &Method, class: &str) -> Result<()> {
+pub(super) fn validate_method(env: &TaskEnv<'_>, method: &Method, class: &str) -> Result<()> {
     if method.is_async {
         let loc = &method.loc;
         ensure!(
             matches!(method.ret, Type::Task(_)),
             "{loc}: error CSXX2024: async methods must return Task or Task<T>"
         );
-        validate_result(loc, method.result())?;
+        validate_result(env.layouts, loc, method.result())?;
+        if method.instance {
+            ensure!(
+                env.allowed_receiver(class),
+                "{loc}: error CSXX2024: instance async receiver '{class}' must not contain mutable or non-transferable fields"
+            );
+        }
+        let total = method.params.len() + usize::from(method.instance);
         // Main runs directly on the initial heap. A normal call to Main must
         // still pass the stricter spawn checks below.
         ensure!(
-            method.params.len() <= 64
+            total <= 64
                 && (method.entry_point()
                     || (class == crate::stdlib::LISTENER && method.name == "AcceptCoreAsync")
                     || method
                         .params
                         .iter()
-                        .all(|(_, ty, _)| allowed(ty, method.name == "#run"))),
-            "{loc}: error CSXX2024: async methods accept at most 64 scalar, string, CancellationToken, ConcurrentQueue<T>, BlockingCollection<T> or channel parameters"
+                        .all(|(_, ty, _)| env.allowed(ty, method.name == "#run"))),
+            "{loc}: error CSXX2024: async methods accept at most 64 transferable parameters"
         );
     }
     Ok(())
 }
 
 pub(super) fn spawn(
+    env: &TaskEnv<'_>,
     loc: &Loc,
     index: usize,
+    instance: bool,
     result: Type,
     args: Vec<Expr>,
     launch: (&str, &str),
 ) -> Result<Expr> {
-    validate_result(loc, &result)?;
+    validate_result(env.layouts, loc, &result)?;
+    let check_from = usize::from(instance);
     ensure!(
         args.len() <= 64
             && (launch == (crate::stdlib::LISTENER, "AcceptCoreAsync")
-                || args.iter().all(|arg| allowed(&arg.ty, launch.1 == "#run"))),
-        "{loc}: error CSXX2024: tasks accept scalar, string, CancellationToken, ConcurrentQueue<T>, BlockingCollection<T> or channel arguments"
+                || args[check_from..]
+                    .iter()
+                    .all(|arg| env.allowed(&arg.ty, launch.1 == "#run"))),
+        "{loc}: error CSXX2024: tasks accept transferable scalar, string, struct, immutable record, CancellationToken or channel arguments"
     );
     Ok(Expr {
         ty: Type::Task(Box::new(result)),
-        kind: E::Builtin(Builtin::Spawn(index), args),
+        kind: E::Builtin(
+            Builtin::Spawn {
+                id: index,
+                instance,
+            },
+            args,
+        ),
     })
 }
 
@@ -220,7 +322,7 @@ impl Checker<'_> {
         // Worker lambdas have already become private async entry points.
         // An async static method already queues its body and returns a flat
         // task. Launch once even when it was passed as a method group.
-        if matches!(call.kind, E::Builtin(Builtin::Spawn(_), _)) {
+        if matches!(call.kind, E::Builtin(Builtin::Spawn { .. }, _)) {
             return Ok(call);
         }
         let E::Call(id, params) = call.kind else {
@@ -234,7 +336,7 @@ impl Checker<'_> {
                 .any(|(i, m)| *i == id && m.external),
             "{loc}: error CSXX2024: Task.Run requires a CSharpX method"
         );
-        spawn(loc, id, call.ty, params, ("", ""))
+        spawn(&self.task_env(), loc, id, false, call.ty, params, ("", ""))
     }
 
     pub(super) fn interlocked(

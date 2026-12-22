@@ -302,8 +302,8 @@ fn views_cannot_escape_into_storage_or_lambdas() {
         ],
     );
     reject(
-        "CSXX1002",
-        "nullable value types are unsupported",
+        "CSXX2028",
+        "cannot be made nullable",
         &["ReadOnlySpan<byte>? missing = default;"],
     );
 }

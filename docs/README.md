@@ -8,19 +8,19 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 
 - [Install the CSharpX preview](install.md) — Automated installers, offline ZIP extraction, `PATH` configuration, host toolchain prerequisites, and clean removal.
 - [Find and run a native program](first-run.md) — Creating a project, checking types without Clang, `--print-path`, `--json` build output, and running standalone binaries outside the project folder.
-- [Source packages](packages.md) — Packaging libraries with `csxx pack`, SHA-256 pins in `.csxxproj`, local caches, HTTPS package sources, and `csxx restore`.
+- [Source packages](packages.md) — Packaging libraries with `csxx pack`, SemVer dependency resolution, deterministic `csxx.lock` lockfiles, SHA-256 pins in `.csxxproj`, local caches, HTTPS registries, and `csxx restore --locked`.
 - [Incremental builds and compilation cache](incremental-builds.md) — Content-addressed AST, typed HIR, LLVM IR, and object reuse, `CSXX_BUILD_TRACE=1`, and `--no-cache`.
-- [VS Code and Language Server](../editors/vscode/README.md) — Building the `.vsix` extension, completion, hover, Go to Definition, Signature Help, and running the standalone Node.js stdio LSP server.
+- [VS Code and Language Server](../editors/vscode/README.md) — Building the `.vsix` extension, live debounced diagnostics, completion, hover, Go to Definition, Find References, cross-file Rename, Signature Help, and running the standalone Node.js stdio LSP server.
 
 ## 2. Language reference & C# 14 compatibility
 
-- [CSharpX language guide](language.md) — Complete tour of the supported C# 14 subset: top-level programs, pattern matching, positional `record` classes and `record struct`s, generics, exceptions, delegates, LINQ, projects, and native tests.
+- [CSharpX language guide](language.md) — Complete tour of the supported C# 14 subset: top-level programs, `T?`, `decimal`, narrow scalars, `struct` methods, pattern matching, positional `record` classes and `record struct`s, generics, `HashSet<T>`, `StringBuilder`, `Regex`, `DateTimeOffset`/`Guid`, `Environment`/`Process`, exceptions, delegates, LINQ, cross-compilation (`--target`), and native tests.
 - [C# source compatibility](compatibility.md) — Detailed feature and standard-library boundary matrix plus differential testing against Roslyn.
 - [Native enums](enums.md) — `int` and `long` backed enumerations, explicit casts, bitwise flags, `HasFlag`, and string formatting.
 - [Generic methods and type inference](generic-inference.md) — Type argument deduction from expressions, lambdas, method groups, spans, constraints, variance, and generic virtual dispatch.
 - [Delegates, closures and LINQ](functions.md) — Nominal and built-in delegates, multicast invocation, mutable capture cells, deferred LINQ operators, joins, grouping, and single-pass array query fusion.
 - [Native JSON](json.md) — Two-pass UTF-8 validation and token scanning, `JsonDocument`, `JsonSerializer`, nested positional records, arrays, and dictionaries.
-- [Recovering from runtime faults](runtime-faults.md) — Catchable null, bounds, division-by-zero, overflow, and format faults vs unrecoverable host errors.
+- [Recovering from runtime faults](runtime-faults.md) — Catchable null, bounds, division-by-zero, overflow, and format faults, `Exception.StackTrace` call-chain unwinding (`CSXX_STACK_TRACE=1`), vs unrecoverable host errors.
 
 ## 3. Spans, numerics, memory & C interoperability
 
@@ -31,13 +31,13 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 - [Unsigned bytes](byte.md) — `byte` representations, array layout, arithmetic promotion, and binary buffer idioms.
 - [Integer arithmetic and checked overflow](numerics.md) — Signed and unsigned 32/64-bit integers, literal typing, conversions, and `checked` / `unchecked` semantics.
 - [Memory management in CSharpX](memory.md) — Thread-private nonmoving mark-and-sweep heaps, safepoints, task graph transfer, and scoped `unsafe` scalar pointers.
-- [Native C imports and ABI layout checks](native-abi.md) — Linking C sources via `NativeCompile`, `[DllImport("__Internal")]`, `csxx emit-header`, and `csxx abi` struct layout verification.
+- [Native C imports and ABI layout checks](native-abi.md) — C FFI 2.0: `IntPtr`/`UIntPtr`, `void*`/`T*`, target-aware struct-by-value ABI lowering, `[UnmanagedCallersOnly]` C callbacks, dynamic `[DllImport("lib")]` (`dlopen`/`LoadLibraryW`), `Marshal`, `csxx emit-header`, and `csxx abi` struct layout verification.
 
 ## 4. Concurrency, async tasks & streams
 
-- [Native tasks](tasks.md) — LLVM stackless coroutines, isolated worker heaps, `Task.Run`, worker closures, `Interlocked`, `CancellationToken`, and monotonic `Stopwatch` timestamps.
+- [Native tasks](tasks.md) — LLVM stackless coroutines, static and instance `async` methods, isolated worker heaps, `Task.Run`, worker closures, `Interlocked`, `CancellationToken`, and monotonic `Stopwatch` timestamps.
 - [Task.WhenAll and Task.WhenAny](task-composition.md) — Group signals, ordered result adoption, exception propagation, and timeout patterns.
-- [Asynchronous channels](channels.md) — Bounded and unbounded `Channel<T>` pipelines, `WaitToReadAsync`, backpressure, and lock-free string copy handoff.
+- [Asynchronous channels](channels.md) — Bounded and unbounded `Channel<T>` pipelines, `WaitToReadAsync`, backpressure, and lock-free string, `T?`, and deep-immutable `record` handoff.
 - [ConcurrentQueue\<T\>](concurrent-queue.md) — Thread-safe lock-protected native FIFO queues shared across isolated worker heaps.
 - [Bounded producer and consumer queues](bounded-queue.md) — `BlockingCollection<T>` capacity limits, synchronous waits, millisecond timeouts, and cancellation.
 - [Binary files, streams and disposal](streams.md) — `FileStream`, `MemoryStream`, deterministic `using` cleanup, and asynchronous binary transfers.
@@ -47,7 +47,7 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 
 ## 5. Native services, security & databases
 
-- [Native HTTP and HTTPS services](http-server.md) — Multi-slot socket reactor, Keep-Alive connection budgets, `MaxBufferedBytes`, `ListenBacklog`, and OpenSSL 3 TLS listeners.
+- [Native HTTP and HTTPS services](http-server.md) — `0.0.0.0` and IPv6 `kqueue`/`epoll` socket reactor (up to 65,536 slots), binary `RawBody`, Multipart uploads, URL/query decoding, SSE (`HttpEventStream`), RFC 6455 WebSockets (`HttpWebSocket`), and OpenSSL 3 TLS listeners.
 - [Routing HTTP requests](routing.md) — Path templates, literal precedence, parameter extraction, and handler dispatch with `CSharpX.Routing`.
 - [Authentication, middleware and request logs](middleware.md) — Scoped HMAC/RSA JWT verification, fixed-window rate limiting, structured JSON logs, and header redaction.
 - [Operating the OrdersApi preview](service-operations.md) — TLS certificate rotation, health/metrics endpoints, read-only ingress checks, and graceful connection draining.

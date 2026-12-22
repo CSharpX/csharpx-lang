@@ -1,0 +1,253 @@
+namespace System.Text.RegularExpressions;
+
+public enum RegexOptions
+{
+    None = 0,
+    IgnoreCase = 1,
+    Multiline = 2,
+    Singleline = 4,
+}
+
+public sealed class Match
+{
+    public bool Success { get; }
+    public int Index { get; }
+    public int Length { get; }
+    public string Value { get; }
+    public string[] Groups { get; }
+
+    public static Match Empty => new Match(false, 0, 0, "", new string[0]);
+
+    internal Match(bool success, int index, int length, string value, string[] groups)
+    {
+        Success = success;
+        Index = index;
+        Length = length;
+        Value = value;
+        Groups = groups;
+    }
+
+    public string ToString() => Value;
+}
+
+public sealed class Regex
+{
+    private readonly string pattern;
+    private readonly int options;
+
+    public Regex(string pattern)
+    {
+        if (pattern == null)
+        {
+            throw new System.ArgumentNullException("null regex pattern");
+        }
+        Intrinsic.Validate(pattern, 0);
+        this.pattern = pattern;
+        this.options = 0;
+    }
+
+    public Regex(string pattern, RegexOptions options)
+    {
+        if (pattern == null)
+        {
+            throw new System.ArgumentNullException("null regex pattern");
+        }
+        int flags = (int)options;
+        Intrinsic.Validate(pattern, flags);
+        this.pattern = pattern;
+        this.options = flags;
+    }
+
+    public bool IsMatch(string input)
+    {
+        if (input == null)
+        {
+            throw new System.ArgumentNullException("null regex input");
+        }
+        var spans = new int[2];
+        return Intrinsic.MatchAt(pattern, options, input, 0, spans) > 0;
+    }
+
+    public Match Match(string input) => Match(input, 0);
+
+    public Match Match(string input, int startat)
+    {
+        if (input == null)
+        {
+            throw new System.ArgumentNullException("null regex input");
+        }
+        if (startat < 0 || startat > input.Length)
+        {
+            throw new System.ArgumentOutOfRangeException("regex start index out of range");
+        }
+        var spans = new int[32];
+        int groupCount = Intrinsic.MatchAt(pattern, options, input, startat, spans);
+        if (groupCount <= 0)
+        {
+            return System.Text.RegularExpressions.Match.Empty;
+        }
+        int start = spans[0];
+        int end = spans[1];
+        string full = input.Substring(start, end - start);
+        var groups = new string[groupCount];
+        groups[0] = full;
+        for (int g = 1; g < groupCount; g++)
+        {
+            int gs = spans[g * 2];
+            int ge = spans[g * 2 + 1];
+            groups[g] = gs >= 0 && ge >= gs ? input.Substring(gs, ge - gs) : "";
+        }
+        return new Match(true, start, end - start, full, groups);
+    }
+
+    public Match[] Matches(string input)
+    {
+        if (input == null)
+        {
+            throw new System.ArgumentNullException("null regex input");
+        }
+        var list = new System.Collections.Generic.List<Match>();
+        int pos = 0;
+        while (pos <= input.Length)
+        {
+            var m = Match(input, pos);
+            if (!m.Success)
+            {
+                break;
+            }
+            list.Add(m);
+            pos = m.Length == 0 ? m.Index + 1 : m.Index + m.Length;
+        }
+        return list.ToArray();
+    }
+
+    private static void ExpandReplacement(System.Text.StringBuilder sb, string replacement, Match m)
+    {
+        int i = 0;
+        while (i < replacement.Length)
+        {
+            char c = replacement[i];
+            if (c == '$' && i + 1 < replacement.Length)
+            {
+                char next = replacement[i + 1];
+                if (next == '$')
+                {
+                    sb.Append('$');
+                    i += 2;
+                    continue;
+                }
+                if (next == '&' || next == '0')
+                {
+                    sb.Append(m.Value);
+                    i += 2;
+                    continue;
+                }
+                if (next >= '1' && next <= '9')
+                {
+                    int idx = (int)(next - '0');
+                    if (idx < m.Groups.Length)
+                    {
+                        sb.Append(m.Groups[idx]);
+                    }
+                    else
+                    {
+                        sb.Append('$');
+                        sb.Append(next);
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+            sb.Append(c);
+            i++;
+        }
+    }
+
+    public string Replace(string input, string replacement)
+    {
+        if (input == null || replacement == null)
+        {
+            throw new System.ArgumentNullException("null regex Replace argument");
+        }
+        var matches = Matches(input);
+        if (matches.Length == 0)
+        {
+            return input;
+        }
+        var sb = new System.Text.StringBuilder(input.Length + 16);
+        int cursor = 0;
+        for (int i = 0; i < matches.Length; i++)
+        {
+            var m = matches[i];
+            if (m.Index > cursor)
+            {
+                sb.Append(input.Substring(cursor, m.Index - cursor));
+            }
+            ExpandReplacement(sb, replacement, m);
+            cursor = m.Index + m.Length;
+        }
+        if (cursor < input.Length)
+        {
+            sb.Append(input.Substring(cursor));
+        }
+        return sb.ToString();
+    }
+
+    public string[] Split(string input)
+    {
+        if (input == null)
+        {
+            throw new System.ArgumentNullException("null regex Split input");
+        }
+        var matches = Matches(input);
+        if (matches.Length == 0)
+        {
+            return new string[] { input };
+        }
+        var parts = new System.Collections.Generic.List<string>();
+        int cursor = 0;
+        for (int i = 0; i < matches.Length; i++)
+        {
+            var m = matches[i];
+            if (m.Length == 0 && (m.Index == 0 || m.Index == input.Length || m.Index == cursor))
+            {
+                continue;
+            }
+            parts.Add(input.Substring(cursor, m.Index - cursor));
+            cursor = m.Index + m.Length;
+        }
+        parts.Add(input.Substring(cursor));
+        return parts.ToArray();
+    }
+
+    public static bool IsMatch(string input, string pattern) => new Regex(pattern).IsMatch(input);
+    public static bool IsMatch(string input, string pattern, RegexOptions options) => new Regex(pattern, options).IsMatch(input);
+    public static Match Match(string input, string pattern) => new Regex(pattern).Match(input);
+    public static Match Match(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Match(input);
+    public static Match[] Matches(string input, string pattern) => new Regex(pattern).Matches(input);
+    public static Match[] Matches(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Matches(input);
+    public static string Replace(string input, string pattern, string replacement) => new Regex(pattern).Replace(input, replacement);
+    public static string Replace(string input, string pattern, string replacement, RegexOptions options) => new Regex(pattern, options).Replace(input, replacement);
+    public static string[] Split(string input, string pattern) => new Regex(pattern).Split(input);
+    public static string[] Split(string input, string pattern, RegexOptions options) => new Regex(pattern, options).Split(input);
+
+    public static string Escape(string str)
+    {
+        if (str == null)
+        {
+            throw new System.ArgumentNullException("null regex Escape input");
+        }
+        var sb = new System.Text.StringBuilder(str.Length + 8);
+        for (int i = 0; i < str.Length; i++)
+        {
+            char c = str[i];
+            if (c == '\\' || c == '*' || c == '+' || c == '?' || c == '|' || c == '{' || c == '}'
+                || c == '[' || c == ']' || c == '(' || c == ')' || c == '^' || c == '$' || c == '.' || c == '#')
+            {
+                sb.Append('\\');
+            }
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+}

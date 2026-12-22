@@ -64,7 +64,7 @@ impl Constants<'_> {
         let n = if let Some(expr) = expr {
             let result = Self::eval(Some(self), expr, depth + 1, Overflow::Default)?;
             ensure!(
-                matches!(result.ty, Byte | Int)
+                matches!(result.ty, SByte | Byte | Short | UShort | Char | Int)
                     || (self.decl.wide && matches!(result.ty, Long | UInt)),
                 "{}: error CSXX2003: cannot convert '{}' to the underlying type in enum member '{name}'",
                 expr.loc,
@@ -129,7 +129,7 @@ impl Constants<'_> {
                 {
                     return numbers::literal(loc, text, true);
                 }
-                let value = promote_byte(loc, Self::eval(scope, inner, depth + 1, mode)?)?;
+                let value = promote_narrow(loc, Self::eval(scope, inner, depth + 1, mode)?)?;
                 let ty = if op == "-" && value.ty == UInt {
                     Long
                 } else {
@@ -151,7 +151,10 @@ impl Constants<'_> {
                 let b = Self::eval(scope, b, depth + 1, mode)?;
                 super::binary_with(loc, op, a, b, mode)
             }
-            A::Cast(ty @ (Byte | Int | UInt | Long | ULong), value) => cast(
+            A::Cast(
+                ty @ (Char | SByte | Byte | Short | UShort | Int | UInt | Long | ULong),
+                value,
+            ) => cast(
                 loc,
                 Self::eval(scope, value, depth + 1, mode)?,
                 ty.clone(),
@@ -187,14 +190,64 @@ pub(crate) fn constant_operand(expr: &ast::Expr) -> Option<Expr> {
 
 fn underlying(ty: &Type) -> Option<Type> {
     match ty {
-        Byte | Int | UInt | Long | ULong => Some(ty.clone()),
+        Char | SByte | Byte | Short | UShort | Int | UInt | Long | ULong => Some(ty.clone()),
         Type::Enum(def) => Some(def.underlying()),
         _ => None,
     }
 }
 
 pub(super) fn cast(loc: &Loc, value: Expr, ty: Type, mode: Overflow) -> Result<Expr> {
-    if ty.floating() && value.ty.numeric() {
+    if value.ty == ty {
+        return Ok(value);
+    }
+    if ty == Decimal {
+        if widens(&value.ty, &Decimal) {
+            return convert(loc, value, Decimal);
+        }
+        if value.ty.floating() || matches!(value.ty, Type::Enum(_)) {
+            let src = if let Type::Enum(def) = &value.ty {
+                Expr {
+                    ty: def.underlying(),
+                    kind: E::Builtin(Builtin::NumericCast, vec![value]),
+                }
+            } else {
+                value
+            };
+            let op = if mode == Overflow::Unchecked {
+                Builtin::NumericCast
+            } else {
+                Builtin::CheckedNumericCast
+            };
+            return Ok(Expr {
+                ty: Decimal,
+                kind: E::Builtin(op, vec![src]),
+            });
+        }
+    }
+    if value.ty == Decimal {
+        let op = if mode == Overflow::Unchecked {
+            Builtin::NumericCast
+        } else {
+            Builtin::CheckedNumericCast
+        };
+        if let Type::Enum(def) = &ty {
+            let mid = Expr {
+                ty: def.underlying(),
+                kind: E::Builtin(op, vec![value]),
+            };
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(Builtin::NumericCast, vec![mid]),
+            });
+        }
+        if ty.numeric() || ty == Char {
+            return Ok(Expr {
+                ty,
+                kind: E::Builtin(op, vec![value]),
+            });
+        }
+    }
+    if ty.floating() && (value.ty.numeric() || value.ty == Char) {
         if ty == Float && value.ty == Double {
             return Ok(Expr {
                 ty,

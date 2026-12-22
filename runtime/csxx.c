@@ -11,9 +11,13 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(_WIN32) && !defined(_CRT_RAND_S)
+#define _CRT_RAND_S
+#endif
 #if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
 #define _CRT_SECURE_NO_WARNINGS
 #endif
+#ifndef CSXX_WASM_FREESTANDING
 #include <ctype.h>
 #include <errno.h>
 #include <fenv.h>
@@ -34,6 +38,7 @@
 #include <unistd.h>
 #if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
 #include <pthread.h>
+#endif
 #endif
 #endif
 
@@ -90,10 +95,14 @@ enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTE
        GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE, GC_POSTGRES };
 typedef struct Object {
     struct Object *next, *pending;
-    size_t size;
-    uint16_t kind, marked;
+    uint64_t size;
+    uint16_t kind;
+    uint8_t marked, traced;
     uint32_t identity;
 } Object;
+
+static void free_exception_trace(uint32_t id);
+static void clear_all_traces(void);
 
 typedef struct {
     Object object;
@@ -133,6 +142,7 @@ typedef struct Frame {
     void *roots[];
 } Frame;
 
+#if UINTPTR_MAX == UINT64_MAX
 _Static_assert(offsetof(Array, pool_state) == 36, "LLVM array pool state ABI mismatch");
 _Static_assert(offsetof(Array, length) == 32, "LLVM array length ABI mismatch");
 #ifndef CSXX_TASKS
@@ -145,6 +155,11 @@ _Static_assert(offsetof(Text, data) == 40, "LLVM text literal ABI mismatch");
 _Static_assert(offsetof(Instance, class_tag) == 40, "LLVM class tag ABI mismatch");
 _Static_assert(offsetof(Instance, data) == 48, "LLVM instance ABI mismatch");
 _Static_assert(offsetof(Frame, roots) == 16, "LLVM root frame ABI mismatch");
+#else
+_Static_assert(offsetof(Text, data) == 32, "LLVM 32-bit text literal ABI mismatch");
+_Static_assert(offsetof(Instance, data) == 40, "LLVM 32-bit instance ABI mismatch");
+_Static_assert(offsetof(Frame, roots) == 8, "LLVM 32-bit root frame ABI mismatch");
+#endif
 
 static _Thread_local Object *heap, *pending;
 static const size_t min_interval = 1024 * 1024;
@@ -259,6 +274,8 @@ static uint64_t profile_now(void) {
     uint64_t hz = (uint64_t)frequency.QuadPart;
     uint64_t t = (uint64_t)ticks.QuadPart;
     return t / hz * 1000000000u + (t % hz) * 1000000000u / hz;
+#elif defined(__wasm__)
+    return 0;
 #else
     struct timespec now;
 #ifdef __APPLE__
@@ -573,6 +590,10 @@ static void dispose_objects(Object *list) {
     while (list) {
         Object *object = list;
         list = list->next;
+        if (object->traced) {
+            free_exception_trace(object->identity);
+            object->traced = 0;
+        }
 #ifdef CSXX_QUEUE
         if (object->kind == GC_QUEUE) release_queue(object);
 #endif
@@ -760,6 +781,10 @@ static int scalar_vector(int64_t width, const int64_t *layout) {
 }
 
 static void reclaim(Object *object) {
+    if (object->traced) {
+        free_exception_trace(object->identity);
+        object->traced = 0;
+    }
     size_t size = object->size;
 #ifdef CSXX_TASKS
     if (reuse.array_limit && reuse.enabled && object->kind == GC_ARRAY) {
@@ -803,6 +828,7 @@ static void release_heap(void) {
     bytes = 0;
     // Final disposal is separate from trims during execution.
     trim_reuse(0);
+    clear_all_traces();
 #ifdef CSXX_TASKS
     shutdown_tasks();
 #endif
@@ -1052,15 +1078,149 @@ void *csxx_object(int64_t size, const int64_t *layout, uint64_t class_tag) {
 typedef enum {
     FAULT_NULL, FAULT_INDEX, FAULT_OVERFLOW, FAULT_RANGE, FAULT_FORMAT,
     FAULT_NULL_ARGUMENT, FAULT_ARGUMENT, FAULT_IO, FAULT_NOT_FOUND, FAULT_ACCESS,
-    FAULT_DISPOSED, FAULT_COUNT
+    FAULT_DISPOSED, FAULT_DLL_NOT_FOUND, FAULT_ENTRY_NOT_FOUND, FAULT_COUNT
 } FaultKind;
 
 static const uint64_t *fault_tags;
 static const int64_t fault_layout[] = {1, 0};
+static const char *const *class_names;
+static uint64_t class_name_count;
 
 void csxx_enable_faults(const uint64_t *tags, int32_t count) {
     if (!tags || count != FAULT_COUNT) FAIL("invalid runtime fault table");
     fault_tags = tags;
+}
+
+void csxx_enable_classes(const char *const *names, uint64_t count) {
+    class_names = names;
+    class_name_count = count;
+}
+
+typedef struct TraceNode {
+    struct TraceNode *next;
+    uint32_t id, frames;
+    size_t len, cap;
+    char *text;
+    const char *last_frame;
+} TraceNode;
+
+static struct {
+    volatile char lock;
+    TraceNode *buckets[64];
+} trace_table;
+
+static void lock_traces(void) {
+    while (__atomic_test_and_set(&trace_table.lock, __ATOMIC_ACQUIRE)) {}
+}
+
+static void unlock_traces(void) {
+    __atomic_clear(&trace_table.lock, __ATOMIC_RELEASE);
+}
+
+static uint32_t identity_hash(void);
+
+void csxx_record_frame(const char *frame, int32_t reset) {
+    Instance *ex = csxx_pending;
+    if (!ex || !frame || !*frame) return;
+    if (!ex->object.identity) ex->object.identity = identity_hash();
+    uint32_t id = ex->object.identity;
+    size_t add = strlen(frame);
+    lock_traces();
+    TraceNode *node = trace_table.buckets[id & 63];
+    while (node && node->id != id) node = node->next;
+    if (!node) {
+        node = calloc(1, sizeof(TraceNode));
+        if (!node) {
+            unlock_traces();
+            return;
+        }
+        node->id = id;
+        node->next = trace_table.buckets[id & 63];
+        trace_table.buckets[id & 63] = node;
+    } else if (reset) {
+        node->len = 0;
+        node->frames = 0;
+        node->last_frame = NULL;
+    }
+    ex->object.traced = 1;
+    if (node->frames >= 64 || node->last_frame == frame) {
+        unlock_traces();
+        return;
+    }
+    size_t sep = node->len ? 1 : 0;
+    if (node->len + sep + add + 1 > node->cap) {
+        size_t cap = node->cap ? node->cap * 2 : 256;
+        while (cap < node->len + sep + add + 1) cap *= 2;
+        char *buf = realloc(node->text, cap);
+        if (!buf) {
+            unlock_traces();
+            return;
+        }
+        node->text = buf;
+        node->cap = cap;
+    }
+    if (sep) node->text[node->len++] = '\n';
+    memcpy(node->text + node->len, frame, add);
+    node->len += add;
+    node->text[node->len] = '\0';
+    node->frames++;
+    node->last_frame = frame;
+    unlock_traces();
+}
+
+static size_t copy_exception_trace(const Instance *ex, char **out) {
+    *out = NULL;
+    if (!ex || !ex->object.traced || !ex->object.identity) return 0;
+    uint32_t id = ex->object.identity;
+    size_t len = 0;
+    lock_traces();
+    TraceNode *node = trace_table.buckets[id & 63];
+    while (node && node->id != id) node = node->next;
+    if (node && node->len) {
+        char *copy = malloc(node->len);
+        if (copy) {
+            memcpy(copy, node->text, node->len);
+            *out = copy;
+            len = node->len;
+        }
+    }
+    unlock_traces();
+    return len;
+}
+
+static void free_exception_trace(uint32_t id) {
+    if (!id) return;
+    lock_traces();
+    TraceNode **link = &trace_table.buckets[id & 63];
+    TraceNode *found = NULL;
+    while (*link) {
+        if ((*link)->id == id) {
+            found = *link;
+            *link = found->next;
+            break;
+        }
+        link = &(*link)->next;
+    }
+    unlock_traces();
+    if (found) {
+        free(found->text);
+        free(found);
+    }
+}
+
+static void clear_all_traces(void) {
+    lock_traces();
+    for (int i = 0; i < 64; ++i) {
+        TraceNode *node = trace_table.buckets[i];
+        trace_table.buckets[i] = NULL;
+        while (node) {
+            TraceNode *next = node->next;
+            free(node->text);
+            free(node);
+            node = next;
+        }
+    }
+    unlock_traces();
 }
 
 void csxx_raise(uint64_t tag, void *message) {
@@ -1351,6 +1511,18 @@ void *csxx_decode_utf8(void *value, int32_t index, int32_t count) {
 #endif
     runtime_fault(FAULT_FORMAT, "invalid UTF-8 byte sequence");
     return NULL;
+}
+
+void *csxx_encode_utf8(void *value) {
+    Text *text = value;
+    if (!text) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null string reference");
+        return NULL;
+    }
+    Array *arr = csxx_array(text->bytes, 1, NULL);
+    if (!arr) return NULL;
+    if (text->bytes) memcpy(arr->data, text->data, (size_t)text->bytes);
+    return arr;
 }
 
 int32_t csxx_strlen(void *value) {
@@ -1846,8 +2018,11 @@ void *csxx_format_integer(int64_t value, int32_t bits, void *format) {
     if (precision < 0) goto invalid;
     char number[101]; // Sign, 99 digits and the trailing sentinel.
     int width = grouped || !precision ? 1 : precision;
-    // A negative int prints only its original 32 bits in hexadecimal.
-    uint64_t raw = bits == 32 ? (uint32_t)value : (uint64_t)value;
+    // Narrow signed integers print only their original width in hexadecimal.
+    uint64_t raw = bits == 108 ? (uint8_t)value
+                 : bits == 16  ? (uint16_t)value
+                 : bits == 32  ? (uint32_t)value
+                 : (uint64_t)value;
     int n;
     if (kind == 'X') n = snprintf(number, sizeof number, "%.*" PRIX64, width, raw);
     else if (kind == 'x') n = snprintf(number, sizeof number, "%.*" PRIx64, width, raw);
@@ -1884,16 +2059,20 @@ void *csxx_from_double(double value, int32_t single) {
 
 void *csxx_format_double(double value, int32_t single, void *format) {
     Text *spec = format;
-    if (!spec || !spec->bytes) return csxx_from_double(value, single);
+    if (!spec || !spec->bytes || ((spec->data[0] == 'G' || spec->data[0] == 'g') && spec->bytes == 1))
+        return csxx_from_double(value, single);
+    char kind = spec->data[0];
+    int grouped = kind == 'N' || kind == 'n';
+    int fixed = kind == 'F' || kind == 'f';
     int precision = number_precision(spec, 2);
-    if ((spec->data[0] != 'N' && spec->data[0] != 'n') || precision < 0) {
-        runtime_fault(FAULT_FORMAT, "expected N with precision from 0 to 99");
+    if ((!grouped && !fixed) || precision < 0) {
+        runtime_fault(FAULT_FORMAT, "expected N or F with precision from 0 to 99");
         return NULL;
     }
     if (!isfinite(value)) return csxx_from_double(value, single);
     // One sign, 309 whole digits, one decimal point, 99 places and a sentinel.
     char number[1 + (DBL_MAX_10_EXP + 1) + 1 + 99 + 1];
-    // Native callers can change this thread's rounding mode. Keep N formatting
+    // Native callers can change this thread's rounding mode. Keep N/F formatting
     // ties-to-even and restore the caller's mode before any allocation or fault.
     int mode = fegetround();
     if (mode < 0 || (mode != FE_TONEAREST && fesetround(FE_TONEAREST)))
@@ -1902,6 +2081,7 @@ void *csxx_format_double(double value, int32_t single, void *format) {
     if (mode != FE_TONEAREST && fesetround(mode))
         FAIL("cannot restore rounding mode");
     if (n <= precision || (size_t)n >= sizeof number) FAIL("cannot format number");
+    if (fixed) return csxx_string(number, n);
     int count = precision ? n - precision - 1 : n;
     return grouped_number(number, count, number + n - precision, precision);
 }
@@ -1960,12 +2140,13 @@ static int parse_decimal(const char *data, int32_t length, int32_t bits,
                          int64_t *result, int32_t *consumed, int shared) {
     *result = 0;
     if (consumed) *consumed = 0;
-    if (!data || length <= 0 || (bits != 8 && bits != 32 && bits != 64 && bits != -32 && bits != -64))
+    if (!data || length <= 0 ||
+        (bits != 8 && bits != 108 && bits != 16 && bits != -16 &&
+         bits != 32 && bits != 64 && bits != -32 && bits != -64))
         return INTEGER_INVALID;
     const unsigned char *p = (const unsigned char *)data;
     const unsigned char *end = p + length;
-    // At most nine positive digits fit every target except byte. A
-    // tenth digit must restart the general checked path, never truncate.
+    // At most nine positive digits fit 32/64-bit targets. Narrow targets check bounds.
     if (!shared && (consumed || length <= 9)) {
         uint32_t value = 0;
         const unsigned char *cursor = p, *limit = length > 9 ? p + 9 : end;
@@ -1973,7 +2154,11 @@ static int parse_decimal(const char *data, int32_t length, int32_t bits,
         while (cursor < limit && (unsigned)(*cursor - '0') < 10)
             value = value * 10 + (*cursor++ - '0');
         if (cursor == end || (consumed && cursor != p && (unsigned)(*cursor - '0') >= 10)) {
-            if (bits == 8 && value > UINT8_MAX) return INTEGER_OVERFLOW;
+            if ((bits == 8 && value > UINT8_MAX) ||
+                (bits == 108 && value > INT8_MAX) ||
+                (bits == 16 && value > INT16_MAX) ||
+                (bits == -16 && value > UINT16_MAX))
+                return INTEGER_OVERFLOW;
             *result = value;
             if (consumed) *consumed = (int32_t)(cursor - p);
             return INTEGER_OK;
@@ -1983,7 +2168,7 @@ static int parse_decimal(const char *data, int32_t length, int32_t bits,
         while (p < end && number_space(read_octet(p, shared))) ++p;
     }
     int negative = 0;
-    if (p < end && (!consumed || bits == 32 || bits == 64)) {
+    if (p < end && (!consumed || bits == 108 || bits == 16 || bits == 32 || bits == 64)) {
         unsigned char sign = read_octet(p, shared);
         negative = sign == '-';
         if (negative || sign == '+') ++p;
@@ -2012,9 +2197,16 @@ static int parse_decimal(const char *data, int32_t length, int32_t bits,
     }
     uint64_t limit;
     if (bits == 8 || bits < 0)
-        limit = negative ? 0 : bits == 8 ? UINT8_MAX : bits == -32 ? UINT32_MAX : UINT64_MAX;
+        limit = negative ? 0
+              : bits == 8 ? UINT8_MAX
+              : bits == -16 ? UINT16_MAX
+              : bits == -32 ? UINT32_MAX
+              : UINT64_MAX;
     else
-        limit = (uint64_t)(bits == 32 ? INT32_MAX : INT64_MAX) + negative;
+        limit = (uint64_t)(bits == 108 ? INT8_MAX
+                         : bits == 16 ? INT16_MAX
+                         : bits == 32 ? INT32_MAX
+                         : INT64_MAX) + negative;
     if (overflow || magnitude > limit) return INTEGER_OVERFLOW;
     uint64_t raw = negative ? 0 - magnitude : magnitude;
     memcpy(result, &raw, sizeof raw);
@@ -2129,7 +2321,7 @@ int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
     int32_t length;
     const char *data = view_field(value, index, &length);
     if (!data) return 0;
-    if (length > 0 && length <= 9 && bits != 8) {
+    if (length > 0 && length <= 9 && (bits == 32 || bits == -32 || bits == 64 || bits == -64)) {
         uint32_t number = (unsigned)(unsigned char)data[0] - '0';
         if (number < 10) {
             int32_t i = 1;
@@ -2146,10 +2338,17 @@ int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
 }
 
 static void store_integer(void *out_storage, int32_t bits, int64_t number) {
-    if (bits == 8) {
+    if (bits == 8 || bits == 108) {
         uint8_t narrow = (uint8_t)number;
 #ifdef CSXX_TASKS
         atomic_store_explicit((_Atomic uint8_t *)out_storage, narrow, memory_order_relaxed);
+#else
+        memcpy(out_storage, &narrow, sizeof narrow);
+#endif
+    } else if (bits == 16 || bits == -16) {
+        uint16_t narrow = (uint16_t)number;
+#ifdef CSXX_TASKS
+        atomic_store_explicit((_Atomic uint16_t *)out_storage, narrow, memory_order_relaxed);
 #else
         memcpy(out_storage, &narrow, sizeof narrow);
 #endif
@@ -2208,6 +2407,814 @@ double csxx_parse_double(void *value) {
         return 0;
     }
     return number;
+}
+
+int32_t csxx_try_parse_double(void *value, int32_t single, void *out_storage) {
+    Text *text = value;
+    if (!c_string(text)) goto fail;
+    const char *s = text->data;
+    while (isspace((unsigned char)*s)) ++s;
+    if (*s == '+' || *s == '-') ++s;
+    if ((*s == '0' && (s[1] == 'x' || s[1] == 'X')) ||
+        (isalpha((unsigned char)*s) && !number_word(s, "nan") && !number_word(s, "infinity")))
+        goto fail;
+    char *end;
+    if (single) {
+        float f = strtof(text->data, &end);
+        if (end == text->data || !end_of_number(end)) goto fail;
+        memcpy(out_storage, &f, sizeof f);
+    } else {
+        double d = strtod(text->data, &end);
+        if (end == text->data || !end_of_number(end)) goto fail;
+        memcpy(out_storage, &d, sizeof d);
+    }
+    return 1;
+fail:
+    memset(out_storage, 0, single ? sizeof(float) : sizeof(double));
+    return 0;
+}
+
+static int parse_bool_bytes(Text *text, int *out) {
+    if (!text) return -1;
+    int32_t i = 0, j = text->bytes;
+    while (i < j && number_space((unsigned char)text->data[i])) ++i;
+    while (j > i && number_space((unsigned char)text->data[j - 1])) --j;
+    int32_t len = j - i;
+    if (len == 4 && strncasecmp(text->data + i, "true", 4) == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (len == 5 && strncasecmp(text->data + i, "false", 5) == 0) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+int32_t csxx_parse_bool(void *value) {
+    int res = 0;
+    int status = parse_bool_bytes(value, &res);
+    if (status < 0) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null string reference");
+        return 0;
+    }
+    if (!status) {
+        runtime_fault(FAULT_FORMAT, "invalid boolean");
+        return 0;
+    }
+    return res;
+}
+
+int32_t csxx_try_parse_bool(void *value, void *out_storage) {
+    int res = 0;
+    int ok = parse_bool_bytes(value, &res) == 1;
+    uint8_t byte = (uint8_t)(ok ? res : 0);
+    memcpy(out_storage, &byte, 1);
+    return ok;
+}
+
+static int decode_single_utf16(const Text *text, uint16_t *out) {
+    if (!text || text->units != 1) return 0;
+    if (text->bytes == 1) {
+        *out = (unsigned char)text->data[0];
+        return 1;
+    }
+    const unsigned char *p = (const unsigned char *)text->data;
+    if (text->bytes == 2) {
+        *out = (uint16_t)(((p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu));
+        return 1;
+    }
+    if (text->bytes == 3) {
+        *out = (uint16_t)(((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu));
+        return 1;
+    }
+    return 0;
+}
+
+int32_t csxx_parse_char(void *value) {
+    Text *text = value;
+    if (!text) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null string reference");
+        return 0;
+    }
+    uint16_t unit = 0;
+    if (!decode_single_utf16(text, &unit)) {
+        runtime_fault(FAULT_FORMAT, "String must be exactly one character long.");
+        return 0;
+    }
+    return unit;
+}
+
+int32_t csxx_try_parse_char(void *value, void *out_storage) {
+    uint16_t unit = 0;
+    int ok = decode_single_utf16(value, &unit);
+    if (!ok) unit = 0;
+    memcpy(out_storage, &unit, sizeof unit);
+    return ok;
+}
+
+void *csxx_from_char(int32_t code) {
+    uint32_t u = (uint16_t)code;
+    char buf[4];
+    int n;
+    if (u < 0x80) {
+        buf[0] = (char)u;
+        n = 1;
+    } else if (u < 0x800) {
+        buf[0] = (char)(0xC0 | (u >> 6));
+        buf[1] = (char)(0x80 | (u & 0x3F));
+        n = 2;
+    } else if (u >= 0xD800 && u <= 0xDFFF) {
+        // Replace unpaired UTF-16 surrogate with U+FFFD in UTF-8 string storage.
+        buf[0] = (char)0xEF;
+        buf[1] = (char)0xBF;
+        buf[2] = (char)0xBD;
+        n = 3;
+    } else {
+        buf[0] = (char)(0xE0 | (u >> 12));
+        buf[1] = (char)(0x80 | ((u >> 6) & 0x3F));
+        buf[2] = (char)(0x80 | (u & 0x3F));
+        n = 3;
+    }
+    return copy_text(buf, n, 1);
+}
+
+int32_t csxx_string_char(void *value, int32_t index) {
+    const Text *text = value;
+    if (!text) {
+        runtime_fault(FAULT_NULL, "null string reference");
+        return 0;
+    }
+    if ((uint32_t)index >= (uint32_t)text->units) {
+        runtime_fault(FAULT_INDEX, "string index out of bounds");
+        return 0;
+    }
+    if (text->bytes == text->units) {
+        return (unsigned char)text->data[index];
+    }
+    int32_t unit_pos = 0;
+    for (int32_t i = 0; i < text->bytes;) {
+        const unsigned char *p = (const unsigned char *)text->data + i;
+        int w = scalar_width(*p);
+        if (w == 1) {
+            if (unit_pos == index) return p[0];
+            unit_pos += 1;
+        } else if (w == 2) {
+            if (unit_pos == index) return ((p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+            unit_pos += 1;
+        } else if (w == 3) {
+            if (unit_pos == index)
+                return ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+            unit_pos += 1;
+        } else {
+            uint32_t cp = ((uint32_t)(p[0] & 0x07) << 18) |
+                          ((uint32_t)(p[1] & 0x3F) << 12) |
+                          ((uint32_t)(p[2] & 0x3F) << 6) |
+                          (uint32_t)(p[3] & 0x3F);
+            cp -= 0x10000;
+            if (unit_pos == index) return 0xD800 + (int32_t)(cp >> 10);
+            if (unit_pos + 1 == index) return 0xDC00 + (int32_t)(cp & 0x3FF);
+            unit_pos += 2;
+        }
+        i += w;
+    }
+    return 0;
+}
+
+void *csxx_string_chars(void *value) {
+    const Text *text = value;
+    if (!text) {
+        runtime_fault(FAULT_NULL, "null string reference");
+        return NULL;
+    }
+    Array *arr = csxx_array(text->units, sizeof(uint16_t), NULL);
+    uint16_t *dst = (uint16_t *)arr->data;
+    if (text->bytes == text->units) {
+        for (int32_t i = 0; i < text->units; ++i) dst[i] = (unsigned char)text->data[i];
+        return arr;
+    }
+    int32_t k = 0;
+    for (int32_t i = 0; i < text->bytes;) {
+        const unsigned char *p = (const unsigned char *)text->data + i;
+        int w = scalar_width(*p);
+        if (w == 1) dst[k++] = p[0];
+        else if (w == 2) dst[k++] = (uint16_t)(((p[0] & 0x1F) << 6) | (p[1] & 0x3F));
+        else if (w == 3)
+            dst[k++] = (uint16_t)(((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F));
+        else {
+            uint32_t cp = ((uint32_t)(p[0] & 0x07) << 18) |
+                          ((uint32_t)(p[1] & 0x3F) << 12) |
+                          ((uint32_t)(p[2] & 0x3F) << 6) |
+                          (uint32_t)(p[3] & 0x3F);
+            cp -= 0x10000;
+            dst[k++] = (uint16_t)(0xD800 + (cp >> 10));
+            dst[k++] = (uint16_t)(0xDC00 + (cp & 0x3FF));
+        }
+        i += w;
+    }
+    return arr;
+}
+
+void *csxx_chars_string(void *chars_array) {
+    Array *arr = chars_array;
+    if (!arr) return new_text(0);
+    const uint16_t *src = (const uint16_t *)arr->data;
+    int32_t len = arr->length;
+    int64_t utf8_bytes = 0;
+    int32_t units = 0;
+    for (int32_t i = 0; i < len; ++i) {
+        uint32_t u = src[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < len && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+            utf8_bytes += 4;
+            units += 2;
+            ++i;
+        } else if (u < 0x80) {
+            utf8_bytes += 1;
+            units += 1;
+        } else if (u < 0x800) {
+            utf8_bytes += 2;
+            units += 1;
+        } else {
+            utf8_bytes += 3;
+            units += 1;
+        }
+    }
+    Text *out = new_text(utf8_bytes);
+    out->units = units;
+    char *dst = out->data;
+    for (int32_t i = 0; i < len; ++i) {
+        uint32_t u = src[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < len && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+            uint32_t cp = 0x10000 + (((u - 0xD800) << 10) | (src[++i] - 0xDC00));
+            *dst++ = (char)(0xF0 | (cp >> 18));
+            *dst++ = (char)(0x80 | ((cp >> 12) & 0x3F));
+            *dst++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+            *dst++ = (char)(0x80 | (cp & 0x3F));
+        } else if (u < 0x80) {
+            *dst++ = (char)u;
+        } else if (u < 0x800) {
+            *dst++ = (char)(0xC0 | (u >> 6));
+            *dst++ = (char)(0x80 | (u & 0x3F));
+        } else {
+            if (u >= 0xD800 && u <= 0xDFFF) u = 0xFFFD;
+            *dst++ = (char)(0xE0 | (u >> 12));
+            *dst++ = (char)(0x80 | ((u >> 6) & 0x3F));
+            *dst++ = (char)(0x80 | (u & 0x3F));
+        }
+    }
+    return out;
+}
+
+int32_t csxx_char_op(int32_t kind, int32_t ch) {
+    uint32_t u = (uint16_t)ch;
+    switch (kind) {
+    case 0: // IsDigit
+        return (u >= '0' && u <= '9');
+    case 1: // IsLetter
+        return (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || (u >= 0xC0 && u <= 0x02AF && u != 0xD7 && u != 0xF7);
+    case 2: // IsLetterOrDigit
+        return csxx_char_op(0, ch) || csxx_char_op(1, ch);
+    case 3: // IsWhiteSpace
+        return u == ' ' || (u >= '\t' && u <= '\r') || u == 0x85 || u == 0xA0 ||
+               (u >= 0x2000 && u <= 0x200A) || u == 0x2028 || u == 0x2029 || u == 0x202F || u == 0x205F || u == 0x3000;
+    case 4: // IsUpper
+        return (u >= 'A' && u <= 'Z') || (u >= 0xC0 && u <= 0xDE && u != 0xD7);
+    case 5: // IsLower
+        return (u >= 'a' && u <= 'z') || (u >= 0xDF && u <= 0xFF && u != 0xF7);
+    case 6: // ToUpper / ToUpperInvariant
+        if (u >= 'a' && u <= 'z') return (int32_t)(u - 32);
+        if (u >= 0xE0 && u <= 0xFE && u != 0xF7) return (int32_t)(u - 32);
+        return (int32_t)u;
+    case 7: // ToLower / ToLowerInvariant
+        if (u >= 'A' && u <= 'Z') return (int32_t)(u + 32);
+        if (u >= 0xC0 && u <= 0xDE && u != 0xD7) return (int32_t)(u + 32);
+        return (int32_t)u;
+    default:
+        return 0;
+    }
+}
+
+// --- Portable 128-bit System.Decimal (96-bit mantissa + base-10 scale 0..28 + sign) ---
+typedef struct {
+    uint32_t w[3];
+    int scale;
+    int neg;
+} Dec96;
+
+static Dec96 dec_unpack(uint64_t lo, uint64_t hi) {
+    Dec96 d;
+    d.w[0] = (uint32_t)lo;
+    d.w[1] = (uint32_t)(lo >> 32);
+    d.w[2] = (uint32_t)hi;
+    uint32_t flags = (uint32_t)(hi >> 32);
+    d.scale = (int)((flags >> 16) & 0xFF);
+    if (d.scale > 28) d.scale = 28;
+    d.neg = (int)((flags >> 31) & 1);
+    return d;
+}
+
+static void dec_pack(Dec96 d, void *out) {
+    if ((d.w[0] | d.w[1] | d.w[2]) == 0) d.neg = 0;
+    uint64_t lo = (uint64_t)d.w[0] | ((uint64_t)d.w[1] << 32);
+    uint32_t flags = ((uint32_t)(d.neg & 1) << 31) | ((uint32_t)(d.scale & 0xFF) << 16);
+    uint64_t hi = (uint64_t)d.w[2] | ((uint64_t)flags << 32);
+    uint64_t words[2] = {lo, hi};
+    memcpy(out, words, sizeof words);
+}
+
+static int mp6_is_zero(const uint32_t m[6]) {
+    return (m[0] | m[1] | m[2] | m[3] | m[4] | m[5]) == 0;
+}
+
+static int mp6_fits96(const uint32_t m[6]) {
+    return (m[3] | m[4] | m[5]) == 0;
+}
+
+static int mp6_cmp(const uint32_t a[6], const uint32_t b[6]) {
+    for (int i = 5; i >= 0; --i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static uint32_t mp6_mul10_add(uint32_t m[6], uint32_t digit) {
+    uint64_t carry = digit;
+    for (int i = 0; i < 6; ++i) {
+        uint64_t cur = (uint64_t)m[i] * 10u + carry;
+        m[i] = (uint32_t)cur;
+        carry = cur >> 32;
+    }
+    return (uint32_t)carry;
+}
+
+static uint32_t mp6_div10(uint32_t m[6]) {
+    uint64_t rem = 0;
+    for (int i = 5; i >= 0; --i) {
+        uint64_t cur = (rem << 32) | m[i];
+        m[i] = (uint32_t)(cur / 10u);
+        rem = cur % 10u;
+    }
+    return (uint32_t)rem;
+}
+
+static uint32_t mp6_add_u32(uint32_t m[6], uint32_t v) {
+    uint64_t carry = v;
+    for (int i = 0; i < 6 && carry; ++i) {
+        uint64_t cur = (uint64_t)m[i] + carry;
+        m[i] = (uint32_t)cur;
+        carry = cur >> 32;
+    }
+    return (uint32_t)carry;
+}
+
+static uint32_t mp6_add(uint32_t out[6], const uint32_t a[6], const uint32_t b[6]) {
+    uint64_t carry = 0;
+    for (int i = 0; i < 6; ++i) {
+        uint64_t cur = (uint64_t)a[i] + b[i] + carry;
+        out[i] = (uint32_t)cur;
+        carry = cur >> 32;
+    }
+    return (uint32_t)carry;
+}
+
+static void mp6_sub(uint32_t out[6], const uint32_t a[6], const uint32_t b[6]) {
+    uint64_t borrow = 0;
+    for (int i = 0; i < 6; ++i) {
+        uint64_t ai = a[i];
+        uint64_t bi = (uint64_t)b[i] + borrow;
+        out[i] = (uint32_t)(ai - bi);
+        borrow = ai < bi;
+    }
+}
+
+static void mp6_shl1(uint32_t m[6]) {
+    uint32_t carry = 0;
+    for (int i = 0; i < 6; ++i) {
+        uint32_t next = m[i] >> 31;
+        m[i] = (m[i] << 1) | carry;
+        carry = next;
+    }
+}
+
+static void mp6_divmod(const uint32_t num[6], const uint32_t den[6], uint32_t q[6], uint32_t r[6]) {
+    memset(q, 0, 6 * sizeof(uint32_t));
+    memset(r, 0, 6 * sizeof(uint32_t));
+    for (int bit = 191; bit >= 0; --bit) {
+        mp6_shl1(r);
+        r[0] |= (num[bit >> 5] >> (bit & 31)) & 1u;
+        if (mp6_cmp(r, den) >= 0) {
+            mp6_sub(r, r, den);
+            q[bit >> 5] |= 1u << (bit & 31);
+        }
+    }
+}
+
+static int mp6_round_to_96(uint32_t m[6], int *scale, uint32_t extra_rem, int extra_sticky) {
+    uint32_t last_rem = extra_rem;
+    int sticky = extra_sticky;
+    int divided = (extra_rem != 0 || extra_sticky != 0);
+    while ((*scale > 0 && !mp6_fits96(m)) || *scale > 28) {
+        if (divided && last_rem != 0) sticky = 1;
+        last_rem = mp6_div10(m);
+        divided = 1;
+        --(*scale);
+    }
+    if (divided && (last_rem > 5 || (last_rem == 5 && (sticky || (m[0] & 1u))))) {
+        mp6_add_u32(m, 1);
+        if (!mp6_fits96(m) && *scale > 0) {
+            uint32_t r2 = mp6_div10(m);
+            --(*scale);
+            if (r2 > 5 || (r2 == 5 && (m[0] & 1u))) mp6_add_u32(m, 1);
+        }
+    }
+    return mp6_fits96(m) && *scale >= 0 && *scale <= 28;
+}
+
+int32_t csxx_decimal_cmp(uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi) {
+    Dec96 a = dec_unpack(alo, ahi);
+    Dec96 b = dec_unpack(blo, bhi);
+    int az = (a.w[0] | a.w[1] | a.w[2]) == 0;
+    int bz = (b.w[0] | b.w[1] | b.w[2]) == 0;
+    if (az && bz) return 0;
+    if (az) return b.neg ? 1 : -1;
+    if (bz) return a.neg ? -1 : 1;
+    if (a.neg != b.neg) return a.neg ? -1 : 1;
+    uint32_t ma[6] = {a.w[0], a.w[1], a.w[2], 0, 0, 0};
+    uint32_t mb[6] = {b.w[0], b.w[1], b.w[2], 0, 0, 0};
+    while (a.scale < b.scale) { mp6_mul10_add(ma, 0); ++a.scale; }
+    while (b.scale < a.scale) { mp6_mul10_add(mb, 0); ++b.scale; }
+    int c = mp6_cmp(ma, mb);
+    return a.neg ? -c : c;
+}
+
+void csxx_decimal_op(int32_t op, uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi, void *out) {
+    memset(out, 0, 16);
+    Dec96 a = dec_unpack(alo, ahi);
+    Dec96 b = dec_unpack(blo, bhi);
+    if (op == 1) b.neg ^= 1;
+    if (op == 0 || op == 1) {
+        uint32_t ma[6] = {a.w[0], a.w[1], a.w[2], 0, 0, 0};
+        uint32_t mb[6] = {b.w[0], b.w[1], b.w[2], 0, 0, 0};
+        int scale = a.scale > b.scale ? a.scale : b.scale;
+        for (int s = a.scale; s < scale; ++s) mp6_mul10_add(ma, 0);
+        for (int s = b.scale; s < scale; ++s) mp6_mul10_add(mb, 0);
+        uint32_t res[6];
+        int neg;
+        if (a.neg == b.neg) {
+            mp6_add(res, ma, mb);
+            neg = a.neg;
+        } else {
+            int c = mp6_cmp(ma, mb);
+            if (c >= 0) {
+                mp6_sub(res, ma, mb);
+                neg = c == 0 ? 0 : a.neg;
+            } else {
+                mp6_sub(res, mb, ma);
+                neg = b.neg;
+            }
+        }
+        if (!mp6_round_to_96(res, &scale, 0, 0)) {
+            runtime_fault(FAULT_OVERFLOW, "decimal overflow");
+            return;
+        }
+        Dec96 d = {{res[0], res[1], res[2]}, scale, neg};
+        dec_pack(d, out);
+        return;
+    }
+    if (op == 2) {
+        uint32_t prod[6] = {0, 0, 0, 0, 0, 0};
+        for (int i = 0; i < 3; ++i) {
+            uint64_t carry = 0;
+            for (int j = 0; j < 3; ++j) {
+                uint64_t cur = (uint64_t)prod[i + j] + (uint64_t)a.w[i] * b.w[j] + carry;
+                prod[i + j] = (uint32_t)cur;
+                carry = cur >> 32;
+            }
+            prod[i + 3] = (uint32_t)carry;
+        }
+        int scale = a.scale + b.scale;
+        int neg = a.neg ^ b.neg;
+        if (!mp6_round_to_96(prod, &scale, 0, 0)) {
+            runtime_fault(FAULT_OVERFLOW, "decimal overflow");
+            return;
+        }
+        Dec96 d = {{prod[0], prod[1], prod[2]}, scale, neg};
+        dec_pack(d, out);
+        return;
+    }
+    if ((b.w[0] | b.w[1] | b.w[2]) == 0) {
+        FAIL("division by zero");
+    }
+    if (op == 4) {
+        uint32_t ma[6] = {a.w[0], a.w[1], a.w[2], 0, 0, 0};
+        uint32_t mb[6] = {b.w[0], b.w[1], b.w[2], 0, 0, 0};
+        int scale = a.scale > b.scale ? a.scale : b.scale;
+        for (int s = a.scale; s < scale; ++s) mp6_mul10_add(ma, 0);
+        for (int s = b.scale; s < scale; ++s) mp6_mul10_add(mb, 0);
+        uint32_t q[6], r[6];
+        mp6_divmod(ma, mb, q, r);
+        if (!mp6_round_to_96(r, &scale, 0, 0)) {
+            runtime_fault(FAULT_OVERFLOW, "decimal overflow");
+            return;
+        }
+        Dec96 d = {{r[0], r[1], r[2]}, scale, a.neg};
+        dec_pack(d, out);
+        return;
+    }
+    // op == 3: exact base-10 division with banker's rounding.
+    uint32_t num[6] = {a.w[0], a.w[1], a.w[2], 0, 0, 0};
+    uint32_t den[6] = {b.w[0], b.w[1], b.w[2], 0, 0, 0};
+    uint32_t q[6], rem[6];
+    mp6_divmod(num, den, q, rem);
+    int scale = a.scale - b.scale;
+    int min_scale = scale > 0 ? scale : 0;
+    while ((!mp6_is_zero(rem) || scale < min_scale) && scale < 28) {
+        if (q[3] != 0 || q[2] >= 0x19999999u) {
+            if (scale >= 0 && mp6_fits96(q)) break;
+        }
+        uint32_t q_try[6];
+        memcpy(q_try, q, sizeof q_try);
+        if (mp6_mul10_add(q_try, 0) != 0) break;
+        mp6_mul10_add(rem, 0);
+        uint32_t dq[6], nrem[6];
+        mp6_divmod(rem, den, dq, nrem);
+        mp6_add(q, q_try, dq);
+        memcpy(rem, nrem, sizeof rem);
+        ++scale;
+    }
+    while (scale < 0) {
+        if (mp6_mul10_add(q, 0) != 0 || !mp6_fits96(q)) {
+            runtime_fault(FAULT_OVERFLOW, "decimal division overflow");
+            return;
+        }
+        if (!mp6_is_zero(rem)) {
+            mp6_mul10_add(rem, 0);
+            uint32_t dq[6], nrem[6];
+            mp6_divmod(rem, den, dq, nrem);
+            mp6_add(q, q, dq);
+            memcpy(rem, nrem, sizeof rem);
+        }
+        ++scale;
+    }
+    uint32_t extra_rem = 0;
+    int extra_sticky = 0;
+    if (!mp6_is_zero(rem)) {
+        uint32_t twice[6];
+        uint32_t carry = mp6_add(twice, rem, rem);
+        int cmp = carry ? 1 : mp6_cmp(twice, den);
+        if (cmp > 0) extra_rem = 6;
+        else if (cmp == 0) extra_rem = 5;
+        else { extra_rem = 1; extra_sticky = 1; }
+    }
+    if (!mp6_round_to_96(q, &scale, extra_rem, extra_sticky)) {
+        runtime_fault(FAULT_OVERFLOW, "decimal division overflow");
+        return;
+    }
+    Dec96 d = {{q[0], q[1], q[2]}, scale, a.neg ^ b.neg};
+    dec_pack(d, out);
+}
+
+void csxx_decimal_from_i64(int64_t v, int32_t is_unsigned, void *out) {
+    Dec96 d = {{0, 0, 0}, 0, 0};
+    uint64_t mag;
+    if (is_unsigned) {
+        mag = (uint64_t)v;
+    } else if (v < 0) {
+        d.neg = 1;
+        mag = 0u - (uint64_t)v;
+    } else {
+        mag = (uint64_t)v;
+    }
+    d.w[0] = (uint32_t)mag;
+    d.w[1] = (uint32_t)(mag >> 32);
+    dec_pack(d, out);
+}
+
+int64_t csxx_decimal_to_i64(uint64_t lo, uint64_t hi, int32_t code, int32_t checked) {
+    (void)checked;
+    Dec96 d = dec_unpack(lo, hi);
+    uint32_t m[6] = {d.w[0], d.w[1], d.w[2], 0, 0, 0};
+    while (d.scale > 0) {
+        mp6_div10(m);
+        --d.scale;
+    }
+    if ((m[0] | m[1] | m[2]) == 0) return 0;
+    if (m[2] != 0) goto overflow;
+    uint64_t mag = (uint64_t)m[0] | ((uint64_t)m[1] << 32);
+    if (code == 8 || code < 0) {
+        if (d.neg) goto overflow;
+        uint64_t max_u = code == 8 ? UINT8_MAX : code == -16 ? UINT16_MAX : code == -32 ? UINT32_MAX : UINT64_MAX;
+        if (mag > max_u) goto overflow;
+        return (int64_t)mag;
+    } else {
+        uint64_t max_pos = code == 108 ? INT8_MAX : code == 16 ? INT16_MAX : code == 32 ? INT32_MAX : INT64_MAX;
+        uint64_t limit = max_pos + (uint64_t)d.neg;
+        if (mag > limit) goto overflow;
+        uint64_t raw = d.neg ? (0u - mag) : mag;
+        int64_t res;
+        memcpy(&res, &raw, sizeof res);
+        return res;
+    }
+overflow:
+    runtime_fault(FAULT_OVERFLOW, "decimal to integer overflow");
+    return 0;
+}
+
+double csxx_decimal_to_f64(uint64_t lo, uint64_t hi) {
+    Dec96 d = dec_unpack(lo, hi);
+    double v = (double)d.w[2] * 18446744073709551616.0 +
+               (double)d.w[1] * 4294967296.0 +
+               (double)d.w[0];
+    static const double p10[29] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9,
+        1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19,
+        1e20, 1e21, 1e22, 1e23, 1e24, 1e25, 1e26, 1e27, 1e28
+    };
+    if (d.scale > 0) v /= p10[d.scale];
+    return d.neg ? -v : v;
+}
+
+static int parse_decimal128_bytes(const char *s, int32_t len, void *out, int *err_kind) {
+    memset(out, 0, 16);
+    if (!s) { *err_kind = FAULT_NULL_ARGUMENT; return 0; }
+    int32_t i = 0, end = len;
+    while (i < end && number_space((unsigned char)s[i])) ++i;
+    while (end > i && number_space((unsigned char)s[end - 1])) --end;
+    if (i >= end) { *err_kind = FAULT_FORMAT; return 0; }
+    int neg = 0;
+    if (s[i] == '-' || s[i] == '+') {
+        neg = s[i] == '-';
+        ++i;
+    }
+    uint32_t m[6] = {0, 0, 0, 0, 0, 0};
+    int seen_digit = 0, seen_dot = 0;
+    int scale = 0;
+    int extra_digits = 0;
+    uint32_t round_digit = 0;
+    int sticky = 0;
+    while (i < end && s[i] != 'e' && s[i] != 'E') {
+        char c = s[i];
+        if (c == '.') {
+            if (seen_dot) { *err_kind = FAULT_FORMAT; return 0; }
+            seen_dot = 1;
+            ++i;
+            continue;
+        }
+        if (c < '0' || c > '9') { *err_kind = FAULT_FORMAT; return 0; }
+        seen_digit = 1;
+        uint32_t d = (uint32_t)(c - '0');
+        if (!extra_digits) {
+            uint32_t try_m[6];
+            memcpy(try_m, m, sizeof try_m);
+            if (mp6_mul10_add(try_m, d) == 0 && mp6_fits96(try_m)) {
+                memcpy(m, try_m, sizeof m);
+                if (seen_dot) ++scale;
+            } else {
+                extra_digits = 1;
+                round_digit = d;
+                if (!seen_dot) --scale;
+            }
+        } else {
+            if (d != 0) sticky = 1;
+            if (!seen_dot) --scale;
+        }
+        ++i;
+    }
+    if (!seen_digit) { *err_kind = FAULT_FORMAT; return 0; }
+    if (i < end && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        int exp_neg = 0;
+        if (i < end && (s[i] == '-' || s[i] == '+')) {
+            exp_neg = s[i] == '-';
+            ++i;
+        }
+        if (i >= end) { *err_kind = FAULT_FORMAT; return 0; }
+        int exp = 0;
+        while (i < end) {
+            if (s[i] < '0' || s[i] > '9') { *err_kind = FAULT_FORMAT; return 0; }
+            if (exp < 10000) exp = exp * 10 + (s[i] - '0');
+            ++i;
+        }
+        scale -= exp_neg ? -exp : exp;
+    }
+    if (extra_digits && (round_digit > 5 || (round_digit == 5 && (sticky || (m[0] & 1u))))) {
+        mp6_add_u32(m, 1);
+    }
+    while (scale < 0) {
+        if (mp6_is_zero(m)) { scale = 0; break; }
+        if (mp6_mul10_add(m, 0) != 0 || !mp6_fits96(m)) {
+            *err_kind = FAULT_OVERFLOW;
+            return 0;
+        }
+        ++scale;
+    }
+    if (!mp6_round_to_96(m, &scale, 0, 0)) {
+        *err_kind = FAULT_OVERFLOW;
+        return 0;
+    }
+    Dec96 d = {{m[0], m[1], m[2]}, scale, neg};
+    dec_pack(d, out);
+    return 1;
+}
+
+int32_t csxx_decimal_parse(void *text_ptr, int32_t throw_on_error, void *out) {
+    Text *t = text_ptr;
+    int err = FAULT_FORMAT;
+    if (parse_decimal128_bytes(t ? t->data : NULL, t ? t->bytes : 0, out, &err)) return 1;
+    if (throw_on_error) {
+        runtime_fault(err, err == FAULT_OVERFLOW ? "decimal out of range" : "invalid decimal");
+    }
+    return 0;
+}
+
+void csxx_decimal_from_f64(double v, int32_t single, void *out) {
+    memset(out, 0, 16);
+    if (!isfinite(v)) {
+        runtime_fault(FAULT_OVERFLOW, "cannot convert NaN or Infinity to decimal");
+        return;
+    }
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%.*g", single ? 7 : 15, single ? (double)(float)v : v);
+    int err = FAULT_OVERFLOW;
+    if (n <= 0 || !parse_decimal128_bytes(buf, n, out, &err)) {
+        runtime_fault(FAULT_OVERFLOW, "floating-point value overflows decimal");
+    }
+}
+
+void *csxx_decimal_format(uint64_t lo, uint64_t hi, void *format) {
+    Dec96 d = dec_unpack(lo, hi);
+    Text *spec = format;
+    char kind = spec && spec->bytes ? spec->data[0] : 'G';
+    int grouped = kind == 'N' || kind == 'n';
+    int fixed = kind == 'F' || kind == 'f';
+    int target_scale = d.scale;
+    if (kind == 'G' || kind == 'g') {
+        if (spec && spec->bytes > 1) goto bad_fmt;
+    } else if (grouped || fixed) {
+        int prec = number_precision(spec, 2);
+        if (prec < 0) goto bad_fmt;
+        target_scale = prec;
+    } else {
+        goto bad_fmt;
+    }
+    uint32_t m[6] = {d.w[0], d.w[1], d.w[2], 0, 0, 0};
+    int cur_scale = d.scale;
+    if (cur_scale > target_scale) {
+        uint32_t last_rem = 0;
+        int sticky = 0;
+        while (cur_scale > target_scale) {
+            if (last_rem != 0) sticky = 1;
+            last_rem = mp6_div10(m);
+            --cur_scale;
+        }
+        if (last_rem > 5 || (last_rem == 5 && (sticky || (m[0] & 1u)))) {
+            mp6_add_u32(m, 1);
+        }
+    }
+    char rev[140];
+    int rlen = 0;
+    while (cur_scale < target_scale) {
+        rev[rlen++] = '0';
+        ++cur_scale;
+    }
+    if (mp6_is_zero(m)) {
+        while (rlen <= target_scale) rev[rlen++] = '0';
+    } else {
+        while (!mp6_is_zero(m)) {
+            rev[rlen++] = (char)('0' + mp6_div10(m));
+        }
+        while (rlen <= target_scale) rev[rlen++] = '0';
+    }
+    int is_zero = 1;
+    for (int i = 0; i < rlen; ++i) {
+        if (rev[i] != '0') { is_zero = 0; break; }
+    }
+    int whole_digits = rlen - target_scale;
+    char whole[140];
+    int wpos = 0;
+    if (d.neg && !is_zero) whole[wpos++] = '-';
+    for (int i = 0; i < whole_digits; ++i) {
+        whole[wpos++] = rev[rlen - 1 - i];
+    }
+    char frac[140];
+    for (int i = 0; i < target_scale; ++i) {
+        frac[i] = rev[target_scale - 1 - i];
+    }
+    if (grouped) {
+        return grouped_number(whole, wpos, frac, target_scale);
+    }
+    char out_buf[280];
+    memcpy(out_buf, whole, (size_t)wpos);
+    int total = wpos;
+    if (target_scale > 0) {
+        out_buf[total++] = '.';
+        memcpy(out_buf + total, frac, (size_t)target_scale);
+        total += target_scale;
+    }
+    return csxx_string(out_buf, total);
+bad_fmt:
+    runtime_fault(FAULT_FORMAT, "expected G, N or F format for decimal");
+    return NULL;
 }
 
 #ifdef _WIN32
@@ -2277,7 +3284,12 @@ static void write_console(HANDLE handle, const wchar_t *data, DWORD length) {
 }
 #endif
 
+static int32_t saved_argc;
+static char **saved_argv;
+
 void *csxx_args(int32_t argc, char **argv) {
+    saved_argc = argc;
+    saved_argv = argv;
 #ifdef _WIN32
     init_streams();
     (void)argv;
@@ -2332,17 +3344,71 @@ void csxx_print(void *value, int32_t newline, int32_t err) {
     CSXX_UNLOCK(out);
 }
 
+void *csxx_exception_trace(void *value, int32_t full) {
+    if (!value) {
+        runtime_fault(FAULT_NULL, "null object reference");
+        return NULL;
+    }
+    Instance *ex = value;
+    char *trace = NULL;
+    size_t trace_len = copy_exception_trace(ex, &trace);
+    if (!full) {
+        void *result = csxx_string(trace ? trace : "", (int64_t)trace_len);
+        free(trace);
+        return result;
+    }
+    const char *cls = (class_names && ex->class_tag < class_name_count && class_names[ex->class_tag])
+        ? class_names[ex->class_tag] : "System.Exception";
+    size_t cls_len = strlen(cls);
+    Text *message = NULL;
+    memcpy(&message, ex->data, sizeof message);
+    size_t msg_len = message ? (size_t)message->bytes : 0;
+    size_t total = cls_len + (msg_len ? 2 + msg_len : 0) + (trace_len ? 1 + trace_len : 0);
+    char *buf = malloc(total ? total : 1);
+    if (!buf) {
+        free(trace);
+        FAIL("out of memory");
+    }
+    size_t pos = 0;
+    memcpy(buf + pos, cls, cls_len);
+    pos += cls_len;
+    if (msg_len) {
+        buf[pos++] = ':';
+        buf[pos++] = ' ';
+        memcpy(buf + pos, message->data, msg_len);
+        pos += msg_len;
+    }
+    if (trace_len) {
+        buf[pos++] = '\n';
+        memcpy(buf + pos, trace, trace_len);
+        pos += trace_len;
+    }
+    free(trace);
+    void *result = csxx_string(buf, (int64_t)pos);
+    free(buf);
+    return result;
+}
+
 _Noreturn void csxx_unhandled(void *value) {
     Instance *exception = value;
     // Every derived exception preserves System.Exception.Message at offset 0.
     Text *message;
     memcpy(&message, exception->data, sizeof message);
+    char *trace = NULL;
+    size_t trace_len = copy_exception_trace(exception, &trace);
+    int show_trace = trace_len && (exception->layout != fault_layout || enabled("CSXX_STACK_TRACE"));
     CSXX_LOCK(stderr);
     if (exception->layout == fault_layout) fputs("CSharpX runtime error: ", stderr);
     else fputs(message ? "Unhandled exception: " : "Unhandled exception", stderr);
     fflush(stderr);
     print_text(stderr, message, 1);
+    if (show_trace) {
+        fwrite(trace, 1, trace_len, stderr);
+        fputc('\n', stderr);
+        fflush(stderr);
+    }
     CSXX_UNLOCK(stderr);
+    free(trace);
     terminate_runtime();
 }
 
@@ -2931,4 +3997,1172 @@ void csxx_write_file(void *path, void *contents, int32_t append) {
     if (!file) return;
     int ok = write_text(file, contents);
     if (fclose(file) || !ok) runtime_fault(FAULT_IO, "file write failed");
+}
+
+// ============================================================================
+// Time, Guid, Regex, Environment, and Process runtime support
+// ============================================================================
+
+#if !defined(_WIN32) && !defined(__wasm__)
+#include <poll.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#else
+extern char **environ;
+#endif
+#endif
+
+int64_t csxx_utc_now_ticks(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimePreciseAsFileTime(&ft);
+    uint64_t raw = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    return (int64_t)(raw + UINT64_C(504911232000000000));
+#elif defined(__wasm__)
+    return INT64_C(621355968000000000);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return INT64_C(621355968000000000);
+    return INT64_C(621355968000000000) + (int64_t)ts.tv_sec * INT64_C(10000000) + (int64_t)(ts.tv_nsec / 100);
+#endif
+}
+
+int32_t csxx_local_offset_minutes(int64_t ticks) {
+#ifdef _WIN32
+    (void)ticks;
+    TIME_ZONE_INFORMATION tzi;
+    DWORD r = GetTimeZoneInformation(&tzi);
+    LONG bias = tzi.Bias;
+    if (r == TIME_ZONE_ID_DAYLIGHT) bias += tzi.DaylightBias;
+    else if (r == TIME_ZONE_ID_STANDARD) bias += tzi.StandardBias;
+    return (int32_t)(-bias);
+#elif defined(__wasm__)
+    (void)ticks;
+    return 0;
+#else
+    int64_t sec64 = (ticks - INT64_C(621355968000000000)) / INT64_C(10000000);
+    if (sec64 < INT64_C(-2208988800)) sec64 = INT64_C(-2208988800);
+    if (sec64 > INT64_C(4102444800)) sec64 = INT64_C(4102444800);
+    time_t sec = (time_t)sec64;
+    struct tm lt;
+    if (!localtime_r(&sec, &lt)) return 0;
+    return (int32_t)(lt.tm_gmtoff / 60);
+#endif
+}
+
+void *csxx_random_guid(void) {
+    uint8_t b[16];
+#ifdef _WIN32
+    for (int i = 0; i < 4; ++i) {
+        unsigned int r = 0;
+        if (rand_s(&r) != 0) FAIL("CSPRNG failure");
+        memcpy(b + i * 4, &r, 4);
+    }
+#elif defined(__APPLE__)
+    arc4random_buf(b, sizeof b);
+#elif defined(__wasm__)
+    static uint64_t wasm_rng = UINT64_C(0x9E3779B97F4A7C15);
+    for (int i = 0; i < 2; ++i) {
+        wasm_rng ^= wasm_rng >> 12;
+        wasm_rng ^= wasm_rng << 25;
+        wasm_rng ^= wasm_rng >> 27;
+        uint64_t out = wasm_rng * UINT64_C(0x2545F4914F6CDD1D);
+        memcpy(b + i * 8, &out, 8);
+    }
+#else
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) FAIL("cannot open /dev/urandom");
+    size_t got = 0;
+    while (got < sizeof b) {
+        ssize_t n = read(fd, b + got, sizeof b - got);
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            close(fd);
+            FAIL("cannot read /dev/urandom");
+        }
+        got += (size_t)n;
+    }
+    close(fd);
+#endif
+    b[7] = (uint8_t)((b[7] & 0x0Fu) | 0x40u);
+    b[8] = (uint8_t)((b[8] & 0x3Fu) | 0x80u);
+    Array *arr = csxx_array(16, 1, NULL);
+    memcpy(arr->data, b, 16);
+    return arr;
+}
+
+// Portable deterministic bytecode regex engine (UTF-8 / UTF-16 exact spans).
+enum {
+    RX_END = 0, RX_ANY, RX_CHAR, RX_CLASS, RX_SHORTHAND,
+    RX_BOL, RX_EOL, RX_SOI, RX_EOI, RX_BOUNDARY,
+    RX_SPLIT, RX_JMP, RX_SAVE
+};
+enum { RX_MAX_INST = 2048, RX_MAX_GROUPS = 16, RX_MAX_RANGES = 512, RX_STEP_LIMIT = 2000000 };
+
+typedef struct {
+    uint8_t op;
+    uint8_t flag;
+    int16_t a, b;
+    uint32_t ch;
+} RxInst;
+
+typedef struct {
+    uint32_t lo, hi;
+} RxRange;
+
+typedef struct {
+    RxInst code[RX_MAX_INST];
+    RxRange ranges[RX_MAX_RANGES];
+    int ncode, nranges, ngroups, options;
+    const char *err;
+} RxProg;
+
+static uint32_t rx_decode_utf8(const char *s, int len, int *pos, int *u16_step) {
+    int i = *pos;
+    unsigned char c = (unsigned char)s[i];
+    if (c < 0x80) {
+        *pos = i + 1;
+        *u16_step = 1;
+        return c;
+    }
+    uint32_t cp = 0;
+    int extra = 0;
+    if ((c & 0xE0) == 0xC0) { cp = c & 0x1Fu; extra = 1; }
+    else if ((c & 0xF0) == 0xE0) { cp = c & 0x0Fu; extra = 2; }
+    else if ((c & 0xF8) == 0xF0) { cp = c & 0x07u; extra = 3; }
+    if (extra == 0 || i + extra >= len) {
+        *pos = i + 1;
+        *u16_step = 1;
+        return c;
+    }
+    for (int k = 1; k <= extra; ++k) {
+        cp = (cp << 6) | ((unsigned char)s[i + k] & 0x3Fu);
+    }
+    *pos = i + 1 + extra;
+    *u16_step = cp > 0xFFFFu ? 2 : 1;
+    return cp;
+}
+
+static uint32_t rx_fold(uint32_t cp, int icase) {
+    if (!icase) return cp;
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    return cp;
+}
+
+static int rx_is_word(uint32_t cp) {
+    return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+           (cp >= '0' && cp <= '9') || cp == '_';
+}
+
+static int rx_is_space(uint32_t cp) {
+    return cp == ' ' || cp == '\t' || cp == '\r' || cp == '\n' || cp == '\f' || cp == '\v';
+}
+
+static int rx_match_shorthand(uint8_t kind, uint32_t cp) {
+    switch (kind) {
+        case 'd': return cp >= '0' && cp <= '9';
+        case 'D': return !(cp >= '0' && cp <= '9');
+        case 'w': return rx_is_word(cp);
+        case 'W': return !rx_is_word(cp);
+        case 's': return rx_is_space(cp);
+        case 'S': return !rx_is_space(cp);
+        default: return 0;
+    }
+}
+
+static int rx_emit(RxProg *p, uint8_t op, uint8_t flag, int16_t a, int16_t b, uint32_t ch) {
+    if (p->ncode >= RX_MAX_INST) {
+        p->err = "regex pattern too complex";
+        return -1;
+    }
+    int idx = p->ncode++;
+    p->code[idx] = (RxInst){op, flag, a, b, ch};
+    return idx;
+}
+
+static int rx_hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+static int rx_parse_escape(RxProg *p, const char *pat, int len, int *pos, uint32_t *out_cp, uint8_t *out_short) {
+    *out_short = 0;
+    if (*pos >= len) { p->err = "trailing backslash in regex"; return 0; }
+    int u16 = 0;
+    uint32_t c = rx_decode_utf8(pat, len, pos, &u16);
+    switch (c) {
+        case 'd': case 'D': case 'w': case 'W': case 's': case 'S':
+            *out_short = (uint8_t)c;
+            return 1;
+        case 'n': *out_cp = '\n'; return 1;
+        case 'r': *out_cp = '\r'; return 1;
+        case 't': *out_cp = '\t'; return 1;
+        case 'f': *out_cp = '\f'; return 1;
+        case 'v': *out_cp = '\v'; return 1;
+        case '0': *out_cp = 0; return 1;
+        case 'x': {
+            if (*pos + 2 > len) { p->err = "invalid \\x escape"; return 0; }
+            int h1 = rx_hex(pat[*pos]), h2 = rx_hex(pat[*pos + 1]);
+            if (h1 < 0 || h2 < 0) { p->err = "invalid \\x escape"; return 0; }
+            *pos += 2;
+            *out_cp = (uint32_t)((h1 << 4) | h2);
+            return 1;
+        }
+        case 'u': {
+            if (*pos + 4 > len) { p->err = "invalid \\u escape"; return 0; }
+            uint32_t v = 0;
+            for (int k = 0; k < 4; ++k) {
+                int h = rx_hex(pat[*pos + k]);
+                if (h < 0) { p->err = "invalid \\u escape"; return 0; }
+                v = (v << 4) | (uint32_t)h;
+            }
+            *pos += 4;
+            *out_cp = v;
+            return 1;
+        }
+        default:
+            *out_cp = c;
+            return 1;
+    }
+}
+
+static int rx_parse_alt(RxProg *p, const char *pat, int len, int *pos, int in_group);
+
+static int rx_parse_class(RxProg *p, const char *pat, int len, int *pos) {
+    uint8_t neg = 0;
+    if (*pos < len && pat[*pos] == '^') { neg = 1; (*pos)++; }
+    int start_range = p->nranges;
+    int first = 1;
+    while (*pos < len && (first || pat[*pos] != ']')) {
+        first = 0;
+        uint32_t lo = 0;
+        uint8_t sh = 0;
+        if (pat[*pos] == '\\') {
+            (*pos)++;
+            if (!rx_parse_escape(p, pat, len, pos, &lo, &sh)) return -1;
+            if (sh) {
+                if (p->nranges + 4 > RX_MAX_RANGES) { p->err = "regex class too large"; return -1; }
+                if (sh == 'd') p->ranges[p->nranges++] = (RxRange){'0', '9'};
+                else if (sh == 'w') {
+                    p->ranges[p->nranges++] = (RxRange){'0', '9'};
+                    p->ranges[p->nranges++] = (RxRange){'A', 'Z'};
+                    p->ranges[p->nranges++] = (RxRange){'_', '_'};
+                    p->ranges[p->nranges++] = (RxRange){'a', 'z'};
+                } else if (sh == 's') {
+                    p->ranges[p->nranges++] = (RxRange){'\t', '\r'};
+                    p->ranges[p->nranges++] = (RxRange){' ', ' '};
+                } else {
+                    p->err = "negated shorthand inside character class unsupported";
+                    return -1;
+                }
+                continue;
+            }
+        } else {
+            int u16 = 0;
+            lo = rx_decode_utf8(pat, len, pos, &u16);
+        }
+        uint32_t hi = lo;
+        if (*pos + 1 < len && pat[*pos] == '-' && pat[*pos + 1] != ']') {
+            (*pos)++;
+            uint8_t sh2 = 0;
+            if (pat[*pos] == '\\') {
+                (*pos)++;
+                if (!rx_parse_escape(p, pat, len, pos, &hi, &sh2) || sh2) {
+                    if (!p->err) p->err = "invalid range in character class";
+                    return -1;
+                }
+            } else {
+                int u16 = 0;
+                hi = rx_decode_utf8(pat, len, pos, &u16);
+            }
+            if (hi < lo) { p->err = "reversed range in character class"; return -1; }
+        }
+        if (p->nranges >= RX_MAX_RANGES) { p->err = "regex class too large"; return -1; }
+        p->ranges[p->nranges++] = (RxRange){rx_fold(lo, p->options & 1), rx_fold(hi, p->options & 1)};
+    }
+    if (*pos >= len || pat[*pos] != ']') { p->err = "unterminated character class"; return -1; }
+    (*pos)++;
+    return rx_emit(p, RX_CLASS, neg, (int16_t)start_range, (int16_t)(p->nranges - start_range), 0);
+}
+
+static int rx_clone_atom(RxProg *p, int atom_start, int atom_end) {
+    int count = atom_end - atom_start;
+    if (p->ncode + count > RX_MAX_INST) {
+        p->err = "regex quantifier expansion too large";
+        return -1;
+    }
+    int base = p->ncode;
+    for (int i = 0; i < count; ++i) {
+        RxInst inst = p->code[atom_start + i];
+        if (inst.op == RX_JMP || inst.op == RX_SPLIT) {
+            inst.a = (int16_t)(inst.a - atom_start + base);
+            if (inst.op == RX_SPLIT) inst.b = (int16_t)(inst.b - atom_start + base);
+        }
+        p->code[p->ncode++] = inst;
+    }
+    return base;
+}
+
+static void rx_apply_quant(RxProg *p, int atom_start, int min_rep, int max_rep, int lazy) {
+    if (p->err) return;
+    int orig_end = p->ncode;
+    if (min_rep == 0 && max_rep == 0) {
+        p->ncode = atom_start;
+        return;
+    }
+    int cur_start = atom_start;
+    for (int r = 1; r < min_rep; ++r) {
+        cur_start = rx_clone_atom(p, atom_start, orig_end);
+        if (p->err) return;
+    }
+    if (max_rep == -1) {
+        if (min_rep == 0) {
+            int atom_len = orig_end - atom_start;
+            if (p->ncode + 2 > RX_MAX_INST) { p->err = "regex pattern too complex"; return; }
+            memmove(&p->code[atom_start + 1], &p->code[atom_start], (size_t)atom_len * sizeof(RxInst));
+            p->ncode++;
+            for (int i = atom_start + 1; i < p->ncode; ++i) {
+                if (p->code[i].op == RX_JMP || p->code[i].op == RX_SPLIT) {
+                    p->code[i].a++;
+                    if (p->code[i].op == RX_SPLIT) p->code[i].b++;
+                }
+            }
+            int jmp = rx_emit(p, RX_JMP, 0, (int16_t)atom_start, 0, 0);
+            if (jmp < 0) return;
+            int after = p->ncode;
+            p->code[atom_start] = (RxInst){
+                RX_SPLIT, 0,
+                (int16_t)(lazy ? after : atom_start + 1),
+                (int16_t)(lazy ? atom_start + 1 : after), 0
+            };
+        } else {
+            int split_target = cur_start;
+            int after = p->ncode + 1;
+            rx_emit(p, RX_SPLIT, 0,
+                    (int16_t)(lazy ? after : split_target),
+                    (int16_t)(lazy ? split_target : after), 0);
+        }
+    } else if (max_rep > min_rep) {
+        int opt_count = max_rep - min_rep;
+        int first_opt = min_rep == 0 ? 0 : 1;
+        for (int r = 0; r < opt_count; ++r) {
+            int s = (r == 0 && first_opt == 0) ? atom_start : rx_clone_atom(p, atom_start, orig_end);
+            if (p->err) return;
+            int len = p->ncode - s;
+            if (p->ncode + 1 > RX_MAX_INST) { p->err = "regex pattern too complex"; return; }
+            memmove(&p->code[s + 1], &p->code[s], (size_t)len * sizeof(RxInst));
+            p->ncode++;
+            for (int i = s + 1; i < p->ncode; ++i) {
+                if (p->code[i].op == RX_JMP || p->code[i].op == RX_SPLIT) {
+                    p->code[i].a++;
+                    if (p->code[i].op == RX_SPLIT) p->code[i].b++;
+                }
+            }
+            int after = p->ncode;
+            p->code[s] = (RxInst){
+                RX_SPLIT, 0,
+                (int16_t)(lazy ? after : s + 1),
+                (int16_t)(lazy ? s + 1 : after), 0
+            };
+        }
+    }
+}
+
+static int rx_parse_seq(RxProg *p, const char *pat, int len, int *pos, int in_group) {
+    while (*pos < len && !p->err) {
+        char c = pat[*pos];
+        if (c == '|') break;
+        if (c == ')') {
+            if (!in_group) { p->err = "unmatched ')' in regex"; return -1; }
+            break;
+        }
+        int atom_start = p->ncode;
+        int quantifiable = 1;
+        if (c == '^') {
+            (*pos)++;
+            rx_emit(p, RX_BOL, 0, 0, 0, 0);
+            quantifiable = 0;
+        } else if (c == '$') {
+            (*pos)++;
+            rx_emit(p, RX_EOL, 0, 0, 0, 0);
+            quantifiable = 0;
+        } else if (c == '.') {
+            (*pos)++;
+            rx_emit(p, RX_ANY, 0, 0, 0, 0);
+        } else if (c == '[') {
+            (*pos)++;
+            if (rx_parse_class(p, pat, len, pos) < 0) return -1;
+        } else if (c == '(') {
+            (*pos)++;
+            int group_id = -1;
+            if (*pos + 1 < len && pat[*pos] == '?' && pat[*pos + 1] == ':') {
+                *pos += 2;
+            } else if (*pos < len && pat[*pos] == '?') {
+                p->err = "unsupported regex group modifier";
+                return -1;
+            } else {
+                if (p->ngroups < RX_MAX_GROUPS) group_id = p->ngroups++;
+            }
+            if (group_id >= 0) rx_emit(p, RX_SAVE, 0, (int16_t)(group_id * 2), 0, 0);
+            if (rx_parse_alt(p, pat, len, pos, 1) < 0) return -1;
+            if (*pos >= len || pat[*pos] != ')') { p->err = "unterminated '(' in regex"; return -1; }
+            (*pos)++;
+            if (group_id >= 0) rx_emit(p, RX_SAVE, 0, (int16_t)(group_id * 2 + 1), 0, 0);
+        } else if (c == '*' || c == '+' || c == '?' || c == '{') {
+            p->err = "nothing to repeat in regex";
+            return -1;
+        } else if (c == '\\') {
+            (*pos)++;
+            if (*pos < len && (pat[*pos] == 'A' || pat[*pos] == 'z' || pat[*pos] == 'b' || pat[*pos] == 'B')) {
+                char a = pat[(*pos)++];
+                if (a == 'A') rx_emit(p, RX_SOI, 0, 0, 0, 0);
+                else if (a == 'z') rx_emit(p, RX_EOI, 0, 0, 0, 0);
+                else rx_emit(p, RX_BOUNDARY, a == 'B' ? 1 : 0, 0, 0, 0);
+                quantifiable = 0;
+            } else {
+                uint32_t cp = 0;
+                uint8_t sh = 0;
+                if (!rx_parse_escape(p, pat, len, pos, &cp, &sh)) return -1;
+                if (sh) rx_emit(p, RX_SHORTHAND, sh, 0, 0, 0);
+                else rx_emit(p, RX_CHAR, 0, 0, 0, rx_fold(cp, p->options & 1));
+            }
+        } else {
+            int u16 = 0;
+            uint32_t cp = rx_decode_utf8(pat, len, pos, &u16);
+            rx_emit(p, RX_CHAR, 0, 0, 0, rx_fold(cp, p->options & 1));
+        }
+        if (p->err) return -1;
+        if (*pos < len) {
+            char q = pat[*pos];
+            int min_rep = -1, max_rep = -2;
+            if (q == '*') { (*pos)++; min_rep = 0; max_rep = -1; }
+            else if (q == '+') { (*pos)++; min_rep = 1; max_rep = -1; }
+            else if (q == '?') { (*pos)++; min_rep = 0; max_rep = 1; }
+            else if (q == '{') {
+                int k = *pos + 1;
+                int m = 0, has_m = 0;
+                while (k < len && pat[k] >= '0' && pat[k] <= '9') {
+                    has_m = 1;
+                    m = m * 10 + (pat[k++] - '0');
+                    if (m > 256) { p->err = "regex repetition count too large"; return -1; }
+                }
+                if (!has_m) { p->err = "invalid '{' quantifier in regex"; return -1; }
+                int n = m;
+                if (k < len && pat[k] == ',') {
+                    k++;
+                    if (k < len && pat[k] == '}') {
+                        n = -1;
+                    } else {
+                        n = 0;
+                        int has_n = 0;
+                        while (k < len && pat[k] >= '0' && pat[k] <= '9') {
+                            has_n = 1;
+                            n = n * 10 + (pat[k++] - '0');
+                            if (n > 256) { p->err = "regex repetition count too large"; return -1; }
+                        }
+                        if (!has_n || n < m) { p->err = "invalid '{m,n}' quantifier in regex"; return -1; }
+                    }
+                }
+                if (k >= len || pat[k] != '}') { p->err = "unclosed '{' quantifier in regex"; return -1; }
+                *pos = k + 1;
+                min_rep = m;
+                max_rep = n;
+            }
+            if (min_rep >= 0) {
+                if (!quantifiable) { p->err = "cannot quantify anchor in regex"; return -1; }
+                int lazy = 0;
+                if (*pos < len && pat[*pos] == '?') { lazy = 1; (*pos)++; }
+                rx_apply_quant(p, atom_start, min_rep, max_rep, lazy);
+                if (p->err) return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int rx_parse_alt(RxProg *p, const char *pat, int len, int *pos, int in_group) {
+    int left_start = p->ncode;
+    if (rx_parse_seq(p, pat, len, pos, in_group) < 0) return -1;
+    while (*pos < len && pat[*pos] == '|') {
+        (*pos)++;
+        int left_len = p->ncode - left_start;
+        if (p->ncode + 2 > RX_MAX_INST) { p->err = "regex pattern too complex"; return -1; }
+        memmove(&p->code[left_start + 1], &p->code[left_start], (size_t)left_len * sizeof(RxInst));
+        p->ncode++;
+        for (int i = left_start + 1; i < p->ncode; ++i) {
+            if (p->code[i].op == RX_JMP || p->code[i].op == RX_SPLIT) {
+                p->code[i].a++;
+                if (p->code[i].op == RX_SPLIT) p->code[i].b++;
+            }
+        }
+        int jmp_idx = rx_emit(p, RX_JMP, 0, 0, 0, 0);
+        if (jmp_idx < 0) return -1;
+        int right_start = p->ncode;
+        p->code[left_start] = (RxInst){RX_SPLIT, 0, (int16_t)(left_start + 1), (int16_t)right_start, 0};
+        if (rx_parse_seq(p, pat, len, pos, in_group) < 0) return -1;
+        p->code[jmp_idx].a = (int16_t)p->ncode;
+    }
+    return 0;
+}
+
+static int rx_compile(RxProg *p, const Text *pat, int32_t options) {
+    memset(p, 0, sizeof *p);
+    if (options & ~7) { p->err = "unsupported RegexOptions flag"; return 0; }
+    p->options = options;
+    p->ngroups = 1;
+    int pos = 0;
+    rx_emit(p, RX_SAVE, 0, 0, 0, 0);
+    if (rx_parse_alt(p, pat->data, pat->bytes, &pos, 0) < 0 || p->err) return 0;
+    if (pos != pat->bytes) { p->err = "unexpected token in regex"; return 0; }
+    rx_emit(p, RX_SAVE, 0, 1, 0, 0);
+    rx_emit(p, RX_END, 0, 0, 0, 0);
+    return !p->err;
+}
+
+void csxx_regex_validate(void *pattern, int32_t options) {
+    if (!pattern) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null regex pattern");
+        return;
+    }
+    RxProg prog;
+    if (!rx_compile(&prog, (const Text *)pattern, options)) {
+        runtime_fault(FAULT_ARGUMENT, prog.err ? prog.err : "invalid regular expression");
+    }
+}
+
+typedef struct {
+    const RxProg *prog;
+    const uint32_t *cps;
+    const int32_t *u16_offs;
+    int ncp;
+    int32_t saves[RX_MAX_GROUPS * 2];
+    int steps;
+    int timed_out;
+} RxExec;
+
+static int rx_run(RxExec *ex, int pc, int sp) {
+    for (;;) {
+        if (++ex->steps > RX_STEP_LIMIT) {
+            ex->timed_out = 1;
+            return 0;
+        }
+        const RxInst *inst = &ex->prog->code[pc];
+        switch (inst->op) {
+            case RX_END:
+                return 1;
+            case RX_ANY: {
+                if (sp >= ex->ncp) return 0;
+                uint32_t cp = ex->cps[sp];
+                if (!(ex->prog->options & 4) && cp == '\n') return 0;
+                pc++;
+                sp++;
+                break;
+            }
+            case RX_CHAR: {
+                if (sp >= ex->ncp) return 0;
+                if (rx_fold(ex->cps[sp], ex->prog->options & 1) != inst->ch) return 0;
+                pc++;
+                sp++;
+                break;
+            }
+            case RX_SHORTHAND: {
+                if (sp >= ex->ncp) return 0;
+                if (!rx_match_shorthand(inst->flag, ex->cps[sp])) return 0;
+                pc++;
+                sp++;
+                break;
+            }
+            case RX_CLASS: {
+                if (sp >= ex->ncp) return 0;
+                uint32_t cp = rx_fold(ex->cps[sp], ex->prog->options & 1);
+                int hit = 0;
+                for (int i = 0; i < inst->b; ++i) {
+                    RxRange r = ex->prog->ranges[inst->a + i];
+                    if (cp >= r.lo && cp <= r.hi) { hit = 1; break; }
+                }
+                if (inst->flag) hit = !hit;
+                if (!hit) return 0;
+                pc++;
+                sp++;
+                break;
+            }
+            case RX_SOI:
+                if (sp != 0) return 0;
+                pc++;
+                break;
+            case RX_EOI:
+                if (sp != ex->ncp) return 0;
+                pc++;
+                break;
+            case RX_BOL:
+                if (sp != 0 && (!(ex->prog->options & 2) || ex->cps[sp - 1] != '\n')) return 0;
+                pc++;
+                break;
+            case RX_EOL:
+                if (sp != ex->ncp && (!(ex->prog->options & 2) || ex->cps[sp] != '\n')) return 0;
+                if (!(ex->prog->options & 2) && sp + 1 == ex->ncp && ex->cps[sp] == '\n') {
+                    // C# '$' also matches right before a trailing '\n'.
+                }
+                pc++;
+                break;
+            case RX_BOUNDARY: {
+                int left_w = sp > 0 && rx_is_word(ex->cps[sp - 1]);
+                int right_w = sp < ex->ncp && rx_is_word(ex->cps[sp]);
+                int is_b = left_w != right_w;
+                if (inst->flag ? is_b : !is_b) return 0;
+                pc++;
+                break;
+            }
+            case RX_JMP:
+                pc = inst->a;
+                break;
+            case RX_SPLIT: {
+                int32_t backup[RX_MAX_GROUPS * 2];
+                memcpy(backup, ex->saves, sizeof backup);
+                if (rx_run(ex, inst->a, sp)) return 1;
+                if (ex->timed_out) return 0;
+                memcpy(ex->saves, backup, sizeof backup);
+                pc = inst->b;
+                break;
+            }
+            case RX_SAVE: {
+                int slot = inst->a;
+                int32_t prev = ex->saves[slot];
+                ex->saves[slot] = ex->u16_offs[sp];
+                if (rx_run(ex, pc + 1, sp)) return 1;
+                ex->saves[slot] = prev;
+                return 0;
+            }
+            default:
+                return 0;
+        }
+    }
+}
+
+int32_t csxx_regex_match(void *pattern, int32_t options, void *input, int32_t start_u16, void *spans_arr) {
+    if (!pattern || !input || !spans_arr) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null regex argument");
+        return 0;
+    }
+    const Text *pat = (const Text *)pattern;
+    const Text *txt = (const Text *)input;
+    Array *spans = (Array *)spans_arr;
+    RxProg prog;
+    if (!rx_compile(&prog, pat, options)) {
+        runtime_fault(FAULT_ARGUMENT, prog.err ? prog.err : "invalid regular expression");
+        return 0;
+    }
+    int cap = txt->bytes + 1;
+    uint32_t *cps = malloc((size_t)cap * sizeof(uint32_t));
+    int32_t *u16s = malloc((size_t)(cap + 1) * sizeof(int32_t));
+    if (!cps || !u16s) {
+        free(cps);
+        free(u16s);
+        FAIL("out of memory");
+    }
+    int pos = 0, ncp = 0, u16 = 0, start_cp = -1;
+    while (pos < txt->bytes) {
+        if (u16 == start_u16 && start_cp < 0) start_cp = ncp;
+        u16s[ncp] = u16;
+        int step = 0;
+        cps[ncp++] = rx_decode_utf8(txt->data, txt->bytes, &pos, &step);
+        u16 += step;
+    }
+    u16s[ncp] = u16;
+    if (start_u16 == u16) start_cp = ncp;
+    if (start_cp < 0) {
+        free(cps);
+        free(u16s);
+        runtime_fault(FAULT_RANGE, "regex start index splits a UTF-16 surrogate pair");
+        return 0;
+    }
+    RxExec ex;
+    ex.prog = &prog;
+    ex.cps = cps;
+    ex.u16_offs = u16s;
+    ex.ncp = ncp;
+    ex.steps = 0;
+    ex.timed_out = 0;
+    int matched = 0;
+    for (int s = start_cp; s <= ncp; ++s) {
+        for (int i = 0; i < RX_MAX_GROUPS * 2; ++i) ex.saves[i] = -1;
+        if (rx_run(&ex, 0, s)) {
+            matched = 1;
+            break;
+        }
+        if (ex.timed_out) break;
+    }
+    free(cps);
+    free(u16s);
+    if (ex.timed_out) {
+        runtime_fault(FAULT_RANGE, "regex match step limit exceeded");
+        return 0;
+    }
+    if (!matched) return 0;
+    int max_groups = spans->length / 2;
+    int ng = prog.ngroups < max_groups ? prog.ngroups : max_groups;
+    int32_t *dst = (int32_t *)spans->data;
+    for (int g = 0; g < ng * 2; ++g) dst[g] = ex.saves[g];
+    return ng;
+}
+
+void *csxx_env_get(void *variable) {
+    const Text *name = (const Text *)variable;
+    if (!name || !name->bytes || memchr(name->data, '\0', (size_t)name->bytes)) return NULL;
+#ifdef _WIN32
+    wchar_t *wname = to_wide(name);
+    DWORD needed = GetEnvironmentVariableW(wname, NULL, 0);
+    if (!needed) {
+        free(wname);
+        return NULL;
+    }
+    wchar_t *buf = malloc((size_t)needed * sizeof(wchar_t));
+    if (!buf) FAIL("out of memory");
+    DWORD len = GetEnvironmentVariableW(wname, buf, needed);
+    free(wname);
+    void *res = len ? from_wide(buf, (int)len) : csxx_string("", 0);
+    free(buf);
+    return res;
+#else
+    const char *val = getenv(name->data);
+    if (!val) return NULL;
+    return decode_utf8(val, (int64_t)strlen(val), 0);
+#endif
+}
+
+void csxx_env_set(void *variable, void *value) {
+    const Text *name = (const Text *)variable;
+    const Text *val = (const Text *)value;
+    if (!name || !name->bytes || memchr(name->data, '\0', (size_t)name->bytes)) {
+        runtime_fault(FAULT_ARGUMENT, "invalid environment variable name");
+        return;
+    }
+#ifdef _WIN32
+    wchar_t *wname = to_wide(name);
+    wchar_t *wval = val ? to_wide(val) : NULL;
+    BOOL ok = SetEnvironmentVariableW(wname, wval);
+    free(wname);
+    free(wval);
+    if (!ok) runtime_fault(FAULT_IO, "cannot set environment variable");
+#elif defined(__wasm__)
+    (void)val;
+#else
+    int rc = val ? setenv(name->data, val->data, 1) : unsetenv(name->data);
+    if (rc != 0) runtime_fault(FAULT_IO, "cannot modify environment variable");
+#endif
+}
+
+void *csxx_env_all(void) {
+#ifdef _WIN32
+    wchar_t *block = GetEnvironmentStringsW();
+    if (!block) return text_array(0);
+    int count = 0;
+    for (const wchar_t *p = block; *p; p += wcslen(p) + 1) {
+        const wchar_t *eq = wcschr(p, L'=');
+        if (eq && eq != p) count++;
+    }
+    Array *arr = text_array(count * 2);
+    int idx = 0;
+    for (const wchar_t *p = block; *p; p += wcslen(p) + 1) {
+        const wchar_t *eq = wcschr(p, L'=');
+        if (eq && eq != p) {
+            *(Text **)csxx_at(arr, idx++, sizeof(Text *)) = from_wide(p, (int)(eq - p));
+            *(Text **)csxx_at(arr, idx++, sizeof(Text *)) = from_wide(eq + 1, (int)wcslen(eq + 1));
+        }
+    }
+    FreeEnvironmentStringsW(block);
+    return arr;
+#elif defined(__wasm__)
+    return text_array(0);
+#else
+#ifdef __APPLE__
+    char **envp = *_NSGetEnviron();
+#else
+    char **envp = environ;
+#endif
+    if (!envp) return text_array(0);
+    int count = 0;
+    for (char **e = envp; *e; ++e) {
+        const char *eq = strchr(*e, '=');
+        if (eq && eq != *e) count++;
+    }
+    Array *arr = text_array(count * 2);
+    int idx = 0;
+    for (char **e = envp; *e; ++e) {
+        const char *eq = strchr(*e, '=');
+        if (eq && eq != *e) {
+            Text *k = decode_utf8(*e, (int64_t)(eq - *e), 0);
+            Text *v = decode_utf8(eq + 1, (int64_t)strlen(eq + 1), 0);
+            *(Text **)csxx_at(arr, idx++, sizeof(Text *)) = k ? k : csxx_string("", 0);
+            *(Text **)csxx_at(arr, idx++, sizeof(Text *)) = v ? v : csxx_string("", 0);
+        }
+    }
+    return arr;
+#endif
+}
+
+void *csxx_get_cwd(void) {
+#ifdef _WIN32
+    DWORD needed = GetCurrentDirectoryW(0, NULL);
+    if (!needed) {
+        runtime_fault(FAULT_IO, "cannot read current directory");
+        return NULL;
+    }
+    wchar_t *buf = malloc((size_t)needed * sizeof(wchar_t));
+    if (!buf) FAIL("out of memory");
+    DWORD len = GetCurrentDirectoryW(needed, buf);
+    void *res = len ? from_wide(buf, (int)len) : NULL;
+    free(buf);
+    if (!res) runtime_fault(FAULT_IO, "cannot read current directory");
+    return res;
+#elif defined(__wasm__)
+    return csxx_string("/", 1);
+#else
+    char buf[4096];
+    if (!getcwd(buf, sizeof buf)) {
+        runtime_fault(FAULT_IO, "cannot read current directory");
+        return NULL;
+    }
+    Text *res = decode_utf8(buf, (int64_t)strlen(buf), 0);
+    if (!res) runtime_fault(FAULT_IO, "current directory is not valid UTF-8");
+    return res;
+#endif
+}
+
+void csxx_set_cwd(void *path) {
+    const Text *dir = (const Text *)path;
+    if (!dir || !dir->bytes || memchr(dir->data, '\0', (size_t)dir->bytes)) {
+        runtime_fault(FAULT_ARGUMENT, "invalid directory path");
+        return;
+    }
+#ifdef _WIN32
+    wchar_t *wdir = to_wide(dir);
+    BOOL ok = SetCurrentDirectoryW(wdir);
+    free(wdir);
+    if (!ok) runtime_fault(FAULT_IO, "cannot change current directory");
+#elif defined(__wasm__)
+    runtime_fault(FAULT_IO, "cannot change directory in wasm");
+#else
+    if (chdir(dir->data) != 0) {
+        runtime_fault(errno == ENOENT ? FAULT_NOT_FOUND : FAULT_IO, "cannot change current directory");
+    }
+#endif
+}
+
+int64_t csxx_env_info(int32_t code) {
+    switch (code) {
+        case 0: {
+#ifdef _WIN32
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            return si.dwNumberOfProcessors > 0 ? (int64_t)si.dwNumberOfProcessors : 1;
+#elif defined(__wasm__)
+            return 1;
+#else
+            long n = sysconf(_SC_NPROCESSORS_ONLN);
+            return n > 0 ? (int64_t)n : 1;
+#endif
+        }
+        case 1: {
+#ifdef _WIN32
+            return (int64_t)GetCurrentProcessId();
+#elif defined(__wasm__)
+            return 1;
+#else
+            return (int64_t)getpid();
+#endif
+        }
+        case 2:
+#ifdef _WIN32
+            return 1;
+#else
+            return 0;
+#endif
+        case 5:
+            return csxx_timestamp() / INT64_C(1000000);
+        default:
+            return 0;
+    }
+}
+
+void *csxx_env_text(int32_t code) {
+    if (code == 3) {
+#ifdef _WIN32
+        return csxx_string("Windows", 7);
+#elif defined(__wasm__)
+        return csxx_string("WebAssembly", 11);
+#else
+        struct utsname u;
+        if (uname(&u) == 0) {
+            char buf[256];
+            int n = snprintf(buf, sizeof buf, "%s %s", u.sysname, u.release);
+            if (n > 0) {
+                if ((size_t)n >= sizeof buf) n = (int)(sizeof buf - 1);
+                return csxx_string(buf, n);
+            }
+        }
+        return csxx_string("Unix", 4);
+#endif
+    }
+#ifdef _WIN32
+    wchar_t name[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD sz = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameW(name, &sz) && sz > 0) return from_wide(name, (int)sz);
+    return csxx_string("localhost", 9);
+#elif defined(__wasm__)
+    return csxx_string("wasm", 4);
+#else
+    char host[256];
+    if (gethostname(host, sizeof host - 1) == 0) {
+        host[sizeof host - 1] = '\0';
+        Text *res = decode_utf8(host, (int64_t)strlen(host), 0);
+        if (res) return res;
+    }
+    return csxx_string("localhost", 9);
+#endif
+}
+
+void *csxx_env_args(void) {
+#ifdef _WIN32
+    int count = 0;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return text_array(0);
+    Array *arr = text_array(count);
+    for (int i = 0; i < count; ++i) {
+        *(Text **)csxx_at(arr, i, sizeof(Text *)) = from_wide(wide[i], (int)wcslen(wide[i]));
+    }
+    LocalFree(wide);
+    return arr;
+#else
+    int count = saved_argc > 0 ? saved_argc : 0;
+    Array *arr = text_array(count);
+    for (int i = 0; i < count; ++i) {
+        const char *s = saved_argv && saved_argv[i] ? saved_argv[i] : "";
+        Text *t = decode_utf8(s, (int64_t)strlen(s), 0);
+        *(Text **)csxx_at(arr, i, sizeof(Text *)) = t ? t : csxx_string("", 0);
+    }
+    return arr;
+#endif
+}
+
+_Noreturn void csxx_env_exit(int32_t code) {
+    fflush(NULL);
+    exit((int)code);
+}
+
+int32_t csxx_process_run(void *file_obj, void *args_obj, void *cwd_obj, void *env_obj, void *out_obj) {
+    const Text *file = (const Text *)file_obj;
+    Array *args = (Array *)args_obj;
+    const Text *cwd = (const Text *)cwd_obj;
+    Array *env = (Array *)env_obj;
+    Array *out_pair = (Array *)out_obj;
+    if (!file || !args || !out_pair || out_pair->length < 2) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null process execution argument");
+        return -1;
+    }
+    if (!file->bytes || memchr(file->data, '\0', (size_t)file->bytes)) {
+        runtime_fault(FAULT_ARGUMENT, "invalid process executable path");
+        return -1;
+    }
+#if defined(__wasm__)
+    (void)cwd;
+    (void)env;
+    runtime_fault(FAULT_IO, "subprocesses are not supported on WebAssembly");
+    return -1;
+#elif defined(_WIN32)
+    (void)env;
+    Buffer cmd = {0};
+    append_bytes(&cmd, "\"", 1);
+    append_bytes(&cmd, file->data, (size_t)file->bytes);
+    append_bytes(&cmd, "\"", 1);
+    for (int32_t i = 0; i < args->length; ++i) {
+        const Text *a = *(Text **)csxx_at(args, i, sizeof(Text *));
+        append_bytes(&cmd, " \"", 2);
+        for (int32_t j = 0; a && j < a->bytes; ++j) {
+            if (a->data[j] == '"') append_bytes(&cmd, "\\\"", 2);
+            else append_bytes(&cmd, &a->data[j], 1);
+        }
+        append_bytes(&cmd, "\"", 1);
+    }
+    Text *cmd_text = csxx_string(cmd.data ? cmd.data : "", (int64_t)cmd.size);
+    free(cmd.data);
+    wchar_t *wcmd = to_wide(cmd_text);
+    wchar_t *wcwd = (cwd && cwd->bytes) ? to_wide(cwd) : NULL;
+    SECURITY_ATTRIBUTES sa = {sizeof(SECURITY_ATTRIBUTES), NULL, TRUE};
+    HANDLE out_r = NULL, out_w = NULL, err_r = NULL, err_w = NULL;
+    if (!CreatePipe(&out_r, &out_w, &sa, 0) || !SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0) ||
+        !CreatePipe(&err_r, &err_w, &sa, 0) || !SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0)) {
+        if (out_r) CloseHandle(out_r);
+        if (out_w) CloseHandle(out_w);
+        if (err_r) CloseHandle(err_r);
+        if (err_w) CloseHandle(err_w);
+        free(wcmd);
+        free(wcwd);
+        runtime_fault(FAULT_IO, "cannot create process pipes");
+        return -1;
+    }
+    STARTUPINFOW si;
+    ZeroMemory(&si, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = out_w;
+    si.hStdError = err_w;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&pi, sizeof pi);
+    BOOL started = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, wcwd, &si, &pi);
+    CloseHandle(out_w);
+    CloseHandle(err_w);
+    free(wcmd);
+    free(wcwd);
+    if (!started) {
+        CloseHandle(out_r);
+        CloseHandle(err_r);
+        runtime_fault(FAULT_NOT_FOUND, "cannot start child process");
+        return -1;
+    }
+    Buffer obuf = {0}, ebuf = {0};
+    char tmp[4096];
+    DWORD nread = 0;
+    while (ReadFile(out_r, tmp, sizeof tmp, &nread, NULL) && nread > 0) append_bytes(&obuf, tmp, nread);
+    while (ReadFile(err_r, tmp, sizeof tmp, &nread, NULL) && nread > 0) append_bytes(&ebuf, tmp, nread);
+    CloseHandle(out_r);
+    CloseHandle(err_r);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    Text *ot = decode_utf8(obuf.data ? obuf.data : "", (int64_t)obuf.size, 0);
+    Text *et = decode_utf8(ebuf.data ? ebuf.data : "", (int64_t)ebuf.size, 0);
+    free(obuf.data);
+    free(ebuf.data);
+    *(Text **)csxx_at(out_pair, 0, sizeof(Text *)) = ot ? ot : csxx_string("", 0);
+    *(Text **)csxx_at(out_pair, 1, sizeof(Text *)) = et ? et : csxx_string("", 0);
+    return (int32_t)exit_code;
+#else
+    int out_pipe[2] = {-1, -1}, err_pipe[2] = {-1, -1}, status_pipe[2] = {-1, -1};
+    if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0 || pipe(status_pipe) != 0) {
+        if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
+        if (err_pipe[0] >= 0) { close(err_pipe[0]); close(err_pipe[1]); }
+        if (status_pipe[0] >= 0) { close(status_pipe[0]); close(status_pipe[1]); }
+        runtime_fault(FAULT_IO, "cannot create process pipes");
+        return -1;
+    }
+    fcntl(status_pipe[1], F_SETFD, FD_CLOEXEC);
+    int argc_child = args->length + 1;
+    char **argv_child = calloc((size_t)(argc_child + 1), sizeof(char *));
+    if (!argv_child) FAIL("out of memory");
+    argv_child[0] = (char *)file->data;
+    for (int32_t i = 0; i < args->length; ++i) {
+        const Text *a = *(Text **)csxx_at(args, i, sizeof(Text *));
+        if (!a || memchr(a->data, '\0', (size_t)a->bytes)) {
+            free(argv_child);
+            close(out_pipe[0]); close(out_pipe[1]);
+            close(err_pipe[0]); close(err_pipe[1]);
+            close(status_pipe[0]); close(status_pipe[1]);
+            runtime_fault(FAULT_ARGUMENT, "process argument contains NUL byte");
+            return -1;
+        }
+        argv_child[i + 1] = (char *)a->data;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        free(argv_child);
+        close(out_pipe[0]); close(out_pipe[1]);
+        close(err_pipe[0]); close(err_pipe[1]);
+        close(status_pipe[0]); close(status_pipe[1]);
+        runtime_fault(FAULT_IO, "fork failed");
+        return -1;
+    }
+    if (pid == 0) {
+        close(out_pipe[0]);
+        close(err_pipe[0]);
+        close(status_pipe[0]);
+        if (cwd && cwd->bytes > 0) {
+            if (chdir(cwd->data) != 0) {
+                int err = errno;
+                (void)write(status_pipe[1], &err, sizeof err);
+                _Exit(127);
+            }
+        }
+        if (env) {
+            for (int32_t i = 0; i + 1 < env->length; i += 2) {
+                const Text *k = *(Text **)csxx_at(env, i, sizeof(Text *));
+                const Text *v = *(Text **)csxx_at(env, i + 1, sizeof(Text *));
+                if (k && k->bytes > 0) setenv(k->data, v ? v->data : "", 1);
+            }
+        }
+        while (dup2(out_pipe[1], STDOUT_FILENO) < 0 && errno == EINTR) {}
+        while (dup2(err_pipe[1], STDERR_FILENO) < 0 && errno == EINTR) {}
+        close(out_pipe[1]);
+        close(err_pipe[1]);
+        execvp(file->data, argv_child);
+        int err = errno;
+        (void)write(status_pipe[1], &err, sizeof err);
+        _Exit(127);
+    }
+    free(argv_child);
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    close(status_pipe[1]);
+
+    int exec_err = 0;
+    ssize_t err_bytes = read(status_pipe[0], &exec_err, sizeof exec_err);
+    close(status_pipe[0]);
+    if (err_bytes == (ssize_t)sizeof exec_err && exec_err != 0) {
+        close(out_pipe[0]);
+        close(err_pipe[0]);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        runtime_fault(exec_err == ENOENT ? FAULT_NOT_FOUND : FAULT_IO, "cannot execute child process");
+        return -1;
+    }
+
+    Buffer obuf = {0}, ebuf = {0};
+    struct pollfd pfds[2] = {
+        {out_pipe[0], POLLIN, 0},
+        {err_pipe[0], POLLIN, 0}
+    };
+    int open_fds = 2;
+    char chunk[4096];
+    while (open_fds > 0) {
+        int rc = poll(pfds, 2, -1);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int k = 0; k < 2; ++k) {
+            if (pfds[k].fd < 0) continue;
+            if (pfds[k].revents & (POLLIN | POLLHUP | POLLERR)) {
+                ssize_t n = read(pfds[k].fd, chunk, sizeof chunk);
+                if (n > 0) {
+                    append_bytes(k == 0 ? &obuf : &ebuf, chunk, (size_t)n);
+                } else if (n == 0 || (n < 0 && errno != EINTR)) {
+                    close(pfds[k].fd);
+                    pfds[k].fd = -1;
+                    open_fds--;
+                }
+            }
+        }
+    }
+    if (pfds[0].fd >= 0) close(pfds[0].fd);
+    if (pfds[1].fd >= 0) close(pfds[1].fd);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    Text *ot = decode_utf8(obuf.data ? obuf.data : "", (int64_t)obuf.size, 0);
+    Text *et = decode_utf8(ebuf.data ? ebuf.data : "", (int64_t)ebuf.size, 0);
+    free(obuf.data);
+    free(ebuf.data);
+    *(Text **)csxx_at(out_pair, 0, sizeof(Text *)) = ot ? ot : csxx_string("", 0);
+    *(Text **)csxx_at(out_pair, 1, sizeof(Text *)) = et ? et : csxx_string("", 0);
+    if (WIFEXITED(status)) return (int32_t)WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return (int32_t)(128 + WTERMSIG(status));
+    return -1;
+#endif
 }

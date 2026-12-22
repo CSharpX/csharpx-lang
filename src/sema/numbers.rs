@@ -1,7 +1,10 @@
 //! C# integral promotion, literal classification and compile-time arithmetic.
 //! HIR stores integer bits in i64. UInt is zero-extended. Decode ULong before
 //! comparing, dividing or checking the range of a conversion.
-use super::{Bool, Byte, Double, E, Expr, Float, Int, Loc, Long, Type, UInt, ULong, constant};
+use super::{
+    Bool, Byte, Decimal, Double, E, Expr, Float, Int, Loc, Long, SByte, Short, Type, UInt, ULong,
+    UShort, constant,
+};
 use anyhow::{Result, anyhow, bail, ensure};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,7 +25,7 @@ impl Overflow {
 
     pub fn operator(self, op: &str, ty: &Type) -> String {
         if self == Self::Checked
-            && (ty == &Byte
+            && (ty.narrow_promoted()
                 || ((ty.integral() || matches!(ty, Type::Enum(_)))
                     && matches!(op, "+" | "-" | "*")))
         {
@@ -152,11 +155,20 @@ pub(super) fn float_cast(loc: &Loc, ty: Type, n: f64, mode: Overflow) -> Result<
 }
 
 pub(crate) fn implicit_constant(value: &Expr, ty: &Type) -> bool {
-    matches!((&value.ty, ty), (Int, Byte | UInt | ULong) | (Long, ULong))
-        && matches!(value.kind, E::Const(n) if normalize(ty, n.into()) == i128::from(n))
+    matches!(
+        (&value.ty, ty),
+        (Int, SByte | Byte | Short | UShort | UInt | ULong) | (Long, ULong)
+    ) && matches!(value.kind, E::Const(n) if normalize(ty, n.into()) == i128::from(n))
 }
 
 pub(super) fn promotion(a: &Expr, b: &Expr) -> Option<Type> {
+    if a.ty == Decimal || b.ty == Decimal {
+        let other = if a.ty == Decimal { &b.ty } else { &a.ty };
+        if other.floating() {
+            return None;
+        }
+        return Some(Decimal);
+    }
     for ty in [Double, Float, ULong, Long, UInt] {
         let other = if a.ty == ty {
             b
@@ -263,5 +275,109 @@ pub(super) fn real(loc: &Loc, text: &str) -> Result<Expr> {
     Ok(Expr {
         ty,
         kind: super::E::Float(value),
+    })
+}
+
+pub(super) fn decimal(loc: &Loc, text: &str) -> Result<Expr> {
+    let raw = text.replace('_', "");
+    let s = raw.strip_suffix(['m', 'M']).unwrap_or(&raw).trim();
+    let invalid = || anyhow!("{loc}: error CSXX2009: invalid decimal literal '{text}'");
+    let (negative, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let (mantissa_str, exp) = if let Some((m, e)) = rest.split_once(['e', 'E']) {
+        (m, e.parse::<i32>().map_err(|_| invalid())?)
+    } else {
+        (rest, 0)
+    };
+    let (int_part, frac_part) = match mantissa_str.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa_str, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let digits_str = format!("{int_part}{frac_part}");
+    let trimmed = digits_str.trim_start_matches('0');
+    let mut scale: i32 = (frac_part.len() as i32) - exp;
+    if trimmed.is_empty() {
+        let clamped_scale = scale.clamp(0, 28) as u32;
+        let flags = ((negative as u32) << 31) | (clamped_scale << 16);
+        return Ok(Expr {
+            ty: Decimal,
+            kind: super::E::Decimal([0, u64::from(flags) << 32]),
+        });
+    }
+    let max96: u128 = (1u128 << 96) - 1;
+    let mut coeff: u128 = 0;
+    let bytes = trimmed.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let d = u128::from(bytes[idx] - b'0');
+        if let Some(next) = coeff.checked_mul(10).and_then(|v| v.checked_add(d))
+            && next <= max96
+        {
+            coeff = next;
+            idx += 1;
+        } else {
+            break;
+        }
+    }
+    if idx < bytes.len() {
+        let remaining = (bytes.len() - idx) as i32;
+        scale -= remaining;
+        if scale < 0 {
+            bail!("{loc}: error CSXX2009: decimal literal '{text}' overflows decimal");
+        }
+        let next_digit = bytes[idx] - b'0';
+        let tail_nonzero = bytes[idx + 1..].iter().any(|&b| b != b'0');
+        let round_up = next_digit > 5 || (next_digit == 5 && (tail_nonzero || (coeff & 1) == 1));
+        if round_up {
+            coeff += 1;
+            if coeff > max96 {
+                if scale == 0 {
+                    bail!("{loc}: error CSXX2009: decimal literal '{text}' overflows decimal");
+                }
+                let rem = coeff % 10;
+                coeff /= 10;
+                if rem > 5 || (rem == 5 && (coeff & 1) == 1) {
+                    coeff += 1;
+                }
+                scale -= 1;
+            }
+        }
+    }
+    while scale < 0 {
+        coeff = coeff
+            .checked_mul(10)
+            .filter(|&v| v <= max96)
+            .ok_or_else(|| {
+                anyhow!("{loc}: error CSXX2009: decimal literal '{text}' overflows decimal")
+            })?;
+        scale += 1;
+    }
+    while scale > 28 {
+        let rem = coeff % 10;
+        let only_one = scale == 29;
+        coeff /= 10;
+        scale -= 1;
+        if only_one && (rem > 5 || (rem == 5 && (coeff & 1) == 1)) {
+            coeff += 1;
+        }
+    }
+    let lo = coeff as u64;
+    let hi32 = (coeff >> 64) as u32;
+    let flags = ((negative as u32) << 31) | ((scale as u32) << 16);
+    let hi = u64::from(hi32) | (u64::from(flags) << 32);
+    Ok(Expr {
+        ty: Decimal,
+        kind: super::E::Decimal([lo, hi]),
     })
 }

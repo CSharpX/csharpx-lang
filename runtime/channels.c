@@ -54,23 +54,6 @@ void csxx_channel_bind(void *value, void *reader) {
     atomic_fetch_add_explicit(&q->owners, 1, memory_order_relaxed);
 }
 
-static uint64_t copy_channel(Job *job, Instance *source) {
-    if (source->object.size != sizeof(Instance) + 2 * sizeof(void *) ||
-        source->layout[1] != 0 || source->layout[2] != sizeof(void *))
-        FAIL("invalid channel layout");
-    Instance *copy = job_allocate(job, source->object.size, GC_INSTANCE);
-    copy->object.identity = source->object.identity;
-    copy->class_tag = source->class_tag;
-    copy->layout = source->layout;
-    for (size_t at = 0; at < 2 * sizeof(void *); at += sizeof(void *)) {
-        void *endpoint;
-        memcpy(&endpoint, source->data + at, sizeof endpoint);
-        void *local = (void *)(uintptr_t)copy_queue(job, endpoint);
-        memcpy(copy->data + at, &local, sizeof local);
-    }
-    return (uint64_t)(uintptr_t)copy;
-}
-
 int32_t csxx_channel_equal(void *a, void *b) {
     if (a == b) return 1;
     if (!a || !b) return 0;
@@ -108,7 +91,7 @@ static void channel_finish(ChannelWait *node, uint64_t result, int error) {
     }
     Job *job = node->job;
     job->channel_watch = NULL;
-    if (error && node->text) free((void *)(uintptr_t)node->bits);
+    if (error && node->text) free_queue_payload(node->bits, node->text);
     if (job->abandoned) {
         // No heap is attached to a promise before completion.
         free_job(job);
@@ -128,8 +111,7 @@ static void channel_finish(ChannelWait *node, uint64_t result, int error) {
         job->error = failure;
         job->tail = &text->object;
     } else if (job->result_ref) {
-        job->result = copy_string(job, (const Text *)(uintptr_t)result);
-        job->tail = job->objects;
+        job->result = copy_shared(job, (void *)(uintptr_t)result);
     } else {
         job->result = result;
     }
@@ -328,7 +310,7 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
     if ((unsigned)op >= CHANNEL_DONE || !q->channel) FAIL("invalid channel operation");
     CancelState *cancel = token ? checked_token(token)->state : NULL;
     Task *task = allocate(sizeof(Task), GC_TASK);
-    task->result_ref = op == CHANNEL_READ && text;
+    task->result_ref = op == CHANNEL_READ && text != 0;
     // Keep native text out of the managed task result until decoded.
     uint64_t received = 0;
     int owned_text = 0;
@@ -360,7 +342,7 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
             return NULL;
         } else {
             task->job = channel_park(q->channel, op, cancel, cancelled_tag, closed_tag,
-                                     bits, op == CHANNEL_WRITE && text, task->result_ref);
+                                     bits, op == CHANNEL_WRITE ? text : 0, task->result_ref);
             if (!q->capacity) {
                 if (op == CHANNEL_READ) channel_notify(&waiters[CHANNEL_WRITABLE], 1, CHANNEL_OK);
                 if (op == CHANNEL_WRITE) channel_notify(&waiters[CHANNEL_READABLE], 1, CHANNEL_OK);

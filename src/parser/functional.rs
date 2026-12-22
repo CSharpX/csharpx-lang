@@ -41,6 +41,7 @@ impl Reader<'_> {
             name: "Invoke".into(),
             instance: true,
             external: false,
+            ffi: None,
             access: Access::Public,
             type_params: vec![],
             rules: vec![],

@@ -21,6 +21,7 @@ fn implicit_ctor(class: &Class) -> Method {
         rules: vec![],
         instance: true,
         external: false,
+        ffi: None,
         dispatch: Dispatch::Normal,
         base_args: None,
         access: if class.abstract_class {

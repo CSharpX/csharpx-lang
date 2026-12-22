@@ -13,12 +13,12 @@ CSharpX is an experimental systems programming language with C# 14 syntax. Its R
 
 | Pillar | What CSharpX provides | Guides |
 | --- | --- | --- |
-| **Direct LLVM native pipeline** | Ahead-of-time compilation from `.csxx` to LLVM IR (`-O2` in Release) and standalone host binaries (`~50–150 KiB` stripped), plus content-addressed [incremental build caching](docs/incremental-builds.md) and DWARF line tables. | [Compiler design](docs/design.md) · [Codegen 0.32](docs/codegen32.md) · [Codegen 0.33](docs/codegen33.md) |
-| **Modern C# 14 subset** | Top-level programs, generic positional `record` classes and `record struct`s, `with` copies, nested property and positional patterns, constrained generic inference, closures, LINQ with single-pass array fusion, and `checked`/`unchecked` numerics. | [Language guide](docs/language.md) · [Compatibility](docs/compatibility.md) · [LINQ & delegates](docs/functions.md) |
+| **Direct LLVM & multi-target AOT** | Ahead-of-time compilation from `.csxx` to LLVM IR (`-O2` in Release), standalone host binaries (`~50–150 KiB` stripped), cross-compilation (`--target` across Linux/macOS/Windows x64 & ARM64, `wasm32`, WASI, iOS, Android), managed exception stack traces, and full DWARF / Windows CodeView PDB local-variable debug info. | [Compiler design](docs/design.md) · [Codegen 0.32](docs/codegen32.md) · [Codegen 0.33](docs/codegen33.md) |
+| **Modern C# 14 subset** | Top-level programs, `char`/`sbyte`/`short`/`ushort`/`decimal`, nullable value types `T?`, `struct` constructors & methods, generic positional `record` classes and `record struct`s, `HashSet<T>`, `StringBuilder`, `Regex`, `DateTimeOffset`/`TimeSpan`/`Guid`, `Environment`/`Process`, closures, and LINQ with single-pass array fusion. | [Language guide](docs/language.md) · [Compatibility](docs/compatibility.md) · [LINQ & delegates](docs/functions.md) |
 | **Zero-copy spans & parsing** | Scalar `Span<T>` and `ReadOnlySpan<T>` over arrays and bounded `stackalloc` frames, `Memory<byte>` and `MemoryPool<byte>.Shared`, inline UTF-8 integer `TryParse`, `BinaryPrimitives`, `IndexOfAnyInRange`, `XxHash32`, and guarded loop bounds-check elimination. | [Scalar spans](docs/byte-views.md) · [UTF-8 parsing](docs/utf8-parsing.md) · [Bounds checks](docs/bounds-checks.md) |
-| **Task-isolated GC & coroutines** | Private nonmoving mark-and-sweep heaps per thread with **no cross-thread stop-the-world root walk**, LLVM stackless `async`/`await` continuations, `Task.WhenAll`/`WhenAny`, `Channel<T>`, `BlockingCollection<T>`, `ConcurrentQueue<T>`, and `O(k log n)` timer cancellation. | [Memory & GC](docs/memory.md) · [Native tasks](docs/tasks.md) · [GC pause tuning](docs/gc-pause.md) |
+| **Task-isolated GC & coroutines** | Private nonmoving mark-and-sweep heaps per thread with **no cross-thread stop-the-world root walk**, static and instance `async`/`await` continuations, deep-immutable `record`/`T?` message passing across `Channel<T>`, `BlockingCollection<T>`, and `ConcurrentQueue<T>`, plus `O(k log n)` timer cancellation. | [Memory & GC](docs/memory.md) · [Native tasks](docs/tasks.md) · [GC pause tuning](docs/gc-pause.md) |
 | **Formal verification** | Opt-in `[Requires]`, `[Ensures]`, `[Invariant]`, and `[Decreases]` contracts verified by Z3, replayable Lean 4.24.0 proof certificates, LLVM IR call checks, closed Linux x86-64 ELF binary proofs, and 260+ machine-checked runtime/compiler theorems. | [Contract proofs](docs/proofs.md) · [Closed ELF proofs](docs/closed-programs.md) · [Formal models](formal/README.md) |
-| **Native services & C ABI** | Native HTTP/1.1 and OpenSSL 3 HTTPS listeners, Keep-Alive budgets, JWT and rate-limit middleware, SQLite WAL and async `libpq` PostgreSQL pools, plus `[DllImport("__Internal")]`, `csxx emit-header`, and `csxx abi` host struct layout checks. | [HTTP & HTTPS](docs/http-server.md) · [SQLite](docs/sqlite.md) · [PostgreSQL](docs/postgres.md) · [Native ABI](docs/native-abi.md) |
+| **Cloud-native web & C FFI 2.0** | `kqueue`/`epoll` HTTP/1.1 & OpenSSL 3 HTTPS reactor (`0.0.0.0` & IPv6, up to 65,536 slots, binary `RawBody`, Multipart uploads, SSE `HttpEventStream`, RFC 6455 `HttpWebSocket`), SQLite WAL & async `libpq` PostgreSQL, plus C FFI 2.0 (`IntPtr`/`void*`, struct-by-value ABI, `[UnmanagedCallersOnly]` callbacks, dynamic `dlopen`/`LoadLibraryW`, `Marshal`). | [HTTP & HTTPS](docs/http-server.md) · [SQLite](docs/sqlite.md) · [PostgreSQL](docs/postgres.md) · [Native ABI](docs/native-abi.md) |
 
 ---
 
@@ -94,6 +94,15 @@ Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and lin
 
 [Build from source](#build-from-source) on `main` to try the `0.34` development compiler and SDK. Public one-line installers above remain pinned to the verified `0.29.1` release until the next tagged release passes every host gate.
 
+### Production systems, web, FFI, and multi-target expansion in 0.34
+
+- **Managed stack traces & source debugging**: Exceptions carry full managed call chains (`Exception.StackTrace`, `Exception.ToString()`, and `CSXX_STACK_TRACE=1`) stitched across `async`/`await` worker hops, paired with full local-variable DWARF metadata (`.dSYM` on macOS) and Windows CodeView `.pdb` symbols in Debug builds.
+- **Everyday C# 14 & standard library**: Added nullable value types `T?`, 128-bit financial `decimal`, `char` / `sbyte` / `short` / `ushort`, `struct` constructors and methods, instance `async` methods, deep-immutable `record` message passing over `Channel<T>` and concurrent queues, plus [`HashSet<T>`, `StringBuilder`, `TimeSpan` / `DateTimeOffset` / `Guid`, `Regex`, `Environment`, and `Process`](docs/language.md).
+- **C FFI 2.0**: [`[DllImport]`, `NativeLibrary`, and `Marshal`](docs/native-abi.md) support `IntPtr` / `UIntPtr`, `void*` / `T*` pointers with `->`, target-aware struct-by-value C ABI lowering (AAPCS64, SysV x86-64, Win64, Wasm32), `[UnmanagedCallersOnly]` C callbacks with GC root bridging, and dynamic library loading (`dlopen` / `LoadLibraryW`).
+- **Cloud-Native Web Server 2.0**: [`HttpServer`](docs/http-server.md) binds explicit IPv4 (`0.0.0.0`) and IPv6 (`::`, `::1`) addresses on a `kqueue` / `epoll` reactor scaling up to `65,536` slots, adding binary `RawBody` / `CloseBytesAsync`, `ParseMultipart()`, automatic URL and typed query decoding, real-time SSE (`HttpEventStream`), and RFC 6455 WebSockets (`HttpWebSocket`).
+- **10-target cross-compilation & WebAssembly**: `csxx build --target <triple>` and `csxx emit-ir --target <triple>` target Linux, macOS, and Windows (`x86_64` and `aarch64`), freestanding `wasm32-unknown-unknown`, `wasm32-wasip1`, `aarch64-apple-ios`, and `aarch64-linux-android`.
+- **SemVer lockfiles & large-project LSP**: [`csxx restore`](docs/packages.md) resolves transitive SemVer ranges into deterministic `csxx.lock` manifests (`--locked` in CI), while the [VS Code extension and LSP server](editors/vscode/README.md) add debounced live type-checking, Find References, and cross-file Rename.
+
 ### Zero-copy spans, UTF-8 parsing, and Rust-parity throughput
 
 - **Scalar spans and binary primitives**: [`Span<T>` and `ReadOnlySpan<T>`](docs/byte-views.md) support eight scalar element types (`byte`, `bool`, `int`, `uint`, `long`, `ulong`, `float`, `double`), bounded `stackalloc`, [`IndexOfAnyInRange`, `XxHash32.HashToUInt32`](docs/byte-views.md#searching-and-parsing-byte-spans), and [`BinaryPrimitives.ReadUInt64LittleEndian`](docs/byte-views.md#reading-a-little-endian-word).
@@ -133,7 +142,7 @@ See the [contract proof guide](docs/proofs.md), [closed-program ELF proofs](docs
 ### Records, Roslyn compatibility, and runtime tuning
 
 - **Positional records & pattern matching**: Generic positional `record` classes and `readonly record struct`s support `with` expressions, delegating constructors, fields, custom value equality, deconstruction, and [nested JSON serialization](docs/json.md#positional-records).
-- **Differential Roslyn corpus**: The [316-case compatibility suite](tests/compatibility/README.md) checks matching runtime output and shared compiler rejections against Roslyn; see the [compatibility matrix](docs/compatibility.md) for exact C# 14 subset boundaries.
+- **Differential Roslyn corpus**: The [337-case compatibility suite](tests/compatibility/README.md) checks matching runtime output and shared compiler rejections against Roslyn; see the [compatibility matrix](docs/compatibility.md) for exact C# 14 subset boundaries.
 - **Runtime & service experiments**: [Per-heap GC pause feedback and worker array reuse](docs/gc-pause.md) and [StoreApi writer queue draining](docs/latency.md#testing-queue-draining-in-034) are opt-in policies backed by [Lean invariants](formal/README.md) and paired [arrival benchmarks](benchmarks/store-arrivals/README.md).
 
 ---
@@ -268,22 +277,22 @@ See [project conventions and native tests](docs/language.md#projects-and-tests) 
 | Command | Result |
 | --- | --- |
 | `csxx new [--lib] <directory>` | Create a console application or source library |
-| `csxx add <reference> [--project path] [--sha256 hash]` | Reference a local project or pin a `.csxxpkg` source package |
-| `csxx pack [path] --version x.y.z [--output dir]` | Package an independent source library with deterministic metadata |
-| `csxx restore [path]` | Fetch missing packages into the local cache and verify SHA-256 pins |
+| `csxx add <reference> [--project path] [--version range] [--registry url] [--sha256 hash]` | Reference a local project, `.csxxpkg` archive, HTTPS URL, or SemVer registry package |
+| `csxx pack [path] --version x.y.z [--output dir]` | Package a source library (including transitive `PackageReference` metadata) |
+| `csxx restore [path] [--locked] [--registry url]` | Resolve SemVer dependencies, write or verify `csxx.lock`, and verify SHA-256 pins |
 | `csxx symbols [path]` | Emit declarations and source locations as JSON for tooling |
 | `csxx check [path]` | Parse and type-check sources without invoking Clang |
 | `csxx prove [path] [--lean] [--whole] [--deny-overflow]` | Verify method contracts with Z3 and optional Lean 4 proof replay |
-| `csxx emit-ir [path]` | Print optimized-ready textual LLVM IR without debug metadata |
+| `csxx emit-ir [path] [--target triple]` | Print optimized-ready textual LLVM IR for the host or a cross-compilation target |
 | `csxx emit-header [path]` | Generate C11 prototypes for `[DllImport("__Internal")]` declarations |
 | `csxx abi [path] --struct <Name>` | Compare a struct's size, alignment, and field offsets between C and LLVM |
-| `csxx build [path] [--release] [--prove] [--print-path] [--json]` | Compile and link a native executable while retaining generated `.ll` IR |
+| `csxx build [path] [--release] [--target triple] [--emit-obj] [--prove] [--print-path] [--json]` | Compile and link a native executable, `.wasm` module, or relocatable target object |
 | `csxx run [path] [--release] [-- args...]` | Build (reusing the incremental cache), execute, and forward the exit status |
 | `csxx test [path] [--release]` | Build and run native test methods declared in the project |
 | `csxx fmt [path] [--check]` | Format project `.csxx` sources with `clang-format` or check formatting |
 | `csxx doctor [--json]` | Verify host compiler versions, headers, and native linking |
 
-A `path` argument accepts a single `.csxx` file, a `.csxxproj` file, or a directory containing one project (defaulting to the current directory). Debug builds emit `bin/Debug/<App>` and `obj/Debug/<App>.ll` (`-O0` with DWARF line info on Unix); `--release` emits `bin/Release/<App>` with Clang `-O2` and dead-code stripping. Set `CSXX_BUILD_TRACE=1` to inspect [incremental cache](docs/incremental-builds.md) hits on stderr, or pass `--no-cache` for a clean compile.
+A `path` argument accepts a single `.csxx` file, a `.csxxproj` file, or a directory containing one project (defaulting to the current directory). Debug builds emit `bin/Debug/<App>` and `obj/Debug/<App>.ll` (`-O0` with full local-variable DWARF symbols on Unix and CodeView `.pdb` symbols on Windows); `--release` emits `bin/Release/<App>` with Clang `-O2` and dead-code stripping. Set `CSXX_STACK_TRACE=1` to print unhandled managed stack traces on stderr, `CSXX_BUILD_TRACE=1` to inspect [incremental cache](docs/incremental-builds.md) hits, or pass `--no-cache` for a clean compile.
 
 ---
 

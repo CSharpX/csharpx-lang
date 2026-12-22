@@ -54,9 +54,20 @@ pub struct Runtime {
     pub tasks: bool,
     pub queue: bool,
     pub channels: bool,
+    #[serde(default)]
+    pub ffi: bool,
 }
 
+#[allow(dead_code)]
 fn runtime(native: bool, features: Runtime) -> Vec<u8> {
+    runtime_for_target(native, features, None)
+}
+
+fn runtime_for_target(
+    native: bool,
+    features: Runtime,
+    target: Option<crate::target::TargetSpec>,
+) -> Vec<u8> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = Vec::new();
     if native {
@@ -87,7 +98,18 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
     if features.postgres {
         runtime.extend_from_slice(b"#define CSXX_POSTGRES 1\n");
     }
+    if features.ffi {
+        runtime.extend_from_slice(b"#define CSXX_FFI 1\n");
+    }
+    if target.is_some_and(|t| t.is_wasm()) {
+        runtime.extend_from_slice(include_bytes!("../runtime/wasm.c"));
+        runtime.extend_from_slice(b"\n");
+    }
     runtime.extend_from_slice(include_bytes!("../runtime/csxx.c"));
+    if features.ffi {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/ffi.c"));
+    }
     if features.sqlite {
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/sqlite.c"));
@@ -153,6 +175,8 @@ fn runtime(native: bool, features: Runtime) -> Vec<u8> {
 pub struct BuildOptions {
     pub release: bool,
     pub reserve_stdout: bool,
+    pub target: Option<crate::target::TargetSpec>,
+    pub emit_obj: bool,
 }
 
 pub fn profile(release: bool) -> &'static str {
@@ -167,8 +191,38 @@ pub fn build(
     header: Option<&str>,
 ) -> Result<PathBuf> {
     let profile = profile(options.release);
-    let obj = project.directory.join("obj").join(profile);
-    let bin = project.directory.join("bin").join(profile);
+    let (obj, bin, name) = if let Some(spec) = options.target {
+        let out_name = if options.emit_obj {
+            format!("{}.{}", project.name, spec.obj_ext())
+        } else {
+            format!("{}{}", project.name, spec.exe_suffix())
+        };
+        (
+            project
+                .directory
+                .join("obj")
+                .join(spec.triple)
+                .join(profile),
+            project
+                .directory
+                .join("bin")
+                .join(spec.triple)
+                .join(profile),
+            out_name,
+        )
+    } else {
+        let out_name = if options.emit_obj {
+            let host = crate::target::TargetSpec::host();
+            format!("{}.{}", project.name, host.obj_ext())
+        } else {
+            format!("{}{}", project.name, env::consts::EXE_SUFFIX)
+        };
+        (
+            project.directory.join("obj").join(profile),
+            project.directory.join("bin").join(profile),
+            out_name,
+        )
+    };
     for dir in [&obj, &bin] {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -176,9 +230,8 @@ pub fn build(
     let mut ll = NamedTempFile::new_in(&obj)?;
     ll.write_all(ir.as_bytes())?;
     let work = tempdir_in(&bin)?;
-    let name = format!("{}{}", project.name, env::consts::EXE_SUFFIX);
     let executable = bin.join(&name);
-    let staged = work.path().join(name);
+    let staged = work.path().join(&name);
     // Keep the include directory private to this invocation. An unrelated
     // build must never race us to replace the prototypes used by Clang.
     let include = if let Some(text) = header {
@@ -197,7 +250,17 @@ pub fn build(
         features,
         include.as_ref().map(|dir| dir.path()),
     )?;
-    if linked && cfg!(target_os = "macos") && !options.release {
+    let is_windows = options.target.map_or(cfg!(windows), |t| t.is_windows());
+    let is_apple_host_macho =
+        cfg!(target_os = "macos") && options.target.is_none_or(|t| t.is_macos() || t.is_ios());
+    if linked && !options.emit_obj && is_windows && !options.release {
+        let pdb_name = format!("{}.pdb", project.name);
+        let staged_pdb = work.path().join(&pdb_name);
+        if staged_pdb.is_file() {
+            let _ = fs::rename(&staged_pdb, bin.join(pdb_name));
+        }
+    }
+    if linked && !options.emit_obj && is_apple_host_macho && !options.release {
         // Keep the line tables next to the final binary. Only replace files
         // emitted by dsymutil, even if the destination already exists.
         let bundle = format!("{}.dSYM", project.name);

@@ -137,9 +137,10 @@ impl Reader<'_> {
         };
         let format = match spec.as_bytes() {
             [b'G' | b'g'] => spec.to_owned(),
-            [b'D' | b'd' | b'X' | b'x' | b'N' | b'n', digits @ ..]
-                if digits.iter().all(u8::is_ascii_digit) =>
-            {
+            [
+                b'D' | b'd' | b'X' | b'x' | b'N' | b'n' | b'F' | b'f',
+                digits @ ..,
+            ] if digits.iter().all(u8::is_ascii_digit) => {
                 // Leading zeroes do not affect precision. Materialize at most
                 // three ASCII bytes and never parse an unbounded integer.
                 let precision = spec[1..].trim_start_matches('0');
@@ -223,6 +224,42 @@ impl Reader<'_> {
             qualifier: None,
             kind: E::String(value),
         })
+    }
+
+    pub(super) fn character_expression(&self, node: Node) -> Result<E> {
+        let children = parts(node);
+        let [open, content @ .., close] = children.as_slice() else {
+            return Err(self.unsupported(node));
+        };
+        if open.kind() != "'" || close.kind() != "'" {
+            return Err(self.unsupported(node));
+        }
+        let mut units = vec![];
+        for &part in content {
+            if part.kind() == "escape_sequence" {
+                self.escape(part, &mut units)?;
+                continue;
+            }
+            let s = self.text(part);
+            if part.kind() != "character_literal_content"
+                || s.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+            {
+                bail!(
+                    "{}: error CSXX1004: invalid character literal",
+                    self.loc(node)
+                );
+            }
+            units.extend(s.encode_utf16());
+        }
+        ensure!(
+            units.len() == 1,
+            "{}: error CSXX1004: character literal must represent a single UTF-16 code unit",
+            self.loc(node)
+        );
+        Ok(E::ScalarConstant(
+            crate::ast::Type::Char,
+            i64::from(units[0]),
+        ))
     }
 
     fn escape(&self, part: Node, units: &mut Vec<u16>) -> Result<()> {

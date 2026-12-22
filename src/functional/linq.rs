@@ -20,8 +20,12 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
         "FromArray"
     } else if matches!(parts(ty), Some((stdlib::LIST, _))) {
         "FromList"
+    } else if matches!(parts(ty), Some((stdlib::HASH_SET, _))) {
+        "FromSet"
     } else {
-        bail!("{at}: error CSXX2026: expected a vector, List<T> or IEnumerable<T> source")
+        bail!(
+            "{at}: error CSXX2026: expected a vector, List<T>, HashSet<T> or IEnumerable<T> source"
+        )
     };
     Ok(call(at, adapter, vec![item.clone()], vec![value]))
 }
@@ -30,7 +34,9 @@ pub(super) fn extension(ty: &Type, method: &str) -> bool {
     if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
         return false;
     }
-    if matches!(parts(ty), Some((stdlib::LIST, _))) && matches!(method, "ToArray" | "Contains") {
+    if matches!(parts(ty), Some((stdlib::LIST | stdlib::HASH_SET, _)))
+        && matches!(method, "ToArray" | "Contains")
+    {
         return false;
     }
     matches!(
@@ -89,6 +95,7 @@ pub(super) fn extension(ty: &Type, method: &str) -> bool {
             | "Contains"
             | "ToArray"
             | "ToList"
+            | "ToHashSet"
             | "First"
             | "Last"
             | "Single"
@@ -134,13 +141,18 @@ impl Context<'_> {
                 choose(b(), n("0"), n("1")),
                 choose(b(), negative(), n("0")),
             ),
-            Type::Byte
+            Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
             | Type::Int
             | Type::UInt
             | Type::Long
             | Type::ULong
             | Type::Float
             | Type::Double
+            | Type::Decimal
             | Type::Enum(_) => {
                 let high = choose(test(">", a(), b()), n("1"), n("0"));
                 let numeric = choose(test("<", a(), b()), negative(), high);
@@ -155,6 +167,14 @@ impl Context<'_> {
                 } else {
                     numeric
                 }
+            }
+            Type::Struct(name)
+                if matches!(
+                    name.as_str(),
+                    stdlib::TIME_SPAN | stdlib::DATE_TIME | stdlib::DATE_TIME_OFFSET | stdlib::GUID
+                ) =>
+            {
+                expr(at, E::Invoke(Box::new(a()), "CompareTo".into(), vec![b()]))
             }
             _ => bail!(
                 "{at}: error CSXX2026: expected a numeric, bool, enum or string ordering key, found '{ty}'"
@@ -855,6 +875,7 @@ impl Context<'_> {
             ("AsEnumerable" | "Reverse", []) => sequence(&item),
             ("ToArray", []) => Type::Array(Box::new(item)),
             ("ToList", []) => named(stdlib::LIST, vec![item]),
+            ("ToHashSet", []) => named(stdlib::HASH_SET, vec![item]),
             ("Chunk", [n]) => {
                 self.expr(n, Some(&Type::Int))?;
                 sequence(&Type::Array(Box::new(item)))
@@ -900,11 +921,14 @@ impl Context<'_> {
             }
             ("Sum" | "Average", []) => {
                 ensure!(
-                    matches!(item, Type::Int | Type::Long | Type::Float | Type::Double),
+                    matches!(
+                        item,
+                        Type::Int | Type::Long | Type::Float | Type::Double | Type::Decimal
+                    ),
                     "{at}: error CSXX2026: expected a numeric sequence"
                 );
                 params.clear();
-                if op == "Average" && item != Type::Float {
+                if op == "Average" && !matches!(item, Type::Float | Type::Decimal) {
                     Type::Double
                 } else {
                     item

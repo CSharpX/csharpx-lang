@@ -9,9 +9,37 @@ impl Context<'_> {
         if let Some(b) = self.vars.get(id) {
             return Some((b.value(at), b.ty.clone()));
         }
-        let this = self.vars.get(RECEIVER)?;
-        let ty = self.catalog.field(this.ty.as_ref()?, id)?;
-        Some((member(this.value(at), id), Some(ty)))
+        if let Some(this) = self.vars.get(RECEIVER)
+            && let Some(ty) = this.ty.as_ref().and_then(|t| self.catalog.field(t, id))
+        {
+            return Some((member(this.value(at), id), Some(ty)));
+        }
+        if !self.owner.is_empty() {
+            let owner_name =
+                crate::ast::struct_owner(self.owner).unwrap_or_else(|| self.owner.to_owned());
+            let owner_ty = named(
+                &owner_name,
+                self.type_params
+                    .iter()
+                    .take_while(|_| !owner_name.is_empty())
+                    .cloned()
+                    .map(Type::Struct)
+                    .collect(),
+            );
+            // Match exact class arity if the enclosing method also added method type params.
+            let arity = self.catalog.arity(&owner_name);
+            let owner_ty = match owner_ty {
+                Type::Generic(n, mut args) if args.len() > arity => {
+                    args.truncate(arity);
+                    named(&n, args)
+                }
+                other => other,
+            };
+            if let Some(ty) = self.catalog.static_property(&owner_ty, id) {
+                return Some((member(expr(at, E::TypeName(owner_ty)), id), Some(ty)));
+            }
+        }
+        None
     }
 
     pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
@@ -41,6 +69,7 @@ impl Context<'_> {
             return Ok(Some(actual));
         }
         let at = e.loc.clone();
+        let is_guard = matches!(e.kind, E::Guard(..));
         use Type::{Bool, Double, Float, Int, Long};
         let result = match &mut e.kind {
             E::Name(id) => {
@@ -71,6 +100,7 @@ impl Context<'_> {
             } else {
                 Double
             }),
+            E::Decimal(_) => Some(Type::Decimal),
             E::Bool(_) => Some(Bool),
             E::String(_) => Some(Type::String),
             E::Null => Some(Type::Null),
@@ -145,8 +175,15 @@ impl Context<'_> {
                 }
             }
             E::Member(obj, id) => {
+                let is_type = matches!(obj.kind, E::TypeName(_));
                 let owner = self.expr(obj, None)?;
-                owner.as_ref().and_then(|t| self.catalog.field(t, id))
+                if is_type {
+                    owner
+                        .as_ref()
+                        .and_then(|t| self.catalog.static_property(t, id))
+                } else {
+                    owner.as_ref().and_then(|t| self.catalog.field(t, id))
+                }
             }
             E::Assign(lhs, op, rhs) => {
                 self.check_write(lhs)?;
@@ -194,8 +231,19 @@ impl Context<'_> {
                         }
                     })
             }),
-            E::Capture(id, value) => {
-                let ty = self.expr(value, None)?;
+            E::Capture(target_ty, id, value) => {
+                let mut ty = self.expr(value, None)?;
+                if let Some(expected_ty) = target_ty.as_ref()
+                    && matches!(
+                        ty.as_ref().and_then(parts),
+                        Some((stdlib::NULLABLE, [inner])) if inner == expected_ty
+                    )
+                {
+                    let unwrapped = std::mem::replace(value.as_mut(), expr(&at, E::Null));
+                    **value = expr(&at, E::Member(Box::new(unwrapped), "Value".into()));
+                    ty = Some(expected_ty.clone());
+                    *target_ty = None;
+                }
                 let mut binding = Binding::plain(&at, id, ty);
                 // Allocate the usual shared or local cell on the successful
                 // edge only. Each iteration then owns its own capture.
@@ -222,7 +270,10 @@ impl Context<'_> {
                 Some(Bool)
             }
             E::Bind(id, init, body, _) | E::Guard(id, init, body) => {
-                let ty = self.expr(init, None)?;
+                let mut ty = self.expr(init, None)?;
+                if is_guard && let Some((stdlib::NULLABLE, [inner])) = ty.as_ref().and_then(parts) {
+                    ty = Some(inner.clone());
+                }
                 self.vars.insert(id.clone(), Binding::plain(&at, id, ty));
                 let result = self.expr(body, expected)?;
                 self.vars.remove(id);
@@ -232,7 +283,16 @@ impl Context<'_> {
                     let prefix = format!("{id}.");
                     self.vars.retain(|key, _| !key.starts_with(&prefix));
                 }
-                result
+                if is_guard
+                    && let Some(ref t) = result
+                    && *t != Type::Void
+                    && !self.catalog.reference(t)
+                    && !matches!(parts(t), Some((stdlib::NULLABLE, _)))
+                {
+                    Some(named(stdlib::NULLABLE, vec![t.clone()]))
+                } else {
+                    result
+                }
             }
             E::Unary(op, x) if matches!(op.as_str(), "checked" | "unchecked") => {
                 let saved = self.overflow.replace(op == "checked");
@@ -251,7 +311,7 @@ impl Context<'_> {
                     ("await", Some(Type::Task(t))) => Some(*t),
                     ("!", _) => Some(Bool),
                     ("-", Some(Type::UInt)) => Some(Long),
-                    ("+" | "-" | "~", Some(Type::Byte)) => Some(Int),
+                    ("+" | "-" | "~", Some(t)) if t.narrow_promoted() => Some(Int),
                     (_, other) => other,
                 }
             }
@@ -350,14 +410,57 @@ impl Context<'_> {
                     return Ok(None);
                 }
                 match (op.as_str(), &lhs, &rhs) {
+                    ("??", Some(left), Some(right))
+                        if matches!(parts(left), Some((stdlib::NULLABLE, _))) =>
+                    {
+                        let Some((_, [inner])) = parts(left) else {
+                            unreachable!()
+                        };
+                        if *right == Type::Null
+                            || matches!(parts(right), Some((stdlib::NULLABLE, _)))
+                        {
+                            common(lhs, rhs)
+                        } else {
+                            common(Some(inner.clone()), Some(right.clone()))
+                        }
+                    }
                     ("==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||", _, _) => Some(Bool),
                     ("+", Some(Type::String), _) | ("+", _, Some(Type::String)) => {
                         Some(Type::String)
                     }
-                    ("-", Some(Type::Enum(def)), _) if lhs == rhs => Some(def.underlying()),
+                    ("-" | "+", Some(Type::Enum(def)), _) if op == "-" && lhs == rhs => {
+                        Some(def.underlying())
+                    }
                     ("+" | "-", Some(Type::Enum(_)), _) => lhs,
                     ("+", _, Some(Type::Enum(_))) => rhs,
-                    (_, Some(Type::Byte), Some(Type::Byte)) => Some(Int),
+                    ("-", Some(Type::Struct(left)), Some(Type::Struct(right)))
+                        if left == right
+                            && matches!(
+                                left.as_str(),
+                                stdlib::DATE_TIME | stdlib::DATE_TIME_OFFSET
+                            ) =>
+                    {
+                        Some(Type::Struct(stdlib::TIME_SPAN.into()))
+                    }
+                    ("+" | "-", Some(Type::Struct(left)), Some(right))
+                        if matches!(left.as_str(), stdlib::INT_PTR | stdlib::UINT_PTR)
+                            && (right.integral() || right.is_native_int()) =>
+                    {
+                        lhs
+                    }
+                    ("+" | "-", Some(Type::Pointer(_)), Some(right)) if right.integral() => lhs,
+                    ("+" | "-", Some(Type::Struct(left)), Some(Type::Struct(right)))
+                        if right == stdlib::TIME_SPAN
+                            && matches!(
+                                left.as_str(),
+                                stdlib::TIME_SPAN | stdlib::DATE_TIME | stdlib::DATE_TIME_OFFSET
+                            ) =>
+                    {
+                        lhs
+                    }
+                    (_, Some(l), Some(r)) if l.narrow_promoted() && r.narrow_promoted() => {
+                        Some(Int)
+                    }
                     _ => common(lhs, rhs),
                 }
             }
@@ -748,6 +851,14 @@ impl Context<'_> {
             id = method.clone();
             owner = field;
         }
+        if parts(&owner).is_some_and(|(id, _)| id == stdlib::MARSHAL)
+            && obj.is_none()
+            && method == "GetFunctionPointer"
+            && explicit.is_empty()
+        {
+            e.kind = E::Call(format!("{}.{method}", stdlib::MARSHAL), args);
+            return Ok(Some(Type::Struct(stdlib::INT_PTR.into())));
+        }
         if parts(&owner).is_some_and(|(id, _)| id == stdlib::LINQ)
             && obj.is_none()
             && let Some((value, ty)) = self.static_query(&at, &method, &mut args, &explicit)?
@@ -909,16 +1020,53 @@ fn builtin_result(owner: &Type, name: &str) -> Option<Type> {
         ) if matches!(n.as_str(), "File" | "System.IO.File") => Some(Task(Box::new(Void))),
         (Struct(n), "Sleep") if n == stdlib::THREAD => Some(Void),
         (Struct(n), "Write" | "WriteLine") if n.ends_with("Console") => Some(Void),
+        (Type::String, "ToCharArray") => Some(Array(Box::new(Type::Char))),
+        (
+            Struct(n),
+            "IsDigit" | "IsLetter" | "IsLetterOrDigit" | "IsWhiteSpace" | "IsUpper" | "IsLower",
+        ) if matches!(n.as_str(), "char" | "Char" | "System.Char") => Some(Bool),
+        (Struct(n), "ToUpper" | "ToLower" | "ToUpperInvariant" | "ToLowerInvariant")
+            if matches!(n.as_str(), "char" | "Char" | "System.Char") =>
+        {
+            Some(Type::Char)
+        }
         (Struct(n), "Parse") => match n.as_str() {
+            "bool" | "System.Boolean" => Some(Bool),
+            "char" | "System.Char" => Some(Type::Char),
+            "sbyte" | "System.SByte" => Some(Type::SByte),
             "byte" | "System.Byte" => Some(Byte),
+            "short" | "System.Int16" => Some(Type::Short),
+            "ushort" | "System.UInt16" => Some(Type::UShort),
             "int" | "System.Int32" => Some(Int),
             "long" | "System.Int64" => Some(Long),
             "uint" | "System.UInt32" => Some(UInt),
             "ulong" | "System.UInt64" => Some(ULong),
-            "float" => Some(Float),
-            "double" => Some(Double),
+            "float" | "System.Single" => Some(Float),
+            "double" | "System.Double" => Some(Double),
+            "decimal" | "System.Decimal" => Some(Type::Decimal),
             _ => None,
         },
+        (Struct(n), "TryParse")
+            if Type::scalar_alias(n).is_some()
+                || matches!(
+                    n.as_str(),
+                    "Boolean"
+                        | "Char"
+                        | "SByte"
+                        | "Byte"
+                        | "Int16"
+                        | "UInt16"
+                        | "Int32"
+                        | "UInt32"
+                        | "Int64"
+                        | "UInt64"
+                        | "Single"
+                        | "Double"
+                        | "Decimal"
+                ) =>
+        {
+            Some(Bool)
+        }
         (Enum(_), "HasFlag") => Some(Bool),
         (_, "ToString") => Some(String),
         (_, "GetLength") => Some(Int),

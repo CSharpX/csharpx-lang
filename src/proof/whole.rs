@@ -52,7 +52,10 @@ pub(super) fn check_declarations(files: &[ast::File]) -> Result<Vec<(String, ast
 fn ty(t: &Type) -> Result<&'static str> {
     Ok(match t {
         Type::Bool => ".boolean",
+        Type::SByte => ".i8",
         Type::Byte => ".u8",
+        Type::Short => ".i16",
+        Type::UShort | Type::Char => ".u16",
         Type::Int => ".i32",
         Type::UInt => ".u32",
         Type::Long => ".i64",

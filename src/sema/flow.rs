@@ -327,7 +327,7 @@ impl Flow<'_> {
 
     fn value(&self, expr: &Expr, state: &mut State) -> Result<()> {
         match &expr.kind {
-            E::Const(_) | E::Float(_) | E::Null | E::String(_) => {}
+            E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_) => {}
             E::Load(slot) | E::Address(slot) => self.read(*slot, state)?,
             E::Assign {
                 target, op, value, ..

@@ -52,9 +52,22 @@ The project manifest carries the exact pin, including the name, version, source 
 
 Local paths passed to `add` are relative to the current working directory. Stored paths are relative to the declaring project. The cache lives in `obj/packages/<sha256>`. Each load verifies the archive, metadata and extracted source bytes. To recover from a modified cache, move the affected digest directory aside and run `csxx restore`. Restore refuses a changed download. Extra files in the cache are ignored. Packages shared by multiple projects are compiled once. Conflicting pins for the same package name are errors.
 
+## SemVer registry resolution and `csxx.lock`
+
+In addition to direct `.csxxpkg` file and HTTPS pins, CSharpX supports transitive SemVer dependency resolution, central registry indices (`index.json` via `--registry <path-or-url>` or `CSXX_REGISTRY`), and deterministic `csxx.lock` lockfiles:
+
+```sh
+csxx add Demo.Core --version "^1.2.0" --registry ./registry/index.json --project App
+csxx restore App --registry ./registry/index.json
+csxx restore App --locked
+```
+
+- **SemVer ranges**: `PackageReference` accepts exact versions (`1.2.3`) as well as caret (`^1.2.0`), tilde (`~1.2.0`), wildcard (`1.*`), and comparator ranges (`>=1.0.0 <2.0.0`).
+- **Deterministic DAG solver & `csxx.lock`**: `csxx restore` resolves transitive package dependencies (recorded in Format 2 `.csxxpkg` archives when packing libraries with `PackageReference` items), unifies diamond dependencies to the highest compatible version via backtracking, verifies every archive SHA-256 digest, and writes a topologically ordered `csxx.lock`.
+- **CI lock enforcement**: Passing `--locked` to `csxx restore` fails immediately if `csxx.lock` is missing or out of sync with `.csxxproj`, without mutating the lockfile.
+
 ## Format and limits
 
-- Format 1 is UTF-8 JSON with `format`, `name`, `version` and an ordered `sources` array of `path` and `source` pairs. The encoder uses deterministic path order and preserves the source text, including line endings.
-- Package names use ASCII letters, digits, periods, underscores and hyphens. Use an exact semantic version such as `1.2.0` or `1.2.0-alpha.1`.
-- The preview accepts standalone library projects with 1–512 portable `.csxx` paths and at most 8 MiB of encoded JSON. It rejects absolute or parent paths, case collisions and platform device names.
-- Package archives cannot include project dependencies or native source files. Use `ProjectReference` for local multi-project development. There is no central registry, version-range resolver or automatic update service in this preview.
+- Format 1 and Format 2 are deterministic UTF-8 JSON archives with `format`, `name`, `version`, optional `dependencies` (`name` and `version` range pairs), and an ordered `sources` array of `path` and `source` pairs.
+- Package names use ASCII letters, digits, periods, underscores and hyphens.
+- Library packages accept 1–512 portable `.csxx` paths and at most 8 MiB of encoded JSON, rejecting absolute or parent paths, case collisions, and platform device names.

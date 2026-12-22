@@ -11,6 +11,15 @@ fn collection_type<'a>(loc: &Loc, ty: &'a Type) -> Result<&'a str> {
     bail!("{loc}: error CSXX2010: '{ty}' is not an indexable collection")
 }
 
+fn indexable_type<'a>(loc: &Loc, ty: &'a Type) -> Result<&'a str> {
+    if let Type::Class(name) = ty
+        && stdlib::indexable_collection(name)
+    {
+        return Ok(name);
+    }
+    bail!("{loc}: error CSXX2010: '{ty}' is not an indexable collection")
+}
+
 impl<'a> Checker<'a> {
     pub(super) fn queue_operation(
         &mut self,
@@ -101,7 +110,10 @@ impl<'a> Checker<'a> {
             // Specialized at the closed key type. For these scalar types
             // equality costs one comparison and cannot call user code.
             ("DirectKey", [key]) => {
-                let direct = matches!(key.ty, Bool | Byte | Int | UInt | Long | ULong);
+                let direct = matches!(
+                    key.ty,
+                    Bool | Char | SByte | Byte | Short | UShort | Int | UInt | Long | ULong
+                );
                 return Ok(constant(Bool, i64::from(direct)));
             }
             ("Hash", [_]) => (Builtin::Hash, Int),
@@ -139,6 +151,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn item(&self, loc: &Loc, receiver: Expr, index: Expr) -> Result<Expr> {
+        let _ = indexable_type(loc, &receiver.ty)?;
         let (get, method) = self.hook(loc, &receiver.ty, "GetItem")?;
         let (set, _) = self.hook(loc, &receiver.ty, "SetItem")?;
         let index = self.convert(loc, index, method.params[0].1.clone())?;

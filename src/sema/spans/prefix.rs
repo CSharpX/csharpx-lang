@@ -145,10 +145,12 @@ pub(in crate::sema) fn outline(
             .as_ref()
             .map(|(name, loc)| (format!("{name}.#beforeAwait"), loc.clone())),
         external: None,
+        ffi: None,
         separate_frame: true,
         ret: Void,
         param_count,
         locals,
+        local_names: vec![],
         body: prefix,
     }))
 }

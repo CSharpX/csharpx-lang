@@ -7,6 +7,7 @@ use tree_sitter::Node;
 #[derive(Default)]
 struct Modifiers {
     is_async: bool,
+    is_unsafe: bool,
     access: Access,
     is_static: bool,
     abstract_class: bool,
@@ -21,6 +22,7 @@ pub(super) struct TypeHeader<'t> {
     pub(super) name: String,
     pub(super) type_params: Vec<String>,
     pub(super) body: Node<'t>,
+    pub(super) readonly: bool,
     static_class: bool,
     abstract_class: bool,
     sealed: bool,
@@ -57,13 +59,29 @@ impl Reader<'_> {
             match word {
                 "static"
                     if !flags.is_static
-                        && matches!(kind, "class_declaration" | "method_declaration") =>
+                        && matches!(
+                            kind,
+                            "class_declaration" | "method_declaration" | "property_declaration"
+                        ) =>
                 {
                     flags.is_static = true
                 }
                 "async" if kind == "method_declaration" && !flags.is_async => flags.is_async = true,
                 "extern" if kind == "method_declaration" && !flags.external => {
                     flags.external = true
+                }
+                "unsafe"
+                    if !flags.is_unsafe
+                        && matches!(
+                            kind,
+                            "class_declaration"
+                                | "struct_declaration"
+                                | "method_declaration"
+                                | "constructor_declaration"
+                                | "field_declaration"
+                        ) =>
+                {
+                    flags.is_unsafe = true
                 }
                 "abstract" if kind == "class_declaration" && !flags.abstract_class => {
                     flags.abstract_class = true
@@ -86,8 +104,10 @@ impl Reader<'_> {
                     }
                 }
                 "readonly"
-                    if matches!(kind, "field_declaration" | "record_declaration")
-                        && !flags.readonly =>
+                    if matches!(
+                        kind,
+                        "field_declaration" | "record_declaration" | "struct_declaration"
+                    ) && !flags.readonly =>
                 {
                     flags.readonly = true
                 }
@@ -296,6 +316,7 @@ impl Reader<'_> {
             name: self.type_name(*id)?,
             type_params,
             body: *body,
+            readonly: flags.readonly,
             static_class: flags.is_static,
             abstract_class: flags.abstract_class,
             sealed: flags.sealed,
@@ -321,6 +342,7 @@ impl Reader<'_> {
         let TypeHeader {
             name,
             type_params,
+            readonly: _,
             static_class,
             abstract_class,
             sealed,
@@ -335,10 +357,16 @@ impl Reader<'_> {
                 "method_declaration" if interface => methods.push(self.interface_method(member)?),
                 _ if interface => return Err(self.unsupported(member)),
                 "method_declaration" | "constructor_declaration" => {
-                    methods.push(self.method(member, &name, using_interop, false)?);
+                    methods.push(self.method(member, &name, using_interop, false, false)?);
                 }
                 "field_declaration" => self.class_fields(member, &mut fields, None)?,
-                "property_declaration" => fields.push(self.property(member)?),
+                "property_declaration" => {
+                    if self.is_computed_property(member) {
+                        self.computed_property(member, &mut methods, true)?;
+                    } else {
+                        fields.push(self.property(member)?);
+                    }
+                }
                 _ => return Err(self.unsupported(member)),
             }
         }
@@ -418,7 +446,7 @@ impl Reader<'_> {
                     "method_declaration" | "constructor_declaration" => {
                         members
                             .methods
-                            .push(self.method(member, &name, false, true)?);
+                            .push(self.method(member, &name, false, true, false)?);
                     }
                     "field_declaration" => self.class_fields(
                         member,
@@ -468,6 +496,7 @@ impl Reader<'_> {
             file.structs.push(Struct {
                 loc,
                 name,
+                readonly: flags.readonly,
                 stored_fields,
                 record: Some(if flags.readonly {
                     RecordStruct::ReadOnly
@@ -495,7 +524,190 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn record_getter(&self, node: Node) -> Result<Method> {
+    pub(super) fn is_computed_property(&self, node: Node) -> bool {
+        named(node).any(|n| n.kind() == "arrow_expression_clause")
+            || named(node)
+                .find(|n| n.kind() == "accessor_list")
+                .is_some_and(|list| {
+                    named(list).any(|acc| {
+                        named(acc).any(|c| matches!(c.kind(), "block" | "arrow_expression_clause"))
+                    })
+                })
+    }
+
+    pub(super) fn computed_property(
+        &self,
+        node: Node,
+        methods: &mut Vec<Method>,
+        allow_setter: bool,
+    ) -> Result<()> {
+        let children = parts(node);
+        let (flags, decl) = self.modifiers(node, &children)?;
+        let [ty, id, body @ ..] = decl else {
+            return Err(self.unsupported(node));
+        };
+        ensure!(
+            !flags.required,
+            "{}: error CSXX2017: a computed property cannot be required",
+            self.loc(*id)
+        );
+        let prop_loc = self.loc(*id);
+        let prop_name = self.ident(*id)?;
+        let prop_ty = self.ty(*ty, false)?;
+        let instance = !flags.is_static;
+        match body {
+            [arrow, semi] if arrow.kind() == "arrow_expression_clause" && semi.kind() == ";" => {
+                let [_, value] = parts(*arrow)[..] else {
+                    return Err(self.unsupported(*arrow));
+                };
+                let body = Stmt {
+                    loc: self.loc(value),
+                    kind: if value.kind() == "throw_expression" {
+                        self.throw_stmt(value)?
+                    } else {
+                        StmtKind::Return(Some(self.expr(value)?))
+                    },
+                };
+                methods.push(Method {
+                    contracts: vec![],
+                    loc: prop_loc,
+                    name: getter_name(&prop_name),
+                    instance,
+                    external: false,
+                    ffi: None,
+                    is_async: false,
+                    access: flags.access,
+                    dispatch: Dispatch::Normal,
+                    base_args: None,
+                    type_params: vec![],
+                    rules: vec![],
+                    ret: prop_ty,
+                    params: vec![],
+                    body,
+                });
+            }
+            [list] if list.kind() == "accessor_list" => {
+                let mut saw_get = false;
+                let mut saw_set = false;
+                for accessor in named(*list) {
+                    let acc_parts = parts(accessor);
+                    let (acc_access, rest) = match acc_parts.as_slice() {
+                        [mod_node, rest @ ..] if mod_node.kind() == "modifier" => {
+                            let narrowed = match (self.text(*mod_node), flags.access) {
+                                ("private", a) if a != Access::Private => Access::Private,
+                                ("protected", Access::Public) => Access::Protected,
+                                ("internal", Access::Public) => Access::Internal,
+                                _ => return Err(self.unsupported(accessor)),
+                            };
+                            (narrowed, rest)
+                        }
+                        rest => (flags.access, rest),
+                    };
+                    let [kw, acc_body @ ..] = rest else {
+                        return Err(self.unsupported(accessor));
+                    };
+                    match kw.kind() {
+                        "get" if !saw_get => {
+                            saw_get = true;
+                            let stmt = match acc_body {
+                                [block] if block.kind() == "block" => self.stmt(*block)?,
+                                [arrow, semi]
+                                    if arrow.kind() == "arrow_expression_clause"
+                                        && semi.kind() == ";" =>
+                                {
+                                    let [_, value] = parts(*arrow)[..] else {
+                                        return Err(self.unsupported(*arrow));
+                                    };
+                                    Stmt {
+                                        loc: self.loc(value),
+                                        kind: if value.kind() == "throw_expression" {
+                                            self.throw_stmt(value)?
+                                        } else {
+                                            StmtKind::Return(Some(self.expr(value)?))
+                                        },
+                                    }
+                                }
+                                _ => bail!(
+                                    "{}: error CSXX1002: a computed property requires a getter body",
+                                    self.loc(accessor)
+                                ),
+                            };
+                            methods.push(Method {
+                                contracts: vec![],
+                                loc: prop_loc.clone(),
+                                name: getter_name(&prop_name),
+                                instance,
+                                external: false,
+                                ffi: None,
+                                is_async: false,
+                                access: acc_access,
+                                dispatch: Dispatch::Normal,
+                                base_args: None,
+                                type_params: vec![],
+                                rules: vec![],
+                                ret: prop_ty.clone(),
+                                params: vec![],
+                                body: stmt,
+                            });
+                        }
+                        "set" if allow_setter && !saw_set => {
+                            saw_set = true;
+                            let stmt = match acc_body {
+                                [block] if block.kind() == "block" => self.stmt(*block)?,
+                                [arrow, semi]
+                                    if arrow.kind() == "arrow_expression_clause"
+                                        && semi.kind() == ";" =>
+                                {
+                                    let [_, value] = parts(*arrow)[..] else {
+                                        return Err(self.unsupported(*arrow));
+                                    };
+                                    Stmt {
+                                        loc: self.loc(value),
+                                        kind: if value.kind() == "throw_expression" {
+                                            self.throw_stmt(value)?
+                                        } else {
+                                            StmtKind::Expr(self.statement_expr(value)?)
+                                        },
+                                    }
+                                }
+                                _ => bail!(
+                                    "{}: error CSXX1002: a computed property setter requires a body",
+                                    self.loc(accessor)
+                                ),
+                            };
+                            methods.push(Method {
+                                contracts: vec![],
+                                loc: self.loc(*kw),
+                                name: crate::ast::setter_name(&prop_name),
+                                instance,
+                                external: false,
+                                ffi: None,
+                                is_async: false,
+                                access: acc_access,
+                                dispatch: Dispatch::Normal,
+                                base_args: None,
+                                type_params: vec![],
+                                rules: vec![],
+                                ret: Type::Void,
+                                params: vec![(self.loc(*kw), prop_ty.clone(), "value".into())],
+                                body: stmt,
+                            });
+                        }
+                        _ => return Err(self.unsupported(accessor)),
+                    }
+                }
+                ensure!(
+                    saw_get,
+                    "{}: error CSXX1002: a property requires a getter",
+                    prop_loc
+                );
+            }
+            _ => return Err(self.unsupported(node)),
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_getter(&self, node: Node) -> Result<Method> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
         let [ty, id, body @ ..] = decl else {
@@ -547,8 +759,9 @@ impl Reader<'_> {
             contracts: vec![],
             loc: self.loc(*id),
             name: getter_name(&self.ident(*id)?),
-            instance: true,
+            instance: !flags.is_static,
             external: false,
+            ffi: None,
             is_async: false,
             access: flags.access,
             dispatch: Dispatch::Normal,
@@ -561,7 +774,7 @@ impl Reader<'_> {
         })
     }
 
-    fn class_fields(
+    pub(super) fn class_fields(
         &self,
         node: Node,
         fields: &mut Vec<ClassField>,
@@ -575,7 +788,7 @@ impl Reader<'_> {
         if decl.kind() != "variable_declaration" || semi.kind() != ";" {
             return Err(self.unsupported(node));
         }
-        let ty = self.ty(self.field(*decl, "type")?, false)?;
+        let ty = self.ty_or_ptr(self.field(*decl, "type")?, false)?;
         for field in named(*decl).skip(1) {
             let (id, name) = match (parts(field).as_slice(), initializers.as_deref_mut()) {
                 ([id], _) => (*id, self.ident(*id)?),
@@ -599,12 +812,17 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn property(&self, node: Node) -> Result<ClassField> {
+    pub(super) fn property(&self, node: Node) -> Result<ClassField> {
         let children = parts(node);
         let (flags, decl) = self.modifiers(node, &children)?;
         let [ty, id, accessors] = decl else {
             return Err(self.unsupported(node));
         };
+        ensure!(
+            !flags.is_static,
+            "{}: error CSXX1002: static auto-properties are not supported; use a computed static property",
+            self.loc(*id)
+        );
         if accessors.kind() != "accessor_list" {
             return Err(self.unsupported(node));
         }
@@ -647,33 +865,128 @@ impl Reader<'_> {
         })
     }
 
-    fn dll_import(&self, list: Node, using_interop: bool) -> Result<()> {
+    fn string_arg(&self, node: Node) -> Result<String> {
+        match self.expr(node)?.kind {
+            ExprKind::String(s) => Ok(s),
+            _ => bail!(
+                "{}: error CSXX1002: expected a constant string literal in attribute",
+                self.loc(node)
+            ),
+        }
+    }
+
+    fn named_attr_arg<'t>(&self, arg: Node<'t>) -> Result<Option<(String, Node<'t>)>> {
+        match parts(arg).as_slice() {
+            [ne, val] if ne.kind() == "name_equals" => match parts(*ne).as_slice() {
+                [id, eq] if eq.kind() == "=" => Ok(Some((self.ident(*id)?, *val))),
+                _ => Err(self.unsupported(*ne)),
+            },
+            [id, eq, val] if eq.kind() == "=" => Ok(Some((self.ident(*id)?, *val))),
+            [_] => Ok(None),
+            _ => Err(self.unsupported(arg)),
+        }
+    }
+
+    fn ffi_attribute(&self, list: Node, using_interop: bool) -> Result<FfiAttr> {
         let attr = match parts(list).as_slice() {
             [_, attr, _] if attr.kind() == "attribute" => *attr,
             _ => return Err(self.unsupported(list)),
         };
         let items = parts(attr);
-        let [name, args] = items.as_slice() else {
-            return Err(self.unsupported(attr));
+        let (name, args) = match items.as_slice() {
+            [name] => (*name, None),
+            [name, args] if args.kind() == "attribute_argument_list" => (*name, Some(*args)),
+            _ => return Err(self.unsupported(attr)),
         };
-        match self.callee(*name)?.as_str() {
-            "System.Runtime.InteropServices.DllImport" => {}
-            "DllImport" if using_interop => {}
-            "DllImport" => bail!(
+        let is_import = match self.callee(name)?.as_str() {
+            "System.Runtime.InteropServices.DllImport"
+            | "System.Runtime.InteropServices.DllImportAttribute" => true,
+            "DllImport" | "DllImportAttribute" if using_interop => true,
+            "DllImport" | "DllImportAttribute" => bail!(
                 "{}: error CSXX1003: DllImport requires 'using System.Runtime.InteropServices;'",
-                self.loc(*name)
+                self.loc(name)
+            ),
+            "System.Runtime.InteropServices.UnmanagedCallersOnly"
+            | "System.Runtime.InteropServices.UnmanagedCallersOnlyAttribute" => false,
+            "UnmanagedCallersOnly" | "UnmanagedCallersOnlyAttribute" if using_interop => false,
+            "UnmanagedCallersOnly" | "UnmanagedCallersOnlyAttribute" => bail!(
+                "{}: error CSXX1003: UnmanagedCallersOnly requires 'using System.Runtime.InteropServices;'",
+                self.loc(name)
             ),
             _ => return Err(self.unsupported(attr)),
+        };
+        if is_import {
+            let Some(args) = args else {
+                return Err(self.unsupported(attr));
+            };
+            let arg_nodes: Vec<_> = named(args).collect();
+            ensure!(
+                (1..=2).contains(&arg_nodes.len()),
+                "{}: error CSXX1002: DllImport expects a library name and optional EntryPoint",
+                self.loc(args)
+            );
+            ensure!(
+                self.named_attr_arg(arg_nodes[0])?.is_none(),
+                "{}: error CSXX1002: the first DllImport argument must be the library name",
+                self.loc(arg_nodes[0])
+            );
+            let library = self.string_arg(self.only_child(arg_nodes[0])?)?;
+            ensure!(
+                !library.is_empty(),
+                "{}: error CSXX1002: DllImport library name cannot be empty",
+                self.loc(arg_nodes[0])
+            );
+            let mut entry_point = None;
+            if let Some(&second) = arg_nodes.get(1) {
+                let Some((key, val)) = self.named_attr_arg(second)? else {
+                    return Err(self.unsupported(second));
+                };
+                ensure!(
+                    key == "EntryPoint",
+                    "{}: error CSXX1002: unsupported DllImport argument '{key}'",
+                    self.loc(second)
+                );
+                let sym = self.string_arg(val)?;
+                ensure!(
+                    !sym.is_empty(),
+                    "{}: error CSXX1002: DllImport EntryPoint cannot be empty",
+                    self.loc(second)
+                );
+                entry_point = Some(sym);
+            }
+            Ok(FfiAttr::Import {
+                library,
+                entry_point,
+            })
+        } else {
+            let mut entry_point = None;
+            if let Some(args) = args {
+                let arg_nodes: Vec<_> = named(args).collect();
+                ensure!(
+                    arg_nodes.len() <= 1,
+                    "{}: error CSXX1002: UnmanagedCallersOnly supports at most EntryPoint",
+                    self.loc(args)
+                );
+                if let Some(&first) = arg_nodes.first() {
+                    let Some((key, val)) = self.named_attr_arg(first)? else {
+                        return Err(self.unsupported(first));
+                    };
+                    ensure!(
+                        key == "EntryPoint",
+                        "{}: error CSXX1002: unsupported UnmanagedCallersOnly argument '{key}'",
+                        self.loc(first)
+                    );
+                    let sym = self.string_arg(val)?;
+                    ensure!(
+                        !sym.is_empty(),
+                        "{}: error CSXX1002: UnmanagedCallersOnly EntryPoint cannot be empty",
+                        self.loc(first)
+                    );
+                    entry_point = Some(sym);
+                }
+            }
+            Ok(FfiAttr::Export { entry_point })
         }
-        if let [_, arg, _] = parts(*args).as_slice()
-            && self.text(self.only_child(*arg)?) == r#""__Internal""#
-        {
-            return Ok(());
-        }
-        bail!(
-            r#"{}: error CSXX1002: only [DllImport("__Internal")] is supported"#,
-            self.loc(*args)
-        )
     }
 
     pub(super) fn parameters(&self, list: Node) -> Result<Vec<(Loc, Type, String)>> {
@@ -683,9 +996,11 @@ impl Reader<'_> {
         let mut params = vec![];
         for p in named(list) {
             match parts(p).as_slice() {
-                [ty, id] if p.kind() == "parameter" => {
-                    params.push((self.loc(*id), self.ty(*ty, false)?, self.local_name(*id)?))
-                }
+                [ty, id] if p.kind() == "parameter" => params.push((
+                    self.loc(*id),
+                    self.ty_or_ptr(*ty, false)?,
+                    self.local_name(*id)?,
+                )),
                 [modifier, ty, id]
                     if p.kind() == "parameter"
                         && modifier.kind() == "modifier"
@@ -744,6 +1059,7 @@ impl Reader<'_> {
             type_params,
             instance: true,
             external: false,
+            ffi: None,
             access: Access::Public,
             ret: self.ty(*ty, true)?,
             params: self.parameters(*list)?,
@@ -754,44 +1070,61 @@ impl Reader<'_> {
         })
     }
 
-    fn method(&self, node: Node, class: &str, using_interop: bool, record: bool) -> Result<Method> {
+    pub(super) fn method(
+        &self,
+        node: Node,
+        class: &str,
+        using_interop: bool,
+        record: bool,
+        in_struct: bool,
+    ) -> Result<Method> {
         let constructor = node.kind() == "constructor_declaration";
         let children = parts(node);
         let count = children.partition_point(|n| n.kind() == "attribute_list");
         let (attributes, declaration) = children.split_at(count);
         let mut contracts = vec![];
-        let mut import = false;
+        let mut ffi = None;
         for &list in attributes {
             if self.has_contract(list) {
                 self.contracts(list, &mut contracts)?;
             } else if !constructor && attributes.len() == 1 {
-                self.dll_import(list, using_interop)?;
-                import = true;
+                ffi = Some(self.ffi_attribute(list, using_interop)?);
             } else {
                 return Err(self.unsupported(list));
             }
         }
         let (flags, decl) = self.modifiers(node, declaration)?;
         let external = flags.external;
+        let is_import = matches!(ffi, Some(FfiAttr::Import { .. }));
+        let is_export = matches!(ffi, Some(FfiAttr::Export { .. }));
         ensure!(
-            !flags.is_async || (flags.is_static && !external && flags.dispatch == Dispatch::Normal),
-            "{}: error CSXX2024: async requires a static method with a body",
+            !flags.is_async || (!external && !is_export && flags.dispatch == Dispatch::Normal),
+            "{}: error CSXX2024: async requires a non-virtual method with a body",
             self.loc(node)
         );
-        if external != import || external && !flags.is_static {
+        if external != is_import || (external && !flags.is_static) {
             bail!(
-                r#"{}: error CSXX1003: use [DllImport("__Internal")] together with static extern"#,
+                "{}: error CSXX1003: use [DllImport(...)] together with static extern",
+                self.loc(node)
+            );
+        }
+        if is_export && (!flags.is_static || flags.dispatch != Dispatch::Normal) {
+            bail!(
+                "{}: error CSXX1003: [UnmanagedCallersOnly] requires a non-virtual static method with a body",
                 self.loc(node)
             );
         }
         let (ret, id, tail) = match (constructor, decl) {
             (true, [id, tail @ ..]) => (Type::Void, id, tail),
-            (false, [ty, id, tail @ ..]) => (self.ty(*ty, true)?, id, tail),
+            (false, [ty, id, tail @ ..]) => (self.ty_or_ptr(*ty, true)?, id, tail),
             _ => return Err(self.unsupported(node)),
         };
         let (type_params, tail) = match tail {
             [list, rest @ ..]
-                if !constructor && !external && list.kind() == "type_parameter_list" =>
+                if !constructor
+                    && !external
+                    && !is_export
+                    && list.kind() == "type_parameter_list" =>
             {
                 (self.type_params(*list)?, rest)
             }
@@ -815,14 +1148,19 @@ impl Reader<'_> {
                 let [colon, base, args] = parts(*init)[..] else {
                     return Err(self.unsupported(*init));
                 };
-                if record && base.kind() != "this" {
+                if (record || in_struct) && base.kind() != "this" {
                     bail!(
-                        "{}: error CSXX2020: a positional record constructor must delegate with ': this(...)'",
-                        self.loc(*init)
+                        "{}: error CSXX2020: a {} constructor must delegate with ': this(...)'",
+                        self.loc(*init),
+                        if record {
+                            "positional record"
+                        } else {
+                            "struct"
+                        }
                     );
                 }
                 if colon.kind() != ":"
-                    || (!record && base.kind() != "base")
+                    || (!(record || in_struct) && base.kind() != "base")
                     || args.kind() != "argument_list"
                 {
                     return Err(self.unsupported(*init));
@@ -843,23 +1181,35 @@ impl Reader<'_> {
             .count()..];
         let body = match (external, flags.dispatch == Dispatch::Abstract, rest) {
             (true, false, [semi]) if semi.kind() == ";" => {
-                let scalar = |ty: &Type| {
+                fn syntactically_unmanaged(ty: &Type) -> bool {
                     matches!(
                         ty,
-                        Type::Int
+                        Type::Bool
+                            | Type::Char
+                            | Type::SByte
+                            | Type::Byte
+                            | Type::Short
+                            | Type::UShort
+                            | Type::Int
                             | Type::UInt
                             | Type::Long
                             | Type::ULong
                             | Type::Float
                             | Type::Double
+                            | Type::Struct(_)
+                            | Type::Pointer(_)
                     )
+                }
+                let valid_param = |ty: &Type| match ty {
+                    Type::ByRef(inner, _) => syntactically_unmanaged(inner),
+                    other => syntactically_unmanaged(other),
                 };
                 if !name.is_ascii()
-                    || !(ret == Type::Void || scalar(&ret))
-                    || !params.iter().all(|(_, ty, _)| scalar(ty))
+                    || !(ret == Type::Void || syntactically_unmanaged(&ret))
+                    || !params.iter().all(|(_, ty, _)| valid_param(ty))
                 {
                     bail!(
-                        "{}: error CSXX1002: extern methods require ASCII names and int, uint, long, ulong, float or double values, with void allowed as a return type",
+                        "{}: error CSXX1002: extern methods require ASCII names and unmanaged scalar, struct, pointer, ref or out types",
                         self.loc(node)
                     );
                 }
@@ -893,15 +1243,41 @@ impl Reader<'_> {
             }
             _ => return Err(self.unsupported(node)),
         };
+        let mut dispatch = flags.dispatch;
+        if in_struct {
+            let valid_override = dispatch == Dispatch::Override
+                && !flags.is_static
+                && type_params.is_empty()
+                && params.is_empty()
+                && ((name == "ToString" && ret == Type::String)
+                    || (name == "GetHashCode" && ret == Type::Int));
+            ensure!(
+                dispatch == Dispatch::Normal || valid_override,
+                "{}: error CSXX1003: structs only support 'override' on ToString() and GetHashCode()",
+                self.loc(*id)
+            );
+            dispatch = Dispatch::Normal;
+        }
+        let body = if (flags.is_unsafe || self.in_unsafe_context(node))
+            && !matches!(body.kind, StmtKind::Empty)
+        {
+            Stmt {
+                loc: body.loc.clone(),
+                kind: StmtKind::Unsafe(Box::new(body)),
+            }
+        } else {
+            body
+        };
         Ok(Method {
             contracts,
             is_async: flags.is_async,
-            dispatch: flags.dispatch,
+            dispatch,
             base_args,
             loc: self.loc(*id),
             name,
             instance: !flags.is_static,
             external,
+            ffi,
             access: flags.access,
             type_params,
             rules,
@@ -1266,8 +1642,8 @@ mod tests {
             "class C { public int X { init; } }",
             "class C { private int X { get; private set; } }",
             "class C { public int X { private get; set; } }",
-            "class C { public int X { get { return 1; } } }",
-            "class C { public int X => 1; }",
+            "class C { public int X { get => 1; set; } }",
+            "class C { public int X { set { } } }",
             "class C { public void F() => this; }",
             "new C(value: 1);",
             "new C(in value);",
@@ -1275,5 +1651,11 @@ mod tests {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
+        let parsed =
+            read("class C { public int X { get { return 1; } } public static int Y => 2; }")
+                .unwrap();
+        assert_eq!(parsed.classes[0].methods.len(), 2);
+        assert!(parsed.classes[0].methods[0].instance);
+        assert!(!parsed.classes[0].methods[1].instance);
     }
 }

@@ -135,7 +135,11 @@ impl Reader<'_> {
                     declarations = true;
                 }
                 "struct_declaration" => {
-                    file.structs.push(self.struct_decl(node)?);
+                    let interop = file
+                        .imports
+                        .iter()
+                        .any(|i| i.path == "System.Runtime.InteropServices");
+                    self.struct_decl(node, &mut file, interop)?;
                     declarations = true;
                 }
                 _ => bail!("{}", self.unsupported(node)),

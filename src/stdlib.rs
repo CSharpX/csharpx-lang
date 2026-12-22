@@ -4,6 +4,23 @@ use crate::{ast::File, parser};
 use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
+pub const NULLABLE: &str = "System.Nullable";
+pub const TIME_SPAN: &str = "System.TimeSpan";
+pub const DATE_TIME: &str = "System.DateTime";
+pub const DATE_TIME_OFFSET: &str = "System.DateTimeOffset";
+pub const GUID: &str = "System.Guid";
+pub const STRING_BUILDER: &str = "System.Text.StringBuilder";
+pub const REGEX: &str = "System.Text.RegularExpressions.Regex";
+pub const REGEX_MATCH: &str = "System.Text.RegularExpressions.Match";
+pub const REGEX_OPTIONS: &str = "System.Text.RegularExpressions.RegexOptions";
+pub const ENVIRONMENT: &str = "System.Environment";
+pub const PROCESS: &str = "System.Diagnostics.Process";
+pub const PROCESS_START_INFO: &str = "System.Diagnostics.ProcessStartInfo";
+pub const PROCESS_RESULT: &str = "System.Diagnostics.ProcessResult";
+pub const INT_PTR: &str = "System.IntPtr";
+pub const UINT_PTR: &str = "System.UIntPtr";
+pub const MARSHAL: &str = "System.Runtime.InteropServices.Marshal";
+pub const NATIVE_LIBRARY: &str = "System.Runtime.InteropServices.NativeLibrary";
 pub const MEMORY: &str = "System.Memory";
 pub const READONLY_MEMORY: &str = "System.ReadOnlyMemory";
 pub const WRITABLE_MEMORY: &str = "System.Memory<byte>";
@@ -74,6 +91,12 @@ const POSTGRES_TYPES: &[&str] = &[
 pub const LISTENER: &str = "System.Net.HttpListener";
 pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
 pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
+pub const LISTENER_CONTEXT: &str = "System.Net.HttpListenerContext";
+pub const EVENT_STREAM: &str = "System.Net.HttpEventStream";
+pub const WEBSOCKET: &str = "System.Net.HttpWebSocket";
+pub const WEBSOCKET_MESSAGE: &str = "System.Net.WebSocketMessage";
+pub const WEBSOCKET_MESSAGE_TYPE: &str = "System.Net.WebSocketMessageType";
+pub const MULTIPART_PART: &str = "System.Net.MultipartPart";
 pub const JWT: &str = "System.Net.JwtBearer";
 pub const RATE_LIMIT: &str = "System.Net.HttpRateLimit";
 const ACCESS_TYPES: &[&str] = &[JWT, RATE_LIMIT, "System.Net.JwtIdentity"];
@@ -81,7 +104,12 @@ const LISTENER_TYPES: &[&str] = &[
     LISTENER,
     LISTENER_HANDLE,
     LISTENER_RESPONSE,
-    "System.Net.HttpListenerContext",
+    LISTENER_CONTEXT,
+    EVENT_STREAM,
+    WEBSOCKET,
+    WEBSOCKET_MESSAGE,
+    WEBSOCKET_MESSAGE_TYPE,
+    MULTIPART_PART,
     "System.Net.HttpListenerRequest",
     "System.Net.HttpListenerException",
 ];
@@ -115,18 +143,70 @@ const FAULT_TYPES: &[&str] = &[
     "System.ArgumentNullException",
     "System.ArgumentOutOfRangeException",
     "System.UnauthorizedAccessException",
+    "System.DllNotFoundException",
+    "System.EntryPointNotFoundException",
     "System.IO.IOException",
     "System.IO.FileNotFoundException",
     "System.Collections.Generic.KeyNotFoundException",
 ];
 
+pub fn value_types() -> HashSet<String> {
+    [
+        NULLABLE,
+        TIME_SPAN,
+        DATE_TIME,
+        DATE_TIME_OFFSET,
+        GUID,
+        INT_PTR,
+        UINT_PTR,
+        PAIR,
+        SPAN,
+        READONLY_SPAN,
+        MEMORY,
+        READONLY_MEMORY,
+        WRITABLE_MEMORY,
+        BYTE_MEMORY,
+        HTTP_METHOD,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
 pub fn types() -> HashSet<String> {
     [
+        "System.Boolean",
+        "System.Char",
+        "System.SByte",
         "System.Byte",
+        "System.Int16",
+        "System.UInt16",
         "System.UInt32",
         "System.UInt64",
         "System.Int32",
         "System.Int64",
+        "System.Single",
+        "System.Double",
+        "System.Decimal",
+        "System.String",
+        NULLABLE,
+        TIME_SPAN,
+        DATE_TIME,
+        DATE_TIME_OFFSET,
+        GUID,
+        STRING_BUILDER,
+        REGEX,
+        REGEX_MATCH,
+        REGEX_OPTIONS,
+        ENVIRONMENT,
+        PROCESS,
+        PROCESS_START_INFO,
+        PROCESS_RESULT,
+        INT_PTR,
+        UINT_PTR,
+        MARSHAL,
+        NATIVE_LIBRARY,
+        HASH_SET,
         READONLY_SPAN,
         SPAN,
         MEMORY,
@@ -213,6 +293,7 @@ pub fn types() -> HashSet<String> {
 pub const EXCEPTION: &str = "System.Exception";
 pub const PAIR: &str = "System.Collections.Generic.KeyValuePair";
 pub const LIST: &str = "System.Collections.Generic.List";
+pub const HASH_SET: &str = "System.Collections.Generic.HashSet";
 pub const DICTIONARY: &str = "System.Collections.Generic.Dictionary";
 pub const QUEUE: &str = "System.Collections.Concurrent.ConcurrentQueue";
 pub const BLOCKING: &str = "System.Collections.Concurrent.BlockingCollection";
@@ -260,8 +341,56 @@ pub fn is_pair(name: &str) -> bool {
     name.split('<').next() == Some(PAIR)
 }
 
-pub fn collection(name: &str) -> bool {
+pub fn indexable_collection(name: &str) -> bool {
     matches!(name.split('<').next(), Some(LIST | DICTIONARY))
+}
+
+pub fn collection(name: &str) -> bool {
+    matches!(name.split('<').next(), Some(LIST | DICTIONARY | HASH_SET))
+}
+
+pub fn regex_options() -> Result<&'static crate::ast::Type> {
+    use std::sync::OnceLock;
+    static OPTIONS: OnceLock<crate::ast::Type> = OnceLock::new();
+    if let Some(ty) = OPTIONS.get() {
+        return Ok(ty);
+    }
+    let units = parser::parse_units(
+        Path::new("stdlib/Regex.csxx"),
+        include_str!("../stdlib/Regex.csxx"),
+    )?;
+    let (namespace, name) = REGEX_OPTIONS.rsplit_once('.').unwrap();
+    let mut decl = units
+        .into_iter()
+        .filter(|unit| unit.namespace == namespace)
+        .flat_map(|unit| unit.enums)
+        .find(|decl| decl.name == name)
+        .ok_or_else(|| anyhow::anyhow!("missing {REGEX_OPTIONS} declaration"))?;
+    decl.name = REGEX_OPTIONS.into();
+    let ty = crate::sema::enums::define(&decl)?;
+    Ok(OPTIONS.get_or_init(|| ty))
+}
+
+pub fn websocket_message_type() -> Result<&'static crate::ast::Type> {
+    use std::sync::OnceLock;
+    static KIND: OnceLock<crate::ast::Type> = OnceLock::new();
+    if let Some(ty) = KIND.get() {
+        return Ok(ty);
+    }
+    let units = parser::parse_units(
+        Path::new("stdlib/Listener.csxx"),
+        include_str!("../stdlib/Listener.csxx"),
+    )?;
+    let (namespace, name) = WEBSOCKET_MESSAGE_TYPE.rsplit_once('.').unwrap();
+    let mut decl = units
+        .into_iter()
+        .filter(|unit| unit.namespace == namespace)
+        .flat_map(|unit| unit.enums)
+        .find(|decl| decl.name == name)
+        .ok_or_else(|| anyhow::anyhow!("missing {WEBSOCKET_MESSAGE_TYPE} declaration"))?;
+    decl.name = WEBSOCKET_MESSAGE_TYPE.into();
+    let ty = crate::sema::enums::define(&decl)?;
+    Ok(KIND.get_or_init(|| ty))
 }
 
 // Enum constants are bound before the library classes are appended. Parse
@@ -302,6 +431,18 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
         .any(|name| required.contains(*name));
+    let time_guid = [TIME_SPAN, DATE_TIME, DATE_TIME_OFFSET, GUID]
+        .iter()
+        .any(|name| required.contains(*name));
+    let regex = [REGEX, REGEX_MATCH, REGEX_OPTIONS]
+        .iter()
+        .any(|name| required.contains(*name));
+    let sys_env = [ENVIRONMENT, PROCESS, PROCESS_START_INFO, PROCESS_RESULT]
+        .iter()
+        .any(|name| required.contains(*name));
+    let interop = [INT_PTR, UINT_PTR, MARSHAL, NATIVE_LIBRARY]
+        .iter()
+        .any(|name| required.contains(*name));
     let json = access || JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
@@ -318,6 +459,41 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             .iter()
             .any(|t| required.contains(*t));
     for (name, path, source) in [
+        (
+            NULLABLE,
+            "stdlib/Nullable.csxx",
+            include_str!("../stdlib/Nullable.csxx"),
+        ),
+        (
+            TIME_SPAN,
+            "stdlib/TimeAndGuid.csxx",
+            include_str!("../stdlib/TimeAndGuid.csxx"),
+        ),
+        (
+            STRING_BUILDER,
+            "stdlib/StringBuilder.csxx",
+            include_str!("../stdlib/StringBuilder.csxx"),
+        ),
+        (
+            REGEX,
+            "stdlib/Regex.csxx",
+            include_str!("../stdlib/Regex.csxx"),
+        ),
+        (
+            ENVIRONMENT,
+            "stdlib/SystemEnv.csxx",
+            include_str!("../stdlib/SystemEnv.csxx"),
+        ),
+        (
+            INT_PTR,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        ),
+        (
+            HASH_SET,
+            "stdlib/HashSet.csxx",
+            include_str!("../stdlib/HashSet.csxx"),
+        ),
         (
             STOPWATCH,
             "stdlib/Stopwatch.csxx",
@@ -460,12 +636,38 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || name == READONLY_SPAN && views
             || name == MEMORY && memory
             || pools && matches!(name, ARRAY_POOL | DISPOSABLE)
-            || name == EXCEPTION && (views || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
-            || linq && matches!(name, LINQ | LIST | EXCEPTION | DICTIONARY | PAIR)
+            || name == EXCEPTION
+                && (views
+                    || time_guid
+                    || regex
+                    || sys_env
+                    || interop
+                    || required.contains(NULLABLE)
+                    || required.contains(STRING_BUILDER)
+                    || required.contains(HASH_SET)
+                    || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
+            || time_guid && name == TIME_SPAN
+            || regex && matches!(name, REGEX | STRING_BUILDER | LIST)
+            || sys_env && matches!(name, ENVIRONMENT | LIST | DICTIONARY | PAIR)
+            || interop && name == INT_PTR
+            || linq && matches!(name, LINQ | LIST | HASH_SET | EXCEPTION | DICTIONARY | PAIR)
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
             || postgres && matches!(name, POSTGRES | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
-            || listener && matches!(name, LISTENER | DISPOSABLE | EXCEPTION)
+            || listener
+                && matches!(
+                    name,
+                    LISTENER
+                        | DISPOSABLE
+                        | ASYNC_DISPOSABLE
+                        | EXCEPTION
+                        | DICTIONARY
+                        | PAIR
+                        | LIST
+                        | STRING_BUILDER
+                        | ENCODING
+                        | NULLABLE
+                )
             || access && name == JWT
             || channels && name == CHANNEL
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
@@ -479,6 +681,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         // The reserved System namespace cannot be provided by user code.
         let mut units = parser::parse_units(Path::new(path), source)?;
         for file in &mut units {
+            file.enums.clear();
             // Span and Memory have private layouts and compiler-only operations.
             if name == ARRAY_POOL {
                 for class in &mut file.classes {

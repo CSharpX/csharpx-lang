@@ -11,6 +11,7 @@ mod debug;
 mod enums;
 mod exceptions;
 mod faults;
+pub(crate) mod ffi;
 mod gc;
 mod library;
 mod numbers;
@@ -19,11 +20,22 @@ mod shared;
 mod spans;
 mod tasks;
 
-fn lower(program: &Program, debug: bool) -> Emitter {
+fn lower(
+    program: &Program,
+    debug: bool,
+    trace_frames: bool,
+    target: Option<crate::target::TargetSpec>,
+) -> Emitter {
     let mut ir = Emitter::default();
+    if let Some(spec) = target {
+        ir.target_arch = spec.arch;
+    }
     ir.records.clone_from(&program.records);
+    ir.ret_types = program.functions.iter().map(|f| f.ret.clone()).collect();
     ir.stream_classes.clone_from(&program.stream_classes);
     ir.gc.analyze(program);
+    ir.trace_frames =
+        trace_frames && (ir.gc.recover || program.entry.is_some_and(|e| ir.gc.throws(e)));
     ir.shared_arrays = ir.gc.array_workers
         || program.functions.iter().any(|f| {
             f.source
@@ -39,8 +51,11 @@ fn lower(program: &Program, debug: bool) -> Emitter {
             .structs
             .iter()
             .any(|s| s.name.starts_with("#Shared<"));
-    ir.inline = !debug && crate::frontend::optimization("CSXX_INLINE");
-    ir.local_vectors = !debug && !program.array_bounds.is_empty();
+    ir.inline = !debug
+        && crate::frontend::optimization("CSXX_INLINE")
+        && ir.target_arch != ffi::TargetArch::Wasm32;
+    ir.local_vectors =
+        !debug && !program.array_bounds.is_empty() && ir.target_arch != ffi::TargetArch::Wasm32;
     ir.task_layout = program.tasks;
     if ir.local_vectors {
         ir.globals
@@ -68,6 +83,15 @@ fn lower(program: &Program, debug: bool) -> Emitter {
                     if message == "Message" && state == "SqlState"
                 ),
                 "invalid PostgresException layout"
+            );
+        }
+        if s.name == crate::stdlib::WEBSOCKET_MESSAGE {
+            assert!(
+                matches!(&s.fields[..],
+                    [(_, Type::Enum(_), kind), (_, Type::String, text), (_, Type::Array(elem), data)]
+                    if kind == "MessageType" && text == "Text" && **elem == Type::Byte && data == "Data"
+                ),
+                "invalid WebSocketMessage layout"
             );
         }
         if ir.stream_classes.contains(&s.name) {
@@ -101,6 +125,7 @@ fn lower(program: &Program, debug: bool) -> Emitter {
             writeln!(ir.globals, "{}", struct_declaration(s)).unwrap();
         }
     }
+    ir.register_ffi(program);
     for (id, f) in program.functions.iter().enumerate() {
         if ir.inline && ir.local_vectors && crate::hir::bounds::slice_helper(f) {
             ir.slice_helpers.insert(id);
@@ -118,32 +143,28 @@ fn lower(program: &Program, debug: bool) -> Emitter {
             ir.globals
                 .push_str("declare i64 @csxx_read_u64le(ptr nocapture readonly, ptr nocapture readonly) readonly nounwind willreturn\n");
         }
-        if let Some(name) = &f.external {
-            let args = f.locals.iter().map(ty).collect::<Vec<_>>().join(", ");
-            writeln!(ir.globals, "declare {} @{name}({args})", ty(&f.ret)).unwrap();
-            ir.externals.insert(id, name.clone());
-        }
     }
     for (id, f) in program.functions.iter().enumerate() {
-        if f.external.is_none() {
+        if !matches!(f.ffi, Some(crate::ast::FfiAttr::Import { .. })) && f.external.is_none() {
             ir.local_tls = ir.inline && (single || ir.gc.worker_tls.get(id) == Some(&true));
             ir.bounds = program.array_bounds.get(id).cloned().unwrap_or_default();
             ir.function(id, f, debug);
         }
     }
+    ir.emit_ffi_exports(program);
     ir
 }
 
 // Validation accepts libraries without an entry point. Reuse exactly the
 // release lowering, stopping before the executable's bootstrap is emitted.
 pub fn emit_functions(program: &Program) -> String {
-    lower(program, false).code
+    lower(program, false, false, None).code
 }
 
 // No host bootstrap, argument conversion, startup constructors or C runtime.
 // Clang still lowers and optimizes the same CSharpX function bodies.
 pub fn emit_exit(program: &Program, entry: usize) -> String {
-    let ir = lower(program, false);
+    let ir = lower(program, false, false, None);
     format!(
         r#"target triple = "x86_64-unknown-linux-gnu"
 {}
@@ -161,10 +182,20 @@ entry:
     )
 }
 
+#[allow(dead_code)]
 pub fn emit(program: &Program, debug: bool) -> String {
-    let mut ir = lower(program, debug);
+    emit_for_target(program, debug, None)
+}
+
+pub fn emit_for_target(
+    program: &Program,
+    debug: bool,
+    target: Option<crate::target::TargetSpec>,
+) -> String {
+    let mut ir = lower(program, debug, true, target);
     ir.emit_workers(program);
-    let faults = ir.fault_setup();
+    let mut faults = ir.fault_setup();
+    faults.push_str(&ir.class_setup(program));
     let entry = program.entry.expect("only executable programs are emitted");
     let f = &program.functions[entry];
     let mut args = Vec::new();
@@ -202,23 +233,45 @@ done:"
     } else {
         ""
     };
+    let is_wasm = target.is_some_and(|t| t.is_wasm());
+    let windows_codeview = target.map_or(cfg!(windows), |t| t.is_windows());
+    let mut target_header = String::new();
+    if let Some(spec) = target {
+        if spec.is_wasm() {
+            writeln!(
+                target_header,
+                "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\""
+            )
+            .unwrap();
+        }
+        writeln!(target_header, "target triple = \"{}\"", spec.triple).unwrap();
+    }
+    let declarations = if is_wasm {
+        std::borrow::Cow::Owned(library::DECLARATIONS.replace("thread_local ", ""))
+    } else {
+        std::borrow::Cow::Borrowed(library::DECLARATIONS)
+    };
+    let main_attr = if is_wasm {
+        " \"wasm-export-name\"=\"main\""
+    } else {
+        ""
+    };
     format!(
         r#"; CSharpX
 source_filename = "CSharpX"
-
-{}
+{target_header}
+{declarations}
 {}{}
-define i32 @main(i32 %argc, ptr %argv) {{
+define i32 @main(i32 %argc, ptr %argv){main_attr} {{
 entry:{faults}
   %args = call ptr @csxx_args(i32 %argc, ptr %argv)
   {main}{check}
   ret i32 {status}
 }}
 {}"#,
-        library::DECLARATIONS,
         ir.globals,
         ir.code,
-        ir.debug.finish()
+        ir.debug.finish(windows_codeview)
     )
 }
 
@@ -239,9 +292,11 @@ pub(super) fn ty(t: &Type) -> String {
     match t {
         Type::Void => "void",
         Type::Bool => "i1",
-        Type::Byte => "i8",
+        Type::Byte | Type::SByte => "i8",
+        Type::Short | Type::UShort | Type::Char => "i16",
         Type::Int | Type::UInt => "i32",
         Type::Long | Type::ULong => "i64",
+        Type::Decimal => "i128",
         Type::Enum(def) => {
             if def.wide {
                 "i64"
@@ -309,6 +364,7 @@ struct Emitter {
     slice_helpers: std::collections::HashSet<usize>,
     ranges: Vec<(usize, usize)>, // vector slot and induction slot of an active loop
     records: std::collections::HashSet<String>,
+    ret_types: Vec<Type>,
     postgres_property: Option<(usize, usize)>,
     stream_classes: std::collections::HashSet<String>,
     shared_arrays: bool,
@@ -316,11 +372,18 @@ struct Emitter {
     workers: std::collections::BTreeSet<usize>,
     coroutine: Option<coroutines::Coroutine>,
     has_coroutines: bool,
+    trace_frames: bool,
+    current_method: Option<(String, String)>,
+    current_line: usize,
+    frames: HashMap<String, usize>,
     strings: HashMap<String, usize>,
     enum_text_helpers: HashMap<String, usize>,
     class_tags: HashMap<String, usize>,
     field_types: HashMap<String, Vec<Type>>,
-    externals: HashMap<usize, String>,
+    target_arch: ffi::TargetArch,
+    ffi_imports: HashMap<usize, ffi::FfiImport>,
+    ffi_exports: HashMap<usize, ffi::FfiExport>,
+    ffi_cstrings: usize,
     globals: String,
     code: String,
     stack_slots: String,
@@ -358,6 +421,11 @@ impl Emitter {
 
     fn function(&mut self, id: usize, function: &Function, debug: bool) {
         self.next = 0;
+        self.current_method = function.source.as_ref().and_then(|(name, loc)| {
+            let clean = name.strip_suffix(".#beforeAwait").unwrap_or(name);
+            (!clean.starts_with('#')).then(|| (clean.to_owned(), loc.file.display().to_string()))
+        });
+        self.current_line = function.source.as_ref().map_or(0, |(_, loc)| loc.line);
         if let Some((name, _)) = &function.source
             && name == crate::sema::linq::FUSED
         {
@@ -418,7 +486,20 @@ impl Emitter {
             }
         }
         for (i, t) in param_types.iter().enumerate() {
-            self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
+            if self.gc.suspends(id)
+                && let Type::ByRef(inner, false) = t
+            {
+                let copy = self.value(format_args!("alloca {}", ty(inner)));
+                let loaded = self.value(format_args!("load {}, ptr %arg{i}", ty(inner)));
+                self.line(format_args!("store {} {loaded}, ptr {copy}", ty(inner)));
+                self.line(format_args!("store ptr {copy}, ptr %slot{i}"));
+            } else {
+                self.line(format_args!("store {} %arg{i}, ptr %slot{i}", ty(t)));
+            }
+        }
+        if debug {
+            self.debug
+                .declare_locals(function, self.gc.suspends(id), &mut self.code);
         }
         self.begin_exceptions(function);
         self.init_roots(function.param_count);
@@ -441,6 +522,40 @@ impl Emitter {
             self.stack_slots.clear();
         }
         self.code.push_str("}\n");
+        self.current_method = None;
+        self.current_line = 0;
+    }
+
+    pub(super) fn emit_record_frame(&mut self, reset: bool) {
+        if !self.trace_frames {
+            return;
+        }
+        let Some((method, file)) = &self.current_method else {
+            return;
+        };
+        let text = if self.current_line > 0 {
+            format!("   at {method}() in {file}:line {}", self.current_line)
+        } else {
+            format!("   at {method}()")
+        };
+        let id = if let Some(&existing) = self.frames.get(&text) {
+            existing
+        } else {
+            let id = self.frames.len();
+            let len = text.len() + 1;
+            writeln!(
+                self.globals,
+                "@csxx.frame.{id} = private unnamed_addr constant [{len} x i8] c\"{}\\00\"",
+                escape(text.as_bytes())
+            )
+            .unwrap();
+            self.frames.insert(text, id);
+            id
+        };
+        self.line(format_args!(
+            "call void @csxx_record_frame(ptr @csxx.frame.{id}, i32 {})",
+            i32::from(reset)
+        ));
     }
 
     fn label(&mut self, name: &'static str) -> Label {
@@ -495,9 +610,12 @@ impl Emitter {
             Stmt::Throw(e) => self.throw_exception(e),
             Stmt::Located(line, inner) => {
                 let outer = self.location;
+                let outer_line = self.current_line;
+                self.current_line = *line;
                 self.location = self.debug.location(*line);
                 self.stmt(inner);
                 self.location = outer;
+                self.current_line = outer_line;
             }
             Stmt::Block(items) => {
                 for item in items {
@@ -652,6 +770,7 @@ impl Emitter {
             }
             ExprKind::Const(n) => n.to_string(),
             ExprKind::Float(v) => format!("0x{:016X}", v.to_bits()),
+            ExprKind::Decimal([lo, hi]) => ((u128::from(*hi) << 64) | u128::from(*lo)).to_string(),
             ExprKind::Null => "null".into(),
             ExprKind::String(s) => self.literal(s),
             ExprKind::AsInterface(inner) => self.expr(inner),
@@ -719,7 +838,8 @@ impl Emitter {
                 let retained = self.gc.temporaries.len();
                 for (id, args) in calls {
                     let operands = self.arguments(args);
-                    self.invoke(*id, &Type::Void, Some(&receiver), operands);
+                    let ret = self.ret_types[*id].clone();
+                    self.invoke(*id, &ret, Some(&receiver), operands);
                     self.gc.temporaries.truncate(retained);
                 }
                 receiver
@@ -772,11 +892,35 @@ impl Emitter {
             }
             ExprKind::Widen(e) => {
                 let arg = self.expr(e);
+                if let (Type::Struct(src), Type::Struct(dst)) = (&e.ty, &expr.ty) {
+                    let src_in = &self.field_types[src][0].clone();
+                    let dst_in = &self.field_types[dst][0].clone();
+                    let src_t = ty(&e.ty);
+                    let dst_t = ty(&expr.ty);
+                    let has = self.value(format_args!("extractvalue {src_t} {arg}, 1"));
+                    return self.select_branch(
+                        &has,
+                        &expr.ty,
+                        |ir| {
+                            let raw = ir.value(format_args!("extractvalue {src_t} {arg}, 0"));
+                            let wide = ir.numeric_cast(src_in, dst_in, raw, false);
+                            let s1 = ir.value(format_args!(
+                                "insertvalue {dst_t} zeroinitializer, {} {wide}, 0",
+                                ty(dst_in)
+                            ));
+                            ir.value(format_args!("insertvalue {dst_t} {s1}, i1 true, 1"))
+                        },
+                        |_| "zeroinitializer".into(),
+                    );
+                }
                 self.numeric_cast(&e.ty, &expr.ty, arg, false)
             }
             ExprKind::Unary(op, e) => {
                 let arg = self.expr(e);
                 match op.as_str() {
+                    "-" if expr.ty == Type::Decimal => {
+                        self.value(format_args!("xor i128 {arg}, {}", 1u128 << 127))
+                    }
                     "-" if expr.ty.floating() => self.value(format_args!("fneg {t} {arg}")),
                     "checked-" => self.checked_arithmetic("-", &expr.ty, "0", &arg),
                     "-" => self.value(format_args!("sub {t} 0, {arg}")),
@@ -842,13 +986,19 @@ impl Emitter {
                     let old = self.load_at(target, &address);
                     self.gc.hold(&target.ty, &old);
                     if op == "??" {
-                        let flag = self.value(format_args!("icmp eq ptr {old}, null"));
+                        let flag = if target.ty.reference() {
+                            self.value(format_args!("icmp eq ptr {old}, null"))
+                        } else {
+                            let has = self
+                                .value(format_args!("extractvalue {} {old}, 1", ty(&target.ty)));
+                            self.value(format_args!("xor i1 {has}, true"))
+                        };
                         return self.select_branch(
                             &flag,
                             &target.ty,
                             |ir| {
                                 let new = ir.expr(value);
-                                ir.line(format_args!("store ptr {new}, ptr {address}"));
+                                ir.store_at(target, &new, &address);
                                 new
                             },
                             |_| old,
@@ -866,6 +1016,9 @@ impl Emitter {
             }
             ExprKind::Call(id, args) if self.read_le == Some(*id) => {
                 self.read_little_endian(*id, &args[0])
+            }
+            ExprKind::Call(id, args) if self.ffi_imports.contains_key(id) => {
+                self.invoke_ffi(*id, args)
             }
             ExprKind::Call(id, args) if self.slice_helpers.contains(id) => {
                 self.slice_call(*id, &expr.ty, args)
@@ -916,11 +1069,7 @@ impl Emitter {
         if self.gc.polls(id) {
             operands.push(format!("ptr {}", self.frame()));
         }
-        let name = self
-            .externals
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| format!("csxx.{id}"));
+        let name = format!("csxx.{id}");
         let call = format!("call {} @{name}({})", ty(ret), operands.join(", "));
         let result = if *ret == Type::Void {
             self.line(call);
@@ -990,17 +1139,32 @@ impl Emitter {
     }
 
     fn binary(&mut self, op: &str, lhs: &Type, left: String, b: &Expr) -> String {
-        if *lhs == Type::Byte && b.ty == Type::Int {
-            // Only compound updates retain a byte lvalue in HIR.
-            let wide = self.value(format_args!("zext i8 {left} to i32"));
+        if lhs.narrow_promoted() && b.ty == Type::Int {
+            // Only compound updates retain a narrow integer/char lvalue in HIR.
+            let wide = self.numeric_cast(lhs, &Type::Int, left, false);
             let result = self.binary(op, &Type::Int, wide, b);
             return self.numeric_cast(&Type::Int, lhs, result, op.starts_with("checked"));
         }
         let checked = op.starts_with("checked");
         let op = op.strip_prefix("checked").unwrap_or(op);
         let t = ty(lhs);
+        if op == "unwrap??" {
+            let has = self.value(format_args!("extractvalue {t} {left}, 1"));
+            let missing = self.value(format_args!("xor i1 {has}, true"));
+            return self.select_branch(
+                &missing,
+                &b.ty,
+                |ir| ir.expr(b),
+                |ir| ir.value(format_args!("extractvalue {t} {left}, 0")),
+            );
+        }
         if op == "??" {
-            let flag = self.value(format_args!("icmp eq ptr {left}, null"));
+            let flag = if lhs.reference() || *lhs == Type::Null {
+                self.value(format_args!("icmp eq ptr {left}, null"))
+            } else {
+                let has = self.value(format_args!("extractvalue {t} {left}, 1"));
+                self.value(format_args!("xor i1 {has}, true"))
+            };
             return self.select_branch(&flag, lhs, |ir| ir.expr(b), |_| left);
         }
         if op == "&&" || op == "||" {
@@ -1024,6 +1188,20 @@ impl Emitter {
         }
 
         let mut right = self.expr(b);
+        if matches!(op, "ptr+" | "ptr-") {
+            let Type::Pointer(elem) = lhs else {
+                unreachable!("pointer arithmetic expects a pointer")
+            };
+            let idx = if op == "ptr-" {
+                self.value(format_args!("sub i64 0, {right}"))
+            } else {
+                right
+            };
+            return self.value(format_args!(
+                "getelementptr {}, ptr {left}, i64 {idx}",
+                ty(elem)
+            ));
+        }
         if matches!(op, "ref==" | "ref!=") {
             let pred = if op == "ref==" { "eq" } else { "ne" };
             return self.value(format_args!("icmp {pred} ptr {left}, {right}"));
@@ -1064,6 +1242,9 @@ impl Emitter {
             ));
             let pred = if op == "==" { "ne" } else { "eq" };
             return self.value(format_args!("icmp {pred} i32 {result}, 0"));
+        }
+        if *lhs == Type::Decimal {
+            return self.decimal_binary(op, &left, &right);
         }
         if lhs.floating() {
             let op = match op {

@@ -210,7 +210,7 @@ impl Uses {
                 self.awaits |= self.boundary.is_none();
                 self.expr(v);
             }
-            E::Capture(id, value) => {
+            E::Capture(_, id, value) => {
                 self.expr(value);
                 self.declare(&expr.loc, id);
             }

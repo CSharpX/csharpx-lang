@@ -28,13 +28,36 @@ pub(super) fn lower(
         if method != "Equals" {
             continue;
         }
-        let ty = if let Some(name) = ast::struct_owner(owner) {
-            Type::Struct(name)
+        let (ty, is_record) = if let Some(name) = ast::struct_owner(owner) {
+            let is_rec = layouts
+                .get(name.as_str())
+                .is_some_and(|s| s.record.is_some());
+            (Type::Struct(name), is_rec)
         } else if records.contains(owner) {
-            Type::Class(owner.into())
+            (Type::Class(owner.into()), true)
         } else {
             continue;
         };
+        if !is_record {
+            let Some(&(equals, _)) = overloads.iter().find(|(_, m)| {
+                m.instance
+                    && m.ret == Bool
+                    && matches!(m.params.as_slice(), [(_, p, n)] if *p == ty && n != "#other")
+            }) else {
+                continue;
+            };
+            let Some(hashes) = symbols.get(&(owner, "GetHashCode")) else {
+                continue;
+            };
+            let Some(&(hash, _)) = hashes
+                .iter()
+                .find(|(_, m)| m.instance && m.ret == Int && m.params.is_empty())
+            else {
+                continue;
+            };
+            custom.insert(ty, Methods { equals, hash });
+            continue;
+        }
         let [(equals, method)] = overloads.as_slice() else {
             bail!("error CSXX2002: expected one typed Equals method on record '{ty}'");
         };
@@ -295,10 +318,12 @@ fn helper(
     Function {
         source: None,
         external: None,
+        ffi: None,
         separate_frame: false,
         ret,
         param_count: if equal { 2 } else { 1 },
         locals,
+        local_names: vec![],
         body: Stmt::Block(body),
     }
 }

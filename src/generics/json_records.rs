@@ -239,6 +239,7 @@ fn adapters(
         name: id.into(),
         instance: false,
         external: false,
+        ffi: None,
         is_async: false,
         access: Access::Public,
         dispatch: Dispatch::Normal,

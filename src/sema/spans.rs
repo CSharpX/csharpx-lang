@@ -11,15 +11,17 @@ impl Type {
     // validating open method bodies. Concrete instantiations are rechecked.
     pub(crate) fn span_scalar(&self) -> bool {
         self.numeric()
-            || *self == Bool
+            || matches!(self, Bool | Char)
             || (matches!(self, Self::Struct(_)) && self.validation_witness())
     }
 
     pub(crate) fn span_width(&self) -> u32 {
         match self {
-            Byte | Bool => 1,
+            Byte | SByte | Bool => 1,
+            Short | UShort | Char => 2,
             Int | UInt | Float => 4,
             Long | ULong | Double => 8,
+            Decimal => 16,
             _ => unreachable!("expected a concrete span element"),
         }
     }
@@ -51,7 +53,11 @@ impl Type {
         match self {
             Self::Generic(_, args) => args.first().cloned(),
             Self::Struct(name) => Some(match name.split_once('<')?.1.strip_suffix('>')? {
+                "char" => Char,
+                "sbyte" => SByte,
                 "byte" => Byte,
+                "short" => Short,
+                "ushort" => UShort,
                 "bool" => Bool,
                 "int" => Int,
                 "uint" => UInt,
@@ -59,6 +65,7 @@ impl Type {
                 "ulong" => ULong,
                 "float" => Float,
                 "double" => Double,
+                "decimal" => Decimal,
                 witness if witness.starts_with('<') => Type::Struct(witness.into()),
                 _ => return None,
             }),

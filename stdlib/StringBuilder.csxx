@@ -1,0 +1,140 @@
+namespace System.Text;
+
+public sealed class StringBuilder
+{
+    private char[] buffer;
+    private int length;
+
+    public int Length => length;
+
+    public int Capacity => buffer.Length;
+
+    public StringBuilder()
+    {
+        buffer = new char[16];
+    }
+
+    public StringBuilder(int capacity)
+    {
+        if (capacity < 0)
+        {
+            throw new System.ArgumentOutOfRangeException("negative StringBuilder capacity");
+        }
+        buffer = new char[capacity == 0 ? 16 : capacity];
+    }
+
+    public StringBuilder(string value)
+    {
+        if (value == null || value.Length == 0)
+        {
+            buffer = new char[16];
+            return;
+        }
+        int cap = value.Length < 16 ? 16 : value.Length;
+        buffer = new char[cap];
+        Append(value);
+    }
+
+    private void EnsureCapacity(int needed)
+    {
+        if (needed <= buffer.Length)
+        {
+            return;
+        }
+        if (needed < 0 || needed > 1073741823)
+        {
+            throw new System.InvalidOperationException("StringBuilder capacity exceeded");
+        }
+        int next = buffer.Length == 0 ? 16 : buffer.Length * 2;
+        while (next < needed)
+        {
+            next *= 2;
+        }
+        var grown = new char[next];
+        for (int i = 0; i < length; i++)
+        {
+            grown[i] = buffer[i];
+        }
+        buffer = grown;
+    }
+
+    public StringBuilder Append(char value)
+    {
+        EnsureCapacity(length + 1);
+        buffer[length++] = value;
+        return this;
+    }
+
+    public StringBuilder Append(char value, int repeatCount)
+    {
+        if (repeatCount < 0)
+        {
+            throw new System.ArgumentOutOfRangeException("negative repeat count");
+        }
+        EnsureCapacity(length + repeatCount);
+        for (int i = 0; i < repeatCount; i++)
+        {
+            buffer[length++] = value;
+        }
+        return this;
+    }
+
+    public StringBuilder Append(string value)
+    {
+        if (value == null || value.Length == 0)
+        {
+            return this;
+        }
+        int n = value.Length;
+        EnsureCapacity(length + n);
+        for (int i = 0; i < n; i++)
+        {
+            buffer[length++] = value[i];
+        }
+        return this;
+    }
+
+    public StringBuilder Append(bool value) => Append(value ? "True" : "False");
+    public StringBuilder Append(sbyte value) => Append(value.ToString());
+    public StringBuilder Append(byte value) => Append(value.ToString());
+    public StringBuilder Append(short value) => Append(value.ToString());
+    public StringBuilder Append(ushort value) => Append(value.ToString());
+    public StringBuilder Append(int value) => Append(value.ToString());
+    public StringBuilder Append(uint value) => Append(value.ToString());
+    public StringBuilder Append(long value) => Append(value.ToString());
+    public StringBuilder Append(ulong value) => Append(value.ToString());
+    public StringBuilder Append(float value) => Append(value.ToString());
+    public StringBuilder Append(double value) => Append(value.ToString());
+    public StringBuilder Append(decimal value) => Append(value.ToString());
+
+    public StringBuilder AppendLine()
+    {
+        return Append('\n');
+    }
+
+    public StringBuilder AppendLine(string value)
+    {
+        Append(value);
+        return Append('\n');
+    }
+
+    public StringBuilder Clear()
+    {
+        length = 0;
+        return this;
+    }
+
+    public string ToString()
+    {
+        if (length == 0)
+        {
+            return "";
+        }
+        var slice = new char[length];
+        for (int i = 0; i < length; i++)
+        {
+            slice[i] = buffer[i];
+        }
+        return Intrinsic.CharsToString(slice);
+    }
+}

@@ -1,7 +1,8 @@
 //! Keep generated LLVM, embedded runtime and user C in separate translation
 //! units. A source edit should not re-optimize the entire runtime.
-use super::{BuildOptions, MINGW_CLANG, Runtime, probe, runtime, selected_path, tool};
+use super::{BuildOptions, MINGW_CLANG, Runtime, probe, runtime_for_target, selected_path, tool};
 use crate::cache::{self, trace};
+use crate::target::{TargetOs, TargetSpec};
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -23,65 +24,167 @@ fn clang() -> Command {
     tool("CSXX_CLANG", "clang")
 }
 
+fn find_wasm_ld() -> Option<Command> {
+    if let Some(custom) = env::var_os("CSXX_WASM_LD")
+        && !custom.is_empty()
+    {
+        return Some(Command::new(custom));
+    }
+    let name = if cfg!(windows) {
+        "wasm-ld.exe"
+    } else {
+        "wasm-ld"
+    };
+    if let Some(paths) = env::var_os("PATH") {
+        for dir in env::split_paths(&paths) {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return Some(Command::new(cand));
+            }
+        }
+    }
+    for fixed in [
+        "/opt/homebrew/bin/wasm-ld",
+        "/opt/homebrew/opt/lld/bin/wasm-ld",
+        "/opt/homebrew/opt/llvm/bin/wasm-ld",
+        "/usr/local/bin/wasm-ld",
+        "/usr/bin/wasm-ld",
+    ] {
+        if Path::new(fixed).is_file() {
+            return Some(Command::new(fixed));
+        }
+    }
+    None
+}
+
+fn probe_ios_sdk() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = Command::new("xcrun")
+        .args(["--sdk", "iphoneos", "--show-sdk-path"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 struct Flags {
-    compile: Vec<&'static str>,
-    link: Vec<&'static str>,
+    compile: Vec<String>,
+    link: Vec<String>,
+    target: Option<TargetSpec>,
 }
 
 impl Flags {
+    #[allow(dead_code)]
     fn new(release: bool, native: bool, features: Runtime) -> Self {
-        let mut compile = vec![if release { "-O2" } else { "-O0" }];
-        if (features.tasks || features.queue || features.postgres) && cfg!(unix) {
-            compile.push("-pthread");
+        Self::for_target(release, native, features, None)
+    }
+
+    fn for_target(
+        release: bool,
+        native: bool,
+        features: Runtime,
+        target: Option<TargetSpec>,
+    ) -> Self {
+        let spec = target.unwrap_or_else(TargetSpec::host);
+        let is_wasm = spec.is_wasm();
+        let is_windows = spec.is_windows();
+        let is_macos = spec.is_macos();
+        let is_ios = spec.is_ios();
+        let is_linux = spec.is_linux_family();
+        let is_unix = is_macos || is_ios || is_linux;
+
+        let mut compile = vec![if release { "-O2" } else { "-O0" }.to_owned()];
+        if let Some(explicit) = target {
+            compile.push(format!("--target={}", explicit.triple));
+        }
+        if is_wasm {
+            compile.push("-ffreestanding".into());
+            compile.push("-fno-builtin".into());
+        }
+        if let Some(sysroot) = env::var("CSXX_SYSROOT").ok().filter(|s| !s.is_empty()) {
+            if is_macos || is_ios {
+                compile.push("-isysroot".into());
+                compile.push(sysroot);
+            } else {
+                compile.push(format!("--sysroot={sysroot}"));
+            }
+        } else if is_ios && let Some(sdk) = probe_ios_sdk() {
+            compile.push("-isysroot".into());
+            compile.push(sdk);
+            compile.push("-miphoneos-version-min=15.0".into());
+        }
+        if (features.tasks || features.queue || features.postgres)
+            && is_unix
+            && spec.os != TargetOs::Android
+        {
+            compile.push("-pthread".into());
         }
         let mut link = compile.clone();
-        if !release && !cfg!(windows) {
-            compile.push("-gline-tables-only");
+        if let Some(linker) = env::var("CSXX_LINKER").ok().filter(|s| !s.is_empty()) {
+            link.push(format!("-fuse-ld={linker}"));
         }
-        // User-supplied C may have entry points outside our static call graph.
-        if release && !native {
-            if cfg!(target_os = "macos") {
-                link.push("-Wl,-dead_strip");
-            } else if cfg!(target_os = "linux") {
-                compile.extend(["-ffunction-sections", "-fdata-sections"]);
-                link.push("-Wl,--gc-sections");
-            }
-        }
-        // csxx can be built with MSVC while the generated program targets MinGW.
-        let mingw = cfg!(windows)
+        let mingw = target.is_none()
+            && cfg!(windows)
             && (cfg!(target_env = "gnu")
                 || Path::new(clang().get_program())
                     .file_name()
                     .is_some_and(|n| n == MINGW_CLANG));
-        if (features.listener || features.postgres) && cfg!(windows) {
+        if !release && !is_wasm {
+            if is_windows && !mingw {
+                compile.extend(["-g".into(), "-gcodeview".into()]);
+                link.extend(["-Xlinker".into(), "/DEBUG".into()]);
+            } else {
+                compile.push("-g".into());
+            }
+        }
+        // User-supplied C may have entry points outside our static call graph.
+        if release && !native && !is_wasm {
+            if is_macos || is_ios {
+                link.push("-Wl,-dead_strip".into());
+            } else if is_linux {
+                compile.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+                link.push("-Wl,--gc-sections".into());
+            }
+        }
+        if (features.listener || features.postgres) && is_windows {
             if mingw {
-                link.push("-lws2_32");
+                link.push("-lws2_32".into());
             } else {
-                link.extend(["-Xlinker", "ws2_32.lib"]);
+                link.extend(["-Xlinker".into(), "ws2_32.lib".into()]);
             }
         }
-        if features.http {
-            if cfg!(windows) && !mingw {
-                link.extend(["-Xlinker", "winhttp.lib"]);
-            } else if cfg!(windows) {
-                link.push("-lwinhttp");
+        if features.http && !is_wasm {
+            if is_windows && !mingw {
+                link.extend(["-Xlinker".into(), "winhttp.lib".into()]);
+            } else if is_windows {
+                link.push("-lwinhttp".into());
             } else {
-                link.push("-lcurl");
+                link.push("-lcurl".into());
             }
         }
-        if cfg!(target_os = "linux") {
-            link.push("-lm");
+        if is_linux {
+            link.push("-lm".into());
         }
-        if features.sqlite && cfg!(unix) {
-            link.push("-lsqlite3");
+        if features.sqlite && is_unix {
+            link.push("-lsqlite3".into());
         }
-        if (features.listener || features.postgres) && cfg!(target_os = "linux") {
-            link.push("-ldl");
+        if (features.listener || features.postgres || features.ffi) && is_linux {
+            link.push("-ldl".into());
         }
         if mingw {
-            link.push("-lshell32");
+            link.push("-lshell32".into());
         }
-        Self { compile, link }
+        Self {
+            compile,
+            link,
+            target,
+        }
     }
 
     fn compiler(&self, language: &str) -> Command {
@@ -144,6 +247,9 @@ impl Flags {
             "SDKROOT",
             "DEVELOPER_DIR",
             "MACOSX_DEPLOYMENT_TARGET",
+            "CSXX_SYSROOT",
+            "CSXX_LINKER",
+            "CSXX_WASM_LD",
             "CPATH",
             "C_INCLUDE_PATH",
             "INCLUDE",
@@ -238,10 +344,11 @@ impl Build<'_> {
         runtime: &[u8],
         start: Instant,
     ) -> Result<PathBuf> {
-        let output = self
-            .work
-            .join(stage)
-            .with_extension(if cfg!(windows) { "obj" } else { "o" });
+        let obj_ext = self
+            .flags
+            .target
+            .map_or(if cfg!(windows) { "obj" } else { "o" }, |t| t.obj_ext());
+        let output = self.work.join(stage).with_extension(obj_ext);
         let language = if stage == "runtime" {
             "cpp-output"
         } else {
@@ -335,6 +442,70 @@ impl Build<'_> {
         _release: bool,
     ) -> Result<bool> {
         let start = Instant::now();
+        if let Some(spec) = self.flags.target
+            && spec.is_wasm()
+        {
+            if let Some(mut lld) = find_wasm_ld() {
+                if spec.is_wasi() {
+                    lld.args([
+                        "--export=_start",
+                        "--export=main",
+                        "--export=csxx_wasm_stdout_ptr",
+                        "--export=csxx_wasm_stdout_len",
+                        "--export-dynamic",
+                    ]);
+                } else {
+                    lld.args([
+                        "--no-entry",
+                        "--export=main",
+                        "--export=csxx_wasm_stdout_ptr",
+                        "--export=csxx_wasm_stdout_len",
+                        "--export-dynamic",
+                        "--allow-undefined",
+                    ]);
+                }
+                let result = lld
+                    .args(objects)
+                    .arg("-o")
+                    .arg(staged)
+                    .output()
+                    .context("could not start wasm-ld (install lld or set CSXX_WASM_LD)")?;
+                check(result, self.reserve_stdout)?;
+                trace("link", "disabled", start);
+                return Ok(true);
+            }
+            let mut command = clang();
+            command
+                .arg(format!("--target={}", spec.triple))
+                .arg("-nostdlib");
+            if spec.is_wasi() {
+                command.args([
+                    "-Wl,--export=_start",
+                    "-Wl,--export=main",
+                    "-Wl,--export=csxx_wasm_stdout_ptr",
+                    "-Wl,--export=csxx_wasm_stdout_len",
+                    "-Wl,--export-dynamic",
+                ]);
+            } else {
+                command.args([
+                    "-Wl,--no-entry",
+                    "-Wl,--export=main",
+                    "-Wl,--export=csxx_wasm_stdout_ptr",
+                    "-Wl,--export=csxx_wasm_stdout_len",
+                    "-Wl,--export-dynamic",
+                    "-Wl,--allow-undefined",
+                ]);
+            }
+            let result = command
+                .args(objects)
+                .arg("-o")
+                .arg(staged)
+                .output()
+                .context(CLANG_ERROR)?;
+            check(result, self.reserve_stdout)?;
+            trace("link", "disabled", start);
+            return Ok(true);
+        }
         let mut command = clang();
         command
             .args(objects)
@@ -345,7 +516,7 @@ impl Build<'_> {
         let manifest = self
             .toolchain
             .as_ref()
-            .filter(|_| objects.len() == 2)
+            .filter(|_| objects.len() == 2 && self.flags.target.is_none_or(|t| t.is_host()))
             .and_then(|driver| links::Manifest::new(self, driver, objects, _installed, _release));
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if let Some(entry) = &manifest {
@@ -374,7 +545,7 @@ impl Build<'_> {
         };
         let quiet = check(result, self.reserve_stdout)?;
         #[cfg(target_os = "macos")]
-        let quiet = if !_release {
+        let quiet = if !_release && self.flags.target.is_none_or(|t| t.is_macos() || t.is_ios()) {
             // The driver runs dsymutil implicitly only when it owns the
             // temporary objects. Materialize line tables before deleting ours.
             let dsymutil = probe(clang().arg("--print-prog-name=dsymutil"))?;
@@ -411,16 +582,37 @@ pub(super) fn build(
 ) -> Result<bool> {
     let work = tempdir_in(staged.parent().unwrap())?;
     let native = !sources.is_empty();
-    let flags = Flags::new(options.release, native, features);
-    let runtime = runtime(native, features);
+    let flags = Flags::for_target(options.release, native, features, options.target);
+    if options.emit_obj {
+        let start = Instant::now();
+        let toolchain = cache::enabled().then(|| flags.toolchain()).flatten();
+        let build = Build {
+            flags: &flags,
+            reserve_stdout: options.reserve_stdout,
+            toolchain,
+            work: work.path(),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            link_plan: None,
+        };
+        let obj = build.object("object", ir.as_bytes(), &[], start)?;
+        fs::copy(&obj, staged)?;
+        return Ok(true);
+    }
+    let runtime = runtime_for_target(native, features, options.target);
     let start = Instant::now();
+    let cross_needs_sysroot = options.target.is_some_and(|spec| {
+        !spec.is_host()
+            && !spec.is_wasm()
+            && !(cfg!(target_os = "macos") && (spec.is_macos() || spec.is_ios()))
+            && env::var_os("CSXX_SYSROOT").is_none()
+    });
     // The driver dry runs and C preprocessing do not depend on one
     // another. Run all three before looking up the two independent units.
     let (build, expanded) = thread::scope(|scope| {
         let probe = scope.spawn(|| cache::enabled().then(|| flags.toolchain()).flatten());
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let link_plan = scope.spawn(|| {
-            if native || !cache::enabled() {
+            if native || !cache::enabled() || options.target.is_some_and(|t| !t.is_host()) {
                 return None;
             }
             let result = clang()
@@ -454,14 +646,32 @@ pub(super) fn build(
         };
         (build, expanded.join().unwrap())
     });
-    let expanded = expanded?;
+    let expanded = match expanded {
+        Ok(bytes) => bytes,
+        Err(err) if cross_needs_sysroot => {
+            let triple = options.target.unwrap().triple;
+            return Err(err.context(format!(
+                "cross-compiling an executable for '{triple}' requires target C headers and libraries (set CSXX_SYSROOT=/path/to/sysroot and optional CSXX_LINKER=lld, or pass --emit-obj)"
+            )));
+        }
+        Err(err) => return Err(err),
+    };
     let mut objects = thread::scope(|scope| -> Result<_> {
         let program = scope.spawn(|| build.object("object", ir.as_bytes(), &[], Instant::now()));
         let helpers = build.object("runtime", &expanded, &runtime, start);
         Ok(vec![program.join().unwrap()?, helpers?])
     })?;
     build.native(sources, include, &mut objects)?;
-    build.link(&objects, staged, installed, options.release)
+    match build.link(&objects, staged, installed, options.release) {
+        Ok(linked) => Ok(linked),
+        Err(err) if cross_needs_sysroot => {
+            let triple = options.target.unwrap().triple;
+            Err(err.context(format!(
+                "cross-linking an executable for '{triple}' requires target libraries and a cross-linker (set CSXX_SYSROOT=/path/to/sysroot and optional CSXX_LINKER=lld, or pass --emit-obj)"
+            )))
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -473,17 +683,17 @@ mod tests {
             let flags = Flags::new(release, native, Runtime::default());
             let standalone = release && !native;
             assert_eq!(
-                flags.link.contains(&"-Wl,-dead_strip"),
+                flags.link.iter().any(|f| f == "-Wl,-dead_strip"),
                 standalone && cfg!(target_os = "macos")
             );
             for flag in ["-ffunction-sections", "-fdata-sections"] {
                 assert_eq!(
-                    flags.compile.contains(&flag),
+                    flags.compile.iter().any(|f| f == flag),
                     standalone && cfg!(target_os = "linux")
                 );
             }
             assert_eq!(
-                flags.link.contains(&"-Wl,--gc-sections"),
+                flags.link.iter().any(|f| f == "-Wl,--gc-sections"),
                 standalone && cfg!(target_os = "linux")
             );
         }

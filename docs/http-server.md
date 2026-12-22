@@ -215,12 +215,14 @@ Changing them on a running listener only affects its next start.
 | Property | Default | Meaning |
 | --- | --- | --- |
 | `KeepAlive` | `false` | Allow sequential requests on an HTTP/1.1 connection. |
-| `MaxConnections` | 16 | Active slots, from 1 to 1,024. A separate pool holds at most this many idle peers. |
+| `MaxConnections` | 16 | Active slots, from 1 to 65,536. A separate pool holds at most this many idle peers. |
 | `KeepAliveTimeoutMilliseconds` | 15,000 | Positive idle timeout measured from a successful write. |
 | `MaxRequestsPerConnection` | 100 | Positive request budget for a socket, including the initial request. |
-| `MaxBufferedBytes` | 67,108,864 | Per-listener transport budget. Reserve at least 16,384 bytes per active slot. |
+| `MaxBufferedBytes` | 16,777,216 | Per-listener transport budget. Reserve at least 16,384 bytes per active slot plus body space. |
 | `ListenBacklog` | 0 | Request 1–65,535 pending connections from the OS. Zero selects the larger of 16 and `MaxConnections`. The OS may adjust it. |
 | `MaxRequestBodyBytes` | 8,388,608 | Reject larger declared lengths before the interim 100 response or a separate body allocation. Zero permits only empty bodies. |
+| `AllowBinaryBody` | `false` | Permit arbitrary non-UTF-8 request payloads regardless of `Content-Type` (binary and `multipart/*` media types allow `RawBody` automatically). |
+| `EnableIpv6` | `false` | Allow IPv6 addresses on `StartHttps` (`Start(address, port)` accepts IPv4 and IPv6 directly). |
 
 ```csharp
 using System;
@@ -324,19 +326,15 @@ HTTP reply when all slots or bytes are occupied. See the
 [scheduled arrivals](listener-capacity.md) for throughput, error and
 recovery measurements.
 
+## Cloud-native binding, binary payloads, SSE, and WebSockets
+
+- **Container & IPv6 binding**: `server.Start(port)` defaults to `127.0.0.1` for safe local development, while `server.Start("0.0.0.0", port)` and `server.Start("::", port)` / `server.Start("::1", port)` bind container-ready IPv4 and dual-stack/loopback IPv6 interfaces directly.
+- **Event-driven OS reactor**: The async socket loop uses `kqueue` on macOS/BSD, `epoll` on Linux, and `WSAPoll` on Windows, scaling up to `65,536` concurrent active connection slots (`MaxConnections`).
+- **Routing, headers, binary bodies, and Multipart**: `HttpListenerRequest` provides percent-decoded `Path`, `QueryString`, `Query` (`Dictionary<string, string>`), typed `QueryValue`/`QueryInt`/`QueryLong`/`QueryBool` helpers, lowercase `Headers`, raw `byte[] RawBody`, `MultipartPart[] ParseMultipart()`, and static `UrlEncode`/`UrlDecode`. `HttpListenerResponse` supports arbitrary non-framing `AddHeader(name, value)` headers and `CloseBytes(byte[])` / `CloseBytesAsync(byte[])`.
+- **Server-Sent Events (`HttpEventStream`)**: Call `await context.Response.StartEventStreamAsync()` to switch the socket to `TCP_NODELAY` `text/event-stream` mode and stream real-time events via `SendEventAsync(data, eventName, id)`, `SendCommentAsync(comment)`, and `CompleteAsync()`.
+- **RFC 6455 WebSockets (`HttpWebSocket`)**: Check `context.Request.IsWebSocketRequest` and call `await context.AcceptWebSocketAsync()` to complete the SHA-1 `101 Switching Protocols` handshake. `HttpWebSocket` supports `SendTextAsync`, `SendBytesAsync`, `SendPingAsync`, `ReceiveAsync` (with frame unmasking, continuation reassembly, and automatic Pong replies), and `CloseAsync`.
+
 ## Protocol boundaries
 
-- One request in progress per connection. Only HTTP/1.1 GET, POST, PUT
-  and DELETE, an ASCII request target starting with `/` and one Host header
-  are accepted. POST and PUT need one decimal Content-Length and can
-  request `100-continue`. Chunked bodies and pipelining are unsupported.
-- Headers are limited to 16 KiB, the media type to 1,024 bytes and each
-  UTF-8 body to 8 MiB. The transport rejects invalid UTF-8. Lengths on
-  the wire count bytes. A null response body is empty. Status codes must
-  be 200 through 599. Codes 204, 205 and 304 require empty bodies.
-- This preview is for local tools and tests. Other local processes may
-  connect. Plain `Start` has no transport protection. Authentication requires
-  explicit middleware. There is no general header API, streaming,
-  WebSockets or IPv6 binding. Avoid serving
-  sensitive data or privileged operations. The API differs from the .NET
-  `HttpListener` prefix, stream and asynchronous APIs.
+- One HTTP/1.1 request in progress per connection prior to SSE or WebSocket upgrade. GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS are accepted with a single `Host` header. POST, PUT, and PATCH require a decimal `Content-Length` and support `100-continue`. HTTP/2 and HTTP request pipelining remain outside the built-in transport.
+- Headers are limited to 16 KiB, the media type to 1,024 bytes, and each buffered body or WebSocket message to `MaxRequestBodyBytes` (up to 8 MiB). Status codes must be 200 through 599; codes 204, 205, and 304 require empty bodies.

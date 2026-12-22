@@ -29,6 +29,26 @@ pub(crate) enum Evidence {
 impl Expansion {
     // Implicit span construction (array.AsSpan or a CopyTo destination)
     // can require a layout with no explicit Span<T> in the input.
+    pub(crate) fn nullable_type(&self, loc: &Loc, item: &Type) -> Result<Type> {
+        let Some(&id) = self.type_templates.get(crate::stdlib::NULLABLE) else {
+            bail!("{loc}: error CSXX2003: missing System.Nullable<T> layout")
+        };
+        let key = (id, vec![item.clone()]);
+        if let Some(name) = self.method_name(&key) {
+            return Ok(Type::Struct(name.into()));
+        }
+        Err(Required(vec![(loc.clone(), id, key.1)]).into())
+    }
+
+    pub(crate) fn nullable_inner(&self, ty: &Type) -> Option<Type> {
+        if let Type::Struct(s) = ty {
+            self.arguments(s, crate::stdlib::NULLABLE)
+                .map(|args| args[0].clone())
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn writable_span(&self, loc: &Loc, item: &Type) -> Result<Type> {
         let Some(&id) = self.type_templates.get(crate::stdlib::SPAN) else {
             bail!("{loc}: error CSXX2028: missing System.Span<T> layout")
@@ -106,13 +126,18 @@ impl Expansion {
                 name.push_str(&def.name);
                 Ok(0)
             }
-            Type::Byte
+            Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
             | Type::Int
             | Type::UInt
             | Type::Long
             | Type::ULong
             | Type::Float
             | Type::Double
+            | Type::Decimal
             | Type::Bool
             | Type::String => {
                 name.push_str(&ty.to_string());
@@ -248,6 +273,13 @@ impl Inference<'_> {
                 if let Some(element) = formal.infer_view_element(actual, direction == Out) {
                     self.collect(&params[0], &element, Invariant);
                 }
+            }
+            (Type::Generic(name, params), _)
+                if name == crate::stdlib::NULLABLE
+                    && !actual.reference()
+                    && !matches!(actual, Type::Struct(s) if self.expansion.arguments(s, name).is_some()) =>
+            {
+                self.collect(&params[0], actual, Invariant);
             }
             (Type::Generic(name, params), Type::Struct(ty) | Type::Class(ty)) => {
                 let mut args = self.expansion.arguments(ty, name);

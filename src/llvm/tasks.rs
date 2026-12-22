@@ -8,14 +8,31 @@ impl Emitter {
             Type::Void => "0".into(),
             Type::Enum(def) => self.pack(&def.underlying(), value),
             Type::Long | Type::ULong => value,
-            Type::Bool | Type::Byte | Type::Int | Type::UInt => {
-                self.value(format_args!("zext {} {value} to i64", ty(t)))
-            }
+            Type::Bool
+            | Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
+            | Type::Int
+            | Type::UInt => self.value(format_args!("zext {} {value} to i64", ty(t))),
             Type::Float => {
                 let bits = self.value(format_args!("bitcast float {value} to i32"));
                 self.pack(&Type::Int, bits)
             }
             Type::Double => self.value(format_args!("bitcast double {value} to i64")),
+            Type::Decimal | Type::Struct(_) => {
+                let size = super::stride(t);
+                let layout = self.reference_layout(t);
+                let boxed = self.value(format_args!(
+                    "call ptr @csxx_object(i64 {size}, ptr {layout}, i64 0)"
+                ));
+                let payload = self.value(format_args!(
+                    "getelementptr %csxx.instance, ptr {boxed}, i32 0, i32 3"
+                ));
+                self.line(format_args!("store {} {value}, ptr {payload}", ty(t)));
+                self.value(format_args!("ptrtoint ptr {boxed} to i64"))
+            }
             t if t.reference() => self.value(format_args!("ptrtoint ptr {value} to i64")),
             _ => unreachable!("invalid task value"),
         }
@@ -26,14 +43,34 @@ impl Emitter {
             Type::Void => String::new(),
             Type::Enum(def) => self.unpack(&def.underlying(), bits),
             Type::Long | Type::ULong => bits,
-            Type::Bool | Type::Byte | Type::Int | Type::UInt => {
-                self.value(format_args!("trunc i64 {bits} to {}", ty(t)))
-            }
+            Type::Bool
+            | Type::Char
+            | Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
+            | Type::Int
+            | Type::UInt => self.value(format_args!("trunc i64 {bits} to {}", ty(t))),
             Type::Float => {
                 let value = self.unpack(&Type::Int, bits);
                 self.value(format_args!("bitcast i32 {value} to float"))
             }
             Type::Double => self.value(format_args!("bitcast i64 {bits} to double")),
+            Type::Decimal | Type::Struct(_) => {
+                let empty = self.value(format_args!("icmp eq i64 {bits}, 0"));
+                self.select_branch(
+                    &empty,
+                    t,
+                    |_| "zeroinitializer".into(),
+                    |ir| {
+                        let boxed = ir.value(format_args!("inttoptr i64 {bits} to ptr"));
+                        let payload = ir.value(format_args!(
+                            "getelementptr %csxx.instance, ptr {boxed}, i32 0, i32 3"
+                        ));
+                        ir.value(format_args!("load {}, ptr {payload}", ty(t)))
+                    },
+                )
+            }
             t if t.reference() => self.value(format_args!("inttoptr i64 {bits} to ptr")),
             _ => unreachable!("invalid task value"),
         }
@@ -45,10 +82,16 @@ impl Emitter {
             let f = &program.functions[id];
             let count = f.param_count;
             let params = &f.locals[..count];
+            let value_ty = |t: &Type| -> Type {
+                match t {
+                    Type::ByRef(inner, false) => (**inner).clone(),
+                    other => other.clone(),
+                }
+            };
             let signature = params
                 .iter()
                 .enumerate()
-                .map(|(i, t)| format!("{} %a{i}", ty(t)))
+                .map(|(i, t)| format!("{} %a{i}", ty(&value_ty(t))))
                 .collect::<Vec<_>>()
                 .join(", ");
             writeln!(
@@ -66,23 +109,34 @@ impl Emitter {
             let mut mask = 0u64;
             let mut tokens = 0u64;
             let mut shared = 0u64;
-            for (i, t) in params.iter().enumerate() {
-                if *t == Type::String {
+            for (i, raw_t) in params.iter().enumerate() {
+                let vt = value_ty(raw_t);
+                if vt == Type::String {
                     mask |= 1u64 << i;
-                } else if matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN) {
+                } else if matches!(&vt, Type::Class(name) if name == crate::stdlib::TOKEN) {
                     tokens |= 1u64 << i;
-                } else if matches!(t, Type::Array(_) | Type::Matrix(_))
-                    || t.shared_cell()
-                    || matches!(t, Type::Class(name) if crate::stdlib::is_queue(name))
-                    || matches!(t, Type::Class(name) if name == crate::stdlib::TOKEN_SOURCE)
+                } else if matches!(
+                    &vt,
+                    Type::Array(_)
+                        | Type::Matrix(_)
+                        | Type::Class(_)
+                        | Type::Decimal
+                        | Type::Struct(_)
+                ) || vt.shared_cell()
                 {
                     shared |= 1u64 << i;
                 }
-                let bits = self.pack(t, format!("%a{i}"));
+                let bits = self.pack(&vt, format!("%a{i}"));
                 let slot = self.value(format_args!("getelementptr i64, ptr {packet}, i64 {i}"));
                 self.line(format_args!("store i64 {bits}, ptr {slot}"));
             }
-            let owned = i32::from(f.ret.reference());
+            let owned = if f.ret.reference() {
+                1
+            } else if matches!(f.ret, Type::Decimal | Type::Struct(_)) {
+                2
+            } else {
+                0
+            };
             // The HTTP reactor queues this worker only when a terminal
             // response is available.
             let io = f.source.as_ref().is_some_and(|(name, _)| {
@@ -114,18 +168,33 @@ impl Emitter {
             )
             .unwrap();
             self.start(Label("entry", 0));
+            let mut byref_slots = Vec::new();
+            for (i, raw_t) in params.iter().enumerate() {
+                if let Type::ByRef(inner, false) = raw_t {
+                    let s = self.value(format_args!("alloca {}", ty(inner)));
+                    byref_slots.push((i, s));
+                }
+            }
             let mut args = Vec::new();
-            for (i, t) in params.iter().enumerate() {
+            for (i, raw_t) in params.iter().enumerate() {
+                let vt = value_ty(raw_t);
                 let slot = self.value(format_args!("getelementptr i64, ptr %packet, i64 {i}"));
                 let bits = self.value(format_args!("load i64, ptr {slot}"));
-                args.push(format!("{} {}", ty(t), self.unpack(t, bits)));
+                let unpacked = self.unpack(&vt, bits);
+                if matches!(raw_t, Type::ByRef(_, false)) {
+                    let addr = &byref_slots.iter().find(|(idx, _)| *idx == i).unwrap().1;
+                    self.line(format_args!("store {} {unpacked}, ptr {addr}", ty(&vt)));
+                    args.push(format!("ptr {addr}"));
+                } else {
+                    args.push(format!("{} {unpacked}", ty(raw_t)));
+                }
             }
             // Worker roots must never link into a frame on the parent's stack.
             if self.gc.polls(id) {
                 args.push("ptr null".to_owned());
             }
             let call = format!("call {} @csxx.{id}({})", ty(&f.ret), args.join(", "));
-            let bits = if f.ret == Type::Void {
+            let bits = if f.ret == Type::Void || self.gc.suspends(id) {
                 self.line(call);
                 "0".into()
             } else {

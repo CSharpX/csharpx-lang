@@ -1,0 +1,284 @@
+namespace System.Collections.Generic;
+
+public class HashSet<T>
+{
+    private int[] buckets, links, hashes;
+    private T[] items;
+    private int free, used, version, bucketMask;
+    public int Count { get; private set; }
+
+    public HashSet()
+    {
+        Allocate(4);
+    }
+
+    public HashSet(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative set capacity");
+        if (capacity < 4)
+        {
+            capacity = 4;
+        }
+        Allocate(capacity);
+    }
+
+    public HashSet(T[] source)
+    {
+        Intrinsic.Require(source != null, "null set source");
+        int cap = source.Length < 4 ? 4 : source.Length;
+        Allocate(cap);
+        for (int i = 0; i < source.Length; i++)
+        {
+            Add(source[i]);
+        }
+    }
+
+    private void Allocate(int capacity)
+    {
+        bucketMask = (capacity & (capacity - 1)) == 0 ? capacity - 1 : -1;
+        buckets = new int[capacity];
+        links = new int[capacity];
+        hashes = new int[capacity];
+        items = new T[capacity];
+    }
+
+    private void Grow()
+    {
+        Intrinsic.Require(Count <= 1073741823, "set capacity exceeded");
+        var oldHashes = hashes;
+        var oldItems = items;
+        int oldUsed = used;
+        Allocate(buckets.Length * 2);
+        int written = 0;
+        for (int i = 0; i < oldUsed; i++)
+        {
+            if (oldHashes[i] < 0)
+            {
+                continue;
+            }
+            items[written] = oldItems[i];
+            hashes[written] = oldHashes[i];
+            int bucket = Bucket(hashes[written]);
+            links[written] = buckets[bucket];
+            buckets[bucket] = written + 1;
+            written++;
+        }
+        free = 0;
+        used = written;
+    }
+
+    private int GetVersion() => version;
+
+    private int NextIndex(int previous, int expected)
+    {
+        Intrinsic.Require(version == expected, "set modified during enumeration");
+        for (int slot = previous + 1; slot < used; slot++)
+        {
+            if (hashes[slot] >= 0)
+            {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    private T GetEntry(int slot) => items[slot];
+
+    private int Hash(T item) => Intrinsic.Hash(item) & 2147483647;
+
+    private int Bucket(int hash) => bucketMask >= 0 ? hash & bucketMask : hash % buckets.Length;
+
+    private int Find(T item, int hash)
+    {
+        int slot = buckets[Bucket(hash)] - 1;
+        while (slot >= 0)
+        {
+            if ((Intrinsic.DirectKey(item) || hashes[slot] == hash) && Intrinsic.Equal(items[slot], item))
+            {
+                return slot;
+            }
+            slot = links[slot] - 1;
+        }
+        return -1;
+    }
+
+    public bool Add(T item)
+    {
+        int hash = Hash(item);
+        if (Find(item, hash) >= 0)
+        {
+            return false;
+        }
+        if (Count == buckets.Length)
+        {
+            Grow();
+        }
+        int slot;
+        if (free != 0)
+        {
+            slot = free - 1;
+            free = links[slot];
+        }
+        else
+        {
+            slot = used++;
+        }
+        int bucket = Bucket(hash);
+        items[slot] = item;
+        hashes[slot] = hash;
+        links[slot] = buckets[bucket];
+        buckets[bucket] = slot + 1;
+        Count++;
+        version++;
+        return true;
+    }
+
+    public bool Contains(T item) => Find(item, Hash(item)) >= 0;
+
+    public bool Remove(T item)
+    {
+        int hash = Hash(item);
+        int bucket = Bucket(hash);
+        int previous = -1;
+        int slot = buckets[bucket] - 1;
+        while (slot >= 0)
+        {
+            if ((Intrinsic.DirectKey(item) || hashes[slot] == hash) && Intrinsic.Equal(items[slot], item))
+            {
+                if (previous < 0)
+                {
+                    buckets[bucket] = links[slot];
+                }
+                else
+                {
+                    links[previous] = links[slot];
+                }
+                items[slot] = Intrinsic.DefaultValue(items[slot]);
+                hashes[slot] = -1;
+                links[slot] = free;
+                free = slot + 1;
+                Count--;
+                version++;
+                return true;
+            }
+            previous = slot;
+            slot = links[slot] - 1;
+        }
+        return false;
+    }
+
+    public void Clear()
+    {
+        if (Count == 0 && used == 0)
+        {
+            return;
+        }
+        for (int i = 0; i < buckets.Length; i++)
+        {
+            buckets[i] = 0;
+        }
+        for (int i = 0; i < used; i++)
+        {
+            items[i] = Intrinsic.DefaultValue(items[i]);
+            hashes[i] = 0;
+            links[i] = 0;
+        }
+        free = 0;
+        used = 0;
+        Count = 0;
+        version++;
+    }
+
+    public void UnionWith(T[] other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        for (int i = 0; i < other.Length; i++)
+        {
+            Add(other[i]);
+        }
+    }
+
+    public void UnionWith(HashSet<T> other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        foreach (var item in other)
+        {
+            Add(item);
+        }
+    }
+
+    public void ExceptWith(T[] other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        for (int i = 0; i < other.Length; i++)
+        {
+            Remove(other[i]);
+        }
+    }
+
+    public void ExceptWith(HashSet<T> other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        if (other == this)
+        {
+            Clear();
+            return;
+        }
+        foreach (var item in other)
+        {
+            Remove(item);
+        }
+    }
+
+    public void IntersectWith(HashSet<T> other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        if (other == this || Count == 0)
+        {
+            return;
+        }
+        var snapshot = ToArray();
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            if (!other.Contains(snapshot[i]))
+            {
+                Remove(snapshot[i]);
+            }
+        }
+    }
+
+    public bool SetEquals(HashSet<T> other)
+    {
+        Intrinsic.Require(other != null, "null collection");
+        if (other == this)
+        {
+            return true;
+        }
+        if (Count != other.Count)
+        {
+            return false;
+        }
+        foreach (var item in this)
+        {
+            if (!other.Contains(item))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public T[] ToArray()
+    {
+        var result = new T[Count];
+        int pos = 0;
+        for (int slot = 0; slot < used; slot++)
+        {
+            if (hashes[slot] >= 0)
+            {
+                result[pos++] = items[slot];
+            }
+        }
+        return result;
+    }
+}

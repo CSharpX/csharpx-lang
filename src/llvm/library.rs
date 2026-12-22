@@ -11,6 +11,9 @@ pub(super) const DECLARATIONS: &str = r#"
 @csxx_pending = external thread_local global ptr
 declare void @csxx_unhandled(ptr) noreturn
 declare void @csxx_enable_faults(ptr, i32)
+declare void @csxx_enable_classes(ptr, i64)
+declare void @csxx_record_frame(ptr, i32) cold nounwind
+declare ptr @csxx_exception_trace(ptr, i32)
 declare void @csxx_raise(i64, ptr) cold
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_pool_rent(i32)
@@ -29,6 +32,54 @@ declare i64 @csxx_view_integer(ptr, i32, i32)
 declare ptr @csxx_decode_utf8(ptr, i32, i32)
 declare void @csxx_print(ptr, i32, i32)
 declare ptr @csxx_from_i64(i64)
+declare ptr @csxx_from_char(i32)
+declare i32 @csxx_string_char(ptr, i32)
+declare ptr @csxx_string_chars(ptr)
+declare ptr @csxx_chars_string(ptr)
+declare i32 @csxx_char_op(i32, i32) nounwind willreturn
+declare i64 @csxx_utc_now_ticks()
+declare i32 @csxx_local_offset_minutes(i64)
+declare ptr @csxx_random_guid()
+declare void @csxx_regex_validate(ptr, i32)
+declare i32 @csxx_regex_match(ptr, i32, ptr, i32, ptr)
+declare ptr @csxx_env_get(ptr)
+declare void @csxx_env_set(ptr, ptr)
+declare ptr @csxx_env_all()
+declare ptr @csxx_get_cwd()
+declare void @csxx_set_cwd(ptr)
+declare i64 @csxx_env_info(i32)
+declare ptr @csxx_env_text(i32)
+declare ptr @csxx_env_args()
+declare void @csxx_env_exit(i32) noreturn
+declare i32 @csxx_process_run(ptr, ptr, ptr, ptr, ptr)
+declare ptr @csxx_ffi_enter(ptr) nounwind
+declare void @csxx_ffi_leave(ptr) nounwind
+declare ptr @csxx_ffi_current() nounwind
+declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
+declare i64 @csxx_natlib_load(ptr, i32)
+declare i64 @csxx_natlib_export(i64, ptr, i32)
+declare void @csxx_natlib_free(i64)
+declare i64 @csxx_marshal_alloc(i64)
+declare void @csxx_marshal_free(i64)
+declare i64 @csxx_marshal_str_to_utf8(ptr)
+declare ptr @csxx_marshal_utf8_to_str(i64, i32)
+declare i64 @csxx_marshal_read(i64, i32, i32)
+declare void @csxx_marshal_write(i64, i32, i32, i64)
+declare void @csxx_marshal_copy_to_ptr(ptr, i32, i64, i32)
+declare void @csxx_marshal_copy_from_ptr(i64, ptr, i32, i32)
+declare i32 @csxx_parse_bool(ptr)
+declare i32 @csxx_try_parse_bool(ptr, ptr)
+declare i32 @csxx_parse_char(ptr)
+declare i32 @csxx_try_parse_char(ptr, ptr)
+declare i32 @csxx_try_parse_double(ptr, i32, ptr)
+declare void @csxx_decimal_op(i32, i64, i64, i64, i64, ptr)
+declare i32 @csxx_decimal_cmp(i64, i64, i64, i64) nounwind willreturn
+declare ptr @csxx_decimal_format(i64, i64, ptr)
+declare i32 @csxx_decimal_parse(ptr, i32, ptr)
+declare void @csxx_decimal_from_i64(i64, i32, ptr) nounwind willreturn
+declare i64 @csxx_decimal_to_i64(i64, i64, i32, i32)
+declare void @csxx_decimal_from_f64(double, i32, ptr)
+declare double @csxx_decimal_to_f64(i64, i64) nounwind willreturn
 declare ptr @csxx_format_integer(i64, i32, ptr)
 declare ptr @csxx_from_double(double, i32)
 declare ptr @csxx_format_double(double, i32, ptr)
@@ -84,6 +135,7 @@ declare void @csxx_postgres_close(ptr)
 declare i32 @csxx_postgres_clear_pool()
 declare ptr @csxx_postgres_run(ptr, ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_listen(i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr, i64)
+declare ptr @csxx_listen_v2(i32, i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr, i64)
 declare i32 @csxx_listener_signal(i32)
 declare void @csxx_listener_drain(ptr)
 declare i32 @csxx_listener_buffered(ptr)
@@ -92,6 +144,14 @@ declare i32 @csxx_listener_tls(ptr, ptr, ptr)
 declare void @csxx_listener_stop(ptr)
 declare ptr @csxx_listener_accept(ptr, i32, ptr)
 declare ptr @csxx_listener_reply(ptr, ptr, i32, ptr, ptr, i32)
+declare ptr @csxx_listener_reply_v2(ptr, ptr, i32, ptr, ptr, ptr, i32)
+declare ptr @csxx_listener_take_raw_body(ptr)
+declare ptr @csxx_listener_take_headers(ptr)
+declare ptr @csxx_listener_stream_chunk(ptr, ptr, ptr, i32)
+declare void @csxx_listener_close_conn(ptr, ptr)
+declare i32 @csxx_listener_is_open(ptr, ptr)
+declare ptr @csxx_listener_ws_key(ptr)
+declare ptr @csxx_listener_ws_recv(ptr, ptr)
 declare ptr @csxx_task_start_accept(ptr, i32, ptr, i64, i32)
 declare ptr @csxx_listener_take(ptr, ptr)
 declare i32 @csxx_listener_bearer(ptr, ptr)
@@ -100,6 +160,12 @@ declare i32 @csxx_jwt_text(ptr, i32)
 declare i64 @csxx_rate_clock()
 declare i64 @csxx_timestamp()
 declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i64)
+declare ptr @csxx_listener_reply_v2_async(ptr, ptr, i32, ptr, ptr, ptr, i32, ptr, i64, i64)
+declare ptr @csxx_listener_stream_chunk_async(ptr, ptr, ptr, i32, ptr, i64, i64)
+declare ptr @csxx_listener_stream_start_async(ptr, ptr, ptr, ptr, i64, i64)
+declare ptr @csxx_listener_ws_recv_async(ptr, ptr, ptr, i64, i64, i64)
+declare ptr @csxx_task_completed()
+declare ptr @csxx_encode_utf8(ptr)
 declare ptr @csxx_http_receive()
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i64 @csxx_parse_slice(ptr, i32, i32, i32, i32)
@@ -153,6 +219,18 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
 declare i32 @csxx_length(ptr)
 declare ptr @csxx_args(i32, ptr)
 declare void @csxx_fail(ptr) noreturn
+declare { i8, i1 } @llvm.sadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.ssub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.smul.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.uadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.usub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.umul.with.overflow.i8(i8, i8)
+declare { i16, i1 } @llvm.sadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.ssub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.uadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.usub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.umul.with.overflow.i16(i16, i16)
 declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
 declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32)
 declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
@@ -184,6 +262,9 @@ declare float @llvm.maximum.f32(float, float)
 fn integer_code(kind: &Type) -> i32 {
     match kind {
         Type::Byte => 8,
+        Type::SByte => 108,
+        Type::Short => 16,
+        Type::UShort => -16,
         Type::Int => 32,
         Type::Long => 64,
         Type::UInt => -32,
@@ -210,11 +291,31 @@ impl Emitter {
                 let no = self.literal("False");
                 self.value(format_args!("select i1 {v}, ptr {yes}, ptr {no}"))
             }
-            Type::Byte | Type::Int | Type::Long | Type::UInt => {
+            Type::Char => {
+                let wide = self.value(format_args!("zext i16 {v} to i32"));
+                let s = self.value(format_args!("call ptr @csxx_from_char(i32 {wide})"));
+                self.checked_pointer(&s);
+                s
+            }
+            Type::SByte
+            | Type::Byte
+            | Type::Short
+            | Type::UShort
+            | Type::Int
+            | Type::Long
+            | Type::UInt => {
                 let value = self.numeric_cast(t, &Type::Long, v, false);
                 self.value(format_args!("call ptr @csxx_from_i64(i64 {value})"))
             }
             Type::ULong => self.integer_text(t, v, "null"),
+            Type::Decimal => {
+                let (lo, hi) = self.decimal_parts(&v);
+                let s = self.value(format_args!(
+                    "call ptr @csxx_decimal_format(i64 {lo}, i64 {hi}, ptr null)"
+                ));
+                self.checked_pointer(&s);
+                s
+            }
             Type::Double | Type::Float => {
                 let single = t == &Type::Float;
                 let value = if single {
@@ -438,7 +539,13 @@ impl Emitter {
             ),
             ScalarText if values.len() == 2 => {
                 let t = &args[0].ty;
-                let text = if t.floating() {
+                let text = if *t == Type::Decimal {
+                    let (lo, hi) = self.decimal_parts(&values[0]);
+                    self.value(format_args!(
+                        "call ptr @csxx_decimal_format(i64 {lo}, i64 {hi}, ptr {})",
+                        values[1]
+                    ))
+                } else if t.floating() {
                     let n = self.numeric_cast(t, &Type::Double, values[0].clone(), false);
                     self.value(format_args!(
                         "call ptr @csxx_format_double(double {n}, i32 {}, ptr {})",
@@ -543,7 +650,10 @@ impl Emitter {
                 );
                 task
             }
-            Spawn(id) => {
+            Spawn { id, instance } => {
+                if instance && args.first().is_some_and(|a| a.ty.reference()) {
+                    self.check_receiver(&values[0]);
+                }
                 self.workers.insert(id);
                 let params = args
                     .iter()
@@ -599,16 +709,27 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {status}, 0"))
             }
             ChannelAsync(op) => {
-                let (bits, text, token_index) = if op == crate::hir::ChannelOp::Write {
+                let queue_kind = |item: &Type| -> i32 {
+                    match item {
+                        Type::String => 1,
+                        Type::Class(_) => 2,
+                        Type::Decimal | Type::Struct(_) => 3,
+                        _ => 0,
+                    }
+                };
+                let (bits, kind, token_index) = if op == crate::hir::ChannelOp::Write {
                     (
                         self.pack(&args[1].ty, values[1].clone()),
-                        args[1].ty == Type::String,
+                        queue_kind(&args[1].ty),
                         2,
                     )
                 } else {
                     (
                         "0".to_owned(),
-                        matches!(result, Type::Task(t) if **t == Type::String),
+                        match result {
+                            Type::Task(t) => queue_kind(t),
+                            _ => 0,
+                        },
                         1,
                     )
                 };
@@ -625,8 +746,8 @@ impl Emitter {
                 let canceled = self.class_tags[crate::stdlib::CANCELED];
                 let closed = self.class_tags[crate::stdlib::CHANNEL_CLOSED];
                 let task = self.value(format_args!(
-                    "call ptr @csxx_channel_async(ptr {}, i32 {}, i64 {bits}, i32 {}, ptr {token}, i64 {canceled}, i64 {closed})",
-                    values[0], op as i32, i32::from(text)
+                    "call ptr @csxx_channel_async(ptr {}, i32 {}, i64 {bits}, i32 {kind}, ptr {token}, i64 {canceled}, i64 {closed})",
+                    values[0], op as i32
                 ));
                 self.check_null(
                     &task,
@@ -691,7 +812,12 @@ impl Emitter {
             }
             QueuePush => {
                 let bits = self.pack(&args[1].ty, values[1].clone());
-                let text = i32::from(args[1].ty == Type::String);
+                let text = match &args[1].ty {
+                    Type::String => 1,
+                    Type::Class(_) => 2,
+                    Type::Decimal | Type::Struct(_) => 3,
+                    _ => 0,
+                };
                 let status = if values.len() > 2 {
                     let options = self.queue_wait_options(&values);
                     let status = self.value(format_args!(
@@ -951,10 +1077,125 @@ impl Emitter {
                 ));
                 self.value(format_args!("icmp ne i32 {exists}, 0"))
             }
+            PointerSize => {
+                let wide = super::stride(&Type::Pointer(Box::new(Type::Void)));
+                self.value(format_args!("trunc i64 {wide} to i32"))
+            }
+            PtrCast => self.ptr_cast(&args[0].ty, result, values[0].clone()),
+            SizeOf => {
+                let wide = super::stride(&args[0].ty);
+                self.value(format_args!("trunc i64 {wide} to i32"))
+            }
+            StructureToPtr => {
+                let zero = self.value(format_args!("icmp eq i64 {}, 0", values[1]));
+                self.fault_if(
+                    &zero,
+                    "System.ArgumentNullException",
+                    "null destination pointer in Marshal.StructureToPtr",
+                );
+                let dst = self.ptr_cast(
+                    &Type::Long,
+                    &Type::Pointer(Box::new(Type::Void)),
+                    values[1].clone(),
+                );
+                self.line(format_args!(
+                    "store {} {}, ptr {dst}, align 1",
+                    ty(&args[0].ty),
+                    values[0]
+                ));
+                String::new()
+            }
+            PtrToStructure => {
+                let zero = self.value(format_args!("icmp eq i64 {}, 0", values[0]));
+                self.fault_if(
+                    &zero,
+                    "System.ArgumentNullException",
+                    "null source pointer in Marshal.PtrToStructure",
+                );
+                let src = self.ptr_cast(
+                    &Type::Long,
+                    &Type::Pointer(Box::new(Type::Void)),
+                    values[0].clone(),
+                );
+                self.value(format_args!("load {t}, ptr {src}, align 1"))
+            }
+            CallbackPtr(cb_id) => {
+                let sym = &self.ffi_exports[&cb_id].wrapper_symbol.clone();
+                if matches!(result, Type::Pointer(_)) {
+                    format!("@{sym}")
+                } else {
+                    let raw = self.ptr_cast(
+                        &Type::Pointer(Box::new(Type::Void)),
+                        &Type::Long,
+                        format!("@{sym}"),
+                    );
+                    self.value(format_args!(
+                        "insertvalue {t} zeroinitializer, i64 {raw}, 0"
+                    ))
+                }
+            }
+            NatLibLoad { throw_on_fail } => self.value(format_args!(
+                "call i64 @csxx_natlib_load(ptr {}, i32 {})",
+                values[0],
+                i32::from(throw_on_fail)
+            )),
+            NatLibExport { throw_on_fail } => self.value(format_args!(
+                "call i64 @csxx_natlib_export(i64 {}, ptr {}, i32 {})",
+                values[0],
+                values[1],
+                i32::from(throw_on_fail)
+            )),
+            NatLibFree => {
+                self.line(format_args!("call void @csxx_natlib_free(i64 {})", values[0]));
+                String::new()
+            }
+            MarshalAlloc => self.value(format_args!(
+                "call i64 @csxx_marshal_alloc(i64 {})",
+                values[0]
+            )),
+            MarshalFree => {
+                self.line(format_args!("call void @csxx_marshal_free(i64 {})", values[0]));
+                String::new()
+            }
+            MarshalStrToUtf8 => self.value(format_args!(
+                "call i64 @csxx_marshal_str_to_utf8(ptr {})",
+                values[0]
+            )),
+            MarshalUtf8ToStr => self.value(format_args!(
+                "call ptr @csxx_marshal_utf8_to_str(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            MarshalRead { width } => self.value(format_args!(
+                "call i64 @csxx_marshal_read(i64 {}, i32 {}, i32 {})",
+                values[0], values[1], i32::from(width)
+            )),
+            MarshalWrite { width } => {
+                self.line(format_args!(
+                    "call void @csxx_marshal_write(i64 {}, i32 {}, i32 {}, i64 {})",
+                    values[0], values[1], i32::from(width), values[2]
+                ));
+                String::new()
+            }
+            MarshalCopyToPtr => {
+                self.line(format_args!(
+                    "call void @csxx_marshal_copy_to_ptr(ptr {}, i32 {}, i64 {}, i32 {})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                String::new()
+            }
+            MarshalCopyFromPtr => {
+                self.line(format_args!(
+                    "call void @csxx_marshal_copy_from_ptr(i64 {}, ptr {}, i32 {}, i32 {})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                String::new()
+            }
             DecodeUtf8 => self.value(format_args!(
                 "call ptr @csxx_decode_utf8(ptr {}, i32 {}, i32 {})",
                 values[0], values[1], values[2]
             )),
+            EncodeUtf8 => self.value(format_args!("call ptr @csxx_encode_utf8(ptr {})", values[0])),
+            TaskCompleted => self.value("call ptr @csxx_task_completed()"),
             JsonScan => self.value(format_args!("call ptr @csxx_json_scan(ptr {})", values[0])),
             JsonInteger => {
                 let Type::ByRef(output, true) = &args[3].ty else {
@@ -985,6 +1226,14 @@ impl Emitter {
                     "call ptr @csxx_listen(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {}, i64 {tag})",
                     values[0], values[1], values[2], values[3], values[4], values[5], values[6],
                     values[7], values[8], values[9]
+                ))
+            }
+            ListenV2 => {
+                let tag = self.class_tags[crate::stdlib::LISTENER_HANDLE];
+                self.value(format_args!(
+                    "call ptr @csxx_listen_v2(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {}, i64 {tag})",
+                    values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+                    values[7], values[8], values[9], values[10]
                 ))
             }
             ListenSignal => {
@@ -1031,6 +1280,14 @@ impl Emitter {
                 "call ptr @csxx_listener_take(ptr {}, ptr {})",
                 values[0], values[1]
             )),
+            ListenTakeRawBody => self.value(format_args!(
+                "call ptr @csxx_listener_take_raw_body(ptr {})",
+                values[0]
+            )),
+            ListenTakeHeaders => self.value(format_args!(
+                "call ptr @csxx_listener_take_headers(ptr {})",
+                values[0]
+            )),
             ListenBearer => self.value(format_args!(
                 "call i32 @csxx_listener_bearer(ptr {}, ptr {})",
                 values[0], values[1]
@@ -1045,6 +1302,59 @@ impl Emitter {
             )),
             Timestamp => self.value("call i64 @csxx_timestamp()"),
             RateClock => self.value("call i64 @csxx_rate_clock()"),
+            UtcNowTicks => self.value("call i64 @csxx_utc_now_ticks()"),
+            LocalOffsetMinutes => self.value(format_args!(
+                "call i32 @csxx_local_offset_minutes(i64 {})",
+                values[0]
+            )),
+            RandomGuidBytes => self.value("call ptr @csxx_random_guid()"),
+            RegexValidate => {
+                self.line(format_args!(
+                    "call void @csxx_regex_validate(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            RegexMatch => self.value(format_args!(
+                "call i32 @csxx_regex_match(ptr {}, i32 {}, ptr {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            EnvGet => self.value(format_args!("call ptr @csxx_env_get(ptr {})", values[0])),
+            EnvSet => {
+                self.line(format_args!(
+                    "call void @csxx_env_set(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            EnvAll => self.value("call ptr @csxx_env_all()"),
+            EnvGetCwd => self.value("call ptr @csxx_get_cwd()"),
+            EnvSetCwd => {
+                self.line(format_args!("call void @csxx_set_cwd(ptr {})", values[0]));
+                String::new()
+            }
+            EnvInfo(code) => match code {
+                0 | 1 => {
+                    let raw = self.value(format_args!("call i64 @csxx_env_info(i32 {code})"));
+                    self.value(format_args!("trunc i64 {raw} to i32"))
+                }
+                2 => {
+                    let raw = self.value("call i64 @csxx_env_info(i32 2)");
+                    self.value(format_args!("icmp ne i64 {raw}, 0"))
+                }
+                3 | 4 => self.value(format_args!("call ptr @csxx_env_text(i32 {code})")),
+                5 => self.value("call i64 @csxx_env_info(i32 5)"),
+                6 => self.value("call ptr @csxx_env_args()"),
+                _ => unreachable!("invalid EnvInfo code"),
+            },
+            EnvExit => {
+                self.line(format_args!("call void @csxx_env_exit(i32 {})", values[0]));
+                String::new()
+            }
+            ProcessRun => self.value(format_args!(
+                "call i32 @csxx_process_run(ptr {}, ptr {}, ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
             ListenReplyAsync => {
                 let fault = self.class_tags["System.Net.HttpListenerException"];
                 let canceled = self.class_tags[crate::stdlib::CANCELED];
@@ -1063,6 +1373,97 @@ impl Emitter {
                 "call ptr @csxx_listener_reply(ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, i32 {})",
                 values[0], values[1], values[2], values[3], values[4], values[5]
             )),
+            ListenReplyBytes => self.value(format_args!(
+                "call ptr @csxx_listener_reply_v2(ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, ptr {}, i32 {})",
+                values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+            )),
+            ListenReplyBytesAsync => {
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_reply_v2_async(ptr {}, ptr {}, i32 {}, ptr {}, ptr {}, ptr {}, i32 {}, ptr {}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
+            ListenStreamChunk => {
+                let close = self.value(format_args!("zext i1 {} to i32", values[3]));
+                self.value(format_args!(
+                    "call ptr @csxx_listener_stream_chunk(ptr {}, ptr {}, ptr {}, i32 {close})",
+                    values[0], values[1], values[2]
+                ))
+            }
+            ListenStreamChunkAsync => {
+                let close = self.value(format_args!("zext i1 {} to i32", values[3]));
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_stream_chunk_async(ptr {}, ptr {}, ptr {}, i32 {close}, ptr {}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2], values[4]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
+            ListenStreamStartAsync => {
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_stream_start_async(ptr {}, ptr {}, ptr {}, ptr {}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
+            ListenCloseConn => {
+                self.line(format_args!(
+                    "call void @csxx_listener_close_conn(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            ListenIsOpen => {
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_listener_is_open(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("icmp ne i32 {ok}, 0"))
+            }
+            ListenWsKey => self.value(format_args!(
+                "call ptr @csxx_listener_ws_key(ptr {})",
+                values[0]
+            )),
+            ListenWsRecv => self.value(format_args!(
+                "call ptr @csxx_listener_ws_recv(ptr {}, ptr {})",
+                values[0], values[1]
+            )),
+            ListenWsRecvAsync => {
+                let msg_tag = self.class_tags[crate::stdlib::WEBSOCKET_MESSAGE];
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_ws_recv_async(ptr {}, ptr {}, ptr {}, i64 {msg_tag}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
             HttpReceive => self.value("call ptr @csxx_http_receive()"),
             ByteRange => {
                 let range = self.utf8_range(&values[0]);
@@ -1112,10 +1513,49 @@ impl Emitter {
                 let Type::ByRef(output, true) = &args[1].ty else {
                     unreachable!("TryParse requires an out parameter")
                 };
+                match output.as_ref() {
+                    Type::Bool => {
+                        let ok = self.value(format_args!(
+                            "call i32 @csxx_try_parse_bool(ptr {}, ptr {})",
+                            values[0], values[1]
+                        ));
+                        return self.value(format_args!("icmp ne i32 {ok}, 0"));
+                    }
+                    Type::Char => {
+                        let ok = self.value(format_args!(
+                            "call i32 @csxx_try_parse_char(ptr {}, ptr {})",
+                            values[0], values[1]
+                        ));
+                        return self.value(format_args!("icmp ne i32 {ok}, 0"));
+                    }
+                    Type::Float | Type::Double => {
+                        let single = i32::from(**output == Type::Float);
+                        let ok = self.value(format_args!(
+                            "call i32 @csxx_try_parse_double(ptr {}, i32 {single}, ptr {})",
+                            values[0], values[1]
+                        ));
+                        return self.value(format_args!("icmp ne i32 {ok}, 0"));
+                    }
+                    Type::Decimal => {
+                        let ok = self.value(format_args!(
+                            "call i32 @csxx_decimal_parse(ptr {}, i32 0, ptr {})",
+                            values[0], values[1]
+                        ));
+                        return self.value(format_args!("icmp ne i32 {ok}, 0"));
+                    }
+                    _ => {}
+                }
                 let code = integer_code(output);
                 debug_assert_eq!(code.abs(), i32::from(bits));
                 if args[0].ty.span_view() {
-                    if self.inline && !self.shared_arrays && !self.gc.stream_leases {
+                    if self.inline
+                        && !self.shared_arrays
+                        && !self.gc.stream_leases
+                        && matches!(
+                            output.as_ref(),
+                            Type::Byte | Type::Int | Type::UInt | Type::Long | Type::ULong
+                        )
+                    {
                         return self.try_parse_utf8(
                             &values[0],
                             &values[1],
@@ -1139,6 +1579,15 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
             }
             Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
+            ExceptionStackTrace | ExceptionToString => {
+                let full = i32::from(matches!(op, ExceptionToString));
+                let result = self.value(format_args!(
+                    "call ptr @csxx_exception_trace(ptr {}, i32 {full})",
+                    values[0]
+                ));
+                self.checked_pointer(&result);
+                result
+            }
             Align(width) => {
                 let text = self.stringify(&args[0].ty, values[0].clone());
                 self.value(format_args!(
@@ -1189,6 +1638,65 @@ impl Emitter {
                     i32::from(values.len() == 3)
                 ))
             }
+            StringChar => {
+                let c = self.value(format_args!(
+                    "call i32 @csxx_string_char(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("trunc i32 {c} to i16"))
+            }
+            StringToCharArray => {
+                let arr = self.value(format_args!(
+                    "call ptr @csxx_string_chars(ptr {})",
+                    values[0]
+                ));
+                self.checked_pointer(&arr);
+                self.gc.hold(result, &arr);
+                arr
+            }
+            StringFromChars => {
+                let s = self.value(format_args!(
+                    "call ptr @csxx_chars_string(ptr {})",
+                    values[0]
+                ));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            CharOp(kind) => {
+                let wide = self.value(format_args!("zext i16 {} to i32", values[0]));
+                let res = self.value(format_args!(
+                    "call i32 @csxx_char_op(i32 {}, i32 {wide})",
+                    i32::from(kind)
+                ));
+                if *result == Type::Bool {
+                    self.value(format_args!("icmp ne i32 {res}, 0"))
+                } else {
+                    self.value(format_args!("trunc i32 {res} to i16"))
+                }
+            }
+            Parse if *result == Type::Bool => {
+                let b = self.value(format_args!(
+                    "call i32 @csxx_parse_bool(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {b}, 0"))
+            }
+            Parse if *result == Type::Char => {
+                let c = self.value(format_args!(
+                    "call i32 @csxx_parse_char(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("trunc i32 {c} to i16"))
+            }
+            Parse if *result == Type::Decimal => {
+                let slot = self.decimal_slot();
+                self.line(format_args!(
+                    "call i32 @csxx_decimal_parse(ptr {}, i32 1, ptr {slot})",
+                    values[0]
+                ));
+                self.value(format_args!("load i128, ptr {slot}, align 8"))
+            }
             Parse if result.floating() => {
                 let n = self.value(format_args!(
                     "call double @csxx_parse_double(ptr {})",
@@ -1234,6 +1742,22 @@ impl Emitter {
                 "call double @llvm.sqrt.f64(double {})",
                 values[0]
             )),
+            Abs | Min | Max if *result == Type::Decimal => {
+                if matches!(op, Abs) {
+                    self.value(format_args!(
+                        "and i128 {}, {}",
+                        values[0],
+                        (1u128 << 127) - 1
+                    ))
+                } else {
+                    let cmp_op = if matches!(op, Min) { "<" } else { ">" };
+                    let cond = self.decimal_binary(cmp_op, &values[0], &values[1]);
+                    self.value(format_args!(
+                        "select i1 {cond}, i128 {}, i128 {}",
+                        values[0], values[1]
+                    ))
+                }
+            }
             Abs | Min | Max if result.floating() => {
                 let name = match op {
                     Min => "minimum",
@@ -1249,10 +1773,11 @@ impl Emitter {
                 self.value(format_args!("call {t} @llvm.{name}.f{width}({args})"))
             }
             Abs => {
-                let min = if *result == Type::Int {
-                    i32::MIN as i64
-                } else {
-                    i64::MIN
+                let min: i64 = match result {
+                    Type::SByte => i8::MIN as i64,
+                    Type::Short => i16::MIN as i64,
+                    Type::Int => i32::MIN as i64,
+                    _ => i64::MIN,
                 };
                 let v = &values[0];
                 let overflow = self.value(format_args!("icmp eq {t} {v}, {min}"));
@@ -1283,6 +1808,9 @@ impl Emitter {
             && matches!(
                 op,
                 Dimension
+                    | StringChar
+                    | StringToCharArray
+                    | StringFromChars
                     | PoolRent
                     | PoolCheck
                     | PoolReturn
@@ -1292,6 +1820,7 @@ impl Emitter {
                     | ReadFile
                     | WriteFile { .. }
                     | DecodeUtf8
+                    | EncodeUtf8
                     | ViewLength
                     | ViewText
                     | ViewInteger
@@ -1305,6 +1834,18 @@ impl Emitter {
                     | StreamSync
                     | StreamClose
                     | CopyBytes
+                    | NatLibLoad {
+                        throw_on_fail: true
+                    }
+                    | NatLibExport {
+                        throw_on_fail: true
+                    }
+                    | MarshalAlloc
+                    | MarshalUtf8ToStr
+                    | MarshalRead { .. }
+                    | MarshalWrite { .. }
+                    | MarshalCopyToPtr
+                    | MarshalCopyFromPtr
             )
         {
             self.check_exception();

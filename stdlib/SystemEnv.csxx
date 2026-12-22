@@ -1,0 +1,173 @@
+namespace System
+{
+    public static class Environment
+    {
+        public static string? GetEnvironmentVariable(string variable)
+        {
+            if (variable == null)
+            {
+                throw new ArgumentNullException("null environment variable name");
+            }
+            if (variable.Length == 0)
+            {
+                return null;
+            }
+            return Intrinsic.GetEnv(variable);
+        }
+
+        public static void SetEnvironmentVariable(string variable, string? value)
+        {
+            if (variable == null)
+            {
+                throw new ArgumentNullException("null environment variable name");
+            }
+            if (variable.Length == 0 || variable.Contains("="))
+            {
+                throw new ArgumentException("invalid environment variable name");
+            }
+            Intrinsic.SetEnv(variable, value);
+        }
+
+        public static System.Collections.Generic.Dictionary<string, string> GetEnvironmentVariables()
+        {
+            var pairs = Intrinsic.GetEnvAll();
+            var map = new System.Collections.Generic.Dictionary<string, string>(pairs.Length / 2 + 4);
+            for (int i = 0; i + 1 < pairs.Length; i += 2)
+            {
+                map[pairs[i]] = pairs[i + 1];
+            }
+            return map;
+        }
+
+        public static string CurrentDirectory
+        {
+            get => Intrinsic.GetCwd();
+            set
+            {
+                if (value == null || value.Length == 0)
+                {
+                    throw new ArgumentException("invalid working directory");
+                }
+                Intrinsic.SetCwd(value);
+            }
+        }
+
+        public static int ProcessorCount => Intrinsic.ProcessorCount();
+        public static int ProcessId => Intrinsic.ProcessId();
+        public static string NewLine => Intrinsic.IsWindows() ? "\r\n" : "\n";
+        public static string OSVersion => Intrinsic.OSVersion();
+        public static string MachineName => Intrinsic.MachineName();
+        public static long TickCount64 => Intrinsic.TickCount64();
+        public static string[] GetCommandLineArgs() => Intrinsic.CommandLineArgs();
+        public static void Exit(int exitCode) => Intrinsic.Exit(exitCode);
+    }
+}
+
+namespace System.Diagnostics
+{
+    public sealed class ProcessStartInfo
+    {
+        public string FileName { get; set; }
+        public string WorkingDirectory { get; set; }
+        public System.Collections.Generic.List<string> ArgumentList { get; }
+        public System.Collections.Generic.Dictionary<string, string> Environment { get; }
+
+        public ProcessStartInfo()
+        {
+            FileName = "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+        }
+
+        public ProcessStartInfo(string fileName)
+        {
+            FileName = fileName ?? "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+        }
+
+        public ProcessStartInfo(string fileName, string[] arguments)
+        {
+            FileName = fileName ?? "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+            if (arguments != null)
+            {
+                for (int i = 0; i < arguments.Length; i++)
+                {
+                    ArgumentList.Add(arguments[i]);
+                }
+            }
+        }
+    }
+
+    public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
+
+    public static class Process
+    {
+        public static ProcessResult Run(string fileName)
+        {
+            return Run(fileName, new string[0]);
+        }
+
+        public static ProcessResult Run(string fileName, string[] arguments)
+        {
+            if (fileName == null || fileName.Length == 0)
+            {
+                throw new System.ArgumentException("process FileName cannot be empty");
+            }
+            var args = arguments ?? new string[0];
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null)
+                {
+                    throw new System.ArgumentNullException("null process argument");
+                }
+            }
+            var outText = new string[2];
+            int code = Intrinsic.RunProcess(fileName, args, "", new string[0], outText);
+            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
+        }
+
+        public static ProcessResult Run(ProcessStartInfo startInfo)
+        {
+            if (startInfo == null)
+            {
+                throw new System.ArgumentNullException("null ProcessStartInfo");
+            }
+            if (startInfo.FileName == null || startInfo.FileName.Length == 0)
+            {
+                throw new System.ArgumentException("process FileName cannot be empty");
+            }
+            var args = startInfo.ArgumentList.ToArray();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null)
+                {
+                    throw new System.ArgumentNullException("null process argument");
+                }
+            }
+            var envList = new System.Collections.Generic.List<string>();
+            foreach (var entry in startInfo.Environment)
+            {
+                if (entry.Key == null || entry.Key.Length == 0 || entry.Key.Contains("="))
+                {
+                    throw new System.ArgumentException("invalid process environment variable name");
+                }
+                envList.Add(entry.Key);
+                envList.Add(entry.Value ?? "");
+            }
+            var outText = new string[2];
+            int code = Intrinsic.RunProcess(
+                startInfo.FileName,
+                args,
+                startInfo.WorkingDirectory ?? "",
+                envList.ToArray(),
+                outText);
+            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
+        }
+    }
+}

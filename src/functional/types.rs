@@ -32,7 +32,11 @@ pub(super) fn element(ty: &Type) -> Option<Type> {
         Type::Generic(n, p)
             if matches!(
                 n.as_str(),
-                stdlib::LIST | stdlib::ORDERED | stdlib::SEQUENCE | stdlib::ITERATOR
+                stdlib::LIST
+                    | stdlib::HASH_SET
+                    | stdlib::ORDERED
+                    | stdlib::SEQUENCE
+                    | stdlib::ITERATOR
             ) =>
         {
             p.first().cloned()
@@ -141,11 +145,15 @@ pub(super) struct Signature {
 struct Shape {
     variance: Vec<Variance>,
     reference: bool,
+    record: bool,
+    immutable_fields: bool,
     constructor: bool,
     params: Vec<String>,
     bases: Vec<Type>,
     interface: bool,
+    stored_fields: Vec<Type>,
     fields: HashMap<String, Type>,
+    static_properties: HashMap<String, Type>,
     methods: HashMap<String, Vec<Signature>>,
     delegate: bool,
 }
@@ -201,11 +209,39 @@ impl Catalog {
                             access: Access::Public,
                         });
                 }
+                if s.record.is_none() {
+                    let self_ty = if s.type_params.is_empty() {
+                        Type::Struct(s.name.clone())
+                    } else {
+                        Type::Generic(
+                            s.name.clone(),
+                            s.type_params.iter().cloned().map(Type::Struct).collect(),
+                        )
+                    };
+                    for (name, params, result) in [
+                        ("<ctor>", vec![], Type::Void),
+                        ("Equals", vec![self_ty], Type::Bool),
+                        ("GetHashCode", vec![], Type::Int),
+                        ("ToString", vec![], Type::String),
+                    ] {
+                        methods.entry(name.to_owned()).or_default().push(Signature {
+                            params,
+                            result,
+                            generics: vec![],
+                            rules: vec![],
+                            instance: true,
+                            depth: 0,
+                            access: Access::Public,
+                        });
+                    }
+                }
                 catalog.classes.insert(
                     s.name.clone(),
                     Shape {
+                        immutable_fields: true,
                         params: s.type_params.clone(),
                         methods,
+                        stored_fields: s.fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
                         fields: s
                             .fields
                             .iter()
@@ -219,11 +255,17 @@ impl Catalog {
                 let mut shape = Shape {
                     variance: c.declared_variance(),
                     reference: true,
+                    record: c.record,
+                    immutable_fields: c
+                        .fields
+                        .iter()
+                        .all(|f| matches!(f.setter, Setter::Constructor | Setter::Init)),
                     constructor: c.constructible(&required),
                     params: c.type_params.clone(),
                     delegate: c.delegate,
                     bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
                     interface: c.interface,
+                    stored_fields: c.fields.iter().map(|f| f.ty.clone()).collect(),
                     fields: c
                         .fields
                         .iter()
@@ -233,7 +275,14 @@ impl Catalog {
                 };
                 for m in &c.methods {
                     if let Some(id) = m.computed_property() {
-                        shape.fields.insert(id.to_owned(), m.ret.clone());
+                        if m.instance {
+                            shape.fields.insert(id.to_owned(), m.ret.clone());
+                        } else {
+                            shape.static_properties.insert(id.to_owned(), m.ret.clone());
+                        }
+                        continue;
+                    }
+                    if m.computed_setter().is_some() {
                         continue;
                     }
                     // The original slot participates in overload resolution.
@@ -259,6 +308,9 @@ impl Catalog {
                     && let Some(value) = catalog.classes.get_mut(&owner)
                 {
                     value.fields.extend(shape.fields.clone());
+                    value
+                        .static_properties
+                        .extend(shape.static_properties.clone());
                     // Replace only matching synthesized signatures. A secondary
                     // constructor must not hide the implicit zero-argument one.
                     for (id, overloads) in &shape.methods {
@@ -267,11 +319,84 @@ impl Catalog {
                         methods.extend(overloads.iter().cloned());
                     }
                     shape.fields.clone_from(&value.fields);
+                    shape.static_properties.clone_from(&value.static_properties);
                 }
                 catalog.classes.insert(c.name.clone(), shape);
             }
         }
         catalog
+    }
+
+    pub(super) fn transferable_value(&self, ty: &Type) -> bool {
+        self.transferable_inner(plain(ty), &mut HashSet::new())
+    }
+
+    fn transferable_inner(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
+        let ty = plain(ty);
+        if ty.numeric() || matches!(ty, Type::Bool | Type::Char | Type::String | Type::Enum(_)) {
+            return true;
+        }
+        if ty.span_view() || ty.byte_memory() {
+            return false;
+        }
+        let Some((name, args)) = parts(ty) else {
+            return false;
+        };
+        if matches!(
+            name,
+            stdlib::TIME_SPAN | stdlib::DATE_TIME | stdlib::DATE_TIME_OFFSET | stdlib::GUID
+        ) {
+            return true;
+        }
+        let Some(shape) = self.classes.get(name) else {
+            return false;
+        };
+        if shape.interface || shape.delegate {
+            return false;
+        }
+        if shape.reference {
+            if !shape.record || !shape.immutable_fields {
+                return false;
+            }
+            for (other_name, other) in &self.classes {
+                if other.reference
+                    && other
+                        .bases
+                        .iter()
+                        .any(|b| parts(b).is_some_and(|(bn, _)| bn == name))
+                    && (!other.record
+                        || !other.immutable_fields
+                        || !visited.contains(other_name)
+                            && !self.transferable_inner(&Type::Class(other_name.clone()), visited))
+                {
+                    return false;
+                }
+            }
+        }
+        let key = format!("{ty}");
+        if !visited.insert(key) {
+            return true;
+        }
+        let map: HashMap<String, Type> = shape
+            .params
+            .iter()
+            .cloned()
+            .zip(args.iter().cloned())
+            .collect();
+        if let Some(base) = shape.bases.first() {
+            let sub_base = substitute(base, &map);
+            if parts(&sub_base)
+                .and_then(|(bn, _)| self.classes.get(bn))
+                .is_some_and(|bs| !bs.interface)
+                && !self.transferable_inner(&sub_base, visited)
+            {
+                return false;
+            }
+        }
+        shape
+            .stored_fields
+            .iter()
+            .all(|ft| self.transferable_inner(&substitute(ft, &map), visited))
     }
 
     // Source lookups may run before the inheritance graph has been checked.
@@ -326,7 +451,7 @@ impl Catalog {
         found
     }
 
-    fn reference(&self, ty: &Type) -> bool {
+    pub(super) fn reference(&self, ty: &Type) -> bool {
         ty.reference()
             || parts(ty).is_some_and(|(n, _)| self.classes.get(n).is_some_and(|s| s.reference))
     }
@@ -346,10 +471,16 @@ impl Catalog {
             return true;
         }
         if *from == Type::Null {
-            return self.reference(to);
+            return self.reference(to) || matches!(parts(to), Some((stdlib::NULLABLE, _)));
         }
         if depth >= 128 {
             return false;
+        }
+        if let Some((stdlib::NULLABLE, [inner])) = parts(to) {
+            if let Some((stdlib::NULLABLE, [from_inner])) = parts(from) {
+                return from_inner == inner || crate::sema::widens(from_inner, inner);
+            }
+            return from == inner || crate::sema::widens(from, inner);
         }
         if let Some((stdlib::SEQUENCE, [item])) = parts(to)
             && let Some(source) = arguments::adapted_item(from)
@@ -510,6 +641,10 @@ impl Catalog {
         self.classes.contains_key(id)
     }
 
+    pub fn arity(&self, id: &str) -> usize {
+        self.classes.get(id).map_or(0, |s| s.params.len())
+    }
+
     pub fn signature(&self, ty: &Type) -> Option<(Vec<Type>, Type)> {
         if let Some(sig) = builtin_signature(ty) {
             return Some(sig);
@@ -563,6 +698,11 @@ impl Catalog {
         }
         self.hierarchy(owner)
             .find_map(|(_, shape, map)| Some(substitute(shape.fields.get(id)?, &map)))
+    }
+
+    pub fn static_property(&self, owner: &Type, id: &str) -> Option<Type> {
+        self.hierarchy(owner)
+            .find_map(|(_, shape, map)| Some(substitute(shape.static_properties.get(id)?, &map)))
     }
 
     pub fn base(&self, owner: &Type) -> Option<Type> {
@@ -634,6 +774,26 @@ pub(super) fn common(a: Option<Type>, b: Option<Type>) -> Option<Type> {
                 && (**x == Void || **y == Void)
             {
                 return Some(Task(Box::new(Void)));
+            }
+            if let Some((stdlib::NULLABLE, [inner])) = parts(&b)
+                && (a == *inner || crate::sema::widens(&a, inner))
+            {
+                return Some(b);
+            }
+            if let Some((stdlib::NULLABLE, [inner])) = parts(&a)
+                && (b == *inner || crate::sema::widens(&b, inner))
+            {
+                return Some(a);
+            }
+            if let (Some((stdlib::NULLABLE, [x])), Some((stdlib::NULLABLE, [y]))) =
+                (parts(&a), parts(&b))
+            {
+                if crate::sema::widens(x, y) {
+                    return Some(b);
+                }
+                if crate::sema::widens(y, x) {
+                    return Some(a);
+                }
             }
             if crate::sema::widens(&a, &b) {
                 Some(b)

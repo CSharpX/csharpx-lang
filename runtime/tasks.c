@@ -210,7 +210,6 @@ static void cancel_queue_waits(CancelState *state);
 static void cancel_channels(CancelState *state);
 static void discard_channel_watch(Job *job);
 static void shutdown_channels(void);
-static uint64_t copy_channel(Job *job, Instance *source);
 #endif
 
 typedef struct {
@@ -330,8 +329,8 @@ typedef struct {
     int result_ref, group;
     uint64_t result;
     void *error;
-#ifdef CSXX_POSTGRES
-    // An async BEGIN resolves to a transaction referencing its owner.
+#if defined(CSXX_POSTGRES) || defined(CSXX_LISTENER)
+    // An async BEGIN or stream upgrade resolves to an object referencing its owner.
     // It stays on this heap even while the job is outstanding.
     Object *owner_result;
 #endif
@@ -401,7 +400,7 @@ static Object *join_task(Task *task, Object *next, int keep) {
         task->result_ref = job->result_ref;
         task->result = job->result;
         task->error = job->error;
-#ifdef CSXX_POSTGRES
+#if defined(CSXX_POSTGRES) || defined(CSXX_LISTENER)
         if (task->owner_result && !job->error) {
             task->result_ref = 1;
             task->result = (uintptr_t)task->owner_result;
@@ -451,7 +450,7 @@ static void mark_task(Object *object) {
     // workers before the sweep and trace their cache without raising errors
     // until an explicit wait. A running worker still owns its entire graph.
     if (!task_ready(task->job)) {
-#ifdef CSXX_POSTGRES
+#if defined(CSXX_POSTGRES) || defined(CSXX_LISTENER)
         mark(task->owner_result);
 #endif
         return;
@@ -1126,6 +1125,7 @@ static void *job_allocate(Job *job, size_t size, uint16_t kind) {
     copy->kind = kind;
     copy->size = size;
     copy->next = job->objects;
+    if (!job->objects) job->tail = copy;
     job->objects = copy;
     job->bytes += size;
     if (profile_log) {
@@ -1262,32 +1262,39 @@ static uint64_t copy_queue(Job *job, void *value);
 static uint64_t copy_shared(Job *job, void *value) {
     if (!value) return 0;
     Object *object = value;
+    if (object->kind == GC_LITERAL || object->kind == GC_STRING)
+        return copy_string(job, (const Text *)value);
+    if (object->kind == GC_TOKEN)
+        return copy_token(job, value);
 #ifdef CSXX_QUEUE
     if (object->kind == GC_QUEUE) return copy_queue(job, value);
 #endif
     if (object->kind == GC_INSTANCE) {
-        // Copy only the two closed, compiler-validated reference layouts.
         Instance *source = value;
-#ifdef CSXX_CHANNELS
-        if (source->layout && source->layout[0] == 2) return copy_channel(job, source);
-#endif
-        // A sealed cancellation source has one read-only Token field.
-        if (object->size != sizeof(Instance) + sizeof(void *) || !source->layout ||
-                source->layout[0] != 1 || source->layout[1] != 0)
-            FAIL("expected a cancellation source");
-        CancelToken *token;
-        memcpy(&token, source->data, sizeof token);
-        if (!token) FAIL("expected a cancellation token");
-        CancelToken *local = (CancelToken *)(uintptr_t)copy_token(job, token);
-        for (Object *p = job->objects; p; p = p->next) {
-            if (p->kind == GC_INSTANCE && ((Instance *)p)->class_tag == source->class_tag &&
-                    !memcmp(((Instance *)p)->data, &local, sizeof local)) return (uint64_t)(uintptr_t)p;
+        if (object->identity) {
+            for (Object *p = job->objects; p; p = p->next) {
+                if (p->kind == GC_INSTANCE && p->identity == object->identity &&
+                    ((Instance *)p)->class_tag == source->class_tag && p->size == object->size)
+                    return (uint64_t)(uintptr_t)p;
+            }
         }
         Instance *copy = job_allocate(job, object->size, GC_INSTANCE);
-        copy->object.identity = object->identity;
+        copy->object.identity = object->identity ? object->identity : identity_hash();
+        object->identity = copy->object.identity;
         copy->class_tag = source->class_tag;
         copy->layout = source->layout;
-        memcpy(copy->data, &local, sizeof local);
+        size_t payload = object->size - sizeof(Instance);
+        if (payload) memcpy(copy->data, source->data, payload);
+        if (source->layout) {
+            int64_t refs = source->layout[0];
+            for (int64_t k = 1; k <= refs; ++k) {
+                size_t at = (size_t)source->layout[k];
+                void *child = NULL;
+                memcpy(&child, source->data + at, sizeof child);
+                void *cloned = (void *)(uintptr_t)copy_shared(job, child);
+                memcpy(copy->data + at, &cloned, sizeof cloned);
+            }
+        }
         return (uint64_t)(uintptr_t)copy;
     }
     if (object->kind == GC_ARRAY) {
@@ -1396,6 +1403,10 @@ static Task *checked_task(void *value) {
     Task *task = value;
     if (!task || task->object.kind != GC_TASK) FAIL("expected a task");
     return task;
+}
+
+void *csxx_task_completed(void) {
+    return allocate(sizeof(Task), GC_TASK);
 }
 
 int32_t csxx_task_ready(void *value) {

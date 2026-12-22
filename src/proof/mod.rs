@@ -80,6 +80,7 @@ pub fn gate(
     release: bool,
     native: bool,
     options: &Options,
+    target: Option<crate::target::TargetSpec>,
 ) -> Result<frontend::Product> {
     ensure!(
         !options.llvm || release,
@@ -88,7 +89,7 @@ pub fn gate(
     let (program, targets) = prepare(snapshot, mode, options, native)?;
     // Feed exactly the IR that passed translation checking to the native build.
     // No second lowering, source read or cache lookup between the two.
-    let product = frontend::lower_product(&program, release, native)?;
+    let product = frontend::lower_product_for_target(&program, release, native, target)?;
     let ir = options.llvm.then_some(product.ir.as_str());
     verify(snapshot, &program, &targets, options, ir)?;
     Ok(product)

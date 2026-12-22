@@ -1,5 +1,13 @@
-// One process-wide poll loop serves the loopback listeners. Connection
-// progress never needs a parked compute thread or a file worker.
+// Process-wide event-driven reactor for HTTP/HTTPS, SSE streaming and WebSockets.
+// Uses kqueue on macOS/BSD, epoll on Linux, and WSAPoll/poll fallback elsewhere.
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+#define CSXX_REACTOR_KQUEUE 1
+#include <sys/event.h>
+#elif defined(__linux__)
+#define CSXX_REACTOR_EPOLL 1
+#include <sys/epoll.h>
+#endif
+
 #ifdef _WIN32
 typedef WSAPOLLFD ListenerPoll;
 #define LISTENER_IN POLLRDNORM
@@ -10,7 +18,7 @@ typedef struct pollfd ListenerPoll;
 #define LISTENER_OUT POLLOUT
 #endif
 
-typedef enum { ACCEPTING, HEADERS, CONTINUE_WRITE, BODY, REPLY } ListenerPhase;
+typedef enum { ACCEPTING, HEADERS, CONTINUE_WRITE, BODY, REPLY, SSE_WRITE, WS_READ } ListenerPhase;
 typedef struct ListenerOp ListenerOp;
 struct ListenerOp {
     ListenerOp *next;
@@ -23,15 +31,21 @@ struct ListenerOp {
     ListenerPhase phase;
     int64_t deadline;
     const char *error;
-    int slot, index, canceled, done, requests;
+    int slot, index, canceled, done, requests, close_after;
     int used, end, received, sent;
     ListenerRequest request;
+    ListenerHeaderList req_headers;
     char *headers, *body;
     int charged, budget_denied, response_bytes;
     char *wire;
+    uint8_t *ws_raw;
+    int ws_raw_len, ws_raw_cap;
+    uint8_t *ws_msg;
+    int ws_msg_len;
+    uint8_t ws_opcode;
+    uint8_t ws_pong[128];
+    int ws_pong_len, ws_pong_sent;
     ListenerTrace *trace;
-    // One private request fragment or an immutable response. No pointers
-    // into this storage escape the completion job.
     char small[256];
 };
 
@@ -40,12 +54,9 @@ static struct {
     ListenerOp *head, *tail;
     ListenerSocket signal[2];
     int started, notified;
-    // Only the reactor reads sockets. Never publish this shared scratch.
     char scratch[HEADER_LIMIT];
 } listener_loop;
 
-// Notifications coalesce under pool_lock. A cancellation cannot get lost
-// between checking a token and entering poll. Windows polls sockets only.
 static int listener_signals(ListenerSocket *ends) {
 #ifdef _WIN32
     WSADATA data;
@@ -110,8 +121,6 @@ static int listener_receive_some(ListenerOp *op, char *data, int size, int *coun
     return n > 0;
 }
 
-// Keep the full receive window even on the small path. A shorter recv
-// could hide extra bytes after a request or split a coalesced upload.
 static int listener_receive_headers(ListenerOp *op) {
     if (op->headers != op->small)
         return listener_receive_some(op, op->headers, HEADER_LIMIT, &op->used);
@@ -130,33 +139,172 @@ static int listener_receive_headers(ListenerOp *op) {
     return 1;
 }
 
-// Limit work per ready socket. A peer transferring a large body must
-// yield to other accepts, reads, writes and deadline notifications.
+static int listener_ws_ensure_cap(ListenerOp *op, int need) {
+    if (op->ws_raw_cap >= need) return 1;
+    int next_cap = op->ws_raw_cap ? op->ws_raw_cap : 256;
+    while (next_cap < need) next_cap *= 2;
+    uint8_t *grown = realloc(op->ws_raw, (size_t)next_cap);
+    if (!grown) {
+        op->error = "Cannot allocate WebSocket buffer.";
+        return 0;
+    }
+    op->ws_raw = grown;
+    op->ws_raw_cap = next_cap;
+    return 1;
+}
+
+static int listener_ws_read_until(ListenerOp *op, int target) {
+    if (op->ws_raw_len >= target) return 1;
+    if (!listener_ws_ensure_cap(op, target)) return 0;
+    (void)listener_receive_some(op, (char *)op->ws_raw, target, &op->ws_raw_len);
+    if (op->error) {
+        // Peer EOF without Close frame translates cleanly to Close message.
+        if (!op->ws_raw_len && !op->ws_msg_len && !strcmp(op->error, "Incomplete HTTP request.")) {
+            op->error = NULL;
+            op->ws_opcode = 8;
+            op->close_after = 1;
+            op->done = 1;
+        }
+        return 0;
+    }
+    return op->ws_raw_len >= target;
+}
+
+static void listener_ws_progress(ListenerOp *op) {
+    if (op->ws_pong_len > 0) {
+        int prev_sent = op->sent;
+        op->sent = op->ws_pong_sent;
+        int done_pong = listener_send_some(op, (const char *)op->ws_pong, op->ws_pong_len);
+        op->ws_pong_sent = op->sent;
+        op->sent = prev_sent;
+        if (op->error || !done_pong) return;
+        op->ws_pong_len = 0;
+        op->ws_pong_sent = 0;
+    }
+    for (;;) {
+        if (!listener_ws_read_until(op, 2)) return;
+        uint8_t b0 = op->ws_raw[0];
+        uint8_t b1 = op->ws_raw[1];
+        int fin = (b0 & 0x80) != 0;
+        uint8_t opcode = b0 & 0x0F;
+        int masked = (b1 & 0x80) != 0;
+        uint64_t len7 = b1 & 0x7F;
+        int ext_len = len7 == 126 ? 2 : (len7 == 127 ? 8 : 0);
+        int hdr_len = 2 + ext_len + (masked ? 4 : 0);
+        if (!listener_ws_read_until(op, hdr_len)) return;
+        const uint8_t *b = op->ws_raw;
+        uint64_t plen = len7;
+        if (len7 == 126) {
+            plen = ((uint64_t)b[2] << 8) | b[3];
+        } else if (len7 == 127) {
+            plen = 0;
+            for (int i = 0; i < 8; ++i) plen = (plen << 8) | b[2 + i];
+        }
+        if (plen > (uint64_t)op->sockets->max_body) {
+            op->error = "WebSocket frame exceeds MaxRequestBodyBytes.";
+            return;
+        }
+        int frame_total = hdr_len + (int)plen;
+        if (!listener_ws_read_until(op, frame_total)) return;
+        uint8_t mask[4] = {0};
+        if (masked) memcpy(mask, op->ws_raw + 2 + ext_len, 4);
+        uint8_t *payload = op->ws_raw + hdr_len;
+        if (masked) {
+            for (size_t i = 0; i < (size_t)plen; ++i) payload[i] ^= mask[i & 3];
+        }
+        if (opcode == 9) {
+            if (plen <= 125) {
+                op->ws_pong[0] = 0x8A;
+                op->ws_pong[1] = (uint8_t)plen;
+                if (plen) memcpy(op->ws_pong + 2, payload, (size_t)plen);
+                op->ws_pong_len = 2 + (int)plen;
+                op->ws_pong_sent = 0;
+            }
+            op->ws_raw_len = 0;
+            if (op->ws_pong_len > 0) {
+                int prev_sent = op->sent;
+                op->sent = 0;
+                int done_pong = listener_send_some(op, (const char *)op->ws_pong, op->ws_pong_len);
+                op->ws_pong_sent = op->sent;
+                op->sent = prev_sent;
+                if (op->error || !done_pong) return;
+                op->ws_pong_len = 0;
+                op->ws_pong_sent = 0;
+            }
+            continue;
+        }
+        if (opcode == 10) {
+            op->ws_raw_len = 0;
+            continue;
+        }
+        if (opcode == 8) {
+            free(op->ws_msg);
+            op->ws_msg = plen ? malloc((size_t)plen) : NULL;
+            if (plen && !op->ws_msg) {
+                op->error = "Cannot allocate WebSocket close payload.";
+                return;
+            }
+            if (plen) memcpy(op->ws_msg, payload, (size_t)plen);
+            op->ws_msg_len = (int)plen;
+            op->ws_opcode = 8;
+            op->ws_raw_len = 0;
+            op->close_after = 1;
+            op->done = 1;
+            return;
+        }
+        if (opcode == 1 || opcode == 2) {
+            op->ws_opcode = opcode;
+        } else if (opcode != 0 || !op->ws_opcode) {
+            op->error = "Invalid WebSocket frame opcode.";
+            return;
+        }
+        if ((int64_t)op->ws_msg_len + (int64_t)plen > op->sockets->max_body) {
+            op->error = "WebSocket message exceeds MaxRequestBodyBytes.";
+            return;
+        }
+        if (plen) {
+            uint8_t *grown = realloc(op->ws_msg, (size_t)op->ws_msg_len + (size_t)plen);
+            if (!grown) {
+                op->error = "Cannot allocate WebSocket message.";
+                return;
+            }
+            memcpy(grown + op->ws_msg_len, payload, (size_t)plen);
+            op->ws_msg = grown;
+            op->ws_msg_len += (int)plen;
+        }
+        op->ws_raw_len = 0;
+        if (fin) {
+            op->done = 1;
+            return;
+        }
+    }
+}
+
 static void listener_progress(ListenerOp *op) {
-    if (op->phase == REPLY) {
+    if (op->phase == REPLY || op->phase == SSE_WRITE) {
         if (op->trace && !op->trace->writing) op->trace->writing = profile_now();
-        // The response is one immutable wire image. A short write advances
-        // one cursor, including when the write straddles the header boundary.
         op->done = listener_send_some(op, op->headers, op->used + op->request.length);
         op->response_bytes = op->sent;
         return;
     }
+    if (op->phase == WS_READ) {
+        listener_ws_progress(op);
+        return;
+    }
     if (op->phase == ACCEPTING && op->fd == NO_SOCKET) {
-        struct sockaddr_in address = {0};
+        struct sockaddr_storage address = {0};
         ListenerLength length = sizeof address;
         op->fd = accept(op->sockets->server, (struct sockaddr *)&address, &length);
         if (op->fd == NO_SOCKET) {
             if (!listener_retry()) op->error = "Could not accept HTTP connection.";
             return;
         }
-        if (!listener_peer_allowed(op->sockets, &address) ||
+        if (!listener_peer_allowed_any(op->sockets, &address) ||
             !listener_configure(op->fd)) {
             op->error = "HTTP peer rejected or socket setup failed.";
             return;
         }
         if (op->sockets->sessions) {
-            // The owner may rotate the context while we are off the lock.
-            // Only the small reference acquisition needs serialization.
             lock_pool();
             TlsContext *ctx = op->sockets->tls_context;
             int pinned = tls.SSL_CTX_up_ref(ctx);
@@ -190,7 +338,7 @@ static void listener_progress(ListenerOp *op) {
             return;
         }
         ++op->end;
-        op->error = listener_headers(op->headers, op->end, &op->request);
+        op->error = listener_headers_ex(op->headers, op->end, &op->request, &op->req_headers);
         if (op->error) return;
         if (op->request.length > op->sockets->max_body) {
             op->error = "HTTP body exceeds MaxRequestBodyBytes.";
@@ -211,7 +359,6 @@ static void listener_progress(ListenerOp *op) {
             op->done = 1;
             return;
         }
-        // The full body stays charged even if it fits after the headers.
         size_t capacity = op->headers == op->small ? sizeof op->small : HEADER_LIMIT;
         if ((size_t)(op->end + op->request.length) > capacity) {
             op->body = malloc((size_t)op->request.length);
@@ -236,8 +383,6 @@ static void listener_progress(ListenerOp *op) {
     }
 }
 
-// Only the reactor owns idle descriptors. Each entry holds a native table
-// reference, no job, worker, managed root or request/response buffer.
 struct IdleConnection {
     IdleConnection *next, **link, *ready_next;
     ListenerSockets *sockets;
@@ -269,7 +414,7 @@ static void listener_park(ListenerOp *op) {
     ListenerSockets *s = op->sockets;
     if (!op->requests || s->draining || listener_exiting || s->parked >= s->capacity) return;
     IdleConnection *idle = calloc(1, sizeof *idle);
-    if (!idle) return; // Reuse is optional even after a successful write.
+    if (!idle) return;
     idle->fd = op->fd;
     idle->ssl = op->ssl;
     op->ssl = NULL;
@@ -286,9 +431,6 @@ static void listener_park(ListenerOp *op) {
     ++s->references;
 }
 
-// Classify peers once per poll. The second list is oldest first. A readable
-// peer with no outstanding accept stays off the poll set until a submission
-// wakes us, so pending data cannot spin the loop.
 static void listener_idle_events(ListenerPoll *set, int failed) {
     int64_t now = task_now();
     for (IdleConnection *i = parked; i; i = i->next) i->sockets->readable = NULL;
@@ -301,8 +443,6 @@ static void listener_idle_events(ListenerPoll *set, int failed) {
             continue;
         }
         if (i->index >= 0 && set[i->index].revents) {
-            // EOF between requests is normal. Never deliver it as a failed
-            // GetContextAsync or consume an outstanding accept for it.
             char byte;
             int n = i->ssl ? tls_io(i->ssl, &byte, NULL, 1, 1, &i->want)
                            : (int)recv(i->fd, &byte, 1, MSG_PEEK);
@@ -319,8 +459,6 @@ static void listener_idle_events(ListenerPoll *set, int failed) {
     }
 }
 
-// One failed nonblocking accept drains a listener for this turn. Alternate
-// between new clients and readable peers when both classes have work.
 static void listener_dispatch(ListenerOp *op, int ready) {
     ListenerSockets *s = op->sockets;
     if (op->phase == ACCEPTING) {
@@ -343,19 +481,24 @@ static void listener_dispatch(ListenerOp *op, int ready) {
     lock_pool();
 }
 
-// A successful read retains its input until the decoder has copied the
-// strings. Return all other storage before making the slot available again.
 static void listener_release_buffers(ListenerOp *op) {
-    char *buffer = op->phase == REPLY ? op->wire : op->headers;
-    if (buffer != op->small) free(buffer);
+    char *buffer = (op->phase == REPLY || op->phase == SSE_WRITE) ? op->wire : op->headers;
+    if (buffer && buffer != op->small) free(buffer);
     free(op->body);
+    free(op->ws_raw);
+    if (op->error || op->canceled) {
+        free(op->req_headers.data);
+        op->req_headers.data = NULL;
+        op->req_headers.count = 0;
+        free(op->ws_msg);
+        op->ws_msg = NULL;
+    }
     listener_refund(op->sockets, op->charged);
     op->wire = op->headers = op->body = NULL;
+    op->ws_raw = NULL;
     op->charged = 0;
 }
 
-// Take the final socket measurements before the table reference moves
-// away. The trace itself goes to the completion worker for serialization.
 static void listener_trace_publish(ListenerOp *op) {
     ListenerTrace *trace = op->trace;
     ListenerSockets *s = op->sockets;
@@ -378,17 +521,25 @@ static void listener_trace_publish(ListenerOp *op) {
     else trace->outcome = op->phase == REPLY ? "write_error" : "read_error";
 }
 
-// Publish the reserved job once. The completion worker owns all subsequent
-// managed allocation, exception construction and UTF-8 decoding.
 static void listener_publish(ListenerOp *op) {
     ListenerSockets *sockets = op->sockets;
-    if (op->phase == REPLY || op->error || op->canceled)
+    int is_stream = (op->phase == SSE_WRITE || op->phase == WS_READ);
+    if (op->phase == REPLY || is_stream || op->error || op->canceled)
         listener_release_buffers(op);
     if (op->slot >= 0) {
         sockets->reserved[op->slot] = 0;
         if (op->phase == REPLY) {
             if (op->requests) --sockets->parking;
             if (op->done && !op->error && !op->canceled) listener_park(op);
+        } else if (is_stream) {
+            if (op->done && !op->error && !op->canceled && !op->close_after && !sockets->stopped) {
+                sockets->clients[op->slot] = op->fd;
+                if (op->ssl) {
+                    sockets->sessions[op->slot] = op->ssl;
+                    op->ssl = NULL;
+                }
+                op->fd = NO_SOCKET;
+            }
         } else {
             if (!--sockets->readers && sockets->draining) listener_stop_accepting(sockets);
             if (op->done && !op->error && !op->canceled) {
@@ -403,15 +554,13 @@ static void listener_publish(ListenerOp *op) {
     }
     if (op->trace) listener_trace_publish(op);
     if (op->ssl) {
-        // A completed final write can send close_notify. Never wait for
-        // the peer here, or attempt further I/O after a fatal TLS error.
-        if (op->phase == REPLY && op->done && !op->error && !op->canceled)
+        if ((op->phase == REPLY || is_stream) && op->done && !op->error && !op->canceled)
             tls.SSL_shutdown(op->ssl);
         tls.SSL_free(op->ssl);
         op->ssl = NULL;
     }
     if (op->fd != NO_SOCKET) CLOSE_SOCKET(op->fd);
-    if (op->phase == REPLY && sockets) listener_unref(sockets);
+    if ((op->phase == REPLY || is_stream) && sockets) listener_unref(sockets);
     op->job->external_result = op;
     ready_job(op->job);
 }
@@ -424,6 +573,116 @@ static void listener_poll_reserve(ListenerPoll **set, int *capacity, int need) {
     *set = larger;
 }
 
+typedef struct {
+#if defined(CSXX_REACTOR_KQUEUE)
+    int kq;
+    struct kevent *changes;
+    struct kevent *events;
+    int cap;
+#elif defined(CSXX_REACTOR_EPOLL)
+    int epfd;
+    struct epoll_event *events;
+    int cap;
+#else
+    int unused;
+#endif
+} ReactorMux;
+
+static void reactor_mux_init(ReactorMux *mux) {
+    memset(mux, 0, sizeof *mux);
+#if defined(CSXX_REACTOR_KQUEUE)
+    mux->kq = kqueue();
+    if (mux->kq < 0 || fcntl(mux->kq, F_SETFD, FD_CLOEXEC) != 0)
+        FAIL("cannot create kqueue reactor");
+#elif defined(CSXX_REACTOR_EPOLL)
+    mux->epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (mux->epfd < 0) FAIL("cannot create epoll reactor");
+#endif
+}
+
+static void reactor_mux_destroy(ReactorMux *mux) {
+#if defined(CSXX_REACTOR_KQUEUE)
+    if (mux->kq >= 0) close(mux->kq);
+    free(mux->changes);
+    free(mux->events);
+#elif defined(CSXX_REACTOR_EPOLL)
+    if (mux->epfd >= 0) close(mux->epfd);
+    free(mux->events);
+#else
+    (void)mux;
+#endif
+}
+
+static int reactor_mux_wait(ReactorMux *mux, ListenerPoll *set, int count, int timeout_ms) {
+#if defined(CSXX_REACTOR_KQUEUE)
+    if (mux->cap < count) {
+        int next = count * 2;
+        struct kevent *c = realloc(mux->changes, (size_t)next * sizeof *c);
+        struct kevent *e = realloc(mux->events, (size_t)next * sizeof *e);
+        if (!c || !e) FAIL("cannot grow kqueue buffers");
+        mux->changes = c;
+        mux->events = e;
+        mux->cap = next;
+    }
+    int nchanges = 0;
+    for (int i = 0; i < count; ++i) {
+        set[i].revents = 0;
+        int16_t filter = (set[i].events & LISTENER_OUT) ? EVFILT_WRITE : EVFILT_READ;
+        EV_SET(&mux->changes[nchanges++], (uintptr_t)set[i].fd, filter,
+               EV_ADD | EV_ENABLE | EV_ONESHOT, 0, 0, (void *)(intptr_t)i);
+    }
+    struct timespec ts, *tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec = timeout_ms / 1000;
+        ts.tv_nsec = (long)(timeout_ms % 1000) * 1000000L;
+        tsp = &ts;
+    }
+    int n = kevent(mux->kq, mux->changes, nchanges, mux->events, count, tsp);
+    if (n > 0) {
+        for (int i = 0; i < n; ++i) {
+            int idx = (int)(intptr_t)mux->events[i].udata;
+            if (idx >= 0 && idx < count) {
+                if ((mux->events[i].flags & EV_ERROR) && mux->events[i].data == EBADF) continue;
+                set[idx].revents = set[idx].events;
+            }
+        }
+    }
+    return n;
+#elif defined(CSXX_REACTOR_EPOLL)
+    if (mux->cap < count) {
+        int next = count * 2;
+        struct epoll_event *e = realloc(mux->events, (size_t)next * sizeof *e);
+        if (!e) FAIL("cannot grow epoll buffers");
+        mux->events = e;
+        mux->cap = next;
+    }
+    for (int i = 0; i < count; ++i) {
+        set[i].revents = 0;
+        struct epoll_event ev = {0};
+        ev.events = ((set[i].events & LISTENER_OUT) ? EPOLLOUT : EPOLLIN) | EPOLLERR | EPOLLHUP;
+        ev.data.u32 = (uint32_t)i;
+        if (epoll_ctl(mux->epfd, EPOLL_CTL_ADD, set[i].fd, &ev) != 0 && errno == EEXIST) {
+            (void)epoll_ctl(mux->epfd, EPOLL_CTL_MOD, set[i].fd, &ev);
+        }
+    }
+    int n = epoll_wait(mux->epfd, mux->events, count, timeout_ms);
+    for (int i = 0; i < count; ++i) {
+        (void)epoll_ctl(mux->epfd, EPOLL_CTL_DEL, set[i].fd, NULL);
+    }
+    if (n > 0) {
+        for (int i = 0; i < n; ++i) {
+            int idx = (int)mux->events[i].data.u32;
+            if (idx >= 0 && idx < count) set[idx].revents = set[idx].events;
+        }
+    }
+    return n;
+#elif defined(_WIN32)
+    return WSAPoll(set, (ULONG)count, timeout_ms);
+#else
+    return poll(set, (nfds_t)count, timeout_ms);
+#endif
+}
+
 #ifdef _WIN32
 static unsigned __stdcall listener_reactor(void *context) {
 #else
@@ -431,14 +690,13 @@ static void *listener_reactor(void *context) {
 #endif
     (void)context;
 #ifndef _WIN32
-    // OpenSSL writes through a socket BIO without MSG_NOSIGNAL. Keep a
-    // disconnected client from signaling the process. Only this thread
-    // performs TLS I/O, and the caller's signal policy remains unchanged.
     sigset_t blocked;
     sigemptyset(&blocked);
     sigaddset(&blocked, SIGPIPE);
     if (pthread_sigmask(SIG_BLOCK, &blocked, NULL)) FAIL("cannot block reactor SIGPIPE");
 #endif
+    ReactorMux mux;
+    reactor_mux_init(&mux);
     ListenerOp *active = NULL, **tail = &active;
     ListenerPoll *set = NULL;
     int capacity = 0, failed = 0;
@@ -464,20 +722,19 @@ static void *listener_reactor(void *context) {
         tail = &active;
         while (*tail) {
             ListenerOp *op = *tail;
+            int in_flight = (op->phase == REPLY || op->phase == SSE_WRITE || op->phase == WS_READ);
             if (!op->error) {
                 if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
                 else if (op->sockets->stopped || listener_exiting)
                     op->error = "HTTP listener is stopped.";
-                else if (op->phase != REPLY && op->sockets->draining)
+                else if (!in_flight && op->sockets->draining)
                     op->error = "HTTP listener is draining.";
                 else if (task_now() >= op->deadline) op->error = listener_timeout_error;
                 else if (failed) op->error = "HTTP listener socket error.";
                 else {
                     listener_dispatch(op, op->index < 0 || set[op->index].revents);
-                    // Progress ran without the scheduler lock. Recheck the
-                    // drain boundary before publishing any new request.
                     if (op->sockets->stopped) op->error = "HTTP listener is stopped.";
-                    else if (op->phase != REPLY && op->sockets->draining)
+                    else if (!in_flight && op->sockets->draining)
                         op->error = "HTTP listener is draining.";
                 }
             }
@@ -506,11 +763,11 @@ static void *listener_reactor(void *context) {
                 s->poll_index = count;
                 fd = s->server;
             }
-            short events = op->phase == REPLY || op->phase == CONTINUE_WRITE
+            short events = (op->phase == REPLY || op->phase == SSE_WRITE ||
+                            op->phase == CONTINUE_WRITE ||
+                            (op->phase == WS_READ && op->ws_pong_len > 0))
                 ? LISTENER_OUT : LISTENER_IN;
             if (op->ssl) {
-                // TLS reads may write handshake records and vice versa.
-                // Decrypted bytes already in OpenSSL need no socket event.
                 if (op->want) events = op->want == TLS_WANT_WRITE ? LISTENER_OUT : LISTENER_IN;
                 else if (events == LISTENER_IN && tls.SSL_pending(op->ssl)) {
                     timeout = 0;
@@ -537,13 +794,10 @@ static void *listener_reactor(void *context) {
             short events = i->want == TLS_WANT_WRITE ? LISTENER_OUT : LISTENER_IN;
             set[count++] = (ListenerPoll){i->fd, events, 0};
         }
-#ifdef _WIN32
-        int n = WSAPoll(set, (ULONG)count, timeout);
-#else
-        int n = poll(set, (nfds_t)count, timeout);
-#endif
+        int n = reactor_mux_wait(&mux, set, count, timeout);
         failed = n < 0 && !listener_retry();
     }
+    reactor_mux_destroy(&mux);
     free(set);
     return 0;
 }
@@ -584,8 +838,7 @@ static void listener_shutdown(void) {
     WSACleanup();
 #endif
 }
-// The launch ABI matches HttpListener.AcceptCoreAsync. Replace the incoming
-// handle before publication. The retained native table contains no GC roots.
+
 void *csxx_task_start_accept(TaskEntry entry, int32_t argc, const uint64_t *args,
                              uint64_t text_mask, int32_t result_ref) {
     if (argc != 3 || text_mask || !result_ref || !args || (int32_t)args[1] <= 0)
@@ -650,10 +903,14 @@ void *csxx_listener_take(void *handle, void *data) {
     if (op->error) parts[4] = listener_text(op->error);
     else if (!op->canceled) {
         if (op->trace) op->trace->decoding = profile_now();
-        parts[2] = decode_utf8(op->body ? op->body : op->headers + op->end, op->request.length, 0);
+        const char *raw_src = op->body ? op->body : op->headers + op->end;
+        parts[2] = decode_utf8(raw_src, op->request.length, 0);
+        if (!parts[2] && (op->sockets->allow_binary || listener_is_binary_media(op->request.media))) {
+            parts[2] = listener_text("");
+        }
         if (!parts[2]) {
-            // The decoder still owns the header and body credits. Release
-            // both before another accept can reuse this client's slot.
+            free(op->req_headers.data);
+            op->req_headers.data = NULL;
             listener_release_buffers(op);
             listener_lock();
             listener_close_client(op->sockets, op->slot);
@@ -664,6 +921,12 @@ void *csxx_listener_take(void *handle, void *data) {
                 op->trace->outcome = "decode_error";
             }
         } else {
+            uint8_t *raw_copy = NULL;
+            if (op->request.length > 0) {
+                raw_copy = malloc((size_t)op->request.length);
+                if (!raw_copy) FAIL("out of memory");
+                memcpy(raw_copy, raw_src, (size_t)op->request.length);
+            }
             parts[0] = listener_text(op->request.method);
             parts[1] = listener_text(op->request.target);
             parts[3] = listener_text(op->request.media);
@@ -674,15 +937,24 @@ void *csxx_listener_take(void *handle, void *data) {
             client->slot = op->slot;
             client->timeout = (int32_t)running_job->args[1];
             client->sockets = server->sockets;
-            if (client->sockets->idle_ms && !op->request.close &&
+            client->raw_body = raw_copy;
+            client->raw_body_len = op->request.length;
+            client->raw_headers = op->req_headers.data;
+            client->raw_headers_count = op->req_headers.count;
+            op->req_headers.data = NULL;
+            if (client->sockets->idle_ms && !op->request.close && !op->request.ws_upgrade &&
                 op->requests < client->sockets->max_requests) {
                 client->requests = op->requests;
-                parts[5] = parts[0]; // A non-null flag reuses the rooted method text.
+                parts[5] = parts[0];
             }
             listener_lock();
             ++client->sockets->references;
             listener_unlock();
         }
+    }
+    if (op->req_headers.data) {
+        free(op->req_headers.data);
+        op->req_headers.data = NULL;
     }
     if (op->headers) listener_release_buffers(op);
     if (op->trace) {
@@ -705,16 +977,60 @@ static uint64_t listener_finish_write(const uint64_t *args) {
     return 0;
 }
 
+typedef struct {
+    int32_t kind;
+    Text *text;
+    Array *data;
+} WsMessageBody;
+
+static uint64_t listener_finish_ws_read(const uint64_t *args) {
+    ListenerOp *op = running_job->external_result;
+    running_job->external_result = NULL;
+    Instance *msg = NULL;
+    if (op->canceled) {
+        csxx_raise(args[3], listener_text("The operation was canceled."));
+    } else if (op->error) {
+        csxx_raise(args[2], listener_text(op->error));
+    } else {
+        int32_t kind = op->ws_opcode == 8 ? 8 : (op->ws_opcode == 1 ? 1 : 2);
+        Text *txt = NULL;
+        if (kind == 1 && op->ws_msg_len > 0) {
+            txt = decode_utf8((const char *)op->ws_msg, op->ws_msg_len, 0);
+            if (!txt) {
+                free(op->ws_msg);
+                free(op);
+                csxx_raise(args[2], listener_text("Invalid UTF-8 in WebSocket text frame."));
+                return 0;
+            }
+        } else {
+            txt = listener_text("");
+        }
+        Array *arr = csxx_array(op->ws_msg_len, 1, NULL);
+        if (arr && op->ws_msg_len > 0) {
+            memcpy(arr->data, op->ws_msg, (size_t)op->ws_msg_len);
+        }
+        static const int64_t ws_fields[] = {
+            2,
+            (int64_t)offsetof(WsMessageBody, text),
+            (int64_t)offsetof(WsMessageBody, data),
+        };
+        msg = csxx_object((int64_t)sizeof(WsMessageBody), ws_fields, args[1]);
+        if (msg) {
+            WsMessageBody body = {kind, txt, arr};
+            memcpy(msg->data, &body, sizeof body);
+        }
+    }
+    free(op->ws_msg);
+    free(op);
+    return (uint64_t)(uintptr_t)msg;
+}
+
 void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
                                 void *media, void *body, int32_t allow, void *token,
                                 uint64_t fault, uint64_t canceled) {
     Listener *client = connection;
     Listener *owner = live_listener(handle);
     uint64_t submitted = profile ? profile_now() : 0;
-    // Once admitted, every terminal path consumes the response. If denied,
-    // leave the connection intact so the caller can retry or close it.
-    // Validate without retaining caller-owned strings. Admit the job before
-    // reserving buffer space so scheduler rejection leaves no charges.
     char headers[MEDIA_LIMIT + 256];
     int size = 0;
     if (!client || client->object.kind != GC_LISTENER || !client->requests)
@@ -768,8 +1084,6 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
         op->deadline = task_now() + client->timeout;
         op->sockets = client->sockets;
         if ((allow & REUSE_RESPONSE) && op->wire) {
-            // Reserve an idle slot before the first byte reaches the wire.
-            // A full pool must advertise close even for concurrent writes.
             ListenerSockets *s = op->sockets;
             if (!s->draining && s->parked + s->parking < s->capacity) {
                 ++s->parking;
@@ -778,7 +1092,6 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
                 op->error = response_headers(status, media, body, allow & ~REUSE_RESPONSE,
                                               op->headers, (size_t)size, &op->used);
                 if (!op->error) {
-                    // Only the header shrinks. Keep the body in place.
                     op->headers = op->wire + (size - op->used);
                     memmove(op->headers, op->wire, (size_t)op->used);
                 }
@@ -793,7 +1106,199 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
             if (!op->ssl) op->error = "HTTPS request is no longer active.";
         }
         op->sockets->reserved[op->slot] = 1;
-        client->sockets = NULL; // Transfer the client's reference to the loop.
+        client->sockets = NULL;
+    }
+    listener_submit(op);
+    unlock_pool();
+    return task;
+}
+
+void *csxx_listener_reply_v2_async(void *handle, void *connection, int32_t status,
+                                   void *media, void *body_arr, void *extra_hdrs, int32_t allow,
+                                   void *token, uint64_t fault, uint64_t canceled) {
+    Listener *client = connection;
+    Listener *owner = live_listener(handle);
+    Array *arr = body_arr ? array_storage(body_arr) : NULL;
+    int32_t body_len = arr ? arr->length : 0;
+    char headers[HEADER_LIMIT];
+    int size = 0;
+    if (!client || client->object.kind != GC_LISTENER || !client->requests)
+        allow &= ~REUSE_RESPONSE;
+    const char *error = response_headers_v2(status, media, body_len, extra_hdrs, allow,
+                                            headers, sizeof headers, &size);
+    uint64_t args[] = {(uintptr_t)token, fault, canceled};
+    Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
+    if (!task) return NULL;
+    ListenerOp *op = calloc(1, sizeof *op);
+    if (!op) FAIL("cannot allocate HTTP reply");
+    op->job = task->job;
+    op->phase = REPLY;
+    op->slot = -1;
+    op->fd = NO_SOCKET;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[0];
+    op->request.length = body_len;
+    int valid = owner && client && client->object.kind == GC_LISTENER &&
+                client->sockets == owner->sockets && client->slot != LISTENER_SERVER;
+    if (valid && !error && (!token || !csxx_cancelled(token))) {
+        if (!listener_charge(client->sockets, body_len)) {
+            op->budget_denied = 1;
+            error = listener_budget_error;
+        } else {
+            op->charged = body_len;
+            size_t total = (size_t)size + (size_t)body_len;
+            op->wire = total <= sizeof op->small ? op->small : malloc(total);
+            if (!op->wire) {
+                error = "Cannot allocate HTTP response buffer.";
+            } else {
+                op->headers = op->wire;
+                op->used = size;
+                memcpy(op->wire, headers, (size_t)size);
+                if (body_len) memcpy(op->wire + size, arr->data, (size_t)body_len);
+            }
+        }
+    }
+    op->error = error;
+    lock_pool();
+    if (!valid) {
+        op->error = "HTTP request is no longer active.";
+    } else {
+        op->deadline = task_now() + client->timeout;
+        op->sockets = client->sockets;
+        if ((allow & REUSE_RESPONSE) && op->wire) {
+            ListenerSockets *s = op->sockets;
+            if (!s->draining && s->parked + s->parking < s->capacity) {
+                ++s->parking;
+                op->requests = client->requests;
+            } else {
+                op->error = response_headers_v2(status, media, body_len, extra_hdrs,
+                                                allow & ~REUSE_RESPONSE, op->headers, (size_t)size, &op->used);
+                if (!op->error) {
+                    op->headers = op->wire + (size - op->used);
+                    memmove(op->headers, op->wire, (size_t)op->used);
+                }
+            }
+        }
+        op->slot = client->slot;
+        op->fd = op->sockets->clients[op->slot];
+        op->sockets->clients[op->slot] = NO_SOCKET;
+        if (op->sockets->sessions) {
+            op->ssl = op->sockets->sessions[op->slot];
+            op->sockets->sessions[op->slot] = NULL;
+            if (!op->ssl) op->error = "HTTPS request is no longer active.";
+        }
+        op->sockets->reserved[op->slot] = 1;
+        client->sockets = NULL;
+    }
+    listener_submit(op);
+    unlock_pool();
+    return task;
+}
+
+void *csxx_listener_stream_chunk_async(void *handle, void *connection, void *wire_arr,
+                                       int32_t close_after, void *token,
+                                       uint64_t fault, uint64_t canceled) {
+    Listener *client = connection;
+    Listener *owner = live_listener(handle);
+    Array *arr = wire_arr ? array_storage(wire_arr) : NULL;
+    int32_t len = arr ? arr->length : 0;
+    uint64_t args[] = {(uintptr_t)token, fault, canceled};
+    Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
+    if (!task) return NULL;
+    ListenerOp *op = calloc(1, sizeof *op);
+    if (!op) FAIL("cannot allocate HTTP stream write");
+    op->job = task->job;
+    op->phase = SSE_WRITE;
+    op->close_after = close_after;
+    op->slot = -1;
+    op->fd = NO_SOCKET;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[0];
+    op->request.length = len;
+    int valid = owner && client && client->object.kind == GC_LISTENER &&
+                client->sockets == owner->sockets && client->slot != LISTENER_SERVER;
+    const char *error = NULL;
+    if (valid && (!token || !csxx_cancelled(token))) {
+        if (!listener_charge(client->sockets, len)) {
+            op->budget_denied = 1;
+            error = listener_budget_error;
+        } else {
+            op->charged = len;
+            op->wire = (size_t)len <= sizeof op->small ? op->small : malloc((size_t)len);
+            if (!op->wire) {
+                error = "Cannot allocate HTTP stream buffer.";
+            } else {
+                op->headers = op->wire;
+                op->used = 0;
+                if (len) memcpy(op->wire, arr->data, (size_t)len);
+            }
+        }
+    }
+    op->error = error;
+    lock_pool();
+    if (valid && client->sockets->clients[client->slot] != NO_SOCKET) {
+        op->deadline = task_now() + client->timeout;
+        op->sockets = client->sockets;
+        op->slot = client->slot;
+        op->fd = op->sockets->clients[op->slot];
+        op->sockets->clients[op->slot] = NO_SOCKET;
+        if (!client->streaming) {
+            listener_set_nodelay(op->fd);
+            client->streaming = 1;
+        }
+        if (op->sockets->sessions) {
+            op->ssl = op->sockets->sessions[op->slot];
+            op->sockets->sessions[op->slot] = NULL;
+            if (!op->ssl) op->error = "HTTPS stream is no longer active.";
+        }
+        op->sockets->reserved[op->slot] = 1;
+        if (close_after) client->sockets = NULL;
+        else ++op->sockets->references;
+    } else if (!op->error) {
+        op->error = "HTTP stream is no longer active.";
+    }
+    listener_submit(op);
+    unlock_pool();
+    return task;
+}
+
+void *csxx_listener_stream_start_async(void *handle, void *connection, void *wire_arr,
+                                       void *scope, uint64_t fault, uint64_t canceled) {
+    Task *task = csxx_listener_stream_chunk_async(handle, connection, wire_arr, 0, NULL, fault, canceled);
+    if (task) task->owner_result = scope;
+    return task;
+}
+
+void *csxx_listener_ws_recv_async(void *handle, void *connection, void *token,
+                                  uint64_t msg_tag, uint64_t fault, uint64_t canceled) {
+    Listener *client = connection;
+    Listener *owner = live_listener(handle);
+    uint64_t args[] = {(uintptr_t)token, msg_tag, fault, canceled};
+    Task *task = start_job(listener_finish_ws_read, 4, args, 0, 1, 0, 1, 1);
+    if (!task) return NULL;
+    ListenerOp *op = calloc(1, sizeof *op);
+    if (!op) FAIL("cannot allocate WebSocket receive");
+    op->job = task->job;
+    op->phase = WS_READ;
+    op->slot = -1;
+    op->fd = NO_SOCKET;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[0];
+    int valid = owner && client && client->object.kind == GC_LISTENER &&
+                client->sockets == owner->sockets && client->slot != LISTENER_SERVER;
+    lock_pool();
+    if (valid && client->sockets->clients[client->slot] != NO_SOCKET) {
+        op->deadline = task_now() + client->timeout;
+        op->sockets = client->sockets;
+        op->slot = client->slot;
+        op->fd = op->sockets->clients[op->slot];
+        op->sockets->clients[op->slot] = NO_SOCKET;
+        if (op->sockets->sessions) {
+            op->ssl = op->sockets->sessions[op->slot];
+            op->sockets->sessions[op->slot] = NULL;
+            if (!op->ssl) op->error = "WebSocket TLS session is no longer active.";
+        }
+        op->sockets->reserved[op->slot] = 1;
+        ++op->sockets->references;
+    } else {
+        op->error = "WebSocket connection is no longer active.";
     }
     listener_submit(op);
     unlock_pool();

@@ -2,7 +2,7 @@
             <div class="wrap hero-center">
                 <p class="hero-version">$version</p>
                 <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
-                <p class="hero-lead">CSharpX compiles a focused C# 14 subset straight through LLVM IR to standalone executables, with thread-local garbage collection, zero-copy spans, and optional Z3 and Lean 4 proofs.</p>
+                <p class="hero-lead">CSharpX compiles a focused C# 14 subset straight through LLVM IR to standalone native executables and WebAssembly, with thread-local garbage collection, zero-copy spans, C FFI 2.0, cloud-native HTTP/SSE/WebSockets, and optional Z3 and Lean 4 proofs.</p>
                 <div class="actions">
                     <a href="download/" class="cta">Download SDK</a>
                     <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
@@ -134,22 +134,28 @@ Console.WriteLine(total);</code></pre>
             <div class="bento-apple">
                 <article class="tile-wide">
                     <div class="wide-copy">
-                        <h3>Ahead-of-time LLVM pipeline</h3>
-                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches unchanged AST and HIR trees by SHA-256 digest, and dead-strips unused runtime subsystems into 50–150 KiB executables on macOS, Linux, and Windows.</p>
+                        <h3>Ahead-of-time LLVM &amp; 10-target cross-compilation</h3>
+                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches AST and HIR trees by SHA-256 digest, dead-strips unused runtime code into 50–150 KiB binaries, cross-compiles with <code>--target</code> across x64, ARM64, iOS, Android, and freestanding <code>wasm32</code>, and ships managed stack traces with DWARF and PDB local-variable symbols.</p>
                         <a class="chevron-link" href="$source/docs/design.md">Compiler architecture <span aria-hidden="true">›</span></a>
                     </div>
                     <ol class="flow-steps" aria-label="Compilation stages">
                         <li><span>01</span><strong>.csxx Source</strong><small>Tree-sitter &amp; generics</small></li>
                         <li><span>02</span><strong>Typed HIR</strong><small>Bounds &amp; Z3 proofs</small></li>
                         <li><span>03</span><strong>LLVM IR</strong><small>Coroutines &amp; SSA</small></li>
-                        <li><span>04</span><strong>Native Binary</strong><small>Clang -O2 link</small></li>
+                        <li><span>04</span><strong>Native / Wasm</strong><small>10 AOT targets</small></li>
                     </ol>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Thread-local garbage collection</h3>
-                    <p>Each native thread manages its own nonmoving mark-and-sweep heap. Running threads never pause for another thread’s root scan, and completed tasks transfer only their surviving result graph.</p>
+                    <h3>Thread-local GC &amp; async tasks</h3>
+                    <p>Each native thread manages its own nonmoving mark-and-sweep heap with zero cross-thread stop-the-world pauses. Static and instance <code>async</code> methods transfer only surviving result graphs and deep-immutable <code>record</code> or <code>T?</code> messages.</p>
                     <a class="chevron-link" href="$source/docs/memory.md">Memory model <span aria-hidden="true">›</span></a>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Modern C# 14 &amp; core libraries</h3>
+                    <p>Write expressive code with nullable value types <code>T?</code>, 128-bit <code>decimal</code>, narrow scalars, <code>struct</code> methods, generic positional records, <code>HashSet&lt;T&gt;</code>, <code>StringBuilder</code>, <code>Regex</code>, <code>DateTimeOffset</code>, <code>Guid</code>, and single-pass fused LINQ.</p>
+                    <a class="chevron-link" href="$source/docs/language.md">Language guide <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
@@ -159,15 +165,21 @@ Console.WriteLine(total);</code></pre>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Z3, Lean 4, and ELF verification</h3>
-                    <p>Annotate methods with <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code>. Prove contracts with Z3, replay certificates in Lean 4.24, and verify closed Linux x86-64 binaries.</p>
-                    <a class="chevron-link" href="$source/docs/proofs.md">Formal contracts <span aria-hidden="true">›</span></a>
+                    <h3>Cloud-native web, SSE &amp; WebSockets</h3>
+                    <p>Bind <code>0.0.0.0</code> or IPv6 over a <code>kqueue</code>/<code>epoll</code> HTTP/1.1 and OpenSSL 3 HTTPS reactor scaling to 65,536 slots, with binary bodies, Multipart uploads, SSE streams, RFC 6455 WebSockets, SQLite WAL, and async <code>libpq</code> PostgreSQL.</p>
+                    <a class="chevron-link" href="$source/docs/http-server.md">HTTP &amp; WebSockets <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Native services, SQL, and C ABI</h3>
-                    <p>Build HTTP/1.1 and OpenSSL 3 HTTPS services with SQLite WAL and async <code>libpq</code> PostgreSQL pools, or call C11 directly using <code>csxx emit-header</code> and <code>csxx abi</code> struct checks.</p>
-                    <a class="chevron-link" href="examples/#OrdersApi">Service examples <span aria-hidden="true">›</span></a>
+                    <h3>C FFI 2.0 &amp; native interop</h3>
+                    <p>Drive OS, windowing, and GPU APIs with <code>IntPtr</code>, <code>void*</code>/<code>T*</code>, target-aware struct-by-value C ABI lowering, <code>[UnmanagedCallersOnly]</code> C callbacks, dynamic <code>dlopen</code>/<code>LoadLibraryW</code>, <code>Marshal</code>, and <code>csxx abi</code> checks.</p>
+                    <a class="chevron-link" href="$source/docs/native-abi.md">Native ABI &amp; FFI <span aria-hidden="true">›</span></a>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Z3, Lean 4 &amp; reproducible packages</h3>
+                    <p>Prove <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code> contracts with Z3, replay certificates in Lean 4.24, verify closed Linux ELF binaries, lock SemVer dependencies in <code>csxx.lock</code>, and refactor via LSP Find References and Rename.</p>
+                    <a class="chevron-link" href="$source/docs/proofs.md">Formal contracts <span aria-hidden="true">›</span></a>
                 </article>
             </div>
         </section>
@@ -184,7 +196,7 @@ Console.WriteLine(total);</code></pre>
             <div>
                 <h2 id="learn">Documentation.</h2>
                 <p class="section-sub">CSharpX is an experimental alpha toolchain. Projects compile from source and cannot load CLR assemblies or NuGet binaries.</p>
-                <p>Review the <a href="compatibility/">316-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
+                <p>Review the <a href="compatibility/">337-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
             </div>
             <div class="guides">
                 <a href="docs/"><span>Browse all 53 guides and CLI commands</span><span aria-hidden="true">›</span></a>

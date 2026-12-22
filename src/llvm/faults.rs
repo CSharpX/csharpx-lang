@@ -17,6 +17,8 @@ const NATIVE_FAULTS: &[&str] = &[
     "System.IO.FileNotFoundException",
     "System.UnauthorizedAccessException",
     "System.ObjectDisposedException",
+    "System.DllNotFoundException",
+    "System.EntryPointNotFoundException",
 ];
 
 impl Emitter {
@@ -38,6 +40,32 @@ impl Emitter {
         format!("\n  call void @csxx_enable_faults(ptr @csxx.faults, i32 {count})")
     }
 
+    pub(super) fn class_setup(&mut self, program: &super::Program) -> String {
+        if !self.trace_frames || program.structs.is_empty() {
+            return String::new();
+        }
+        let mut entries = vec!["ptr null".to_owned()];
+        for (i, s) in program.structs.iter().enumerate() {
+            let tag = i + 1;
+            let len = s.name.len() + 1;
+            writeln!(
+                self.globals,
+                "@csxx.cls.{tag} = private unnamed_addr constant [{len} x i8] c\"{}\\00\"",
+                super::escape(s.name.as_bytes())
+            )
+            .unwrap();
+            entries.push(format!("ptr @csxx.cls.{tag}"));
+        }
+        let count = entries.len();
+        writeln!(
+            self.globals,
+            "@csxx.classes = private constant [{count} x ptr] [{}]",
+            entries.join(", ")
+        )
+        .unwrap();
+        format!("\n  call void @csxx_enable_classes(ptr @csxx.classes, i64 {count})")
+    }
+
     pub(super) fn fault_if(&mut self, cond: &str, class: &str, message: &str) {
         let failed = self.label("check.fail");
         let ok = self.label("check.ok");
@@ -47,6 +75,7 @@ impl Emitter {
             let tag = self.class_tags[class];
             let text = self.literal(message);
             self.line(format_args!("call void @csxx_raise(i64 {tag}, ptr {text})"));
+            self.emit_record_frame(true);
             self.unwind_fault();
         } else {
             self.fail(&format!("CSharpX runtime error: {message}"));

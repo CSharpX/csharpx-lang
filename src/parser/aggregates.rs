@@ -199,35 +199,171 @@ impl Reader<'_> {
         Ok(ExprKind::Index(Box::new(self.expr(base)?), Box::new(index)))
     }
 
-    pub(super) fn struct_decl(&self, node: Node) -> Result<Struct> {
+    pub(super) fn struct_decl(
+        &self,
+        node: Node,
+        file: &mut crate::ast::File,
+        using_interop: bool,
+    ) -> Result<()> {
+        use crate::ast::{
+            Access, Class, ClassField, ExprKind as E, Method, Setter, Stmt, StmtKind as S,
+            struct_members,
+        };
         let header = self.type_decl(node)?;
-        let mut fields = vec![];
+        let loc = self.loc(self.field(node, "name")?);
+        let rules = self.parameter_rules(node, &header.type_params)?;
+        let mut member_fields: Vec<ClassField> = vec![];
+        let mut initializers: Vec<(String, Expr)> = vec![];
+        let mut methods: Vec<Method> = vec![];
         for member in named(header.body) {
-            let children = parts(member);
-            let [access, decl, _] = children.as_slice() else {
-                return Err(self.unsupported(member));
-            };
-            if member.kind() != "field_declaration"
-                || self.text(*access) != "public"
-                || decl.kind() != "variable_declaration"
-            {
-                return Err(self.unsupported(member));
-            }
-            let ty = self.ty(self.field(*decl, "type")?, false)?;
-            for field in named(*decl).skip(1) {
-                let id = self.only_child(field)?;
-                fields.push((self.loc(id), ty.clone(), self.ident(id)?));
+            match member.kind() {
+                "field_declaration" => {
+                    self.class_fields(member, &mut member_fields, Some(&mut initializers))?;
+                }
+                "property_declaration" => {
+                    if self.is_computed_property(member) {
+                        self.computed_property(member, &mut methods, !header.readonly)?;
+                    } else {
+                        member_fields.push(self.property(member)?);
+                    }
+                }
+                "method_declaration" | "constructor_declaration" => {
+                    methods.push(self.method(member, &header.name, using_interop, false, true)?);
+                }
+                _ => return Err(self.unsupported(member)),
             }
         }
-        Ok(Struct {
-            loc: self.loc(self.field(node, "name")?),
+        for field in &member_fields {
+            if field.required {
+                bail!(
+                    "{}: error CSXX1002: required struct members are not supported",
+                    field.loc
+                );
+            }
+            if field.access == Access::Protected {
+                bail!(
+                    "{}: error CSXX1003: structs cannot declare protected members",
+                    field.loc
+                );
+            }
+            if header.readonly && !matches!(field.setter, Setter::Constructor | Setter::Init) {
+                bail!(
+                    "{}: error CSXX2017: fields and properties in a readonly struct must be readonly or init-only",
+                    field.loc
+                );
+            }
+        }
+        for ctor in methods.iter().filter(|m| m.name == "<ctor>") {
+            if ctor.params.is_empty() && ctor.access != Access::Public {
+                bail!(
+                    "{}: error CSXX2017: a parameterless struct constructor must be public",
+                    ctor.loc
+                );
+            }
+        }
+        if !initializers.is_empty() {
+            let assign_stmt = |(id, value): &(String, Expr)| Stmt {
+                loc: value.loc.clone(),
+                kind: S::Expr(Expr {
+                    loc: value.loc.clone(),
+                    qualifier: None,
+                    kind: E::Assign(
+                        Box::new(Expr {
+                            loc: value.loc.clone(),
+                            qualifier: None,
+                            kind: E::Member(
+                                Box::new(Expr {
+                                    loc: value.loc.clone(),
+                                    qualifier: None,
+                                    kind: E::This,
+                                }),
+                                id.clone(),
+                            ),
+                        }),
+                        "=".into(),
+                        Box::new(value.clone()),
+                    ),
+                }),
+            };
+            if !methods.iter().any(|m| m.name == "<ctor>") {
+                let stmts = initializers.iter().map(assign_stmt).collect();
+                methods.push(Method {
+                    contracts: vec![],
+                    is_async: false,
+                    dispatch: crate::ast::Dispatch::Normal,
+                    base_args: None,
+                    loc: loc.clone(),
+                    name: "<ctor>".into(),
+                    type_params: vec![],
+                    rules: vec![],
+                    instance: true,
+                    external: false,
+                    ffi: None,
+                    access: Access::Public,
+                    ret: Type::Void,
+                    params: vec![],
+                    body: Stmt {
+                        loc: loc.clone(),
+                        kind: S::Block(stmts),
+                    },
+                });
+            } else {
+                for ctor in methods
+                    .iter_mut()
+                    .filter(|m| m.name == "<ctor>" && m.base_args.is_none())
+                {
+                    let mut stmts: Vec<Stmt> = initializers.iter().map(assign_stmt).collect();
+                    stmts.push(ctor.body.clone());
+                    ctor.body = Stmt {
+                        loc: ctor.loc.clone(),
+                        kind: S::Block(stmts),
+                    };
+                }
+            }
+        }
+        super::contracts::check(&methods, !header.type_params.is_empty())?;
+        let plain_public = !header.readonly
+            && methods.is_empty()
+            && member_fields
+                .iter()
+                .all(|f| !f.property && f.access == Access::Public && f.setter == Setter::Public);
+        let stored_fields = if plain_public {
+            vec![]
+        } else {
+            member_fields.iter().map(|f| (f.access, f.setter)).collect()
+        };
+        let fields = member_fields
+            .into_iter()
+            .map(|f| (f.loc, f.ty, f.name))
+            .collect();
+        if !methods.is_empty() {
+            file.classes.push(Class {
+                delegate: false,
+                record: false,
+                loc: loc.clone(),
+                name: struct_members(&header.name),
+                type_params: header.type_params.clone(),
+                rules: rules.clone(),
+                static_class: false,
+                abstract_class: false,
+                sealed: true,
+                interface: false,
+                interfaces: vec![],
+                fields: vec![],
+                methods,
+            });
+        }
+        file.structs.push(Struct {
+            loc,
             name: header.name,
+            readonly: header.readonly,
             record: None,
-            stored_fields: vec![],
-            rules: self.parameter_rules(node, &header.type_params)?,
+            stored_fields,
+            rules,
             type_params: header.type_params,
             fields,
-        })
+        });
+        Ok(())
     }
 
     pub(super) fn new_struct(&self, node: Node) -> Result<ExprKind> {

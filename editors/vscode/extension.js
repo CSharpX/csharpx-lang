@@ -44,9 +44,11 @@ function activate(context, vscode = require('vscode')) {
     function check(doc) {
         if (!isProjectFile(doc)) return;
         snapshot(doc);
-        if (!workspace.isTrusted || doc.isDirty) return;
+        if (!workspace.isTrusted) return;
         const { compiler, root, config } = options(doc);
-        if (config.get('checkOnSave', true)) return editor.checks.check(doc.fileName, root, compiler);
+        if (!config.get('checkOnSave', true)) return;
+        if (doc.isDirty) return editor.checks.schedule(doc.fileName, root, compiler);
+        return editor.checks.check(doc.fileName, root, compiler);
     }
 
     function refresh() {
@@ -75,7 +77,7 @@ function activate(context, vscode = require('vscode')) {
         }
     }
 
-    async function lookup(doc, position, token, method) {
+    async function lookup(doc, position, token, method, extra) {
         if (token?.isCancellationRequested || doc.isClosed) return;
         const value = snapshot(doc);
         let project;
@@ -83,7 +85,7 @@ function activate(context, vscode = require('vscode')) {
             const { compiler, root, config } = options(doc);
             if (config.get('checkOnSave', true)) project = { compiler, root };
         }
-        const result = await editor.lookup(value, doc.offsetAt(position), method, project, token);
+        const result = await editor.lookup(value, doc.offsetAt(position), method, project, token, extra);
         if (!doc.isClosed && value.version === doc.version && !token?.isCancellationRequested) return result;
     }
 
@@ -105,6 +107,38 @@ function activate(context, vscode = require('vscode')) {
             const { start, end } = target.range;
             return new vscode.Location(vscode.Uri.file(target.file),
                 new vscode.Range(start.line, start.character, end.line, end.character));
+        }
+    });
+    const references = languages.registerReferenceProvider?.(selector, {
+        async provideReferences(doc, position, context, token) {
+            const entries = await lookup(doc, position, token, 'references',
+                { includeDeclaration: context?.includeDeclaration !== false });
+            return entries?.map(({ file, range: { start, end } }) => new vscode.Location(
+                vscode.Uri.file(file),
+                new vscode.Range(start.line, start.character, end.line, end.character)));
+        }
+    });
+    const renames = languages.registerRenameProvider?.(selector, {
+        async prepareRename(doc, position, token) {
+            const target = await lookup(doc, position, token, 'prepareRename');
+            if (!target) throw new Error('Cannot rename this symbol.');
+            const { start, end } = target.range;
+            return {
+                range: new vscode.Range(start.line, start.character, end.line, end.character),
+                placeholder: target.placeholder
+            };
+        },
+        async provideRenameEdits(doc, position, newName, token) {
+            const changes = await lookup(doc, position, token, 'rename', { newName });
+            if (!changes) throw new Error('Cannot rename this symbol.');
+            const edit = new vscode.WorkspaceEdit();
+            for (const { file, edits } of changes) {
+                const uri = vscode.Uri.file(file);
+                for (const { range: { start, end }, newText } of edits) {
+                    edit.replace(uri, new vscode.Range(start.line, start.character, end.line, end.character), newText);
+                }
+            }
+            return edit;
         }
     });
     const hovers = languages.registerHoverProvider(selector, {
@@ -132,13 +166,20 @@ function activate(context, vscode = require('vscode')) {
     const watcher = workspace.createFileSystemWatcher('**/*.{csxx,csxxproj}');
     context.subscriptions.push(
         diagnostics, editor, completions, definitions, hovers, signatures,
+        ...[references, renames].filter(Boolean),
         watcher,
         watcher.onDidChange(uri => editor.watched([{ file: uri.fsPath, type: 2 }])),
         watcher.onDidCreate(uri => editor.watched([{ file: uri.fsPath, type: 1 }])),
         watcher.onDidDelete(uri => editor.watched([{ file: uri.fsPath, type: 3 }])),
         workspace.onDidRenameFiles(event => editor.renamed(event.files.map(({ oldUri }) => oldUri.fsPath))),
         workspace.onDidChangeWorkspaceFolders(refresh),
-        workspace.onDidChangeTextDocument(({ document }) => { if (isProjectFile(document)) snapshot(document); }),
+        workspace.onDidChangeTextDocument(({ document }) => {
+            if (!isProjectFile(document)) return;
+            snapshot(document);
+            if (!workspace.isTrusted) return;
+            const { compiler, root, config } = options(document);
+            if (config.get('checkOnSave', true)) editor.checks.schedule(document.fileName, root, compiler);
+        }),
         vscode.commands.registerCommand('csharpx.check', () => execute('check')),
         vscode.commands.registerCommand('csharpx.run', () => execute('run')),
         workspace.onDidOpenTextDocument(check),

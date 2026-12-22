@@ -3,18 +3,28 @@ use crate::project::Project;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
 };
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILES: usize = 512;
+const MAX_DEPS: usize = 256;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Archive {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ArchiveDependency {
     pub name: String,
     pub version: String,
+    pub source: Option<String>,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Archive {
+    pub name: String,
+    pub version: String,
+    pub dependencies: Vec<ArchiveDependency>,
     pub sources: Vec<(String, String)>,
 }
 
@@ -37,7 +47,7 @@ fn portable_component(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.- ".contains(&b))
 }
 
-pub(super) fn validate_name(name: &str) -> Result<()> {
+pub(crate) fn validate_name(name: &str) -> Result<()> {
     ensure!(
         name.len() <= 100
             && portable_component(name)
@@ -48,7 +58,7 @@ pub(super) fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_version(version: &str) -> Result<()> {
+pub(crate) fn validate_version(version: &str) -> Result<()> {
     fn number(s: &str) -> bool {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
     }
@@ -80,6 +90,40 @@ impl Archive {
     fn validate(&self) -> Result<()> {
         validate_name(&self.name)?;
         validate_version(&self.version)?;
+        ensure!(
+            self.dependencies.len() <= MAX_DEPS,
+            "expected at most {MAX_DEPS} package dependencies"
+        );
+        let mut seen_deps = HashSet::new();
+        for dep in &self.dependencies {
+            validate_name(&dep.name)?;
+            ensure!(
+                !dep.name.eq_ignore_ascii_case(&self.name),
+                "package '{}' cannot depend on itself",
+                self.name
+            );
+            ensure!(
+                seen_deps.insert(dep.name.to_ascii_lowercase()),
+                "duplicate package dependency '{}'",
+                dep.name
+            );
+            super::semver::VersionReq::parse(&dep.version)?;
+            if let Some(source) = &dep.source {
+                super::validate_source(source)?;
+                ensure!(
+                    dep.sha256.is_some(),
+                    "package dependency '{}' with source requires sha256",
+                    dep.name
+                );
+            }
+            if let Some(sha256) = &dep.sha256 {
+                let normalized = super::digest(sha256)?;
+                ensure!(
+                    &normalized == sha256,
+                    "expected lowercase 64-digit SHA-256 digest"
+                );
+            }
+        }
         ensure!(
             (1..=MAX_FILES).contains(&self.sources.len()),
             "expected 1 to {MAX_FILES} package sources"
@@ -140,9 +184,21 @@ impl Archive {
                 .join("/");
             sources.push((path, String::new()));
         }
+        let mut dependencies: Vec<ArchiveDependency> = project
+            .packages
+            .iter()
+            .map(|dep| ArchiveDependency {
+                name: dep.name.clone(),
+                version: dep.version.clone(),
+                source: dep.source.clone(),
+                sha256: dep.sha256.clone(),
+            })
+            .collect();
+        dependencies.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let mut archive = Self {
             name: project.name.clone(),
             version: version.into(),
+            dependencies,
             sources,
         };
         archive.validate()?;
@@ -183,16 +239,55 @@ impl Archive {
             (1..=MAX_FILES).contains(&entries.len()),
             "expected 1 to {MAX_FILES} package sources"
         );
-        ensure!(
-            fields == 4 + 2 * entries.len(),
-            "unexpected or duplicate package fields"
-        );
         let text = |value: &Value, key: &str| {
             value[key]
                 .as_str()
                 .map(str::to_owned)
                 .with_context(|| format!("expected package string field '{key}'"))
         };
+        let mut expected_fields = 4 + 2 * entries.len();
+        let mut dependencies = Vec::new();
+        if let Some(deps_val) = root.get("dependencies") {
+            expected_fields += 1;
+            let dep_entries = deps_val
+                .as_array()
+                .context("expected package dependencies array")?;
+            ensure!(
+                dep_entries.len() <= MAX_DEPS,
+                "expected at most {MAX_DEPS} package dependencies"
+            );
+            dependencies.reserve(dep_entries.len());
+            for entry in dep_entries {
+                let obj = entry
+                    .as_object()
+                    .context("expected package dependency object")?;
+                let name = text(entry, "name")?;
+                let version = text(entry, "version")?;
+                expected_fields += 2;
+                let source = if obj.contains_key("source") {
+                    expected_fields += 1;
+                    Some(text(entry, "source")?)
+                } else {
+                    None
+                };
+                let sha256 = if obj.contains_key("sha256") {
+                    expected_fields += 1;
+                    Some(super::digest(&text(entry, "sha256")?)?)
+                } else {
+                    None
+                };
+                dependencies.push(ArchiveDependency {
+                    name,
+                    version,
+                    source,
+                    sha256,
+                });
+            }
+        }
+        ensure!(
+            fields == expected_fields,
+            "unexpected or duplicate package fields"
+        );
         let mut sources = Vec::with_capacity(entries.len());
         for entry in entries {
             sources.push((text(entry, "path")?, text(entry, "source")?));
@@ -200,9 +295,13 @@ impl Archive {
         let mut archive = Self {
             name: text(&root, "name")?,
             version: text(&root, "version")?,
+            dependencies,
             sources,
         };
         archive.validate()?;
+        archive
+            .dependencies
+            .sort_unstable_by(|a, b| a.name.cmp(&b.name));
         archive.sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         Ok(archive)
     }
@@ -225,6 +324,30 @@ impl Archive {
         serde_json::to_writer(&mut out, &self.name)?;
         out.write_all(br#","version":"#)?;
         serde_json::to_writer(&mut out, &self.version)?;
+        if !self.dependencies.is_empty() {
+            let mut deps: Vec<_> = self.dependencies.iter().collect();
+            deps.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            out.write_all(br#","dependencies":["#)?;
+            for (i, dep) in deps.into_iter().enumerate() {
+                if i != 0 {
+                    out.write_all(b",")?;
+                }
+                out.write_all(br#"{"name":"#)?;
+                serde_json::to_writer(&mut out, &dep.name)?;
+                out.write_all(br#","version":"#)?;
+                serde_json::to_writer(&mut out, &dep.version)?;
+                if let Some(source) = &dep.source {
+                    out.write_all(br#","source":"#)?;
+                    serde_json::to_writer(&mut out, source)?;
+                }
+                if let Some(sha256) = &dep.sha256 {
+                    out.write_all(br#","sha256":"#)?;
+                    serde_json::to_writer(&mut out, sha256)?;
+                }
+                out.write_all(b"}")?;
+            }
+            out.write_all(b"]")?;
+        }
         out.write_all(br#","sources":["#)?;
         for (i, (path, source)) in files.into_iter().enumerate() {
             if i != 0 {
@@ -243,7 +366,7 @@ impl Archive {
 
 // Value keeps only the last duplicate JSON key. Counting separators outside
 // strings preserves the original field count and bounds allocation before
-// parsing. A valid archive has four header fields and two per source.
+// parsing.
 fn count_fields(bytes: &[u8]) -> Result<usize> {
     let mut fields = 0;
     let mut commas = 0;
@@ -260,7 +383,10 @@ fn count_fields(bytes: &[u8]) -> Result<usize> {
             _ => {}
         }
     }
-    ensure!(commas <= 2 + 2 * MAX_FILES, "too many package entries");
+    ensure!(
+        commas <= 4 + 2 * MAX_FILES + 4 * MAX_DEPS,
+        "too many package entries"
+    );
     Ok(fields)
 }
 
@@ -294,6 +420,7 @@ mod tests {
         Archive {
             name: "Demo.Core".into(),
             version: "1.2.3-preview.1+debug.007".into(),
+            dependencies: vec![],
             sources: vec![
                 ("Z.csxx".into(), r#"// escaped \" , : \\ 🚀"#.into()),
                 ("src/Example Class.csxx".into(), "class Example {}\n".into()),
@@ -310,6 +437,32 @@ mod tests {
         assert_eq!(archive.encode()?, bytes);
         let pretty = serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(&bytes)?)?;
         assert_eq!(Archive::decode(&pretty)?.encode()?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn archive_with_dependencies_round_trips_deterministically() -> Result<()> {
+        let mut archive = sample();
+        archive.dependencies = vec![
+            ArchiveDependency {
+                name: "Zeta.Util".into(),
+                version: "^1.0.0".into(),
+                source: None,
+                sha256: None,
+            },
+            ArchiveDependency {
+                name: "Acme.Base".into(),
+                version: "1.2.0".into(),
+                source: Some("packages/Acme.Base.1.2.0.csxxpkg".into()),
+                sha256: Some("a".repeat(64)),
+            },
+        ];
+        let bytes = archive.encode()?;
+        let decoded = Archive::decode(&bytes)?;
+        assert_eq!(decoded.dependencies[0].name, "Acme.Base");
+        assert_eq!(decoded.dependencies[1].name, "Zeta.Util");
+        archive.dependencies.reverse();
+        assert_eq!(archive.encode()?, bytes);
         Ok(())
     }
 

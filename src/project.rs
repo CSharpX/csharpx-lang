@@ -1,7 +1,7 @@
-use crate::packages::Dependency;
+use crate::packages::{DeclaredPackage, Dependency, PackageMode};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ pub struct Project {
     pub directory: PathBuf,
     pub is_library: bool,
     pub has_references: bool,
+    pub packages: Vec<Dependency>,
     /// Sources of the requested project only, for edits such as formatting.
     pub own_files: Vec<PathBuf>,
     /// All CSharpX sources in the dependency graph, including own_files.
@@ -28,6 +29,7 @@ pub struct Project {
 struct Manifest {
     name: String,
     is_library: bool,
+    registry: Option<String>,
     items: Vec<Item>,
 }
 
@@ -55,11 +57,13 @@ impl Frame {
 
 impl Project {
     pub fn load(path: Option<&Path>) -> Result<Self> {
-        crate::cache::measured("discovery", || Self::open(path, Some("Exe"), false))
+        crate::cache::measured("discovery", || {
+            Self::open(path, Some("Exe"), PackageMode::Load)
+        })
     }
 
     pub fn load_for_check(path: Option<&Path>) -> Result<Self> {
-        crate::cache::measured("discovery", || Self::open(path, None, false))
+        crate::cache::measured("discovery", || Self::open(path, None, PackageMode::Load))
     }
 
     fn input(path: Option<&Path>) -> Result<PathBuf> {
@@ -82,136 +86,103 @@ impl Project {
         }
     }
 
+    #[allow(dead_code)]
     pub fn restore(path: Option<&Path>) -> Result<Self> {
-        Self::open(path, None, true)
+        Self::restore_with_options(path, false, None)
     }
 
-    fn open(path: Option<&Path>, expected: Option<&str>, restore: bool) -> Result<Self> {
+    pub fn restore_with_options(
+        path: Option<&Path>,
+        locked: bool,
+        registry: Option<&str>,
+    ) -> Result<Self> {
+        Self::open(path, None, PackageMode::Restore { locked, registry })
+    }
+
+    fn open(path: Option<&Path>, expected: Option<&str>, mode: PackageMode<'_>) -> Result<Self> {
         let input = Self::input(path)?;
         let manifest = match input.extension().and_then(|ext| ext.to_str()) {
             Some("csxx") => Manifest {
                 name: default_name(&input)?,
                 is_library: false,
+                registry: None,
                 items: vec![],
             },
             Some("csxxproj") => read_manifest(&input, expected)?,
             _ => bail!("{}: expected a .csxx or .csxxproj file", input.display()),
         };
-        Self::load_sources(&input, manifest, restore)
+        Self::load_sources(&input, manifest, mode)
     }
 
-    fn load_sources(input: &Path, manifest: Manifest, restore: bool) -> Result<Self> {
+    fn load_sources(input: &Path, manifest: Manifest, mode: PackageMode<'_>) -> Result<Self> {
         let directory = input
             .parent()
             .context("missing project directory")?
             .to_owned();
-        let own_files = if input.extension().is_some_and(|ext| ext == "csxx") {
+        let is_script = input.extension().is_some_and(|ext| ext == "csxx");
+        let own_files = if is_script {
             vec![input.to_owned()]
         } else {
             source_files(input)?
         };
-        let mut result = Self {
+        let has_references = manifest
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Local { .. }));
+        let packages: Vec<Dependency> = manifest
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Package { dependency, .. } => Some(dependency.clone()),
+                Item::Local { .. } => None,
+            })
+            .collect();
+
+        let mut local_files = own_files.clone();
+        let mut native_sources = Vec::new();
+        let mut declared_packages = Vec::new();
+
+        if !manifest.items.is_empty() {
+            let (extra_files, extra_native, pkgs) =
+                collect_graph(input, &directory, manifest.items)?;
+            local_files.extend(extra_files);
+            native_sources = extra_native;
+            declared_packages = pkgs;
+        }
+
+        local_files.sort_unstable();
+        native_sources.sort_unstable();
+
+        let files = if is_script {
+            if let PackageMode::Restore { locked: true, .. } = mode {
+                bail!("--locked requires a .csxxproj project");
+            }
+            local_files
+        } else {
+            let mut package_files = crate::packages::resolve_project_packages(
+                &directory,
+                manifest.registry.as_deref(),
+                &declared_packages,
+                mode,
+            )?;
+            if package_files.is_empty() {
+                local_files
+            } else {
+                package_files.extend(local_files);
+                package_files
+            }
+        };
+
+        Ok(Self {
             name: manifest.name,
             is_library: manifest.is_library,
-            has_references: !manifest.items.is_empty(),
+            has_references,
+            packages,
             directory,
-            files: own_files.clone(),
+            files,
             own_files,
-            native_sources: vec![],
-        };
-        if !manifest.items.is_empty() {
-            result.resolve_items(input, manifest.items, restore)?;
-        }
-        Ok(result)
-    }
-
-    // Traverse manifests in declaration order. A shared dependency in a diamond
-    // is loaded once, but a reference back into the active path is a cycle.
-    fn resolve_items(&mut self, root: &Path, items: Vec<Item>, restore: bool) -> Result<()> {
-        let root = root.canonicalize()?;
-        let mut loaded = HashSet::from([root.clone()]);
-        let mut source_roots = HashSet::from([self.directory.canonicalize()?]);
-        let mut native = HashSet::new();
-        let mut packages = HashMap::new();
-        let mut stack = vec![Frame::new(root, items)];
-        while let Some(frame) = stack.last_mut() {
-            let (at, include) = match frame.items.next() {
-                Some(Item::Local { at, include }) => (at, include),
-                Some(Item::Package { at, dependency }) => {
-                    // Local references are absolute. Package keys are single components.
-                    let key = dependency.name.to_ascii_lowercase();
-                    ensure!(
-                        frame.references.insert(PathBuf::from(&key)),
-                        "{at}: duplicate package '{}'",
-                        dependency.name
-                    );
-                    if let Some(previous) = packages.get(&key) {
-                        ensure!(
-                            previous == &dependency.sha256,
-                            "{at}: conflicting package pins for '{}'",
-                            dependency.name
-                        );
-                    } else {
-                        self.files.extend(
-                            dependency
-                                .sources(frame.project.parent().unwrap(), restore)
-                                .with_context(|| {
-                                    format!("{at}: cannot resolve package '{}'", dependency.name)
-                                })?,
-                        );
-                        packages.insert(key, dependency.sha256);
-                    }
-                    continue;
-                }
-                None => {
-                    stack.pop();
-                    continue;
-                }
-            };
-            let path = frame.project.parent().unwrap().join(&include);
-            let metadata = fs::symlink_metadata(&path)
-                .with_context(|| format!("{at}: cannot inspect '{}'", include.display()))?;
-            ensure!(
-                metadata.is_file(),
-                "{at}: expected a regular file for '{}'",
-                include.display()
-            );
-            let path = path
-                .canonicalize()
-                .with_context(|| format!("{at}: cannot resolve '{}'", include.display()))?;
-            if include.extension().is_some_and(|ext| ext == "c") {
-                ensure!(
-                    native.insert(path.clone()),
-                    "{at}: duplicate NativeCompile '{}'",
-                    include.display()
-                );
-                self.native_sources.push(path);
-                continue;
-            }
-            ensure!(
-                frame.references.insert(path.clone()),
-                "{at}: duplicate ProjectReference '{}'",
-                include.display()
-            );
-            if !loaded.insert(path.clone()) {
-                ensure!(
-                    !stack.iter().any(|frame| frame.project == path),
-                    "{at}: cyclic ProjectReference to '{}'",
-                    path.display()
-                );
-                continue;
-            }
-            let manifest = read_manifest(&path, Some("Library")).with_context(|| {
-                format!("{at}: invalid ProjectReference '{}'", include.display())
-            })?;
-            if source_roots.insert(path.parent().unwrap().to_owned()) {
-                self.files.extend(source_files(&path)?);
-            }
-            stack.push(Frame::new(path, manifest.items));
-        }
-        self.files.sort_unstable();
-        self.native_sources.sort_unstable();
-        Ok(())
+            native_sources,
+        })
     }
 
     pub fn add_reference(path: Option<&Path>, reference: &Path) -> Result<()> {
@@ -229,16 +200,68 @@ impl Project {
         Self::edit(&input, |xml| insert_reference(xml, &include))
     }
 
+    #[allow(dead_code)]
     pub fn add_package(path: Option<&Path>, source: &str, sha256: Option<&str>) -> Result<()> {
+        Self::add_package_with_options(path, source, sha256, None, None)
+    }
+
+    pub fn add_package_with_options(
+        path: Option<&Path>,
+        reference: &str,
+        sha256: Option<&str>,
+        version: Option<&str>,
+        registry: Option<&str>,
+    ) -> Result<()> {
         let input = Self::input(path)?;
         ensure!(
             input.extension().is_some_and(|ext| ext == "csxxproj")
                 && fs::symlink_metadata(&input)?.is_file(),
             "expected a regular .csxxproj file"
         );
-        read_manifest(&input, None)?;
-        let dependency = Dependency::install(input.parent().unwrap(), source, sha256)?;
-        Self::edit(&input, |xml| insert_item(xml, &dependency.item()))
+        let directory = input.parent().context("missing project directory")?;
+        let original = fs::read_to_string(&input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        let current = parse_project(&input, &original, None)?;
+        let (dependency, prefetched) = crate::packages::prepare_new_dependency(
+            directory,
+            current.registry.as_deref(),
+            reference,
+            sha256,
+            version,
+            registry,
+        )?;
+        let updated = insert_item(&original, &dependency.item())
+            .with_context(|| format!("cannot update {}", input.display()))?;
+        let proposed = parse_project(&input, &updated, None)?;
+        let (_, _, declared) = collect_graph(&input, directory, proposed.items)?;
+        let prepared = crate::packages::finish_prepare_add(
+            directory,
+            proposed.registry.as_deref(),
+            registry,
+            &declared,
+            prefetched,
+        )?;
+        prepared.commit_cache(directory)?;
+
+        let mut temp = NamedTempFile::new_in(directory)?;
+        temp.write_all(updated.as_bytes())?;
+        temp.as_file()
+            .set_permissions(fs::metadata(&input)?.permissions())?;
+        ensure!(
+            fs::read_to_string(&input)? == original,
+            "{} changed while adding the reference",
+            input.display()
+        );
+        temp.persist(&input)?;
+        if let Some(lockfile) = &prepared.lockfile {
+            lockfile.write(directory)?;
+        }
+        Self::load_sources(
+            &input,
+            parse_project(&input, &updated, None)?,
+            PackageMode::Load,
+        )?;
+        Ok(())
     }
 
     fn edit(input: &Path, change: impl FnOnce(&str) -> Result<String>) -> Result<()> {
@@ -248,7 +271,11 @@ impl Project {
         let updated =
             change(&original).with_context(|| format!("cannot update {}", input.display()))?;
         // Validate the proposed graph without fetching any unrelated dependencies.
-        Self::load_sources(input, parse_project(input, &updated, None)?, false)?;
+        Self::load_sources(
+            input,
+            parse_project(input, &updated, None)?,
+            PackageMode::Load,
+        )?;
         let mut temp = NamedTempFile::new_in(directory)?;
         temp.write_all(updated.as_bytes())?;
         temp.as_file()
@@ -318,6 +345,88 @@ impl Project {
         }
         Ok(())
     }
+}
+
+// Traverse manifests in declaration order. A shared dependency in a diamond
+// is loaded once, but a reference back into the active path is a cycle.
+fn collect_graph(
+    root: &Path,
+    root_dir: &Path,
+    items: Vec<Item>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>, Vec<DeclaredPackage>)> {
+    let root = root.canonicalize()?;
+    let mut loaded = HashSet::from([root.clone()]);
+    let mut source_roots = HashSet::from([root_dir.canonicalize()?]);
+    let mut native_seen = HashSet::new();
+    let mut extra_files = Vec::new();
+    let mut native_sources = Vec::new();
+    let mut declared_packages = Vec::new();
+    let mut stack = vec![Frame::new(root, items)];
+
+    while let Some(frame) = stack.last_mut() {
+        let (at, include) = match frame.items.next() {
+            Some(Item::Local { at, include }) => (at, include),
+            Some(Item::Package { at, dependency }) => {
+                // Local references are absolute. Package keys are single components.
+                let key = dependency.name.to_ascii_lowercase();
+                ensure!(
+                    frame.references.insert(PathBuf::from(&key)),
+                    "{at}: duplicate package '{}'",
+                    dependency.name
+                );
+                declared_packages.push(DeclaredPackage {
+                    at,
+                    declaring_dir: frame.project.parent().unwrap().to_owned(),
+                    dependency,
+                });
+                continue;
+            }
+            None => {
+                stack.pop();
+                continue;
+            }
+        };
+        let path = frame.project.parent().unwrap().join(&include);
+        let metadata = fs::symlink_metadata(&path)
+            .with_context(|| format!("{at}: cannot inspect '{}'", include.display()))?;
+        ensure!(
+            metadata.is_file(),
+            "{at}: expected a regular file for '{}'",
+            include.display()
+        );
+        let path = path
+            .canonicalize()
+            .with_context(|| format!("{at}: cannot resolve '{}'", include.display()))?;
+        if include.extension().is_some_and(|ext| ext == "c") {
+            ensure!(
+                native_seen.insert(path.clone()),
+                "{at}: duplicate NativeCompile '{}'",
+                include.display()
+            );
+            native_sources.push(path);
+            continue;
+        }
+        ensure!(
+            frame.references.insert(path.clone()),
+            "{at}: duplicate ProjectReference '{}'",
+            include.display()
+        );
+        if !loaded.insert(path.clone()) {
+            ensure!(
+                !stack.iter().any(|frame| frame.project == path),
+                "{at}: cyclic ProjectReference to '{}'",
+                path.display()
+            );
+            continue;
+        }
+        let manifest = read_manifest(&path, Some("Library"))
+            .with_context(|| format!("{at}: invalid ProjectReference '{}'", include.display()))?;
+        if source_roots.insert(path.parent().unwrap().to_owned()) {
+            extra_files.extend(source_files(&path)?);
+        }
+        stack.push(Frame::new(path, manifest.items));
+    }
+    Ok((extra_files, native_sources, declared_packages))
 }
 
 fn library_source(name: &str) -> String {
@@ -499,6 +608,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     let mut seen = HashSet::new();
     let mut name = None;
     let mut is_library = false;
+    let mut registry = None;
     let mut items = vec![];
     for node in doc.descendants().skip(1) {
         if node.is_comment() {
@@ -509,7 +619,10 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
         if node.is_text() {
             ensure!(
                 node.text().unwrap_or_default().trim().is_empty()
-                    || matches!(parent, Some("OutputType" | "LangVersion" | "AssemblyName")),
+                    || matches!(
+                        parent,
+                        Some("OutputType" | "LangVersion" | "AssemblyName" | "PackageRegistry")
+                    ),
                 "{at}: unexpected text"
             );
             continue;
@@ -578,7 +691,10 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 );
                 items.push(Item::Local { at, include });
             }
-            (Some("PropertyGroup"), "OutputType" | "LangVersion" | "AssemblyName") => {
+            (
+                Some("PropertyGroup"),
+                "OutputType" | "LangVersion" | "AssemblyName" | "PackageRegistry",
+            ) => {
                 let text = node
                     .children()
                     .filter(Node::is_text)
@@ -602,6 +718,13 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                     "LangVersion" => {
                         ensure!(value == "14.0", "{at}: only LangVersion 14.0 is supported")
                     }
+                    "PackageRegistry" => {
+                        ensure!(
+                            !value.is_empty() && !value.chars().any(char::is_control),
+                            "{at}: invalid PackageRegistry '{value}'"
+                        );
+                        registry = Some(value.to_owned());
+                    }
                     _ => {
                         ensure!(safe_name(value), "{at}: invalid AssemblyName '{value}'");
                         name = Some(value.to_owned());
@@ -619,6 +742,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     Ok(Manifest {
         name: name.map_or_else(|| default_name(path), Ok)?,
         is_library,
+        registry,
         items,
     })
 }

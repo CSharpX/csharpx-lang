@@ -37,9 +37,13 @@ with optimization. For compiler panics, rerun with `RUST_BACKTRACE=1`.
 
 ## Debug a CSharpX program
 
-On macOS and Linux the default profile emits DWARF line tables. Keep the
-macOS `.dSYM` beside the executable. From the repository root, run the
-following commands with LLDB installed.
+Debug builds emit full local-variable DWARF debug information on macOS and
+Linux (keep the macOS `.dSYM` bundle beside the executable) and CodeView `.pdb`
+symbols on Windows. Managed exceptions also populate `Exception.StackTrace` and
+`Exception.ToString()` with source file and line frames across `async`/`await`
+continuations (set `CSXX_STACK_TRACE=1` to print unhandled stack traces to
+stderr). From the repository root, run the following commands with LLDB
+installed.
 
 ```sh
 csxx build examples/Measure
@@ -52,9 +56,8 @@ run
 ```
 
 Enter `3` and `4` on separate lines. At the breakpoint, use `bt` to see
-`Geometry.Distance` and `Program.Main`. Use `continue` to finish. The first
-version provides file and line information. Local variable inspection and
-Windows source debugging remain open.
+`Geometry.Distance` and `Program.Main`, and `frame variable` (or `p`) to
+inspect parameters and local variables. Use `continue` to finish.
 
 ## Add a language feature
 

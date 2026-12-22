@@ -42,7 +42,14 @@ fn read(e: &Expr) -> Option<(usize, B)> {
         E::Builtin(B::Parse, args)
             if matches!(
                 e.ty,
-                Type::Int | Type::Long | Type::Byte | Type::UInt | Type::ULong
+                Type::SByte
+                    | Type::Byte
+                    | Type::Short
+                    | Type::UShort
+                    | Type::Int
+                    | Type::Long
+                    | Type::UInt
+                    | Type::ULong
             ) && args[0].ty == Type::String =>
         {
             (&args[0], B::ViewInteger)

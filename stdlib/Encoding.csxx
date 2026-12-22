@@ -9,6 +9,11 @@ public sealed class Encoding
         WebName = "utf-8";
     }
 
+    public byte[] GetBytes(string s)
+    {
+        return Intrinsic.EncodeUtf8(s);
+    }
+
     public string GetString(byte[] bytes)
     {
         int count = 0;

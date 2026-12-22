@@ -241,7 +241,10 @@ impl Expansion {
             let actual = &types[idx];
             let shape = &map[&r.name];
             let facts = parts(shape).and_then(|(n, _)| self.facts.get(n));
-            let value = !actual.reference() && facts.is_none_or(|f| f.reference == Some(false));
+            let is_nullable = parts(shape).is_some_and(|(n, _)| n == crate::stdlib::NULLABLE);
+            let value = !actual.reference()
+                && !is_nullable
+                && facts.is_none_or(|f| f.reference == Some(false));
             let fail = |bound: &str| {
                 Some(format!(
                     "type argument '{actual}' does not satisfy '{0} : {bound}'",
@@ -254,7 +257,7 @@ impl Expansion {
             if r.reference == Some(false) && !value {
                 return fail("struct");
             }
-            if r.constructor && !(value || facts.is_some_and(|f| f.constructor)) {
+            if r.constructor && !(value || is_nullable || facts.is_some_and(|f| f.constructor)) {
                 return fail("new()");
             }
             for b in &r.bounds {
@@ -371,6 +374,7 @@ impl Expansion {
                 files[file].structs.push(Struct {
                     loc: loc.clone(),
                     name: name.clone(),
+                    readonly: false,
                     record: None,
                     stored_fields: vec![],
                     type_params: vec![],

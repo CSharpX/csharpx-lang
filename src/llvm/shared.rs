@@ -6,6 +6,7 @@ use super::{Emitter, Expr, ExprKind, Type, ty};
 fn width(t: &str) -> usize {
     match t {
         "i8" => 1,
+        "i16" => 2,
         "i32" | "float" => 4,
         "i64" | "double" => 8,
         _ => unreachable!("unsupported shared scalar"),

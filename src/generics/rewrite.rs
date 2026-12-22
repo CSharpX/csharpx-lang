@@ -101,25 +101,22 @@ impl<'a> Rewrite<'a> {
             Type::Annotated(inner) => {
                 // In C# an unconstrained T? is an annotation on T. When T
                 // closes over int it is still int, never Nullable<int>.
-                // Under a struct constraint, however, T? needs actual
-                // nullable storage and remains outside the supported subset.
                 let annotation = if let Type::Struct(p) = inner.as_ref()
                     && self.params.contains(p)
                 {
-                    ensure!(
-                        !self.value_parameters.contains(p),
-                        "{loc}: error CSXX1002: nullable value types are unsupported ('{p}?' has a struct constraint)"
-                    );
-                    true
+                    !self.value_parameters.contains(p)
                 } else {
                     false
                 };
                 self.ty(loc, inner)?;
-                ensure!(
-                    annotation || inner.reference(),
-                    "{loc}: error CSXX1002: nullable value types are unsupported ('{inner}?' requires a reference type)"
-                );
-                *ty = *inner.clone();
+                if annotation || inner.reference() {
+                    *ty = *inner.clone();
+                } else {
+                    let mut wrapped =
+                        Type::Generic(crate::stdlib::NULLABLE.into(), vec![*inner.clone()]);
+                    self.resolve_type(loc, &mut wrapped, receiver)?;
+                    *ty = wrapped;
+                }
             }
             Type::Task(element)
             | Type::Matrix(element)
@@ -129,7 +126,9 @@ impl<'a> Rewrite<'a> {
             Type::Struct(name) => {
                 if let Some(i) = self.params.iter().position(|p| p == name) {
                     *ty = self.types[i].clone();
-                } else if self.expansion.classes.contains(name) {
+                } else if self.expansion.classes.contains(name)
+                    || (receiver && self.expansion.static_classes.contains(name))
+                {
                     *ty = Type::Class(name.clone());
                 } else {
                     ensure!(
@@ -292,7 +291,10 @@ impl<'a> Rewrite<'a> {
                     self.ty(loc, ty)?;
                 }
             }
-            E::Capture(name, value) => {
+            E::Capture(ty, name, value) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
                 self.binding(loc, name)?;
                 self.expr(value)?;
             }
@@ -489,6 +491,7 @@ impl<'a> Rewrite<'a> {
             | E::Base
             | E::Integer(_)
             | E::Float(_)
+            | E::Decimal(_)
             | E::Null
             | E::Bool(_)
             | E::String(_)

@@ -36,7 +36,10 @@ impl Sort {
     pub fn of(ty: &Type) -> Result<Self> {
         Ok(match ty {
             Type::Bool => Self::Bool,
+            Type::SByte => Self::Bits(8, true),
             Type::Byte => Self::Bits(8, false),
+            Type::Short => Self::Bits(16, true),
+            Type::UShort | Type::Char => Self::Bits(16, false),
             Type::Int => Self::Bits(32, true),
             Type::UInt => Self::Bits(32, false),
             Type::Long => Self::Bits(64, true),

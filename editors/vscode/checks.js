@@ -1,7 +1,8 @@
 'use strict';
 
 const { execFile } = require('node:child_process');
-const { readFile, readdir, realpath } = require('node:fs/promises');
+const { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const execute = require('node:util').promisify(execFile);
 
@@ -33,32 +34,163 @@ async function targetFor(file, root) {
     }
 }
 
-async function diagnostic(error, fallback, documents) {
+async function openDocumentFor(file, documents) {
+    const direct = documents.get(file);
+    if (direct) return direct;
+    const key = keyOf(file);
+    const canonical = await realpath(file).then(keyOf, () => key);
+    for (const doc of documents.values()) {
+        if (keyOf(path.basename(doc.file)) !== path.basename(key)) continue;
+        const docKey = keyOf(doc.file);
+        if (key === docKey || canonical === docKey) return doc;
+        const docCanonical = await canonicalKey(doc);
+        if (key === docCanonical || canonical === docCanonical) return doc;
+    }
+}
+
+const ignoredDirs = new Set(['bin', 'obj', 'target', 'node_modules']);
+
+// Discover all manifests and .csxx source files belonging to target and its
+// transitive <ProjectReference> graph without crossing into unreferenced subprojects.
+async function projectGraph(target, documents = new Map()) {
+    if (!target.endsWith('.csxxproj')) {
+        return { manifests: [], dirs: [path.dirname(target)], files: target.endsWith('.csxx') ? [target] : [] };
+    }
+    const queue = [path.resolve(target)];
+    const seenManifests = new Set();
+    const seenFiles = new Set();
+    const manifests = [];
+    const dirs = [];
+    const files = [];
+
+    async function addFile(full) {
+        const key = await realpath(full).then(keyOf, () => keyOf(full));
+        if (seenFiles.has(key)) return;
+        seenFiles.add(key);
+        files.push(full);
+    }
+
+    async function walk(current, isRoot) {
+        const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+        if (!isRoot && entries.some(e => e.isFile() && e.name.endsWith('.csxxproj'))) return;
+        for (const entry of entries) {
+            if (entry.isDirectory()) {
+                if (entry.name.startsWith('.') || ignoredDirs.has(entry.name)) continue;
+                await walk(path.join(current, entry.name), false);
+            } else if (entry.isFile() && entry.name.endsWith('.csxx')) {
+                await addFile(path.join(current, entry.name));
+            }
+        }
+    }
+
+    while (queue.length) {
+        const manifest = queue.shift();
+        const key = await realpath(manifest).then(keyOf, () => keyOf(manifest));
+        if (seenManifests.has(key)) continue;
+        seenManifests.add(key);
+        manifests.push(manifest);
+        const dir = path.dirname(manifest);
+        dirs.push(dir);
+        await walk(dir, true);
+        for (const doc of documents.values()) {
+            if (!doc.file.endsWith('.csxx') || !contains(dir, doc.file)) continue;
+            const owner = await targetFor(doc.file, dir).catch(() => '');
+            if (keyOf(owner) === keyOf(manifest)) await addFile(doc.file);
+        }
+        const open = await openDocumentFor(manifest, documents);
+        const xml = open ? open.text : await readFile(manifest, 'utf8').catch(() => '');
+        for (const match of xml.matchAll(/<ProjectReference\b[^>]*\bInclude\s*=\s*"([^"]+)"/gi)) {
+            const rel = match[1].trim().replace(/[\\/]+/g, path.sep);
+            if (rel) queue.push(path.resolve(dir, rel));
+        }
+    }
+    return { manifests, dirs, files };
+}
+
+function commonBase(paths, initial) {
+    let base = initial;
+    for (const item of paths) {
+        while (!contains(base, item) && base !== path.dirname(base)) base = path.dirname(base);
+    }
+    return base;
+}
+
+// Stage project manifests and sources (overlaying unsaved buffers) into an
+// isolated temporary directory so live checks never mutate on-disk user files.
+async function stageProject(target, revisions) {
+    const rawTemp = await mkdtemp(path.join(os.tmpdir(), 'csxx-live-'));
+    const tempDir = await realpath(rawTemp).catch(() => rawTemp);
+    const graph = await projectGraph(target, revisions);
+    const entries = target.endsWith('.csxxproj') ? [...graph.manifests, ...graph.files] : [target];
+    const base = commonBase([target, ...graph.dirs, ...entries.map(f => path.dirname(f))], path.dirname(target));
+    const shadowMap = new Map();
+
+    for (const original of entries) {
+        const rel = path.relative(base, original);
+        const dest = path.join(tempDir, rel);
+        if (!contains(tempDir, dest)) continue;
+        await mkdir(path.dirname(dest), { recursive: true });
+        const doc = await openDocumentFor(original, revisions);
+        if (doc) {
+            await writeFile(dest, doc.text, 'utf8');
+            shadowMap.set(keyOf(dest), doc.file);
+        } else {
+            await copyFile(original, dest).catch(() => {});
+            shadowMap.set(keyOf(dest), original);
+        }
+    }
+    const shadowTarget = path.join(tempDir, path.relative(base, target));
+    if (target.endsWith('.csxxproj') && !shadowMap.has(keyOf(shadowTarget))) {
+        await mkdir(path.dirname(shadowTarget), { recursive: true });
+        const doc = await openDocumentFor(target, revisions);
+        if (doc) await writeFile(shadowTarget, doc.text, 'utf8');
+        else await copyFile(target, shadowTarget).catch(() => {});
+        shadowMap.set(keyOf(shadowTarget), doc?.file || target);
+    }
+    return { tempDir, rawTemp, base, shadowTarget, shadowMap };
+}
+
+async function resolveShadowPath(rawFile, staged) {
+    const direct = staged.shadowMap.get(keyOf(rawFile));
+    if (direct) return direct;
+    const canonical = await realpath(rawFile).then(f => f, () => rawFile);
+    const mapped = staged.shadowMap.get(keyOf(canonical));
+    if (mapped) return mapped;
+    for (const root of [staged.tempDir, staged.rawTemp]) {
+        if (contains(root, canonical)) return path.join(staged.base, path.relative(root, canonical));
+        if (contains(root, rawFile)) return path.join(staged.base, path.relative(root, rawFile));
+    }
+    return rawFile;
+}
+
+async function diagnostic(error, fallback, documents, liveContext) {
     const text = error.code === 'ENOENT'
         ? 'CSharpX compiler unavailable. Set the compiler path or put csxx on PATH.'
         : (error.stderr || error.message).replace(/^csxx-trace .*\r?\n/gm, '').trim().replace(/^csxx: /, '');
     const location = /^(.*\.csxx(?:proj)?):(\d+):(\d+):\s*(.*)/.exec(text);
     let file = location?.[1] || fallback;
+    if (location && liveContext) file = await resolveShadowPath(file, liveContext);
     if (location && !documents.has(file)) {
-        const key = keyOf(file);
-        for (const doc of documents.values()) {
-            if (keyOf(path.basename(doc.file)) !== path.basename(key)) continue;
-            if (key === keyOf(doc.file) || key === await canonicalKey(doc)) {
-                file = doc.file;
-                break;
-            }
-        }
+        const open = await openDocumentFor(file, documents);
+        if (open) file = open.file;
     }
     const line = Math.max(0, Number(location?.[2] || 1) - 1);
     const message = location?.[4] || text;
     const match = /^error (CSXX\d+): (.*)/.exec(message);
     let character = 0;
     let width = 1;
-    if (location && (contains(path.dirname(fallback), file) || documents.has(file))) {
+    if (location && (liveContext || contains(path.dirname(fallback), file) || documents.has(file))) {
         // Compiler columns count Unicode scalars. LSP and VS Code use UTF-16.
-        const source = await readFile(file, 'utf8').catch(() => '');
-        const doc = documents.get(file);
-        if (doc && source.replace(/^\uFEFF/, '') !== doc.text.replace(/^\uFEFF/, '')) return;
+        let source;
+        if (liveContext) {
+            const doc = liveContext.revisions.get(file);
+            if (liveContext.current.get(file) !== doc) return;
+            source = doc ? doc.text : await readFile(file, 'utf8').catch(() => '');
+        } else {
+            source = await readFile(file, 'utf8').catch(() => '');
+            const doc = documents.get(file);
+            if (doc && source.replace(/^\uFEFF/, '') !== doc.text.replace(/^\uFEFF/, '')) return;
+        }
         const chars = Array.from(source.replace(/^\uFEFF/, '').split(/\r?\n/)[line] || '');
         const column = Math.max(0, Number(location[3]) - 1);
         character = chars.slice(0, column).join('').length;
@@ -74,10 +206,30 @@ class ProjectChecks {
         this.publish = (file, issues) => publish(file, issues, documents.get(file)?.version);
         this.open = new Map();
         this.jobs = new Map();
+        this.timers = new Map();
         this.sequence = 0;
     }
 
+    clearTimer(file) {
+        const timer = this.timers.get(file);
+        if (timer !== undefined) {
+            clearTimeout(timer);
+            this.timers.delete(file);
+        }
+    }
+
+    schedule(file, root, compiler, delay = 300) {
+        this.clearTimer(file);
+        const timer = setTimeout(() => {
+            this.timers.delete(file);
+            this.check(file, root, compiler, true);
+        }, delay);
+        timer.unref?.();
+        this.timers.set(file, timer);
+    }
+
     changed(file) {
+        this.clearTimer(file);
         // Supersede even a request still waiting for manifest discovery.
         const state = this.open.get(file);
         if (state?.failed) this.publish(file, []);
@@ -105,7 +257,9 @@ class ProjectChecks {
         }
     }
 
-    async check(file, root, compiler) {
+    async check(file, root, compiler, live = false) {
+        this.clearTimer(file);
+        if (live && !this.documents.has(file)) return;
         const state = { target: this.open.get(file)?.target, root, compiler, id: ++this.sequence };
         this.open.set(file, state);
         let target;
@@ -139,6 +293,35 @@ class ProjectChecks {
         if (this.jobs.get(target) !== job || this.open.get(file) !== state) return;
         const revisions = new Map(this.documents);
         let result;
+        if (live) {
+            let staged;
+            try {
+                staged = await stageProject(target, revisions);
+                if (job.controller.signal.aborted || this.jobs.get(target) !== job) return;
+                await execute(compiler, ['check', staged.shadowTarget], {
+                    cwd: path.dirname(target),
+                    timeout: 15000,
+                    signal: job.controller.signal,
+                    windowsHide: true
+                });
+            } catch (error) {
+                if (job.controller.signal.aborted) return;
+                if (staged) {
+                    result = await diagnostic(error, target, revisions,
+                        { ...staged, revisions, current: this.documents });
+                }
+                if (!result) return;
+            } finally {
+                if (staged) await rm(staged.rawTemp, { recursive: true, force: true }).catch(() => {});
+            }
+            if (this.jobs.get(target) !== job || this.open.get(file) !== state) return;
+            if (this.documents.get(file) !== revisions.get(file)) return;
+            if (result && this.documents.get(result.file) !== revisions.get(result.file)) return;
+            if (job.reported && job.reported !== result?.file) this.publish(job.reported, []);
+            job.reported = result?.file;
+            if (result) this.publish(result.file, [result.issue]);
+            return;
+        }
         try {
             await execute(compiler, ['check', target], {
                 cwd: path.dirname(target),
@@ -163,6 +346,7 @@ class ProjectChecks {
     }
 
     close(file) {
+        this.clearTimer(file);
         const { target, failed } = this.open.get(file) || {};
         if (failed) this.publish(file, []);
         this.open.delete(file);
@@ -174,10 +358,12 @@ class ProjectChecks {
     }
 
     dispose() {
+        for (const timer of this.timers.values()) clearTimeout(timer);
+        this.timers.clear();
         for (const job of this.jobs.values()) job.controller.abort();
         this.jobs.clear();
         this.open.clear();
     }
 }
 
-module.exports = { contains, keyOf, canonicalKey, targetFor, ProjectChecks };
+module.exports = { contains, keyOf, canonicalKey, openDocumentFor, targetFor, projectGraph, ProjectChecks };

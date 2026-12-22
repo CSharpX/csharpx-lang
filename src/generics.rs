@@ -71,6 +71,7 @@ pub(crate) struct Expansion {
     classes: HashSet<String>,
     static_classes: HashSet<String>,
     record_types: HashSet<String>,
+    immutable_shapes: HashMap<String, (Vec<String>, Vec<Type>)>,
     json_records: json_records::Contracts,
     // Concrete type names and their type argument nesting depth.
     depths: HashMap<String, usize>,
@@ -171,6 +172,119 @@ impl Expansion {
                     .filter(|s| s.record.is_some())
                     .map(|s| s.name.clone()),
             );
+        }
+        let all_classes: HashMap<&str, &Class> = files
+            .iter()
+            .flat_map(|f| &f.classes)
+            .map(|c| (c.name.as_str(), c))
+            .collect();
+        let mut derived_map: HashMap<&str, Vec<&str>> = HashMap::new();
+        for c in all_classes.values() {
+            if let Some((_, base)) = c.interfaces.first()
+                && let Some((bn, _)) = constraints::parts(base)
+                && all_classes.get(bn).is_some_and(|bc| !bc.interface)
+            {
+                derived_map.entry(bn).or_default().push(c.name.as_str());
+            }
+        }
+        for c in all_classes.values() {
+            if !c.record {
+                continue;
+            }
+            let mut ok = true;
+            let mut all_fields = Vec::new();
+            let mut stack = vec![c.name.as_str()];
+            let mut seen_sub = HashSet::new();
+            while let Some(cur_name) = stack.pop() {
+                if !seen_sub.insert(cur_name) {
+                    continue;
+                }
+                let Some(cur) = all_classes.get(cur_name) else {
+                    continue;
+                };
+                if !cur.record
+                    || cur.fields.iter().any(|f| {
+                        !matches!(
+                            f.setter,
+                            crate::ast::Setter::Constructor | crate::ast::Setter::Init
+                        )
+                    })
+                {
+                    ok = false;
+                    break;
+                }
+                all_fields.extend(cur.fields.iter().map(|f| f.ty.clone()));
+                if let Some(subs) = derived_map.get(cur_name) {
+                    stack.extend(subs.iter().copied());
+                }
+            }
+            let mut anc = c
+                .interfaces
+                .first()
+                .and_then(|(_, b)| constraints::parts(b).map(|(n, _)| n));
+            let mut seen_anc = HashSet::new();
+            while let Some(an) = anc {
+                if !seen_anc.insert(an) {
+                    break;
+                }
+                let Some(ac) = all_classes.get(an) else {
+                    break;
+                };
+                if ac.interface {
+                    break;
+                }
+                if !ac.record
+                    || ac.fields.iter().any(|f| {
+                        !matches!(
+                            f.setter,
+                            crate::ast::Setter::Constructor | crate::ast::Setter::Init
+                        )
+                    })
+                {
+                    ok = false;
+                    break;
+                }
+                all_fields.extend(ac.fields.iter().map(|f| f.ty.clone()));
+                anc = ac
+                    .interfaces
+                    .first()
+                    .and_then(|(_, b)| constraints::parts(b).map(|(n, _)| n));
+            }
+            if ok {
+                this.immutable_shapes
+                    .insert(c.name.clone(), (c.type_params.clone(), all_fields));
+            }
+        }
+        for s in files.iter().flat_map(|f| &f.structs) {
+            let builtin_immutable = matches!(
+                s.name.as_str(),
+                crate::stdlib::NULLABLE
+                    | crate::stdlib::PAIR
+                    | crate::stdlib::TIME_SPAN
+                    | crate::stdlib::DATE_TIME
+                    | crate::stdlib::DATE_TIME_OFFSET
+                    | crate::stdlib::GUID
+            );
+            if !Type::span_layout(&s.name)
+                && !matches!(
+                    s.name.as_str(),
+                    crate::stdlib::MEMORY
+                        | crate::stdlib::READONLY_MEMORY
+                        | crate::stdlib::WRITABLE_MEMORY
+                        | crate::stdlib::BYTE_MEMORY
+                )
+                && (builtin_immutable
+                    || s.readonly
+                    || s.record == Some(crate::ast::RecordStruct::ReadOnly))
+            {
+                this.immutable_shapes.insert(
+                    s.name.clone(),
+                    (
+                        s.type_params.clone(),
+                        s.fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
+                    ),
+                );
+            }
         }
         let classes: HashSet<_> = files
             .iter()
@@ -281,7 +395,6 @@ impl Expansion {
                 Self::check_params(loc, name, params)?;
             }
             if let Declaration::Struct(s) = &template.declaration
-                && s.record.is_some()
                 && let Some(&table) = this
                     .type_templates
                     .get(&crate::ast::struct_members(&s.name))
@@ -395,8 +508,8 @@ impl Expansion {
             // types. The actual element is rechecked at specialization.
             let item = &key.1[0];
             ensure!(
-                item.shareable_element() || *item == Type::String || item.validation_witness(),
-                "{loc}: error CSXX2027: {base}<{item}> requires a scalar, enum or string element"
+                self.is_immutable_payload(item, &mut HashSet::new()),
+                "{loc}: error CSXX2027: {base}<{item}> requires a scalar, enum, string, T?, readonly struct or immutable record element"
             );
         }
         // Nested types can grow even if the number of templates is small.
@@ -550,18 +663,36 @@ impl Expansion {
         if self.record_types.is_empty() {
             return Ok(());
         }
+        let valid_leaf = |item: &Type| -> bool {
+            matches!(item, Type::Struct(n) | Type::Class(n) if self.record_name(n))
+                || matches!(
+                    item,
+                    Type::Struct(n)
+                        if self.immutable_shapes.contains_key(n.as_str())
+                            || self
+                                .closed
+                                .get(n.as_str())
+                                .is_some_and(|&(tid, _)| {
+                                    self.immutable_shapes
+                                        .contains_key(self.templates[tid].signature().1)
+                                })
+                )
+                || item.shareable_element()
+                || matches!(item, Type::Decimal | Type::String)
+                || item.validation_witness()
+        };
         let check = |owner: &str, loc: &Loc, property: &str, ty: &Type| -> Result<()> {
             let element = match ty {
                 Type::Array(inner) => inner.as_ref(),
                 _ => ty,
             };
-            let record = matches!(element, Type::Struct(n) | Type::Class(n) if self.record_name(n));
+            let ok = valid_leaf(element)
+                || self
+                    .nullable_inner(element)
+                    .is_some_and(|inner| valid_leaf(&inner));
             let base = owner.split('<').next().unwrap();
             ensure!(
-                record
-                    || element.shareable_element()
-                    || *element == Type::String
-                    || element.validation_witness(),
+                ok,
                 "{loc}: error CSXX2014: record property '{base}.{property}' requires a scalar, record or one-dimensional array, found '{ty}'"
             );
             Ok(())
@@ -608,5 +739,57 @@ impl Expansion {
             checked = end;
         }
         Ok(())
+    }
+
+    pub(crate) fn is_immutable_payload(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
+        if ty.shareable_element()
+            || matches!(ty, Type::Char | Type::Decimal | Type::String)
+            || ty.validation_witness()
+        {
+            return true;
+        }
+        if ty.span_view() || ty.byte_memory() {
+            return false;
+        }
+        match ty {
+            Type::Generic(base, args) => {
+                let Some((params, fields)) = self.immutable_shapes.get(base) else {
+                    return false;
+                };
+                let key = format!("{ty}");
+                if !visited.insert(key) {
+                    return true;
+                }
+                let map: HashMap<String, Type> =
+                    params.iter().cloned().zip(args.iter().cloned()).collect();
+                fields.iter().all(|f| {
+                    self.is_immutable_payload(&crate::functional::substitute(f, &map), visited)
+                })
+            }
+            Type::Struct(name) | Type::Class(name) => {
+                if let Some(&(tid, ref args)) = self.closed.get(name) {
+                    let (_, base_name, _) = self.templates[tid].signature();
+                    let Some((params, fields)) = self.immutable_shapes.get(base_name) else {
+                        return false;
+                    };
+                    if !visited.insert(name.clone()) {
+                        return true;
+                    }
+                    let map: HashMap<String, Type> =
+                        params.iter().cloned().zip(args.iter().cloned()).collect();
+                    return fields.iter().all(|f| {
+                        self.is_immutable_payload(&crate::functional::substitute(f, &map), visited)
+                    });
+                }
+                let Some((_, fields)) = self.immutable_shapes.get(name) else {
+                    return false;
+                };
+                if !visited.insert(name.clone()) {
+                    return true;
+                }
+                fields.iter().all(|f| self.is_immutable_payload(f, visited))
+            }
+            _ => false,
+        }
     }
 }

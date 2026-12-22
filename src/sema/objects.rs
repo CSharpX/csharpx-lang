@@ -37,6 +37,7 @@ pub(super) fn register(
     layouts.push(Struct {
         loc: class.loc.clone(),
         name: name.clone(),
+        readonly: false,
         record: None,
         stored_fields: vec![],
         type_params: vec![],
@@ -109,7 +110,7 @@ impl Checker<'_> {
                 .is_some_and(|s| s.fields.iter().any(|(_, _, id)| id == name))
                 || self.has_method(&ast::getter_name(name));
         }
-        if self.contracts.records.contains(class) && self.has_method(&ast::getter_name(name)) {
+        if self.has_method(&ast::getter_name(name)) {
             return true;
         }
         self.objects.get(class).is_some_and(|fields| {
@@ -154,6 +155,15 @@ impl Checker<'_> {
                 .is_some_and(|fields| fields.iter().any(|f| f.name == name)))
             && !self.scopes.iter().any(|s| s.declared.contains(name))
         {
+            let getter = ast::getter_name(name);
+            let static_owner = self.contracts.chain(&self.definition.class).find(|owner| {
+                self.symbols
+                    .get(&(*owner, getter.as_str()))
+                    .is_some_and(|group| group.iter().any(|(_, m)| !m.instance))
+            });
+            if let Some(owner) = static_owner {
+                return self.method_call(loc, (owner, &getter), super::Receiver::Static, &[], None);
+            }
             return self.member(loc, self.this(loc)?, name);
         }
         bail!("{loc}: error CSXX2005: unknown local '{name}'")
@@ -249,11 +259,16 @@ impl Checker<'_> {
         while let E::Field(parent, index) = &root.kind {
             if let Type::Struct(name) = &parent.ty
                 && let Some(layout) = self.layouts.get(name.as_str())
-                && layout.record.is_some()
-                && matches!(
-                    layout.stored_field(*index),
-                    None | Some((_, Setter::Constructor))
-                )
+                && ((layout.record.is_some()
+                    && matches!(
+                        layout.stored_field(*index),
+                        None | Some((_, Setter::Constructor))
+                    ))
+                    || layout.readonly
+                    || matches!(
+                        layout.stored_field(*index),
+                        Some((_, Setter::Constructor | Setter::Init))
+                    ))
             {
                 return value;
             }
@@ -288,7 +303,7 @@ impl Checker<'_> {
         method: &Method,
         mut args: Vec<Expr>,
     ) -> Expr {
-        if self.record_struct(&receiver.ty).is_none() {
+        if !matches!(receiver.ty, Type::Struct(_)) {
             return Expr {
                 ty: method.ret.clone(),
                 kind: E::InstanceCall(index, Box::new(receiver), args),
@@ -325,58 +340,97 @@ impl Checker<'_> {
         ensure!(
             explicit.is_none()
                 || matches!(receiver.ty, Type::Class(_))
-                || self.record_struct(&receiver.ty).is_some(),
+                || matches!(&receiver.ty, Type::Struct(n) if self.objects.contains_key(&ast::struct_members(n))),
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
         if receiver.ty.byte_memory() {
             return self.memory_method(loc, receiver, name, args);
         }
-        if let Type::Struct(owner) = &receiver.ty
+        if !receiver.ty.span_view()
+            && let Type::Struct(owner) = &receiver.ty
             && let Some(layout) = self.layouts.get(owner.as_str())
-            && layout.record.is_some()
         {
             let table = ast::struct_members(owner);
             if self.objects.contains_key(&table)
                 && (!matches!(name, "Equals" | "GetHashCode" | "ToString" | "Deconstruct")
                     || self.symbols.contains_key(&(table.as_str(), name)))
             {
-                let (index, method, args) = self.resolve_generic_call(
+                let (index, method, mut args) = self.resolve_generic_call(
                     loc,
                     (&table, name),
                     Receiver::Instance,
                     args,
                     explicit,
                 )?;
+                if method.is_async {
+                    args.insert(0, receiver);
+                    return tasks::spawn(
+                        &self.task_env(),
+                        loc,
+                        index,
+                        true,
+                        method.result().clone(),
+                        args,
+                        (&table, &method.name),
+                    );
+                }
                 return Ok(self.instance_call(receiver, index, method, args));
             }
-            ensure!(
-                explicit.is_none(),
-                "{loc}: error CSXX2008: '{owner}' has no generic method '{name}'"
-            );
-            match (name, args) {
-                ("Equals", [other]) => {
-                    let other = self.value_as(other, receiver.ty.clone())?;
-                    return Ok(Expr {
-                        ty: Bool,
-                        kind: E::Builtin(
-                            crate::hir::Builtin::Equal,
-                            vec![self.record_receiver(receiver), other],
-                        ),
-                    });
+            if name != "Deconstruct" {
+                ensure!(
+                    explicit.is_none(),
+                    "{loc}: error CSXX2008: '{owner}' has no generic method '{name}'"
+                );
+                match (name, args) {
+                    ("Equals", [other]) => {
+                        let other = self.value_as(other, receiver.ty.clone())?;
+                        return Ok(Expr {
+                            ty: Bool,
+                            kind: E::Builtin(
+                                crate::hir::Builtin::Equal,
+                                vec![
+                                    if layout.record.is_some() {
+                                        self.record_receiver(receiver)
+                                    } else {
+                                        receiver
+                                    },
+                                    other,
+                                ],
+                            ),
+                        });
+                    }
+                    ("GetHashCode", []) => {
+                        return Ok(Expr {
+                            ty: Int,
+                            kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
+                        });
+                    }
+                    ("ToString", []) if layout.record.is_some() => {
+                        return self.record_text(loc, layout, receiver);
+                    }
+                    ("ToString", []) => {
+                        let label = if receiver.ty.validation_witness() {
+                            String::new()
+                        } else {
+                            owner.clone()
+                        };
+                        return Ok(Expr {
+                            ty: Type::String,
+                            kind: E::Sequence(
+                                Box::new(receiver),
+                                Box::new(Expr {
+                                    ty: Type::String,
+                                    kind: E::String(label),
+                                }),
+                            ),
+                        });
+                    }
+                    _ => bail!(
+                        "{loc}: error CSXX2008: no matching method '{owner}.{name}' with {} arguments",
+                        args.len()
+                    ),
                 }
-                ("GetHashCode", []) => {
-                    return Ok(Expr {
-                        ty: Int,
-                        kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
-                    });
-                }
-                ("ToString", []) => return self.record_text(loc, layout, receiver),
-                ("Deconstruct", _) if !layout.positional_fields().is_empty() => {}
-                _ => bail!(
-                    "{loc}: error CSXX2008: no matching method '{owner}.{name}' with {} arguments",
-                    args.len()
-                ),
             }
         }
         if name == "Deconstruct"
@@ -455,7 +509,10 @@ impl Checker<'_> {
                 ),
             });
         }
-        if receiver.ty.numeric() && name == "ToString" && args.len() <= 1 {
+        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+            && name == "ToString"
+            && (args.is_empty() || (receiver.ty.numeric() && args.len() == 1))
+        {
             let mut values = vec![receiver];
             if let [format] = args {
                 values.push(self.value_as(format, Type::String)?);
@@ -465,21 +522,40 @@ impl Checker<'_> {
                 kind: E::Builtin(crate::hir::Builtin::ScalarText, values),
             });
         }
+        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+            && name == "GetHashCode"
+            && args.is_empty()
+        {
+            return Ok(Expr {
+                ty: Int,
+                kind: E::Builtin(crate::hir::Builtin::Hash, vec![receiver]),
+            });
+        }
+        if (receiver.ty.numeric() || matches!(receiver.ty, Bool | Char))
+            && name == "Equals"
+            && let [other] = args
+        {
+            let other = self.value_as(other, receiver.ty.clone())?;
+            return Ok(Expr {
+                ty: Bool,
+                kind: E::Builtin(crate::hir::Builtin::Equal, vec![receiver, other]),
+            });
+        }
         if matches!(receiver.ty, Type::Enum(_)) {
             return self.enum_method(loc, receiver, name, args);
         }
         if receiver.ty == Type::String {
             return self.string_method(loc, receiver, name, args);
         }
-        let Type::Class(class) = &receiver.ty else {
+        let Type::Class(class) = receiver.ty.clone() else {
             bail!(
                 "{loc}: error CSXX2017: '{}' has no instance method '{name}'",
                 receiver.ty
             )
         };
-        let (index, method, args) = self.resolve_generic_call(
+        let (index, method, mut args) = self.resolve_generic_call(
             loc,
-            (class, name),
+            (&class, name),
             if base {
                 Receiver::Base
             } else {
@@ -488,6 +564,18 @@ impl Checker<'_> {
             args,
             explicit,
         )?;
+        if method.is_async {
+            args.insert(0, receiver);
+            return tasks::spawn(
+                &self.task_env(),
+                loc,
+                index,
+                true,
+                method.result().clone(),
+                args,
+                (&class, &method.name),
+            );
+        }
         Ok(Expr {
             ty: method.ret.clone(),
             kind: E::InstanceCall(index, Box::new(receiver), args),

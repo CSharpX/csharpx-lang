@@ -30,7 +30,7 @@ class Program
 }
 ```
 
-Classes support static and instance methods with positional parameters. Private methods are accessible only within the class. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Static `async` methods can start [native tasks](tasks.md).
+Classes and structs support static and instance methods (including user-defined `struct` constructors, `readonly struct`, and computed properties) with positional parameters. Private methods are accessible only within the declaring type. A `public` or `internal` method is accessible across the source graph. Recursion, forward references and expression-bodied methods are supported. Static `async` methods and instance `async` methods on immutable receivers or structs can start [native tasks](tasks.md). Built-in value types include `bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, 128-bit `decimal`, `IntPtr`/`UIntPtr`, and nullable value types `T?` (`Nullable<T>`).
 
 Declare one local at a time. Use `var` when the initializer determines a concrete type. An explicitly typed local can start without an initializer, as in `int count;`. Assign it on every reachable path before reading it. The checker tracks whole locals, so assign an entire struct before using its fields.
 

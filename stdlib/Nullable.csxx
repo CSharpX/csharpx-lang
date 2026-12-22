@@ -1,0 +1,36 @@
+namespace System;
+
+public readonly struct Nullable<T> where T : struct
+{
+    private readonly T value;
+    public readonly bool HasValue;
+
+    public Nullable(T value)
+    {
+        this.value = value;
+        this.HasValue = true;
+    }
+
+    public T Value
+    {
+        get
+        {
+            if (!this.HasValue)
+            {
+                throw new InvalidOperationException("Nullable object must have a value.");
+            }
+            return this.value;
+        }
+    }
+
+    public T GetValueOrDefault() => this.value;
+
+    public T GetValueOrDefault(T defaultValue) => this.HasValue ? this.value : defaultValue;
+
+    public bool Equals(Nullable<T> other) =>
+        this.HasValue == other.HasValue && (!this.HasValue || this.value.Equals(other.value));
+
+    public override int GetHashCode() => this.HasValue ? this.value.GetHashCode() : 0;
+
+    public override string ToString() => this.HasValue ? this.value.ToString() : "";
+}

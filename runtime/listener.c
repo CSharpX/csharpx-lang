@@ -10,6 +10,7 @@ typedef int ListenerLength;
 #include <fcntl.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -21,7 +22,7 @@ typedef socklen_t ListenerLength;
 #define CLOSE_SOCKET close
 #endif
 
-enum { LISTENER_CAPACITY = 1024, LISTENER_SERVER = -1, REUSE_RESPONSE = 16, BEARER_CHALLENGE = 32 };
+enum { LISTENER_CAPACITY = 65536, LISTENER_SERVER = -1, REUSE_RESPONSE = 16, BEARER_CHALLENGE = 32 };
 enum { HEADER_LIMIT = 16 * 1024, MEDIA_LIMIT = 1024, PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 static const uint32_t listener_address = UINT32_C(0x7f000001); // 127.0.0.1
 
@@ -46,6 +47,7 @@ typedef struct {
     TlsContext *tls_context;
     Tls **sessions;
     int references, stopped, readers, draining, remote;
+    int plain_host, ipv6, allow_binary;
     int capacity, cursor, idle_ms, max_requests, max_body;
     int body_budget;
     atomic_int buffered, peak_buffered;
@@ -130,7 +132,11 @@ typedef struct {
     const int64_t *layout;
     uint64_t class_tag;
     ListenerSockets *sockets;
-    int32_t slot, port, timeout, requests;
+    int32_t slot, port, timeout, requests, streaming;
+    uint8_t *raw_body;
+    int32_t raw_body_len;
+    char *raw_headers;
+    int32_t raw_headers_count;
 #ifdef CSXX_TASKS
     ListenerTrace *trace;
 #endif
@@ -250,6 +256,34 @@ static int listener_peer_allowed(const ListenerSockets *s, const struct sockaddr
            (peer->sin_addr.s_addr == htonl(listener_address) || (s->remote && s->sessions));
 }
 
+static int listener_peer_allowed_any(const ListenerSockets *s, const struct sockaddr_storage *peer) {
+    if (!s->plain_host && !s->ipv6) {
+        return listener_peer_allowed(s, (const struct sockaddr_in *)peer);
+    }
+    if (s->remote) {
+        return peer->ss_family == AF_INET || peer->ss_family == AF_INET6;
+    }
+    if (peer->ss_family == AF_INET) {
+        const struct sockaddr_in *p4 = (const struct sockaddr_in *)peer;
+        return p4->sin_addr.s_addr == htonl(listener_address);
+    }
+    if (peer->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *p6 = (const struct sockaddr_in6 *)peer;
+        if (IN6_IS_ADDR_LOOPBACK(&p6->sin6_addr)) return 1;
+        if (IN6_IS_ADDR_V4MAPPED(&p6->sin6_addr)) {
+            uint32_t v4;
+            memcpy(&v4, &p6->sin6_addr.s6_addr[12], 4);
+            return v4 == htonl(listener_address);
+        }
+    }
+    return 0;
+}
+
+static void listener_set_nodelay(ListenerSocket fd) {
+    int one = 1;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+}
+
 static TlsContext *listener_context(Text *chain, Text *key) {
     listener_lock();
     int loaded = tls_load();
@@ -300,6 +334,125 @@ void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_r
     return owner;
 
 fail:
+    if (ctx) tls.SSL_CTX_free(ctx);
+    if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    return NULL;
+}
+
+void *csxx_listen_v2(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
+                     int32_t max_body, int32_t max_buffered, int32_t backlog, int32_t flags,
+                     void *host_obj, void *chain, void *key, int64_t handle_class_tag) {
+    Text *host = host_obj;
+    int allow_binary = (flags & 1) != 0;
+    int plain_host = (flags & 2) != 0;
+    int allow_ipv6 = plain_host || ((flags & 4) != 0);
+    if (!plain_host && !allow_ipv6 && !allow_binary) {
+        return csxx_listen(port, capacity, idle_ms, max_requests, max_body, max_buffered,
+                           backlog, host_obj, chain, key, handle_class_tag);
+    }
+    if (port < 0 || port > 65535 || capacity < 1 || capacity > LISTENER_CAPACITY ||
+        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_body > PAYLOAD_LIMIT ||
+        (int64_t)max_buffered < (int64_t)capacity * HEADER_LIMIT ||
+        backlog < 0 || backlog > 65535) return NULL;
+    if (!chain && key) return NULL;
+    if (host && (!host->bytes || host->bytes > 63 || !c_string(host))) return NULL;
+    TlsContext *ctx = chain ? listener_context(chain, key) : NULL;
+    if (chain && !ctx) return NULL;
+    if (!backlog) backlog = capacity < 16 ? 16 : capacity;
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa)) {
+        if (ctx) tls.SSL_CTX_free(ctx);
+        return NULL;
+    }
+#endif
+    char clean_host[64] = "127.0.0.1";
+    if (host) {
+        const char *src = host->data;
+        size_t len = (size_t)host->bytes;
+        if (len >= 2 && src[0] == '[' && src[len - 1] == ']') {
+            src += 1;
+            len -= 2;
+        }
+        if (!len || len >= sizeof clean_host) {
+            if (ctx) tls.SSL_CTX_free(ctx);
+            return NULL;
+        }
+        memcpy(clean_host, src, len);
+        clean_host[len] = '\0';
+    }
+    struct sockaddr_storage storage = {0};
+    ListenerLength addr_len = 0;
+    int family = AF_INET;
+    int is_remote = 0;
+    struct in_addr ip4;
+    struct in6_addr ip6;
+#ifdef _WIN32
+    int ok4 = InetPtonA(AF_INET, clean_host, &ip4) == 1;
+    int ok6 = !ok4 && allow_ipv6 && InetPtonA(AF_INET6, clean_host, &ip6) == 1;
+#else
+    int ok4 = inet_pton(AF_INET, clean_host, &ip4) == 1;
+    int ok6 = !ok4 && allow_ipv6 && inet_pton(AF_INET6, clean_host, &ip6) == 1;
+#endif
+    ListenerSocket fd = NO_SOCKET;
+    if (ok4) {
+        family = AF_INET;
+        struct sockaddr_in *a4 = (struct sockaddr_in *)&storage;
+        a4->sin_family = AF_INET;
+        a4->sin_port = htons((uint16_t)port);
+        a4->sin_addr = ip4;
+        addr_len = sizeof(*a4);
+        is_remote = ip4.s_addr != htonl(listener_address);
+    } else if (ok6) {
+        family = AF_INET6;
+        struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&storage;
+        a6->sin6_family = AF_INET6;
+        a6->sin6_port = htons((uint16_t)port);
+        a6->sin6_addr = ip6;
+        addr_len = sizeof(*a6);
+        is_remote = !IN6_IS_ADDR_LOOPBACK(&ip6);
+    } else {
+        goto fail_v2;
+    }
+    fd = socket(family, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == NO_SOCKET || !listener_configure(fd)) goto fail_v2;
+    if (family == AF_INET6) {
+        int v6only = is_remote ? 0 : 1;
+        (void)setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v6only, sizeof v6only);
+    }
+#ifdef _WIN32
+    int exclusive = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&exclusive, sizeof exclusive))
+        goto fail_v2;
+#else
+    if (is_remote && port != 0) {
+        int reuse = 1;
+        (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
+    }
+#endif
+    if (bind(fd, (struct sockaddr *)&storage, addr_len) || listen(fd, backlog) ||
+        getsockname(fd, (struct sockaddr *)&storage, &addr_len)) goto fail_v2;
+    int bound_port = family == AF_INET
+        ? ntohs(((struct sockaddr_in *)&storage)->sin_port)
+        : ntohs(((struct sockaddr_in6 *)&storage)->sin6_port);
+    Listener *owner = listener_new(fd, bound_port, (uint64_t)handle_class_tag,
+                                   capacity, idle_ms, max_requests, max_body, max_buffered);
+    ListenerSockets *s = owner->sockets;
+    s->remote = is_remote;
+    s->plain_host = plain_host;
+    s->ipv6 = family == AF_INET6;
+    s->allow_binary = allow_binary;
+    if (ctx) {
+        s->sessions = calloc((size_t)capacity, sizeof *s->sessions);
+        if (!s->sessions) FAIL("cannot allocate TLS session table");
+        s->tls_context = ctx;
+    }
+    return owner;
+
+fail_v2:
     if (ctx) tls.SSL_CTX_free(ctx);
     if (fd != NO_SOCKET) CLOSE_SOCKET(fd);
 #ifdef _WIN32
@@ -392,7 +545,18 @@ static void listener_unref(ListenerSockets *sockets) {
 
 static void listener_drop(void *handle, int stop) {
     Listener *listener = handle;
-    if (!listener || listener->object.kind != GC_LISTENER || !listener->sockets) return;
+    if (!listener || listener->object.kind != GC_LISTENER) return;
+    if (listener->raw_body) {
+        free(listener->raw_body);
+        listener->raw_body = NULL;
+        listener->raw_body_len = 0;
+    }
+    if (listener->raw_headers) {
+        free(listener->raw_headers);
+        listener->raw_headers = NULL;
+        listener->raw_headers_count = 0;
+    }
+    if (!listener->sockets) return;
     ListenerSockets *sockets = listener->sockets;
     listener->sockets = NULL;
     listener_lock();
@@ -571,8 +735,63 @@ static const char *listener_write(ListenerSocket fd, const char *src, int size, 
 // range so an embedded NUL there is valid and survives UTF-8 conversion.
 typedef struct {
     const char *method, *target, *media, *authorization;
-    int length, expect_continue, close;
+    int length, expect_continue, close, ws_upgrade;
 } ListenerRequest;
+
+typedef struct {
+    char *data;
+    int len, cap, count;
+} ListenerHeaderList;
+
+static int listener_header_push(ListenerHeaderList *list, const char *key, const char *val) {
+    if (!list) return 1;
+    size_t klen = strlen(key) + 1;
+    size_t vlen = strlen(val) + 1;
+    if (list->len + (int)(klen + vlen) > list->cap) {
+        int next = list->cap ? list->cap * 2 : 512;
+        while (next < list->len + (int)(klen + vlen)) next *= 2;
+        char *grown = realloc(list->data, (size_t)next);
+        if (!grown) return 0;
+        list->data = grown;
+        list->cap = next;
+    }
+    memcpy(list->data + list->len, key, klen);
+    list->len += (int)klen;
+    memcpy(list->data + list->len, val, vlen);
+    list->len += (int)vlen;
+    list->count += 1;
+    return 1;
+}
+
+static int listener_is_binary_media(const char *media) {
+    if (!media || !*media) return 0;
+    static const char *const prefixes[] = {
+        "application/octet-stream",
+        "multipart/",
+        "image/",
+        "audio/",
+        "video/",
+        "application/pdf",
+        "application/zip",
+        "application/protobuf",
+        "application/grpc",
+        "application/wasm",
+        NULL
+    };
+    for (int i = 0; prefixes[i]; ++i) {
+        const char *p = prefixes[i];
+        size_t n = strlen(p);
+        size_t j = 0;
+        while (j < n && media[j]) {
+            char c = media[j];
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            if (c != p[j]) break;
+            ++j;
+        }
+        if (j == n) return 1;
+    }
+    return 0;
+}
 
 static int listener_visible(const char *value, int allow_space) {
     for (const unsigned char *p = (const unsigned char *)value; *p; ++p)
@@ -580,7 +799,14 @@ static int listener_visible(const char *value, int allow_space) {
     return 1;
 }
 
-static const char *listener_headers(char *buffer, int end, ListenerRequest *request) {
+static int listener_visible_field(const char *value) {
+    for (const unsigned char *p = (const unsigned char *)value; *p; ++p)
+        if (*p != '\t' && (*p < 32 || *p > 126)) return 0;
+    return 1;
+}
+
+static const char *listener_headers_ex(char *buffer, int end, ListenerRequest *request,
+                                       ListenerHeaderList *capture) {
     const char *invalid = "Invalid HTTP request.";
     if (memchr(buffer, 0, (size_t)end)) return invalid;
     buffer[end - 2] = 0;
@@ -591,9 +817,10 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
     char *target = strchr(buffer, ' ');
     if (!target) return invalid;
     *target++ = 0;
-    int upload = !strcmp(buffer, "POST") || !strcmp(buffer, "PUT");
-    if (!upload && strcmp(buffer, "GET") && strcmp(buffer, "DELETE"))
-        return "Expected HTTP GET, POST, PUT or DELETE.";
+    int upload = !strcmp(buffer, "POST") || !strcmp(buffer, "PUT") || !strcmp(buffer, "PATCH");
+    if (!upload && strcmp(buffer, "GET") && strcmp(buffer, "DELETE") &&
+        strcmp(buffer, "HEAD") && strcmp(buffer, "OPTIONS"))
+        return "Expected HTTP GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS.";
     char *version = strchr(target, ' ');
     if (!version || strcmp(version, " HTTP/1.1")) return invalid;
     *version = 0;
@@ -618,27 +845,41 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
         char *tail = next;
         while (tail > value && (tail[-1] == ' ' || tail[-1] == '\t')) --tail;
         *tail = 0;
+        if (!listener_visible_field(value)) return invalid;
+        if (!listener_header_push(capture, line, value)) return "Cannot allocate HTTP headers.";
         if (!strcmp(line, "connection")) {
-            // A close token on any line wins, including in a mixed-case list.
-            for (char *p = value; *p; ++p) {
+            char conn_copy[256];
+            size_t vlen = strlen(value);
+            if (vlen >= sizeof conn_copy) return invalid;
+            memcpy(conn_copy, value, vlen + 1);
+            for (char *p = conn_copy; *p; ++p) {
                 if (*p == '\t') *p = ' ';
                 else if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
             }
-            char *p = value;
+            char *p = conn_copy;
             do {
                 while (*p == ' ') ++p;
                 size_t n = strcspn(p, " ,");
                 if (!n || strspn(p, "abcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~") != n)
                     return invalid;
                 if (n == 5 && !memcmp(p, "close", n)) request->close = 1;
+                if (n == 7 && !memcmp(p, "upgrade", n)) request->ws_upgrade |= 1;
                 p += n;
                 while (*p == ' ') ++p;
                 if (!*p) break;
                 if (*p++ != ',' || !*p) return invalid;
             } while (*p);
-        }
-        if (!listener_visible(value, 1)) return invalid;
-        if (!strcmp(line, "host")) {
+        } else if (!strcmp(line, "upgrade")) {
+            if (strlen(value) == 9) {
+                int match = 1;
+                for (int i = 0; i < 9; ++i) {
+                    char c = value[i];
+                    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                    if (c != "websocket"[i]) match = 0;
+                }
+                if (match) request->ws_upgrade |= 2;
+            }
+        } else if (!strcmp(line, "host")) {
             if (host || !*value || strpbrk(value, " ,/\\@#")) return invalid;
             host = 1;
         } else if (!strcmp(line, "content-length")) {
@@ -655,7 +896,6 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
             if (request->media || !*value || strlen(value) > MEDIA_LIMIT) return invalid;
             request->media = value;
         } else if (!strcmp(line, "authorization")) {
-            // Do not pick a winner between conflicting credentials.
             if (request->authorization) return invalid;
             request->authorization = value;
         } else if (!strcmp(line, "transfer-encoding")) {
@@ -673,6 +913,10 @@ static const char *listener_headers(char *buffer, int end, ListenerRequest *requ
     if (upload && !has_length) return "HTTP POST and PUT require Content-Length.";
     if (!request->media) request->media = "";
     return NULL;
+}
+
+static inline const char *listener_headers(char *buffer, int end, ListenerRequest *request) {
+    return listener_headers_ex(buffer, end, request, NULL);
 }
 
 static Text *listener_text(const char *s) {
@@ -696,11 +940,11 @@ int32_t csxx_listener_bearer(const Text *header, const Text *expected) {
     return difference == 0;
 }
 
-static const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline,
-                                    ListenerSockets *sockets) {
+static const char *listener_request_ex(ListenerSocket fd, Text **parts, int64_t deadline,
+                                       ListenerSockets *sockets, uint8_t **raw_out,
+                                       int32_t *raw_len_out, ListenerHeaderList *hdr_out) {
     char buffer[HEADER_LIMIT];
     int used = 0, end = 3;
-    // Continue at the last possible delimiter across partial reads.
     for (;;) {
         if (used == HEADER_LIMIT) return "HTTP headers exceed 16 KiB.";
         const char *error = listener_read(fd, buffer + used, HEADER_LIMIT - used, &used, deadline);
@@ -710,7 +954,7 @@ static const char *listener_request(ListenerSocket fd, Text **parts, int64_t dea
     }
     ++end;
     ListenerRequest request = {0};
-    const char *error = listener_headers(buffer, end, &request);
+    const char *error = listener_headers_ex(buffer, end, &request, hdr_out);
     if (error) return error;
     if (request.length > sockets->max_body) return "HTTP body exceeds MaxRequestBodyBytes.";
     int received = used - end;
@@ -718,8 +962,6 @@ static const char *listener_request(ListenerSocket fd, Text **parts, int64_t dea
     if (!listener_charge(sockets, request.length)) return listener_budget_error;
     char *body = NULL;
     if (received < request.length) {
-        // A client sending a large POST can wait for acknowledgement before
-        // transmitting its payload. Validate the framing and size first.
         if (!received && request.expect_continue) {
             static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
             error = listener_write(fd, interim, sizeof interim - 1, deadline);
@@ -736,7 +978,21 @@ static const char *listener_request(ListenerSocket fd, Text **parts, int64_t dea
             if (error) goto finish;
         }
     }
-    parts[2] = decode_utf8(body ? body : buffer + end, request.length, 0);
+    const char *raw_src = body ? body : buffer + end;
+    parts[2] = decode_utf8(raw_src, request.length, 0);
+    if (!parts[2] && (sockets->allow_binary || listener_is_binary_media(request.media))) {
+        parts[2] = listener_text("");
+    }
+    if (parts[2] && raw_out && raw_len_out && request.length > 0) {
+        uint8_t *copy = malloc((size_t)request.length);
+        if (!copy) {
+            error = "Cannot allocate HTTP request body.";
+            goto finish;
+        }
+        memcpy(copy, raw_src, (size_t)request.length);
+        *raw_out = copy;
+        *raw_len_out = request.length;
+    }
 finish:
     free(body);
     listener_refund(sockets, request.length);
@@ -747,6 +1003,11 @@ finish:
     parts[3] = listener_text(request.media);
     if (request.authorization) parts[6] = listener_text(request.authorization);
     return NULL;
+}
+
+static inline const char *listener_request(ListenerSocket fd, Text **parts, int64_t deadline,
+                                           ListenerSockets *sockets) {
+    return listener_request_ex(fd, parts, deadline, sockets, NULL, NULL, NULL);
 }
 
 static const char *listener_accept(Listener *listener, int32_t timeout, Text **parts,
@@ -765,24 +1026,34 @@ static const char *listener_accept(Listener *listener, int32_t timeout, Text **p
     for (;;) {
         const char *error = listener_wait(sockets->server, 0, deadline);
         if (error) return error;
-        struct sockaddr_in address = {0};
+        struct sockaddr_storage address = {0};
         ListenerLength length = sizeof address;
         ListenerSocket fd = accept(sockets->server, (struct sockaddr *)&address, &length);
         if (fd == NO_SOCKET) {
             if (listener_retry()) continue;
             return "Could not accept HTTP connection.";
         }
-        if (!listener_peer_allowed(sockets, &address) ||
+        if (!listener_peer_allowed_any(sockets, &address) ||
             !listener_configure(fd)) {
             CLOSE_SOCKET(fd);
             return "Expected a loopback HTTP connection.";
         }
-        error = listener_request(fd, parts, deadline, sockets);
+        uint8_t *raw_body = NULL;
+        int32_t raw_len = 0;
+        ListenerHeaderList hdrs = {0};
+        error = listener_request_ex(fd, parts, deadline, sockets, &raw_body, &raw_len, &hdrs);
         if (error) {
+            free(raw_body);
+            free(hdrs.data);
             CLOSE_SOCKET(fd);
             return error;
         }
-        *connection = listener_attach(listener, slot, fd, timeout);
+        Listener *client = listener_attach(listener, slot, fd, timeout);
+        client->raw_body = raw_body;
+        client->raw_body_len = raw_len;
+        client->raw_headers = hdrs.data;
+        client->raw_headers_count = hdrs.count;
+        *connection = client;
         return NULL;
     }
 }
@@ -911,4 +1182,372 @@ void *csxx_listener_reply(void *handle, void *connection, int32_t status, void *
     if (trace) listener_trace_finish(trace);
 #endif
     return error ? listener_text(error) : NULL;
+}
+
+void *csxx_listener_take_raw_body(void *conn) {
+    Listener *client = conn;
+    if (!client || client->object.kind != GC_LISTENER || !client->raw_body || client->raw_body_len <= 0) {
+        return csxx_array(0, 1, NULL);
+    }
+    int32_t len = client->raw_body_len;
+    Array *arr = csxx_array(len, 1, NULL);
+    if (arr) memcpy(arr->data, client->raw_body, (size_t)len);
+    free(client->raw_body);
+    client->raw_body = NULL;
+    client->raw_body_len = 0;
+    return arr;
+}
+
+void *csxx_listener_take_headers(void *conn) {
+    Listener *client = conn;
+    if (!client || client->object.kind != GC_LISTENER || !client->raw_headers || client->raw_headers_count <= 0) {
+        return text_array(0);
+    }
+    int32_t total = client->raw_headers_count * 2;
+    Array *arr = text_array(total);
+    Text **out = (Text **)arr->data;
+    const char *p = client->raw_headers;
+    for (int32_t i = 0; i < total; ++i) {
+        size_t n = strlen(p);
+        out[i] = csxx_string(p, (int64_t)n);
+        p += n + 1;
+    }
+    free(client->raw_headers);
+    client->raw_headers = NULL;
+    client->raw_headers_count = 0;
+    return arr;
+}
+
+static const char *response_headers_v2(int32_t status, Text *media, int32_t body_bytes,
+                                       Text *extra, int allow, char *headers,
+                                       size_t size, int *length_out) {
+    if (status < 200 || status > 599) return "Invalid HTTP response status.";
+    if (!media || !media->bytes || media->bytes > MEDIA_LIMIT || !c_string(media) ||
+        !listener_visible(media->data, 1) || media->data[0] == ' ')
+        return "Invalid HTTP response content type.";
+    if (body_bytes < 0 || body_bytes > PAYLOAD_LIMIT) return "HTTP response body exceeds 8 MiB.";
+    if (body_bytes && (status == 204 || status == 205 || status == 304))
+        return "This HTTP status does not allow a response body.";
+    const char *extra_str = (extra && extra->bytes > 0) ? extra->data : "";
+    if (extra && extra->bytes > 8192) return "HTTP response headers exceed limit.";
+    char length[48] = {0};
+    if (status != 204 && status != 304)
+        snprintf(length, sizeof length, "Content-Length: %d\r\n", (int)body_bytes);
+    char methods[64] = {0};
+    if (allow & 15) {
+        static const char *const names[] = {"GET", "POST", "PUT", "DELETE"};
+        strcpy(methods, "Allow: ");
+        for (int i = 0; i < 4; ++i) {
+            if (!(allow & (1 << i))) continue;
+            if (allow & ((1 << i) - 1)) strcat(methods, ", ");
+            strcat(methods, names[i]);
+        }
+        strcat(methods, "\r\n");
+    }
+    int n = snprintf(headers, size,
+                     "HTTP/1.1 %d %s\r\nContent-Type: %s\r\n%s%s%s%sConnection: %s\r\n\r\n",
+                     status, listener_reason(status), media->data, length, methods,
+                     allow & BEARER_CHALLENGE ? "WWW-Authenticate: Bearer\r\n" : "",
+                     extra_str,
+                     allow & REUSE_RESPONSE ? "keep-alive" : "close");
+    if (n < 0 || (size_t)n >= size) return "Cannot format HTTP response.";
+    *length_out = n;
+    return NULL;
+}
+
+void *csxx_listener_reply_v2(void *handle, void *connection, int32_t status, void *media,
+                             void *body_arr, void *extra_hdrs, int32_t allow) {
+    Listener *listener = live_listener(handle);
+    Listener *client = connection;
+    if (!listener || !client || client->object.kind != GC_LISTENER ||
+        client->sockets != listener->sockets || client->slot == LISTENER_SERVER)
+        return listener_text("HTTP request is no longer active.");
+    Array *arr = body_arr ? array_storage(body_arr) : NULL;
+    int32_t bytes = arr ? arr->length : 0;
+    char headers[HEADER_LIMIT];
+    int n = 0;
+    const char *error = response_headers_v2(status, media, bytes, extra_hdrs, allow,
+                                            headers, sizeof headers, &n);
+    if (!error) {
+        if (!listener_charge(client->sockets, bytes)) {
+            error = listener_budget_error;
+        } else {
+            listener_lock();
+            ListenerSocket fd = client->sockets->sessions ? NO_SOCKET : client->sockets->clients[client->slot];
+            listener_unlock();
+            if (fd == NO_SOCKET) {
+                error = "HTTP request is no longer active.";
+            } else {
+                int64_t deadline = listener_now() + client->timeout;
+                error = listener_write_counted(fd, headers, n, deadline, NULL);
+                if (!error && bytes)
+                    error = listener_write_counted(fd, (const char *)arr->data, bytes, deadline, NULL);
+            }
+            listener_refund(client->sockets, bytes);
+        }
+    }
+    csxx_listener_stop(client);
+    return error ? listener_text(error) : NULL;
+}
+
+void *csxx_listener_stream_chunk(void *handle, void *connection, void *wire_arr, int32_t close_after) {
+    Listener *listener = live_listener(handle);
+    Listener *client = connection;
+    if (!listener || !client || client->object.kind != GC_LISTENER ||
+        client->sockets != listener->sockets || client->slot == LISTENER_SERVER)
+        return listener_text("HTTP stream is no longer active.");
+    Array *arr = wire_arr ? array_storage(wire_arr) : NULL;
+    int32_t bytes = arr ? arr->length : 0;
+    listener_lock();
+    ListenerSocket fd = client->sockets->sessions ? NO_SOCKET : client->sockets->clients[client->slot];
+    listener_unlock();
+    if (fd == NO_SOCKET) return listener_text("HTTP stream requires async I/O on TLS or is closed.");
+    if (!client->streaming) {
+        listener_set_nodelay(fd);
+        client->streaming = 1;
+    }
+    const char *error = NULL;
+    if (bytes > 0) {
+        int64_t deadline = listener_now() + client->timeout;
+        error = listener_write_counted(fd, (const char *)arr->data, bytes, deadline, NULL);
+    }
+    if (error || close_after) csxx_listener_stop(client);
+    return error ? listener_text(error) : NULL;
+}
+
+void csxx_listener_close_conn(void *handle, void *connection) {
+    (void)handle;
+    Listener *client = connection;
+    if (client && client->object.kind == GC_LISTENER && client->slot != LISTENER_SERVER) {
+        csxx_listener_stop(client);
+    }
+}
+
+int32_t csxx_listener_is_open(void *handle, void *connection) {
+    Listener *owner = live_listener(handle);
+    Listener *client = connection;
+    if (!owner || !client || client->object.kind != GC_LISTENER ||
+        client->sockets != owner->sockets || client->slot == LISTENER_SERVER)
+        return 0;
+    listener_lock();
+    int open = client->sockets->reserved[client->slot] ||
+               client->sockets->clients[client->slot] != NO_SOCKET;
+    listener_unlock();
+    return open;
+}
+
+// Self-contained RFC 3174 SHA-1 + RFC 4648 Base64 for RFC 6455 Sec-WebSocket-Accept.
+static void ws_sha1(const uint8_t *msg, size_t len, uint8_t out[20]) {
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    size_t padded = ((len + 9 + 63) / 64) * 64;
+    uint8_t *buf = calloc(1, padded);
+    if (!buf) FAIL("out of memory");
+    if (len) memcpy(buf, msg, len);
+    buf[len] = 0x80;
+    uint64_t bit_len = (uint64_t)len * 8u;
+    for (int i = 0; i < 8; ++i) buf[padded - 1 - i] = (uint8_t)(bit_len >> (i * 8));
+    for (size_t off = 0; off < padded; off += 64) {
+        uint32_t w[80];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = ((uint32_t)buf[off + i * 4] << 24) |
+                   ((uint32_t)buf[off + i * 4 + 1] << 16) |
+                   ((uint32_t)buf[off + i * 4 + 2] << 8) |
+                   ((uint32_t)buf[off + i * 4 + 3]);
+        }
+        for (int i = 16; i < 80; ++i) {
+            uint32_t x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = (x << 1) | (x >> 31);
+        }
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; ++i) {
+            uint32_t f, k;
+            if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+            else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+            uint32_t tmp = ((a << 5) | (a >> 27)) + f + e + k + w[i];
+            e = d; d = c; c = (b << 30) | (b >> 2); b = a; a = tmp;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    free(buf);
+    uint32_t hs[5] = {h0, h1, h2, h3, h4};
+    for (int i = 0; i < 5; ++i) {
+        out[i * 4] = (uint8_t)(hs[i] >> 24);
+        out[i * 4 + 1] = (uint8_t)(hs[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(hs[i] >> 8);
+        out[i * 4 + 3] = (uint8_t)hs[i];
+    }
+}
+
+void *csxx_listener_ws_key(void *key_obj) {
+    Text *key = key_obj;
+    if (!key || !key->bytes || key->bytes > 128) return listener_text("");
+    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    uint8_t concat[128 + 36];
+    memcpy(concat, key->data, (size_t)key->bytes);
+    memcpy(concat + key->bytes, guid, 36);
+    uint8_t digest[20];
+    ws_sha1(concat, (size_t)key->bytes + 36, digest);
+    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char out[29];
+    int o = 0;
+    for (int i = 0; i < 18; i += 3) {
+        uint32_t v = ((uint32_t)digest[i] << 16) | ((uint32_t)digest[i + 1] << 8) | digest[i + 2];
+        out[o++] = b64[(v >> 18) & 63];
+        out[o++] = b64[(v >> 12) & 63];
+        out[o++] = b64[(v >> 6) & 63];
+        out[o++] = b64[v & 63];
+    }
+    uint32_t rem = ((uint32_t)digest[18] << 16) | ((uint32_t)digest[19] << 8);
+    out[o++] = b64[(rem >> 18) & 63];
+    out[o++] = b64[(rem >> 12) & 63];
+    out[o++] = b64[(rem >> 6) & 63];
+    out[o++] = '=';
+    out[o] = '\0';
+    return csxx_string(out, 28);
+}
+
+// Synchronous WebSocket message reader (for non-async callers).
+void *csxx_listener_ws_recv(void *handle, void *connection) {
+    Listener *listener = live_listener(handle);
+    Listener *client = connection;
+    if (!listener || !client || client->object.kind != GC_LISTENER ||
+        client->sockets != listener->sockets || client->slot == LISTENER_SERVER)
+        return NULL;
+    listener_lock();
+    ListenerSocket fd = client->sockets->sessions ? NO_SOCKET : client->sockets->clients[client->slot];
+    listener_unlock();
+    if (fd == NO_SOCKET) return NULL;
+    int64_t deadline = listener_now() + client->timeout;
+    uint8_t *msg = NULL;
+    int32_t msg_len = 0;
+    uint8_t msg_opcode = 0;
+    for (;;) {
+        uint8_t hdr[2];
+        int got = 0;
+        while (got < 2) {
+            if (listener_read(fd, (char *)hdr + got, 2 - got, &got, deadline)) {
+                free(msg);
+                csxx_listener_stop(client);
+                return NULL;
+            }
+        }
+        int fin = (hdr[0] & 0x80) != 0;
+        uint8_t opcode = hdr[0] & 0x0F;
+        int masked = (hdr[1] & 0x80) != 0;
+        uint64_t plen = hdr[1] & 0x7F;
+        if (plen == 126) {
+            uint8_t ext[2];
+            got = 0;
+            while (got < 2) {
+                if (listener_read(fd, (char *)ext + got, 2 - got, &got, deadline)) {
+                    free(msg);
+                    csxx_listener_stop(client);
+                    return NULL;
+                }
+            }
+            plen = ((uint64_t)ext[0] << 8) | ext[1];
+        } else if (plen == 127) {
+            uint8_t ext[8];
+            got = 0;
+            while (got < 8) {
+                if (listener_read(fd, (char *)ext + got, 8 - got, &got, deadline)) {
+                    free(msg);
+                    csxx_listener_stop(client);
+                    return NULL;
+                }
+            }
+            plen = 0;
+            for (int i = 0; i < 8; ++i) plen = (plen << 8) | ext[i];
+        }
+        if (plen > (uint64_t)client->sockets->max_body) {
+            free(msg);
+            csxx_listener_stop(client);
+            return NULL;
+        }
+        uint8_t mask[4] = {0};
+        if (masked) {
+            got = 0;
+            while (got < 4) {
+                if (listener_read(fd, (char *)mask + got, 4 - got, &got, deadline)) {
+                    free(msg);
+                    csxx_listener_stop(client);
+                    return NULL;
+                }
+            }
+        }
+        uint8_t *frame = plen ? malloc((size_t)plen) : NULL;
+        if (plen && !frame) FAIL("out of memory");
+        got = 0;
+        while (got < (int)plen) {
+            if (listener_read(fd, (char *)frame + got, (int)plen - got, &got, deadline)) {
+                free(frame);
+                free(msg);
+                csxx_listener_stop(client);
+                return NULL;
+            }
+        }
+        if (masked) {
+            for (size_t i = 0; i < (size_t)plen; ++i) frame[i] ^= mask[i & 3];
+        }
+        if (opcode == 9) {
+            // Ping -> reply Pong (0x8A) immediately and continue waiting for data frame.
+            if (plen <= 125) {
+                uint8_t pong[127];
+                pong[0] = 0x8A;
+                pong[1] = (uint8_t)plen;
+                if (plen) memcpy(pong + 2, frame, (size_t)plen);
+                (void)listener_write(fd, (const char *)pong, 2 + (int)plen, deadline);
+            }
+            free(frame);
+            continue;
+        }
+        if (opcode == 10) {
+            free(frame);
+            continue;
+        }
+        if (opcode == 8) {
+            free(msg);
+            Array *out = csxx_array(1 + (int32_t)plen, 1, NULL);
+            if (out) {
+                out->data[0] = 8;
+                if (plen) memcpy(out->data + 1, frame, (size_t)plen);
+            }
+            free(frame);
+            csxx_listener_stop(client);
+            return out;
+        }
+        if (opcode == 1 || opcode == 2) {
+            msg_opcode = opcode;
+        } else if (opcode != 0 || !msg_opcode) {
+            free(frame);
+            free(msg);
+            csxx_listener_stop(client);
+            return NULL;
+        }
+        if (msg_len + (int64_t)plen > client->sockets->max_body) {
+            free(frame);
+            free(msg);
+            csxx_listener_stop(client);
+            return NULL;
+        }
+        if (plen) {
+            uint8_t *grown = realloc(msg, (size_t)msg_len + (size_t)plen);
+            if (!grown) FAIL("out of memory");
+            memcpy(grown + msg_len, frame, (size_t)plen);
+            msg = grown;
+            msg_len += (int32_t)plen;
+        }
+        free(frame);
+        if (fin) {
+            Array *out = csxx_array(1 + msg_len, 1, NULL);
+            if (out) {
+                out->data[0] = msg_opcode;
+                if (msg_len) memcpy(out->data + 1, msg, (size_t)msg_len);
+            }
+            free(msg);
+            return out;
+        }
+    }
 }

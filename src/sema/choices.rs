@@ -183,7 +183,7 @@ impl Checker<'_> {
         }))
     }
 
-    fn result_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
+    pub(super) fn result_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
         ensure!(
             !matches!(a, Void | Type::Pointer(_) | Type::ByRef(..))
                 && !matches!(b, Void | Type::Pointer(_) | Type::ByRef(..)),
@@ -193,6 +193,28 @@ impl Checker<'_> {
             return Ok(a.clone());
         }
         if self.contracts.accepts(b, a) {
+            return Ok(b.clone());
+        }
+        if *a == Null && self.nullable_inner(b).is_some() {
+            return Ok(b.clone());
+        }
+        if *b == Null && self.nullable_inner(a).is_some() {
+            return Ok(a.clone());
+        }
+        if let Some(ia) = self.nullable_inner(a) {
+            if let Some(ib) = self.nullable_inner(b) {
+                if ia == ib || widens(&ib, &ia) {
+                    return Ok(a.clone());
+                }
+                if widens(&ia, &ib) {
+                    return Ok(b.clone());
+                }
+            } else if *b == ia || widens(b, &ia) {
+                return Ok(a.clone());
+            }
+        } else if let Some(ib) = self.nullable_inner(b)
+            && (*a == ib || widens(a, &ib))
+        {
             return Ok(b.clone());
         }
         common_type(a, b)
@@ -215,9 +237,15 @@ impl Checker<'_> {
         // Conditional expressions allow constant conversions when neither
         // branch type widens to the other. Best-common-type inference for
         // switch arms and implicitly typed arrays does not.
-        let ty = if numbers::implicit_constant(&yes, &no.ty) && !widens(&no.ty, &yes.ty) {
+        let fits_target = |val: &Expr, target: &Type| {
+            numbers::implicit_constant(val, target)
+                || self
+                    .nullable_inner(target)
+                    .is_some_and(|inner| numbers::implicit_constant(val, &inner))
+        };
+        let ty = if fits_target(&yes, &no.ty) && !widens(&no.ty, &yes.ty) {
             no.ty.clone()
-        } else if numbers::implicit_constant(&no, &yes.ty) && !widens(&yes.ty, &no.ty) {
+        } else if fits_target(&no, &yes.ty) && !widens(&yes.ty, &no.ty) {
             yes.ty.clone()
         } else {
             self.branch_type(loc, &yes.ty, &no.ty)?
@@ -266,6 +294,33 @@ impl Checker<'_> {
     }
 
     pub(super) fn coalesce(&self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {
+        if let Some(inner) = self.nullable_inner(&lhs.ty) {
+            if rhs.ty != Null && self.nullable_inner(&rhs.ty).is_none() {
+                let ty = if numbers::implicit_constant(&rhs, &inner) && !widens(&inner, &rhs.ty) {
+                    inner.clone()
+                } else {
+                    self.result_type(loc, &inner, &rhs.ty)?
+                };
+                let left = if ty == inner {
+                    lhs
+                } else {
+                    let wide_null = self.expansion.nullable_type(loc, &ty)?;
+                    self.convert(loc, lhs, wide_null)?
+                };
+                let right = self.convert(loc, rhs, ty.clone())?;
+                return Ok(Expr {
+                    ty,
+                    kind: E::Binary("unwrap??".into(), Box::new(left), Box::new(right)),
+                });
+            }
+            let ty = self.result_type(loc, &lhs.ty, &rhs.ty)?;
+            let left = self.convert(loc, lhs, ty.clone())?;
+            let right = self.convert(loc, rhs, ty.clone())?;
+            return Ok(Expr {
+                ty,
+                kind: E::Binary("??".into(), Box::new(left), Box::new(right)),
+            });
+        }
         ensure!(
             lhs.ty.reference() || lhs.ty == Null,
             "{loc}: error CSXX2007: ?? requires a nullable left operand"
@@ -288,21 +343,52 @@ impl Checker<'_> {
         fallback: Option<&ast::Expr>,
         discard: bool,
     ) -> Result<Expr> {
-        let (slot, value) = self.bind_temp(loc, name, source)?;
+        let value = self.expr(source)?;
         ensure!(
-            value.ty.reference(),
+            !matches!(value.ty, Void | Null | Type::Pointer(_) | Type::ByRef(..)),
+            "{loc}: error CSXX2007: invalid pattern or conditional receiver '{}'",
+            value.ty
+        );
+        let nullable_elem = self.nullable_inner(&value.ty);
+        ensure!(
+            value.ty.reference() || nullable_elem.is_some(),
             "{loc}: error CSXX2007: conditional access requires a reference receiver"
         );
         let null = || Expr {
             ty: Null,
             kind: E::Null,
         };
-        let test = null_test(local(slot, value.ty.clone()), false);
+        let (slot, test, unwrap_prefix) = if let Some(inner) = nullable_elem {
+            let raw_slot = self.locals.len();
+            let raw_ty = value.ty.clone();
+            self.locals.push(raw_ty.clone());
+            let unwrapped_slot = self.declare(loc, name, inner.clone())?;
+            let has_val = Expr {
+                ty: Bool,
+                kind: E::Field(Box::new(local(raw_slot, raw_ty.clone())), 1),
+            };
+            let unwrap_store = store(
+                unwrapped_slot,
+                Expr {
+                    ty: inner,
+                    kind: E::Field(Box::new(local(raw_slot, raw_ty)), 0),
+                },
+            );
+            (raw_slot, has_val, Some(unwrap_store))
+        } else {
+            let slot = self.declare(loc, name, value.ty.clone())?;
+            let test = null_test(local(slot, value.ty.clone()), false);
+            (slot, test, None)
+        };
         ensure!(
             discard || !matches!(access.kind, A::Assign(..)),
             "{loc}: error CSXX2007: a conditional assignment must be a statement"
         );
         let yes = self.expr(access)?;
+        let yes = match unwrap_prefix {
+            Some(prefix) => then(prefix, yes),
+            None => yes,
+        };
         let body = if discard {
             Expr {
                 ty: Void,
@@ -316,10 +402,36 @@ impl Checker<'_> {
             } else {
                 result
             }
-        } else {
-            let other = fallback.ok_or_else(|| anyhow!("{loc}: error CSXX2007: use ?? with a value-type conditional access. Nullable value storage is unsupported"))?;
+        } else if let Some(other) = fallback {
             let no = self.expr(other)?;
-            self.choice(loc, test, yes, no)?
+            if self.nullable_inner(&yes.ty).is_some() {
+                let empty = Expr {
+                    ty: yes.ty.clone(),
+                    kind: E::Struct(None, vec![]),
+                };
+                let guarded = Expr {
+                    ty: yes.ty.clone(),
+                    kind: E::Choice(Box::new(test), Box::new(yes), Some(Box::new(empty))),
+                };
+                self.coalesce(loc, guarded, no)?
+            } else {
+                self.choice(loc, test, yes, no)?
+            }
+        } else {
+            let nullable_ty = if self.nullable_inner(&yes.ty).is_some() {
+                yes.ty.clone()
+            } else {
+                self.expansion.nullable_type(loc, &yes.ty)?
+            };
+            let wrapped = self.convert(loc, yes, nullable_ty.clone())?;
+            let empty = Expr {
+                ty: nullable_ty.clone(),
+                kind: E::Struct(None, vec![]),
+            };
+            Expr {
+                ty: nullable_ty,
+                kind: E::Choice(Box::new(test), Box::new(wrapped), Some(Box::new(empty))),
+            }
         };
         Ok(sequence(slot, value, body))
     }

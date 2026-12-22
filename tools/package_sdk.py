@@ -370,8 +370,11 @@ the implementation, then run the two library tests again.
 
 Catalog prints two inventory entries and a total of 8. The package is a
 portable copy of its generic library. The SDK can install local packages
-offline. HTTPS package downloads require curl and an explicit SHA-256 pin.
-See the [language guide](docs/language.md) and [package guide](docs/packages.md).
+offline, resolve transitive SemVer dependencies into `csxx.lock` (`csxx restore --locked`),
+and cross-compile to native or WebAssembly targets (`{command} build HelloWorld --release --target wasm32-unknown-unknown`).
+HTTPS package downloads require curl and an explicit SHA-256 pin or verified registry index.
+See the [language guide](docs/language.md), [package guide](docs/packages.md),
+[native ABI & C FFI 2.0 guide](docs/native-abi.md), and [HTTP/SSE/WebSocket server guide](docs/http-server.md).
 
 This is a preview with an evolving language subset and runtime. See the
 [project guide](https://github.com/CSharpX/csharpx-lang) for details.

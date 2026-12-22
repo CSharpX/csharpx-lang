@@ -32,7 +32,9 @@ fn ancestors(scope: &str) -> impl Iterator<Item = &str> {
 pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let mut required = HashSet::new();
     let builtin_types = stdlib::types();
+    let builtin_values = stdlib::value_types();
     let mut types = builtin_types.clone();
+    let mut value_types = builtin_values.clone();
     let mut namespaces = HashSet::from([
         "System.Buffers".to_owned(),
         "System.Buffers.Binary".to_owned(),
@@ -50,9 +52,12 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Net.Http".to_owned(),
         "System.Text".to_owned(),
         "System.Text.Json".to_owned(),
+        "System.Text.RegularExpressions".to_owned(),
         "System.Collections".to_owned(),
         "System.Collections.Generic".to_owned(),
         "System.Collections.Concurrent".to_owned(),
+        "System.Runtime".to_owned(),
+        "System.Runtime.InteropServices".to_owned(),
     ]);
     for file in units.iter_mut() {
         ensure!(
@@ -61,14 +66,14 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             file.loc
         );
         namespaces.extend(ancestors(&file.namespace).map(str::to_owned));
-        for name in file
-            .classes
-            .iter_mut()
-            .map(|c| &mut c.name)
-            .chain(file.structs.iter_mut().map(|s| &mut s.name))
-        {
-            *name = qualify(&file.namespace, name);
-            types.insert(name.clone());
+        for c in &mut file.classes {
+            c.name = qualify(&file.namespace, &c.name);
+            types.insert(c.name.clone());
+        }
+        for s in &mut file.structs {
+            s.name = qualify(&file.namespace, &s.name);
+            types.insert(s.name.clone());
+            value_types.insert(s.name.clone());
         }
     }
     let mut enums = HashMap::new();
@@ -120,14 +125,20 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
             import.path = path;
         }
-        resolve_file(file, &mut required, &types, &enums)?;
+        resolve_file(file, &mut required, &types, &value_types, &enums)?;
     }
     let first_builtin = units.len();
     stdlib::append(units, &required)?;
     // Resolve the library in isolation. User declarations must never
     // intercept references between types in the System namespace.
     for file in &mut units[first_builtin..] {
-        resolve_file(file, &mut required, &builtin_types, &HashMap::new())?;
+        resolve_file(
+            file,
+            &mut required,
+            &builtin_types,
+            &builtin_values,
+            &HashMap::new(),
+        )?;
     }
     crate::functional::builtin_types(units, &required);
     Ok(())
@@ -137,22 +148,32 @@ fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
     types: &HashSet<String>,
+    value_types: &HashSet<String>,
     enums: &HashMap<String, Type>,
 ) -> Result<()> {
     let mut resolver = Resolver {
         required,
         types,
+        value_types,
         enums,
         namespace: &file.namespace,
         imports: &file.imports,
         parameters: &[],
         method_params: &[],
+        struct_params: HashSet::new(),
         values: vec![ValueScope::new(["args".to_owned()])],
     };
     resolver.block(&mut file.top_level)?;
     resolver.values.clear();
+    let mut struct_fields_by_owner: HashMap<String, Vec<String>> = HashMap::new();
     for s in &mut file.structs {
         resolver.parameters = &s.type_params;
+        resolver.struct_params = s
+            .rules
+            .iter()
+            .filter(|r| r.reference == Some(false))
+            .map(|r| r.name.clone())
+            .collect();
         for rule in &mut s.rules {
             for ty in &mut rule.bounds {
                 resolver.ty(&s.loc, ty)?;
@@ -161,9 +182,21 @@ fn resolve_file(
         for (loc, ty, _) in &mut s.fields {
             resolver.ty(loc, ty)?;
         }
+        struct_fields_by_owner.insert(
+            s.name.clone(),
+            s.fields.iter().map(|(_, _, id)| id.clone()).collect(),
+        );
+        resolver.struct_params.clear();
     }
     for class in &mut file.classes {
         resolver.parameters = &class.type_params;
+        let class_struct_params: HashSet<String> = class
+            .rules
+            .iter()
+            .filter(|r| r.reference == Some(false))
+            .map(|r| r.name.clone())
+            .collect();
+        resolver.struct_params.clone_from(&class_struct_params);
         for rule in &mut class.rules {
             for ty in &mut rule.bounds {
                 resolver.ty(&class.loc, ty)?;
@@ -175,11 +208,34 @@ fn resolve_file(
         for field in &mut class.fields {
             resolver.ty(&field.loc, &mut field.ty)?;
         }
-        resolver
-            .values
-            .push(ValueScope::new(class.fields.iter().map(|f| f.name.clone())));
+        let inherited_struct_fields = ast::struct_owner(&class.name)
+            .and_then(|owner| struct_fields_by_owner.get(&owner))
+            .into_iter()
+            .flatten()
+            .cloned();
+        resolver.values.push(ValueScope::new(
+            class
+                .fields
+                .iter()
+                .map(|f| f.name.clone())
+                .chain(
+                    class
+                        .methods
+                        .iter()
+                        .filter_map(|m| m.computed_property().map(str::to_owned)),
+                )
+                .chain(inherited_struct_fields),
+        ));
         for method in &mut class.methods {
             resolver.method_params = &method.type_params;
+            resolver.struct_params.clone_from(&class_struct_params);
+            for rule in &method.rules {
+                if rule.reference == Some(false) {
+                    resolver.struct_params.insert(rule.name.clone());
+                } else {
+                    resolver.struct_params.remove(&rule.name);
+                }
+            }
             for rule in &mut method.rules {
                 for ty in &mut rule.bounds {
                     resolver.ty(&method.loc, ty)?;
@@ -201,6 +257,7 @@ fn resolve_file(
             resolver.method_params = &[];
             resolver.values.pop();
         }
+        resolver.struct_params.clear();
         resolver.values.pop();
     }
     Ok(())
@@ -225,11 +282,13 @@ impl ValueScope {
 struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
+    value_types: &'a HashSet<String>,
     enums: &'a HashMap<String, Type>,
     namespace: &'a str,
     imports: &'a [Import],
     parameters: &'a [String],
     method_params: &'a [String],
+    struct_params: HashSet<String>,
     values: Vec<ValueScope>,
 }
 
@@ -260,6 +319,12 @@ impl Resolver<'_> {
     fn enum_type(&self, name: &str) -> Result<Option<&Type>> {
         if name == stdlib::FILE_MODE {
             return stdlib::file_mode().map(Some);
+        }
+        if name == stdlib::REGEX_OPTIONS {
+            return stdlib::regex_options().map(Some);
+        }
+        if name == stdlib::WEBSOCKET_MESSAGE_TYPE {
+            return stdlib::websocket_message_type().map(Some);
         }
         Ok(self.enums.get(name))
     }
@@ -305,13 +370,16 @@ impl Resolver<'_> {
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
+                if name.starts_with("System.") && self.types.contains(name) {
+                    self.required.insert(name.clone());
+                }
                 if let Some(resolved) = self.lookup(loc, name)? {
-                    if let Some(integer) = Type::integer_alias(&resolved) {
+                    if let Some(scalar) = Type::scalar_alias(&resolved) {
                         ensure!(
                             !matches!(ty, Type::Generic(..)),
-                            "{loc}: error CSXX2014: {integer} has no type parameters"
+                            "{loc}: error CSXX2014: {scalar} has no type parameters"
                         );
-                        *ty = integer;
+                        *ty = scalar;
                         return Ok(());
                     }
                     if resolved.starts_with("System.") {
@@ -396,11 +464,39 @@ impl Resolver<'_> {
                     *ty = Type::Task(Box::new(Type::Void));
                 }
             }
-            Type::Annotated(item)
-            | Type::Matrix(item)
-            | Type::Array(item)
-            | Type::Pointer(item)
-            | Type::ByRef(item, _) => self.ty(loc, item)?,
+            Type::Annotated(item) => {
+                if let Type::Struct(p) = item.as_ref()
+                    && self
+                        .parameters
+                        .iter()
+                        .chain(self.method_params)
+                        .any(|tp| tp == p)
+                {
+                    if self.struct_params.contains(p) {
+                        self.required.insert(stdlib::NULLABLE.into());
+                        *ty = Type::Generic(stdlib::NULLABLE.into(), vec![*item.clone()]);
+                    }
+                    return Ok(());
+                }
+                self.ty(loc, item)?;
+                ensure!(
+                    !item.span_view() && !item.byte_memory(),
+                    "{loc}: error CSXX2028: '{item}' cannot be made nullable"
+                );
+                let is_value = item.numeric()
+                    || matches!(item.as_ref(), Type::Bool | Type::Char | Type::Enum(_))
+                    || matches!(
+                        item.as_ref(),
+                        Type::Struct(n) | Type::Generic(n, _) if self.value_types.contains(n)
+                    );
+                if is_value {
+                    self.required.insert(stdlib::NULLABLE.into());
+                    *ty = Type::Generic(stdlib::NULLABLE.into(), vec![*item.clone()]);
+                }
+            }
+            Type::Matrix(item) | Type::Array(item) | Type::Pointer(item) | Type::ByRef(item, _) => {
+                self.ty(loc, item)?
+            }
             _ => {}
         }
         Ok(())
@@ -540,10 +636,13 @@ impl Resolver<'_> {
     }
 
     fn scalar_constant(&self, loc: &Loc, owner: &str, member: &str) -> Result<Option<E>> {
-        if !owner.contains('.')
-            && let Some(ty) = Type::integer_alias(owner)
-        {
-            return Ok(E::integer_bound(ty, member));
+        if !owner.contains('.') {
+            if matches!(owner, "decimal" | "Decimal") {
+                return Ok(E::decimal_bound(member));
+            }
+            if let Some(ty) = Type::integer_alias(owner) {
+                return Ok(E::integer_bound(ty, member));
+            }
         }
         if self
             .values
@@ -557,6 +656,9 @@ impl Resolver<'_> {
         };
         if name == stdlib::STOPWATCH && member == "Frequency" {
             return Ok(Some(E::ScalarConstant(Type::Long, 1_000_000_000)));
+        }
+        if name == "System.Decimal" {
+            return Ok(E::decimal_bound(member));
         }
         if let Some(ty) = Type::integer_alias(&name) {
             return Ok(E::integer_bound(ty, member));
@@ -638,7 +740,12 @@ impl Resolver<'_> {
                 }
                 self.expr(body)?;
             }
-            E::Bind(_, init, body, _) | E::Guard(_, init, body) => {
+            E::Bind(_, init, body, _) => {
+                self.expr(init)?;
+                self.expr(body)?;
+            }
+            E::Guard(_, init, body) => {
+                self.required.insert(stdlib::NULLABLE.into());
                 self.expr(init)?;
                 self.expr(body)?;
             }
@@ -685,7 +792,10 @@ impl Resolver<'_> {
                 }
                 self.expr(value)?;
             }
-            E::Capture(name, value) => {
+            E::Capture(ty, name, value) => {
+                if let Some(ty) = ty {
+                    self.ty(loc, ty)?;
+                }
                 self.expr(value)?;
                 if let Some(scope) = self.values.last_mut() {
                     scope.names.insert(name.clone());
@@ -698,8 +808,18 @@ impl Resolver<'_> {
             | E::Increment(inner, ..) => self.expr(inner)?,
             E::Member(owner, member) => {
                 if (!self.enums.is_empty()
-                    || matches!(member.as_str(), "MinValue" | "MaxValue" | "Frequency")
-                    || matches!(&owner.kind, E::Name(n) | E::Member(_, n) if n == "FileMode"))
+                    || matches!(
+                        member.as_str(),
+                        "MinValue" | "MaxValue" | "Frequency" | "Zero" | "One" | "MinusOne"
+                    )
+                    || matches!(
+                        &owner.kind,
+                        E::Name(n) | E::Member(_, n)
+                            if matches!(
+                                n.as_str(),
+                                "FileMode" | "RegexOptions" | "WebSocketMessageType"
+                            )
+                    ))
                     && let Some(ty) = path(owner)
                     && let Some(value) = self.scalar_constant(loc, &ty, member)?
                 {
@@ -707,6 +827,30 @@ impl Resolver<'_> {
                 } else if let Some(value) = self.builtin_property(loc, owner, member)? {
                     e.kind = value;
                 } else {
+                    if let Some(cand) = path(owner) {
+                        let first = cand.split('.').next().unwrap();
+                        if !matches!(
+                            first,
+                            "bool"
+                                | "char"
+                                | "sbyte"
+                                | "byte"
+                                | "short"
+                                | "ushort"
+                                | "int"
+                                | "long"
+                                | "uint"
+                                | "ulong"
+                                | "float"
+                                | "double"
+                                | "decimal"
+                                | "string"
+                        ) && !self.values.iter().any(|scope| scope.names.contains(first))
+                            && let Some(resolved) = self.lookup(&owner.loc, &cand)?
+                        {
+                            owner.kind = E::TypeName(Type::Struct(resolved));
+                        }
+                    }
                     self.expr(owner)?;
                     if member == "Empty"
                         && let E::TypeName(t) = &owner.kind
@@ -817,8 +961,19 @@ impl Resolver<'_> {
                     }
                     if let Some((ty, member)) = owner.rsplit_once('.')
                         && (!self.enums.is_empty()
-                            || matches!(member, "MinValue" | "MaxValue" | "Frequency")
-                            || matches!(ty, "FileMode" | stdlib::FILE_MODE))
+                            || matches!(
+                                member,
+                                "MinValue" | "MaxValue" | "Frequency" | "Zero" | "One" | "MinusOne"
+                            )
+                            || matches!(
+                                ty,
+                                "FileMode"
+                                    | stdlib::FILE_MODE
+                                    | "RegexOptions"
+                                    | stdlib::REGEX_OPTIONS
+                                    | "WebSocketMessageType"
+                                    | stdlib::WEBSOCKET_MESSAGE_TYPE
+                            ))
                         && let Some(kind) = self.scalar_constant(loc, ty, member)?
                     {
                         ensure!(
@@ -839,7 +994,20 @@ impl Resolver<'_> {
                     let first = owner.split('.').next().unwrap();
                     if matches!(
                         first,
-                        "byte" | "int" | "long" | "uint" | "ulong" | "float" | "double" | "string"
+                        "bool"
+                            | "char"
+                            | "sbyte"
+                            | "byte"
+                            | "short"
+                            | "ushort"
+                            | "int"
+                            | "long"
+                            | "uint"
+                            | "ulong"
+                            | "float"
+                            | "double"
+                            | "decimal"
+                            | "string"
                     ) {
                         e.qualifier = Some(Qualifier::Predefined);
                     } else if self.values.iter().any(|scope| scope.names.contains(first)) {
@@ -856,6 +1024,45 @@ impl Resolver<'_> {
                             resolved.as_str()
                         };
                         *name = format!("{owner}.{method}");
+                    } else if let Some((resolved, rest)) = {
+                        let mut hit = None;
+                        for (idx, _) in owner.match_indices('.').rev() {
+                            if let Some(resolved) = self.lookup(loc, &owner[..idx])? {
+                                hit = Some((resolved, &owner[idx + 1..]));
+                                break;
+                            }
+                        }
+                        hit
+                    } {
+                        let mut receiver = Expr {
+                            loc: loc.clone(),
+                            qualifier: None,
+                            kind: E::TypeName(Type::Struct(resolved)),
+                        };
+                        for prop in rest.split('.') {
+                            receiver = Expr {
+                                loc: loc.clone(),
+                                qualifier: None,
+                                kind: E::Member(Box::new(receiver), prop.into()),
+                            };
+                        }
+                        self.expr(&mut receiver)?;
+                        for arg in args.iter_mut() {
+                            self.expr(arg)?;
+                        }
+                        let taken_args = std::mem::take(args);
+                        let method = method.to_owned();
+                        if let E::GenericCall(_, types, _) = &mut e.kind {
+                            for ty in types.iter_mut() {
+                                self.ty(loc, ty)?;
+                            }
+                            let types = std::mem::take(types);
+                            e.kind =
+                                E::GenericInvoke(Box::new(receiver), method, types, taken_args);
+                        } else {
+                            e.kind = E::Invoke(Box::new(receiver), method, taken_args);
+                        }
+                        return Ok(());
                     } else if let Some(q) = self.span_extension(method) {
                         e.qualifier = Some(q);
                     }
@@ -935,6 +1142,7 @@ impl Resolver<'_> {
             | E::Base
             | E::Integer(_)
             | E::Float(_)
+            | E::Decimal(_)
             | E::Null
             | E::Bool(_)
             | E::String(_)

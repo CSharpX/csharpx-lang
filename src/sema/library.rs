@@ -23,6 +23,7 @@ impl Checker<'_> {
                 Type::Array(Box::new(string.clone())),
                 vec![string],
             ),
+            "ToCharArray" => (B::StringToCharArray, Type::Array(Box::new(Char)), vec![]),
             "Substring" => {
                 ensure!(
                     (1..=2).contains(&args.len()),
@@ -65,12 +66,18 @@ impl Checker<'_> {
             && let [value, format] = args
         {
             let receiver = self.expr(value)?;
-            let grouped =
-                matches!(&format.kind, ast::ExprKind::String(s) if s.starts_with(['N', 'n']));
+            let fixed_or_grouped = matches!(
+                &format.kind,
+                ast::ExprKind::String(s) if s.starts_with(['N', 'n', 'F', 'f'])
+            );
+            let general =
+                matches!(&format.kind, ast::ExprKind::String(s) if s.starts_with(['G', 'g']));
             ensure!(
-                receiver.ty.integral() || (grouped && receiver.ty.floating()),
+                receiver.ty.integral()
+                    || (fixed_or_grouped && (receiver.ty.floating() || receiver.ty == Decimal))
+                    || (general && receiver.ty == Decimal),
                 "{loc}: error CSXX2007: interpolation format requires {}, found '{}'",
-                if grouped {
+                if fixed_or_grouped {
                     "a numeric value"
                 } else {
                     "an integer"
@@ -92,13 +99,18 @@ impl Checker<'_> {
             && let [value, width] = args
         {
             let value = self.expr(value)?;
+            let value = match self.format_to_string(loc, value)? {
+                Ok(formatted) => formatted,
+                Err(raw) => raw,
+            };
             ensure!(
                 value.ty.printable(),
                 "{loc}: error CSXX2007: cannot interpolate a value of type '{}'",
                 value.ty
             );
             let width = self.expr(width)?;
-            let (Int | Byte, E::Const(width)) = (width.ty, width.kind) else {
+            let (SByte | Byte | Short | UShort | Int, E::Const(width)) = (width.ty, width.kind)
+            else {
                 bail!("{loc}: error CSXX2009: interpolation alignment must be a constant int");
             };
             ensure!(
@@ -161,7 +173,11 @@ impl Checker<'_> {
         let postgres = || Type::Class(crate::stdlib::POSTGRES_HANDLE.into());
         let strings = || Type::Array(Box::new(Type::String));
         let status = || Type::Array(Box::new(Int));
-        let native = match (self.definition.class.as_str(), name) {
+        let def_owner = ast::struct_owner(&self.definition.class);
+        let def_class = def_owner
+            .as_deref()
+            .unwrap_or(self.definition.class.as_str());
+        let native = match (def_class, name) {
             (crate::stdlib::BYTE_ARRAY_POOL, "Intrinsic.PoolRent") => {
                 Some((B::PoolRent, bytes(), vec![Int]))
             }
@@ -292,6 +308,9 @@ impl Checker<'_> {
             (crate::stdlib::MEMORY_STREAM | crate::stdlib::STREAM, "Intrinsic.Copy") => {
                 Some((B::CopyBytes, Void, vec![bytes(), Int, bytes(), Int, Int]))
             }
+            (crate::stdlib::TASK, "Intrinsic.CompletedTask") => {
+                Some((B::TaskCompleted, Type::Task(Box::new(Void)), vec![]))
+            }
             (crate::stdlib::TASK, "Intrinsic.Delay") if args.len() == 2 => {
                 Some((B::Delay, Void, vec![Int, Type::Class(TOKEN.into())]))
             }
@@ -302,6 +321,23 @@ impl Checker<'_> {
             (TOKEN_SOURCE, "Intrinsic.Cancel") => {
                 Some((B::Cancel, Void, vec![Type::Class(TOKEN.into())]))
             }
+            (LISTENER, "Intrinsic.ListenV2") => Some((
+                B::ListenV2,
+                handle(),
+                vec![
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Int,
+                    Type::String,
+                    Type::String,
+                    Type::String,
+                ],
+            )),
             (LISTENER, "Intrinsic.Listen") => Some((
                 B::Listen,
                 handle(),
@@ -338,6 +374,12 @@ impl Checker<'_> {
                 handle(),
                 vec![handle(), Type::Array(Box::new(string))],
             )),
+            (crate::stdlib::LISTENER_CONTEXT, "Intrinsic.TakeRawBody") => {
+                Some((B::ListenTakeRawBody, bytes(), vec![handle()]))
+            }
+            (crate::stdlib::LISTENER_CONTEXT, "Intrinsic.TakeHeaders") => {
+                Some((B::ListenTakeHeaders, strings(), vec![handle()]))
+            }
             ("System.Net.HttpListenerRequest", "Intrinsic.Bearer") => {
                 Some((B::ListenBearer, Int, vec![string; 2]))
             }
@@ -368,6 +410,84 @@ impl Checker<'_> {
                 B::ListenReply,
                 string.clone(),
                 vec![handle(), handle(), Int, string.clone(), string, Int],
+            )),
+            (LISTENER_RESPONSE, "Intrinsic.ReplyBytes") => Some((
+                B::ListenReplyBytes,
+                string.clone(),
+                vec![
+                    handle(),
+                    handle(),
+                    Int,
+                    string.clone(),
+                    bytes(),
+                    string,
+                    Int,
+                ],
+            )),
+            (LISTENER_RESPONSE, "Intrinsic.ReplyBytesAsync") => Some((
+                B::ListenReplyBytesAsync,
+                Type::Task(Box::new(Void)),
+                vec![
+                    handle(),
+                    handle(),
+                    Int,
+                    string.clone(),
+                    bytes(),
+                    string,
+                    Int,
+                    Type::Class(TOKEN.into()),
+                ],
+            )),
+            (
+                LISTENER_RESPONSE | crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                "Intrinsic.StreamChunk",
+            ) => Some((
+                B::ListenStreamChunk,
+                string,
+                vec![handle(), handle(), bytes(), Bool],
+            )),
+            (
+                crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                "Intrinsic.StreamChunkAsync",
+            ) => Some((
+                B::ListenStreamChunkAsync,
+                Type::Task(Box::new(Void)),
+                vec![handle(), handle(), bytes(), Bool, Type::Class(TOKEN.into())],
+            )),
+            (
+                LISTENER_RESPONSE,
+                "Intrinsic.StartEventStreamAsync" | "Intrinsic.StartWebSocketAsync",
+            ) => {
+                let target = if name == "Intrinsic.StartEventStreamAsync" {
+                    Type::Class(crate::stdlib::EVENT_STREAM.into())
+                } else {
+                    Type::Class(crate::stdlib::WEBSOCKET.into())
+                };
+                Some((
+                    B::ListenStreamStartAsync,
+                    Type::Task(Box::new(target.clone())),
+                    vec![handle(), handle(), bytes(), target],
+                ))
+            }
+            (LISTENER_RESPONSE, "Intrinsic.WsAcceptKey") => {
+                Some((B::ListenWsKey, string.clone(), vec![string]))
+            }
+            (
+                crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                "Intrinsic.CloseConnection",
+            ) => Some((B::ListenCloseConn, Void, vec![handle(), handle()])),
+            (crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET, "Intrinsic.IsOpen") => {
+                Some((B::ListenIsOpen, Bool, vec![handle(), handle()]))
+            }
+            (crate::stdlib::WEBSOCKET, "Intrinsic.WsReceive") => {
+                Some((B::ListenWsRecv, bytes(), vec![handle(), handle()]))
+            }
+            (crate::stdlib::WEBSOCKET, "Intrinsic.WsReceiveAsync") => Some((
+                B::ListenWsRecvAsync,
+                Type::Task(Box::new(Type::Class(
+                    crate::stdlib::WEBSOCKET_MESSAGE.into(),
+                ))),
+                vec![handle(), handle(), Type::Class(TOKEN.into())],
             )),
             (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
                 Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
@@ -401,6 +521,242 @@ impl Checker<'_> {
                 string,
                 vec![Type::Array(Box::new(Type::Byte)), Int, Int],
             )),
+            (crate::stdlib::ENCODING, "Intrinsic.EncodeUtf8") => {
+                Some((B::EncodeUtf8, bytes(), vec![string]))
+            }
+            (crate::stdlib::STRING_BUILDER | crate::stdlib::GUID, "Intrinsic.CharsToString") => {
+                Some((
+                    B::StringFromChars,
+                    string,
+                    vec![Type::Array(Box::new(Char))],
+                ))
+            }
+            (
+                crate::stdlib::DATE_TIME | crate::stdlib::DATE_TIME_OFFSET,
+                "Intrinsic.UtcNowTicks",
+            ) => Some((B::UtcNowTicks, Long, vec![])),
+            (
+                crate::stdlib::DATE_TIME | crate::stdlib::DATE_TIME_OFFSET,
+                "Intrinsic.LocalOffsetMinutes",
+            ) => Some((B::LocalOffsetMinutes, Int, vec![Long])),
+            (crate::stdlib::GUID, "Intrinsic.RandomGuidBytes") => {
+                Some((B::RandomGuidBytes, bytes(), vec![]))
+            }
+            (crate::stdlib::REGEX, "Intrinsic.Validate") => {
+                Some((B::RegexValidate, Void, vec![string, Int]))
+            }
+            (crate::stdlib::REGEX, "Intrinsic.MatchAt") => Some((
+                B::RegexMatch,
+                Int,
+                vec![string.clone(), Int, string, Int, status()],
+            )),
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.GetEnv") => {
+                Some((B::EnvGet, string, vec![Type::String]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.SetEnv") => {
+                Some((B::EnvSet, Void, vec![Type::String, Type::String]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.GetEnvAll") => {
+                Some((B::EnvAll, strings(), vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.GetCwd") => {
+                Some((B::EnvGetCwd, string, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.SetCwd") => {
+                Some((B::EnvSetCwd, Void, vec![string]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.ProcessorCount") => {
+                Some((B::EnvInfo(0), Int, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.ProcessId") => {
+                Some((B::EnvInfo(1), Int, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.IsWindows") => {
+                Some((B::EnvInfo(2), Bool, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.OSVersion") => {
+                Some((B::EnvInfo(3), string, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.MachineName") => {
+                Some((B::EnvInfo(4), string, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.TickCount64") => {
+                Some((B::EnvInfo(5), Long, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.CommandLineArgs") => {
+                Some((B::EnvInfo(6), strings(), vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.Exit") => Some((B::EnvExit, Void, vec![Int])),
+            (crate::stdlib::PROCESS, "Intrinsic.RunProcess") => Some((
+                B::ProcessRun,
+                Int,
+                vec![string.clone(), strings(), string, strings(), strings()],
+            )),
+            (crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR, "Intrinsic.PointerSize") => {
+                Some((B::PointerSize, Int, vec![]))
+            }
+            (crate::stdlib::NATIVE_LIBRARY, "Intrinsic.Load") => {
+                let throw_on_fail = matches!(args.get(1).map(|a| &a.kind), Some(A::Bool(true)));
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(
+                        B::NatLibLoad { throw_on_fail },
+                        vec![self.value_as(&args[0], Type::String)?],
+                    ),
+                }));
+            }
+            (crate::stdlib::NATIVE_LIBRARY, "Intrinsic.GetExport") => {
+                let throw_on_fail = matches!(args.get(2).map(|a| &a.kind), Some(A::Bool(true)));
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(
+                        B::NatLibExport { throw_on_fail },
+                        vec![
+                            self.value_as(&args[0], Long)?,
+                            self.value_as(&args[1], Type::String)?,
+                        ],
+                    ),
+                }));
+            }
+            (crate::stdlib::NATIVE_LIBRARY, "Intrinsic.Free") => {
+                Some((B::NatLibFree, Void, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.Alloc") => {
+                Some((B::MarshalAlloc, Long, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.FreeMem") => {
+                Some((B::MarshalFree, Void, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.StrToUtf8") => {
+                Some((B::MarshalStrToUtf8, Long, vec![Type::String]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.Utf8ToStr") => {
+                Some((B::MarshalUtf8ToStr, Type::String, vec![Long, Int]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.Read") => {
+                let width = match args.get(2).map(|a| &a.kind) {
+                    Some(A::Integer(s)) => s.parse::<u8>().unwrap_or(0),
+                    _ => 0,
+                };
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(
+                        B::MarshalRead { width },
+                        vec![
+                            self.value_as(&args[0], Long)?,
+                            self.value_as(&args[1], Int)?,
+                        ],
+                    ),
+                }));
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.Write") => {
+                let width = match args.get(2).map(|a| &a.kind) {
+                    Some(A::Integer(s)) => s.parse::<u8>().unwrap_or(0),
+                    _ => 0,
+                };
+                return Ok(Some(Expr {
+                    ty: Void,
+                    kind: E::Builtin(
+                        B::MarshalWrite { width },
+                        vec![
+                            self.value_as(&args[0], Long)?,
+                            self.value_as(&args[1], Int)?,
+                            self.value_as(&args[3], Long)?,
+                        ],
+                    ),
+                }));
+            }
+            (
+                crate::stdlib::MARSHAL,
+                "Intrinsic.CopyToPtr"
+                | "Intrinsic.CopyIntsToPtr"
+                | "Intrinsic.CopyLongsToPtr"
+                | "Intrinsic.CopyDoublesToPtr",
+            ) => {
+                let elem = match name {
+                    "Intrinsic.CopyIntsToPtr" => Int,
+                    "Intrinsic.CopyLongsToPtr" => Long,
+                    "Intrinsic.CopyDoublesToPtr" => Double,
+                    _ => Byte,
+                };
+                Some((
+                    B::MarshalCopyToPtr,
+                    Void,
+                    vec![Type::Array(Box::new(elem)), Int, Long, Int],
+                ))
+            }
+            (
+                crate::stdlib::MARSHAL,
+                "Intrinsic.CopyFromPtr"
+                | "Intrinsic.CopyIntsFromPtr"
+                | "Intrinsic.CopyLongsFromPtr"
+                | "Intrinsic.CopyDoublesFromPtr",
+            ) => {
+                let elem = match name {
+                    "Intrinsic.CopyIntsFromPtr" => Int,
+                    "Intrinsic.CopyLongsFromPtr" => Long,
+                    "Intrinsic.CopyDoublesFromPtr" => Double,
+                    _ => Byte,
+                };
+                Some((
+                    B::MarshalCopyFromPtr,
+                    Void,
+                    vec![Long, Type::Array(Box::new(elem)), Int, Int],
+                ))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.SizeOf") => {
+                let sample = self.expr(&args[0])?;
+                ensure!(
+                    sample.ty.validation_witness()
+                        || crate::native_abi::is_unmanaged_value(
+                            &sample.ty,
+                            self.layouts,
+                            &mut HashSet::new(),
+                        ),
+                    "{loc}: error CSXX2011: Marshal.SizeOf requires an unmanaged value type, found '{}'",
+                    sample.ty
+                );
+                return Ok(Some(Expr {
+                    ty: Int,
+                    kind: E::Builtin(B::SizeOf, vec![sample]),
+                }));
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.StructureToPtr") => {
+                let val = self.expr(&args[0])?;
+                let ptr = self.value_as(&args[1], Long)?;
+                ensure!(
+                    val.ty.validation_witness()
+                        || crate::native_abi::is_unmanaged_value(
+                            &val.ty,
+                            self.layouts,
+                            &mut HashSet::new(),
+                        ),
+                    "{loc}: error CSXX2011: Marshal.StructureToPtr requires an unmanaged value type, found '{}'",
+                    val.ty
+                );
+                return Ok(Some(Expr {
+                    ty: Void,
+                    kind: E::Builtin(B::StructureToPtr, vec![val, ptr]),
+                }));
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.PtrToStructure") => {
+                let ptr = self.value_as(&args[0], Long)?;
+                let sample = self.expr(&args[1])?;
+                ensure!(
+                    sample.ty.validation_witness()
+                        || crate::native_abi::is_unmanaged_value(
+                            &sample.ty,
+                            self.layouts,
+                            &mut HashSet::new(),
+                        ),
+                    "{loc}: error CSXX2011: Marshal.PtrToStructure requires an unmanaged value type, found '{}'",
+                    sample.ty
+                );
+                return Ok(Some(Expr {
+                    ty: sample.ty,
+                    kind: E::Builtin(B::PtrToStructure, vec![ptr]),
+                }));
+            }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
             }
@@ -425,6 +781,11 @@ impl Checker<'_> {
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonQuote") => {
                 Some((B::JsonQuote, string.clone(), vec![string]))
             }
+            (crate::stdlib::EXCEPTION, "Intrinsic.ExceptionToString") => Some((
+                B::ExceptionToString,
+                string.clone(),
+                vec![Type::Class(crate::stdlib::EXCEPTION.to_owned())],
+            )),
             _ => None,
         };
         if let Some((op, ty, params)) = native {
@@ -458,21 +819,23 @@ impl Checker<'_> {
                 .keys()
                 .any(|(owner, _)| *owner == name.split('.').next().unwrap()))
             || matches!(
-                name,
-                "byte.Parse"
-                    | "byte.TryParse"
-                    | "int.Parse"
-                    | "long.Parse"
-                    | "uint.Parse"
-                    | "ulong.Parse"
-                    | "uint.TryParse"
-                    | "ulong.TryParse"
-                    | "float.Parse"
-                    | "double.Parse"
-                    | "int.TryParse"
-                    | "long.TryParse"
-                    | "string.CompareOrdinal"
-                    | "string.Join"
+                name.split('.').next(),
+                Some(
+                    "bool"
+                        | "char"
+                        | "sbyte"
+                        | "byte"
+                        | "short"
+                        | "ushort"
+                        | "int"
+                        | "long"
+                        | "uint"
+                        | "ulong"
+                        | "float"
+                        | "double"
+                        | "decimal"
+                        | "string"
+                )
             )
         {
             name.to_owned()
@@ -491,10 +854,22 @@ impl Checker<'_> {
                     args.len() == 1 || (args.is_empty() && newline),
                     "{loc}: error CSXX2008: wrong argument count for '{name}'"
                 );
-                let values = args
+                let mut values = args
                     .iter()
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(first) = values.first()
+                    && !first.ty.printable()
+                {
+                    let can_stringify = self.nullable_inner(&first.ty).is_some()
+                        || self.record_struct(&first.ty).is_some()
+                        || matches!(&first.ty, Type::Struct(n) if self.symbols.contains_key(&(ast::struct_members(n).as_str(), "ToString")))
+                        || matches!(&first.ty, Type::Class(c) if self.contracts.records.contains(c) || self.contracts.chain(c).any(|owner| self.symbols.contains_key(&(owner, "ToString"))));
+                    if can_stringify {
+                        let v = values.pop().unwrap();
+                        values.push(self.invoke(loc, v, "ToString", &[], false, None)?);
+                    }
+                }
                 if let Some(v) = values.first() {
                     ensure!(
                         v.ty.printable() && v.ty != Null,
@@ -516,10 +891,47 @@ impl Checker<'_> {
                 string.clone(),
                 vec![string.clone(), Type::Array(Box::new(string))],
             ),
+            "char.IsDigit" | "Char.IsDigit" => (B::CharOp(0), Bool, vec![Char]),
+            "char.IsLetter" | "Char.IsLetter" => (B::CharOp(1), Bool, vec![Char]),
+            "char.IsLetterOrDigit" | "Char.IsLetterOrDigit" => (B::CharOp(2), Bool, vec![Char]),
+            "char.IsWhiteSpace" | "Char.IsWhiteSpace" => (B::CharOp(3), Bool, vec![Char]),
+            "char.IsUpper" | "Char.IsUpper" => (B::CharOp(4), Bool, vec![Char]),
+            "char.IsLower" | "Char.IsLower" => (B::CharOp(5), Bool, vec![Char]),
+            "char.ToUpper" | "Char.ToUpper" | "char.ToUpperInvariant" | "Char.ToUpperInvariant" => {
+                (B::CharOp(6), Char, vec![Char])
+            }
+            "char.ToLower" | "Char.ToLower" | "char.ToLowerInvariant" | "Char.ToLowerInvariant" => {
+                (B::CharOp(7), Char, vec![Char])
+            }
+            "bool.TryParse" | "Boolean.TryParse" => (
+                B::TryParse { bits: 1 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Bool), true)],
+            ),
+            "char.TryParse" | "Char.TryParse" => (
+                B::TryParse { bits: 2 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Char), true)],
+            ),
+            "sbyte.TryParse" | "SByte.TryParse" => (
+                B::TryParse { bits: 108 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(SByte), true)],
+            ),
             "byte.TryParse" | "Byte.TryParse" => (
                 B::TryParse { bits: 8 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Byte), true)],
+            ),
+            "short.TryParse" | "Int16.TryParse" => (
+                B::TryParse { bits: 16 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Short), true)],
+            ),
+            "ushort.TryParse" | "UInt16.TryParse" => (
+                B::TryParse { bits: 16 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(UShort), true)],
             ),
             "int.TryParse" | "Int32.TryParse" => (
                 B::TryParse { bits: 32 },
@@ -541,6 +953,26 @@ impl Checker<'_> {
                 Bool,
                 vec![string, Type::ByRef(Box::new(ULong), true)],
             ),
+            "float.TryParse" | "Single.TryParse" => (
+                B::TryParse { bits: 132 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Float), true)],
+            ),
+            "double.TryParse" | "Double.TryParse" => (
+                B::TryParse { bits: 164 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Double), true)],
+            ),
+            "decimal.TryParse" | "Decimal.TryParse" => (
+                B::TryParse { bits: 128 },
+                Bool,
+                vec![string, Type::ByRef(Box::new(Decimal), true)],
+            ),
+            "bool.Parse" | "Boolean.Parse" => (B::Parse, Bool, vec![string]),
+            "char.Parse" | "Char.Parse" => (B::Parse, Char, vec![string]),
+            "sbyte.Parse" | "SByte.Parse" => (B::Parse, SByte, vec![string]),
+            "short.Parse" | "Int16.Parse" => (B::Parse, Short, vec![string]),
+            "ushort.Parse" | "UInt16.Parse" => (B::Parse, UShort, vec![string]),
             "uint.Parse" | "UInt32.Parse" => (B::Parse, UInt, vec![string]),
             "ulong.Parse" | "UInt64.Parse" => (B::Parse, ULong, vec![string]),
             "byte.Parse" | "Byte.Parse" => (B::Parse, Byte, vec![string]),
@@ -548,6 +980,7 @@ impl Checker<'_> {
             "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
             "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string]),
             "float.Parse" | "Single.Parse" => (B::Parse, Float, vec![string]),
+            "decimal.Parse" | "Decimal.Parse" => (B::Parse, Decimal, vec![string]),
             method if method.starts_with("IO.File.") && method.ends_with("Async") => {
                 let Some(operation) = crate::stdlib::FileOp::parse(&method["IO.File.".len()..])
                 else {
@@ -637,7 +1070,7 @@ impl Checker<'_> {
                 })?;
                 if matches!(op, B::Abs) {
                     ty = match ty {
-                        Byte => Int,
+                        Byte | UShort => Int,
                         UInt => Long,
                         ULong => bail!("{loc}: error CSXX2008: Math.Abs has no ulong overload"),
                         _ => ty,
@@ -660,7 +1093,12 @@ impl Checker<'_> {
             params.len()
         );
         // Bind once. A null literal still selects the string overload.
-        if (matches!(op, B::TryParse { .. }) || matches!(op, B::Parse) && ty.integral())
+        if (matches!(
+            op,
+            B::TryParse {
+                bits: 8 | 16 | 32 | 64 | 108 | 116
+            }
+        ) || matches!(op, B::Parse) && ty.integral())
             && !matches!(args[0].kind, A::Default(None))
         {
             let first = self.expr(&args[0])?;

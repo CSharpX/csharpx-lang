@@ -1,0 +1,230 @@
+namespace System
+{
+    public readonly struct IntPtr
+    {
+        private readonly long value;
+
+        public static IntPtr Zero => new IntPtr(0L);
+        public static int Size => Intrinsic.PointerSize();
+
+        public IntPtr(int value)
+        {
+            this.value = (long)value;
+        }
+
+        public IntPtr(long value)
+        {
+            this.value = value;
+        }
+
+        public int ToInt32() => checked((int)value);
+        public long ToInt64() => value;
+
+        public static IntPtr Add(IntPtr pointer, int offset) => new IntPtr(pointer.value + (long)offset);
+        public static IntPtr Subtract(IntPtr pointer, int offset) => new IntPtr(pointer.value - (long)offset);
+
+        public bool Equals(IntPtr other) => value == other.value;
+        public int GetHashCode() => value.GetHashCode();
+        public string ToString() => value.ToString();
+    }
+
+    public readonly struct UIntPtr
+    {
+        private readonly ulong value;
+
+        public static UIntPtr Zero => new UIntPtr(0UL);
+        public static int Size => Intrinsic.PointerSize();
+
+        public UIntPtr(uint value)
+        {
+            this.value = (ulong)value;
+        }
+
+        public UIntPtr(ulong value)
+        {
+            this.value = value;
+        }
+
+        public uint ToUInt32() => checked((uint)value);
+        public ulong ToUInt64() => value;
+
+        public static UIntPtr Add(UIntPtr pointer, int offset) => new UIntPtr((ulong)((long)pointer.value + (long)offset));
+        public static UIntPtr Subtract(UIntPtr pointer, int offset) => new UIntPtr((ulong)((long)pointer.value - (long)offset));
+
+        public bool Equals(UIntPtr other) => value == other.value;
+        public int GetHashCode() => value.GetHashCode();
+        public string ToString() => value.ToString();
+    }
+}
+
+namespace System.Runtime.InteropServices
+{
+    public static class NativeLibrary
+    {
+        public static System.IntPtr Load(string libraryPath)
+        {
+            if (libraryPath == null)
+            {
+                throw new System.ArgumentNullException("null native library path");
+            }
+            if (libraryPath.Length == 0)
+            {
+                throw new System.ArgumentException("empty native library path");
+            }
+            return new System.IntPtr(Intrinsic.Load(libraryPath, true));
+        }
+
+        public static bool TryLoad(string libraryPath, out System.IntPtr handle)
+        {
+            handle = System.IntPtr.Zero;
+            if (libraryPath == null || libraryPath.Length == 0)
+            {
+                return false;
+            }
+            long raw = Intrinsic.Load(libraryPath, false);
+            handle = new System.IntPtr(raw);
+            return raw != 0L;
+        }
+
+        public static System.IntPtr GetExport(System.IntPtr handle, string name)
+        {
+            if (handle.ToInt64() == 0L)
+            {
+                throw new System.ArgumentNullException("zero native library handle");
+            }
+            if (name == null)
+            {
+                throw new System.ArgumentNullException("null export symbol name");
+            }
+            if (name.Length == 0)
+            {
+                throw new System.ArgumentException("empty export symbol name");
+            }
+            return new System.IntPtr(Intrinsic.GetExport(handle.ToInt64(), name, true));
+        }
+
+        public static bool TryGetExport(System.IntPtr handle, string name, out System.IntPtr address)
+        {
+            address = System.IntPtr.Zero;
+            if (handle.ToInt64() == 0L || name == null || name.Length == 0)
+            {
+                return false;
+            }
+            long raw = Intrinsic.GetExport(handle.ToInt64(), name, false);
+            address = new System.IntPtr(raw);
+            return raw != 0L;
+        }
+
+        public static void Free(System.IntPtr handle)
+        {
+            if (handle.ToInt64() != 0L)
+            {
+                Intrinsic.Free(handle.ToInt64());
+            }
+        }
+    }
+
+    public static class Marshal
+    {
+        public static System.IntPtr AllocHGlobal(int cb) => new System.IntPtr(Intrinsic.Alloc((long)cb));
+        public static System.IntPtr AllocHGlobal(System.IntPtr cb) => new System.IntPtr(Intrinsic.Alloc(cb.ToInt64()));
+        public static void FreeHGlobal(System.IntPtr hglobal) => Intrinsic.FreeMem(hglobal.ToInt64());
+
+        public static System.IntPtr StringToCoTaskMemUTF8(string? s)
+        {
+            if (s == null)
+            {
+                return System.IntPtr.Zero;
+            }
+            return new System.IntPtr(Intrinsic.StrToUtf8(s));
+        }
+
+        public static System.IntPtr StringToHGlobalUTF8(string? s) => StringToCoTaskMemUTF8(s);
+
+        public static string? PtrToStringUTF8(System.IntPtr ptr)
+        {
+            if (ptr.ToInt64() == 0L)
+            {
+                return null;
+            }
+            return Intrinsic.Utf8ToStr(ptr.ToInt64(), -1);
+        }
+
+        public static string? PtrToStringUTF8(System.IntPtr ptr, int byteLen)
+        {
+            if (byteLen < 0)
+            {
+                throw new System.ArgumentOutOfRangeException("negative UTF-8 byte length");
+            }
+            if (ptr.ToInt64() == 0L)
+            {
+                if (byteLen == 0)
+                {
+                    return "";
+                }
+                throw new System.ArgumentNullException("null native UTF-8 pointer");
+            }
+            return Intrinsic.Utf8ToStr(ptr.ToInt64(), byteLen);
+        }
+
+        public static byte ReadByte(System.IntPtr ptr) => (byte)Intrinsic.Read(ptr.ToInt64(), 0, 1);
+        public static byte ReadByte(System.IntPtr ptr, int ofs) => (byte)Intrinsic.Read(ptr.ToInt64(), ofs, 1);
+        public static void WriteByte(System.IntPtr ptr, byte val) => Intrinsic.Write(ptr.ToInt64(), 0, 1, (long)val);
+        public static void WriteByte(System.IntPtr ptr, int ofs, byte val) => Intrinsic.Write(ptr.ToInt64(), ofs, 1, (long)val);
+
+        public static short ReadInt16(System.IntPtr ptr) => (short)Intrinsic.Read(ptr.ToInt64(), 0, 2);
+        public static short ReadInt16(System.IntPtr ptr, int ofs) => (short)Intrinsic.Read(ptr.ToInt64(), ofs, 2);
+        public static void WriteInt16(System.IntPtr ptr, short val) => Intrinsic.Write(ptr.ToInt64(), 0, 2, (long)val);
+        public static void WriteInt16(System.IntPtr ptr, int ofs, short val) => Intrinsic.Write(ptr.ToInt64(), ofs, 2, (long)val);
+
+        public static int ReadInt32(System.IntPtr ptr) => (int)Intrinsic.Read(ptr.ToInt64(), 0, 4);
+        public static int ReadInt32(System.IntPtr ptr, int ofs) => (int)Intrinsic.Read(ptr.ToInt64(), ofs, 4);
+        public static void WriteInt32(System.IntPtr ptr, int val) => Intrinsic.Write(ptr.ToInt64(), 0, 4, (long)val);
+        public static void WriteInt32(System.IntPtr ptr, int ofs, int val) => Intrinsic.Write(ptr.ToInt64(), ofs, 4, (long)val);
+
+        public static long ReadInt64(System.IntPtr ptr) => Intrinsic.Read(ptr.ToInt64(), 0, 8);
+        public static long ReadInt64(System.IntPtr ptr, int ofs) => Intrinsic.Read(ptr.ToInt64(), ofs, 8);
+        public static void WriteInt64(System.IntPtr ptr, long val) => Intrinsic.Write(ptr.ToInt64(), 0, 8, val);
+        public static void WriteInt64(System.IntPtr ptr, int ofs, long val) => Intrinsic.Write(ptr.ToInt64(), ofs, 8, val);
+
+        public static System.IntPtr ReadIntPtr(System.IntPtr ptr) => new System.IntPtr(Intrinsic.Read(ptr.ToInt64(), 0, 0));
+        public static System.IntPtr ReadIntPtr(System.IntPtr ptr, int ofs) => new System.IntPtr(Intrinsic.Read(ptr.ToInt64(), ofs, 0));
+        public static void WriteIntPtr(System.IntPtr ptr, System.IntPtr val) => Intrinsic.Write(ptr.ToInt64(), 0, 0, val.ToInt64());
+        public static void WriteIntPtr(System.IntPtr ptr, int ofs, System.IntPtr val) => Intrinsic.Write(ptr.ToInt64(), ofs, 0, val.ToInt64());
+
+        public static void Copy(byte[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(int[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyIntsToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(long[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyLongsToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(double[] source, int startIndex, System.IntPtr destination, int length)
+            => Intrinsic.CopyDoublesToPtr(source, startIndex, destination.ToInt64(), length);
+
+        public static void Copy(System.IntPtr source, byte[] destination, int startIndex, int length)
+            => Intrinsic.CopyFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, int[] destination, int startIndex, int length)
+            => Intrinsic.CopyIntsFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, long[] destination, int startIndex, int length)
+            => Intrinsic.CopyLongsFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static void Copy(System.IntPtr source, double[] destination, int startIndex, int length)
+            => Intrinsic.CopyDoublesFromPtr(source.ToInt64(), destination, startIndex, length);
+
+        public static int SizeOf<T>() where T : struct => Intrinsic.SizeOf(default(T));
+
+        public static void StructureToPtr<T>(T structure, System.IntPtr ptr) where T : struct
+            => Intrinsic.StructureToPtr(structure, ptr.ToInt64());
+
+        public static void StructureToPtr<T>(T structure, System.IntPtr ptr, bool fDeleteOld) where T : struct
+            => Intrinsic.StructureToPtr(structure, ptr.ToInt64());
+
+        public static T PtrToStructure<T>(System.IntPtr ptr) where T : struct
+            => Intrinsic.PtrToStructure(ptr.ToInt64(), default(T));
+    }
+}

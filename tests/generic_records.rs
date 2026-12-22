@@ -109,12 +109,8 @@ fn invalid_open_and_closed_records_are_rejected_before_codegen() {
             "CSXX2003",
         ),
         (
-            "var r = new R<int>(1); record R<T>(T? X) where T : struct;",
-            "nullable value types",
-        ),
-        (
-            "return; record struct R<T>(T? X) where T : struct;",
-            "nullable value types",
+            "var r = new R<int?>(null); record R<T>(T? X) where T : struct;",
+            "does not satisfy",
         ),
         (
             "return; record struct R<T>(T Value) { public int Read() => this.Value; }",

@@ -15,6 +15,7 @@ mod sema;
 mod split_views;
 mod stdlib;
 mod symbols;
+mod target;
 mod tools;
 
 use anyhow::{Context, Result};
@@ -57,14 +58,29 @@ enum Action {
         output: Option<PathBuf>,
     },
     /// Fetch missing packages and verify the pinned dependency graph.
-    Restore(Input),
+    Restore {
+        #[command(flatten)]
+        input: Input,
+        /// Require an up-to-date csxx.lock without modifying it.
+        #[arg(long)]
+        locked: bool,
+        /// Package registry index path or HTTPS URL.
+        #[arg(long)]
+        registry: Option<String>,
+    },
     /// Add a local library or an immutable source package.
     Add {
-        /// A .csxxproj file, .csxxpkg file or HTTPS package URL.
+        /// A .csxxproj file, .csxxpkg file, HTTPS package URL or registry package ID.
         reference: String,
-        /// Expected SHA-256, required for HTTPS.
+        /// Expected SHA-256, required for direct HTTPS package URLs.
         #[arg(long)]
         sha256: Option<String>,
+        /// Semantic version or range when adding a package.
+        #[arg(long)]
+        version: Option<String>,
+        /// Package registry index path or HTTPS URL.
+        #[arg(long)]
+        registry: Option<String>,
         /// Project directory or manifest to edit (default: current directory).
         #[arg(long)]
         project: Option<PathBuf>,
@@ -84,7 +100,13 @@ enum Action {
     /// Print source declarations and locations as JSON for editor tools.
     Symbols(Input),
     /// Print unoptimized LLVM IR to stdout.
-    EmitIr(Input),
+    EmitIr {
+        #[command(flatten)]
+        input: Input,
+        /// Target architecture triple or alias (e.g. aarch64-unknown-linux-gnu, wasm32-unknown-unknown).
+        #[arg(long)]
+        target: Option<String>,
+    },
     /// Print a C header for the project's scalar native imports.
     EmitHeader(Input),
     /// Verify the host C and LLVM layout of a flat numeric struct and print JSON.
@@ -150,6 +172,12 @@ struct BuildArgs {
     /// Enable LLVM optimizations (-O2).
     #[arg(long)]
     release: bool,
+    /// Cross-compile for a target architecture triple or alias (e.g. aarch64-unknown-linux-gnu, wasm32-unknown-unknown).
+    #[arg(long)]
+    target: Option<String>,
+    /// Emit a relocatable target object file (.o/.obj) without running the target OS linker.
+    #[arg(long)]
+    emit_obj: bool,
 }
 
 impl Input {
@@ -175,11 +203,24 @@ fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) 
     if proof.is_some() {
         cache::disable();
     }
+    let parsed_target = options
+        .target
+        .as_deref()
+        .map(target::TargetSpec::parse)
+        .transpose()?;
     let native = tools::BuildOptions {
         release: options.release,
         reserve_stdout: matches!(mode, BuildMode::Report),
+        target: parsed_target,
+        emit_obj: options.emit_obj,
     };
     let tests = matches!(mode, BuildMode::Tests);
+    if tests {
+        anyhow::ensure!(
+            !options.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
+            "`csxx test` executes on the host and cannot be combined with --emit-obj or a non-host --target"
+        );
+    }
     let mut project = if tests {
         Project::load_for_check(options.input.path.as_deref())?
     } else {
@@ -195,11 +236,23 @@ fn compile(options: BuildArgs, mode: BuildMode, proof: Option<&proof::Options>) 
     let native_sources = !project.native_sources.is_empty();
     let product = if let Some(checks) = proof {
         if checks.elf {
+            anyhow::ensure!(
+                !options.emit_obj
+                    && parsed_target.is_none_or(|t| t.triple == "x86_64-unknown-linux-gnu"),
+                "--prove --elf produces a freestanding Linux x86_64 ELF only"
+            );
             return proof::build_elf(&snapshot, &project, checks, options.release);
         }
-        proof::gate(&snapshot, mode, options.release, native_sources, checks)?
+        proof::gate(
+            &snapshot,
+            mode,
+            options.release,
+            native_sources,
+            checks,
+            parsed_target,
+        )?
     } else {
-        snapshot.product(mode, options.release, native_sources)?
+        snapshot.product_for_target(mode, options.release, native_sources, parsed_target)?
     };
     tools::build(
         &project,
@@ -233,20 +286,36 @@ fn execute() -> Result<ExitCode> {
             Snapshot::load(&project)?.analyze(sema::Mode::Library)?;
             packages::pack(&project, &version, output.as_deref())?;
         }
-        Action::Restore(input) => {
-            let project = Project::restore(input.path.as_deref())?;
+        Action::Restore {
+            input,
+            locked,
+            registry,
+        } => {
+            let project =
+                Project::restore_with_options(input.path.as_deref(), locked, registry.as_deref())?;
             eprintln!("Verified dependencies of {}", project.name);
         }
         Action::Add {
             reference,
             project,
             sha256,
+            version,
+            registry,
         } => {
             if reference.ends_with(".csxxproj") && !reference.contains("://") {
-                anyhow::ensure!(sha256.is_none(), "--sha256 applies to packages only");
+                anyhow::ensure!(
+                    sha256.is_none() && version.is_none() && registry.is_none(),
+                    "--sha256, --version, and --registry apply to packages only"
+                );
                 Project::add_reference(project.as_deref(), std::path::Path::new(&reference))?;
             } else {
-                Project::add_package(project.as_deref(), &reference, sha256.as_deref())?;
+                Project::add_package_with_options(
+                    project.as_deref(),
+                    &reference,
+                    sha256.as_deref(),
+                    version.as_deref(),
+                    registry.as_deref(),
+                )?;
             }
             eprintln!("Added project dependency");
         }
@@ -263,12 +332,16 @@ fn execute() -> Result<ExitCode> {
                 project.files.len()
             );
         }
-        Action::EmitIr(input) => {
+        Action::EmitIr { input, target } => {
+            let parsed_target = target
+                .as_deref()
+                .map(target::TargetSpec::parse)
+                .transpose()?;
             let project = input.load()?;
             print!(
                 "{}",
                 Snapshot::load(&project)?
-                    .product(sema::Mode::Application, true, false)?
+                    .product_for_target(sema::Mode::Application, true, false, parsed_target)?
                     .ir
             );
         }
@@ -320,16 +393,25 @@ fn execute() -> Result<ExitCode> {
             let gate = prove.then_some(&checks);
             if print_path || json {
                 let profile = tools::profile(build.release);
+                let target_triple = build
+                    .target
+                    .as_deref()
+                    .map(target::TargetSpec::parse)
+                    .transpose()?
+                    .map(|t| t.triple);
                 let path = compile(build, BuildMode::Report, gate)?;
                 let executable = path
                     .to_str()
                     .context("the executable path cannot be represented as UTF-8")?;
                 if json {
-                    let report = serde_json::json!({
+                    let mut report = serde_json::json!({
                         "schema": 1,
                         "profile": profile,
                         "executable": executable,
                     });
+                    if let Some(triple) = target_triple {
+                        report["target"] = serde_json::Value::String(triple.to_owned());
+                    }
                     println!("{report}");
                 } else {
                     anyhow::ensure!(
@@ -350,6 +432,15 @@ fn execute() -> Result<ExitCode> {
             return Ok(ExitCode::from(status.code().unwrap_or(1) as u8));
         }
         Action::Run { build, args } => {
+            let parsed_target = build
+                .target
+                .as_deref()
+                .map(target::TargetSpec::parse)
+                .transpose()?;
+            anyhow::ensure!(
+                !build.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
+                "`csxx run` executes on the host and cannot be combined with --emit-obj or a non-host --target"
+            );
             let status = Command::new(compile(build, BuildMode::Application, None)?)
                 .args(args)
                 .status()

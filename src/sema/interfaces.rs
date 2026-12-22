@@ -1,6 +1,7 @@
 //! Nominal, method-only interfaces. Dispatchers are ordinary typed functions,
 //! so their calls participate in the same GC analysis as source calls.
 use super::*;
+use crate::stdlib;
 
 #[derive(Default)]
 pub(super) struct Contracts {
@@ -129,6 +130,32 @@ impl Checker<'_> {
                 kind: E::AsInterface(Box::new(value)),
             });
         }
+        if value.ty != ty
+            && let Some(inner) = self.nullable_inner(&ty)
+        {
+            if value.ty == Null {
+                return Ok(Expr {
+                    ty,
+                    kind: E::Struct(None, vec![]),
+                });
+            }
+            if let Some(src_inner) = self.nullable_inner(&value.ty) {
+                ensure!(
+                    widens(&src_inner, &inner),
+                    "{loc}: error CSXX2003: cannot convert '{}' to '{ty}'",
+                    value.ty
+                );
+                return Ok(Expr {
+                    ty,
+                    kind: E::Widen(Box::new(value)),
+                });
+            }
+            let wrapped = convert(loc, value, inner)?;
+            return Ok(Expr {
+                ty,
+                kind: E::Struct(None, vec![(0, wrapped), (1, constant(Bool, 1))]),
+            });
+        }
         convert(loc, value, ty)
     }
 
@@ -137,7 +164,140 @@ impl Checker<'_> {
             let pair = op.strip_prefix("pair");
             return self.generic_equality(loc, pair.unwrap_or(op), pair.is_some(), lhs, rhs);
         }
+        if (self.nullable_inner(&lhs.ty).is_some() || self.nullable_inner(&rhs.ty).is_some())
+            && lhs.ty != Type::String
+            && rhs.ty != Type::String
+        {
+            if matches!(op, "==" | "!=") && (lhs.ty == Null || rhs.ty == Null) {
+                let value = if lhs.ty == Null { rhs } else { lhs };
+                let has = Expr {
+                    ty: Bool,
+                    kind: E::Field(Box::new(value), 1),
+                };
+                return Ok(if op == "!=" {
+                    has
+                } else {
+                    Expr {
+                        ty: Bool,
+                        kind: E::Unary("!".into(), Box::new(has)),
+                    }
+                });
+            }
+            if matches!(op, "==" | "!=") {
+                let target = self.result_type(loc, &lhs.ty, &rhs.ty)?;
+                let left = self.convert(loc, lhs, target.clone())?;
+                let right = self.convert(loc, rhs, target)?;
+                let equal = Expr {
+                    ty: Bool,
+                    kind: E::Builtin(crate::hir::Builtin::Equal, vec![left, right]),
+                };
+                return Ok(if op == "==" {
+                    equal
+                } else {
+                    Expr {
+                        ty: Bool,
+                        kind: E::Unary("!".into(), Box::new(equal)),
+                    }
+                });
+            }
+        }
+        if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+            && lhs.ty == rhs.ty
+            && let Type::Pointer(_) = &lhs.ty
+        {
+            ensure!(
+                self.unsafe_depth > 0,
+                "{loc}: error CSXX2015: pointer comparisons require an unsafe block"
+            );
+            let left_addr = Expr {
+                ty: ULong,
+                kind: E::Builtin(crate::hir::Builtin::PtrCast, vec![lhs]),
+            };
+            let right_addr = Expr {
+                ty: ULong,
+                kind: E::Builtin(crate::hir::Builtin::PtrCast, vec![rhs]),
+            };
+            return binary_with(loc, op, left_addr, right_addr, self.overflow);
+        }
+        if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
+            && lhs.ty == rhs.ty
+            && let Type::Struct(name) = &lhs.ty
+        {
+            if matches!(
+                name.as_str(),
+                stdlib::TIME_SPAN | stdlib::DATE_TIME | stdlib::DATE_TIME_OFFSET | stdlib::INT_PTR
+            ) {
+                let left_ticks = Expr {
+                    ty: Long,
+                    kind: E::Field(Box::new(lhs), 0),
+                };
+                let right_ticks = Expr {
+                    ty: Long,
+                    kind: E::Field(Box::new(rhs), 0),
+                };
+                return binary_with(loc, op, left_ticks, right_ticks, self.overflow);
+            }
+            if name == stdlib::UINT_PTR {
+                let left_raw = Expr {
+                    ty: ULong,
+                    kind: E::Field(Box::new(lhs), 0),
+                };
+                let right_raw = Expr {
+                    ty: ULong,
+                    kind: E::Field(Box::new(rhs), 0),
+                };
+                return binary_with(loc, op, left_raw, right_raw, self.overflow);
+            }
+            if name == stdlib::GUID && matches!(op, "==" | "!=") {
+                let equal = Expr {
+                    ty: Bool,
+                    kind: E::Builtin(crate::hir::Builtin::Equal, vec![lhs, rhs]),
+                };
+                return Ok(if op == "==" {
+                    equal
+                } else {
+                    Expr {
+                        ty: Bool,
+                        kind: E::Unary("!".into(), Box::new(equal)),
+                    }
+                });
+            }
+        }
         if matches!(op, "==" | "!=") {
+            if (lhs.ty == Null
+                && matches!(
+                    &rhs.ty,
+                    Type::Struct(n)
+                        if matches!(
+                            n.as_str(),
+                            stdlib::TIME_SPAN
+                                | stdlib::DATE_TIME
+                                | stdlib::DATE_TIME_OFFSET
+                                | stdlib::GUID
+                        )
+                ))
+                || (rhs.ty == Null
+                    && matches!(
+                        &lhs.ty,
+                        Type::Struct(n)
+                            if matches!(
+                                n.as_str(),
+                                stdlib::TIME_SPAN
+                                    | stdlib::DATE_TIME
+                                    | stdlib::DATE_TIME_OFFSET
+                                    | stdlib::GUID
+                            )
+                    ))
+            {
+                let value = if lhs.ty == Null { rhs } else { lhs };
+                return Ok(Expr {
+                    ty: Bool,
+                    kind: E::Sequence(
+                        Box::new(value),
+                        Box::new(constant(Bool, i64::from(op == "!="))),
+                    ),
+                });
+            }
             if lhs.ty == rhs.ty && self.record_struct(&lhs.ty).is_some() {
                 // Use collection equality so NaN and signed zero compare
                 // consistently with Dictionary and the typed Equals method.
@@ -374,10 +534,12 @@ pub(super) fn dispatch(owner: &str, method: &Method, targets: Vec<(&str, usize)>
     Function {
         source: None,
         external: None,
+        ffi: None,
         separate_frame: false,
         ret: method.ret.clone(),
         param_count: locals.len(),
         locals,
+        local_names: vec![],
         body: Stmt::Block(body),
     }
 }

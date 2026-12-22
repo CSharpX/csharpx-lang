@@ -128,7 +128,12 @@ static void store_all(Task *task, Task **inputs, int32_t count, int64_t stride,
             if (inputs[i]->listener_trace)
                 listener_deliver(&inputs[i]->listener_trace, "when_all");
 #endif
-            copy_result(results->data + i * stride, stride, inputs[i]->result);
+            if (inputs[i]->result_ref == 2) {
+                const Instance *boxed = (const Instance *)(uintptr_t)inputs[i]->result;
+                memcpy(results->data + i * stride, boxed->data, (size_t)stride);
+            } else {
+                copy_result(results->data + i * stride, stride, inputs[i]->result);
+            }
         }
         task->result = (uintptr_t)results;
         task->result_ref = 1;

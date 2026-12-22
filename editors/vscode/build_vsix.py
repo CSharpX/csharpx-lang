@@ -31,6 +31,7 @@ FILES = (
     "types.js",
     "lexical.js",
     "symbols.js",
+    "references.js",
     "checks.js",
     "documents.js",
     "server.js",

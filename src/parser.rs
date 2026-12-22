@@ -240,13 +240,20 @@ impl<'a> Reader<'a> {
         match self.text(node) {
             "void" if allow_void => Ok(Type::Void),
             "bool" => Ok(Type::Bool),
+            "char" => Ok(Type::Char),
+            "sbyte" => Ok(Type::SByte),
             "byte" => Ok(Type::Byte),
+            "short" => Ok(Type::Short),
+            "ushort" => Ok(Type::UShort),
             "int" => Ok(Type::Int),
             "long" => Ok(Type::Long),
             "uint" => Ok(Type::UInt),
             "ulong" => Ok(Type::ULong),
             "float" => Ok(Type::Float),
             "double" => Ok(Type::Double),
+            "decimal" => Ok(Type::Decimal),
+            "nint" => Ok(Type::Struct(crate::stdlib::INT_PTR.into())),
+            "nuint" => Ok(Type::Struct(crate::stdlib::UINT_PTR.into())),
             "string" => Ok(Type::String),
             _ if matches!(
                 node.kind(),
@@ -300,10 +307,39 @@ impl<'a> Reader<'a> {
         self.ident(id)
     }
 
+    pub(super) fn ty_or_ptr(&self, node: Node, allow_void: bool) -> Result<Type> {
+        if node.kind() == "pointer_type" {
+            self.require_unsafe(node)?;
+            let element = self.ty(self.field(node, "type")?, true)?;
+            if element != Type::Void
+                && !(element.numeric() && element != Type::Decimal)
+                && !matches!(element, Type::Bool | Type::Char | Type::Struct(_))
+            {
+                return Err(self.unsupported(node));
+            }
+            return Ok(Type::Pointer(Box::new(element)));
+        }
+        self.ty(node, allow_void)
+    }
+
+    pub(super) fn in_unsafe_context(&self, node: Node) -> bool {
+        std::iter::successors(Some(node), |p| p.parent()).any(|p| {
+            p.kind() == "unsafe_statement"
+                || (matches!(
+                    p.kind(),
+                    "class_declaration"
+                        | "struct_declaration"
+                        | "method_declaration"
+                        | "constructor_declaration"
+                        | "field_declaration"
+                ) && parts(p)
+                    .iter()
+                    .any(|n| n.kind() == "modifier" && self.text(*n) == "unsafe"))
+        })
+    }
+
     fn require_unsafe(&self, node: Node) -> Result<()> {
-        if !std::iter::successors(node.parent(), |p| p.parent())
-            .any(|p| p.kind() == "unsafe_statement")
-        {
+        if !self.in_unsafe_context(node) {
             bail!(
                 "{}: error CSXX1003: pointers require an unsafe block",
                 self.loc(node)
@@ -321,12 +357,7 @@ impl<'a> Reader<'a> {
             );
         };
         let ty = if ty.kind() == "pointer_type" {
-            self.require_unsafe(*ty)?;
-            let element = self.ty(self.field(*ty, "type")?, false)?;
-            if !element.numeric() && element != Type::Bool {
-                return Err(self.unsupported(*ty));
-            }
-            Some(Type::Pointer(Box::new(element)))
+            Some(self.ty_or_ptr(*ty, false)?)
         } else {
             self.local_type(*ty)?
         };
@@ -569,13 +600,19 @@ impl<'a> Reader<'a> {
             "identifier"
                 if matches!(
                     self.text(node),
-                    "@byte"
+                    "@bool"
+                        | "@char"
+                        | "@sbyte"
+                        | "@byte"
+                        | "@short"
+                        | "@ushort"
                         | "@int"
                         | "@uint"
                         | "@long"
                         | "@ulong"
                         | "@float"
                         | "@double"
+                        | "@decimal"
                         | "@string"
                 ) =>
             {
@@ -584,7 +621,20 @@ impl<'a> Reader<'a> {
             "predefined_type"
                 if matches!(
                     self.text(node),
-                    "byte" | "int" | "uint" | "long" | "ulong" | "float" | "double" | "string"
+                    "bool"
+                        | "char"
+                        | "sbyte"
+                        | "byte"
+                        | "short"
+                        | "ushort"
+                        | "int"
+                        | "uint"
+                        | "long"
+                        | "ulong"
+                        | "float"
+                        | "double"
+                        | "decimal"
+                        | "string"
                 ) =>
             {
                 Ok(self.text(node).to_owned())
@@ -804,20 +854,29 @@ impl<'a> Reader<'a> {
         let kind = match node.kind() {
             "identifier" => E::Name(self.ident(node)?),
             "this" => E::This,
+            "character_literal" => self.character_expression(node)?,
             "integer_literal" => match self.grouped.get(&node.byte_range()) {
                 Some(name) => E::Name(name.clone()),
-                None => E::Integer(self.text(node).to_owned()),
+                None => {
+                    let literal = self.text(node);
+                    if literal.ends_with(['m', 'M']) {
+                        E::Decimal(literal.to_owned())
+                    } else {
+                        E::Integer(literal.to_owned())
+                    }
+                }
             },
             "real_literal" => {
                 let literal = self.text(node);
                 if literal.ends_with(['m', 'M']) {
-                    bail!("{loc}: error CSXX1002: decimal literals are unsupported");
+                    E::Decimal(literal.to_owned())
+                } else {
+                    E::Float(literal.to_owned())
                 }
-                E::Float(literal.to_owned())
             }
             "default_expression" => E::Default(
                 node.child_by_field_name("type")
-                    .map(|ty| self.ty(ty, false))
+                    .map(|ty| self.ty_or_ptr(ty, false))
                     .transpose()?,
             ),
             "checked_expression" => match parts(node).as_slice() {
@@ -827,7 +886,7 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(node)),
             },
             "cast_expression" => E::Cast(
-                self.ty(self.field(node, "type")?, false)?,
+                self.ty_or_ptr(self.field(node, "type")?, false)?,
                 self.operand(self.field(node, "value")?)?,
             ),
             "null_literal" => E::Null,
@@ -845,23 +904,60 @@ impl<'a> Reader<'a> {
                 [_, inner, _] => E::Group(Box::new(self.expr(*inner)?)),
                 _ => return Err(self.unsupported(node)),
             },
-            "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
-                [base, dot, id]
-                    if dot.kind() == "."
-                        && base.kind() == "predefined_type"
-                        && Type::integer_alias(self.text(*base)).is_some() =>
-                {
-                    let name = self.ident(*id)?;
-                    let ty = self.ty(*base, false)?;
-                    E::integer_bound(ty.clone(), &name).ok_or_else(|| {
-                        anyhow!("{loc}: error CSXX2005: '{ty}' has no field '{name}'")
-                    })?
+            "member_access_expression" | "pointer_member_access_expression" | "qualified_name" => {
+                match parts(node).as_slice() {
+                    [base, dot, id]
+                        if dot.kind() == "."
+                            && base.kind() == "predefined_type"
+                            && self.text(*base) == "decimal" =>
+                    {
+                        let name = self.ident(*id)?;
+                        E::decimal_bound(&name).ok_or_else(|| {
+                            anyhow!("{loc}: error CSXX2005: 'decimal' has no field '{name}'")
+                        })?
+                    }
+                    [base, dot, id]
+                        if dot.kind() == "."
+                            && base.kind() == "predefined_type"
+                            && Type::integer_alias(self.text(*base)).is_some() =>
+                    {
+                        let name = self.ident(*id)?;
+                        let ty = self.ty(*base, false)?;
+                        E::integer_bound(ty.clone(), &name).ok_or_else(|| {
+                            anyhow!("{loc}: error CSXX2005: '{ty}' has no field '{name}'")
+                        })?
+                    }
+                    [base, dot, id]
+                        if dot.kind() == "."
+                            && base.kind() == "prefix_unary_expression"
+                            && matches!(parts(*base).as_slice(), [op, _] if op.kind() == "&") =>
+                    {
+                        self.require_unsafe(node)?;
+                        let [_, inner] = parts(*base)[..] else {
+                            unreachable!()
+                        };
+                        let member_expr = Expr {
+                            loc: self.loc(node),
+                            qualifier: None,
+                            kind: E::Member(self.receiver(inner)?, self.ident(*id)?),
+                        };
+                        E::Unary("&".into(), Box::new(member_expr))
+                    }
+                    [base, dot, id] if dot.kind() == "." => {
+                        E::Member(self.receiver(*base)?, self.ident(*id)?)
+                    }
+                    [base, arrow, id] if arrow.kind() == "->" => {
+                        self.require_unsafe(node)?;
+                        let deref = Expr {
+                            loc: self.loc(*base),
+                            qualifier: None,
+                            kind: E::Unary("*".into(), self.operand(*base)?),
+                        };
+                        E::Member(Box::new(deref), self.ident(*id)?)
+                    }
+                    _ => return Err(self.unsupported(node)),
                 }
-                [base, dot, id] if dot.kind() == "." => {
-                    E::Member(self.receiver(*base)?, self.ident(*id)?)
-                }
-                _ => return Err(self.unsupported(node)),
-            },
+            }
             "element_access_expression" => self.index(node)?,
             "stackalloc_expression" => {
                 let invalid = || {
@@ -942,6 +1038,7 @@ impl<'a> Reader<'a> {
                         left.kind(),
                         "conditional_access_expression"
                             | "member_access_expression"
+                            | "pointer_member_access_expression"
                             | "element_access_expression"
                     ) {
                         Box::new(self.expr(left)?)
@@ -1152,6 +1249,14 @@ mod tests {
         assert_eq!(methods[1].ret, Type::Double);
         assert!(!methods[2].external);
         read(r#"class N { [System.Runtime.InteropServices.DllImport("__Internal")] static extern void Reset(); }"#).unwrap();
+        read(
+            r#"using System.Runtime.InteropServices; class N {
+            [DllImport("__Internal")] static extern bool Flag();
+            [DllImport("other", EntryPoint = "fn")] static unsafe extern void* Open(nint h);
+            [UnmanagedCallersOnly(EntryPoint = "cb")] static int OnTick(int x) => x + 1;
+        }"#,
+        )
+        .unwrap();
         read(r#"class N { [DllImport("__Internal")] static extern void Reset(); }"#).unwrap_err();
 
         for decl in [
@@ -1159,10 +1264,10 @@ mod tests {
             r#"[DllImport("__Internal")] static void Fn() {}"#,
             r#"[DllImport("__Internal")] static extern int Fn() => 1;"#,
             r#"[DllImport("__Internal")] extern int Fn();"#,
-            r#"[DllImport("__Internal")] static extern bool Fn();"#,
-            r#"[DllImport("__Internal")] static extern int Fn(string name);"#,
-            r#"[DllImport("other")] static extern int Fn();"#,
-            r#"[DllImport("__Internal", EntryPoint = "fn")] static extern int Fn();"#,
+            r#"[DllImport("")] static extern int Fn();"#,
+            r#"[DllImport("__Internal", Unknown = "x")] static extern int Fn();"#,
+            r#"[UnmanagedCallersOnly] int BadInstance() => 1;"#,
+            r#"[UnmanagedCallersOnly] static extern int BadExtern();"#,
             r#"[DllImport("__Internal"), Obsolete] static extern int Fn();"#,
             r#"[DllImport("__Internal")] [Obsolete] static extern int Fn();"#,
             r#"[Obsolete] static void Fn() {}"#,
@@ -1288,6 +1393,7 @@ mod tests {
         };
         assert!(matches!(&stmt.kind, ExprKind::Assign(target, op, _)
             if op == "+=" && matches!(&target.kind, ExprKind::Unary(deref, _) if deref == "*")));
+        read("unsafe { void* p = (void*)0; S* sp = (S*)p; sp->X = 1; }").unwrap();
         for source in [
             "int* p = &x;",
             "var x = *p;",
@@ -1295,7 +1401,7 @@ mod tests {
             "unsafe { *p++; }",
             "unsafe { string* p = &s; }",
             "unsafe { int** pp = &p; }",
-            "unsafe { S* p = &x; }",
+            "unsafe { decimal* p = &d; }",
             "unsafe { int*[] a = new int*[1]; }",
             "unsafe { F<int*>(p); }",
             "struct S { public int* X; }",
@@ -1322,8 +1428,8 @@ mod tests {
             "a[i,j,k] = 0;",
             "foreach (ref int v in a) v++;",
             "await foreach (var v in a) F(v);",
-            "struct S { private int X; }",
-            "struct S { public int X = 1; }",
+            "struct S { protected int X; }",
+            "struct S { public required int X; }",
             "static struct S {}",
             "struct S {} using System.IO;",
             "struct S {} return;",
@@ -1331,12 +1437,12 @@ mod tests {
             "var p = new S(ref 42);",
             "var p = new S { X = {1, 2} };",
             "var p = new S { X += 1 };",
-            "var x = 1.5m;",
             "var x = @int.Parse(text);",
         ] {
             let error = read(source).expect_err(source).to_string();
             assert!(error.contains("error CSXX1"), "{source}: {error}");
         }
+        read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();
     }
 
     #[test]

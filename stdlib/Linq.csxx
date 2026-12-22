@@ -23,13 +23,16 @@ namespace System.Linq
     {
         private T[] items;
         private List<T> list;
+        private HashSet<T> set;
         private int index;
 
         public Source(T[] data) { items = data; }
         public Source(List<T> data) { list = data; }
+        public Source(HashSet<T> data) { set = data; }
         public IEnumerator<T> GetEnumerator()
         {
             if (list != null) return new Source<T>(list.ToArray());
+            if (set != null) return new Source<T>(set.ToArray());
             return new Source<T>(items);
         }
         public bool MoveNext()
@@ -874,6 +877,11 @@ namespace System.Linq
             if (source == null) return null;
             return new Source<T>(source);
         }
+        internal static IEnumerable<T> FromSet<T>(HashSet<T> source)
+        {
+            if (source == null) return null;
+            return new Source<T>(source);
+        }
 
         // Validate at operator invocation so empty inputs and deferred
         // pipelines report invalid arguments before enumeration begins.
@@ -1008,6 +1016,12 @@ namespace System.Linq
         public static List<T> ToList<T>(IEnumerable<T> source)
         {
             var result = new List<T>();
+            foreach (var item in Required<T>(source)) result.Add(item);
+            return result;
+        }
+        public static HashSet<T> ToHashSet<T>(IEnumerable<T> source)
+        {
+            var result = new HashSet<T>();
             foreach (var item in Required<T>(source)) result.Add(item);
             return result;
         }
@@ -1259,6 +1273,26 @@ namespace System.Linq
             }
             if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
             return (float)(total / count);
+        }
+
+        public static decimal Sum(IEnumerable<decimal> source)
+        {
+            decimal total = 0m;
+            foreach (decimal n in Required<decimal>(source)) total = checked(total + n);
+            return total;
+        }
+
+        public static decimal Average(IEnumerable<decimal> source)
+        {
+            decimal total = 0m;
+            long count = 0;
+            foreach (decimal item in Required<decimal>(source))
+            {
+                total = checked(total + item);
+                count++;
+            }
+            if (count == 0) throw new InvalidOperationException("Sequence contains no elements.");
+            return total / (decimal)count;
         }
     }
 }

@@ -1030,7 +1030,7 @@ function callOverload(options, args, buffer, project) {
 
 // Hover and navigation must select the same overload and declaring type,
 // including inherited members on the inferred receiver.
-function entryAt(source, offset, project) {
+function entryAt(source, offset, project = []) {
     const buffer = scanAt(source, offset);
     if (!buffer) return;
     // Positional properties are declared outside a class body. Do not
@@ -1106,4 +1106,4 @@ function signatureHelp(source, offset, project = []) {
     return { signatures, activeSignature, activeParameter };
 }
 
-module.exports = { complete, definition, hover, signatureHelp };
+module.exports = { complete, definition, hover, signatureHelp, entryAt, candidates, declarations };

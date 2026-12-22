@@ -18,7 +18,12 @@ fn mentions(ty: &Type, param: &String) -> bool {
 pub(super) fn collection_item(target: &Type) -> Option<&Type> {
     match plain(target) {
         Type::Array(item) => Some(item),
-        Type::Generic(name, args) if matches!(name.as_str(), stdlib::LIST | stdlib::SEQUENCE) => {
+        Type::Generic(name, args)
+            if matches!(
+                name.as_str(),
+                stdlib::LIST | stdlib::HASH_SET | stdlib::SEQUENCE
+            ) =>
+        {
             args.first()
         }
         _ => None,
@@ -28,7 +33,9 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
 pub(super) fn adapted_item(source: &Type) -> Option<&Type> {
     match plain(source) {
         Type::Array(item) => Some(item),
-        Type::Generic(name, items) if name == stdlib::LIST => items.first(),
+        Type::Generic(name, items) if matches!(name.as_str(), stdlib::LIST | stdlib::HASH_SET) => {
+            items.first()
+        }
         _ => None,
     }
 }
@@ -69,7 +76,7 @@ pub(super) fn finish_collection(
         };
         let source = std::mem::replace(arg, expr(&at, E::Null));
         *arg = super::linq::source(&at, source, ty, item)?;
-    } else if name == stdlib::LIST
+    } else if matches!(name, stdlib::LIST | stdlib::HASH_SET)
         && matches!(evidence, Evidence::Elements(_))
         && let E::NewArray(_, _, items) = &mut arg.kind
     {
@@ -353,7 +360,13 @@ impl Catalog {
                     (a, b),
                     (
                         Type::Int,
-                        Type::Byte | Type::UInt | Type::ULong | Type::Enum(_)
+                        Type::SByte
+                            | Type::Byte
+                            | Type::Short
+                            | Type::UShort
+                            | Type::UInt
+                            | Type::ULong
+                            | Type::Enum(_),
                     ) | (Type::Long, Type::ULong)
                 )
         };

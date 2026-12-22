@@ -106,6 +106,41 @@ impl Emitter {
     pub(super) fn equals(&mut self, t: &Type, a: &str, b: &str) -> String {
         let value_type = ty(t);
         match t {
+            Type::Struct(name) if name.starts_with("System.Nullable<") => {
+                let left_has = self.value(format_args!("extractvalue {value_type} {a}, 1"));
+                let right_has = self.value(format_args!("extractvalue {value_type} {b}, 1"));
+                let same_has = self.value(format_args!("icmp eq i1 {left_has}, {right_has}"));
+                let inner = self.field_types[name][0].clone();
+                self.select_branch(
+                    &same_has,
+                    &Type::Bool,
+                    |ir| {
+                        ir.select_branch(
+                            &left_has,
+                            &Type::Bool,
+                            |ir2| {
+                                let lv =
+                                    ir2.value(format_args!("extractvalue {value_type} {a}, 0"));
+                                let rv =
+                                    ir2.value(format_args!("extractvalue {value_type} {b}, 0"));
+                                ir2.equals(&inner, &lv, &rv)
+                            },
+                            |_| "true".into(),
+                        )
+                    },
+                    |_| "false".into(),
+                )
+            }
+            Type::Struct(name)
+                if matches!(
+                    name.as_str(),
+                    crate::stdlib::DATE_TIME | crate::stdlib::DATE_TIME_OFFSET
+                ) =>
+            {
+                let left = self.value(format_args!("extractvalue {value_type} {a}, 0"));
+                let right = self.value(format_args!("extractvalue {value_type} {b}, 0"));
+                self.value(format_args!("icmp eq i64 {left}, {right}"))
+            }
             Type::Struct(name) => {
                 let mut result = "true".to_owned();
                 for (index, field) in self.field_types[name].clone().iter().enumerate() {
@@ -144,6 +179,14 @@ impl Emitter {
                 let same = self.value(format_args!("call i32 @csxx_equal(ptr {a}, ptr {b})"));
                 self.value(format_args!("icmp ne i32 {same}, 0"))
             }
+            Type::Decimal => {
+                let (alo, ahi) = self.decimal_parts(a);
+                let (blo, bhi) = self.decimal_parts(b);
+                let cmp = self.value(format_args!(
+                    "call i32 @csxx_decimal_cmp(i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi})"
+                ));
+                self.value(format_args!("icmp eq i32 {cmp}, 0"))
+            }
             Type::Float | Type::Double => {
                 let bits = if *t == Type::Float { "i32" } else { "i64" };
                 let left = self.floating_bits(t, a);
@@ -164,8 +207,15 @@ impl Emitter {
         match t {
             Type::Bool => self.value(format_args!("zext i1 {v} to i32")),
             Type::Byte => self.value(format_args!("zext i8 {v} to i32")),
+            Type::SByte => self.value(format_args!("sext i8 {v} to i32")),
+            Type::UShort | Type::Char => self.value(format_args!("zext i16 {v} to i32")),
+            Type::Short => self.value(format_args!("sext i16 {v} to i32")),
             Type::Int | Type::UInt => v.to_owned(),
             Type::Long | Type::ULong => self.fold_word(v),
+            Type::Decimal => {
+                let d = self.numeric_cast(&Type::Decimal, &Type::Double, v.to_owned(), false);
+                self.hash_code(&Type::Double, &d, nested)
+            }
             Type::Enum(def) => {
                 if def.wide {
                     self.fold_word(v)
@@ -214,6 +264,29 @@ impl Emitter {
                 "call i32 @csxx_hash(ptr {v}, i32 {})",
                 i32::from(nested)
             )),
+            Type::Struct(name) if name.starts_with("System.Nullable<") => {
+                let vt = ty(t);
+                let has = self.value(format_args!("extractvalue {vt} {v}, 1"));
+                let inner = self.field_types[name][0].clone();
+                self.select_branch(
+                    &has,
+                    &Type::Int,
+                    |ir| {
+                        let val = ir.value(format_args!("extractvalue {vt} {v}, 0"));
+                        ir.hash_code(&inner, &val, true)
+                    },
+                    |_| "0".into(),
+                )
+            }
+            Type::Struct(name)
+                if matches!(
+                    name.as_str(),
+                    crate::stdlib::DATE_TIME | crate::stdlib::DATE_TIME_OFFSET
+                ) =>
+            {
+                let ticks = self.value(format_args!("extractvalue {} {v}, 0", ty(t)));
+                self.fold_word(&ticks)
+            }
             Type::Struct(name) => {
                 let mut hash = "2166136261".to_owned();
                 for (index, field) in self.field_types[name].clone().iter().enumerate() {

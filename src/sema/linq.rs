@@ -284,10 +284,12 @@ fn make_loop(
     Function {
         source: Some((FUSED.into(), test.loc.clone())),
         external: None,
+        ffi: None,
         separate_frame: false,
         ret: map.result.clone(),
         param_count: args.len(),
         locals,
+        local_names: vec![],
         body: Stmt::Located(test.loc.line, Box::new(body)),
     }
 }

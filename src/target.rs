@@ -1,0 +1,164 @@
+//! Target triple parsing, canonicalization, and target-specific platform metadata
+//! for multi-target native and WebAssembly cross-compilation.
+use crate::llvm::ffi::TargetArch;
+use anyhow::{Result, bail};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetOs {
+    Linux,
+    MacOs,
+    Windows,
+    Ios,
+    Android,
+    Wasm,
+    Wasi,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetSpec {
+    pub triple: &'static str,
+    pub os: TargetOs,
+    pub arch: TargetArch,
+}
+
+pub const SUPPORTED_TARGETS: &[TargetSpec] = &[
+    TargetSpec {
+        triple: "x86_64-unknown-linux-gnu",
+        os: TargetOs::Linux,
+        arch: TargetArch::X86_64SysV,
+    },
+    TargetSpec {
+        triple: "aarch64-unknown-linux-gnu",
+        os: TargetOs::Linux,
+        arch: TargetArch::AArch64,
+    },
+    TargetSpec {
+        triple: "x86_64-apple-darwin",
+        os: TargetOs::MacOs,
+        arch: TargetArch::X86_64SysV,
+    },
+    TargetSpec {
+        triple: "aarch64-apple-darwin",
+        os: TargetOs::MacOs,
+        arch: TargetArch::AArch64,
+    },
+    TargetSpec {
+        triple: "x86_64-pc-windows-msvc",
+        os: TargetOs::Windows,
+        arch: TargetArch::X86_64Win64,
+    },
+    TargetSpec {
+        triple: "aarch64-pc-windows-msvc",
+        os: TargetOs::Windows,
+        arch: TargetArch::AArch64Win64,
+    },
+    TargetSpec {
+        triple: "wasm32-unknown-unknown",
+        os: TargetOs::Wasm,
+        arch: TargetArch::Wasm32,
+    },
+    TargetSpec {
+        triple: "wasm32-wasip1",
+        os: TargetOs::Wasi,
+        arch: TargetArch::Wasm32,
+    },
+    TargetSpec {
+        triple: "aarch64-apple-ios",
+        os: TargetOs::Ios,
+        arch: TargetArch::AArch64,
+    },
+    TargetSpec {
+        triple: "aarch64-linux-android",
+        os: TargetOs::Android,
+        arch: TargetArch::AArch64,
+    },
+];
+
+impl TargetSpec {
+    pub fn host() -> Self {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            SUPPORTED_TARGETS[3]
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            SUPPORTED_TARGETS[2]
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            SUPPORTED_TARGETS[1]
+        } else if cfg!(all(windows, target_arch = "aarch64")) {
+            SUPPORTED_TARGETS[5]
+        } else if cfg!(windows) {
+            SUPPORTED_TARGETS[4]
+        } else {
+            SUPPORTED_TARGETS[0]
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self> {
+        let normalized = match raw.trim() {
+            "linux-x64" | "linux-x86_64" => "x86_64-unknown-linux-gnu",
+            "linux-arm64" | "linux-aarch64" => "aarch64-unknown-linux-gnu",
+            "macos-x64" | "macos-x86_64" | "osx-x64" => "x86_64-apple-darwin",
+            "macos-arm64" | "macos-aarch64" | "osx-arm64" | "arm64-apple-darwin" => {
+                "aarch64-apple-darwin"
+            }
+            "windows-x64" | "win-x64" | "x86_64-w64-mingw32" => "x86_64-pc-windows-msvc",
+            "windows-arm64" | "win-arm64" | "aarch64-w64-mingw32" => "aarch64-pc-windows-msvc",
+            "wasm" | "wasm32" => "wasm32-unknown-unknown",
+            "wasi" | "wasm32-wasi" => "wasm32-wasip1",
+            "ios" | "ios-arm64" | "arm64-apple-ios" => "aarch64-apple-ios",
+            "android" | "android-arm64" | "aarch64-linux-android28" | "aarch64-linux-android24" => {
+                "aarch64-linux-android"
+            }
+            other => other,
+        };
+        if let Some(&spec) = SUPPORTED_TARGETS.iter().find(|t| t.triple == normalized) {
+            return Ok(spec);
+        }
+        let list = SUPPORTED_TARGETS
+            .iter()
+            .map(|t| t.triple)
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("error CSXX4009: unsupported target triple '{raw}' (supported: {list})")
+    }
+
+    pub fn is_host(self) -> bool {
+        self == Self::host()
+    }
+
+    pub fn is_wasm(self) -> bool {
+        matches!(self.os, TargetOs::Wasm | TargetOs::Wasi)
+    }
+
+    pub fn is_wasi(self) -> bool {
+        self.os == TargetOs::Wasi
+    }
+
+    pub fn is_windows(self) -> bool {
+        self.os == TargetOs::Windows
+    }
+
+    pub fn is_macos(self) -> bool {
+        self.os == TargetOs::MacOs
+    }
+
+    pub fn is_ios(self) -> bool {
+        self.os == TargetOs::Ios
+    }
+
+    pub fn is_linux_family(self) -> bool {
+        matches!(self.os, TargetOs::Linux | TargetOs::Android)
+    }
+
+    pub fn exe_suffix(self) -> &'static str {
+        if self.is_wasm() {
+            ".wasm"
+        } else if self.is_windows() {
+            ".exe"
+        } else {
+            ""
+        }
+    }
+
+    pub fn obj_ext(self) -> &'static str {
+        if self.is_windows() { "obj" } else { "o" }
+    }
+}

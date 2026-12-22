@@ -23,6 +23,7 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
         name: name.into(),
         instance: true,
         external: false,
+        ffi: None,
         is_async: false,
         access: Access::Public,
         dispatch: Dispatch::Normal,
@@ -122,7 +123,7 @@ pub(super) fn validate(
             element.numeric()
                 || matches!(
                     element,
-                    Type::Bool | Type::String | Type::Struct(_) | Type::Generic(..)
+                    Type::Bool | Type::Char | Type::String | Type::Struct(_) | Type::Generic(..)
                 ),
             "{at}: error CSXX1002: positional record properties require scalars, records or one-dimensional arrays"
         );
@@ -279,7 +280,7 @@ pub(super) fn validate(
 fn public_getters(methods: &[Method]) -> impl Iterator<Item = (&Loc, &str)> {
     methods
         .iter()
-        .filter(|m| m.access == Access::Public)
+        .filter(|m| m.instance && m.access == Access::Public)
         .filter_map(|m| Some((&m.loc, m.computed_property()?)))
 }
 

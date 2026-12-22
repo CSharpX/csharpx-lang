@@ -311,11 +311,12 @@ def start(preview):
         </article>
         <article>
             <span class="example-meta">03</span>
-            <h2>Compile a standalone binary</h2>
+            <h2>Compile native or cross-target binaries</h2>
             {code('csxx check HelloWorld' + chr(10) + 'csxx build HelloWorld --release --print-path')}
             <p>Run <code>./HelloWorld/bin/Release/HelloWorld</code> on Unix or
             <code>.\\HelloWorld\\bin\\Release\\HelloWorld.exe</code> on Windows from any folder.
-            The executable links system libraries directly and runs without the SDK or Clang installed.</p>
+            The executable links system libraries directly and runs without the SDK or Clang installed.
+            Pass <code>--target &lt;triple&gt;</code> (such as <code>wasm32-unknown-unknown</code> or <code>aarch64-unknown-linux-gnu</code>) to cross-compile.</p>
         </article>
         <article>
             <span class="example-meta">04</span>
@@ -411,10 +412,13 @@ def compatibility(preview):
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p class="provenance">{preview.provenance()}</p>
         <p>CSharpX implements a subset of C# 14 source syntax. Applications compile directly to native code
-        and cannot load CLR assemblies or NuGet packages. Positional record classes and structs
-        support fields, delegating constructors, <code>with</code> copies, nested property patterns, and typed equality.
-        Scalar <code>Span&lt;T&gt;</code>, <code>Utf8Parser</code>, invariant <code>N2</code> formatting, and bounded
-        <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
+        (or freestanding WebAssembly via <code>--target wasm32-unknown-unknown</code>) and cannot load CLR assemblies or NuGet packages.
+        Positional record classes and structs support fields, delegating constructors, <code>with</code> copies, nested property patterns,
+        typed equality, and cross-thread channel transfer. Nullable value types <code>T?</code>, 128-bit <code>decimal</code>,
+        <code>char</code>/<code>sbyte</code>/<code>short</code>/<code>ushort</code>, <code>struct</code> constructors and methods,
+        instance <code>async</code> methods, managed <code>Exception.StackTrace</code>, C FFI 2.0, <code>kqueue</code>/<code>epoll</code>
+        HTTP/SSE/WebSocket services, scalar <code>Span&lt;T&gt;</code>, <code>Utf8Parser</code>, invariant <code>N2</code> formatting,
+        and bounded <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
         See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn differential suite</h2>
         <p>{len(rows)} cases · {counts}</p>
@@ -514,17 +518,37 @@ def releases(preview):
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
-                <h2>Inline UTF-8 span decoding, struct bounds, and log I/O</h2>
-                <p>Release builds now emit an inline 1–9 digit fast path for
+                <h2>Production language expansion, C FFI 2.0, cloud-native web, 10-target AOT, and Rust-parity log I/O</h2>
+                <p><strong>Observability &amp; debugging:</strong> Managed exceptions now capture full call-chain frames in
+                <code>Exception.StackTrace</code> and <code>Exception.ToString()</code> with source files, line numbers,
+                cross-thread <code>async</code>/<code>await</code> stitching, and <code>CSXX_STACK_TRACE=1</code> stderr traces.
+                Debug builds emit full local-variable DWARF metadata (<code>.dSYM</code> on macOS) and CodeView <code>.pdb</code> symbols on Windows.</p>
+                <p><strong>C# 14 &amp; standard library:</strong> Added nullable value types <code>T?</code>, 128-bit financial <code>decimal</code>,
+                <code>char</code>/<code>sbyte</code>/<code>short</code>/<code>ushort</code>, <code>struct</code> constructors and methods,
+                instance <code>async</code> methods, deep-immutable <code>record</code> transfer across <code>Channel&lt;T&gt;</code> and queues,
+                and built-in <code>HashSet&lt;T&gt;</code>, <code>StringBuilder</code>, <code>TimeSpan</code>/<code>DateTimeOffset</code>/<code>Guid</code>,
+                deterministic <code>Regex</code>, <code>Environment</code>, and child <code>Process</code> ({link(preview.source + "/docs/language.md", "language guide")}).</p>
+                <p><strong>C FFI 2.0 &amp; Cloud-Native Web Server 2.0:</strong> Expanded {link(preview.source + "/docs/native-abi.md", "native interop")}
+                with <code>IntPtr</code>/<code>UIntPtr</code>, <code>void*</code>/<code>T*</code> and <code>-&gt;</code>, target-aware C ABI struct-by-value coercion,
+                <code>[UnmanagedCallersOnly]</code> C callbacks, dynamic <code>dlopen</code>/<code>LoadLibraryW</code>, and <code>Marshal</code>.
+                Upgraded {link(preview.source + "/docs/http-server.md", "HttpServer")} with explicit <code>0.0.0.0</code> and IPv6 binding,
+                a <code>kqueue</code>/<code>epoll</code> reactor scaling to 65,536 slots, binary <code>RawBody</code>, Multipart uploads,
+                URL/query binding, real-time SSE (<code>HttpEventStream</code>), and full-duplex RFC 6455 WebSockets (<code>HttpWebSocket</code>).</p>
+                <p><strong>Cross-compilation, SemVer lockfiles &amp; LSP:</strong> <code>csxx build --target &lt;triple&gt;</code> and
+                <code>csxx emit-ir --target &lt;triple&gt;</code> target Linux, macOS, and Windows (<code>x86_64</code> and <code>aarch64</code>),
+                freestanding <code>wasm32-unknown-unknown</code>, <code>wasm32-wasip1</code>, <code>aarch64-apple-ios</code>, and <code>aarch64-linux-android</code>.
+                {link(preview.source + "/docs/packages.md", "Source packages")} add SemVer dependency resolution and deterministic <code>csxx.lock</code> files,
+                while the {link(preview.source + "/editors/vscode/README.md", "LSP server")} adds debounced live type-checking, Find References, and cross-file Rename.</p>
+                <p><strong>Throughput &amp; runtime optimizations:</strong> Release builds emit an inline 1–9 digit fast path for
                 {link(preview.source + "/docs/utf8-parsing.md", "Utf8Parser.TryParse and byte-span TryParse")},
                 eliminate redundant bounds checks on guarded struct and reference vectors, and validate ASCII stream blocks
-                64 bits at a time in single-threaded line readers. Combined with checked
+                64 bits at a time. Combined with checked
                 {link(preview.source + "/docs/byte-views.md#reading-a-little-endian-word", "BinaryPrimitives.ReadUInt64LittleEndian")},
                 the million-row {link(preview.source + "/benchmarks/workload-vector/throughput.md", "serial and eight-worker log benchmarks")}
-                match or exceed <code>rustc -O2</code> on the tested host.</p>
-                <p>{link(preview.source + "/docs/gc-pause.md", "Task-transferred scalar array reuse")} and
+                match or exceed <code>rustc -O2</code> on the tested host.
+                {link(preview.source + "/docs/gc-pause.md", "Task-transferred scalar array reuse")} and
                 {link(preview.source + "/docs/latency.md#testing-queue-draining-in-034", "StoreApi writer queue draining")}
-                are available as opt-in experiments with accompanying {link(preview.source + "/formal/README.md", "Lean 4 models")}.</p>
+                remain available as opt-in experiments with accompanying {link(preview.source + "/formal/README.md", "Lean 4 models")}.</p>
             </div>
         </article>
 

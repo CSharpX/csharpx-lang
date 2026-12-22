@@ -3187,3 +3187,557 @@ test('Stopwatch exposes a read-only frequency and a static timestamp counter', (
     assert.deepEqual(labels('using System.Diagnostics; Stopwatch.'), ['Frequency', 'GetTimestamp']);
     assert.deepEqual(labels('System.Diagnostics.Stopwatch.'), ['Frequency', 'GetTimestamp']);
 });
+
+function applyTextEdits(text, edits) {
+    const doc = new Snapshot('Edit.csxx', text, 1);
+    const spans = edits.map(edit => ({
+        start: doc.offsetAt(edit.range.start),
+        end: doc.offsetAt(edit.range.end),
+        newText: edit.newText
+    })).sort((a, b) => b.start - a.start);
+    let out = text;
+    for (const span of spans) {
+        out = out.slice(0, span.start) + span.newText + out.slice(span.end);
+    }
+    return out;
+}
+
+test('find references resolves locals, parameters, loops, lambdas and interpolations without leaking across scopes', async t => {
+    const root = await workspace(t);
+    const file = path.join(root, 'Program.csxx');
+    const source = [
+        '/*🚀*/ int count = 1;',
+        '// count in comment and "count in string"',
+        'var msg = $"total={count + 1} fmt={count:X4}";',
+        'System.Console.WriteLine(count);',
+        'class Worker {',
+        '    public int count;',
+        '    public int Run(int step) {',
+        '        int acc = step;',
+        '        for (int i = 0; i < 2; i++) { acc += i + count; }',
+        '        for (int i = 0; i < 3; i++) { acc += i; }',
+        '        return acc + step;',
+        '    }',
+        '    public int Other(int step) => step * 2;',
+        '    public void Assign(int count) { this.count = count; }',
+        '}'
+    ].join('\n');
+    await fs.writeFile(file, source);
+    const editor = new Editor(assert.fail);
+    t.after(() => editor.dispose());
+    const doc = new Snapshot(file, source, 1);
+    editor.update(doc);
+
+    // Top-level local 'count' includes interpolations and excludes comments, strings, format specifiers, and Worker.count.
+    const topDecl = source.indexOf('count = 1');
+    const topAll = await editor.lookup(doc, topDecl + 2, 'references', null, undefined, { includeDeclaration: true });
+    const topUses = await editor.lookup(doc, source.indexOf('WriteLine(count)') + 12, 'references', null, undefined,
+        { includeDeclaration: false });
+    assert.equal(topAll.length, 4);
+    assert.equal(topUses.length, 3);
+    assert.deepEqual(topAll.slice(1), topUses);
+    assert.deepEqual(topAll.map(loc => loc.range.start.line), [0, 2, 2, 3]);
+
+    // Method parameter 'step' in Run does not leak into Other(int step).
+    const runStep = source.indexOf('int step') + 4;
+    const stepWithDecl = await editor.lookup(doc, runStep, 'references', null, undefined, { includeDeclaration: true });
+    const stepNoDecl = await editor.lookup(doc, runStep, 'references', null, undefined, { includeDeclaration: false });
+    assert.deepEqual(stepWithDecl.map(loc => loc.range.start.line), [6, 7, 10]);
+    assert.deepEqual(stepNoDecl.map(loc => loc.range.start.line), [7, 10]);
+
+    // Sequential 'for (int i ...)' loops keep their loop variables isolated.
+    const firstForI = source.indexOf('int i = 0; i < 2') + 4;
+    const secondForI = source.indexOf('int i = 0; i < 3') + 4;
+    const firstRefs = await editor.lookup(doc, firstForI, 'references', null, undefined, { includeDeclaration: true });
+    const secondRefs = await editor.lookup(doc, secondForI, 'references', null, undefined, { includeDeclaration: false });
+    assert.equal(firstRefs.length, 4);
+    assert.ok(firstRefs.every(loc => loc.range.start.line === 8));
+    assert.equal(secondRefs.length, 3);
+    assert.ok(secondRefs.every(loc => loc.range.start.line === 9));
+
+    // Parameter shadowing field: 'this.count' resolves to Worker.count, bare 'count' in Assign resolves to parameter.
+    const assignParam = source.indexOf('Assign(int count)') + 'Assign(int '.length;
+    const paramRefs = await editor.lookup(doc, assignParam, 'references', null, undefined, { includeDeclaration: true });
+    assert.equal(paramRefs.length, 2);
+    assert.ok(paramRefs.every(loc => loc.range.start.line === 13));
+
+    const thisCount = source.indexOf('this.count') + 5;
+    const fieldRefs = await editor.lookup(doc, thisCount, 'references', null, undefined, { includeDeclaration: true });
+    assert.deepEqual(fieldRefs.map(loc => loc.range.start.line), [5, 8, 13]);
+});
+
+test('cross-file references and rename cover types, records, enum members, methods and dirty buffers', async t => {
+    const root = await workspace(t);
+    await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+    const modelFile = path.join(root, 'Models.csxx');
+    const serviceFile = path.join(root, 'Service.csxx');
+    const programFile = path.join(root, 'Program.csxx');
+
+    const modelText = [
+        'namespace Demo;',
+        'public enum Stage { Draft, Published }',
+        'public record Ticket(int Id, /*🚀*/ string Title, Stage Current);',
+        'public interface IStore {',
+        '    string Format(Ticket item);',
+        '}'
+    ].join('\n');
+    const serviceText = [
+        'namespace Demo;',
+        'public class TicketStore : IStore {',
+        '    public TicketStore() {}',
+        '    public string Format(Ticket item) => item.Title;',
+        '    public string Format(Ticket item, string prefix) => prefix + item.Title;',
+        '}',
+        'public class Unrelated {',
+        '    public string Format(Ticket item) => "other";',
+        '}'
+    ].join('\n');
+    const programText = [
+        'using Demo;',
+        'var store = new TicketStore();',
+        'Ticket first = new Ticket(1, "Alpha", Stage.Draft);',
+        'var updated = first with { Title = "Beta" };',
+        'if (updated is { Title: "Beta", Current: Stage.Draft }) {',
+        '    System.Console.WriteLine(store.Format(updated));',
+        '}'
+    ].join('\n');
+
+    await fs.writeFile(modelFile, modelText);
+    await fs.writeFile(serviceFile, serviceText);
+    await fs.writeFile(programFile, programText);
+
+    const editor = new Editor(assert.fail);
+    t.after(() => editor.dispose());
+    const compiler = process.env.CSXX_TEST_COMPILER ? path.resolve(process.env.CSXX_TEST_COMPILER) : 'csxx';
+    const project = process.env.CSXX_TEST_COMPILER ? { root, compiler } : null;
+
+    // Leave Service.csxx unopened on disk, open Models.csxx clean, and open Program.csxx as a dirty buffer!
+    const modelDoc = new Snapshot(modelFile, modelText, 1, false);
+    const dirtyProgramText = programText + '\nSystem.Console.WriteLine(first.Title);';
+    const programDoc = new Snapshot(programFile, dirtyProgramText, 2, true);
+    editor.update(modelDoc);
+    editor.update(programDoc);
+
+    // 1. Cross-file record property 'Title' references (declaration, member dot, 'with', 'is' pattern, dirty usage).
+    const titleOffset = modelText.indexOf('Title');
+    const titleWithDecl = await editor.lookup(modelDoc, titleOffset, 'references', project, undefined,
+        { includeDeclaration: true });
+    const titleWithoutDecl = await editor.lookup(modelDoc, titleOffset, 'references', project, undefined,
+        { includeDeclaration: false });
+    assert.equal(titleWithDecl.length, 6);
+    assert.equal(titleWithoutDecl.length, 5);
+    assert.equal(titleWithDecl.filter(r => r.file === modelFile).length, 1);
+    assert.equal(titleWithDecl.filter(r => r.file === serviceFile).length, 2);
+    assert.equal(titleWithDecl.filter(r => r.file === programFile).length, 3);
+
+    // 2. Cross-file enum member 'Stage.Draft' references.
+    const draftOffset = dirtyProgramText.indexOf('Draft');
+    const draftRefs = await editor.lookup(programDoc, draftOffset, 'references', project, undefined,
+        { includeDeclaration: true });
+    assert.equal(draftRefs.length, 3);
+    assert.equal(draftRefs.filter(r => r.file === modelFile).length, 1);
+    assert.equal(draftRefs.filter(r => r.file === programFile).length, 2);
+
+    // 3. Polymorphic method 'Format(Ticket)' links IStore.Format and TicketStore.Format(1-arg),
+    // excluding TicketStore.Format(2-arg) and Unrelated.Format!
+    const callFormatOffset = dirtyProgramText.indexOf('Format(updated)');
+    const formatRefs = await editor.lookup(programDoc, callFormatOffset, 'references', project, undefined,
+        { includeDeclaration: true });
+    assert.equal(formatRefs.length, 3);
+    assert.equal(formatRefs.filter(r => r.file === modelFile).length, 1);
+    assert.equal(formatRefs.filter(r => r.file === serviceFile).length, 1);
+    assert.equal(formatRefs.filter(r => r.file === programFile).length, 1);
+
+    // 4. prepareRename accepts user symbols and rejects comments, literals, keywords, stdlib, and generated Deconstruct.
+    const prepared = await editor.lookup(modelDoc, titleOffset + 2, 'prepareRename', project);
+    assert.deepEqual(prepared, {
+        range: {
+            start: { line: 2, character: modelText.split('\n')[2].indexOf('Title') },
+            end: { line: 2, character: modelText.split('\n')[2].indexOf('Title') + 5 }
+        },
+        placeholder: 'Title'
+    });
+    assert.equal(await editor.lookup(modelDoc, modelText.indexOf('public'), 'prepareRename', project), null);
+    assert.equal(await editor.lookup(modelDoc, modelText.indexOf('record'), 'prepareRename', project), null);
+    assert.equal(await editor.lookup(modelDoc, modelText.indexOf('/*🚀*/') + 2, 'prepareRename', project), null);
+    assert.equal(await editor.lookup(programDoc, dirtyProgramText.indexOf('"Alpha"') + 2, 'prepareRename', project), null);
+    assert.equal(await editor.lookup(programDoc, dirtyProgramText.indexOf('WriteLine') + 2, 'prepareRename', project), null);
+    assert.equal(await editor.lookup(programDoc, dirtyProgramText.indexOf('Console') + 2, 'prepareRename', project), null);
+
+    const withDeconstruct = new Snapshot(programFile, dirtyProgramText + '\nfirst.Deconstruct(out var a, out var b, out var c);', 3, true);
+    editor.update(withDeconstruct);
+    assert.equal(await editor.lookup(withDeconstruct, withDeconstruct.text.indexOf('Deconstruct') + 2, 'prepareRename', project), null);
+    editor.update(programDoc);
+
+    // 5. rename validates C# identifier syntax and reserved keywords, allowing '@'-escaped keywords.
+    for (const badName of ['', '123bad', 'has space', 'bad-name', 'class', 'int', 'return', 'namespace', '@']) {
+        await assert.rejects(
+            editor.lookup(modelDoc, titleOffset, 'rename', project, undefined, { newName: badName }),
+            { code: -32602 }
+        );
+    }
+    const escapedRename = await editor.lookup(modelDoc, titleOffset, 'rename', project, undefined, { newName: '@class' });
+    assert.equal(escapedRename.length, 3);
+
+    // 6. Cross-file rename of class 'TicketStore' -> 'IssueRepository' updates class, constructor, and usages,
+    // and cross-file rename of 'Title' -> 'Summary' produces valid compilable CSharpX code!
+    await fs.writeFile(programFile, dirtyProgramText);
+    const savedProgram = new Snapshot(programFile, dirtyProgramText, 4, false);
+    editor.update(savedProgram);
+
+    const storeChanges = await editor.lookup(savedProgram, dirtyProgramText.indexOf('TicketStore'), 'rename', project,
+        undefined, { newName: 'IssueRepository' });
+    const filesMap = new Map([
+        [modelFile, modelText],
+        [serviceFile, serviceText],
+        [programFile, dirtyProgramText]
+    ]);
+    for (const { file, edits } of storeChanges) {
+        filesMap.set(file, applyTextEdits(filesMap.get(file), edits));
+    }
+    assert.ok(filesMap.get(serviceFile).includes('public class IssueRepository : IStore'));
+    assert.ok(filesMap.get(serviceFile).includes('public IssueRepository() {}'));
+    assert.ok(filesMap.get(programFile).includes('new IssueRepository()'));
+
+    for (const [f, content] of filesMap) await fs.writeFile(f, content);
+    editor.invalidate();
+    const updatedModel = new Snapshot(modelFile, filesMap.get(modelFile), 5, false);
+    const updatedProgram = new Snapshot(programFile, filesMap.get(programFile), 5, false);
+    editor.update(updatedModel);
+    editor.update(updatedProgram);
+
+    const propChanges = await editor.lookup(updatedModel, updatedModel.text.indexOf('Title'), 'rename', project,
+        undefined, { newName: 'Summary' });
+    for (const { file, edits } of propChanges) {
+        filesMap.set(file, applyTextEdits(filesMap.get(file), edits));
+        await fs.writeFile(file, filesMap.get(file));
+    }
+    assert.ok(!filesMap.get(modelFile).includes('Title'));
+    assert.ok(!filesMap.get(serviceFile).includes('Title'));
+    assert.ok(!filesMap.get(programFile).includes('Title'));
+    assert.ok(filesMap.get(programFile).includes('with { Summary = "Beta" }'));
+    assert.ok(filesMap.get(programFile).includes('is { Summary: "Beta"'));
+
+    if (process.env.CSXX_TEST_COMPILER) {
+        const execute = require('node:util').promisify(require('node:child_process').execFile);
+        await execute(compiler, ['check', path.join(root, 'App.csxxproj')], { cwd: root });
+    }
+});
+
+test('VS Code extension registers reference, rename and live diagnostic providers', async t => {
+    const root = await workspace(t);
+    const fileName = path.join(root, 'Program.csxx');
+    const diskText = 'int count = 1;\nSystem.Console.WriteLine(count);\n';
+    await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+    await fs.writeFile(fileName, diskText);
+    await fs.writeFile(path.join(root, 'check'), String.raw`
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const prog = path.join(path.dirname(process.argv[2]), 'Program.csxx');
+        const content = fs.readFileSync(prog, 'utf8');
+        if (content.includes('"broken"')) {
+            console.error('csxx: ' + prog + ':1:13: error CSXX2003: cannot convert string to int');
+            process.exit(1);
+        }
+    `);
+
+    let currentText = diskText;
+    let referenceProvider, renameProvider, changeListener;
+    const published = new Map();
+    const makeDoc = (version, isDirty) => {
+        const snap = new Snapshot(fileName, currentText, version, isDirty);
+        return {
+            uri: { scheme: 'file', fsPath: fileName },
+            fileName,
+            version,
+            isDirty,
+            isClosed: false,
+            getText: () => currentText,
+            offsetAt: pos => snap.offsetAt(pos)
+        };
+    };
+    let doc = makeDoc(1, false);
+    const noop = () => {};
+    activate({ subscriptions: [] }, {
+        workspace: {
+            isTrusted: true,
+            textDocuments: [doc],
+            getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
+            getConfiguration: () => ({
+                get: (key, fallback) => key === 'compilerPath'
+                    ? (process.env.CSXX_TEST_COMPILER ? path.resolve(process.env.CSXX_TEST_COMPILER) : process.execPath)
+                    : fallback
+            }),
+            createFileSystemWatcher: () => ({ onDidCreate: noop, onDidChange: noop, onDidDelete: noop }),
+            onDidChangeWorkspaceFolders: noop,
+            onDidChangeTextDocument: fn => { changeListener = fn; return {}; },
+            onDidRenameFiles: noop,
+            onDidOpenTextDocument: noop,
+            onDidSaveTextDocument: noop,
+            onDidCloseTextDocument: noop,
+            onDidGrantWorkspaceTrust: noop,
+            onDidChangeConfiguration: noop
+        },
+        window: { showErrorMessage: assert.fail },
+        languages: {
+            createDiagnosticCollection: () => ({
+                clear: () => published.clear(),
+                set: (uri, issues) => published.set(uri, issues)
+            }),
+            registerCompletionItemProvider: noop,
+            registerDefinitionProvider: noop,
+            registerReferenceProvider: (_, provider) => { referenceProvider = provider; return {}; },
+            registerRenameProvider: (_, provider) => { renameProvider = provider; return {}; },
+            registerHoverProvider: noop,
+            registerSignatureHelpProvider: noop
+        },
+        CompletionItemKind: {},
+        CompletionItem: class {},
+        MarkdownString: class { appendText(v) { this.value = v; return this; } },
+        Hover: class {},
+        SignatureHelp: class {},
+        SignatureInformation: class {},
+        ParameterInformation: class {},
+        DiagnosticSeverity: { Error: 0 },
+        Diagnostic: class {
+            constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
+        },
+        Uri: { file: value => value },
+        Range: class {
+            constructor(sl, sc, el, ec) {
+                this.start = { line: sl, character: sc };
+                this.end = { line: el, character: ec };
+            }
+        },
+        Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
+        WorkspaceEdit: class {
+            constructor() { this.edits = []; }
+            replace(uri, range, newText) { this.edits.push({ uri, range, newText }); }
+        },
+        commands: { registerCommand: noop },
+        tasks: { executeTask: noop },
+        ProcessExecution: class {},
+        Task: class {}
+    });
+
+    assert.ok(referenceProvider && renameProvider);
+    const refs = await referenceProvider.provideReferences(doc, { line: 0, character: 5 }, { includeDeclaration: true });
+    assert.equal(refs.length, 2);
+    const refsOnly = await referenceProvider.provideReferences(doc, { line: 0, character: 5 }, { includeDeclaration: false });
+    assert.equal(refsOnly.length, 1);
+    assert.equal(refsOnly[0].range.start.line, 1);
+
+    const prep = await renameProvider.prepareRename(doc, { line: 0, character: 5 });
+    assert.equal(prep.placeholder, 'count');
+    await assert.rejects(renameProvider.prepareRename(doc, { line: 0, character: 1 }), /Cannot rename/);
+    await assert.rejects(renameProvider.provideRenameEdits(doc, { line: 0, character: 5 }, 'class'), /Invalid CSharpX identifier/);
+
+    const wsEdit = await renameProvider.provideRenameEdits(doc, { line: 0, character: 5 }, 'total');
+    assert.equal(wsEdit.edits.length, 2);
+    assert.ok(wsEdit.edits.every(e => e.newText === 'total'));
+
+    // Trigger an unsaved edit introducing a live compile error without saving to disk.
+    currentText = 'int count = "broken";\nSystem.Console.WriteLine(count);\n';
+    doc = makeDoc(2, true);
+    changeListener({ document: doc });
+    for (let i = 0; i < 60 && !(published.get(fileName)?.length); i++) {
+        await new Promise(r => setTimeout(r, 20));
+    }
+    assert.equal(published.get(fileName)?.length, 1);
+    assert.equal(published.get(fileName)[0].code, 'CSXX2003');
+    // Confirm on-disk file was never mutated!
+    assert.equal(await fs.readFile(fileName, 'utf8'), diskText);
+
+    // Fix the unsaved buffer in memory -> obsolete error clears immediately.
+    currentText = 'int count = 42;\nSystem.Console.WriteLine(count);\n';
+    doc = makeDoc(3, true);
+    changeListener({ document: doc });
+    assert.deepEqual(published.get(fileName), []);
+});
+
+test('stdio LSP supports references, prepareRename, cross-file rename and live unsaved diagnostics', { timeout: 15000 }, async t => {
+    const root = await workspace(t);
+    const mainFile = path.join(root, 'Program.csxx');
+    const libFile = path.join(root, 'Counter.csxx');
+    const mainUri = pathToFileURL(mainFile).href;
+    const libUri = pathToFileURL(libFile).href;
+
+    const initialLib = [
+        'namespace Demo;',
+        'public class Counter {',
+        '    public int Value { get; set; }',
+        '    public int Next(int delta) => Value + delta;',
+        '}'
+    ].join('\n');
+    const initialMain = [
+        'using Demo;',
+        'var c = new Counter();',
+        'c.Value = 3;',
+        'System.Console.WriteLine(c.Next(2));'
+    ].join('\n');
+
+    await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+    await fs.writeFile(libFile, initialLib);
+    await fs.writeFile(mainFile, initialMain);
+
+    const compiler = process.env.CSXX_TEST_COMPILER
+        ? path.resolve(process.env.CSXX_TEST_COMPILER)
+        : process.execPath;
+    if (!process.env.CSXX_TEST_COMPILER) {
+        await fs.writeFile(path.join(root, 'symbols'), 'console.log("[]")');
+        await fs.writeFile(path.join(root, 'check'), String.raw`
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const dir = path.dirname(process.argv[2]);
+            const prog = path.join(dir, 'Program.csxx');
+            const text = fs.readFileSync(prog, 'utf8');
+            if (text.includes('"bad"')) {
+                console.error('csxx: ' + prog + ':3:11: error CSXX2003: cannot convert string to int');
+                process.exit(1);
+            }
+        `);
+    }
+
+    const server = spawn(process.execPath, [path.resolve(__dirname, '../server.js')], {
+        stdio: ['pipe', 'pipe', 'inherit']
+    });
+    t.after(() => server.kill());
+    const output = responses(server.stdout);
+    const receive = async () => {
+        const { value } = await output.next();
+        assert(value, 'Server exited unexpectedly');
+        return value;
+    };
+
+    server.stdin.write(frame(1, 'initialize', {
+        rootUri: pathToFileURL(root).href,
+        initializationOptions: { compilerPath: compiler, checkDebounceMs: 30 }
+    }));
+    const init = await receive();
+    assert.equal(init.result.capabilities.referencesProvider, true);
+    assert.deepEqual(init.result.capabilities.renameProvider, { prepareProvider: true });
+
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'initialized', {}),
+        frame(undefined, 'textDocument/didOpen', {
+            textDocument: { uri: mainUri, version: 1, languageId: 'csharpx', text: initialMain }
+        })
+    ]));
+    const opened = await receive();
+    assert.equal(opened.method, 'textDocument/publishDiagnostics');
+    assert.deepEqual(opened.params.diagnostics, []);
+
+    // 1. Live unsaved-buffer diagnostics on didChange without touching disk!
+    const brokenMain = initialMain.replace('c.Value = 3;', '/*🚀*/ c.Value = "bad";');
+    server.stdin.write(frame(undefined, 'textDocument/didChange', {
+        textDocument: { uri: mainUri, version: 2 },
+        contentChanges: [{ text: brokenMain }]
+    }));
+    const liveError = await receive();
+    assert.equal(liveError.method, 'textDocument/publishDiagnostics');
+    assert.equal(liveError.params.uri, mainUri);
+    assert.equal(liveError.params.version, 2);
+    assert.equal(liveError.params.diagnostics.length, 1);
+    assert.match(liveError.params.diagnostics[0].code, /^CSXX/);
+    assert.equal(await fs.readFile(mainFile, 'utf8'), initialMain);
+
+    // 2. Fixing the unsaved buffer clears diagnostics immediately on didChange!
+    server.stdin.write(frame(undefined, 'textDocument/didChange', {
+        textDocument: { uri: mainUri, version: 3 },
+        contentChanges: [{ text: initialMain }]
+    }));
+    const cleared = await receive();
+    assert.deepEqual(cleared.params, { uri: mainUri, version: 3, diagnostics: [] });
+
+    // 2b. Unsaved cross-file edit in Counter.csxx triggers live diagnostic on caller without saving either file!
+    if (process.env.CSXX_TEST_COMPILER) {
+        server.stdin.write(frame(undefined, 'textDocument/didOpen', {
+            textDocument: { uri: libUri, version: 1, languageId: 'csharpx', text: initialLib }
+        }));
+        assert.deepEqual((await receive()).params.diagnostics, []);
+        server.stdin.write(frame(undefined, 'textDocument/didChange', {
+            textDocument: { uri: libUri, version: 2 },
+            contentChanges: [{
+                text: initialLib.replace('Next(int delta) => Value + delta;',
+                    'Next(int delta, int extra) => Value + delta + extra;')
+            }]
+        }));
+        const crossError = await receive();
+        assert.equal(crossError.method, 'textDocument/publishDiagnostics');
+        assert.equal(crossError.params.uri, mainUri);
+        assert.equal(crossError.params.diagnostics.length, 1);
+        assert.equal(await fs.readFile(libFile, 'utf8'), initialLib);
+        server.stdin.write(frame(undefined, 'textDocument/didChange', {
+            textDocument: { uri: libUri, version: 3 },
+            contentChanges: [{ text: initialLib }]
+        }));
+        assert.deepEqual((await receive()).params, { uri: mainUri, version: 3, diagnostics: [] });
+    }
+
+    // 3. Cross-file textDocument/references on 'Next' with includeDeclaration true & false.
+    const nextPos = { line: 3, character: initialMain.split('\n')[3].indexOf('Next') + 1 };
+    server.stdin.write(frame(10, 'textDocument/references', {
+        textDocument: { uri: mainUri },
+        position: nextPos,
+        context: { includeDeclaration: true }
+    }));
+    const refsAll = (await receive()).result;
+    assert.equal(refsAll.length, 2);
+    assert.deepEqual(refsAll.map(r => r.uri).sort(), [libUri, mainUri].sort());
+
+    server.stdin.write(frame(11, 'textDocument/references', {
+        textDocument: { uri: mainUri },
+        position: nextPos,
+        context: { includeDeclaration: false }
+    }));
+    const refsUsages = (await receive()).result;
+    assert.equal(refsUsages.length, 1);
+    assert.equal(refsUsages[0].uri, mainUri);
+
+    // 4. textDocument/prepareRename accepts user method and rejects keyword & stdlib.
+    server.stdin.write(frame(12, 'textDocument/prepareRename', {
+        textDocument: { uri: mainUri },
+        position: nextPos
+    }));
+    assert.equal((await receive()).result.placeholder, 'Next');
+
+    server.stdin.write(frame(13, 'textDocument/prepareRename', {
+        textDocument: { uri: mainUri },
+        position: { line: 0, character: 2 } // 'using' keyword
+    }));
+    assert.equal((await receive()).result, null);
+
+    server.stdin.write(frame(14, 'textDocument/prepareRename', {
+        textDocument: { uri: mainUri },
+        position: { line: 3, character: initialMain.split('\n')[3].indexOf('WriteLine') + 2 }
+    }));
+    assert.equal((await receive()).result, null);
+
+    // 5. textDocument/rename rejects invalid newName and produces cross-file WorkspaceEdit for valid newName.
+    server.stdin.write(frame(15, 'textDocument/rename', {
+        textDocument: { uri: mainUri },
+        position: nextPos,
+        newName: 'return'
+    }));
+    const badRename = await receive();
+    assert.equal(badRename.error.code, -32602);
+
+    server.stdin.write(frame(16, 'textDocument/rename', {
+        textDocument: { uri: mainUri },
+        position: nextPos,
+        newName: 'Advance'
+    }));
+    const workspaceEdit = (await receive()).result;
+    assert.ok(workspaceEdit.changes[libUri]);
+    assert.ok(workspaceEdit.changes[mainUri]);
+    assert.equal(workspaceEdit.changes[libUri].length, 1);
+    assert.equal(workspaceEdit.changes[mainUri].length, 1);
+    assert.equal(workspaceEdit.changes[libUri][0].newText, 'Advance');
+    assert.equal(workspaceEdit.changes[mainUri][0].newText, 'Advance');
+
+    server.stdin.write(frame(99, 'shutdown', null));
+    assert.equal((await receive()).id, 99);
+    const exit = once(server, 'exit');
+    server.stdin.end(frame(undefined, 'exit'));
+    assert.deepEqual(await exit, [0, null]);
+});

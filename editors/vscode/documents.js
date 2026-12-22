@@ -4,6 +4,7 @@ const { scan } = require('./lexical');
 const { complete, definition, hover, signatureHelp } = require('./completion');
 const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, contains } = require('./checks');
+const { findReferences, prepareRename, renameSymbol } = require('./references');
 const local = Object.freeze([]);
 
 // One text revision owns line starts and the most recent lexical scan. All
@@ -16,19 +17,38 @@ class Snapshot {
         this.dirty = dirty;
     }
 
-    offsetAt({ line, character }) {
-        if (!Number.isInteger(line) || !Number.isInteger(character) || line < 0 || character < 0) return;
+    lineStarts() {
         if (!this.starts) {
             this.starts = [0];
             for (const match of this.text.matchAll(/\r\n?|\n/g)) {
                 this.starts.push(match.index + match[0].length);
             }
         }
-        const start = this.starts[line];
+        return this.starts;
+    }
+
+    offsetAt({ line, character }) {
+        if (!Number.isInteger(line) || !Number.isInteger(character) || line < 0 || character < 0) return;
+        const starts = this.lineStarts();
+        const start = starts[line];
         if (start === undefined) return;
-        let end = this.starts[line + 1] ?? this.text.length;
+        let end = starts[line + 1] ?? this.text.length;
         while (end > start && /[\r\n]/.test(this.text[end - 1])) --end;
         return Math.min(start + character, end);
+    }
+
+    positionAt(offset) {
+        const starts = this.lineStarts();
+        const clamped = Math.max(0, Math.min(offset, this.text.length));
+        let low = 0, high = starts.length - 1;
+        while (low < high) {
+            const mid = (low + high + 1) >> 1;
+            if (starts[mid] <= clamped) low = mid;
+            else high = mid - 1;
+        }
+        let end = starts[low + 1] ?? this.text.length;
+        while (end > starts[low] && /[\r\n]/.test(this.text[end - 1])) --end;
+        return { line: low, character: Math.min(clamped, end) - starts[low] };
     }
 
     edit(version, changes) {
@@ -107,11 +127,27 @@ class Editor {
         }
     }
 
-    async lookup(doc, offset, method, project, token) {
+    async lookup(doc, offset, method, project, token, extra) {
         const generation = this.generation;
         const current = () => generation === this.generation && this.documents.get(doc.file) === doc &&
             !token?.isCancellationRequested;
         if (!current()) return;
+        if (method === 'references') {
+            const items = await findReferences(doc, offset, project, this.documents, this.symbols, token,
+                extra?.includeDeclaration !== false);
+            if (current()) return items;
+            return;
+        }
+        if (method === 'prepareRename') {
+            const target = await prepareRename(doc, offset, project, this.documents, this.symbols, token);
+            if (current()) return target;
+            return;
+        }
+        if (method === 'rename') {
+            const changes = await renameSymbol(doc, offset, extra?.newName, project, this.documents, this.symbols, token);
+            if (current()) return changes;
+            return;
+        }
         const rows = project
             ? await this.symbols.read(doc.file, project.root, project.compiler, this.documents, token) : local;
         if (!current()) return;

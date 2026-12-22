@@ -697,6 +697,7 @@ def validate(files, preview):
 def build(manifest=None, reports=None, public_manifest=None):
     preview = Preview(manifest, public_manifest)
     files = {name: read(SITE / name) for name in ("compiler.svg", "mark.svg", "style.css", "site.js")}
+    files["CNAME"] = "csharpx.org\n"
     summary, results = benchmarks(reports, files, preview.benchmark_commit, preview.sdk_version)
     pages = {
         "": ("A native systems language with C# syntax", home(preview, summary)),

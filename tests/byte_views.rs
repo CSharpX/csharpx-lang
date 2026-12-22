@@ -345,7 +345,7 @@ fn views_cannot_be_borrowed_or_passed_to_native_code() {
     );
     reject(
         "CSXX2015",
-        "mutable scalar local",
+        "mutable unmanaged local",
         &["unsafe { var pointer = &bytes; }"],
     );
 }

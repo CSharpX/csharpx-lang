@@ -2,7 +2,7 @@
 
 This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.34` development on `main`; `0.29.1` latest tagged SDK preview).
 
-Browse interactively with live search and category filtering on the [CSharpX Documentation site](https://csharpx.github.io/csharpx-lang/docs/).
+Browse interactively with live search and category filtering on the [CSharpX Documentation site](https://csharpx.org/docs/).
 
 ## 1. Getting started, CLI & packages
 

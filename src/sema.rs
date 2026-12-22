@@ -1144,23 +1144,32 @@ impl<'a> Checker<'a> {
                 if let A::TypeName(ty) = &base.kind {
                     let table;
                     let owner = match ty {
-                        Type::Class(owner) => owner.as_str(),
-                        Type::Task(inner) if **inner == Void => crate::stdlib::TASK,
+                        Type::Class(owner) => Some(owner.as_str()),
+                        Type::Task(inner) if **inner == Void => Some(crate::stdlib::TASK),
                         Type::Struct(owner)
                             if self.objects.contains_key(&ast::struct_members(owner)) =>
                         {
                             table = ast::struct_members(owner);
-                            &table
+                            Some(table.as_str())
                         }
-                        _ => bail!("{loc}: error CSXX2017: '{ty}' has no static property '{name}'"),
+                        _ => None,
                     };
-                    return self.method_call(
-                        loc,
-                        (owner, &ast::getter_name(name)),
-                        Receiver::Static,
-                        &[],
-                        None,
-                    );
+                    if let Some(owner) = owner {
+                        match self.method_call(
+                            loc,
+                            (owner, &ast::getter_name(name)),
+                            Receiver::Static,
+                            &[],
+                            None,
+                        ) {
+                            Ok(call) => return Ok(call),
+                            Err(err) if !err.to_string().contains("unknown method") => {
+                                return Err(err);
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    bail!("{loc}: error CSXX2003: '{ty}' has no static property '{name}'");
                 }
                 let receiver = self.expr(base)?;
                 self.member(loc, receiver, name)

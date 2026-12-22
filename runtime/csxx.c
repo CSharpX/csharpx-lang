@@ -2434,17 +2434,28 @@ fail:
     return 0;
 }
 
+static int ascii_eq_ignore_case(const char *a, const char *b, int32_t n) {
+    for (int32_t k = 0; k < n; ++k) {
+        unsigned char ca = (unsigned char)a[k];
+        unsigned char cb = (unsigned char)b[k];
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return 1;
+}
+
 static int parse_bool_bytes(Text *text, int *out) {
     if (!text) return -1;
     int32_t i = 0, j = text->bytes;
     while (i < j && number_space((unsigned char)text->data[i])) ++i;
     while (j > i && number_space((unsigned char)text->data[j - 1])) --j;
     int32_t len = j - i;
-    if (len == 4 && strncasecmp(text->data + i, "true", 4) == 0) {
+    if (len == 4 && ascii_eq_ignore_case(text->data + i, "true", 4)) {
         *out = 1;
         return 1;
     }
-    if (len == 5 && strncasecmp(text->data + i, "false", 5) == 0) {
+    if (len == 5 && ascii_eq_ignore_case(text->data + i, "false", 5)) {
         *out = 0;
         return 1;
     }

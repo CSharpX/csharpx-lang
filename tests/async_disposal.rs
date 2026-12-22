@@ -303,8 +303,8 @@ fn require_an_async_context_and_a_read_only_reference_implementing_the_contract(
             "CSXX2018",
         ),
         (
-            "await using var r = new Bad(); class Bad : IAsyncDisposable { public async Task DisposeAsync() { await Task.Delay(1); } }",
-            "async requires a static method",
+            "await using var r = new Bad(); class Bad : IAsyncDisposable { public int State; public async Task DisposeAsync() { await Task.Delay(1); } }",
+            "instance async receiver 'Bad' must not contain mutable or non-transferable fields",
         ),
         ("await using Lease r;", "using requires an initializer"),
         (

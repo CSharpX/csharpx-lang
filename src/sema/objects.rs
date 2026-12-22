@@ -440,6 +440,11 @@ impl Checker<'_> {
         {
             let fields = layout.positional_fields();
             ensure!(
+                !fields.is_empty(),
+                "{loc}: error CSXX2008: no matching method '{owner}.Deconstruct' with {} arguments",
+                args.len()
+            );
+            ensure!(
                 args.len() == fields.len(),
                 "{loc}: error CSXX2008: '{owner}.Deconstruct' expects {} out arguments",
                 fields.len()

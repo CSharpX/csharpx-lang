@@ -67,6 +67,7 @@ def fixtures(folder):
         data["assets"].append(dict(name=name, size=len(content), sha256=sha256(content).hexdigest()))
 
     draft = build.build()
+    assert draft["CNAME"] == "csharpx.org\n"
     assert "/releases/download/" not in draft["index.html"] + draft["download/index.html"]
     assert "Development" in draft["releases/index.html"]
     assert '<article id="InventoryApi">' in draft["examples/index.html"]

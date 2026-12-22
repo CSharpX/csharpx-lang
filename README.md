@@ -5,7 +5,7 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website](https://csharpx.github.io/csharpx-lang/) · [Downloads](https://csharpx.github.io/csharpx-lang/download/) · [Docs index](docs/README.md) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Formal proofs](docs/proofs.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload-vector/throughput.md) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode/README.md) · [Contributing](docs/CONTRIBUTING.md)
+[Website](https://csharpx.org/) · [Downloads](https://csharpx.org/download/) · [Docs index](docs/README.md) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Formal proofs](docs/proofs.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload-vector/throughput.md) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode/README.md) · [Contributing](docs/CONTRIBUTING.md)
 
 CSharpX is an experimental systems programming language with C# 14 syntax. Its Rust compiler, `csxx`, parses and type-checks `.csxx` source files, lowers them to a typed HIR, and emits textual LLVM IR directly. Clang compiles and links standalone native executables with a compact embedded C runtime — with **no .NET SDK, CLR, CIL, or JIT**.
 
@@ -84,7 +84,7 @@ The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/
 
 ### Downloads and host prerequisites
 
-[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/csharpx-0.29.1.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+[Website](https://csharpx.org/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/csharpx-0.29.1.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
 
 Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and linking. Native builds require Clang 15+ with system headers and a host linker; `csxx fmt` uses `clang-format` (configurable via `CSXX_CLANG` and `CSXX_CLANG_FORMAT`). Run the examples below from a repository checkout or an extracted SDK copy. With Homebrew, copy `$(brew --prefix csharpx)/libexec/examples` into a writable directory first.
 

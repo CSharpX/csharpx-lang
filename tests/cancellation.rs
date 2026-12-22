@@ -251,7 +251,7 @@ fn worker_boundaries_and_token_authority_are_checked() {
             "CSXX2024",
         ),
         (
-            "struct S { public string Name; } class C { static async Task Go(S s) {} }",
+            "struct S { public CancellationTokenSource Owner; } class C { static async Task Go(S s) {} }",
             "CSXX2024",
         ),
         (

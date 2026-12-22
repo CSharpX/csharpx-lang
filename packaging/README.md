@@ -43,7 +43,7 @@ Download the matching manifest bundle from the release, check its SHA-256
 against `SHA256SUMS`, then run the following in PowerShell.
 
 ```powershell
-Expand-Archive .\csharpx-winget-0.34.0-alpha.1.zip .\csharpx-manifest
+Expand-Archive .\csharpx-winget-0.35.0-beta.1.zip .\csharpx-manifest
 winget validate .\csharpx-manifest
 winget install --manifest .\csharpx-manifest --dependency-source winget
 ```
@@ -84,7 +84,7 @@ caches the SDK under `~/.csharpx/pypi-<version>` (or `%LOCALAPPDATA%\CSharpX`).
 ## Release checks
 
 The public installer scripts at the repository root target the released
-0.34.0-alpha.1 SDK. Keep those pins, the links in the root README and
+0.35.0-beta.1 SDK. Keep those pins, the links in the root README and
 [installation guide](../docs/install.md), and the public WinGet example
 above together. Update them after the next SDK has been published and its
 downloads verified.

@@ -24,7 +24,7 @@ CSharpX is an experimental systems programming language with C# 14 syntax. Its R
 
 ## Start in two commands
 
-Install the verified [0.34.0 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.34.0-alpha.1) once (or [build from source](#build-from-source)), then run these commands in a writable folder:
+Install the verified [0.35.0 public beta](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.35.0-beta.1) once (or [build from source](#build-from-source)), then run these commands in a writable folder:
 
 ```sh
 csxx new console -o HelloWorld
@@ -61,39 +61,39 @@ The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silico
 
 ### Windows x64 · PowerShell & WinGet
 
-Download the [PowerShell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/install.ps1) in an empty directory. Passing `-WithLLVM` installs a private LLVM-MinGW toolchain alongside the SDK:
+Download the [PowerShell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/install.ps1) in an empty directory. Passing `-WithLLVM` installs a private LLVM-MinGW toolchain alongside the SDK:
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -WithLLVM
 ```
 
-Developers who already have LLVM, Visual Studio C++ Build Tools, and the Windows SDK can omit `-WithLLVM` inside Developer PowerShell, or install via WinGet using the [v0.34.0-alpha.1 WinGet manifest bundle](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-winget-0.34.0-alpha.1.zip) (see [packaging/README.md](packaging/README.md)).
+Developers who already have LLVM, Visual Studio C++ Build Tools, and the Windows SDK can omit `-WithLLVM` inside Developer PowerShell, or install via WinGet using the [v0.35.0-beta.1 WinGet manifest bundle](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-winget-0.35.0-beta.1.zip) (see [packaging/README.md](packaging/README.md)).
 
 ### Ubuntu 24.04 x64 · Shell
 
 Run in an empty directory. The optional `--with-tools` flag invokes `sudo apt-get` to install Clang, build tools, `unzip`, `libcurl`, and SQLite development headers:
 
 ```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/install.sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/install.sh
 sh install.sh --with-tools
 export PATH="$HOME/.csharpx/bin:$PATH"
 ```
 
-The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/install.sh) also runs on macOS with `sh install.sh`. Both installers verify the SDK archive SHA-256 digest and test native linking. Rust and Cargo are only needed when building the `csxx` compiler from source.
+The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/install.sh) also runs on macOS with `sh install.sh`. Both installers verify the SDK archive SHA-256 digest and test native linking. Rust and Cargo are only needed when building the `csxx` compiler from source.
 
 ### Cross-platform · Python `pip` & `uv`
 
-Self-contained PEP 427 binary wheels bundling `csxx` are attached to the release for [macOS ARM64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1-py3-none-macosx_11_0_arm64.whl), [macOS Intel](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1-py3-none-macosx_10_15_x86_64.whl), [Linux x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1-py3-none-manylinux_2_35_x86_64.whl), and [Windows x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1-py3-none-win_amd64.whl) (plus [source package](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1.tar.gz)):
+Self-contained PEP 427 binary wheels bundling `csxx` are attached to the release for [macOS ARM64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1-py3-none-macosx_11_0_arm64.whl), [macOS Intel](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1-py3-none-macosx_10_15_x86_64.whl), [Linux x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1-py3-none-manylinux_2_35_x86_64.whl), and [Windows x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1-py3-none-win_amd64.whl) (plus [source package](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1.tar.gz)):
 
 ```sh
 # Example on Apple Silicon macOS (or pass the matching platform .whl URL above):
-pip install https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0a1-py3-none-macosx_11_0_arm64.whl
+pip install https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0b1-py3-none-macosx_11_0_arm64.whl
 ```
 
 ### Downloads and host prerequisites
 
-[Website](https://csharpx.org/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.34.0-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/csharpx-0.34.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.34.0-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+[Website](https://csharpx.org/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.35.0-beta.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/csharpx-0.35.0.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.0-beta.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
 
 Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and linking. Native builds require Clang 15+ with system headers and a host linker; `csxx fmt` uses `clang-format` (configurable via `CSXX_CLANG` and `CSXX_CLANG_FORMAT`). Run the examples below from a repository checkout or an extracted SDK copy. With Homebrew, copy `$(brew --prefix csharpx)/libexec/examples` into a writable directory first.
 
@@ -101,7 +101,7 @@ Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and lin
 
 ## What's new in 0.30–0.35
 
-All `0.30`–`0.34` capabilities below are included in the published [v0.34.0-alpha.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.34.0-alpha.1) SDK and on `main`:
+All `0.30`–`0.35` capabilities below are included in the published [v0.35.0-beta.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.35.0-beta.1) SDK and on `main`:
 
 ### Production systems, web, FFI, and multi-target expansion in 0.34–0.35
 

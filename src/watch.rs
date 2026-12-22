@@ -48,21 +48,57 @@ pub struct WatchOptions {
     pub max_runs: Option<usize>,
 }
 
-fn fingerprint(path: Option<&Path>) -> [u8; 32] {
+fn fingerprint_state(path: Option<&Path>) -> ([u8; 32], bool) {
     let files = Project::watched_files(path);
     let mut material = Vec::new();
+    let mut transient = files.is_empty();
     for file in files {
         material.extend_from_slice(file.as_os_str().as_encoded_bytes());
         material.push(0);
         match fs::read(&file) {
             Ok(bytes) => {
+                if bytes.is_empty() {
+                    transient = true;
+                }
                 material.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                 material.extend_from_slice(&bytes);
             }
-            Err(_) => material.extend_from_slice(&u64::MAX.to_le_bytes()),
+            Err(_) => {
+                transient = true;
+                material.extend_from_slice(&u64::MAX.to_le_bytes());
+            }
         }
     }
-    cache::digest(&[&material])
+    (cache::digest(&[&material]), transient)
+}
+
+/// Detect a change from `prev` and wait briefly for non-atomic `O_TRUNC` + `write`
+/// saves to settle so `csxx watch` does not compile a half-written empty buffer.
+fn detect_settled_change(path: Option<&Path>, prev: [u8; 32], poll: Duration) -> Option<[u8; 32]> {
+    let (mut candidate, _) = fingerprint_state(path);
+    if candidate == prev {
+        return None;
+    }
+    let settle = poll.max(Duration::from_millis(40));
+    let mut stable_ticks = 0usize;
+    for _ in 0..16 {
+        thread::sleep(settle);
+        let (next, next_transient) = fingerprint_state(path);
+        if next == prev {
+            return None;
+        }
+        if next == candidate {
+            stable_ticks += 1;
+            let required = if next_transient { 3 } else { 1 };
+            if stable_ticks >= required {
+                return Some(next);
+            }
+        } else {
+            candidate = next;
+            stable_ticks = 0;
+        }
+    }
+    Some(candidate)
 }
 
 fn build_args(path: &Option<PathBuf>, release: bool) -> BuildArgs {
@@ -115,9 +151,9 @@ pub fn run(options: WatchOptions) -> Result<ExitCode> {
         options.kind.label()
     );
 
+    let (mut stamp, _) = fingerprint_state(options.path.as_deref());
     loop {
         runs += 1;
-        let mut stamp = fingerprint(options.path.as_deref());
 
         match options.kind {
             WatchKind::Check => {
@@ -184,9 +220,10 @@ pub fn run(options: WatchOptions) -> Result<ExitCode> {
                                 break false;
                             }
                             thread::sleep(poll);
-                            let current = fingerprint(options.path.as_deref());
-                            if current != stamp {
-                                stamp = current;
+                            if let Some(settled) =
+                                detect_settled_change(options.path.as_deref(), stamp, poll)
+                            {
+                                stamp = settled;
                                 terminate(&mut child);
                                 eprintln!("csxx watch: file change detected, restarting...");
                                 break true;
@@ -213,8 +250,8 @@ pub fn run(options: WatchOptions) -> Result<ExitCode> {
 
         loop {
             thread::sleep(poll);
-            let current = fingerprint(options.path.as_deref());
-            if current != stamp {
+            if let Some(settled) = detect_settled_change(options.path.as_deref(), stamp, poll) {
+                stamp = settled;
                 eprintln!("csxx watch: file change detected, rebuilding...");
                 break;
             }

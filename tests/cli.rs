@@ -571,24 +571,33 @@ fn dotnet_style_add_publish_and_watch_commands() -> std::io::Result<()> {
     assert_eq!(watched_one.stdout, b"42\n");
 
     let program_path = root.join("CalcApp/Program.csxx");
-    let watcher = csxx(
+    let mut watcher = csxx(
         root,
         &["watch", "CalcApp", "--max-runs", "2", "--poll-ms", "25"],
     )
     .stdout(std::process::Stdio::piped())
     .stderr(std::process::Stdio::piped())
     .spawn()?;
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    let mut stdout_reader = std::io::BufReader::new(watcher.stdout.take().unwrap());
+    let mut first_line = String::new();
+    std::io::BufRead::read_line(&mut stdout_reader, &mut first_line)?;
+    assert_eq!(first_line.trim_end_matches(['\r', '\n']), "42");
+    // Exercise non-atomic truncate-then-write editor saves across poll intervals.
+    fs::write(&program_path, "")?;
+    std::thread::sleep(std::time::Duration::from_millis(10));
     fs::write(
         &program_path,
         "Console.WriteLine(CalcKitLibrary.Add(50, 50));\n",
     )?;
+    let mut rest_stdout = String::new();
+    std::io::Read::read_to_string(&mut stdout_reader, &mut rest_stdout)?;
     let finished = watcher.wait_with_output()?;
-    assert!(finished.status.success(), "{finished:?}");
-    let out_str = String::from_utf8_lossy(&finished.stdout).replace("\r\n", "\n");
     assert!(
-        out_str.contains("42\n") && out_str.contains("100\n"),
-        "expected both initial and reloaded watch runs, got: {out_str:?}"
+        finished.status.success(),
+        "status={:?} rest_stdout={rest_stdout:?} stderr={:?}",
+        finished.status,
+        String::from_utf8_lossy(&finished.stderr)
     );
+    assert_eq!(rest_stdout.trim_end_matches(['\r', '\n']), "100");
     Ok(())
 }

@@ -84,7 +84,7 @@ static class Pipeline
             "profile={profile:?} stderr={}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         assert_eq!(
             stdout,
             "SYNC_TRACE_OK=True\nTOSTRING_OK=True\nFAULT_TRACE_OK=True\nASYNC_TRACE_OK=True\n",

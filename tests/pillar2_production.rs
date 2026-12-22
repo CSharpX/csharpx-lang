@@ -26,7 +26,7 @@ fn run_csxx(src: &str) -> String {
             .unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "profile={flag:?} failed:\n{stderr}");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
         if flag.is_some() {
             return stdout;
         }
@@ -107,6 +107,12 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 
+if (args.Length == 2 && args[0] == "--child-echo")
+{
+    Console.WriteLine(args[1]);
+    return;
+}
+
 // HashSet<T> + collection initializer + LINQ
 var tags = new HashSet<string> { "cloud", "aot", "cloud", "web" };
 tags.UnionWith(new string[] { "ffi", "aot" });
@@ -149,7 +155,8 @@ Console.WriteLine($"env:{Environment.GetEnvironmentVariable("CSXX_P2_KEY")}:{Env
 Environment.SetEnvironmentVariable("CSXX_P2_KEY", null);
 Console.WriteLine($"cleared:{Environment.GetEnvironmentVariable("CSXX_P2_KEY") == null}");
 
-var psi = new ProcessStartInfo("/bin/echo");
+var psi = new ProcessStartInfo(Environment.GetCommandLineArgs()[0]);
+psi.ArgumentList.Add("--child-echo");
 psi.ArgumentList.Add("subproc-ok");
 var proc = Process.Run(psi);
 Console.WriteLine($"proc:{proc.ExitCode}:{proc.StandardOutput.Trim()}");

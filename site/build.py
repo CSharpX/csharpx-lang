@@ -302,7 +302,7 @@ def downloads(preview):
         <p>Check your downloaded archive against <code>SHA256SUMS</code> with <code>shasum -a 256</code> on macOS,
         <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. Preview builds do not carry a separate publisher code signature.</p>
         <p class="downloads">{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")}
-        {link("../contribute/", "Build 0.34 from source")}
+        {link("../contribute/", "Build 0.35 from source")}
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
@@ -525,18 +525,28 @@ def examples(preview):
 
 def releases(preview):
     vsix_version = h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])
-    stage = "Alpha" if preview.published else "Development"
+    if not preview.published:
+        stage = "Development"
+    elif "-beta." in preview.sdk_version:
+        stage = "Public beta"
+    elif "-alpha." in preview.sdk_version:
+        stage = "Alpha"
+    elif "-rc." in preview.sdk_version:
+        stage = "Release candidate"
+    else:
+        stage = "Release"
     return f"""<p class="provenance">{preview.provenance()}</p>
         <div class="changelog">
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
-                <h2>Production language expansion, .NET CLI parity, C FFI 2.0, cloud-native web, and 10-target AOT</h2>
-                <p><strong>.NET-familiar CLI, top-level functions &amp; packaging:</strong> <code>csxx new console</code>
-                (defaulting to <code>Console.WriteLine("Hello, World!");</code> with <code>&lt;ImplicitUsings&gt;enable&lt;/ImplicitUsings&gt;</code>
-                and <code>&lt;Nullable&gt;enable&lt;/Nullable&gt;</code>) and <code>--use-program-main</code>, <code>csxx new classlib</code>,
-                <code>csxx publish</code>, <code>csxx watch</code>, <code>csxx add package</code> / <code>reference</code>,
-                <code>global using</code>, top-level helper functions, plus Homebrew, WinGet, and PEP 427 Python <code>.whl</code> distributions.</p>
+                <h2>First public beta: .NET-familiar CLI, production C# 14, C FFI 2.0, cloud-native web, and 10-target AOT</h2>
+                <p><strong>First public beta release &amp; .NET-familiar CLI:</strong> CSharpX graduates from its 0.19–0.34 alpha evaluation windows
+                to its first public beta with <code>csxx new console</code> (defaulting to <code>Console.WriteLine("Hello, World!");</code> with
+                <code>&lt;ImplicitUsings&gt;enable&lt;/ImplicitUsings&gt;</code> and <code>&lt;Nullable&gt;enable&lt;/Nullable&gt;</code>) and
+                <code>--use-program-main</code>, <code>csxx new classlib</code>, <code>csxx publish</code>, <code>csxx watch</code>,
+                <code>csxx add package</code> / <code>reference</code>, <code>global using</code>, top-level helper functions, plus
+                Homebrew, WinGet, and PEP 427 Python <code>.whl</code> distributions.</p>
                 <p><strong>Observability &amp; debugging:</strong> Managed exceptions now capture full call-chain frames in
                 <code>Exception.StackTrace</code> and <code>Exception.ToString()</code> with source files, line numbers,
                 cross-thread <code>async</code>/<code>await</code> stitching, and <code>CSXX_STACK_TRACE=1</code> stderr traces.

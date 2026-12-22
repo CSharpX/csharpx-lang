@@ -98,7 +98,7 @@ def examples():
 
 def readme(version, host):
     command = f".{os.sep}bin{os.sep}{BINARY}"
-    return f"""# CSharpX {version} preview SDK
+    return f"""# CSharpX {version} SDK
 
 This package contains the native compiler for `{host}`. Extract the entire
 archive and open a terminal in the extracted directory.

@@ -4,7 +4,7 @@ CSharpX uses a subset of C# 14 syntax. This document describes behavior implemen
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 
-For the 0.34 development compiler, see [method contracts](proofs.md)
+For the 0.35 public beta compiler, see [method contracts](proofs.md)
 for `Requires`, `Ensures`, `Invariant` and `Decreases`. Verification is
 opt-in. These attributes do not add checks to a running program.
 

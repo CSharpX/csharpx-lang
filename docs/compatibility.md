@@ -1,6 +1,6 @@
 # C# source compatibility
 
-CSharpX (`0.34` development) follows a **subset of C# 14 source syntax**. It has its own type
+CSharpX (`0.35` public beta) follows a **subset of C# 14 source syntax**. It has its own type
 checker, standard library, collector and ABI. The compiler parses `.csxx`,
 specializes generic code, emits LLVM IR and links a native executable. A
 `.csxxproj` describes source inputs. It cannot import .NET assemblies,

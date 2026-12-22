@@ -53,6 +53,12 @@ def _package_sources(sdk_ver: str, py_ver: str) -> dict[str, bytes]:
 
 
 def _metadata_bytes(py_ver: str, readme_text: str) -> bytes:
+    if "a" in py_ver:
+        dev_status = "Development Status :: 3 - Alpha"
+    elif "b" in py_ver or "rc" in py_ver:
+        dev_status = "Development Status :: 4 - Beta"
+    else:
+        dev_status = "Development Status :: 5 - Production/Stable"
     header = "\n".join([
         "Metadata-Version: 2.1",
         "Name: csharpx",
@@ -66,7 +72,7 @@ def _metadata_bytes(py_ver: str, readme_text: str) -> bytes:
         "Project-URL: Downloads, https://csharpx.org/download/",
         f"Project-URL: Repository, {packages.REPOSITORY}",
         "Keywords: csharpx,csharp,compiler,llvm,aot,systems-programming",
-        "Classifier: Development Status :: 3 - Alpha",
+        f"Classifier: {dev_status}",
         "Classifier: Environment :: Console",
         "Classifier: Intended Audience :: Developers",
         "Classifier: License :: OSI Approved :: MIT License",

@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.34 development build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md) and the [documentation index](README.md).
+This document describes the 0.35 public beta build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md) and the [documentation index](README.md).
 
 ## Goals and scope
 
@@ -208,23 +208,23 @@ When `--lean` is supplied, `csxx` emits standalone Lean 4.24.0 proof scripts and
 
 ## Roadmap
 
-The 0.34 development build targets the [beta evaluation criteria](roadmap.md). The last column records work that remains open.
+The 0.35 public beta build consolidates the 0.19–0.34 development milestones against the [beta evaluation criteria](roadmap.md). The last column records work that remains open.
 
-| Area | Available in development | Next steps |
+| Area | Available in 0.35 beta | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, checked arithmetic, unsigned integers, eight-type scalar spans and bounded stack buffers, `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
-| Formal verification | Z3 method contracts (`csxx prove`, `--prove`), Lean 4.24.0 certificate replay, LLVM IR call checks, closed Linux x86-64 ELF proofs and Lean runtime models | Broader data-type support in contracts and mechanized HIR-to-IR lowering |
-| Objects | Positional record classes and structs, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
-| Control flow | [Nested property patterns](language.md#property-patterns), [pattern bindings and positional records](language.md#pattern-variables-and-positional-records), switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
-| I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |
-| Databases | SQLite, pooled PostgreSQL, async PostgreSQL commands and pool waits, transactions and positional parameters | Migrations and streaming rows |
-| JSON | Read-only document views, typed scalars, arrays, nested positional records and dictionaries | Streaming and custom converters |
-| Concurrency | Static async methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, asynchronous channels, bounded and unbounded queues, [blocking collection waits](bounded-queue.md) and atomic updates | Managed graph sharing, general synchronization and task inspection |
-| Platforms | Native builds for Linux, macOS and Windows x64, native Apple Silicon SDK checks | Broader host and architecture coverage |
-| Memory and C interoperability | [Tracing GC](memory.md), scoped scalar pointers, linked C calls, [headers and layout checks](native-abi.md) | Longer [soak runs](soak.md), native buffers and by-value struct calling conventions |
-| Editor | VS Code extension, standalone LSP, project completion, Go to Definition, signature help and saved-project diagnostics | Incremental type checking and references |
-| Reuse and libraries | Namespaces, generic method inference, constraints, variance, generic virtual dispatch and source libraries | More contextual overloads and additional constraint forms |
-| Functions and queries | Named and multicast delegates, closures, worker lambdas, deferred LINQ, hash grouping, joins and multi-key sorting | Events, general async delegates and asynchronous streams |
-| Dependencies and testing | Local and HTTPS packages, exact pins, source references and native tests | Version resolution, registry and test filtering |
-| Debugging and performance | DWARF lines on Unix hosts, optimization, native regression tests and a comparison benchmark | Local variable inspection, Windows debug metadata and differential tests |
-| Distribution and stability | Host SDKs, installers, package manifests, VSIX and third-party notices | A reviewed specification, compatibility commitments and signed releases |
+| Core language | Top-level statements and functions, `ImplicitUsings`, `global using`, interpolation, checked arithmetic, narrow and unsigned integers, 128-bit `decimal`, nullable value types `T?`, eight-type scalar spans and bounded `stackalloc`, `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, vectors, rectangular arrays, `struct` constructors and methods, enums, floats and doubles | Additional numeric conversions and broader C# 14 syntax coverage |
+| Formal verification | Z3 method contracts (`csxx prove`, `--prove`), Lean 4.24.0 certificate replay, LLVM IR call checks, closed Linux x86-64 ELF proofs and 260+ Lean runtime models | Broader data-type support in contracts and mechanized HIR-to-IR lowering |
+| Objects | Generic positional `record` classes and `record struct`s, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties, computed properties and generic interfaces | Interface inheritance, restricted-access `init` and record inheritance |
+| Control flow | [Nested property patterns](language.md#property-patterns), [pattern bindings and positional records](language.md#pattern-variables-and-positional-records), switch, conditional access, explicit exceptions, typed runtime faults, `Exception.StackTrace` across `async`/`await`, `using`, `await using`, cleanup, `ref` and `out` arguments | Exception filters and additional recoverable host errors |
+| I/O & Web | Synchronous and asynchronous streams, binary/text/line I/O, arguments, standard streams, child `Process.Run`, asynchronous HTTP client with cancellation, `0.0.0.0`/IPv6 `kqueue`/`epoll` HTTP/1.1 & OpenSSL 3 HTTPS reactor, binary bodies, Multipart, SSE, RFC 6455 WebSockets and routing | Non-seekable streams, HTTP/2 and kernel completion APIs (`io_uring` / IOCP) |
+| Databases | SQLite WAL, pooled PostgreSQL, async `libpq` PostgreSQL commands and pool waits, transactions and positional parameters | Schema migrations and streaming row cursors |
+| JSON | Read-only document views, typed scalars, arrays, nested positional records and dictionaries | Streaming JSON readers/writers and custom converters |
+| Concurrency | Static and instance `async` methods, stackless continuations, timers, pooled isolated workers, bounded submission, task groups, cooperative cancellation, shared worker captures, deep-immutable `record`/`T?` message passing across `Channel<T>` and queues, [blocking collection waits](bounded-queue.md) and atomic updates | Managed mutable graph sharing, general synchronization and `IAsyncEnumerable<T>` |
+| Platforms | Native builds and `--target` cross-compilation across Linux, macOS and Windows (`x86_64` and `aarch64`), freestanding `wasm32-unknown-unknown`, `wasm32-wasip1`, `aarch64-apple-ios` and `aarch64-linux-android` | Freestanding GC-free embedded runtime profile |
+| Memory and C interoperability | [Tracing GC](memory.md), scoped `unsafe` pointers, C FFI 2.0 (`IntPtr`/`void*`, target-aware struct-by-value C ABI, `[UnmanagedCallersOnly]` callbacks, dynamic `dlopen`/`LoadLibraryW`, `Marshal`), [headers and layout checks](native-abi.md) | Hybrid explicit native buffer ownership across tasks |
+| Editor | VS Code extension, standalone LSP, debounced live unsaved diagnostics, project completion, Go to Definition, Find References, cross-file Rename and signature help | Semantic tokens and code actions |
+| Reuse and libraries | Namespaces, generic method inference, constraints, variance, generic virtual dispatch, `HashSet<T>`, `StringBuilder`, `Regex`, `DateTimeOffset`/`TimeSpan`/`Guid`, `Environment` and source libraries | More contextual overloads and additional constraint forms |
+| Functions and queries | Named and multicast delegates, closures, worker lambdas, deferred LINQ, single-pass array query fusion, hash grouping, joins and multi-key sorting | Events and general async delegates |
+| Dependencies and testing | `.NET`-familiar CLI (`new`, `add`, `restore`, `build`, `run`, `test`, `publish`, `watch`), SemVer range solver, deterministic `csxx.lock`, HTTPS SHA-256 pins and native tests | Public package registry index and test filtering |
+| Debugging and performance | Full local-variable DWARF (`.dSYM` on macOS) and Windows CodeView `.pdb` symbols, managed stack traces, Rust-parity log optimizations and 337-case Roslyn differential suite | Profiler symbol integration and broader differential benchmarks |
+| Distribution and stability | Multi-host SDK ZIPs, shell/PowerShell installers, Homebrew tap, WinGet manifests, PEP 427 Python wheels, VSIX and third-party notices | Independent first-use usability trials, formal language specification and publisher code signing |

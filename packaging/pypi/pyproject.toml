@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "csharpx"
-version = "0.34.0a1"
+version = "0.35.0b1"
 description = "Direct-to-LLVM native AOT compiler and SDK for the CSharpX systems language (csxx CLI)"
 readme = "README.md"
 license = { text = "MIT" }
@@ -12,7 +12,7 @@ requires-python = ">=3.9"
 authors = [{ name = "CSharpX Contributors" }]
 keywords = ["csharpx", "csharp", "compiler", "llvm", "aot", "systems-programming"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",

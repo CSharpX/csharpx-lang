@@ -99,11 +99,11 @@ Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and lin
 
 ---
 
-## What's new in 0.30–0.34
+## What's new in 0.30–0.35
 
 All `0.30`–`0.34` capabilities below are included in the published [v0.34.0-alpha.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.34.0-alpha.1) SDK and on `main`:
 
-### Production systems, web, FFI, and multi-target expansion in 0.34
+### Production systems, web, FFI, and multi-target expansion in 0.34–0.35
 
 - **Managed stack traces & source debugging**: Exceptions carry full managed call chains (`Exception.StackTrace`, `Exception.ToString()`, and `CSXX_STACK_TRACE=1`) stitched across `async`/`await` worker hops, paired with full local-variable DWARF metadata (`.dSYM` on macOS) and Windows CodeView `.pdb` symbols in Debug builds.
 - **Everyday C# 14 & standard library**: Added nullable value types `T?`, 128-bit financial `decimal`, `char` / `sbyte` / `short` / `ushort`, `struct` constructors and methods, instance `async` methods, deep-immutable `record` message passing over `Channel<T>` and concurrent queues, plus [`HashSet<T>`, `StringBuilder`, `TimeSpan` / `DateTimeOffset` / `Guid`, `Regex`, `Environment`, and `Process`](docs/language.md).

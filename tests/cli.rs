@@ -599,5 +599,46 @@ fn dotnet_style_add_publish_and_watch_commands() -> std::io::Result<()> {
         String::from_utf8_lossy(&finished.stderr)
     );
     assert_eq!(rest_stdout.trim_end_matches(['\r', '\n']), "100");
+
+    // 5. `csxx clean` (profile-scoped clean, full project clean, and `--cache` / `--all`)
+    let cache_dir = root.join("isolated-cache");
+    let built_debug = csxx(root, &["build", "CalcApp"])
+        .env("CSXX_CACHE_DIR", &cache_dir)
+        .env_remove("CSXX_NO_CACHE")
+        .output()?;
+    assert!(built_debug.status.success(), "{built_debug:?}");
+    let built_rel = csxx(root, &["build", "CalcApp", "--release"])
+        .env("CSXX_CACHE_DIR", &cache_dir)
+        .env_remove("CSXX_NO_CACHE")
+        .output()?;
+    assert!(built_rel.status.success(), "{built_rel:?}");
+    let calc_dir = root.join("CalcApp");
+    assert!(calc_dir.join("bin/Debug").is_dir());
+    assert!(calc_dir.join("bin/Release").is_dir());
+    assert!(cache_dir.join(".abi").is_file());
+
+    // Selective `-c Release` clean preserves `bin/Debug`.
+    success(root, &["clean", "CalcApp", "-c", "Release"]);
+    assert!(!calc_dir.join("bin/Release").exists());
+    assert!(calc_dir.join("bin/Debug").is_dir());
+
+    // Full `csxx clean` removes remaining `bin` and `obj`.
+    let clean_json = success(root, &["clean", "CalcApp", "--json"]);
+    let clean_report: serde_json::Value = serde_json::from_slice(&clean_json.stdout)?;
+    assert_eq!(clean_report["project"], "CalcApp");
+    assert!(clean_report["removed_files"].as_u64().unwrap() >= 1);
+    assert!(!calc_dir.join("bin").exists());
+    assert!(!calc_dir.join("obj").exists());
+
+    // `csxx clean --cache` works from an empty non-project directory and wipes the build cache.
+    let empty_dir = root.join("no-project-here");
+    fs::create_dir_all(&empty_dir)?;
+    let cache_clean = csxx(&empty_dir, &["clean", "--cache", "--json"])
+        .env("CSXX_CACHE_DIR", &cache_dir)
+        .output()?;
+    assert!(cache_clean.status.success(), "{cache_clean:?}");
+    let cache_report: serde_json::Value = serde_json::from_slice(&cache_clean.stdout)?;
+    assert!(cache_report["cache"]["removed_files"].as_u64().unwrap() >= 1);
+    assert!(!cache_dir.exists());
     Ok(())
 }

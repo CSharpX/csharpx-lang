@@ -56,7 +56,7 @@ symbol indices. The linker runs again whenever its inputs cannot be verified.
 
 ## Language and ABI
 
-The [language guide](language.md) describes syntax, evaluation order, the standard library, project references and preview limitations. The implementation uses the following internal representations.
+The [language guide](language.md) describes syntax, evaluation order, the standard library, project references and current subset limitations. The implementation uses the following internal representations.
 
 | Value | LLVM representation | Invariant |
 | --- | --- | --- |

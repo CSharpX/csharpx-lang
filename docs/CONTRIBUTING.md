@@ -94,7 +94,7 @@ For the [comparison benchmark](../benchmarks/compare.py), run
 `python3 benchmarks/compare.py`. It validates both outputs before reporting
 whole-process timings for one integer workload.
 
-## Package a preview
+## Package an SDK release
 
 After the locked build has fetched dependencies, run the following commands.
 Use `python` on Windows if necessary.
@@ -119,11 +119,11 @@ Include the behavior change and test results in your pull request.
 with a minimal example, the exact command, expected and actual results, and
 redacted `csxx doctor` output. Remove personal details, secrets and private code.
 
-## Preview release checks
+## Release gate checks
 
 The CI release gate requires every host test job and the separate Roslyn
 compatibility job to succeed. A skipped, failed or canceled prerequisite
-keeps the gate closed. The workflow uploads preview artifacts for testing.
+keeps the gate closed. The workflow uploads staged release artifacts for testing.
 It does not publish releases or change repository branch protection.
 
 - Every host runs `cargo test --locked`, including task transfer, HTTP,

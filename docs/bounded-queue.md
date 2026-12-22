@@ -109,7 +109,7 @@ fan-out or asynchronous pipelines, use [channels](channels.md). A cyclic
 dependency or an unrelated worker blocked in native code can still
 prevent progress.
 
-The preview omits `TimeSpan` overloads, `GetConsumingEnumerable`, custom
+CSharpX omits `TimeSpan` overloads, `GetConsumingEnumerable`, custom
 backing collections and direct enumeration. Use `ToArray()` to enumerate
 a snapshot.
 

@@ -60,7 +60,7 @@ routes.UseRateLimit(300, 1000);
 routes.MapGet("/stock", "orders.read", request => RouteResult.JsonAsync(200, "{}"));
 ```
 
-This preview accepts a narrow profile of compact signed tokens up to
+CSharpX accepts a narrow profile of compact signed tokens up to
 8,192 bytes. Header fields must be exactly `alg` (`RS256`) and `typ`
 (`JWT`). Required claims are `iss`, a single string `aud`, `sub` and
 an unexpired integer `exp`. Issuer, audience and subject use 1–256 visible

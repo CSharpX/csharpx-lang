@@ -162,9 +162,9 @@ underlying file partially written.
   conversions when choosing between array overloads. Use an explicit
   `new byte[] { 0, 255 }` to select a byte array in an ambiguous call.
 
-### Preview differences
+### Subset differences
 
-The preview does not include `Seek`, `SetLength`, file-sharing configuration,
+CSharpX does not include `Seek`, `SetLength`, file-sharing configuration,
 synchronous span overloads, non-byte memory, `ValueTask` or arbitrary encoding support.
 `Length` is cached at open and updated after writes through this stream.
 `Position` is an auto-property. Assigning it requests a position for the next
@@ -204,4 +204,4 @@ and `continue`. A pending `await` retains live resources. Explicit disposal
 reports close errors. The collector releases unreachable file handles as a
 fallback without propagating those errors. Use a separate declaration per
 resource. For asynchronous cleanup use [`await using`](async-disposal.md).
-Disposable value types and pattern-only disposal are outside this preview.
+Disposable value types and pattern-only disposal are outside the current subset.

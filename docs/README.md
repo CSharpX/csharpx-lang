@@ -1,6 +1,6 @@
 # CSharpX Documentation
 
-This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.35.0-beta.1` public beta SDK and `main` branch).
+This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.35.1-beta.1` public beta SDK and `main` branch).
 
 Browse interactively with live search and category filtering on the [CSharpX Documentation site](https://csharpx.org/docs/).
 
@@ -50,7 +50,7 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 - [Native HTTP and HTTPS services](http-server.md) — `0.0.0.0` and IPv6 `kqueue`/`epoll` socket reactor (up to 65,536 slots), binary `RawBody`, Multipart uploads, URL/query decoding, SSE (`HttpEventStream`), RFC 6455 WebSockets (`HttpWebSocket`), and OpenSSL 3 TLS listeners.
 - [Routing HTTP requests](routing.md) — Path templates, literal precedence, parameter extraction, and handler dispatch with `CSharpX.Routing`.
 - [Authentication, middleware and request logs](middleware.md) — Scoped HMAC/RSA JWT verification, fixed-window rate limiting, structured JSON logs, and header redaction.
-- [Operating the OrdersApi preview](service-operations.md) — TLS certificate rotation, health/metrics endpoints, read-only ingress checks, and graceful connection draining.
+- [Operating the OrdersApi service](service-operations.md) — TLS certificate rotation, health/metrics endpoints, read-only ingress checks, and graceful connection draining.
 - [Native SQLite](sqlite.md) — Direct `System.Data.Sqlite` C bridge, WAL configuration, transactions, positional parameters, and prepared statement caching.
 - [Native PostgreSQL pools and async queries](postgres.md) — Dynamic `libpq` 5 loading, connection pooling, asynchronous socket polling, cancellable pool leases, and transactions.
 

@@ -213,6 +213,32 @@ enum Action {
         #[arg(long)]
         check: bool,
     },
+    /// Remove compiled project outputs (`bin` and `obj`) and/or the build cache.
+    Clean {
+        #[command(flatten)]
+        input: Input,
+        /// Project directory or .csxxproj file to clean (alias matching `dotnet --project`).
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Clean only Release configuration outputs.
+        #[arg(long)]
+        release: bool,
+        /// Build configuration to clean (`Debug` or `Release`; omit to clean all profiles).
+        #[arg(short = 'c', long)]
+        configuration: Option<String>,
+        /// Target architecture triple or RID to clean (omit to clean all targets).
+        #[arg(short = 'r', long, visible_alias = "runtime")]
+        target: Option<String>,
+        /// Clean the shared incremental build cache.
+        #[arg(long)]
+        cache: bool,
+        /// Clean both project outputs (`bin` and `obj`) and the shared build cache.
+        #[arg(long)]
+        all: bool,
+        /// Write a structured cleanup report as JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show tool versions and test native compilation.
     Doctor {
         /// Write a structured toolchain report to stdout.
@@ -617,6 +643,166 @@ fn run_add(
     Ok(())
 }
 
+fn count_and_remove(path: &Path) -> Result<(u64, u64)> {
+    fn measure_tree(p: &Path) -> (u64, u64) {
+        let Ok(meta) = fs::symlink_metadata(p) else {
+            return (0, 0);
+        };
+        if meta.is_dir() {
+            let mut files = 0u64;
+            let mut bytes = 0u64;
+            if let Ok(entries) = fs::read_dir(p) {
+                for entry in entries.flatten() {
+                    let (f, b) = measure_tree(&entry.path());
+                    files = files.saturating_add(f);
+                    bytes = bytes.saturating_add(b);
+                }
+            }
+            (files, bytes)
+        } else {
+            (1, meta.len())
+        }
+    }
+
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return Ok((0, 0));
+    };
+    let stats = measure_tree(path);
+    if meta.is_dir() {
+        fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))?;
+    } else {
+        fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    Ok(stats)
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MIB {
+        format!("{:.1} KiB", b / KIB)
+    } else if b < GIB {
+        format!("{:.2} MiB", b / MIB)
+    } else {
+        format!("{:.2} GiB", b / GIB)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_clean(
+    input: Input,
+    project: Option<PathBuf>,
+    release: bool,
+    configuration: Option<String>,
+    target: Option<String>,
+    cache_flag: bool,
+    all: bool,
+    json: bool,
+) -> Result<()> {
+    ensure!(
+        !(input.path.is_some() && project.is_some()),
+        "specify either a positional project path or --project, not both"
+    );
+    let explicit_project = project.or(input.path);
+    let profile_filter = if release || configuration.is_some() {
+        Some(tools::profile(parse_configuration(
+            release,
+            configuration.as_deref(),
+        )?))
+    } else {
+        None
+    };
+    let target_filter = target
+        .as_deref()
+        .map(target::TargetSpec::parse)
+        .transpose()?;
+
+    let clean_cache = cache_flag || all;
+    let clean_project = !cache_flag
+        || all
+        || explicit_project.is_some()
+        || profile_filter.is_some()
+        || target_filter.is_some();
+
+    let mut project_report = None;
+    if clean_project {
+        let (name, dir) = Project::locate_for_clean(explicit_project.as_deref())?;
+        let mut removed_files = 0u64;
+        let mut removed_bytes = 0u64;
+        let targets: Vec<PathBuf> = match (target_filter, profile_filter) {
+            (None, None) => vec![dir.join("bin"), dir.join("obj")],
+            (Some(spec), None) => vec![
+                dir.join("bin").join(spec.triple),
+                dir.join("obj").join(spec.triple),
+            ],
+            (None, Some(prof)) => vec![dir.join("bin").join(prof), dir.join("obj").join(prof)],
+            (Some(spec), Some(prof)) => vec![
+                dir.join("bin").join(spec.triple).join(prof),
+                dir.join("obj").join(spec.triple).join(prof),
+            ],
+        };
+        for path in &targets {
+            let (f, b) = count_and_remove(path)?;
+            removed_files = removed_files.saturating_add(f);
+            removed_bytes = removed_bytes.saturating_add(b);
+        }
+        if let Some(spec) = target_filter {
+            let _ = fs::remove_dir(dir.join("bin").join(spec.triple));
+            let _ = fs::remove_dir(dir.join("obj").join(spec.triple));
+        }
+        let _ = fs::remove_dir(dir.join("bin"));
+        let _ = fs::remove_dir(dir.join("obj"));
+        if !json {
+            eprintln!(
+                "Cleaned {name} ({removed_files} files, {} removed)",
+                format_bytes(removed_bytes)
+            );
+        }
+        project_report = Some((name, dir, removed_files, removed_bytes));
+    }
+
+    let mut cache_report = None;
+    if clean_cache {
+        let stats = cache::clean().context("cleaning build cache")?;
+        if !json {
+            let where_str = stats
+                .path
+                .as_ref()
+                .map(|p| format!(" {}", p.display()))
+                .unwrap_or_default();
+            eprintln!(
+                "Cleaned build cache{where_str} ({} files, {} removed)",
+                stats.removed_files,
+                format_bytes(stats.removed_bytes)
+            );
+        }
+        cache_report = Some(stats);
+    }
+
+    if json {
+        let mut payload = serde_json::json!({ "schema": 1 });
+        if let Some((name, dir, files, bytes)) = project_report {
+            payload["project"] = serde_json::Value::String(name);
+            payload["directory"] = serde_json::Value::String(dir.to_string_lossy().into_owned());
+            payload["removed_files"] = serde_json::Value::from(files);
+            payload["removed_bytes"] = serde_json::Value::from(bytes);
+        }
+        if let Some(stats) = cache_report {
+            payload["cache"] = serde_json::json!({
+                "path": stats.path.map(|p| p.to_string_lossy().into_owned()),
+                "removed_files": stats.removed_files,
+                "removed_bytes": stats.removed_bytes,
+            });
+        }
+        println!("{payload}");
+    }
+    Ok(())
+}
+
 fn execute() -> Result<ExitCode> {
     let cli = Cli::parse();
     if cli.no_cache {
@@ -894,6 +1080,27 @@ fn execute() -> Result<ExitCode> {
         }
         Action::Fmt { input, check } => {
             tools::format(&Project::load_for_check(input.path.as_deref())?, check)?
+        }
+        Action::Clean {
+            input,
+            project,
+            release,
+            configuration,
+            target,
+            cache,
+            all,
+            json,
+        } => {
+            run_clean(
+                input,
+                project,
+                release,
+                configuration,
+                target,
+                cache,
+                all,
+                json,
+            )?;
         }
         Action::Doctor { json } => return Ok(tools::doctor(json)),
     }

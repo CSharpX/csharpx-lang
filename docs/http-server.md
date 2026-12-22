@@ -91,7 +91,7 @@ raw path including any query. No URL decoding takes place.
    the response. By default the connection closes after the reply. Each response uses the timeout
    captured by its own `GetContext()`. The write deadline starts on close.
 4. Declare the listener with `using var server = new HttpListener();` or
-   call `Stop()` in a `finally` block. In this preview `Dispose()`, `Close()`
+   call `Stop()` in a `finally` block. In CSharpX `Dispose()`, `Close()`
    and `Stop()` release the listener and all pending connections. They are
    idempotent. After restarting the listener, an old response cannot write
    to a new connection.

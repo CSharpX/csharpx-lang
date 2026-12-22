@@ -1,6 +1,6 @@
 # Source packages
 
-The preview distributes an independent library as a `.csxxpkg` file. The package contains source text and metadata. The consumer compiles it together with the rest of the program. No package build scripts run during installation. Only use dependencies you trust. Checking the digest verifies the bytes, while reviewing the source establishes what code you are importing.
+CSharpX distributes an independent library as a `.csxxpkg` file. The package contains source text and metadata. The consumer compiles it together with the rest of the program. No package build scripts run during installation. Only use dependencies you trust. Checking the digest verifies the bytes, while reviewing the source establishes what code you are importing.
 
 ## Try it locally
 

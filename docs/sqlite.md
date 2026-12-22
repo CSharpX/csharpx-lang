@@ -144,7 +144,7 @@ power loss.
 Database calls and busy waits occupy their calling thread. Run database
 work outside the HTTP accept loop and limit concurrent writers. For
 long-running services, plan for overload, database backups, migrations,
-disk space and access control. The preview has no connection pool, async
+disk space and access control. The built-in driver has no connection pool, async
 database driver, query cancellation or streaming reader.
 
 ## Errors and bounds

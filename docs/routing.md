@@ -1,7 +1,7 @@
 # Routing HTTP requests
 
 [CSharpX.Routing](../examples/CSharpX.Routing) is an independent CSharpX
-source library in the preview SDK. It maps HTTP methods and path templates
+source library in the SDK. It maps HTTP methods and path templates
 to C#-style delegates. The [StoreApi application](../examples/StoreApi/README.md)
 uses it for a persistent JSON service.
 
@@ -46,9 +46,9 @@ the JSON string `"Hello Ada!"`. Stop it with Ctrl+C.
 To distribute just the library, use the [source package commands](packages.md).
 
 ```sh
-csxx pack examples/CSharpX.Routing --version 0.35.0-beta.1 --output packages
+csxx pack examples/CSharpX.Routing --version 0.35.1-beta.1 --output packages
 csxx new AnotherApp
-csxx add packages/CSharpX.Routing.0.35.0-beta.1.csxxpkg --project AnotherApp
+csxx add packages/CSharpX.Routing.0.35.1-beta.1.csxxpkg --project AnotherApp
 ```
 
 ## Selecting an endpoint

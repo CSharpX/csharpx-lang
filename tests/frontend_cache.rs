@@ -392,3 +392,49 @@ fn test_entry_points_do_not_certify_application_checks() {
         }
     }
 }
+
+#[test]
+fn stale_compiler_abi_orphans_and_excess_cache_bytes_are_evicted_automatically() {
+    let temp = project();
+    let root = temp.path();
+    let cache_dir = root.join("cache");
+    fs::create_dir_all(cache_dir.join("frontend")).unwrap();
+    let orphan = cache_dir.join("frontend").join("0".repeat(64));
+    fs::write(&orphan, vec![b'x'; 256]).unwrap();
+    fs::write(cache_dir.join(".abi"), "0000000000000000-stale-abi").unwrap();
+
+    // First build with the current compiler ABI sweeps the stale-ABI orphan automatically.
+    success(&mut csxx(root, &["emit-ir"]));
+    assert!(
+        !orphan.exists(),
+        "stale-ABI cache entry should be purged on ABI transition"
+    );
+    assert!(cache_dir.join(".abi").is_file());
+
+    // Setting a tight byte cap evicts older entries so the cache stays bounded.
+    for v in 1..=12 {
+        fs::write(
+            root.join("Lib.csxx"),
+            format!("class Lib {{ public static int Get() => {v}; }}\n"),
+        )
+        .unwrap();
+        let out = csxx(root, &["emit-ir"])
+            .env("CSXX_CACHE_MAX_BYTES", "2048")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let total_bytes: u64 = ["bodies", "checked", "frontend", "syntax", "trees"]
+        .iter()
+        .filter_map(|stage| fs::read_dir(cache_dir.join(stage)).ok())
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum();
+    assert!(
+        total_bytes <= 2048,
+        "expected cache size <= 2048 bytes after eviction, got {total_bytes}"
+    );
+}

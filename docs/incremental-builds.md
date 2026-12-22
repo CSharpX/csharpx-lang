@@ -102,9 +102,13 @@ another user.
 
 Entries are written to temporary files in the same directory and atomically
 replaced. An invalid checksum produces a `corrupt` event and a cache miss.
-Write errors produce `write_failed` and compilation can proceed. The cache
-has no automatic eviction in this preview. To reclaim space, close active
-builds and remove just the build cache directory. Do not delete pinned
+Write errors produce `write_failed` and compilation can proceed. Upgrading
+`csxx` automatically sweeps orphaned cache entries from earlier compiler ABIs,
+and the shared cache enforces a 512 MiB default cap (`CSXX_CACHE_MAX_MB`
+overrides the limit in MiB). To reclaim space on demand, run `csxx clean` to
+remove a project's `bin` and `obj` folders, `csxx clean --cache` to clear the
+shared build cache from any directory, or `csxx clean --all` to clean both. Do
+not delete pinned
 source packages. For a one-off clean comparison use `--no-cache` or
 `CSXX_NO_CACHE=1`. These bypass reads and writes while retaining normal
 project and package validation. `csxx doctor` always exercises native linking.

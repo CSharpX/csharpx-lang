@@ -7,7 +7,7 @@ specializes generic code, emits LLVM IR and links a native executable. A
 execute MSBuild targets or resolve NuGet packages.
 
 `Encoding.UTF8.GetString(byte[])` and `GetString(byte[], int, int)` decode a copied
-byte range and reject invalid buffer arguments. In this preview malformed UTF-8
+byte range and reject invalid buffer arguments. In this release malformed UTF-8
 throws `FormatException`. The .NET default decoder uses replacement characters.
 Decoding a shared buffer reads individual bytes atomically. Synchronize writers
 if the whole range must represent a single point in time.

@@ -1,6 +1,6 @@
 # Package managers
 
-The preview uses a project-owned Homebrew tap and provides WinGet manifests
+The public beta uses a project-owned Homebrew tap and provides WinGet manifests
 for testing. Both refer to the **same SDK ZIPs** as the
 [GitHub release](https://github.com/CSharpX/csharpx-lang/releases).
 They pin the exact tag and SHA-256 hashes. The short commands
@@ -36,7 +36,7 @@ or `brew uninstall csharpx/tap/csharpx` to remove it.
 
 ## Windows x64
 
-The [installer script](../install.ps1) is the simpler preview path.
+The [installer script](../install.ps1) is the simpler automated setup path.
 These commands are for testing WinGet 1.10+ in an environment that
 [permits local manifests](https://learn.microsoft.com/windows/package-manager/winget/install#local-manifests).
 Download the matching manifest bundle from the release, check its SHA-256

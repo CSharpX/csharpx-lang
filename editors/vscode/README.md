@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.35.0.vsix
+code --install-extension target/sdk/csharpx-0.35.1.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -291,7 +291,7 @@ class Program
 - Press **F12** on the opening bracket of `data["count"]` to see the string indexer in `Json.txt`. Try `data.TryGetProperty("count", out var field)` in an `if` statement. Inside the branch, `field.` offers the members of `JsonElement`.
 - In a scratch buffer with `using System.Text.Json;`, type `JsonSerializer.Deserialize<string[]>("[\"x\"]")[0].` to see string members. The declaration in `Json.txt` lists the supported result types. The compiler checks those constraints when you save.
 
-The preview runs work on native threads. A pending `await` suspends the method and releases its worker. `Wait()` and `Result` wait synchronously. Use **Check Project** to verify argument and result types before running the example.
+The public beta runs work on native threads. A pending `await` suspends the method and releases its worker. `Wait()` and `Result` wait synchronously. Use **Check Project** to verify argument and result types before running the example.
 
 In `examples/Async/Program.csxx`, press **F12** on `Batch.SumAsync` to find the `async Task<long>` method that reads each batch.
 

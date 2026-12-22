@@ -7,7 +7,7 @@
 
 [Website](https://csharpx.org/) · [Downloads](https://csharpx.org/download/) · [Docs index](docs/README.md) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Formal proofs](docs/proofs.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload-vector/throughput.md) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode/README.md) · [Contributing](docs/CONTRIBUTING.md)
 
-CSharpX is an experimental systems programming language with C# 14 syntax. Its Rust compiler, `csxx`, parses and type-checks `.csxx` source files, lowers them to a typed HIR, and emits textual LLVM IR directly. Clang compiles and links standalone native executables with a compact embedded C runtime — with **no .NET SDK, CLR, CIL, or JIT**.
+CSharpX is a native systems programming language with C# 14 syntax (currently in public beta). Its Rust compiler, `csxx`, parses and type-checks `.csxx` source files, lowers them to a typed HIR, and emits textual LLVM IR directly. Clang compiles and links standalone native executables with a compact embedded C runtime — with **no .NET SDK, CLR, CIL, or JIT**.
 
 ## Capabilities at a glance
 
@@ -302,6 +302,7 @@ See [project conventions and native tests](docs/language.md#projects-and-tests) 
 | `csxx emit-header [path]` | Generate C11 prototypes for `[DllImport("__Internal")]` declarations |
 | `csxx abi [path] --struct <Name>` | Compare a struct's size, alignment, and field offsets between C and LLVM |
 | `csxx fmt [path] [--check]` | Format project `.csxx` sources with `clang-format` or check formatting |
+| `csxx clean [path] [-c Debug\|Release] [-r rid] [--cache] [--all]` | Remove project `bin` / `obj` outputs and/or clear the shared build cache |
 | `csxx doctor [--json]` | Verify host compiler versions, headers, and native linking |
 
 A `path` argument accepts a single `.csxx` file, a `.csxxproj` file, or a directory containing one project (defaulting to the current directory). Debug builds emit `bin/Debug/<App>` and `obj/Debug/<App>.ll` (`-O0` with full local-variable DWARF symbols on Unix and CodeView `.pdb` symbols on Windows); `--release` emits `bin/Release/<App>` with Clang `-O2` and dead-code stripping. Set `CSXX_STACK_TRACE=1` to print unhandled managed stack traces on stderr, `CSXX_BUILD_TRACE=1` to inspect [incremental cache](docs/incremental-builds.md) hits, or pass `--no-cache` for a clean compile.

@@ -88,6 +88,25 @@ impl Project {
         crate::cache::measured("discovery", || Self::open(path, None, PackageMode::Load))
     }
 
+    /// Locate a project's display name and root directory for `csxx clean` without
+    /// requiring intact restored packages in `obj/packages` or valid `.csxx` syntax.
+    pub fn locate_for_clean(path: Option<&Path>) -> Result<(String, PathBuf)> {
+        let input = Self::input(path)?;
+        let directory = input
+            .parent()
+            .context("missing project directory")?
+            .to_owned();
+        let name = match input.extension().and_then(|ext| ext.to_str()) {
+            Some("csxx") => default_name(&input)?,
+            Some("csxxproj") => fs::read_to_string(&input)
+                .ok()
+                .and_then(|xml| parse_project(&input, &xml, None).ok().map(|m| m.name))
+                .unwrap_or_else(|| default_name(&input).unwrap_or_else(|_| "project".into())),
+            _ => bail!("{}: expected a .csxx or .csxxproj file", input.display()),
+        };
+        Ok((name, directory))
+    }
+
     fn input(path: Option<&Path>) -> Result<PathBuf> {
         let path = std::path::absolute(path.unwrap_or(Path::new(".")))?;
         let meta = fs::symlink_metadata(&path)

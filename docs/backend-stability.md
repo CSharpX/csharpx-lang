@@ -3,7 +3,7 @@
 CSharpX compiles these programs through LLVM and Clang to native executables.
 The tests use IPv4 loopback. InventoryApi and StoreApi use SQLite.
 OrdersApi uses PostgreSQL and OpenSSL 3. These
-checks target a development preview. They do not certify a public deployment.
+checks target the public beta runtime. They do not certify a public deployment.
 
 ## What each check establishes
 

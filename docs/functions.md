@@ -63,7 +63,7 @@ A `static` lambda cannot capture an outer variable or `this`. Capturing a
 `ref` or `out` parameter, pointer or uninitialized local is rejected. To
 capture a parse result, use `int n = 0; int.TryParse(text, out n);` before
 creating the closure. A declaration embedded in `out int n` or `out var n`
-cannot be captured in this preview.
+cannot be captured in the current subset.
 
 A closure can live across `await` in one job and can reach the caller as part
 of a completed task result. [Worker closures](tasks.md#worker-closures)
@@ -273,7 +273,7 @@ individual `ascending` or `descending` directions.
 * Null inputs to `Where`, `Select` and `Sum` still raise
   `InvalidOperationException`. .NET uses `ArgumentNullException`.
   Invalid cardinality and integer accumulator overflow in `Average`
-  also use `InvalidOperationException` in this preview.
+  also use `InvalidOperationException` in CSharpX.
 * Custom comparers, tuple-returning `Zip`, `Cast`, `OfType` and `ToHashSet`
   are outside this subset. Use a typed `Func`
   to disambiguate overloaded method groups. Unsupported overloads can

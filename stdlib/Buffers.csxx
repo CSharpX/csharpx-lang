@@ -26,7 +26,7 @@ public sealed class MemoryPool
     }
 }
 
-// Closed preview implementation. The compiler maps the Memory property to
+// Closed pool owner implementation. The compiler maps the Memory property to
 // GetMemory so a disposed handle cannot start a new borrow.
 public sealed class IMemoryOwner : System.IDisposable
 {

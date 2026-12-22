@@ -434,7 +434,7 @@ catch (OperationCanceledException)
 
 Each worker receives a local wrapper. The wrappers share reference-counted
 native state with a cancellation flag and a list of pending timers.
-The preview represents `CancellationToken` as a sealed reference
+CSharpX represents `CancellationToken` as a sealed reference
 type. Obtain one from a source. Do not use reference identity to compare
 tokens across heaps. Cancellation that throws follows normal exception and
 `finally` rules. A task that returns after reading the flag can still succeed.

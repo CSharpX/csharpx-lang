@@ -1,4 +1,4 @@
-# Operating the OrdersApi preview
+# Operating the OrdersApi service
 
 [OrdersApi](../examples/OrdersApi/README.md) builds directly to a native
 executable. Use a disposable database for evaluation. Existing installations

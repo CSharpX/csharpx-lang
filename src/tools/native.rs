@@ -48,6 +48,8 @@ fn find_wasm_ld() -> Option<Command> {
         "/opt/homebrew/opt/lld/bin/wasm-ld",
         "/opt/homebrew/opt/llvm/bin/wasm-ld",
         "/usr/local/bin/wasm-ld",
+        "/usr/local/opt/lld/bin/wasm-ld",
+        "/usr/local/opt/llvm/bin/wasm-ld",
         "/usr/bin/wasm-ld",
     ] {
         if Path::new(fixed).is_file() {

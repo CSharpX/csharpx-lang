@@ -695,7 +695,12 @@ public sealed class HttpListenerResponse
         {
             throw new HttpListenerException("Response already closed.");
         }
-        int options = allow + (KeepAlive ? 16 : 0) + (challenge ? 32 : 0);
+        if (KeepAlive || secure)
+        {
+            CloseAsync(body).Wait();
+            return;
+        }
+        int options = allow + (challenge ? 32 : 0);
         string error;
         if (extraHeaders == null)
         {
@@ -717,10 +722,15 @@ public sealed class HttpListenerResponse
     public void CloseBytes(byte[] body)
     {
         if (connection == null) throw new HttpListenerException("Response already closed.");
+        if (KeepAlive || secure)
+        {
+            CloseBytesAsync(body).Wait();
+            return;
+        }
         string media = contentTypeExplicit ? contentTypeValue : "application/octet-stream";
         byte[] payload = body ?? new byte[0];
         string extra = extraHeaders == null ? "" : extraHeaders.ToString();
-        int options = allow + (KeepAlive ? 16 : 0) + (challenge ? 32 : 0);
+        int options = allow + (challenge ? 32 : 0);
         string error = Intrinsic.ReplyBytes(owner, connection, StatusCode, media, payload, extra, options);
         connection = null;
         owner = null;

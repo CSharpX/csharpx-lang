@@ -1,6 +1,6 @@
 # Find and run a native program
 
-These instructions target the 0.30 development CLI. Check `csxx --version`
+These instructions target the 0.34 development CLI. Check `csxx --version`
 and `csxx build --help` if you have an earlier [SDK](https://github.com/CSharpX/csharpx-lang/blob/main/docs/install.md).
 
 ## Start in a writable folder

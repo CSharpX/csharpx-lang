@@ -1,4 +1,4 @@
-# Scalar spans in CSharpX 0.32
+# Scalar spans and binary views
 
 Use `System.Span<T>` for writing and `System.ReadOnlySpan<T>` for reading.
 Both describe a range in an array or bounded stack buffer. A slice shares

@@ -1,10 +1,13 @@
 # Native performance measurements
 
 The [0.34 results](../benchmarks/workload-vector/throughput.md) include
-four complete million-row comparisons with optimized Rust. They show
-both a faster reader with reusable buffers and a regression in the fixed
-reader. See [task array reuse](gc-pause.md#measurements-in-034) for the
-separate pause and allocation-throughput experiment.
+four complete million-row comparisons with optimized Rust, followed by
+inline 1–9 digit [UTF-8 span decoding](utf8-parsing.md), guarded struct and
+reference [bounds-check elimination](bounds-checks.md), and block-level ASCII
+stream validation that bring both the `span` byte reader and single-threaded
+`text` line reader to parity with or ahead of `-O2` Rust. See
+[task array reuse](gc-pause.md#measurements-in-034) for the separate pause
+and allocation-throughput experiment.
 
 The [0.33 comparison](../benchmarks/workload-vector/multicore.md) checks
 eight workers under two partition policies. It includes an unchanged

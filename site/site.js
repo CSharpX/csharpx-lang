@@ -1,5 +1,29 @@
 "use strict";
 
+// Optional theme toggle with system fallback and zero external dependencies.
+const toggle = document.getElementById("theme-toggle");
+if (toggle) {
+    const root = document.documentElement;
+    const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+    const currentTheme = () => root.dataset.theme || (darkMedia.matches ? "dark" : "light");
+
+    function syncLabel() {
+        const next = currentTheme() === "dark" ? "light" : "dark";
+        toggle.setAttribute("aria-label", `Switch to ${next} theme`);
+        toggle.title = `Switch to ${next} theme`;
+    }
+
+    toggle.addEventListener("click", () => {
+        const next = currentTheme() === "dark" ? "light" : "dark";
+        root.dataset.theme = next;
+        try { localStorage.setItem("csxx-theme", next); } catch {}
+        syncLabel();
+    });
+    darkMedia.addEventListener?.("change", syncLabel);
+    syncLabel();
+    toggle.hidden = false;
+}
+
 // Leave every recipe visible when scripting is unavailable.
 const platform = navigator.userAgentData?.platform || navigator.platform;
 const preferred = /Win/i.test(platform) ? "windows" : /Linux/i.test(platform) ? "linux" : "macos";
@@ -16,7 +40,8 @@ for (const group of document.querySelectorAll(".switch:not([data-docs])")) {
     }
 
     buttons.forEach((button, i) => {
-        panels[i].querySelector("h3, h4").hidden = true;
+        const heading = panels[i].querySelector("h3, h4");
+        if (heading) heading.hidden = true;
         button.addEventListener("click", () => select(i));
     });
     select(Math.max(0, panels.findIndex(panel => panel.id === preferred)));
@@ -38,9 +63,11 @@ if (docs) {
 
 for (const pre of document.querySelectorAll("pre")) {
     const code = pre.querySelector("code");
+    if (!code) continue;
     const area = document.createElement("div");
     area.className = "copy-area";
     const button = document.createElement("button");
+    button.type = "button";
     button.textContent = "Copy";
     const title = pre.closest("article, .steps > div")?.querySelector("h2, h3, h4");
     button.setAttribute("aria-label", "Copy " + (title?.textContent || code.textContent.split("\n")[0]));
@@ -64,7 +91,7 @@ for (const pre of document.querySelectorAll("pre")) {
         timer = setTimeout(() => {
             button.textContent = "Copy";
             status.textContent = "";
-        }, 3000);
+        }, 2500);
     });
 }
 
@@ -78,7 +105,7 @@ for (const filters of document.querySelectorAll(".filters")) {
     }));
 
     function filter() {
-        const terms = input.value.toLowerCase().trim().split(/\s+/);
+        const terms = input.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
         let total = 0;
         for (const {node, text} of items) {
             const category = !select?.value || node.dataset.kind === select.value;
@@ -88,13 +115,15 @@ for (const filters of document.querySelectorAll(".filters")) {
         const limits = document.querySelector(".boundaries");
         if (limits) {
             limits.hidden = !limits.querySelector("tr[data-row]:not([hidden])");
-            limits.open = Boolean(select.value === "boundary" || input.value.trim());
-            document.querySelector(".scroll").hidden = !document.querySelector(".scroll tr[data-row]:not([hidden])");
+            limits.open = Boolean(select?.value === "boundary" || input.value.trim());
+            const scroll = document.querySelector(".scroll");
+            if (scroll) scroll.hidden = !scroll.querySelector("tr[data-row]:not([hidden])");
         }
-        count.textContent = total ? total + " of " + items.length : "No results. Try another term.";
+        count.textContent = total ? `${total} of ${items.length}` : "No results. Try another term.";
     }
 
     filters.hidden = false;
     filters.addEventListener("input", filter);
+    filters.addEventListener("change", filter);
     filter();
 }

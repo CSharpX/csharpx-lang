@@ -1,7 +1,7 @@
 # ConcurrentQueue<T>
 
 Use `System.Collections.Concurrent.ConcurrentQueue<T>` to share a FIFO queue
-between native workers. The 0.17 preview supports `byte`, `bool`, `int`,
+between native workers. The runtime supports `byte`, `bool`, `int`,
 `long`, `float`, `double`, enums and strings, including null strings.
 Array, task, struct and other class elements produce diagnostic `CSXX2027`.
 

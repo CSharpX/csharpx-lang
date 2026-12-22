@@ -1,4 +1,4 @@
-# Backend verification in 0.30 development
+# Backend verification and endurance testing
 
 CSharpX compiles these programs through LLVM and Clang to native executables.
 The tests use IPv4 loopback. InventoryApi and StoreApi use SQLite.

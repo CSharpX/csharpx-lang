@@ -1,4 +1,4 @@
-# Native C imports and layout checks in CSharpX 0.21
+# Native C imports and ABI layout checks
 
 [AbiProbe](../examples/AbiProbe/README.md) demonstrates two separate checks.
 The application calls linked C functions and checks their results. The

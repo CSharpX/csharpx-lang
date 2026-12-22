@@ -1,67 +1,74 @@
-        <section class="wrap hero" aria-labelledby="title">
-            <div>
-                $version
-                <h1 id="title">CSharp<span>X</span></h1>
-                <p>The familiarity of C#, <span>the control of a systems language.</span></p>
+        <section class="hero-section" aria-labelledby="title">
+            <div class="wrap hero-center">
+                <p class="hero-version">$version</p>
+                <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
+                <p class="hero-lead">CSharpX compiles a focused C# 14 subset straight through LLVM IR to standalone executables, with thread-local garbage collection, zero-copy spans, and optional Z3 and Lean 4 proofs.</p>
                 <div class="actions">
-                    <a href="download/" class="cta">Get CSharpX <span aria-hidden="true">→</span></a>
-                    <a href="start/">Run your first program</a>
+                    <a href="download/" class="cta">Download SDK</a>
+                    <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
+                    <a href="compatibility/" class="chevron-link">C# compatibility <span aria-hidden="true">›</span></a>
                 </div>
             </div>
-            <img src="compiler.svg" width="590" height="484" alt="CSharpX compiles .csxx source through LLVM IR to native code.">
-        </section>
 
-
-        <section class="pane" id="install" aria-labelledby="start">
-            <div class="wrap">
-                <div class="heading">
-                    <h2 id="start">Get started</h2>
-                    $platforms
-                </div>
-                <div class="steps">
-                    <div>
-                        <h3><span>01</span> Get the SDK</h3>
-                        $install
+            <div class="wrap stage-wrap" id="examples" aria-labelledby="samples">
+                <div class="code-stage">
+                    <div class="stage-toolbar">
+                        <span class="stage-filename" id="samples">Program.csxx</span>
+                        <div class="switch" role="group" aria-label="Choose a sample" hidden>
+                            <button type="button" aria-controls="linq">LINQ</button>
+                            <button type="button" aria-controls="records">Records</button>
+                            <button type="button" aria-controls="spans">UTF-8</button>
+                            <button type="button" aria-controls="tasks">Tasks</button>
+                            <button type="button" aria-controls="pointers">Pointers</button>
+                        </div>
                     </div>
-                    <div>
-                        <h3><span>02</span> Run your first program</h3>
-                        $quickstart
-                        <p>You should see <samp>$greeting</samp> Edit <code>HelloWorld/Program.csxx</code> to change the greeting.</p>
-                    </div>
-                </div>
-                <div class="downloads">
-                    <a href="download/">All platforms and requirements</a>
-                    <a href="start/">First run and troubleshooting</a>
-                    <a href="examples/">Example projects</a>
-                </div>
-            </div>
-        </section>
-
-        <section class="wrap examples" id="examples" aria-labelledby="samples">
-            <div>
-                <h2 id="samples">Three ways<br> to make <span>42</span></h2>
-                <p>Replace the contents of <code>HelloWorld/Program.csxx</code> with any sample. Run <code>csxx run HelloWorld</code> again.</p>
-                <div class="switch" role="group" aria-label="Choose a sample" hidden>
-                    <button aria-controls="linq">LINQ</button>
-                    <button aria-controls="tasks">Tasks</button>
-                    <button aria-controls="pointers">Pointers</button>
-                </div>
-            </div>
-            <div>
-                <article id="linq">
-                    <h3>LINQ</h3>
-                    <pre><code><b>using</b> System;
+                    <div class="stage-body">
+                        <article id="linq">
+                            <h3>LINQ</h3>
+                            <pre><code><b>using</b> System;
 <b>using</b> System.Linq;
 
 <b>int</b>[] values = [<i>7</i>, <i>12</i>, <i>3</i>, <i>30</i>];
 <b>var</b> even = values.Where(n =&gt; n % <i>2</i> == <i>0</i>);
 
 Console.WriteLine(even.Sum());</code></pre>
-                    <p>Filter an array with a lambda, then <a href="$source/docs/functions.md#linq-to-objects">sum the even numbers</a>.</p>
-                </article>
-                <article id="tasks">
-                    <h3>Tasks</h3>
-                    <pre><code><b>using</b> System;
+                            <p>Each sample prints <code>42</code>. Array filtering and checked <code>Sum()</code> fuse into <a href="$source/docs/functions.md#immediate-array-queries">a single pass without intermediate allocations</a>.</p>
+                        </article>
+                        <article id="records">
+                            <h3>Records</h3>
+                            <pre><code><b>using</b> System;
+
+<b>var</b> draft = <b>new</b> Parcel(<i>"north"</i>, <i>12</i>, <b>false</b>);
+<b>var</b> parcel = draft <b>with</b> { Express = <b>true</b> };
+<b>int</b> fee = parcel <b>switch</b>
+{
+    { Zone: <i>"north"</i>, Express: <b>true</b>, WeightKg: &gt; <i>10</i> } =&gt; <i>30</i> + parcel.WeightKg,
+    _ =&gt; <i>0</i>
+};
+Console.WriteLine(fee);
+
+<b>public</b> <b>record</b> Parcel(<b>string</b> Zone, <b>int</b> WeightKg, <b>bool</b> Express);</code></pre>
+                            <p>Each sample prints <code>42</code>. <a href="$source/docs/language.md#positional-record-classes">Positional records</a> support value equality, <code>with</code> copies, and nested property patterns.</p>
+                        </article>
+                        <article id="spans">
+                            <h3>UTF-8</h3>
+                            <pre><code><b>using</b> System;
+<b>using</b> System.Buffers.Text;
+
+<b>byte</b>[] utf8 = [<i>49</i>, <i>57</i>, <i>44</i>, <i>50</i>, <i>51</i>];
+ReadOnlySpan&lt;<b>byte</b>&gt; row = utf8;
+<b>int</b> sum = <i>0</i>;
+<b>if</b> (Utf8Parser.TryParse(row, <b>out</b> <b>int</b> a, <b>out</b> <b>int</b> used)
+    &amp;&amp; Utf8Parser.TryParse(row.Slice(used + <i>1</i>), <b>out</b> <b>int</b> b, <b>out</b> _))
+{
+    sum = a + b;
+}
+Console.WriteLine(sum);</code></pre>
+                            <p>Each sample prints <code>42</code>. <a href="$source/docs/utf8-parsing.md"><code>Utf8Parser.TryParse</code></a> reads ASCII digits in place without decoding strings.</p>
+                        </article>
+                        <article id="tasks">
+                            <h3>Tasks</h3>
+                            <pre><code><b>using</b> System;
 <b>using</b> System.Threading.Tasks;
 
 <b>var</b> a = Task.Run(() =&gt; <i>19</i>);
@@ -69,11 +76,11 @@ Console.WriteLine(even.Sum());</code></pre>
 <b>var</b> pair = <b>await</b> Task.WhenAll(a, b);
 
 Console.WriteLine(pair[<i>0</i>] + pair[<i>1</i>]);</code></pre>
-                    <p>Start two jobs and <a href="$source/docs/task-composition.md">await both results</a> in their original order.</p>
-                </article>
-                <article id="pointers">
-                    <h3>Pointers</h3>
-                    <pre><code><b>using</b> System;
+                            <p>Each sample prints <code>42</code>. Workers execute on isolated heaps and hand off results through <a href="$source/docs/task-composition.md"><code>Task.WhenAll</code></a>.</p>
+                        </article>
+                        <article id="pointers">
+                            <h3>Pointers</h3>
+                            <pre><code><b>using</b> System;
 
 <b>int</b> total = <i>7</i>;
 <b>unsafe</b>
@@ -82,31 +89,108 @@ Console.WriteLine(pair[<i>0</i>] + pair[<i>1</i>]);</code></pre>
     *slot += <i>35</i>;
 }
 Console.WriteLine(total);</code></pre>
-                    <p>Update a local integer through a <a href="$source/docs/language.md#storage-and-native-calls">scoped pointer</a>. The runtime still uses garbage collection.</p>
+                            <p>Each sample prints <code>42</code>. Scoped scalar pointers work inside <a href="$source/docs/language.md#storage-and-native-calls"><code>unsafe</code> blocks</a> alongside garbage-collected objects.</p>
+                        </article>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="band-gray" id="install" aria-labelledby="start">
+            <div class="wrap section-pad">
+                <div class="heading">
+                    <div>
+                        <h2 id="start">Start in two commands.</h2>
+                        <p class="section-sub">No .NET SDK, CLR, or virtual machine required. Just <code>csxx</code> and Clang.</p>
+                    </div>
+                    $platforms
+                </div>
+                <div class="steps">
+                    <div class="tile">
+                        <h3><span>1</span> Install the SDK</h3>
+                        $install
+                    </div>
+                    <div class="tile">
+                        <h3><span>2</span> Create and run</h3>
+                        $quickstart
+                        <p>Prints <samp>$greeting</samp> Add <code>--release</code> to compile a standalone <code>-O2</code> binary.</p>
+                    </div>
+                </div>
+                <div class="downloads">
+                    <a href="download/">All downloads and checksums <span aria-hidden="true">›</span></a>
+                    <a href="start/">First-run guide <span aria-hidden="true">›</span></a>
+                    <a href="examples/">Browse 21 runnable projects <span aria-hidden="true">›</span></a>
+                    <a href="contribute/">Build 0.34 from source <span aria-hidden="true">›</span></a>
+                </div>
+            </div>
+        </section>
+
+        <section class="wrap section-pad" aria-labelledby="arch-title">
+            <div class="section-header">
+                <h2 id="arch-title">Designed for native execution.</h2>
+                <p class="section-sub">Written in Rust, <code>csxx</code> lowers checked C# 14 source directly to LLVM IR and links a compact C runtime.</p>
+            </div>
+
+            <div class="bento-apple">
+                <article class="tile-wide">
+                    <div class="wide-copy">
+                        <h3>Ahead-of-time LLVM pipeline</h3>
+                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches unchanged AST and HIR trees by SHA-256 digest, and dead-strips unused runtime subsystems into 50–150 KiB executables on macOS, Linux, and Windows.</p>
+                        <a class="chevron-link" href="$source/docs/design.md">Compiler architecture <span aria-hidden="true">›</span></a>
+                    </div>
+                    <ol class="flow-steps" aria-label="Compilation stages">
+                        <li><span>01</span><strong>.csxx Source</strong><small>Tree-sitter &amp; generics</small></li>
+                        <li><span>02</span><strong>Typed HIR</strong><small>Bounds &amp; Z3 proofs</small></li>
+                        <li><span>03</span><strong>LLVM IR</strong><small>Coroutines &amp; SSA</small></li>
+                        <li><span>04</span><strong>Native Binary</strong><small>Clang -O2 link</small></li>
+                    </ol>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Thread-local garbage collection</h3>
+                    <p>Each native thread manages its own nonmoving mark-and-sweep heap. Running threads never pause for another thread’s root scan, and completed tasks transfer only their surviving result graph.</p>
+                    <a class="chevron-link" href="$source/docs/memory.md">Memory model <span aria-hidden="true">›</span></a>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Zero-copy spans and UTF-8</h3>
+                    <p>Eight scalar <code>Span&lt;T&gt;</code> types slice arrays and bounded <code>stackalloc</code> frames, paired with inline UTF-8 integer decoders, <code>BinaryPrimitives</code>, <code>IndexOfAnyInRange</code>, and <code>XxHash32</code>.</p>
+                    <a class="chevron-link" href="$source/docs/byte-views.md">Scalar spans <span aria-hidden="true">›</span></a>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Z3, Lean 4, and ELF verification</h3>
+                    <p>Annotate methods with <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code>. Prove contracts with Z3, replay certificates in Lean 4.24, and verify closed Linux x86-64 binaries.</p>
+                    <a class="chevron-link" href="$source/docs/proofs.md">Formal contracts <span aria-hidden="true">›</span></a>
+                </article>
+
+                <article class="tile-gray">
+                    <h3>Native services, SQL, and C ABI</h3>
+                    <p>Build HTTP/1.1 and OpenSSL 3 HTTPS services with SQLite WAL and async <code>libpq</code> PostgreSQL pools, or call C11 directly using <code>csxx emit-header</code> and <code>csxx abi</code> struct checks.</p>
+                    <a class="chevron-link" href="examples/#OrdersApi">Service examples <span aria-hidden="true">›</span></a>
                 </article>
             </div>
         </section>
 
-
-        <section class="pane">
-            <div class="wrap compare">
-                <h2>Native performance</h2>
+        <section class="band-gray">
+            <div class="wrap section-pad compare">
+                <h2>Measured performance.</h2>
                 $performance
-                <a href="benchmarks/">Workloads, raw samples and reproduction steps →</a>
+                <p class="compare-more"><a class="chevron-link" href="benchmarks/">Workloads, raw JSON data, and reproduction steps <span aria-hidden="true">›</span></a></p>
             </div>
         </section>
-        <section class="wrap docs" id="docs" aria-labelledby="learn">
+
+        <section class="wrap section-pad docs" id="docs" aria-labelledby="learn">
             <div>
-                <h2 id="learn">Explore CSharpX</h2>
-                <p>CSharpX supports a subset of C# 14 syntax. Its Rust compiler emits LLVM IR directly. Clang links a native executable with a small C runtime. No .NET SDK, CLR or IL is required.</p>
-                <p>The language and runtime are in alpha. Check the <a href="compatibility/">compatibility guide</a> before porting an application.</p>
+                <h2 id="learn">Documentation.</h2>
+                <p class="section-sub">CSharpX is an experimental alpha toolchain. Projects compile from source and cannot load CLR assemblies or NuGet binaries.</p>
+                <p>Review the <a href="compatibility/">316-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
             </div>
             <div class="guides">
-                <a href="docs/">Search the guides</a>
-                <a class="external" href="$source/docs/design.md">Compiler design</a>
-                <a class="external" href="$source/docs/memory.md">Memory management and GC</a>
-                <a class="external" href="$source/editors/vscode/README.md">VS Code and language server</a>
-                <a href="examples/#StoreApi">Build a local REST API with SQLite</a>
-                <a href="contribute/">Report a problem or contribute</a>
+                <a href="docs/"><span>Browse all 53 guides and CLI commands</span><span aria-hidden="true">›</span></a>
+                <a class="external" href="$source/docs/language.md"><span>CSharpX language guide</span></a>
+                <a class="external" href="$source/docs/proofs.md"><span>Proving contracts with Z3 and Lean 4</span></a>
+                <a class="external" href="$source/editors/vscode/README.md"><span>VS Code extension and LSP server</span></a>
+                <a href="releases/"><span>0.34 development and release history</span><span aria-hidden="true">›</span></a>
             </div>
         </section>

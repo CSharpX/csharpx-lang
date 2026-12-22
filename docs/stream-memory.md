@@ -1,4 +1,4 @@
-# Memory-backed stream transfers in CSharpX 0.22
+# Memory-backed asynchronous stream transfers
 
 Use a `Memory<byte>` when a byte range needs to outlive a call or stay in
 an async method across a suspension. Borrow its `Span` only for synchronous

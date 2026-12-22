@@ -3,8 +3,8 @@
 Run these commands from the repository root with Python 3.10+.
 
 ```sh
-python3 site/build.py --output target/site
-python3 site/check.py --compiler target/release/csxx
+python3 -B site/build.py --output target/site
+PYTHONPATH=tools python3 -B site/check.py --compiler target/release/csxx
 python3 -m http.server 8100 --bind 127.0.0.1 --directory target/site
 ```
 

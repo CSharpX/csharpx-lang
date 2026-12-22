@@ -1,6 +1,6 @@
 # CSharpX language and compiler design
 
-This document describes the 0.30 development build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md).
+This document describes the 0.34 development build and the decisions that guide its development. For build instructions and examples, see the [getting-started guide](../README.md) and the [documentation index](README.md).
 
 ## Goals and scope
 
@@ -20,7 +20,9 @@ flowchart TD
   C --> G["Infer and specialize generic types and methods"]
   G --> H["Resolve names and type-check"]
   H --> I["Typed HIR"]
-  I --> L["LLVM IR"]
+  I --> P1["Optimize split views, guarded bounds and small-call inlining"]
+  P1 -. "Optional: csxx prove / --prove" .-> V["Verify contracts with Z3, Lean 4, LLVM IR and closed ELF checks"]
+  P1 --> L["LLVM IR with call-graph attributes and inline fast paths"]
   L --> O["Optimize and generate machine code with Clang and LLVM"]
   R["Embedded runtime and optional C sources"] --> B
   O --> B["Link the native executable"]
@@ -29,8 +31,9 @@ flowchart TD
 1. The [project loader](../src/project.rs) reads a limited XML schema and sorts source paths for deterministic processing. Passing a single source file bypasses project discovery. Project files cannot execute scripts.
 2. The [parser](../src/parser.rs) uses the Rust bindings for [tree-sitter-c-sharp](https://github.com/tree-sitter/tree-sitter-c-sharp). It rejects missing tokens, error recovery nodes, invalid uses of reserved words and unsupported constructs. It builds an [abstract syntax tree](../src/ast.rs) with file, line and column information. Nesting deeper than 128 levels produces a diagnostic. For ambiguous expressions such as `(x) + y * z`, the parser can reparse the input in memory up to twice while preserving byte offsets. This keeps operator precedence intact when the grammar initially interprets a parenthesized identifier as a cast.
 3. [Semantic analysis](../src/sema.rs) works with [generic specialization](../src/generics.rs) to resolve method type arguments from checked expressions. It collects type and method signatures across all files before binding parameters, locals and calls. It checks entry points, visibility, override signatures, types, scope and return paths. The [definite assignment pass](../src/sema/flow.rs) intersects assigned slots at reachable control-flow joins. A normal call assigns its `out` arguments after the last argument has been evaluated. The [typed high-level intermediate representation (HIR)](../src/hir.rs) assigns function indices and local slots within each build. It represents widening conversions, assignments, side effects and control flow explicitly. `csxx check` stops here.
-4. The [code generator](../src/llvm.rs) emits [LLVM IR](https://llvm.org/docs/LangRef.html) directly. It allocates mutable locals in the entry block so LLVM can promote them to static single assignment (SSA) values. Branches and `phi` nodes implement short-circuit evaluation. Loop conditions, updates and exits use separate control-flow targets. `csxx emit-ir` prints the resulting text.
-5. The [build driver](../src/tools.rs) invokes [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) with `-x ir` for generated code and `-x c` for the [embedded runtime](../runtime/csxx.c) and any explicit native sources. It uses `-O0` by default and `-O2` for `--release`. When a Release project has no `NativeCompile` sources, macOS uses `-Wl,-dead_strip` and Linux uses `-ffunction-sections -fdata-sections -Wl,--gc-sections` to discard unreachable runtime code. Debug builds, Windows targets and projects with linked C sources keep their previous linker settings. The driver stages the executable in a temporary directory and replaces the previous binary only after linking succeeds. The generated `.ll` file is a build artifact. The executable runs independently of it.
+4. [HIR optimization and optional verification](../src/hir/bounds.rs) run before IR emission. The [split-view pass](../src/split_views.rs) rewrites non-escaping single-delimiter `Split` locals into borrowed byte-boundary tables. In Release builds without `--prove`, [bounds and inlining analysis](../src/hir/bounds.rs) identifies non-escaping helper and span-scanner calls and proves guarded vector, span, list, and dictionary accesses over scalar, struct, and reference elements ([0.32 codegen](codegen32.md), [0.33 codegen](codegen33.md)). When `csxx prove` or `--prove` is requested, the [verification subsystem](../src/proof/mod.rs) encodes annotated scalar methods for Z3 and optionally emits and checks Lean 4.24.0 certificates, LLVM IR call obligations, and closed Linux x86-64 ELF instruction sequences ([proof guide](proofs.md)).
+5. The [code generator](../src/llvm.rs) emits [LLVM IR](https://llvm.org/docs/LangRef.html) directly. It allocates mutable locals in the entry block so LLVM can promote them to static single assignment (SSA) values. Branches and `phi` nodes implement short-circuit evaluation. Loop conditions, updates and exits use separate control-flow targets. Call-graph effect summaries attach `nounwind`, `readonly` and parameter attributes where sound, and inline hot 1–9 digit UTF-8 integer parsers directly in IR. `csxx emit-ir` prints the resulting text.
+6. The [build driver](../src/tools.rs) invokes [Clang](https://clang.llvm.org/docs/CommandGuide/clang.html) with `-x ir` for generated code and `-x c` for the [embedded runtime](../runtime/csxx.c) and any explicit native sources. It uses `-O0` by default and `-O2` for `--release`. When a Release project has no `NativeCompile` sources, macOS uses `-Wl,-dead_strip` and Linux uses `-ffunction-sections -fdata-sections -Wl,--gc-sections` to discard unreachable runtime code. Debug builds, Windows targets and projects with linked C sources keep their previous linker settings. The driver stages the executable in a temporary directory and replaces the previous binary only after linking succeeds. The generated `.ll` file is a build artifact. The executable runs independently of it.
 
 An [incremental build](incremental-builds.md) can reuse unbound trees,
 typed methods, whole-program IR and compiled objects. Every command still
@@ -62,7 +65,7 @@ The [language guide](language.md) describes syntax, evaluation order, the standa
 | `int`, `long` | `i32`, `i64` | Signed arithmetic with explicit checks before integer division and remainder |
 | [`uint`, `ulong`](numerics.md) | `i32`, `i64` | Zero extension, unsigned comparisons, division, remainder and checked arithmetic intrinsics |
 | [Byte memory](byte-memory.md) | Ordinary inline struct | Traced byte array, start and count. No native address in the continuation. A transfer retains its backing array independently of the caller. |
-| [Byte views](byte-views.md) | `%csxx.span` | Traced array owner or null, 32-bit start and count, untraced 64-bit address. Slices share the stable address. Stack storage is confined to a synchronous frame. |
+| [Scalar spans](byte-views.md) | `%csxx.span` | Traced array owner or null, 32-bit element start and count, untraced 64-bit address across eight scalar types. Slices share the stable address. Stack storage is confined to a synchronous frame. |
 | `float`, `double` | `float`, `double` | No fast-math assumptions |
 | `string` | `ptr` | Object header, two 32-bit lengths and immutable UTF-8 bytes |
 | Arrays | `ptr` | Reference identity, checked indexing, zero-filled elements with target-dependent stride |
@@ -88,7 +91,7 @@ A [by-reference argument](../src/sema/references.rs) can point into an object or
 
 [Explicit exceptions](../src/llvm/exceptions.rs) use a thread-local pending object pointer. The compiler propagates the ability to throw through the call graph. Callers check this pointer after a potentially throwing call before using its result. A typed handler compares concrete class tags, saves the original object for rethrow and clears the pending pointer. Each `finally` block has a shared entry and resumes the appropriate continuation. A saved return value or exception stays reachable during cleanup. An exception escaping a worker is saved for its waiter. Unhandled exceptions on the main thread terminate at the native entry point. The [fault emitter](../src/llvm/faults.rs) routes selected [native faults](runtime-faults.md) through the same handlers. Native array operations signal failure with a null result so successful accesses skip the pending-pointer load. A caught fault can allocate even if the successful loop body would never allocate. The analysis marks those loops for collection.
 
-The initial allocation threshold is 1 MiB. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
+The initial allocation threshold is 1 MiB. Each subsequent threshold adds the larger of 1 MiB and the surviving byte count. Optional [per-heap pause feedback and task-transferred scalar array reuse](gc-pause.md) can adjust collection budgets or hand off single-owner byte and scalar buffers without copying when explicitly enabled. Set `CSXX_GC_STATS=1` to print counts and managed bytes to standard error at exit. These values exclude allocator overhead and other process memory. Set `CSXX_GC_STRESS=1` to request a collection after every allocation for testing. Collection still runs at safepoints. Long stretches without an allocating loop can retain memory.
 
 The entry wrapper converts host arguments to a CSharpX string array. Windows uses wide-character argument and file APIs and distinguishes console handles from redirected byte streams. Static C calls use the host ABI and a restricted set of numeric types. The internal layout and function numbering can change between builds. CSharpX source projects rebuild together.
 
@@ -197,13 +200,20 @@ use the normal native calling convention. The [language notes](functions.md) des
 
 The [routing library](routing.md) maps request paths to delegates using literal precedence. The [store service](../examples/StoreApi/README.md) uses [separate SQLite reader and writer tasks](latency.md). Conditional writes and conflict checks share a transaction. [OrdersApi](../examples/OrdersApi/README.md) combines [HTTPS](http-server.md#https), [bearer authentication](middleware.md) and a [PostgreSQL pool](postgres.md). PostgreSQL also supports asynchronous statements on a libpq socket loop. SQLite statements execute synchronously.
 
+## Formal verification
+
+The [contract verifier](../src/proof/mod.rs) checks scalar static methods annotated with `[Requires]`, `[Ensures]`, `[Invariant]`, and `[Decreases]`. Predicates are ordinary pure CSharpX boolean or integer methods in the same project. Verification generates SMT-LIB queries for Z3 to prove preconditions at direct call sites, loop invariants, termination measures, absence of division/shift faults, optional `--deny-overflow` arithmetic bounds, and postconditions ([contract proof guide](proofs.md)).
+
+When `--lean` is supplied, `csxx` emits standalone Lean 4.24.0 proof scripts and replays them with `-DwarningAsError=true`. Passing `--llvm` cross-checks the emitted textual LLVM IR for the verified call graph, and `--elf` on supported [closed programs](closed-programs.md) verifies the exact machine-code bytes of a Linux x86-64 ELF executable against its specification. Separate [Lean 4 runtime and library models](../formal/README.md) check invariants for byte search, packed 8-digit decimal prefixes, open-addressed dictionary probing, task publication, cancellation, heap transfer, adaptive GC thresholds, and the StoreApi batch commit protocol.
+
 ## Roadmap
 
-The 0.30 development build targets the [beta evaluation criteria](roadmap.md). The last column records work that remains open.
+The 0.34 development build targets the [beta evaluation criteria](roadmap.md). The last column records work that remains open.
 
 | Area | Available in development | Next steps |
 | --- | --- | --- |
-| Core language | Interpolation, checked arithmetic, unsigned integers, byte views and bounded stack buffers, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
+| Core language | Interpolation, checked arithmetic, unsigned integers, eight-type scalar spans and bounded stack buffers, `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, vectors, rectangular arrays, structs, enums, floats and doubles | More numeric types and compatibility cases |
+| Formal verification | Z3 method contracts (`csxx prove`, `--prove`), Lean 4.24.0 certificate replay, LLVM IR call checks, closed Linux x86-64 ELF proofs and Lean runtime models | Broader data-type support in contracts and mechanized HIR-to-IR lowering |
 | Objects | Positional record classes and structs, typed equality, single inheritance, abstract and virtual methods, constructors, auto-properties and generic interfaces | Interface inheritance, custom accessors and richer conversions |
 | Control flow | [Nested property patterns](language.md#property-patterns), [pattern bindings and positional records](language.md#pattern-variables-and-positional-records), switch, conditional access, explicit exceptions, typed runtime faults, `using`, `await using`, cleanup, `ref` and `out` arguments | More recoverable native errors, exception filters and stack traces |
 | I/O | Synchronous and asynchronous streams, asynchronous binary, text and line I/O with recoverable errors, arguments, standard streams, asynchronous HTTP with cancellation, persistent loopback connections and a routing library | Non-seekable streams, additional encodings and kernel completion APIs |

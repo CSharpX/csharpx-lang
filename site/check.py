@@ -189,7 +189,7 @@ def programs(folder, compiler, home):
     if not exe.exists():
         exe = exe.with_suffix(".exe")
     assert subprocess.check_output([exe], cwd=folder, text=True, timeout=10) == build.OUTPUT + "\n"
-    for sample in ("linq", "tasks", "pointers"):
+    for sample in ("linq", "records", "spans", "tasks", "pointers"):
         code = re.search(f'<article id="{sample}">.*?<pre><code>(.*?)</code>', home, re.S)[1]
         program.write_text(unescape(re.sub("<[^>]+>", "", code)) + "\n", encoding="utf-8")
         assert csxx("run", "HelloWorld") == "42\n"
@@ -198,7 +198,7 @@ def programs(folder, compiler, home):
         shutil.copytree(build.ROOT / "examples" / name, folder / name,
                         ignore=shutil.ignore_patterns("bin", "obj"))
         assert csxx("run", name, "--release") == output + "\n"
-    print(f"Verified HelloWorld, the standalone executable, three snippets and {len(build.SAMPLES)} SDK examples.")
+    print(f"Verified HelloWorld, the standalone executable, five snippets and {len(build.SAMPLES)} SDK examples.")
 
 
 def main():

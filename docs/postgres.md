@@ -1,4 +1,4 @@
-# PostgreSQL in CSharpX 0.28
+# Native PostgreSQL pools and async queries
 
 `System.Data.Postgres` is an optional CSharpX library for native programs.
 It uses [libpq](https://www.postgresql.org/docs/current/libpq.html) directly.

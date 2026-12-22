@@ -1,6 +1,6 @@
 # Asynchronous disposal
 
-The CSharpX 0.17 preview supports `await using` in top-level statements,
+CSharpX supports `await using` in top-level statements,
 static `async` methods and `Task.Run(async () => ...)` workers. Use a
 declaration to keep a resource until the end of its enclosing block. Use a
 parenthesized statement to close it sooner.

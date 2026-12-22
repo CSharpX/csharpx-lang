@@ -1,6 +1,6 @@
 # Asynchronous file operations
 
-The 0.17 preview implements whole-file text and binary operations in `System.IO.File`.
+CSharpX implements whole-file text and binary operations in `System.IO.File`.
 Each signature below also has an overload with a final
 `System.Threading.CancellationToken` argument.
 

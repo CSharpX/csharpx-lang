@@ -1,4 +1,4 @@
-# Byte memory and pools in CSharpX 0.22
+# Byte memory and buffer pools
 
 Use `Memory<byte>` to keep a range of an array in a field, return it from a
 helper or hold it across an `await`. Use `ReadOnlyMemory<byte>` to expose

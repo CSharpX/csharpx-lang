@@ -5,13 +5,26 @@
 [![CI](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/CSharpX/csharpx-lang/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website](https://csharpx.github.io/csharpx-lang/) · [Downloads](https://csharpx.github.io/csharpx-lang/download/) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Packages](docs/packages.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode) · [Contributing](docs/CONTRIBUTING.md)
+[Website](https://csharpx.github.io/csharpx-lang/) · [Downloads](https://csharpx.github.io/csharpx-lang/download/) · [Docs index](docs/README.md) · [Language guide](docs/language.md) · [C# compatibility](docs/compatibility.md) · [Formal proofs](docs/proofs.md) · [Compiler design](docs/design.md) · [Benchmarks](benchmarks/workload-vector/throughput.md) · [Roadmap](docs/roadmap.md) · [VS Code and LSP](editors/vscode/README.md) · [Contributing](docs/CONTRIBUTING.md)
 
-CSharpX is an experimental systems language with C# syntax. The Rust compiler, `csxx`, type-checks `.csxx` files and emits LLVM IR directly. Clang compiles and links a native executable with a small C runtime. The entire pipeline runs without .NET, CIL or a JIT.
+CSharpX is an experimental systems programming language with C# 14 syntax. Its Rust compiler, `csxx`, parses and type-checks `.csxx` source files, lowers them to a typed HIR, and emits textual LLVM IR directly. Clang compiles and links standalone native executables with a compact embedded C runtime — with **no .NET SDK, CLR, CIL, or JIT**.
+
+## Capabilities at a glance
+
+| Pillar | What CSharpX provides | Guides |
+| --- | --- | --- |
+| **Direct LLVM native pipeline** | Ahead-of-time compilation from `.csxx` to LLVM IR (`-O2` in Release) and standalone host binaries (`~50–150 KiB` stripped), plus content-addressed [incremental build caching](docs/incremental-builds.md) and DWARF line tables. | [Compiler design](docs/design.md) · [Codegen 0.32](docs/codegen32.md) · [Codegen 0.33](docs/codegen33.md) |
+| **Modern C# 14 subset** | Top-level programs, generic positional `record` classes and `record struct`s, `with` copies, nested property and positional patterns, constrained generic inference, closures, LINQ with single-pass array fusion, and `checked`/`unchecked` numerics. | [Language guide](docs/language.md) · [Compatibility](docs/compatibility.md) · [LINQ & delegates](docs/functions.md) |
+| **Zero-copy spans & parsing** | Scalar `Span<T>` and `ReadOnlySpan<T>` over arrays and bounded `stackalloc` frames, `Memory<byte>` and `MemoryPool<byte>.Shared`, inline UTF-8 integer `TryParse`, `BinaryPrimitives`, `IndexOfAnyInRange`, `XxHash32`, and guarded loop bounds-check elimination. | [Scalar spans](docs/byte-views.md) · [UTF-8 parsing](docs/utf8-parsing.md) · [Bounds checks](docs/bounds-checks.md) |
+| **Task-isolated GC & coroutines** | Private nonmoving mark-and-sweep heaps per thread with **no cross-thread stop-the-world root walk**, LLVM stackless `async`/`await` continuations, `Task.WhenAll`/`WhenAny`, `Channel<T>`, `BlockingCollection<T>`, `ConcurrentQueue<T>`, and `O(k log n)` timer cancellation. | [Memory & GC](docs/memory.md) · [Native tasks](docs/tasks.md) · [GC pause tuning](docs/gc-pause.md) |
+| **Formal verification** | Opt-in `[Requires]`, `[Ensures]`, `[Invariant]`, and `[Decreases]` contracts verified by Z3, replayable Lean 4.24.0 proof certificates, LLVM IR call checks, closed Linux x86-64 ELF binary proofs, and 260+ machine-checked runtime/compiler theorems. | [Contract proofs](docs/proofs.md) · [Closed ELF proofs](docs/closed-programs.md) · [Formal models](formal/README.md) |
+| **Native services & C ABI** | Native HTTP/1.1 and OpenSSL 3 HTTPS listeners, Keep-Alive budgets, JWT and rate-limit middleware, SQLite WAL and async `libpq` PostgreSQL pools, plus `[DllImport("__Internal")]`, `csxx emit-header`, and `csxx abi` host struct layout checks. | [HTTP & HTTPS](docs/http-server.md) · [SQLite](docs/sqlite.md) · [PostgreSQL](docs/postgres.md) · [Native ABI](docs/native-abi.md) |
+
+---
 
 ## Start in two commands
 
-Install the [0.29.1 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) once, then run these commands in a writable folder.
+Install the verified [0.29.1 preview](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) once (or [build 0.34 from source](#build-from-source)), then run these commands in a writable folder:
 
 ```sh
 csxx new HelloWorld
@@ -22,304 +35,7 @@ csxx run HelloWorld
 Hello, CSharpX!
 ```
 
-### macOS · Homebrew
-
-```sh
-brew install csharpx/tap/csharpx
-```
-
-The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silicon and Intel. Homebrew uses the Xcode Command Line Tools. Use the full name above for installation and reinstallation. If you prefer `brew install csharpx`, [set up the tap and check formula trust](https://github.com/CSharpX/homebrew-tap#readme) first.
-
-### Windows x64 · PowerShell
-
-Download the [installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1) in an empty directory. The `-WithLLVM` option installs a private LLVM-MinGW toolchain alongside the SDK.
-
-```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1 -OutFile install.ps1
-.\install.ps1 -WithLLVM
-```
-
-Developers with LLVM, the Visual Studio C++ Build Tools and Windows SDK can omit `-WithLLVM` in Developer PowerShell. The [WinGet manifests](packaging/) are for local validation. `CSharpX.SDK` has no public WinGet listing yet.
-
-### Ubuntu 24.04 x64 · Shell
-
-Run in an empty directory. The optional `--with-tools` flag asks `sudo apt-get` to install Clang, build tools, unzip, libcurl and SQLite development headers.
-
-```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh
-sh install.sh --with-tools
-export PATH="$HOME/.csharpx/bin:$PATH"
-```
-
-The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh) also works on macOS with `sh install.sh`. Both installers verify the ZIP checksum and test native linking. Rust and Cargo are only needed to build the compiler itself.
-
-### Downloads and setup
-
-[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/csharpx-0.29.1.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
-
-Run `csxx doctor` to check native linking. Projects need Clang 15+ with host headers and a linker. Formatting uses `clang-format`. To override either tool, set `CSXX_CLANG` or `CSXX_CLANG_FORMAT`. Run the examples below from a checkout or an extracted SDK. With Homebrew, copy the `examples` directory from `$(brew --prefix csharpx)/libexec` into a writable folder first.
-
-## Try 0.34 development
-
-[Build from source](#build-from-source) on `main` to try these changes.
-The public installers above stay on the verified 0.29.1 preview.
-
-```sh
-target/release/csxx run examples/ByteSearch --release
-target/release/csxx run examples/Utf8Fields --release
-target/release/csxx run examples/BatchTotals --release
-target/release/csxx run examples/ParcelDesk --release
-target/release/csxx build examples/ParcelDesk --release --print-path
-```
-
-The [eight-worker benchmark](benchmarks/workload-vector/throughput.md)
-compares reusable buffers and short-key lookup with optimized Rust.
-See [checked little-endian reads](docs/byte-views.md#reading-a-little-endian-word)
-and the [previous scheduling experiments](benchmarks/workload-vector/multicore.md).
-[Worker array reuse and pause feedback](docs/gc-pause.md) and
-[StoreApi queue draining](docs/latency.md#testing-queue-draining-in-034)
-are independent experiments. Both are disabled by default.
-The [formal checks](formal/README.md) cover specific invariants of these
-policies. Timing targets require measurements on the deployment host.
-
-[ByteSearch](examples/ByteSearch/README.md) scans a UTF-8 log record
-with `IndexOfAnyInRange` and hashes the borrowed route with `XxHash32`.
-The [request log benchmark](benchmarks/workload-vector/README.md) compares
-one reader and eight file partitions with optimized Rust. See the
-[compiler guide](docs/codegen32.md) for inlining and loop guards, and
-the [Lean models](formal/README.md) for byte searches and dictionary lookup.
-
-[Utf8Fields](examples/Utf8Fields/README.md) totals signed stock movements.
-It [parses UTF-8 bytes](docs/utf8-parsing.md) directly into a
-stack-allocated `Span<int>`. The sample prints a net change of 140.
-[Scalar spans](docs/byte-views.md) support eight element types. The
-compiler can [remove redundant checks](docs/bounds-checks.md) in
-counted loops.
-
-[BatchTotals](examples/BatchTotals/README.md) reads JSON Lines, transfers
-strings through a bounded blocking collection and matches positional
-records. It prints `1,595.50 kg, 1 rejected` using invariant `N2` formatting.
-The two programs listed as differences in the 0.29.1 comparison suite
-are now [positive test cases](tests/compatibility/README.md). These
-programs cover a small subset of the corresponding .NET APIs.
-
-[ParcelDesk](examples/ParcelDesk/README.md) uses nested property patterns
-to route parcels and send missing addresses to review. Follow the
-[first-run guide](docs/first-run.md) to launch the binary outside its
-project, or use `--json` for a machine-readable build result. The
-[roadmap](docs/roadmap.md) lists the remaining beta criteria.
-
-### Check a contract
-
-With Z3 on `PATH`, prove both methods in [VerifiedArithmetic](examples/VerifiedArithmetic/README.md).
-The counter loop uses an invariant and a decreasing measure. A failed
-contract blocks a build that requests `--prove`.
-
-```sh
-target/release/csxx prove examples/VerifiedArithmetic
-target/release/csxx build examples/VerifiedArithmetic --release --prove
-```
-
-The [proof guide](docs/proofs.md) covers counterexamples, Lean replay and
-LLVM checks across direct calls. For [VerifiedDispatch](examples/VerifiedDispatch/README.md),
-check all six methods and the exact bytes of a Linux x86-64 executable
-with Z3, Lean 4.24.0 and Clang.
-
-```sh
-target/release/csxx build examples/VerifiedDispatch --release --prove --elf --deny-overflow --timeout-ms 60000 --emit dispatch-proof
-```
-
-The [closed program](docs/closed-programs.md) returns 42. Its image proof
-is restricted to an exit-only instruction sequence. The separate
-[runtime models](formal/README.md) cover task publication, cancellation,
-heap transfer and the StoreApi commit protocol. The complete compiler,
-runtime and operating system remain outside these proofs.
-
-## Reproduce the preview from source
-
-The 0.29.1 preview includes [monotonic timing](docs/tasks.md#measure-elapsed-time)
-and [adaptive SQLite grouping](docs/latency.md#adaptive-grouping-in-029).
-The Windows comparison measures write P99 and P99.9 against the 0.28
-application on the same host. A [fixed-rate insert test](benchmarks/store-arrivals/README.md)
-includes client queueing, counts dropped requests and checks every
-acknowledged row against SQLite after shutdown. Use
-[`--database-dir` and write budgets](docs/latency.md#validate-the-data-volume)
-to test the intended deployment volume.
-See the [deployment check](docs/service-operations.md#verify-a-read-only-deployment)
-for the six-request HTTPS stock example.
-
-To reproduce the published SDK, check out `v0.29.1-alpha.1` in a clean
-clone. Follow [build from source](#build-from-source) and run the
-commands below from the repository root.
-
-```sh
-cargo build --release --locked
-target/release/csxx build examples/RewardPoints --release
-CSXX_BUILD_TRACE=1 target/release/csxx run examples/RewardPoints --release -- 199 -100 2000
-target/release/csxx run examples/LeasedCopy --release
-target/release/csxx run examples/PacketEditor --release
-target/release/csxx test examples/PacketEditor
-target/release/csxx emit-header examples/AbiProbe
-target/release/csxx abi examples/AbiProbe --struct Packet
-target/release/csxx run examples/AbiProbe --release
-```
-
-Try [OrdersApi](examples/OrdersApi/README.md) with native [PostgreSQL](docs/postgres.md),
-[HTTPS](docs/http-server.md#https) and [JWT permissions](docs/middleware.md#signed-tokens-and-permissions).
-The [operator guide](docs/service-operations.md) covers asynchronous transactions,
-rate limits, TLS rotation, metrics and graceful shutdown.
-With PostgreSQL server tools and OpenSSL 3 installed, run an isolated test
-using a temporary cluster, generated credentials and concurrent clients.
-
-```sh
-python3 -B tools/verify_orders_api.py --compiler target/release/csxx
-python3 -B tools/verify_orders_service.py --compiler target/release/csxx
-```
-
-See the [endurance test](docs/backend-stability.md#ordersapi-endurance)
-and [StoreApi latency measurements](docs/latency.md).
-
-Try the native [stock reservation service](examples/InventoryApi/README.md).
-Start it with a fresh database and run the client in a second terminal.
-
-```sh
-target/release/csxx run examples/InventoryApi --release -- stock.db 8091
-```
-
-```sh
-target/release/csxx run examples/InventoryClient --release -- 8091 7 3
-target/release/csxx run examples/InventoryClient --release -- 8091 7 3
-target/release/csxx run examples/InventoryClient --release -- 8091
-```
-
-Both writes use key 7. The last command prints `{"available":61}`.
-Stop the loopback service with Ctrl+C. See [backend stability](docs/backend-stability.md)
-for contention, crash recovery and [sustained HTTP and SQLite tests](benchmarks/backend-soak/README.md).
-[StoreApi](examples/StoreApi/README.md) now reuses task-owned SQLite
-reader and writer connections and groups queued writes. See [paired measurements](docs/performance.md#sqlite-writer-reuse-in-026)
-for median and tail latency. [GC diagnostics](docs/gc-profile.md) include an
-optional shared budget for cached small objects across heaps.
-The SDK and examples remain alpha software.
-
-The `run` command for RewardPoints reuses its first build. Trace events on
-stderr show which phases ran and which results came from the cache. Use
-`--no-cache` to force a fresh compile. See [incremental builds and linking](docs/incremental-builds.md),
-[clean-build comparisons](benchmarks/incremental-build/README.md) and
-[editor responsiveness](editors/vscode/README.md).
-
-[RewardPoints](examples/RewardPoints/README.md) prints `Reward points = 42`.
-It infers a generic element type from a list-returning lambda and totals
-eligible payments in one pass. Integer `Sum` now throws `OverflowException`
-on the first overflowing addition. See [query semantics](docs/functions.md#filtering-projection-and-integer-totals)
-and the [array query measurements](benchmarks/linq-pipeline/README.md).
-
-For a local REST service with four handlers and Keep-Alive, start
-[CapacityApi](examples/CapacityApi/README.md). In another terminal try
-the JSON endpoint and request a clean shutdown.
-
-```sh
-target/release/csxx run examples/CapacityApi --release -- 8090 4 1
-```
-
-```sh
-curl -H 'Content-Type: application/json' -d '[40,2]' http://127.0.0.1:8090/sum
-curl -d '' http://127.0.0.1:8090/stop
-```
-
-The first response is `{"count":2,"sum":42}`. The example returns HTTP 503
-for excess work. See [listener budgets](docs/http-server.md#buffer-budgets),
-[request timing](docs/listener-profile.md) and
-[scheduled arrivals](docs/listener-capacity.md) and the
-[0.22 and 0.23 loopback measurements](benchmarks/results/listener-0.23/README.md).
-
-[LeasedCopy](examples/LeasedCopy/README.md) copies and verifies 131,073 bytes
-with one pooled buffer. Pass `-- input.bin output.bin` after `--release` to
-try a file. Choose a new destination. [Byte memory](docs/byte-memory.md)
-can live across awaits. [Asynchronous stream transfers](docs/stream-memory.md)
-hold their buffers through completion, including cancellation. The
-[copy benchmark](benchmarks/io_copy.py) checks each output against its input.
-
-[PacketEditor](examples/PacketEditor/README.md) writes and validates a sensor
-frame in one `stackalloc` buffer. It uses [`Span<byte>` and `ReadOnlySpan<byte>`](docs/byte-views.md)
-to move overlapping bytes in both directions. The compiler diagnoses escaping
-stack views and keeps the synchronous work before `await` in a separate frame.
-
-[AbiProbe](examples/AbiProbe/README.md) shows how to include a generated
-[C header](docs/native-abi.md), exercise scalar calls and compare a numeric
-record's size, alignment and field offsets between C and LLVM.
-
-[FrameInspector](examples/FrameInspector/README.md) reads a PNG header,
-verifies its CRC32 and checks a 64-bit buffer size. It uses
-[`uint`, `ulong` and checked arithmetic](docs/numerics.md) with an
-[array-backed `ReadOnlySpan<byte>`](docs/byte-views.md). The
-[ByteViews example](examples/ByteViews/Program.csxx) shows how a slice
-reflects later writes to the original array. The [PNG benchmark](benchmarks/README.md)
-compares two compiler builds on the same validated headers.
-
-## Work with records
-
-[StockLedger](examples/StockLedger/README.md) uses [positional record classes](docs/language.md#positional-record-classes)
-for dictionary keys and a [readonly record struct](docs/language.md#positional-record-structs)
-for totals. It updates inventory balances with `with` copies. Run the examples from the SDK directory with
-`csxx` on PATH or use the compiler built from source.
-
-```sh
-csxx run examples/StockLedger --release -- --json 5
-```
-
-```json
-{"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}
-```
-
-[InvoiceJournal](examples/InvoiceJournal/README.md) groups nested invoice
-records by account ID across a rename. It uses a delegating constructor,
-a readonly field, custom equality and a JSON channel.
-
-```sh
-csxx run examples/InvoiceJournal --release
-```
-
-[RecordStress](examples/RecordStress/README.md) sends batches of generic
-records through a bounded channel as JSON. Four producers share the channel.
-A single reader checks the sequence for each store and recomputes every total.
-
-```sh
-csxx run examples/RecordStress --release -- 4
-```
-
-```text
-Verified 1024 orders, 32 keys, 1536 net units, 302592 cents.
-```
-
-## What's in the preview
-
-The **0.29.1 preview** adds generic positional records, typed equality,
-[nested JSON](docs/json.md#positional-records) and queue storage reuse.
-It keeps [asynchronous PostgreSQL](docs/postgres.md),
-cancellable pool waits and [HTTPS service controls](docs/service-operations.md).
-[OrdersApi](examples/OrdersApi/README.md) demonstrates scoped JWT permissions,
-rate limiting, TLS rotation, metrics and graceful shutdown. Use test data.
-[Windows latency measurements](docs/latency.md) still show variability.
-
-[Release CI](https://github.com/CSharpX/csharpx-lang/actions/runs/50317819442)
-verified the four native SDK builds. The [308 Roslyn cases](https://csharpx.github.io/csharpx-lang/compatibility/)
-cover 170 matching programs, 136 shared rejections and 2 known differences.
-
-The [memory guide](docs/memory.md) explains the default tracing collector, scoped scalar pointers and native interoperability. Hybrid and Freestanding are design targets.
-
-Use `csxx doctor --json` for a machine-readable environment report. [Managed heap profiles](docs/gc-profile.md) show task allocations, transfers and collection pauses. The [log benchmark](docs/log-performance.md) compares the original application with and without compiler optimization and two buffered implementations.
-
-The 0.19 alpha introduced [persistent HTTP connections](docs/http-server.md#persistent-connections), a [routing library](docs/routing.md), [native SQLite](docs/sqlite.md) and more [generic inference](docs/generic-inference.md). [StoreApi](examples/StoreApi/README.md) serves concurrent requests with revision checks and durable storage. [NotesClient](examples/NotesClient/README.md) demonstrates conflicting edits and verifies the winning revision.
-
-The 0.18 alpha introduced [asynchronous HTTP serving](docs/http-server.md#asynchronous-requests), [channels](docs/channels.md) and [generic inference](docs/generic-inference.md) for more collection expressions, lambdas and method groups. [ConcurrentApi](examples/ConcurrentApi/README.md) uses asynchronous accepts and a bounded event channel to serve JSON requests while other clients wait for events.
-
-The 0.17 alpha introduced [asynchronous stream transfers](docs/streams.md#asynchronous-transfers), [`await using`](docs/async-disposal.md), `File.Open` with `FileMode` and [bounded producer and consumer queues](docs/bounded-queue.md). Try [AsyncCopy](examples/AsyncCopy/README.md) to copy a file without overwriting an existing destination.
-
-The native library includes [unsigned bytes](docs/byte.md), [binary streams and deterministic disposal](docs/streams.md), a [thread-safe FIFO queue](docs/concurrent-queue.md) and a [native HTTP listener](docs/http-server.md) with 16 active slots by default and a configurable limit of 1,024. Try [FileHash](examples/FileHash/README.md) to checksum large files with a reusable 64 KiB buffer.
-
-Use [`Task.WhenAll` and `Task.WhenAny`](docs/task-composition.md), [asynchronous text and line I/O](docs/file-async.md) and the [native scheduler](docs/performance.md) to process files concurrently. A [native soak test](docs/soak.md) exercises task groups, file operations, GC, cancellation and recovery under load.
-
-The preview also supports [constrained generic inference and dispatch](docs/generic-inference.md), [cross-thread closures and atomic updates](docs/tasks.md#worker-closures), [asynchronous HTTP with cancellation](docs/http-async.md) and [LINQ joins, hash grouping and multi-key sorting](docs/functions.md). Try [Probe](examples/Probe/README.md) to run concurrent GETs and summarize their status codes. A pending [`await`](docs/tasks.md#what-can-suspend) releases its worker through native LLVM continuations. The supported C# 14 subset, runtime ABI and SDK are experimental.
+You can also run a single `.csxx` file directly without creating a project file:
 
 ```csharp
 using System;
@@ -333,143 +49,200 @@ foreach (double x in samples)
 Console.WriteLine($"Distance: {Math.Sqrt(sum)}");
 ```
 
-Save this as `Distance.csxx` and run `csxx run Distance.csxx`. It prints `Distance: 5`.
+Save this as `Distance.csxx` and run `csxx run Distance.csxx` to print `Distance: 5`.
 
-## Try a persistent REST API
-
-In the first terminal, start the server in a writable directory with a fresh database.
+### macOS · Homebrew
 
 ```sh
-csxx run examples/StoreApi --release -- notes.db 8090
+brew install csharpx/tap/csharpx
 ```
 
-In a second terminal, create a note and submit eight edits against revision one.
+The [CSharpX tap](https://github.com/CSharpX/homebrew-tap) supports Apple Silicon and Intel macOS with the Xcode Command Line Tools. Use the full formula name above for installation and upgrades. If you prefer `brew install csharpx`, [configure the tap and review formula trust](https://github.com/CSharpX/homebrew-tap#readme) first.
+
+### Windows x64 · PowerShell
+
+Download the [PowerShell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1) in an empty directory. Passing `-WithLLVM` installs a private LLVM-MinGW toolchain alongside the SDK:
+
+```powershell
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.ps1 -OutFile install.ps1
+.\install.ps1 -WithLLVM
+```
+
+Developers who already have LLVM, Visual Studio C++ Build Tools, and the Windows SDK can omit `-WithLLVM` inside Developer PowerShell. The [WinGet manifests](packaging/) are provided for local validation; `CSharpX.SDK` does not have a public WinGet listing yet.
+
+### Ubuntu 24.04 x64 · Shell
+
+Run in an empty directory. The optional `--with-tools` flag invokes `sudo apt-get` to install Clang, build tools, `unzip`, `libcurl`, and SQLite development headers:
 
 ```sh
-csxx run examples/NotesClient --release -- 8090
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh
+sh install.sh --with-tools
+export PATH="$HOME/.csharpx/bin:$PATH"
 ```
 
-One edit commits and the other seven receive HTTP 409. Restart the server with the same file and read the note again. Use the printed ID if the database already contained notes.
+The [shell installer](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/install.sh) also runs on macOS with `sh install.sh`. Both installers verify the SDK archive SHA-256 digest and test native linking. Rust and Cargo are only needed when building the `csxx` compiler from source.
+
+### Downloads and host prerequisites
+
+[Website](https://csharpx.github.io/csharpx-lang/) · [Prebuilt SDKs](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.29.1-alpha.1) · [VS Code extension](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/csharpx-0.29.1.vsix) · [Checksums](https://github.com/CSharpX/csharpx-lang/releases/download/v0.29.1-alpha.1/SHA256SUMS) · [Offline install, PATH and removal](docs/install.md)
+
+Run `csxx doctor` (or `csxx doctor --json`) to verify native compilation and linking. Native builds require Clang 15+ with system headers and a host linker; `csxx fmt` uses `clang-format` (configurable via `CSXX_CLANG` and `CSXX_CLANG_FORMAT`). Run the examples below from a repository checkout or an extracted SDK copy. With Homebrew, copy `$(brew --prefix csharpx)/libexec/examples` into a writable directory first.
+
+---
+
+## What's new in 0.30–0.34 development
+
+[Build from source](#build-from-source) on `main` to try the `0.34` development compiler and SDK. Public one-line installers above remain pinned to the verified `0.29.1` release until the next tagged release passes every host gate.
+
+### Zero-copy spans, UTF-8 parsing, and Rust-parity throughput
+
+- **Scalar spans and binary primitives**: [`Span<T>` and `ReadOnlySpan<T>`](docs/byte-views.md) support eight scalar element types (`byte`, `bool`, `int`, `uint`, `long`, `ulong`, `float`, `double`), bounded `stackalloc`, [`IndexOfAnyInRange`, `XxHash32.HashToUInt32`](docs/byte-views.md#searching-and-parsing-byte-spans), and [`BinaryPrimitives.ReadUInt64LittleEndian`](docs/byte-views.md#reading-a-little-endian-word).
+- **Direct UTF-8 integer decoding**: [`Utf8Parser.TryParse` and span `T.Parse` / `T.TryParse`](docs/utf8-parsing.md) decode ASCII decimal fields directly from borrowed byte slices, combining an inline 1–9 digit LLVM fast path with an 8-byte SWAR prefix check on private buffers.
+- **Compiler & text I/O optimizations**: Guarded vector/span/struct [bounds-check elimination](docs/bounds-checks.md), [small-helper and span-scanner inlining](docs/codegen32.md), [call-graph attribute refinement](docs/codegen33.md), non-escaping `Split` view reuse, and word-at-a-time ASCII validation in single-threaded stream readers bring million-row [serial and 8-worker log aggregation](benchmarks/workload-vector/throughput.md) to parity with `-O2` Rust.
 
 ```sh
-csxx run examples/NotesClient --release -- 8090 1
-curl -sS http://127.0.0.1:8090/health
+target/release/csxx run examples/ByteSearch --release
+target/release/csxx run examples/Utf8Fields --release
+target/release/csxx run examples/BatchTotals --release
+target/release/csxx run examples/ParcelDesk --release
+target/release/csxx build examples/ParcelDesk --release --print-path
 ```
 
-[StoreApi](examples/StoreApi/README.md) uses GET, POST, PUT and DELETE, a bounded set of asynchronous request handlers, HTTP/1.1 Keep-Alive and SQLite WAL. The service is a local preview. SQLite calls occupy workers, writes serialize and the server has no TLS, authentication or public binding. Use non-sensitive test data.
+- [ByteSearch](examples/ByteSearch/README.md) locates control delimiters in a UTF-8 log record via `IndexOfAnyInRange` and hashes the borrowed route slice with `XxHash32`.
+- [Utf8Fields](examples/Utf8Fields/README.md) parses signed CSV stock movements directly into `stackalloc int[16]` without intermediate strings and prints a net delta of `140`.
+- [BatchTotals](examples/BatchTotals/README.md) streams JSON Lines through a bounded `BlockingCollection<string>`, matches positional records, and formats totals with invariant `N2` (`1,595.50 kg, 1 rejected`).
+- [ParcelDesk](examples/ParcelDesk/README.md) routes shipments with nested property patterns and flags incomplete addresses for review. Follow the [first-run guide](docs/first-run.md) to launch compiled binaries outside their project folder or inspect `--json` build metadata.
 
-## Run the concurrent JSON service
+### Formal contracts and machine-checked proofs (`csxx prove`)
 
-Start the server from a checkout or SDK directory.
+With Z3 on `PATH`, `csxx prove` checks `[Requires]`, `[Ensures]`, `[Invariant]`, and `[Decreases]` attributes across all inputs in the supported scalar subset. Passing `--prove` to `csxx build` gates native code generation on every contract succeeding:
 
 ```sh
-csxx run examples/ConcurrentApi --release -- 8090
+target/release/csxx prove examples/VerifiedArithmetic
+target/release/csxx build examples/VerifiedArithmetic --release --prove
 ```
 
-Create and retrieve a report from another terminal, then read the queued event.
+Add `--lean` and `--llvm` to export and replay independent Lean 4.24.0 proof certificates alongside LLVM IR call checks, or add `--elf` on [VerifiedDispatch](examples/VerifiedDispatch/README.md) to verify all six methods and the exact instruction bytes of a closed Linux x86-64 ELF binary:
 
 ```sh
-curl -sS -H 'Content-Type: application/json' -d '[7,-2,12]' http://127.0.0.1:8090/reports
-curl -sS http://127.0.0.1:8090/reports/1
-curl -sS -X POST http://127.0.0.1:8090/events/next -d ''
+target/release/csxx build examples/VerifiedDispatch --release --prove --elf --deny-overflow --timeout-ms 60000 --emit dispatch-proof
 ```
 
-The first request creates a summary with ID 1 and sum 17. An empty event queue waits for up to two seconds while other requests can proceed. The [example](examples/ConcurrentApi/README.md) uses eight slots by default, keeps 128 reports in memory and listens on IPv4 loopback only. Stop it with Ctrl+C. It has no authentication, TLS or persistent storage.
+See the [contract proof guide](docs/proofs.md), [closed-program ELF proofs](docs/closed-programs.md), and the [260+ Lean 4 theorems](formal/README.md) modeling byte search, packed decimal prefixes, open-addressed dictionary probing, task publication, cancellation, heap transfer, GC pause bounds, and the StoreApi durable commit batch protocol.
 
-## Try a sequential JSON service
+### Records, Roslyn compatibility, and runtime tuning
 
-Run `csxx run examples/Api --release -- 8090 2`. In a second terminal, send two requests.
+- **Positional records & pattern matching**: Generic positional `record` classes and `readonly record struct`s support `with` expressions, delegating constructors, fields, custom value equality, deconstruction, and [nested JSON serialization](docs/json.md#positional-records).
+- **Differential Roslyn corpus**: The [316-case compatibility suite](tests/compatibility/README.md) checks matching runtime output and shared compiler rejections against Roslyn; see the [compatibility matrix](docs/compatibility.md) for exact C# 14 subset boundaries.
+- **Runtime & service experiments**: [Per-heap GC pause feedback and worker array reuse](docs/gc-pause.md) and [StoreApi writer queue draining](docs/latency.md#testing-queue-draining-in-034) are opt-in policies backed by [Lean invariants](formal/README.md) and paired [arrival benchmarks](benchmarks/store-arrivals/README.md).
+
+---
+
+## Tour of example projects
+
+Every directory under [`examples/`](examples/) is a self-contained `.csxxproj` verified in CI. Run them with `csxx` on `PATH` or `target/release/csxx` from the repository root.
+
+### Records, pattern matching, LINQ, and CLI apps
+
+- **[StockLedger](examples/StockLedger/README.md)** — Uses [positional record classes](docs/language.md#positional-record-classes) as dictionary keys and a [`readonly record struct`](docs/language.md#positional-record-structs) for balances updated via `with`:
+  ```sh
+  csxx run examples/StockLedger --release -- --json 5
+  ```
+  Prints `{"Sku":"M8","Accepted":true,"OnHand":17,"Reserved":7,"Available":10}`.
+- **[InvoiceJournal](examples/InvoiceJournal/README.md)** — Streams nested invoice records over a JSON channel with constructor delegation and custom account-ID equality (`csxx run examples/InvoiceJournal --release`).
+- **[RecordStress](examples/RecordStress/README.md)** — Four producer tasks push generic record batches as JSON over a bounded channel to a single verifying consumer (`csxx run examples/RecordStress --release -- 4`).
+- **[RewardPoints](examples/RewardPoints/README.md)** — Infers generic sequence elements from a list-returning lambda and fuses array filtering, projection, and checked `Sum` into a single zero-allocation pass (`csxx run examples/RewardPoints --release`).
+- **[Taskbook](examples/Taskbook/README.md)** — Interactive and command-line task manager persisting state to `tasks.taskbook`, complete with search, archiving, webhook sync, and unit tests (`csxx test examples/Taskbook`).
+
+### Spans, pooled memory, and C interoperability
 
 ```sh
-csxx run examples/Http -- http://127.0.0.1:8090/health
-csxx run examples/Http -- http://127.0.0.1:8090/sum "[40,2]"
+csxx run examples/LeasedCopy --release
+csxx run examples/PacketEditor --release
+csxx test examples/PacketEditor
+csxx run examples/FrameInspector --release
+csxx emit-header examples/AbiProbe
+csxx abi examples/AbiProbe --struct Packet
+csxx run examples/AbiProbe --release
 ```
 
-The second response contains `{"count":2,"sum":42}`. The server stops after the second request. It accepts one connection at a time on IPv4 loopback. See the [protocol limits](docs/http-server.md#protocol-boundaries).
+- **[LeasedCopy](examples/LeasedCopy/README.md)** — Copies and verifies 131,073 bytes through one `MemoryPool<byte>.Shared` rental held safely across `await` ([byte memory](docs/byte-memory.md), [stream lifetime rules](docs/stream-memory.md)).
+- **[PacketEditor](examples/PacketEditor/README.md)** — Builds and strips a framed binary packet in-place inside a `stackalloc` buffer using overlap-safe `Span<byte>.CopyTo`.
+- **[FrameInspector](examples/FrameInspector/README.md)** & **[ByteViews](examples/ByteViews/Program.csxx)** — Validate PNG headers, CRC32 checksums, and 64-bit RGBA16 buffer requirements using [`uint`, `ulong`, and `checked` arithmetic](docs/numerics.md).
+- **[AbiProbe](examples/AbiProbe/README.md)** & **[Native](examples/Native)** — Generate a C11 header with `csxx emit-header`, verify struct size, alignment, and field offsets between Clang and LLVM with `csxx abi`, and link native C functions directly into the binary ([native ABI guide](docs/native-abi.md)).
 
-## Run a real CLI
+### Native HTTP/HTTPS services and SQLite / PostgreSQL storage
 
-From the repository or extracted SDK root, run `csxx run examples/Taskbook`. The app creates `tasks.taskbook` in the working directory on the first successful edit. Try these commands at the prompt.
+- **[OrdersApi](examples/OrdersApi/README.md)** — Production-style native HTTPS service with asynchronous [PostgreSQL](docs/postgres.md) connection pooling, [TLS rotation](docs/http-server.md#https), [scoped JWT permissions](docs/middleware.md#signed-tokens-and-permissions), fixed-window rate limits, JSON metrics, and graceful drain ([operator guide](docs/service-operations.md)). With local PostgreSQL tools and OpenSSL 3 installed, run the isolated end-to-end cluster verifiers:
+  ```sh
+  python3 -B tools/verify_orders_api.py --compiler target/release/csxx
+  python3 -B tools/verify_orders_service.py --compiler target/release/csxx
+  ```
+- **[StoreApi](examples/StoreApi/README.md)** & **[NotesClient](examples/NotesClient/README.md)** — Concurrent HTTP/1.1 Keep-Alive CRUD service backed by [SQLite WAL](docs/sqlite.md) with task-owned reader/writer connections, grouped commits, and optimistic revision checks:
+  ```sh
+  csxx run examples/StoreApi --release -- notes.db 8090
+  ```
+  In a second terminal, race eight concurrent edits against revision 1 (one commits, seven receive HTTP 409) and inspect health:
+  ```sh
+  csxx run examples/NotesClient --release -- 8090
+  curl -sS http://127.0.0.1:8090/health
+  ```
+- **[InventoryApi](examples/InventoryApi/README.md)** & **[InventoryClient](examples/InventoryClient/README.md)** — Idempotent SQLite stock reservation service tested against contention and crash recovery ([backend stability](docs/backend-stability.md)):
+  ```sh
+  csxx run examples/InventoryApi --release -- stock.db 8091
+  ```
+  ```sh
+  csxx run examples/InventoryClient --release -- 8091 7 3
+  csxx run examples/InventoryClient --release -- 8091
+  ```
+- **[CapacityApi](examples/CapacityApi/README.md)** — Bounded loopback REST listener demonstrating [buffer budgets](docs/http-server.md#buffer-budgets), [per-request timing](docs/listener-profile.md), and immediate HTTP 503 overload shedding:
+  ```sh
+  csxx run examples/CapacityApi --release -- 8090 4 1
+  ```
+  ```sh
+  curl -H 'Content-Type: application/json' -d '[40,2]' http://127.0.0.1:8090/sum
+  curl -d '' http://127.0.0.1:8090/stop
+  ```
+- **[ConcurrentApi](examples/ConcurrentApi/README.md)** & **[Api](examples/Api)** — In-memory asynchronous JSON report aggregation paired with a bounded event channel (`ConcurrentApi`) and a minimal sequential HTTP listener (`Api`). Loopback HTTP examples use disposable local data without TLS or authentication unless noted.
 
-```text
-add Write release notes
-add Review the build
-done 1
-stats
-quit
-```
-
-Run `csxx run examples/Taskbook -- list` to read the tasks in a new process. Build once with `csxx build examples/Taskbook --release` to run `examples/Taskbook/bin/Release/taskbook` directly. See the [command guide](examples/Taskbook/README.md) for search, archive, restore and webhook delivery.
-
-## Try the examples
-
-Run these commands in the extracted SDK or the repository root with `csxx` on `PATH`.
+### Concurrency, async I/O, and core language samples
 
 ```sh
 csxx run examples/Hello
 csxx run examples/Json
 csxx run examples/Async --release
-csxx run examples/ResilientBatch --release
-csxx run examples/BatchReport --release
-csxx run examples/FileHash --release
-csxx run examples/AsyncCopy --release
+csxx run examples/Continuations --release
 csxx run examples/Channels --release
 csxx run examples/BoundedQueue --release
 csxx run examples/WorkQueue --release
+csxx run examples/AsyncCopy --release
+csxx run examples/FileHash --release
+csxx run examples/BatchReport --release
+csxx run examples/ResilientBatch --release
 csxx run examples/PairedRequests --release
-csxx run examples/Continuations --release
 csxx run examples/Analytics --release
-csxx test examples/Taskbook
-csxx build examples/Http --release
 csxx run examples/Payments --release
 csxx test examples/Payments
 csxx run examples/Collections -- tea "iced coffee" tea milk
 csxx test examples/Collections
 csxx run examples/Objects --release
 csxx test examples/Objects/Store
-csxx run examples/Measure -- report.txt
 csxx test examples/Measure/Geometry
 csxx run examples/Catalog
 csxx run examples/Memory
-csxx run examples/Native
 csxx run examples/Primes --release
 ```
 
-- [Json](examples/Json/Program.csxx) reads a task list, checks each completion flag and serializes a report. Pass `-- tasks.json` to supply your own data or `-- --report` to read a one-line JSON report from standard input.
-- [Async](examples/Async/Program.csxx) starts two tasks to parse stock changes and returns a combined total of 18. Use `-- first.json second.json` to process two files.
-- [AsyncCopy](examples/AsyncCopy/README.md) verifies an in-memory binary sample or copies a source file to a new path. Pass `-- source.bin destination.bin` to use files.
-- [Channels](examples/Channels/README.md) transfers 1,000 values with asynchronous backpressure through an eight-slot channel.
-- [BoundedQueue](examples/BoundedQueue/README.md) coordinates producers and consumers with a capacity limit and checks their sum.
-- [FileHash](examples/FileHash/README.md) computes Adler-32 checksums. Pass one or more file paths after `--`.
-- [WorkQueue](examples/WorkQueue/README.md) distributes order lines to four workers and totals accepted orders.
-- [PairedRequests](examples/PairedRequests/README.md) opens two HTTP requests on loopback and replies to the second first.
-- [BatchReport](examples/BatchReport/README.md) races concurrent file reads against a shared timer, skips invalid measurements and prints a JSON summary.
-- [ResilientBatch](examples/ResilientBatch/README.md) skips malformed and out-of-range readings, keeps diagnostics in input order and reports a total of 42.
-- [Analytics](examples/Analytics/Program.csxx) processes a JSON array of request timings. Its two queries print totals of 155 ms and 100 ms with the default data. Try `-- '[1,40,39,50]'` for custom input.
-- [Probe](examples/Probe/README.md) groups a recorded batch offline or checks up to 32 HTTP endpoints concurrently. Run `csxx run examples/Probe --release` to try the offline example.
-- [Continuations](examples/Continuations/Program.csxx) awaits two calculations and prints `done 42`. Set `CSXX_WORKERS=1` to try it on one worker.
-- [Http](examples/Http/Program.csxx) sends a GET when passed a URL. Supply a second argument containing JSON for a POST. The program prints the status and response text.
-- [Payments](examples/Payments) starts a wallet with 50 credits and tries three payments. The middle payment throws a `PaymentException`. The program catches it, reports the balance in `finally` and processes the last payment. It collects 17 credits and ends with 31 after two fees. Try changing the amounts in [Program.csxx](examples/Payments/Program.csxx).
-- [Collections](examples/Collections) counts orders with `List<string>` and `Dictionary<string, int>`. The command above prints `tea = 2`, `iced coffee = 1`, `milk = 1` and `Total = 4`. In VS Code, try Signature Help on either `Report.Print` call.
-- [Objects](examples/Objects) updates one counter through two references. The count goes from `3` to `5` to `8`. An `IDescription[]` holds a heading and the counter. Use Go to Definition on `line.Describe()` for the interface and on `box.Value.Describe()` for the implementation.
-- [Measure](examples/Measure) reads two coordinates. Enter `3` and `4` on separate lines to see `Distance from origin: 5`. It writes the result to a new UTF-8 file if a path is supplied. The [Geometry library](examples/Measure/Geometry) includes two tests.
-- [Catalog](examples/Catalog) imports `Demo.Collections`, stores inventory in an array of `Entry<string, int>` and prints a total of `8`. Try Go to Definition on `item.Value` to jump into the library.
-- [Memory](examples/Memory) swaps two array elements with `Swap<int>` and updates a local through a pointer. It prints `42`.
-- [Native](examples/Native) calls a C function linked into the executable. It prints `6`.
-- [Primes](examples/Primes) counts primes up to one million. It prints `78498`.
+Key highlights among these standalone programs:
+- **Async & scheduling**: [Async](examples/Async/Program.csxx) and [Continuations](examples/Continuations/Program.csxx) (`CSXX_WORKERS=1` runs stackless continuations on a single worker), [Channels](examples/Channels/README.md) (8-slot async backpressure), [BoundedQueue](examples/BoundedQueue/README.md) and [WorkQueue](examples/WorkQueue/README.md) (multi-worker producer/consumer pipelines), [BatchReport](examples/BatchReport/README.md) and [ResilientBatch](examples/ResilientBatch/README.md) (`Task.WhenAll`/`WhenAny` timeouts and ordered diagnostics), [PairedRequests](examples/PairedRequests/README.md) and [Probe](examples/Probe/README.md) ([async HTTP](docs/http-async.md) with cancellation).
+- **Files & streams**: [AsyncCopy](examples/AsyncCopy/README.md) ([`await using`](docs/async-disposal.md) and non-overwriting async stream transfers), [FileHash](examples/FileHash/README.md) (64 KiB buffered Adler-32 checksums), [Measure](examples/Measure) ([UTF-8 file output](docs/file-async.md) and library tests).
+- **Core types & memory**: [Json](examples/Json/Program.csxx) and [Analytics](examples/Analytics/Program.csxx) ([two-pass native UTF-8 JSON](docs/json.md) and LINQ queries), [Payments](examples/Payments) (custom exceptions and `finally` cleanup), [Collections](examples/Collections) (`List<T>` and `Dictionary<TKey, TValue>`), [Objects](examples/Objects) (inheritance and interface dispatch), [Catalog](examples/Catalog) (generic multi-project library), [Memory](examples/Memory) (`Swap<int>` and scoped `unsafe` pointers), and [Primes](examples/Primes) (prime sieve benchmark up to 1,000,000 printing `78498`).
 
-## Share a library
+---
 
-```sh
-csxx pack examples/Catalog/Collections --version 1.0.0 --output packages
-csxx new Inventory
-csxx add packages/Demo.Collections.1.0.0.csxxpkg --project Inventory
-csxx symbols Inventory
-```
+## Projects, packages, and CLI reference
 
-The CLI records the exact version, source and SHA-256 in the project file. Build offline from the verified cache. Run `csxx restore Inventory` to fetch missing packages. The [package guide](docs/packages.md) also covers HTTPS downloads with an explicit digest.
-
-## Create a project
+Create applications and multi-project libraries with `.csxxproj` manifests, or package source libraries into SHA-256-pinned `.csxxpkg` archives for offline reproducible builds:
 
 ```sh
 csxx new App
@@ -477,32 +250,46 @@ csxx new --lib MathKit
 csxx add MathKit/MathKit.csxxproj --project App
 csxx test MathKit
 csxx check App
-csxx run App
 csxx build App --release
 ```
 
-Open `App/Program.csxx` and replace its contents with `System.Console.WriteLine(MathKitLibrary.Add(19, 23));`. Run `csxx run App` again to print `42`. See the [project format and test conventions](docs/language.md#projects-and-tests) for details.
+```sh
+csxx pack examples/Catalog/Collections --version 1.0.0 --output packages
+csxx new Inventory
+csxx add packages/Demo.Collections.1.0.0.csxxpkg --project Inventory
+csxx restore Inventory
+csxx symbols Inventory
+```
+
+See [project conventions and native tests](docs/language.md#projects-and-tests) and the [source package guide](docs/packages.md) for HTTPS package pins and digest verification.
+
+### CLI commands
 
 | Command | Result |
 | --- | --- |
 | `csxx new [--lib] <directory>` | Create a console application or source library |
-| `csxx add <reference> [--project path] [--sha256 hash]` | Reference a local project or pin a source package |
-| `csxx pack [path] --version x.y.z [--output dir]` | Package an independent source library |
-| `csxx restore [path]` | Fetch missing packages and verify all pins |
-| `csxx symbols [path]` | List declarations and source positions as JSON |
-| `csxx check [path]` | Check syntax and types without Clang |
-| `csxx emit-ir [path]` | Print LLVM IR without debug metadata |
-| `csxx build [path] [--release]` | Build a native executable, retaining the IR. Add `--print-path` or `--json` to report the result in 0.30 |
-| `csxx run [path] [--release] [-- args...]` | Compile, run and propagate the exit status |
-| `csxx test [path] [--release]` | Build and execute the project's native tests |
-| `csxx fmt [path] [--check]` | Format the project's own sources or check formatting |
-| `csxx doctor` | Check tool versions, native compilation and linking |
+| `csxx add <reference> [--project path] [--sha256 hash]` | Reference a local project or pin a `.csxxpkg` source package |
+| `csxx pack [path] --version x.y.z [--output dir]` | Package an independent source library with deterministic metadata |
+| `csxx restore [path]` | Fetch missing packages into the local cache and verify SHA-256 pins |
+| `csxx symbols [path]` | Emit declarations and source locations as JSON for tooling |
+| `csxx check [path]` | Parse and type-check sources without invoking Clang |
+| `csxx prove [path] [--lean] [--whole] [--deny-overflow]` | Verify method contracts with Z3 and optional Lean 4 proof replay |
+| `csxx emit-ir [path]` | Print optimized-ready textual LLVM IR without debug metadata |
+| `csxx emit-header [path]` | Generate C11 prototypes for `[DllImport("__Internal")]` declarations |
+| `csxx abi [path] --struct <Name>` | Compare a struct's size, alignment, and field offsets between C and LLVM |
+| `csxx build [path] [--release] [--prove] [--print-path] [--json]` | Compile and link a native executable while retaining generated `.ll` IR |
+| `csxx run [path] [--release] [-- args...]` | Build (reusing the incremental cache), execute, and forward the exit status |
+| `csxx test [path] [--release]` | Build and run native test methods declared in the project |
+| `csxx fmt [path] [--check]` | Format project `.csxx` sources with `clang-format` or check formatting |
+| `csxx doctor [--json]` | Verify host compiler versions, headers, and native linking |
 
-A path can be a single `.csxx` file, a `.csxxproj` file or a directory with one project. Omitting the path selects the current directory. The default build writes `bin/Debug/App` and `obj/Debug/App.ll`. Optimized builds use `Release` and `-O2`. Windows executables end in `.exe`.
+A `path` argument accepts a single `.csxx` file, a `.csxxproj` file, or a directory containing one project (defaulting to the current directory). Debug builds emit `bin/Debug/<App>` and `obj/Debug/<App>.ll` (`-O0` with DWARF line info on Unix); `--release` emits `bin/Release/<App>` with Clang `-O2` and dead-code stripping. Set `CSXX_BUILD_TRACE=1` to inspect [incremental cache](docs/incremental-builds.md) hits on stderr, or pass `--no-cache` for a clean compile.
+
+---
 
 ## Build from source
 
-Install current stable Rust with Cargo and the host tools listed above.
+Install current stable Rust with Cargo alongside Clang 15+ and your platform linker (plus `libcurl` and `libsqlite3` development headers on Linux):
 
 ```sh
 git clone https://github.com/CSharpX/csharpx-lang.git
@@ -513,18 +300,17 @@ csxx doctor
 csxx run examples/Hello
 ```
 
-In PowerShell, use `$env:PATH = "$PWD\target\release;$env:PATH"` for the PATH step. For a persistent local installation, run `cargo install --path . --locked`.
+In PowerShell, update `PATH` with `$env:PATH = "$PWD\target\release;$env:PATH"`. For a persistent local binary in `~/.cargo/bin`, run `cargo install --path . --locked`.
 
-See [Contributing](docs/CONTRIBUTING.md) for tests, [source debugging](docs/CONTRIBUTING.md#debug-a-csharpx-program), benchmarks and packaging. The [editor guide](editors/vscode/README.md) covers VSIX installation, project diagnostics, completion and the standalone language server.
+- **Documentation handbook**: Browse [`docs/README.md`](docs/README.md) for all 53 engineering guides organized by topic.
+- **Editor & Language Server**: See [`editors/vscode/README.md`](editors/vscode/README.md) to package the VSIX extension or launch the zero-dependency Node.js stdio LSP server in other editors.
+- **Benchmarks & diagnostics**: See [native performance](docs/performance.md), [request log comparisons](docs/log-performance.md), [GC heap profiling](docs/gc-profile.md), and [soak testing](docs/soak.md).
+- **Contributing**: See [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) for test suites, [LLDB/GDB source debugging](docs/CONTRIBUTING.md#debug-a-csharpx-program), formal verification checks, and SDK packaging.
 
 ## License
 
-The [Rattle proof components](formal/third_party/rattle/README.md) retain
-their Apache-2.0 license and upstream notices.
-
-The [eight-digit parser](runtime/third_party/rust/README.md) adapts Rust's
-standard library under its [MIT license](runtime/third_party/rust/LICENSE-MIT).
-The [XXH32 implementation](runtime/third_party/xxhash/README.md) adapts
-xxHash under its [BSD 2-Clause license](runtime/third_party/xxhash/LICENSE).
+- The [Rattle proof components](formal/third_party/rattle/README.md) retain their Apache-2.0 license and upstream notices.
+- The [eight-digit decimal parser](runtime/third_party/rust/README.md) adapts Rust's standard library under its [MIT license](runtime/third_party/rust/LICENSE-MIT).
+- The [XXH32 implementation](runtime/third_party/xxhash/README.md) adapts xxHash under its [BSD 2-Clause license](runtime/third_party/xxhash/LICENSE).
 
 [MIT](LICENSE) © 2026 CSharpX contributors. Dependencies retain their respective licenses.

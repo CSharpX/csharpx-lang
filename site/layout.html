@@ -6,25 +6,58 @@
     <title>$title</title>
     <meta name="description" content="$description">
     <link rel="icon" href="${base}mark.svg" type="image/svg+xml">
+    <script>
+        try {
+            const t = localStorage.getItem("csxx-theme");
+            if (t === "dark" || t === "light") document.documentElement.dataset.theme = t;
+        } catch {}
+    </script>
     <link rel="stylesheet" href="${base}style.css">
     <script src="${base}site.js" defer></script>
 </head>
 <body id="top">
     <a class="skip" href="#main">Skip to content</a>
-    <header class="wrap">
-        <a class="brand" href="$base"><img alt="" src="${base}mark.svg" width="30" height="27"> CSharpX</a>
-        <nav aria-label="Main">$nav</nav>
+    <header class="global-nav">
+        <div class="wrap nav-inner">
+            <a class="brand" href="$base"><img alt="" src="${base}mark.svg" width="22" height="22"> CSharpX</a>
+            <nav aria-label="Main">$nav</nav>
+            <button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme" hidden>
+                <svg class="icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M5.28 5.28l1.42 1.42M17.3 17.3l1.42 1.42M2.5 12h2M19.5 12h2M5.28 18.72l1.42-1.42M17.3 6.7l1.42-1.42"/></svg>
+                <svg class="icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z"/></svg>
+            </button>
+        </div>
     </header>
     <main id="main">
 $body
     </main>
-    <footer class="wrap">
-        <a class="brand" href="$base"><img alt="" src="${base}mark.svg" width="26" height="23"> CSharpX</a>
-        <a href="${base}compatibility/">Compatibility</a>
-        <a href="${base}releases/">Releases</a>
-        <a href="https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE">MIT License</a>
-        <a href="${base}contribute/">Contribute</a>
-        <a href="https://github.com/CSharpX/csharpx-lang/issues">Issues</a>
+    <footer class="global-footer">
+        <div class="wrap">
+            <div class="footer-columns">
+                <div>
+                    <h3>Toolchain</h3>
+                    <a href="${base}download/">Download</a>
+                    <a href="${base}start/">Get Started</a>
+                    <a href="${base}releases/">Release Notes</a>
+                    <a href="${base}benchmarks/">Benchmarks</a>
+                </div>
+                <div>
+                    <h3>Language</h3>
+                    <a href="${base}docs/">Documentation</a>
+                    <a href="${base}compatibility/">C# Compatibility</a>
+                    <a href="${base}examples/">Examples</a>
+                </div>
+                <div>
+                    <h3>Community</h3>
+                    <a href="${base}contribute/">Contribute</a>
+                    <a class="external" href="https://github.com/CSharpX/csharpx-lang">GitHub</a>
+                    <a class="external" href="https://github.com/CSharpX/csharpx-lang/issues">Issues</a>
+                </div>
+            </div>
+            <div class="footer-legal">
+                <span>Copyright © 2026 CSharpX contributors. Released under the <a href="https://github.com/CSharpX/csharpx-lang/blob/main/LICENSE">MIT License</a>.</span>
+                <span>Experimental native compiler · Not affiliated with Microsoft or .NET.</span>
+            </div>
+        </div>
     </footer>
 </body>
 </html>

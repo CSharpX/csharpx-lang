@@ -1,6 +1,6 @@
 # Checking a closed program and its Linux image
 
-The 0.30 development compiler has two stricter [proof modes](proofs.md).
+The development compiler has two stricter [proof modes](proofs.md).
 A closed program here means a parameterless scalar entry, direct calls and
 no external inputs or effects other than the process result. The strongest
 mode checks the **exact bytes of one Linux x86-64 executable**. These

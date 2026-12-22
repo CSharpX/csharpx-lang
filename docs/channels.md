@@ -1,6 +1,6 @@
 # Asynchronous channels
 
-The 0.18 preview of `System.Threading.Channels` transfers values between
+`System.Threading.Channels` transfers values between
 workers. A suspended operation registers a native waiter. The scheduler
 resumes it when a peer, completion or cancellation makes progress possible.
 A single compute worker can run both sides of a bounded pipeline.

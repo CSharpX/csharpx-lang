@@ -32,8 +32,72 @@ HOSTS = {
     "Ubuntu 24.04 · x64": "x86_64-unknown-linux-gnu",
     "Windows · x64": "x86_64-pc-windows-msvc",
 }
-NAV = {"download": "Download", "start": "Start", "docs": "Docs", "examples": "Examples",
-       "benchmarks": "Benchmarks"}
+NAV = {
+    "download": "Download",
+    "start": "Get Started",
+    "docs": "Docs",
+    "examples": "Examples",
+    "compatibility": "Compatibility",
+    "benchmarks": "Benchmarks",
+    "releases": "Releases",
+}
+
+DOC_LABELS = {
+    "getting-started": "Getting started & CLI",
+    "language": "Language & compatibility",
+    "spans-abi": "Spans, memory & C ABI",
+    "concurrency": "Tasks & async I/O",
+    "services-db": "HTTP, TLS & databases",
+    "verification": "Formal verification",
+    "compiler-gc": "Compiler & GC internals",
+    "benchmarks-ops": "Benchmarks & operations",
+}
+
+DOC_KINDS = {
+    "docs/install.md": "getting-started",
+    "docs/first-run.md": "getting-started",
+    "docs/packages.md": "getting-started",
+    "docs/incremental-builds.md": "getting-started",
+    "editors/vscode/README.md": "getting-started",
+    "docs/language.md": "language",
+    "docs/compatibility.md": "language",
+    "docs/enums.md": "language",
+    "docs/generic-inference.md": "language",
+    "docs/functions.md": "language",
+    "docs/json.md": "language",
+    "docs/runtime-faults.md": "language",
+    "docs/byte-views.md": "spans-abi",
+    "docs/utf8-parsing.md": "spans-abi",
+    "docs/byte-memory.md": "spans-abi",
+    "docs/stream-memory.md": "spans-abi",
+    "docs/byte.md": "spans-abi",
+    "docs/numerics.md": "spans-abi",
+    "docs/memory.md": "spans-abi",
+    "docs/native-abi.md": "spans-abi",
+    "docs/tasks.md": "concurrency",
+    "docs/task-composition.md": "concurrency",
+    "docs/channels.md": "concurrency",
+    "docs/concurrent-queue.md": "concurrency",
+    "docs/bounded-queue.md": "concurrency",
+    "docs/streams.md": "concurrency",
+    "docs/file-async.md": "concurrency",
+    "docs/async-disposal.md": "concurrency",
+    "docs/http-async.md": "concurrency",
+    "docs/http-server.md": "services-db",
+    "docs/routing.md": "services-db",
+    "docs/middleware.md": "services-db",
+    "docs/service-operations.md": "services-db",
+    "docs/sqlite.md": "services-db",
+    "docs/postgres.md": "services-db",
+    "docs/proofs.md": "verification",
+    "docs/closed-programs.md": "verification",
+    "docs/design.md": "compiler-gc",
+    "docs/bounds-checks.md": "compiler-gc",
+    "docs/codegen32.md": "compiler-gc",
+    "docs/codegen33.md": "compiler-gc",
+    "docs/gc-profile.md": "compiler-gc",
+    "docs/gc-pause.md": "compiler-gc",
+}
 
 
 def read(path):
@@ -116,26 +180,27 @@ class Preview:
 
 def installation(preview):
     if not preview.published:
-        return "", (f'<p>Preview downloads are unavailable for this build. '
-                    f'{link("./contribute/", "Build from source")} with Rust and Clang.</p>')
+        return "", (f'<p>Prebuilt archives are not attached to this development build. '
+                    f'{link("./contribute/", "Compile from source")} with Rust and Clang, or view '
+                    f'{link(REPO + "/releases", "tagged releases on GitHub")}.</p>')
     public = f"{REPO}/releases/download/v{packages.public_version()}"
     buttons, panels = [], []
     for name, label, os in (("macos", "macOS", "macOS"), ("linux", "Linux", "Ubuntu"),
                             ("windows", "Windows", "Windows")):
-        buttons.append(f'<button aria-controls="{name}">{label}</button>')
+        buttons.append(f'<button type="button" aria-controls="{name}">{label}</button>')
         recipe = ""
         script = "install.ps1" if name == "windows" else "install.sh"
         if not preview.has(os):
             recipe = "<p>No SDK is available for this platform.</p>"
         elif name == "macos" and preview.homebrew:
-            recipe = code(snippet("brew install csharpx/")) + "<p>Use Homebrew with Xcode Command Line Tools.</p>"
+            recipe = code(snippet("brew install csharpx/")) + "<p>Requires Xcode Command Line Tools.</p>"
         elif {script, "SHA256SUMS"} <= preview.assets.keys():
             if name == "windows":
                 command = snippet("Invoke-WebRequest")
-                hint = "Use PowerShell on Windows x64. This adds a private LLVM-MinGW toolchain."
+                hint = "Run in PowerShell on Windows x64. Adds a local LLVM-MinGW toolchain."
             else:
                 command = snippet("curl -fsSLO ")
-                hint = "On Ubuntu 24.04 x64, --with-tools uses sudo to install native dependencies."
+                hint = "On Ubuntu 24.04 x64, --with-tools installs Clang and native headers with sudo."
                 if name == "macos":
                     command = command.replace(" --with-tools", "")
                     hint = "Install Xcode Command Line Tools first."
@@ -144,9 +209,9 @@ def installation(preview):
             # The source tree still targets the previous public release.
             # Use the script whose digest was checked against this manifest.
             command = command.replace(public, DOWNLOAD)
-            recipe = code(command) + f'<p>{hint} Use an empty folder. {link(DOWNLOAD + "/" + script, "Download installer for review")}</p>'
+            recipe = code(command) + f'<p>{hint} Run in an empty folder. {link(DOWNLOAD + "/" + script, "Inspect script")}</p>'
         else:
-            recipe = '<p>Use the matching ZIP on the <a href="./download/">downloads page</a>.</p>'
+            recipe = '<p>Download the matching archive on the <a href="./download/">downloads page</a>.</p>'
         panels.append(f'<article id="{name}"><h4>{label}</h4>{recipe}</article>')
     return ('<div class="switch" role="group" aria-label="Choose a platform" hidden>'
             + "".join(buttons) + "</div>", "".join(panels))
@@ -154,8 +219,8 @@ def installation(preview):
 
 def home(preview, summary):
     platforms, install = installation(preview)
-    version = (f'<a class="version external" href="{RELEASE}">{TAG}</a>' if preview.published
-               else f'<span class="version">{TAG} · development</span>')
+    version = (f'<a class="version external" href="{RELEASE}">CSharpX {TAG}</a>' if preview.published
+               else f'<span class="version">CSharpX {TAG} · Development</span>')
     return template("index.html", version=version, source=preview.source, platforms=platforms,
                     install=install, quickstart=code(HELLO), greeting=h(OUTPUT), performance=summary)
 
@@ -172,59 +237,73 @@ def downloads(preview):
     for label, name in names.items():
         if name in assets:
             item = assets[name]
-            details = (f'{link(DOWNLOAD + "/" + name, name)}'
+            details = (f'<p>{link(DOWNLOAD + "/" + name, name)}</p>'
                        f'<p>{item["size"]:,} bytes</p><details><summary>SHA-256</summary>'
                        f'<code>{item["sha256"]}</code></details>')
         elif label in HOSTS:
-            details = "<p>No verified archive available.</p>"
+            details = "<p>No verified archive in this snapshot.</p>"
         else:
             continue
-        cards.append(f"<article><h3>{label}</h3>{details}</article>")
-    return f"""<p>{preview.provenance()}</p>
-        <p>For automatic setup, use the <a href="../#install">platform selector</a>.
-        Manual ZIPs require Clang 15+, system headers and a linker. Extract once, add the SDK’s
-        <code>bin</code> directory to PATH and follow the <a href="../start/">first run guide</a>.</p>
+        cards.append(f'<article><h3>{h(label)}</h3>{details}</article>')
+    return f"""<p class="provenance">{preview.provenance()}</p>
+        <p>For automated setup, use the <a href="../#install">platform selector</a>.
+        Manual ZIP archives require Clang 15+, system headers, and a host linker. Extract the archive,
+        add its <code>bin</code> folder to <code>PATH</code>, and continue with <a href="../start/">Get Started</a>.</p>
         <section class="cards">{"".join(cards)}</section>
-        <h2>Native requirements</h2>
-        <p>Use Xcode Command Line Tools on macOS. On Ubuntu, install <code>clang build-essential</code>,
-        plus <code>libcurl4-openssl-dev</code> for HTTP clients and <code>libsqlite3-dev</code> for SQLite.
-        On Windows use LLVM and Visual Studio C++ Build Tools with the Windows SDK in a developer shell,
-        or choose the PowerShell installer’s private toolchain when available.</p>
-        <h2>Check your download</h2>
-        <p>Compare the archive’s SHA-256 with the checksum list using <code>shasum -a 256</code> on macOS,
-        <code>sha256sum</code> on Linux or <code>Get-FileHash</code> on Windows. A matching checksum
-        can detect damage. This preview has no independent publisher signature.</p>
-        <p>{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")} ·
+        <h2>Host requirements</h2>
+        <p>macOS uses the Xcode Command Line Tools. On Ubuntu 24.04, install <code>clang build-essential</code>,
+        along with <code>libcurl4-openssl-dev</code> for HTTP clients and <code>libsqlite3-dev</code> for SQLite.
+        On Windows x64, use LLVM and Visual Studio C++ Build Tools with the Windows SDK in Developer PowerShell,
+        or run the PowerShell installer with <code>-WithLLVM</code>.</p>
+        <h2>Verify checksums</h2>
+        <p>Check your downloaded archive against <code>SHA256SUMS</code> with <code>shasum -a 256</code> on macOS,
+        <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. Preview builds do not carry a separate publisher code signature.</p>
+        <p class="downloads">{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")}
+        {link("../contribute/", "Build 0.34 from source")}
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
 def start(preview):
-    return f"""<h2>01 · Check the toolchain</h2>
-        <p><a href="../download/">Install the SDK</a> and open a terminal in a writable folder outside the SDK.
-        The doctor checks compilation and native linking. Formatting also needs <code>clang-format</code>.</p>
-        {code('csxx doctor')}
-        <h2>02 · Create and run</h2>
-        {code(HELLO)}<p>The program prints <samp>{h(OUTPUT)}</samp>.</p>
-        <p>Open <code>HelloWorld/Program.csxx</code> and change the greeting.</p>
-        {code(read(ROOT / 'examples/Hello/Program.csxx').strip())}
-        <h2>03 · Build a standalone program</h2>
-        {code('csxx check HelloWorld' + chr(10) + 'csxx build HelloWorld --release')}
-        <p>Run <code>./HelloWorld/bin/Release/HelloWorld</code> on Unix or
-        <code>.\\HelloWorld\\bin\\Release\\HelloWorld.exe</code> in PowerShell.
-        Try running the binary from another directory. The executable can still need system libraries,
-        but it can run without the SDK or Clang.</p>
-        <h2>04 · Find an error</h2>
-        <p>Change the call to <code>int number = "hello";</code> and run <code>csxx check HelloWorld</code>.
-        Read the file and line in the type diagnostic. Use <code>int number = 42;</code> instead,
-        print the value and run the project again. Checking alone works without Clang.</p>
-        <p>{link(preview.source + "/editors/vscode/README.md", "Configure VS Code")} ·
-        {link("../compatibility/", "Check language differences")} · {link("../examples/", "Try another project")}</p>"""
+    return f"""<div class="example-grid">
+        <article>
+            <span class="example-meta">01</span>
+            <h2>Verify the toolchain</h2>
+            <p><a href="../download/">Install the SDK</a> and open a terminal in a writable directory outside the SDK folder.
+            <code>csxx doctor</code> compiles and links a small native test binary. Formatting with <code>csxx fmt</code> also uses <code>clang-format</code>.</p>
+            {code('csxx doctor')}
+        </article>
+        <article>
+            <span class="example-meta">02</span>
+            <h2>Create and run</h2>
+            {code(HELLO)}
+            <p>The program prints <samp>{h(OUTPUT)}</samp>. Open <code>HelloWorld/Program.csxx</code> to edit the entry point:</p>
+            {code(read(ROOT / 'examples/Hello/Program.csxx').strip())}
+        </article>
+        <article>
+            <span class="example-meta">03</span>
+            <h2>Compile a standalone binary</h2>
+            {code('csxx check HelloWorld' + chr(10) + 'csxx build HelloWorld --release --print-path')}
+            <p>Run <code>./HelloWorld/bin/Release/HelloWorld</code> on Unix or
+            <code>.\\HelloWorld\\bin\\Release\\HelloWorld.exe</code> on Windows from any folder.
+            The executable links system libraries directly and runs without the SDK or Clang installed.</p>
+        </article>
+        <article>
+            <span class="example-meta">04</span>
+            <h2>Type-check and prove</h2>
+            <p>Change the greeting to <code>int number = "hello";</code> and run <code>csxx check HelloWorld</code>.
+            Type checking runs without invoking Clang and reports the file, line, and diagnostic code.
+            With Z3 on <code>PATH</code>, you can also check method contracts via <code>csxx prove examples/VerifiedArithmetic</code>.</p>
+        </article>
+        </div>
+        <p class="downloads">{link(preview.source + "/editors/vscode/README.md", "Set up VS Code and LSP")}
+        {link("../compatibility/", "C# 14 compatibility")}
+        {link("../examples/", "Runnable example projects")}</p>"""
 
 
 def controls(label, options=None):
     select = ""
     if options:
-        select = '<label>Category<select><option value="">All categories</option>' + "".join(
+        select = '<label>Topic<select><option value="">All topics</option>' + "".join(
             f'<option value="{value}">{h(name)}</option>' for value, name in options.items()) + "</select></label>"
     return (f'<div class="filters" hidden><label>{label}<input type="search" autocomplete="off"></label>'
             f'{select}<output aria-live="polite"></output></div>')
@@ -232,7 +311,8 @@ def controls(label, options=None):
 
 def guides(preview):
     cards = []
-    paths = sorted((ROOT / "docs").glob("*.md")) + [ROOT / "editors/vscode/README.md"]
+    paths = [p for p in sorted((ROOT / "docs").glob("*.md")) if p.name != "README.md"]
+    paths.append(ROOT / "editors/vscode/README.md")
     for path in paths:
         doc = read(path)
         title = re.search(r"^# (.+)$", doc, re.M)[1].strip(" `")
@@ -240,22 +320,28 @@ def guides(preview):
         terms = sorted(set(re.findall(r"CSXX\d{4}", doc)))
         summary = " · ".join(topics[:4] + terms).replace("`", "")
         rel = path.relative_to(ROOT).as_posix()
+        kind = DOC_KINDS.get(rel, "benchmarks-ops")
         # Public installer pins move on main after a release is verified.
         source = REPO + "/blob/main" if rel == "docs/install.md" else preview.source
-        cards.append(f'<article data-row data-keywords="{h(" ".join(topics[4:]))}">'
-                     f'<h3>{link(source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>')
-    branch = f'<p>{preview.provenance()} · {link(REPO + "/tree/main/docs", "Development docs (main)")}</p>'
+        cards.append(
+            f'<article data-row data-kind="{kind}" data-keywords="{h(" ".join(topics[4:]))}">'
+            f'<span class="doc-path">{h(rel)}</span>'
+            f'<h3>{link(source + "/" + rel, title)}</h3><p>{h(summary)}</p></article>'
+        )
+    branch = f'<p class="provenance">{preview.provenance()} · {link(REPO + "/tree/main/docs", "docs/ on main")}</p>'
     if preview.published:
         branch += (f'<div class="switch" role="group" aria-label="Documentation links" hidden '
-                   f'data-docs="{preview.source}/"><button aria-pressed="true">{TAG}</button>'
-                   f'<button aria-pressed="false" data-main="{REPO}/blob/main/">View on main</button></div>'
-                   '<p>Guide titles and search results use the release snapshot. Select main to open '
-                   'the corresponding source files on the development branch.</p>')
+                   f'data-docs="{preview.source}/"><button type="button" aria-pressed="true">{TAG}</button>'
+                   f'<button type="button" aria-pressed="false" data-main="{REPO}/blob/main/">View on main</button></div>'
+                   '<p>Titles and search index come from the release tag. Switch to main to open '
+                   'the corresponding files on the development branch.</p>')
     commands = re.findall(r"^\| `(csxx [^`]+)` \| (.*) \|$", README, re.M)
     rows = "".join(f'<tr><td><code>{h(k)}</code></td><td>{h(v)}</td></tr>' for k, v in commands)
-    return (branch + controls("Find a guide, section or diagnostic code")
+    return (branch + controls("Filter by title, section, or diagnostic code", DOC_LABELS)
             + f'<section class="cards">{"".join(cards)}</section>'
-            + f'<h2 id="cli">Command reference</h2><table><tbody>{rows}</tbody></table>')
+            + f'<h2 id="cli">CLI reference</h2>'
+            + f'<div class="table-wrap"><table><thead><tr><th>Command</th><th>Result</th></tr></thead>'
+            + f'<tbody>{rows}</tbody></table></div>')
 
 
 def language_rows():
@@ -286,166 +372,229 @@ def compatibility(preview):
             codes = " · ".join(expectation[k] for k in ("roslyn", "csxx") if k in expectation)
             source = link(f"{preview.source}/{test}", name.replace("_", " "))
             evidence = "Verified" if preview.compatibility else "Unverified"
-            rows.append(f'<tr data-row data-kind="{kind}"><td>{source}</td><td>{title}</td>'
-                        f'<td>{h(codes) or "—"}</td><td>{evidence}</td></tr>')
+            rows.append(
+                f'<tr data-row data-kind="{kind}"><td>{source}</td>'
+                f'<td><span class="dot dot-{kind}"></span>{title}</td>'
+                f'<td class="muted-cell">{h(codes) or "—"}</td>'
+                f'<td class="muted-cell">{evidence}</td></tr>'
+            )
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
-    return f"""<p>CSharpX supports a subset of C# 14 source syntax. Projects use native libraries
+    return f"""<p class="provenance">{preview.provenance()}</p>
+        <p>CSharpX implements a subset of C# 14 source syntax. Applications compile directly to native code
         and cannot load CLR assemblies or NuGet packages. Positional record classes and structs
-        support fields, delegating constructors and typed equality. Try invariant
-        <code>N2</code> formatting and bounded blocking queue waits. Record inheritance
-        and culture selection remain unsupported.
+        support fields, delegating constructors, <code>with</code> copies, nested property patterns, and typed equality.
+        Scalar <code>Span&lt;T&gt;</code>, <code>Utf8Parser</code>, invariant <code>N2</code> formatting, and bounded
+        <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
         See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
-        <h2>Roslyn comparisons</h2><p>{len(rows)} cases · {counts}</p><p>{preview.provenance()}</p>
-        <p>Verification checks a fixture’s expected behavior. An empty difference group covers only the programs in this suite. Shared rejections list both compilers’ diagnostic codes.</p>
-        {controls("Search features, examples or codes", {**labels, "boundary": "Language and library limits"})}
-        <details class="boundaries"><summary>Language and library limits</summary>
-        <table><thead><tr><th>Area</th><th>Supported</th><th>Differences</th></tr></thead>
+        <h2>Roslyn differential suite</h2>
+        <p>{len(rows)} cases · {counts}</p>
+        <p>Each test program runs against both <code>csxx</code> and Roslyn. Shared rejections record the diagnostic codes from both compilers.</p>
+        {controls("Search fixtures, features, or diagnostic codes", {**labels, "boundary": "Language and library limits"})}
+        <details class="boundaries"><summary>Language and library boundaries</summary>
+        <table><thead><tr><th>Area</th><th>Supported</th><th>Boundaries and differences</th></tr></thead>
         <tbody>{language_rows()}</tbody></table></details>
         <div class="scroll" tabindex="0" role="region" aria-label="Comparison cases">
-        <table><thead><tr><th>Source</th><th>Expected</th><th>Diagnostics</th><th>Check</th></tr></thead>
+        <table><thead><tr><th>Fixture</th><th>Expected</th><th>Diagnostics</th><th>Status</th></tr></thead>
         <tbody>{"".join(rows)}</tbody></table></div>"""
 
 
 # Keep the commands that can start long-running listeners separate from the
 # bounded examples used by check.py. All projects are covered by verify_sdk.py.
 SAMPLES = {
-    "Hello": ("Print a greeting", "No inputs or additional dependencies.", OUTPUT),
-    "BatchTotals": ("Sum station readings", "Feed a worker through a bounded collection, match positional records and print kilograms with N2 formatting.",
+    "Hello": ("Print a greeting", "Minimal console entry point with no extra inputs.", OUTPUT),
+    "ByteSearch": ("Scan and hash a UTF-8 route", "Find the first control byte with IndexOfAnyInRange and hash the borrowed slice with XxHash32.",
+                   "Route bytes 18\nXXH32 3682637423"),
+    "Utf8Fields": ("Parse signed UTF-8 fields", "Decode comma-separated integers directly from UTF-8 bytes into a stack-allocated Span<int>.",
+                   "Entries 5\nReceived 165\nShipped 25\nNet 140"),
+    "VerifiedArithmetic": ("Check contracts with Z3", "Run scalar methods whose preconditions, postconditions, loop invariant, and decreasing measure can be proved via csxx prove.",
+                           "Requested 11, accepted 8, counted 8."),
+    "BatchTotals": ("Sum station readings", "Stream lines through a bounded collection, match positional records, and format kilograms with N2.",
                     "1,595.50 kg, 1 rejected"),
-    "ParcelDesk": ("Route a parcel manifest", "Use nested property patterns to select a delivery route or flag a missing address for review.",
+    "ParcelDesk": ("Route a parcel manifest", "Match nested property patterns to assign a delivery lane or send incomplete addresses to review.",
                    "1 bike\n2 van\n3 depot\n4 review"),
-    "InvoiceJournal": ("Group invoices by account", "Send a nested record batch through a JSON channel. Custom equality keeps the account ID stable across a rename.",
+    "InvoiceJournal": ("Group invoices by account", "Pass nested records over a JSON channel while custom equality preserves account identity across a rename.",
                        "2 invoices, 1 account, 1075 cents."),
-    "RewardPoints": ("Calculate reward points", "A generic decoder reads payments in cents. A single array pass filters and totals qualifying purchases.", "Reward points = 92"),
-    "ByteViews": ("Inspect a packet without copying", "A byte slice reflects a later change to the source array.", "63\n65\nTrue"),
-    "LeasedCopy": ("Copy and verify a binary stream", "Rent one buffer and verify a short final block. For files, pass a source path and a new destination after --.",
+    "RewardPoints": ("Calculate reward points", "Decode cent amounts generically and run a single fused array pass for filtering and checked totals.", "Reward points = 92"),
+    "ByteViews": ("Slice an array without copying", "Observe a later array write through a borrowed ReadOnlySpan<byte> slice.", "63\n65\nTrue"),
+    "LeasedCopy": ("Copy a stream with pooled memory", "Hold one rented buffer across await and verify the output bytes. Pass two file paths after -- to copy files.",
                    "Verified 131073 bytes with one pooled buffer"),
-    "PacketEditor": ("Edit a binary packet in place", "Add and remove a header using overlapping byte spans in a stack buffer.",
+    "PacketEditor": ("Frame a packet in place", "Insert and strip a header with overlap-safe Span<byte> copies inside one stackalloc buffer.",
                      "Frame 43580600017F80FEFF62\nPayload 00017F80FEFF"),
-    "AbiProbe": ("Call C from a native executable", "Checks signed and unsigned limits, mixed arguments and floating-point results.",
+    "AbiProbe": ("Call C11 functions", "Verify signed, unsigned, and floating-point calls across the native C ABI boundary.",
                  "ABI calls passed"),
-    "FrameInspector": ("Check a PNG header", "Checks CRC32 and estimates RGBA16 storage. Pass a PNG path after -- to inspect a file.",
+    "FrameInspector": ("Validate a PNG header", "Verify the PNG signature and IHDR CRC32, then calculate 64-bit RGBA16 buffer bytes.",
                        "1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes"),
-    "FileHash": ("Hash a byte stream", "The default input is nine bytes in memory. Pass paths after -- for files.", "300286872"),
-    "AsyncCopy": ("Copy asynchronously", "Uses two memory streams. For files pass two paths. The destination must be new.", "Verified 131077 bytes in memory"),
-    "Channels": ("Bound work in flight", "One producer sends 1,000 values through an eight-slot channel.", "Processed 1000 items, sum 500500"),
+    "FileHash": ("Compute Adler-32 checksums", "Hash a nine-byte sample in memory, or pass file paths after --.", "300286872"),
+    "AsyncCopy": ("Copy streams asynchronously", "Transfer data with await using and bounded buffers. Pass source and new destination paths after -- for files.", "Verified 131077 bytes in memory"),
+    "Channels": ("Stream through a bounded channel", "Send 1,000 integers through an eight-slot Channel<int> with async backpressure.", "Processed 1000 items, sum 500500"),
 }
 
 
 def examples(preview):
-    parts = ['<p>Run these commands in a writable copy of the extracted SDK or a checkout with '
-             f'<code>csxx</code> on PATH. The first {len(SAMPLES)} examples need only the native build tools.</p>']
+    standalone = []
     for name, (title, context, expected) in SAMPLES.items():
-        source = link(f"{preview.source}/examples/{name}/Program.csxx", f"{name} source")
-        parts.append(f"""<article id="{name}"><h2>{title}</h2><p>{h(context)} {source}</p>
-            {code(f'csxx run examples/{name} --release')}<p>Expected output</p><pre><samp>{h(expected)}</samp></pre></article>""")
+        source = link(f"{preview.source}/examples/{name}/Program.csxx", "Source")
+        standalone.append(
+            f"""<article id="{name}"><span class="example-meta">examples/{h(name)}</span><h2>{h(title)}</h2><p>{h(context)} {source}</p>
+            {code(f'csxx run examples/{name} --release')}<p class="out-caption">Output</p><pre class="example-out"><samp>{h(expected)}</samp></pre></article>"""
+        )
+
+    services = []
     for name, heading, app, client, result in [
-        ("CapacityApi", "Keep work bounded", "8090 4 1",
+        ("CapacityApi", "Bound concurrent HTTP work", "8090 4 1",
          'Http -- http://127.0.0.1:8090/sum "[40,2]"',
-         "Expect a count of 2 and sum of 42. This example runs four handlers and rejects excess work with HTTP 503. Stop it with POST /stop."),
-        ("ConcurrentApi", "Summarize a batch of readings", "8090 1",
+         "Returns count 2 and sum 42. Runs four active handlers and rejects excess load with HTTP 503. Stop with POST /stop."),
+        ("ConcurrentApi", "Aggregate readings with event waits", "8090 1",
          'Http -- http://127.0.0.1:8090/reports "[7,-2,12]"',
-         'The response contains a count of 3 and a sum of 17. This in-memory service exits after one request.'),
-        ("InventoryApi", "Reserve stock once across retries", "stock.db 8091", "InventoryClient --release -- 8091 7 3",
-         "Start with a new file. Repeat the client command, then omit 7 3 to see 61 units available. Cancel with 8091 7 --cancel. Stop the service with Ctrl+C."),
-        ("StoreApi", "Race eight edits on a note", "notes.db 8090", "NotesClient --release -- 8090",
-         "One edit commits. Seven return HTTP 409. Stop with Ctrl+C and restart with the same database to recover the note."),
+         "Returns count 3 and sum 17 while pairing asynchronous readers over an in-memory event channel."),
+        ("InventoryApi", "Reserve stock idempotently", "stock.db 8091", "InventoryClient --release -- 8091 7 3",
+         "Start with a new SQLite file. Repeat the client call, then omit 7 3 to read 61 units available. Cancel with 8091 7 --cancel and stop with Ctrl+C."),
+        ("StoreApi", "Race eight edits on one SQLite row", "notes.db 8090", "NotesClient --release -- 8090",
+         "One revision commits in WAL mode and seven receive HTTP 409. Restart with the same database file to verify persistence."),
     ]:
-        parts.append(f"""<article id="{name}"><h2>{heading}</h2><p>Start the server, then run the client
-            in another terminal. Use disposable data on IPv4 loopback. There is no TLS or authentication.
-            On Ubuntu install the libcurl development headers for the client. {"The server also needs SQLite headers." if name in ("StoreApi", "InventoryApi") else ""}</p>
+        extra = " SQLite headers are also required." if name in ("StoreApi", "InventoryApi") else ""
+        services.append(
+            f"""<article id="{name}"><span class="example-meta">examples/{h(name)}</span><h2>{h(heading)}</h2><p>Start the server in one terminal and run the client
+            in another on IPv4 loopback with disposable data. Ubuntu requires <code>libcurl4-openssl-dev</code> for the client.{extra}</p>
             {code(f'csxx run examples/{name} --release -- {app}')}{code(f'csxx run examples/{client}')}
-            <p>{result} {link(f"{REPO}/tree/{preview.commit}/examples/{name}", f"{name} source")}</p></article>""")
-    parts.append(f"""<article id="OrdersApi"><h2>Run an HTTPS order service</h2>
-        <p>Build a native service with PostgreSQL transactions, scoped JWTs and rate limits.
-        Running it needs OpenSSL 3, libpq, a test database and TLS files.</p>
+            <p>{result} {link(f"{REPO}/tree/{preview.commit}/examples/{name}", "Directory")}</p></article>"""
+        )
+
+    services.append(
+        f"""<article id="OrdersApi"><span class="example-meta">examples/OrdersApi · HTTPS + PostgreSQL</span><h2>Authenticated HTTPS order service</h2>
+        <p>Builds a native service with pooled async <code>libpq</code> transactions, OpenSSL 3 TLS rotation, scoped JWT checks, rate limits, and graceful shutdown.</p>
         {code("csxx build examples/OrdersApi --release")}
-        <p>See the {link(preview.source + "/examples/OrdersApi/README.md", "setup and isolated tests")}
-        and the {link(preview.source + "/docs/service-operations.md", "operator guide")}.</p></article>""")
-    return "".join(parts)
+        <p>See {link(preview.source + "/examples/OrdersApi/README.md", "local cluster tests")}
+        and the {link(preview.source + "/docs/service-operations.md", "operator guide")}.</p></article>"""
+    )
+
+    return (
+        f'<p>Run any project below from a writable SDK copy or repository checkout with <code>csxx</code> on <code>PATH</code>. '
+        f'The first {len(SAMPLES)} programs run to completion without network setup.</p>'
+        f'<h2>Standalone programs</h2><div class="example-grid">{"".join(standalone)}</div>'
+        f'<h2>Local HTTP, HTTPS, and database services</h2><div class="example-grid">{"".join(services)}</div>'
+    )
 
 
 def releases(preview):
-    return f"""<p>{preview.provenance()}</p>
-        <h2>{TAG} · {"Alpha" if preview.published else "Development"}</h2>
-        <p>Use <a href="../examples/#InvoiceJournal">InvoiceJournal</a> to try
-        {link(preview.source + "/docs/language.md#generic-records-and-members", "generic positional records")},
-        constructor delegation, instance fields, custom key equality and
-        {link(preview.source + "/docs/json.md#positional-records", "nested JSON")}.
-        The VS Code extension recognizes record members.</p>
-        <p>Queues reuse vacated slots and channel readers can copy a removed string
-        after releasing the scheduler lock. StoreApi explicitly sets and verifies
-        FULL or EXTRA synchronization before writing to SQLite.
-        Review the {link(preview.source + "/docs/windows-store-0291.md", "Windows write latency results")}
-        before choosing a deployment volume. Occasional WAL sync delays remain an open issue.</p>
-        <h2>Earlier preview features</h2>
-        <p><a href="../examples/#OrdersApi">OrdersApi</a> awaits
-        {link(preview.source + "/docs/postgres.md", "PostgreSQL queries, transactions and pool leases")}.
-        Try scoped JWT permissions, fixed-window limits, TLS certificate rotation,
-        JSON metrics and graceful shutdown. See the
-        {link(preview.source + "/docs/service-operations.md", "operator guide")}
-        for the limits of this preview. StoreApi adds a prepared statement cache and
-        {link(preview.source + "/docs/latency.md", "Windows latency diagnostics")}.</p>
-        <p>Retry a reservation with <a href="../examples/#InventoryApi">InventoryApi</a>.
-        <a href="../examples/#StoreApi">StoreApi</a> reuses a private SQLite writer connection.
-        See the {link(preview.source + "/docs/performance.md#sqlite-writer-reuse-in-026", "paired latency measurements")}.
-        Set <code>CSXX_GC_PROCESS_REUSE_BYTES</code> to bound cached small objects across heaps.
-        Use <code>CSXX_GC_PROFILE_MODE=summary</code> with a fresh profile path to bound diagnostic storage.
-        See the {link(preview.source + "/docs/backend-stability.md", "backend test guide")}
-        for concurrency, rollback, restart and memory checks.</p>
-        <p>Repeat a build to reuse parsed files, checked methods and native objects.
-        Use <code>CSXX_BUILD_TRACE=1</code> to inspect reuse or <code>--no-cache</code>
-        to compare a fresh compile. See the {link(preview.source + "/docs/incremental-builds.md", "cache and linking guide")}.
-        The editor tracks document versions and discards stale results.</p>
-        <p>Infer sequence elements from a lambda or method group returning an
-        array or list. Try <a href="../examples/#RewardPoints">RewardPoints</a>
-        to see a filtered array projection and checked sum in one pass.
-        Integer <code>Sum</code> now throws <code>OverflowException</code>
-        at the first overflowing addition. See the
-        {link(preview.source + "/docs/functions.md", "query semantics")}.</p>
-        <p>Configure <code>MaxBufferedBytes</code> and <code>ListenBacklog</code> on the
-        {link(preview.source + "/docs/http-server.md", "loopback listener")}.
-        Try <a href="../examples/#CapacityApi">CapacityApi</a> and compare
-        {link(preview.source + "/docs/listener-profile.md", "per-request timings")}
-        with {link(preview.source + "/docs/listener-capacity.md", "scheduled arrivals")}.</p>
-        <p>Keep byte ranges across awaits with {link(preview.source + "/docs/byte-memory.md", "Memory<byte>")}
-        and <code>ReadOnlyMemory&lt;byte&gt;</code>. Rent a buffer from <code>MemoryPool&lt;byte&gt;.Shared</code>
-        and use it with <code>ReadAsync</code> and <code>WriteAsync</code>.
-        Try <a href="../examples/#LeasedCopy">LeasedCopy</a> and inspect the
-        {link(preview.source + "/docs/stream-memory.md", "stream lifetime rules")}.</p>
-        <p>Use <code>uint</code> and <code>ulong</code> for unsigned values.
-        <code>checked</code> arithmetic and conversions report overflow, while
-        <code>unchecked</code> allows integer wraparound. Try
-        {link(preview.source + "/examples/FrameInspector/Program.csxx", "FrameInspector")}.</p>
-        <p>Use {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}
-        and <code>Span&lt;byte&gt;</code> to slice arrays or bounded <code>stackalloc</code>
-        buffers. Try overlap-safe copying in <a href="../examples/#PacketEditor">PacketEditor</a>.
-        Both view types are limited to synchronous code.</p>
-        <p>Generate scalar C prototypes with <code>csxx emit-header</code> and compare
-        C and LLVM record layouts on the host with <code>csxx abi</code>.
-        See the {link(preview.source + "/docs/native-abi.md", "native ABI guide")}.</p>
-        <p>Language behavior, runtime interfaces and source packages can change. Review the
-        <a href="../compatibility/">known differences</a> and rebuild applications and native
-        dependencies together. Use VS Code extension version {h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])}.</p>
+    vsix_version = h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])
+    stage = "Alpha" if preview.published else "Development"
+    return f"""<p class="provenance">{preview.provenance()}</p>
+        <div class="changelog">
+        <article>
+            <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
+            <div>
+                <h2>Inline UTF-8 span decoding, struct bounds, and log I/O</h2>
+                <p>Release builds now emit an inline 1–9 digit fast path for
+                {link(preview.source + "/docs/utf8-parsing.md", "Utf8Parser.TryParse and byte-span TryParse")},
+                eliminate redundant bounds checks on guarded struct and reference vectors, and validate ASCII stream blocks
+                64 bits at a time in single-threaded line readers. Combined with checked
+                {link(preview.source + "/docs/byte-views.md#reading-a-little-endian-word", "BinaryPrimitives.ReadUInt64LittleEndian")},
+                the million-row {link(preview.source + "/benchmarks/workload-vector/throughput.md", "serial and eight-worker log benchmarks")}
+                match or exceed <code>rustc -O2</code> on the tested host.</p>
+                <p>{link(preview.source + "/docs/gc-pause.md", "Task-transferred scalar array reuse")} and
+                {link(preview.source + "/docs/latency.md#testing-queue-draining-in-034", "StoreApi writer queue draining")}
+                are available as opt-in experiments with accompanying {link(preview.source + "/formal/README.md", "Lean 4 models")}.</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.31 – 0.33</strong><span>Development</span></div>
+            <div>
+                <h2>Eight-worker scheduling, eight-type spans, and byte search</h2>
+                <p>0.33 added {link(preview.source + "/benchmarks/workload-vector/multicore.md", "eight-worker file partition benchmarks")},
+                {link(preview.source + "/docs/codegen33.md", "call-graph LLVM attribute propagation")}, and optional per-heap
+                {link(preview.source + "/docs/gc-pause.md", "GC pause-target feedback")}.</p>
+                <p>0.32 expanded {link(preview.source + "/docs/byte-views.md", "Span<T> and ReadOnlySpan<T>")} to eight scalar types,
+                added <code>IndexOfAnyInRange</code> and <code>XxHash32.HashToUInt32</code> (<a href="../examples/#ByteSearch">ByteSearch</a>),
+                and enabled {link(preview.source + "/docs/codegen32.md", "small-helper inlining and guarded collection indexing")}.
+                0.31 introduced zero-allocation UTF-8 decimal parsing (<a href="../examples/#Utf8Fields">Utf8Fields</a>) and
+                {link(preview.source + "/docs/bounds-checks.md", "counted-loop bounds elimination")}.</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.30</strong><span>Development</span></div>
+            <div>
+                <h2>Contract proofs, closed ELF verification, and nested patterns</h2>
+                <p>With Z3 installed, {link(preview.source + "/docs/proofs.md", "csxx prove and --prove")} check
+                <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code> on scalar methods
+                (<a href="../examples/#VerifiedArithmetic">VerifiedArithmetic</a>). Optional flags replay certificates in Lean 4.24,
+                check LLVM IR call sites, and verify exact instruction bytes for
+                {link(preview.source + "/docs/closed-programs.md", "closed Linux x86-64 ELF binaries")}.</p>
+                <p>Language additions include nested property patterns (<a href="../examples/#ParcelDesk">ParcelDesk</a>),
+                positional record patterns, bounded <code>BlockingCollection&lt;T&gt;</code> timeouts, invariant <code>N2</code> formatting
+                (<a href="../examples/#BatchTotals">BatchTotals</a>), and <code>--print-path</code> / <code>--json</code> build output
+                ({link(preview.source + "/docs/first-run.md", "first-run guide")}).</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.29.1</strong><span>Public preview</span></div>
+            <div>
+                <h2>Generic positional records and Windows SQLite durability</h2>
+                <p>Try <a href="../examples/#InvoiceJournal">InvoiceJournal</a> for
+                {link(preview.source + "/docs/language.md#generic-records-and-members", "generic positional records")},
+                constructor delegation, instance fields, custom key equality, and
+                {link(preview.source + "/docs/json.md#positional-records", "nested JSON")}.
+                Queues reuse vacated slots and channel readers copy strings outside the scheduler lock.
+                StoreApi verifies FULL or EXTRA SQLite synchronization; review the
+                {link(preview.source + "/docs/windows-store-0291.md", "Windows write latency report")} before sizing a volume.</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.20 – 0.28</strong><span>Earlier previews</span></div>
+            <div>
+                <h2>PostgreSQL, incremental builds, fused queries, memory pools, and C ABI</h2>
+                <p><a href="../examples/#OrdersApi">OrdersApi</a> runs asynchronous
+                {link(preview.source + "/docs/postgres.md", "PostgreSQL queries, transactions, and pool leases")}
+                with scoped JWTs, rate limits, TLS rotation, metrics, and graceful drain
+                ({link(preview.source + "/docs/service-operations.md", "operator guide")},
+                {link(preview.source + "/docs/latency.md", "Windows latency diagnostics")}).
+                <a href="../examples/#InventoryApi">InventoryApi</a> tests idempotent reservations while
+                <a href="../examples/#StoreApi">StoreApi</a> reuses a dedicated SQLite writer connection
+                ({link(preview.source + "/docs/performance.md#sqlite-writer-reuse-in-026", "paired latency measurements")}).
+                Set <code>CSXX_GC_PROCESS_REUSE_BYTES</code> to cap cross-heap object caches and
+                <code>CSXX_GC_PROFILE_MODE=summary</code> to bound profile size
+                ({link(preview.source + "/docs/backend-stability.md", "backend test guide")}).</p>
+                <p>Incremental builds reuse parsed trees, typed methods, and compiled objects; inspect cache hits with
+                <code>CSXX_BUILD_TRACE=1</code> or bypass them with <code>--no-cache</code>
+                ({link(preview.source + "/docs/incremental-builds.md", "incremental-builds.md")}).
+                <a href="../examples/#RewardPoints">RewardPoints</a> fuses filtered array projections and throws
+                <code>OverflowException</code> on integer <code>Sum</code> overflow ({link(preview.source + "/docs/functions.md", "query semantics")}).</p>
+                <p>Configure <code>MaxBufferedBytes</code> and <code>ListenBacklog</code> on the loopback listener
+                (<a href="../examples/#CapacityApi">CapacityApi</a>, {link(preview.source + "/docs/listener-profile.md", "request timings")},
+                {link(preview.source + "/docs/listener-capacity.md", "scheduled arrivals")}).
+                Hold byte slices across awaits with {link(preview.source + "/docs/byte-memory.md", "Memory<byte>")},
+                <code>ReadOnlyMemory&lt;byte&gt;</code>, and <code>MemoryPool&lt;byte&gt;.Shared</code> in
+                <a href="../examples/#LeasedCopy">LeasedCopy</a> ({link(preview.source + "/docs/stream-memory.md", "stream lifetime rules")}).
+                Slice arrays or bounded <code>stackalloc</code> buffers with {link(preview.source + "/docs/byte-views.md", "ReadOnlySpan<byte>")}
+                and <code>Span&lt;byte&gt;</code> (<a href="../examples/#PacketEditor">PacketEditor</a>), and check C11 prototypes and struct layouts
+                with <code>csxx emit-header</code> and <code>csxx abi</code> ({link(preview.source + "/docs/native-abi.md", "native ABI guide")}).</p>
+                <p>Review <a href="../compatibility/">known differences</a> before upgrading and pair builds with VS Code extension {vsix_version}.</p>
+            </div>
+        </article>
+        </div>
+
         <h2>Upgrade and rollback</h2>
-        <p>Keep a working project backup and the previous SDK. Extract another version in a separate
-        directory. Test the new compiler by its full path before updating PATH. To roll back, restore
-        the previous path and project backup, run <code>csxx doctor</code> and rebuild.</p>
-        <p>{link(REPO + "/releases", "Published versions on GitHub")} · {link("../download/", "Current assets")}</p>"""
+        <p>Extract each new SDK version into its own folder and test it by full path before changing <code>PATH</code>.
+        To roll back, restore the previous <code>PATH</code> entry and project backup, run <code>csxx doctor</code>, and rebuild with <code>--no-cache</code>.</p>
+        <p class="downloads">{link(REPO + "/releases", "GitHub releases")}
+        {link("../download/", "Current SDK archives")}</p>"""
 
 
 def contribute(preview):
-    return f"""<p>Install stable Rust, Clang and a native linker. On Ubuntu, add the libcurl and
-        SQLite development packages. From a Unix shell, follow the repository’s build instructions.</p>
+    return f"""<p>Install current stable Rust, Clang 15+, and a host linker. On Ubuntu, add
+        <code>libcurl4-openssl-dev</code> and <code>libsqlite3-dev</code>. Clone the repository and build <code>{h(VERSION)}</code>:</p>
         {code(SOURCE)}
-        <h2>Run the checks</h2>
-        {code("cargo fmt --all -- --check" + chr(10) + "cargo clippy --locked --all-targets -- -D warnings" + chr(10) + "cargo test --locked")}
-        <p>When reporting a problem, provide a small source file, the exact command and expected
-        output, your operating system and <code>csxx doctor</code> output. Remove sensitive paths
-        and data first.</p>
-        <p>{link(REPO + "/issues/new?template=bug_report.yml", "File a bug")} ·
-        {link(REPO + "/blob/main/docs/CONTRIBUTING.md", "Contribution guide")} ·
-        {link("../benchmarks/", "Reproduce a benchmark")}</p>"""
+        <h2>Run checks locally</h2>
+        {code("cargo fmt --all -- --check" + chr(10) + "cargo clippy --locked --all-targets -- -D warnings" + chr(10) + "cargo test --locked" + chr(10) + "PYTHONPATH=tools python3 -B site/check.py --compiler target/release/csxx")}
+        <p>Bug reports should include a small <code>.csxx</code> file, the exact command run, expected and actual output,
+        host OS, and <code>csxx doctor</code> output with personal paths removed.</p>
+        <p class="downloads">{link(REPO + "/issues/new?template=bug_report.yml", "Report a bug")}
+        {link(REPO + "/blob/main/docs/CONTRIBUTING.md", "Contribution guide")}
+        {link("../benchmarks/", "Reproduce benchmarks")}</p>"""
 
 
 class Links(HTMLParser):
@@ -498,13 +647,13 @@ def build(manifest=None, reports=None):
     pages = {
         "": ("A native systems language with C# syntax", home(preview, summary)),
         "download": ("Download the SDK", downloads(preview)),
-        "start": ("Run your first program", start(preview)),
+        "start": ("Get started", start(preview)),
         "docs": ("Documentation", guides(preview)),
         "compatibility": ("C# compatibility", compatibility(preview)),
         "benchmarks": ("Benchmarks", results),
-        "examples": ("Example projects", examples(preview)),
+        "examples": ("Examples", examples(preview)),
         "releases": ("Release notes", releases(preview)),
-        "contribute": ("Contribute to CSharpX", contribute(preview)),
+        "contribute": ("Contribute", contribute(preview)),
     }
     for slug, (title, body) in pages.items():
         base = "../" if slug else "./"
@@ -513,8 +662,9 @@ def build(manifest=None, reports=None):
                       for key, label in NAV.items())
         nav += f'<a class="external" href="{REPO}">GitHub</a>'
         if slug:
-            body = (f'<div class="wrap page"><a href="../releases/" class="version">{TAG}</a>'
-                    f'<h1>{title}</h1>{body}</div>')
+            body = (f'<div class="wrap page"><div class="page-header">'
+                    f'<a href="../releases/" class="version">CSharpX {TAG}</a>'
+                    f'<h1>{title}</h1></div>{body}</div>')
         files[slug + "/index.html" if slug else "index.html"] = template(
             "layout.html", base=base, nav=nav, body=body, title=f"CSharpX — {title}",
             description=f"{title}. CSharpX compiles C#-style source to native executables with LLVM.")

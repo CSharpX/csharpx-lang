@@ -1,4 +1,4 @@
-# Incremental builds in 0.25
+# Incremental builds and compilation cache
 
 Run these commands from a checkout or an extracted SDK. The installed
 compiler still needs Clang and the system linker.

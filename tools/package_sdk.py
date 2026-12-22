@@ -390,8 +390,10 @@ def sdk_document(name):
         view = "tree" if path.is_dir() else "blob"
         return f"](https://github.com/CSharpX/csharpx-lang/{view}/main/{target}".encode()
 
-    return re.sub(rb"\]\(\.\./((?:benchmarks|formal|runtime|src|tests|tools)/[^)#\s]+)",
-                  repository_link, (ROOT / name).read_bytes())
+    content = re.sub(rb"\]\(\.\./((?:benchmarks|editors|formal|runtime|src|tests|tools)/[^)#\s]+)",
+                     repository_link, (ROOT / name).read_bytes())
+    return re.sub(rb"\]\((CONTRIBUTING\.md|install\.md)(?=[)#])",
+                  rb"](https://github.com/CSharpX/csharpx-lang/blob/main/docs/\1", content)
 
 
 def verify_proof_assets(read):
@@ -454,7 +456,7 @@ def main():
                 + xxhash.read_text(encoding="utf-8"))
     files.update(examples())
     for guide in (
-        "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
+        "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
         "functions", "gc-pause", "gc-profile", "generic-inference", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap",
         "packages", "performance", "proofs", "routing", "runtime-faults", "soak", "sqlite", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",

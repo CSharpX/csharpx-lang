@@ -1,4 +1,4 @@
-# Integer arithmetic in CSharpX 0.21
+# Integer arithmetic and checked overflow
 
 Use unsigned integers for bit fields and binary protocols. Use `checked` when
 a wrapped result would make a length, offset or counter unsafe.

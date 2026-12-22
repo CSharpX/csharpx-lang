@@ -1,6 +1,6 @@
 # Native SQLite
 
-CSharpX 0.19 includes a small synchronous `System.Data.Sqlite` API.
+CSharpX includes a small synchronous `System.Data.Sqlite` API.
 The compiler emits direct calls to a native SQLite bridge. A program that
 does not use this API has no SQLite library dependency. The protocol uses
 database file paths, SQL text, positional parameters and string results.

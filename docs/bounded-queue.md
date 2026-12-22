@@ -1,6 +1,6 @@
 # Bounded producer and consumer queues
 
-In 0.30, `System.Collections.Concurrent.BlockingCollection<T>` supports
+`System.Collections.Concurrent.BlockingCollection<T>` supports
 synchronous waits, integer millisecond timeouts and cancellation.
 Give the constructor a positive capacity to bound the number of pending
 items. Use the single-argument `TryAdd` or `TryTake` for an immediate result.

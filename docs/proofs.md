@@ -1,6 +1,6 @@
 # Proving CSharpX contracts
 
-This experimental feature is available in 0.30 development builds. Write
+This experimental feature is available in development builds (`0.30+`). Write
 contracts as method attributes and implement their predicates as ordinary
 static methods. The compiler checks the **annotated methods** on every
 allowed input in the supported scalar subset. By default, an unannotated

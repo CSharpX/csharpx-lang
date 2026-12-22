@@ -126,3 +126,64 @@ fn typed_integer_parsers_reject_incompatible_storage() {
         );
     }
 }
+
+#[test]
+fn inline_fast_path_handles_short_prefixes_and_falls_back_on_edges() {
+    let bytes = b"0,7,255,256,999999999,2147483647,4294967295,-42,+19, 88 ,bad,"
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = format!(
+        r#"using System;
+using System.Buffers.Text;
+byte[] raw = [{bytes}];
+ReadOnlySpan<byte> span = raw;
+if (!Utf8Parser.TryParse(span, out byte b0, out int n0) || b0 != 0 || n0 != 1) return 1;
+span = span.Slice(2);
+if (!Utf8Parser.TryParse(span, out int v7, out int n7) || v7 != 7 || n7 != 1) return 2;
+span = span.Slice(2);
+if (!Utf8Parser.TryParse(span, out byte b255, out int n255) || b255 != 255 || n255 != 3) return 3;
+span = span.Slice(4);
+b255 = 99; n255 = 99;
+if (Utf8Parser.TryParse(span, out b255, out n255) || b255 != 0 || n255 != 0) return 4;
+if (!Utf8Parser.TryParse(span, out uint u256, out int n256) || u256 != 256u || n256 != 3) return 5;
+span = span.Slice(4);
+if (!Utf8Parser.TryParse(span, out long nine, out int nnine) || nine != 999999999L || nnine != 9) return 6;
+if (!int.TryParse(span.Slice(0, 9), out int exact9) || exact9 != 999999999) return 7;
+if (int.TryParse(span.Slice(0, 10), out int badComma) || badComma != 0) return 8;
+span = span.Slice(10);
+if (!Utf8Parser.TryParse(span, out int imax, out int nimax) || imax != 2147483647 || nimax != 10) return 9;
+span = span.Slice(11);
+if (!Utf8Parser.TryParse(span, out uint umax, out int numax) || umax != 4294967295u || numax != 10) return 10;
+span = span.Slice(11);
+if (Utf8Parser.TryParse(span, out uint uneg, out int nuneg) || uneg != 0 || nuneg != 0) return 11;
+if (!Utf8Parser.TryParse(span, out int sneg, out int nsneg) || sneg != -42 || nsneg != 3) return 12;
+span = span.Slice(4);
+if (!Utf8Parser.TryParse(span, out long spos, out int nspos) || spos != 19L || nspos != 3) return 13;
+span = span.Slice(4);
+if (Utf8Parser.TryParse(span.Slice(0, 4), out int leadSpace, out int nsp) || leadSpace != 0 || nsp != 0) return 14;
+if (!int.TryParse(span.Slice(0, 4), out int trimmed) || trimmed != 88) return 15;
+span = span.Slice(5);
+if (Utf8Parser.TryParse(span, out ulong bad, out int nbad) || bad != 0 || nbad != 0) return 16;
+ReadOnlySpan<byte> empty = default;
+if (Utf8Parser.TryParse(empty, out int zero, out int nempty) || zero != 0 || nempty != 0) return 17;
+Console.WriteLine("ok");
+return 0;
+"#
+    );
+    for release in [false, true] {
+        run(&source, "ok\n", release);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("Fast.csxx"), &source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_csxx"))
+        .current_dir(dir.path())
+        .args(["build", "Fast.csxx", "--release"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let ir = fs::read_to_string(dir.path().join("obj/Release/Fast.ll")).unwrap();
+    assert!(ir.contains("utf8.loop."));
+    assert!(ir.contains("call i32 @csxx_try_utf8("));
+}

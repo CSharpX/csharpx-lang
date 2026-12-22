@@ -79,8 +79,11 @@ avoid materializing numeric fields. Text values that escape are copied.
 Private input with at least eight remaining bytes can use the
 [adapted Rust digit operations](../runtime/third_party/rust/README.md).
 The load uses `memcpy` to support unaligned data. Short and shared inputs
-have scalar paths. A fast path accepts up to nine positive digits with
-an extra range check for `byte`. A tenth digit requires checked accumulation.
+have scalar paths. In unshared release builds, `TryParse` and
+`Utf8Parser.TryParse` over byte spans also emit an inline fast path for
+one to nine positive ASCII digits (with an extra range check for `byte`)
+before falling back to the runtime helper for signs, whitespace, empty
+inputs or ten-or-more digits.
 
 [Lean models](../formal/README.md) cover packed conversion, decimal
 limits, span offsets and [loop guards](bounds-checks.md). The native

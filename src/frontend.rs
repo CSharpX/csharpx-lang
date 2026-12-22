@@ -266,10 +266,18 @@ pub fn optimize(program: &mut hir::Program) {
     }
     if optimization("CSXX_ARRAY_BOUNDS") {
         // Run last. Any rewrite of the body would invalidate the slot facts.
+        let inline_helpers: HashSet<_> = program
+            .functions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                (hir::bounds::slice_helper(f) || hir::bounds::utf8_helper(f)).then_some(i)
+            })
+            .collect();
         program.array_bounds = program
             .functions
             .iter_mut()
-            .map(hir::bounds::analyze)
+            .map(|f| hir::bounds::analyze(f, &inline_helpers))
             .collect();
     }
 }

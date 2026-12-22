@@ -367,3 +367,37 @@ static class Probe
             .any(|line| line.contains("getelementptr i8, ptr") && line.ends_with(", i64 64"))
     );
 }
+
+#[test]
+fn struct_arrays_and_dictionary_values_use_inline_element_offsets() {
+    let ir = differential(
+        r#"using System;
+using System.Collections.Generic;
+Pair[] pairs = [new Pair("a", 10), new Pair("b", 32)];
+var map = new Dictionary<int, Pair>();
+for (int i = 0; i < pairs.Length; i++) map[i] = pairs[i] with { Count = pairs[i].Count + 1 };
+Console.WriteLine(Probe.Total(pairs, map));
+Console.WriteLine(Probe.Total(null, map));
+public readonly record struct Pair(string Label, int Count);
+static class Probe
+{
+    public static int Total(Pair[] items, Dictionary<int, Pair> map)
+    {
+        int sum = 0;
+        try
+        {
+            for (int i = 0; i < items.Length; i++)
+            {
+                if (map.TryGetValue(i, out var found))
+                    sum += items[i].Count + found.Count + found.Label.Length;
+            }
+            return sum;
+        }
+        catch (NullReferenceException) { return -1; }
+    }
+}
+"#,
+        "88\n-1\n",
+    );
+    assert!(ir.contains("getelementptr %\"struct.Pair\", ptr"));
+}

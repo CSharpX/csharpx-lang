@@ -74,20 +74,28 @@ fn ref_element(t: &Type) -> bool {
 }
 
 fn vector(t: &Type) -> bool {
-    matches!(t, Type::Array(item) if item.shareable_element() || ref_element(item))
+    matches!(
+        t,
+        Type::Array(item)
+            if item.shareable_element()
+                || ref_element(item)
+                || (!item.span_view() && matches!(**item, Type::Struct(_)))
+    )
 }
 
-pub(crate) fn analyze(function: &mut Function) -> Facts {
+pub(crate) fn analyze(function: &mut Function, slices: &std::collections::HashSet<usize>) -> Facts {
     // Avoid constructing a descriptor for a one-off array lookup.
-    if !function.locals.iter().any(|t| vector(t) || t.span_view()) || !has_loop(&function.body) {
+    if !function.locals.iter().any(|t| vector(t) || t.span_view()) {
         return Facts::default();
     }
+    let looped = has_loop(&function.body);
     let mut uses = vec![Use::default(); function.locals.len()];
     let mut expressions = 0;
     let mut leaf = true;
     walk(&mut function.body, &mut |e, statement| {
         expressions += 1;
         match &e.kind {
+            E::Call(id, _) if slices.contains(id) => {}
             E::Call(..)
             | E::InstanceCall(..)
             | E::CollectionInit(..)
@@ -159,7 +167,7 @@ pub(crate) fn analyze(function: &mut Function) -> Facts {
                         && matches!(&function.locals[i], Type::Array(item) if item.shareable_element()))
             });
     Facts {
-        slots: roles,
+        slots: if looped { roles } else { Vec::new() },
         small_scanner,
     }
 }
@@ -201,6 +209,13 @@ pub(crate) fn slice_helper(f: &Function) -> bool {
             name.as_str(),
             "System.#ByteViewOps.Range" | "System.#ByteViewOps.Tail"
         )
+    })
+}
+
+pub(crate) fn utf8_helper(f: &Function) -> bool {
+    f.source.as_ref().is_some_and(|(name, loc)| {
+        loc.file == std::path::Path::new("stdlib/Utf8Parser.csxx")
+            && name == "System.Buffers.Text.Utf8Parser.TryParse"
     })
 }
 
@@ -278,6 +293,7 @@ impl Facts {
     pub(crate) fn inline(&self, f: &Function) -> bool {
         self.small_scanner
             || slice_helper(f)
+            || utf8_helper(f)
             || f.source.as_ref().is_some_and(|(name, loc)| {
                 loc.file == std::path::Path::new("stdlib/Dictionary.csxx")
                     && matches!(

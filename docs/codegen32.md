@@ -31,7 +31,7 @@ can suspend never carries a cached vector descriptor across an await.
   the compiler evaluates the receiver once per access, checks for null and
   compares the index against that array's length using an unsigned test.
   The original helper handles invalid indices. The optimization excludes
-  byte, Boolean and struct elements. Atomic loads and stores are unchanged.
+  byte and Boolean elements. Atomic loads and stores are unchanged.
 * A byte rental never contributes a cached payload. In programs using the
   byte pool the compiler reads the backing array's pool state atomically
   and falls back to checked accesses for every rental. Array-to-span
@@ -56,9 +56,10 @@ They do not verify the Rust compiler or LLVM implementation.
 ## Inlining and thread-local state
 
 The compiler requests inlining of selected dictionary lookups, span
-slice guards and small integer-returning scanners. A scanner must have
+slice guards, `Utf8Parser.TryParse` wrappers and small integer-returning scanners. A scanner must have
 an indexed vector or span parameter, at most six parameters, sixteen
-slots and 128 expressions. User calls and explicit stack allocation
+slots and 128 expressions. User calls (other than inline span `Slice`
+helpers, `Utf8Parser.TryParse` and `System.*Exception` constructors) and explicit stack allocation
 disqualify it. Coroutine boundaries, polling methods and extracted stack
 frames remain outside this policy. LLVM still applies its usual heuristics
 to other functions.

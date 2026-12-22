@@ -92,7 +92,7 @@ impl Emitter {
         let Some(slot) = self.bounds.vector(array) else {
             if self.local_vectors
                 && matches!(array.kind, E::ObjectField(..))
-                && !matches!(target.ty, Type::Byte | Type::Bool | Type::Struct(_))
+                && !matches!(target.ty, Type::Byte | Type::Bool)
             {
                 // Mutable fields can change identity at any call. Only
                 // reuse this evaluation, never a previous field read.

@@ -54,7 +54,7 @@ reads another byte. The delimiter might be missing. Such a loop still
 needs a bounds check.
 
 In a method containing a loop, [LLVM lowering](../src/llvm/bounds.rs)
-can cache a scalar or reference array's length and stable payload at the
+can cache a scalar, struct or reference array's length and stable payload at the
 parameter or local definition. The original owner remains a GC root. The
 [runtime helper](../runtime/csxx.c) follows a worker proxy to its backing
 array, without throwing or reading any element. A null receiver or a
@@ -68,8 +68,8 @@ at the original evaluation point. A direct array store still evaluates
 its right-hand side before an index fault. A compound update still loads
 the old element first. Worker aliases retain their atomic access mode.
 
-The loop proof excludes rectangular arrays, struct elements, mutable
-owners and variables passed by reference. Reference arrays never use
+The loop proof excludes rectangular arrays, mutable
+owners and variables passed by reference. Struct and reference arrays never use
 worker proxies or byte pools. This optimization
 neither changes the collector nor removes its polling points.
 

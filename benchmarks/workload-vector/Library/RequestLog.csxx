@@ -325,8 +325,11 @@ public sealed class Totals
 
     public void Merge(string key, Dictionary<string, Totals> combined)
     {
-        if (combined.TryAdd(key, this)) return;
-        var total = combined[key];
+        if (!combined.TryGetValue(key, out var total))
+        {
+            combined.Add(key, this);
+            return;
+        }
         total.Requests += Requests;
         total.ClientErrors += ClientErrors;
         total.ServerErrors += ServerErrors;

@@ -73,7 +73,10 @@ _Noreturn void csxx_fail(const char *message) {
 
 #define FAIL(reason) csxx_fail("CSharpX runtime error: " reason)
 
-#ifdef _WIN32
+#if !defined(CSXX_TASKS) && !defined(CSXX_NATIVE_INPUT) && !defined(CSXX_LISTENER) && !defined(CSXX_HTTP)
+#define CSXX_LOCK(stream) ((void)(stream))
+#define CSXX_UNLOCK(stream) ((void)(stream))
+#elif defined(_WIN32)
 #define CSXX_LOCK(stream) _lock_file(stream)
 #define CSXX_UNLOCK(stream) _unlock_file(stream)
 #else
@@ -1541,10 +1544,21 @@ static int32_t match_count(const Search *s, int32_t *hits, int32_t capacity) {
     int32_t count = 0;
     if (s->needle->bytes == 1) {
         const char *data = s->text->data;
-        const char *end = data + s->text->bytes;
+        int32_t length = s->text->bytes;
+        char target = s->needle->data[0];
+        if (length <= 64) {
+            for (int32_t i = 0; i < length; ++i) {
+                if (data[i] == target) {
+                    if (count < capacity) hits[count] = i;
+                    ++count;
+                }
+            }
+            return count;
+        }
+        const char *end = data + length;
         const char *p = data;
         while (p < end) {
-            p = memchr(p, s->needle->data[0], (size_t)(end - p));
+            p = memchr(p, target, (size_t)(end - p));
             if (!p) break;
             if (count < capacity) hits[count] = (int32_t)(p - data);
             ++count;
@@ -2114,7 +2128,21 @@ void *csxx_view_text(void *value, int32_t index) {
 int64_t csxx_view_integer(void *value, int32_t index, int32_t bits) {
     int32_t length;
     const char *data = view_field(value, index, &length);
-    return data ? checked_integer(data, length, bits) : 0;
+    if (!data) return 0;
+    if (length > 0 && length <= 9 && bits != 8) {
+        uint32_t number = (unsigned)(unsigned char)data[0] - '0';
+        if (number < 10) {
+            int32_t i = 1;
+            while (i < length) {
+                unsigned digit = (unsigned)(unsigned char)data[i] - '0';
+                if (digit >= 10) break;
+                number = number * 10 + digit;
+                ++i;
+            }
+            if (i == length) return number;
+        }
+    }
+    return checked_integer(data, length, bits);
 }
 
 static void store_integer(void *out_storage, int32_t bits, int64_t number) {
@@ -2351,12 +2379,24 @@ static int regular_input(void) {
 #endif
 }
 
+static int ascii_bytes(const char *data, size_t count) {
+    size_t i = 0;
+    uint64_t mask = 0;
+    for (; i + sizeof mask <= count; i += sizeof mask) {
+        uint64_t word;
+        memcpy(&word, data + i, sizeof word);
+        mask |= word;
+    }
+    for (; i < count; ++i) mask |= (unsigned char)data[i];
+    return (mask & UINT64_C(0x8080808080808080)) == 0;
+}
+
 // The stream lock protects the entire cursor, including a CR at the end
 // of a block. Never store a managed pointer in the shared input buffer.
 static Text *read_regular_line(void) {
     static char block[16384];
     static size_t cursor, end;
-    static int after_cr, has_cr;
+    static int after_cr, has_cr, is_ascii;
     Buffer buf = {0};
     for (;;) {
         if (cursor == end) {
@@ -2368,6 +2408,7 @@ static Text *read_regular_line(void) {
                 break;
             }
             has_cr = memchr(block, '\r', end) != NULL;
+            is_ascii = ascii_bytes(block, end);
         }
         if (after_cr) {
             after_cr = 0;
@@ -2388,7 +2429,11 @@ static Text *read_regular_line(void) {
         size_t length = cursor - start;
         if (cursor < end) {
             after_cr = block[cursor++] == '\r';
-            if (!buf.size) return csxx_string(block + start, (int64_t)length);
+            if (!buf.size) {
+                return is_ascii
+                    ? copy_text(block + start, (int32_t)length, (int32_t)length)
+                    : csxx_string(block + start, (int64_t)length);
+            }
             append_bytes(&buf, block + start, length);
             break;
         }

@@ -1114,19 +1114,28 @@ impl Emitter {
                 };
                 let code = integer_code(output);
                 debug_assert_eq!(code.abs(), i32::from(bits));
-                let ok = if args[0].ty.span_view() {
+                if args[0].ty.span_view() {
+                    if self.inline && !self.shared_arrays && !self.gc.stream_leases {
+                        return self.try_parse_utf8(
+                            &values[0],
+                            &values[1],
+                            values.get(2).map(String::as_str),
+                            output,
+                            code,
+                        );
+                    }
                     let range = self.utf8_range(&values[0]);
                     let count = values.get(2).map_or("null", String::as_str);
-                    self.value(format_args!(
+                    let ok = self.value(format_args!(
                         "call i32 @csxx_try_utf8({range}, i32 {code}, ptr {}, ptr {count})",
                         values[1]
-                    ))
-                } else {
-                    self.value(format_args!(
-                        "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {code})",
-                        values[0], values[1]
-                    ))
-                };
+                    ));
+                    return self.value(format_args!("icmp ne i32 {ok}, 0"));
+                }
+                let ok = self.value(format_args!(
+                    "call i32 @csxx_try_parse_i64(ptr {}, ptr {}, i32 {code})",
+                    values[0], values[1]
+                ));
                 self.value(format_args!("icmp ne i32 {ok}, 0"))
             }
             Trim => self.value(format_args!("call ptr @csxx_trim(ptr {})", values[0])),
@@ -1301,5 +1310,133 @@ impl Emitter {
             self.check_exception();
         }
         operand
+    }
+
+    fn try_parse_utf8(
+        &mut self,
+        view: &str,
+        out_value: &str,
+        out_consumed: Option<&str>,
+        target: &Type,
+        code: i32,
+    ) -> String {
+        let count = self.value(format_args!("extractvalue %csxx.span {view}, 2"));
+        let nonempty = self.value(format_args!("icmp sgt i32 {count}, 0"));
+        let first_bb = self.label("utf8.first");
+        let pre_bb = self.label("utf8.pre");
+        let loop_bb = self.label("utf8.loop");
+        let read_bb = self.label("utf8.read");
+        let step_bb = self.label("utf8.step");
+        let limit_bb = self.label("utf8.limit");
+        let finish_bb = self.label("utf8.finish");
+        let slow_bb = self.label("utf8.slow");
+        let done_bb = self.label("utf8.done");
+        self.branch(&nonempty, first_bb, slow_bb);
+
+        self.start(first_bb);
+        let data = self.span_address(view, None, &Type::Byte);
+        let b0 = self.value(format_args!("load i8, ptr {data}, align 1"));
+        let z0 = self.value(format_args!("zext i8 {b0} to i32"));
+        let d0 = self.value(format_args!("sub i32 {z0}, 48"));
+        let ok0 = self.value(format_args!("icmp ult i32 {d0}, 10"));
+        self.branch(&ok0, pre_bb, slow_bb);
+
+        self.start(pre_bb);
+        let gt9 = self.value(format_args!("icmp sgt i32 {count}, 9"));
+        let limit = self.value(format_args!("select i1 {gt9}, i32 9, i32 {count}"));
+        self.jump(loop_bb);
+
+        self.start(loop_bb);
+        self.next += 1;
+        let idx_next = format!("%utf8.idx.{}", self.next);
+        let acc_next = format!("%utf8.acc.{}", self.next);
+        let idx = self.value(format_args!(
+            "phi i32 [ 1, %{pre_bb} ], [ {idx_next}, %{step_bb} ]"
+        ));
+        let acc = self.value(format_args!(
+            "phi i32 [ {d0}, %{pre_bb} ], [ {acc_next}, %{step_bb} ]"
+        ));
+        let more = self.value(format_args!("icmp slt i32 {idx}, {limit}"));
+        self.branch(&more, read_bb, limit_bb);
+
+        self.start(read_bb);
+        let ptr_i = self.value(format_args!("getelementptr i8, ptr {data}, i32 {idx}"));
+        let bi = self.value(format_args!("load i8, ptr {ptr_i}, align 1"));
+        let zi = self.value(format_args!("zext i8 {bi} to i32"));
+        let di = self.value(format_args!("sub i32 {zi}, 48"));
+        let oki = self.value(format_args!("icmp ult i32 {di}, 10"));
+        if out_consumed.is_some() {
+            self.branch(&oki, step_bb, finish_bb);
+        } else {
+            self.branch(&oki, step_bb, slow_bb);
+        }
+
+        self.start(step_bb);
+        let mul10 = self.value(format_args!("mul i32 {acc}, 10"));
+        self.line(format_args!("{acc_next} = add i32 {mul10}, {di}"));
+        self.line(format_args!("{idx_next} = add i32 {idx}, 1"));
+        self.jump(loop_bb);
+
+        self.start(limit_bb);
+        let at_end = self.value(format_args!("icmp eq i32 {idx}, {count}"));
+        if out_consumed.is_some() {
+            let tail9_bb = self.label("utf8.tail9");
+            self.branch(&at_end, finish_bb, tail9_bb);
+            self.start(tail9_bb);
+            let p9 = self.value(format_args!("getelementptr i8, ptr {data}, i32 9"));
+            let b9 = self.value(format_args!("load i8, ptr {p9}, align 1"));
+            let z9 = self.value(format_args!("zext i8 {b9} to i32"));
+            let d9 = self.value(format_args!("sub i32 {z9}, 48"));
+            let delim9 = self.value(format_args!("icmp uge i32 {d9}, 10"));
+            self.branch(&delim9, finish_bb, slow_bb);
+        } else {
+            self.branch(&at_end, finish_bb, slow_bb);
+        }
+
+        self.start(finish_bb);
+        if *target == Type::Byte {
+            let store_bb = self.label("utf8.store");
+            let fits8 = self.value(format_args!("icmp ule i32 {acc}, 255"));
+            self.branch(&fits8, store_bb, slow_bb);
+            self.start(store_bb);
+        }
+        let converted = match target {
+            Type::Byte => self.value(format_args!("trunc i32 {acc} to i8")),
+            Type::Int | Type::UInt => acc,
+            Type::Long | Type::ULong => self.value(format_args!("zext i32 {acc} to i64")),
+            _ => unreachable!("invalid integer TryParse target"),
+        };
+        if self.shared_references {
+            self.atomic_store(target, &converted, out_value);
+        } else {
+            self.line(format_args!(
+                "store {} {converted}, ptr {out_value}",
+                ty(target)
+            ));
+        }
+        if let Some(consumed) = out_consumed {
+            if self.shared_references {
+                self.atomic_store(&Type::Int, &idx, consumed);
+            } else {
+                self.line(format_args!("store i32 {idx}, ptr {consumed}"));
+            }
+        }
+        let fast_end = self.open.unwrap();
+        self.jump(done_bb);
+
+        self.start(slow_bb);
+        let range = self.utf8_range(view);
+        let count_ptr = out_consumed.unwrap_or("null");
+        let ok = self.value(format_args!(
+            "call i32 @csxx_try_utf8({range}, i32 {code}, ptr {out_value}, ptr {count_ptr})"
+        ));
+        let slow_ok = self.value(format_args!("icmp ne i32 {ok}, 0"));
+        let slow_end = self.open.unwrap();
+        self.jump(done_bb);
+
+        self.start(done_bb);
+        self.value(format_args!(
+            "phi i1 [ true, %{fast_end} ], [ {slow_ok}, %{slow_end} ]"
+        ))
     }
 }

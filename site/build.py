@@ -531,7 +531,12 @@ def releases(preview):
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
-                <h2>Production language expansion, C FFI 2.0, cloud-native web, 10-target AOT, and Rust-parity log I/O</h2>
+                <h2>Production language expansion, .NET CLI parity, C FFI 2.0, cloud-native web, and 10-target AOT</h2>
+                <p><strong>.NET-familiar CLI, top-level functions &amp; packaging:</strong> <code>csxx new console</code>
+                (defaulting to <code>Console.WriteLine("Hello, World!");</code> with <code>&lt;ImplicitUsings&gt;enable&lt;/ImplicitUsings&gt;</code>
+                and <code>&lt;Nullable&gt;enable&lt;/Nullable&gt;</code>) and <code>--use-program-main</code>, <code>csxx new classlib</code>,
+                <code>csxx publish</code>, <code>csxx watch</code>, <code>csxx add package</code> / <code>reference</code>,
+                <code>global using</code>, top-level helper functions, plus Homebrew, WinGet, and PEP 427 Python <code>.whl</code> distributions.</p>
                 <p><strong>Observability &amp; debugging:</strong> Managed exceptions now capture full call-chain frames in
                 <code>Exception.StackTrace</code> and <code>Exception.ToString()</code> with source files, line numbers,
                 cross-thread <code>async</code>/<code>await</code> stitching, and <code>CSXX_STACK_TRACE=1</code> stderr traces.
@@ -597,7 +602,7 @@ def releases(preview):
         </article>
 
         <article>
-            <div class="ver-col"><strong>0.29.1</strong><span>Public preview</span></div>
+            <div class="ver-col"><strong>0.29.1</strong><span>Earlier preview</span></div>
             <div>
                 <h2>Generic positional records and Windows SQLite durability</h2>
                 <p>Try <a href="../examples/#InvoiceJournal">InvoiceJournal</a> for

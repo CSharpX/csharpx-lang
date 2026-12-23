@@ -1,0 +1,314 @@
+namespace System.Diagnostics
+{
+    public sealed class ProcessStartInfo
+    {
+        public string FileName { get; set; }
+        public string WorkingDirectory { get; set; }
+        public bool RedirectStandardInput { get; set; }
+        public bool RedirectStandardOutput { get; set; }
+        public bool RedirectStandardError { get; set; }
+        public System.Collections.Generic.List<string> ArgumentList { get; }
+        public System.Collections.Generic.Dictionary<string, string> Environment { get; }
+
+        public ProcessStartInfo()
+        {
+            FileName = "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+        }
+
+        public ProcessStartInfo(string fileName)
+        {
+            FileName = fileName ?? "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+        }
+
+        public ProcessStartInfo(string fileName, string[] arguments)
+        {
+            FileName = fileName ?? "";
+            WorkingDirectory = "";
+            ArgumentList = new System.Collections.Generic.List<string>();
+            Environment = new System.Collections.Generic.Dictionary<string, string>();
+            if (arguments != null)
+            {
+                for (int i = 0; i < arguments.Length; i++)
+                {
+                    ArgumentList.Add(arguments[i]);
+                }
+            }
+        }
+    }
+
+    public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
+
+    public sealed class Process : System.IDisposable
+    {
+        private long handle;
+        private bool disposed;
+
+        public int Id { get; }
+
+        private Process(long handle, int pid)
+        {
+            this.handle = handle;
+            this.Id = pid;
+        }
+
+        private long CheckHandle()
+        {
+            if (disposed || handle == 0L)
+            {
+                throw new System.ObjectDisposedException("Process");
+            }
+            return handle;
+        }
+
+        public static int GetCurrentProcessId() => System.Environment.ProcessId;
+
+        public static void Kill(int pid)
+        {
+            Intrinsic.ProcKillPid(pid);
+        }
+
+        public static Process Start(string fileName)
+        {
+            return Start(fileName, new string[0]);
+        }
+
+        public static Process Start(string fileName, string[] arguments)
+        {
+            var info = new ProcessStartInfo(fileName, arguments ?? new string[0]);
+            return Start(info);
+        }
+
+        public static Process Start(ProcessStartInfo startInfo)
+        {
+            if (startInfo == null)
+            {
+                throw new System.ArgumentNullException("startInfo");
+            }
+            if (startInfo.FileName == null || startInfo.FileName.Length == 0)
+            {
+                throw new System.ArgumentException("process FileName cannot be empty");
+            }
+            var args = startInfo.ArgumentList.ToArray();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null)
+                {
+                    throw new System.ArgumentNullException("null process argument");
+                }
+            }
+            var envList = new System.Collections.Generic.List<string>();
+            foreach (var entry in startInfo.Environment)
+            {
+                if (entry.Key == null || entry.Key.Length == 0 || entry.Key.Contains("="))
+                {
+                    throw new System.ArgumentException("invalid process environment variable name");
+                }
+                envList.Add(entry.Key);
+                envList.Add(entry.Value ?? "");
+            }
+            int redir = (startInfo.RedirectStandardInput ? 1 : 0)
+                | (startInfo.RedirectStandardOutput ? 2 : 0)
+                | (startInfo.RedirectStandardError ? 4 : 0);
+            int pid = 0;
+            long h = Intrinsic.ProcStart(
+                startInfo.FileName,
+                args,
+                startInfo.WorkingDirectory ?? "",
+                envList.ToArray(),
+                redir,
+                out pid);
+            return new Process(h, pid);
+        }
+
+        public bool HasExited
+        {
+            get
+            {
+                int code = 0;
+                return Intrinsic.ProcWait(CheckHandle(), 0, out code) != 0;
+            }
+        }
+
+        public int ExitCode
+        {
+            get
+            {
+                int code = 0;
+                if (Intrinsic.ProcWait(CheckHandle(), 0, out code) == 0)
+                {
+                    throw new System.InvalidOperationException("Process must exit before requested information can be determined.");
+                }
+                return code;
+            }
+        }
+
+        public void WriteInput(string text)
+        {
+            if (text == null) throw new System.ArgumentNullException("text");
+            Intrinsic.ProcWriteStdin(CheckHandle(), text);
+        }
+
+        public void WriteInputLine(string line)
+        {
+            Intrinsic.ProcWriteStdin(CheckHandle(), (line ?? "") + System.Environment.NewLine);
+        }
+
+        public void CloseInput()
+        {
+            Intrinsic.ProcCloseStdin(CheckHandle());
+        }
+
+        private static void CheckBuffer(byte[] buffer, int offset, int count)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            if (offset < 0 || count < 0 || offset > buffer.Length - count)
+            {
+                throw new System.ArgumentOutOfRangeException("offset/count");
+            }
+        }
+
+        public int ReadOutput(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count);
+            return Intrinsic.ProcReadArr(CheckHandle(), 0, buffer, offset, count);
+        }
+
+        public string? ReadOutputLine()
+        {
+            return Intrinsic.ProcReadLine(CheckHandle(), 0);
+        }
+
+        public string ReadOutputToEnd()
+        {
+            return Intrinsic.ProcReadToEnd(CheckHandle(), 0) ?? "";
+        }
+
+        public int ReadError(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count);
+            return Intrinsic.ProcReadArr(CheckHandle(), 1, buffer, offset, count);
+        }
+
+        public string? ReadErrorLine()
+        {
+            return Intrinsic.ProcReadLine(CheckHandle(), 1);
+        }
+
+        public string ReadErrorToEnd()
+        {
+            return Intrinsic.ProcReadToEnd(CheckHandle(), 1) ?? "";
+        }
+
+        public void WaitForExit()
+        {
+            int code = 0;
+            Intrinsic.ProcWait(CheckHandle(), -1, out code);
+        }
+
+        public bool WaitForExit(int milliseconds)
+        {
+            if (milliseconds < -1) throw new System.ArgumentOutOfRangeException("milliseconds");
+            int code = 0;
+            return Intrinsic.ProcWait(CheckHandle(), milliseconds, out code) != 0;
+        }
+
+        private static async System.Threading.Tasks.Task WaitCoreAsync(long procHandle)
+        {
+            int code = 0;
+            Intrinsic.ProcWait(procHandle, -1, out code);
+        }
+
+        public System.Threading.Tasks.Task WaitForExitAsync()
+        {
+            long h = CheckHandle();
+            return WaitCoreAsync(h);
+        }
+
+        public void Kill()
+        {
+            Intrinsic.ProcKill(CheckHandle());
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            long h = handle;
+            handle = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.ProcClose(h);
+            }
+        }
+
+        public void Dispose() => Close();
+
+        public static ProcessResult Run(string fileName)
+        {
+            return Run(fileName, new string[0]);
+        }
+
+        public static ProcessResult Run(string fileName, string[] arguments)
+        {
+            if (fileName == null || fileName.Length == 0)
+            {
+                throw new System.ArgumentException("process FileName cannot be empty");
+            }
+            var args = arguments ?? new string[0];
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null)
+                {
+                    throw new System.ArgumentNullException("null process argument");
+                }
+            }
+            var outText = new string[2];
+            int code = Intrinsic.RunProcess(fileName, args, "", new string[0], outText);
+            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
+        }
+
+        public static ProcessResult Run(ProcessStartInfo startInfo)
+        {
+            if (startInfo == null)
+            {
+                throw new System.ArgumentNullException("null ProcessStartInfo");
+            }
+            if (startInfo.FileName == null || startInfo.FileName.Length == 0)
+            {
+                throw new System.ArgumentException("process FileName cannot be empty");
+            }
+            var args = startInfo.ArgumentList.ToArray();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == null)
+                {
+                    throw new System.ArgumentNullException("null process argument");
+                }
+            }
+            var envList = new System.Collections.Generic.List<string>();
+            foreach (var entry in startInfo.Environment)
+            {
+                if (entry.Key == null || entry.Key.Length == 0 || entry.Key.Contains("="))
+                {
+                    throw new System.ArgumentException("invalid process environment variable name");
+                }
+                envList.Add(entry.Key);
+                envList.Add(entry.Value ?? "");
+            }
+            var outText = new string[2];
+            int code = Intrinsic.RunProcess(
+                startInfo.FileName,
+                args,
+                startInfo.WorkingDirectory ?? "",
+                envList.ToArray(),
+                outText);
+            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
+        }
+    }
+}

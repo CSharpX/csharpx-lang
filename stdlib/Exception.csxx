@@ -76,7 +76,20 @@ namespace System
 
     public class NotSupportedException : SystemException
     {
+        public NotSupportedException() : base("Specified method is not supported.") {}
         public NotSupportedException(string message) : base(message) {}
+    }
+
+    public class PlatformNotSupportedException : NotSupportedException
+    {
+        public PlatformNotSupportedException() : base("Operation is not supported on this platform.") {}
+        public PlatformNotSupportedException(string message) : base(message) {}
+    }
+
+    public class TimeoutException : SystemException
+    {
+        public TimeoutException() : base("The operation has timed out.") {}
+        public TimeoutException(string message) : base(message) {}
     }
 
     public class FormatException : SystemException

@@ -221,6 +221,53 @@ int64_t csxx_native_buf_alloc(int32_t length, int32_t stride, int32_t zeroed, in
     return (int64_t)id;
 }
 
+int64_t csxx_native_buf_adopt_external(void *ptr, int32_t length, int64_t *out_gen) {
+    *out_gen = 0;
+    if (length < 0) length = 0;
+    csxx_nbuf_lock();
+    if (csxx_nbuf_table.next_id == 0) {
+        csxx_nbuf_table.next_id = 1u;
+    }
+    uint32_t id = csxx_nbuf_table.free_head;
+    CsxxNativeBufSlot *slot = NULL;
+    if (id != 0) {
+        slot = &csxx_nbuf_table.chunks[id >> CSXX_NBUF_CHUNK_BITS][id & (CSXX_NBUF_CHUNK_SIZE - 1u)];
+        csxx_nbuf_table.free_head = slot->next_free;
+    } else {
+        id = csxx_nbuf_table.next_id;
+        uint32_t chunk_idx = id >> CSXX_NBUF_CHUNK_BITS;
+        if (chunk_idx >= CSXX_NBUF_MAX_CHUNKS) {
+            csxx_nbuf_unlock();
+            FAIL("NativeBuffer handle table capacity exceeded");
+            return 0;
+        }
+        CsxxNativeBufSlot *chunk = csxx_nbuf_table.chunks[chunk_idx];
+        if (!chunk) {
+            chunk = calloc(CSXX_NBUF_CHUNK_SIZE, sizeof(CsxxNativeBufSlot));
+            if (!chunk) {
+                csxx_nbuf_unlock();
+                FAIL("out of memory");
+                return 0;
+            }
+            __atomic_store_n(&csxx_nbuf_table.chunks[chunk_idx], chunk, __ATOMIC_RELEASE);
+        }
+        csxx_nbuf_table.next_id = id + 1u;
+        slot = &chunk[id & (CSXX_NBUF_CHUNK_SIZE - 1u)];
+    }
+    uint64_t prev_gen = __atomic_load_n(&slot->active_gen, __ATOMIC_RELAXED);
+    uint64_t live_gen = (prev_gen + 1u) | 1u;
+    slot->raw_base = NULL; // External owner (e.g. MemoryMappedViewAccessor) unmaps memory.
+    slot->data = (unsigned char *)ptr;
+    slot->length = length;
+    slot->stride = 1;
+    slot->next_free = 0;
+    __atomic_store_n(&slot->active_gen, live_gen, __ATOMIC_RELEASE);
+    csxx_nbuf_unlock();
+
+    *out_gen = (int64_t)live_gen;
+    return (int64_t)id;
+}
+
 int32_t csxx_native_buf_is_disposed(int64_t handle, int64_t gen) {
     return csxx_nbuf_lookup_live(handle, gen) == NULL ? 1 : 0;
 }

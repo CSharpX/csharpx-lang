@@ -1,0 +1,209 @@
+namespace System.IO.Pipes
+{
+    public enum PipeDirection
+    {
+        In = 1,
+        Out = 2,
+        InOut = 3
+    }
+
+    public sealed class NamedPipeServerStream : System.IO.Stream
+    {
+        public const int MaxAllowedServerInstances = -1;
+        private long pipeHandle;
+
+        public string PipeName { get; }
+        public PipeDirection Direction { get; }
+        public bool IsConnected => !closed && pipeHandle != 0L && Intrinsic.PipeIsConnected(pipeHandle) != 0;
+
+        public NamedPipeServerStream(string pipeName)
+            : this(pipeName, PipeDirection.InOut, 1)
+        {
+        }
+
+        public NamedPipeServerStream(string pipeName, PipeDirection direction)
+            : this(pipeName, direction, 1)
+        {
+        }
+
+        public NamedPipeServerStream(string pipeName, PipeDirection direction, int maxNumberOfServerInstances)
+        {
+            if (pipeName == null) throw new System.ArgumentNullException("pipeName");
+            if (pipeName.Length == 0) throw new System.ArgumentException("pipeName cannot be empty.");
+            this.pipeHandle = Intrinsic.PipeCreateServer(pipeName, (int)direction, maxNumberOfServerInstances);
+            this.PipeName = pipeName;
+            this.Direction = direction;
+            this.CanRead = direction != PipeDirection.Out;
+            this.CanWrite = direction != PipeDirection.In;
+            this.CanSeek = false;
+        }
+
+        public void WaitForConnection()
+        {
+            CheckOpen();
+            int err = Intrinsic.PipeWaitConnection(pipeHandle);
+            if (err != 0)
+            {
+                throw new System.IO.IOException("NamedPipeServerStream WaitForConnection failed (error " + err + ").");
+            }
+        }
+
+        private static async System.Threading.Tasks.Task WaitConnectionCoreAsync(long h)
+        {
+            int err = Intrinsic.PipeWaitConnection(h);
+            if (err != 0)
+            {
+                throw new System.IO.IOException("NamedPipeServerStream WaitForConnectionAsync failed (error " + err + ").");
+            }
+        }
+
+        public System.Threading.Tasks.Task WaitForConnectionAsync()
+        {
+            CheckOpen();
+            return WaitConnectionCoreAsync(pipeHandle);
+        }
+
+        public void Disconnect()
+        {
+            CheckOpen();
+            Intrinsic.PipeDisconnect(pipeHandle);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, false);
+            if (count == 0) return 0;
+            return Intrinsic.PipeRead(pipeHandle, buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, true);
+            if (count == 0) return;
+            Intrinsic.PipeWrite(pipeHandle, buffer, offset, count);
+        }
+
+        public override void Flush()
+        {
+            CheckOpen();
+            Intrinsic.PipeFlush(pipeHandle);
+        }
+
+        public override void Close()
+        {
+            if (closed) return;
+            base.Close();
+            long h = pipeHandle;
+            pipeHandle = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.PipeClose(h);
+            }
+        }
+    }
+
+    public sealed class NamedPipeClientStream : System.IO.Stream
+    {
+        private long pipeHandle;
+
+        public string ServerName { get; }
+        public string PipeName { get; }
+        public PipeDirection Direction { get; }
+        public bool IsConnected => !closed && pipeHandle != 0L && Intrinsic.PipeIsConnected(pipeHandle) != 0;
+
+        public NamedPipeClientStream(string pipeName)
+            : this(".", pipeName, PipeDirection.InOut)
+        {
+        }
+
+        public NamedPipeClientStream(string serverName, string pipeName)
+            : this(serverName, pipeName, PipeDirection.InOut)
+        {
+        }
+
+        public NamedPipeClientStream(string serverName, string pipeName, PipeDirection direction)
+        {
+            if (serverName == null) throw new System.ArgumentNullException("serverName");
+            if (pipeName == null) throw new System.ArgumentNullException("pipeName");
+            if (pipeName.Length == 0) throw new System.ArgumentException("pipeName cannot be empty.");
+            this.pipeHandle = Intrinsic.PipeCreateClient(serverName, pipeName, (int)direction);
+            this.ServerName = serverName;
+            this.PipeName = pipeName;
+            this.Direction = direction;
+            this.CanRead = direction != PipeDirection.Out;
+            this.CanWrite = direction != PipeDirection.In;
+            this.CanSeek = false;
+        }
+
+        public void Connect() => Connect(-1);
+
+        public void Connect(int timeoutMs)
+        {
+            CheckOpen();
+            if (timeoutMs < -1) throw new System.ArgumentOutOfRangeException("timeoutMs");
+            int err = Intrinsic.PipeConnectClient(pipeHandle, timeoutMs);
+            if (err == -2)
+            {
+                throw new System.TimeoutException("Timed out connecting to named pipe '" + PipeName + "'.");
+            }
+            if (err != 0)
+            {
+                throw new System.IO.IOException("Failed connecting to named pipe '" + PipeName + "' (error " + err + ").");
+            }
+        }
+
+        private static async System.Threading.Tasks.Task ConnectCoreAsync(long h, string name, int timeoutMs)
+        {
+            int err = Intrinsic.PipeConnectClient(h, timeoutMs);
+            if (err == -2)
+            {
+                throw new System.TimeoutException("Timed out connecting to named pipe '" + name + "'.");
+            }
+            if (err != 0)
+            {
+                throw new System.IO.IOException("Failed connecting to named pipe '" + name + "' (error " + err + ").");
+            }
+        }
+
+        public System.Threading.Tasks.Task ConnectAsync() => ConnectAsync(-1);
+
+        public System.Threading.Tasks.Task ConnectAsync(int timeoutMs)
+        {
+            CheckOpen();
+            if (timeoutMs < -1) throw new System.ArgumentOutOfRangeException("timeoutMs");
+            return ConnectCoreAsync(pipeHandle, PipeName, timeoutMs);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, false);
+            if (count == 0) return 0;
+            return Intrinsic.PipeRead(pipeHandle, buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, true);
+            if (count == 0) return;
+            Intrinsic.PipeWrite(pipeHandle, buffer, offset, count);
+        }
+
+        public override void Flush()
+        {
+            CheckOpen();
+            Intrinsic.PipeFlush(pipeHandle);
+        }
+
+        public override void Close()
+        {
+            if (closed) return;
+            base.Close();
+            long h = pipeHandle;
+            pipeHandle = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.PipeClose(h);
+            }
+        }
+    }
+}

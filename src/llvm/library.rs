@@ -58,6 +58,71 @@ declare ptr @csxx_ffi_enter(ptr) nounwind
 declare void @csxx_ffi_leave(ptr) nounwind
 declare ptr @csxx_ffi_current() nounwind
 declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
+declare void @csxx_capture_last_error() nounwind
+declare i32 @csxx_get_last_error() nounwind
+declare void @csxx_set_last_error(i32) nounwind
+declare i32 @csxx_get_system_error() nounwind
+declare void @csxx_set_system_error(i32) nounwind
+declare ptr @csxx_sock_err_text(i32)
+declare i64 @csxx_sock_create(i32, i32, i32, ptr)
+declare i32 @csxx_sock_bind_ip(i64, ptr, i32)
+declare i32 @csxx_sock_bind_unix(i64, ptr)
+declare i32 @csxx_sock_listen(i64, i32)
+declare i32 @csxx_sock_connect_ip(i64, ptr, i32)
+declare i32 @csxx_sock_connect_unix(i64, ptr)
+declare i64 @csxx_sock_accept(i64, ptr)
+declare i32 @csxx_sock_send_raw(i64, ptr, i32, ptr)
+declare i32 @csxx_sock_recv_raw(i64, ptr, i32, ptr)
+declare i32 @csxx_sock_send_arr(i64, ptr, i32, i32, ptr)
+declare i32 @csxx_sock_recv_arr(i64, ptr, i32, i32, ptr)
+declare i32 @csxx_sock_sendto_arr(i64, ptr, i32, i32, ptr, i32, ptr)
+declare i32 @csxx_sock_recvfrom_arr(i64, ptr, i32, i32, ptr, ptr, ptr)
+declare i32 @csxx_sock_setopt(i64, i32, i32)
+declare i32 @csxx_sock_info(i64, i32)
+declare ptr @csxx_sock_addr_text(i64, i32)
+declare i32 @csxx_sock_shutdown(i64, i32)
+declare void @csxx_sock_close(i64)
+declare i64 @csxx_pipe_create_server(ptr, i32, i32)
+declare i32 @csxx_pipe_wait_connection(i64)
+declare void @csxx_pipe_disconnect(i64)
+declare i64 @csxx_pipe_create_client(ptr, ptr, i32)
+declare i32 @csxx_pipe_connect_client(i64, i32)
+declare i32 @csxx_pipe_is_connected(i64)
+declare i32 @csxx_pipe_read_arr(i64, ptr, i32, i32)
+declare void @csxx_pipe_write_arr(i64, ptr, i32, i32)
+declare void @csxx_pipe_flush(i64)
+declare void @csxx_pipe_close(i64)
+declare i64 @csxx_proc_start(ptr, ptr, ptr, ptr, i32, ptr)
+declare void @csxx_proc_write_stdin(i64, ptr)
+declare void @csxx_proc_close_stdin(i64)
+declare i32 @csxx_proc_read_arr(i64, i32, ptr, i32, i32)
+declare ptr @csxx_proc_read_line(i64, i32)
+declare ptr @csxx_proc_read_to_end(i64, i32)
+declare i32 @csxx_proc_wait(i64, i32, ptr)
+declare void @csxx_proc_kill(i64)
+declare void @csxx_proc_kill_pid(i32)
+declare void @csxx_proc_close(i64)
+declare void @csxx_stream_lock(ptr, i64, i64, i32)
+declare i64 @csxx_mmf_create_from_file(ptr, i64, i32)
+declare i64 @csxx_mmf_create_named(ptr, i64, i32)
+declare i64 @csxx_mmf_map_view(i64, i64, i64, i32, ptr, ptr, ptr)
+declare ptr @csxx_mmf_view_ptr(i64)
+declare void @csxx_mmf_view_flush(i64)
+declare void @csxx_mmf_view_close(i64)
+declare void @csxx_mmf_close(i64)
+declare i32 @csxx_fs_stat(ptr, ptr, ptr, ptr)
+declare void @csxx_fs_chmod(ptr, i32)
+declare void @csxx_fs_symlink(ptr, ptr, i32)
+declare ptr @csxx_fs_readlink(ptr)
+declare void @csxx_fs_hardlink(ptr, ptr)
+declare i64 @csxx_reg_open(i64, ptr, i32, i32)
+declare i32 @csxx_reg_query_value(i64, ptr, ptr, ptr)
+declare ptr @csxx_reg_query_bytes(i64, ptr)
+declare void @csxx_reg_set_value(i64, ptr, i32, ptr, i64, ptr)
+declare i32 @csxx_reg_delete_value(i64, ptr)
+declare i32 @csxx_reg_delete_tree(i64, ptr)
+declare ptr @csxx_reg_enum_names(i64, i32)
+declare void @csxx_reg_close(i64)
 declare i64 @csxx_natlib_load(ptr, i32)
 declare i64 @csxx_natlib_export(i64, ptr, i32)
 declare void @csxx_natlib_free(i64)
@@ -378,6 +443,11 @@ declare ptr @csxx_ffi_enter(ptr) nounwind
 declare void @csxx_ffi_leave(ptr) nounwind
 declare ptr @csxx_ffi_current() nounwind
 declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
+declare void @csxx_capture_last_error() nounwind
+declare i32 @csxx_get_last_error() nounwind
+declare void @csxx_set_last_error(i32) nounwind
+declare i32 @csxx_get_system_error() nounwind
+declare void @csxx_set_system_error(i32) nounwind
 declare i64 @csxx_marshal_alloc(i64)
 declare void @csxx_marshal_free(i64)
 declare i64 @csxx_marshal_str_to_utf8(ptr)
@@ -1495,6 +1565,22 @@ impl Emitter {
                 self.line(format_args!("call void @csxx_marshal_free(i64 {})", values[0]));
                 String::new()
             }
+            MarshalGetLastError => self.value("call i32 @csxx_get_last_error()"),
+            MarshalSetLastError => {
+                self.line(format_args!(
+                    "call void @csxx_set_last_error(i32 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            MarshalGetSystemError => self.value("call i32 @csxx_get_system_error()"),
+            MarshalSetSystemError => {
+                self.line(format_args!(
+                    "call void @csxx_set_system_error(i32 {})",
+                    values[0]
+                ));
+                String::new()
+            }
             MarshalStrToUtf8 => self.value(format_args!(
                 "call i64 @csxx_marshal_str_to_utf8(ptr {})",
                 values[0]
@@ -1896,7 +1982,7 @@ impl Emitter {
                 String::new()
             }
             EnvInfo(code) => match code {
-                0 | 1 => {
+                0 | 1 | 7 => {
                     let raw = self.value(format_args!("call i64 @csxx_env_info(i32 {code})"));
                     self.value(format_args!("trunc i64 {raw} to i32"))
                 }
@@ -1904,11 +1990,26 @@ impl Emitter {
                     let raw = self.value("call i64 @csxx_env_info(i32 2)");
                     self.value(format_args!("icmp ne i64 {raw}, 0"))
                 }
-                3 | 4 => self.value(format_args!("call ptr @csxx_env_text(i32 {code})")),
+                3 | 4 | 8 | 9 => self.value(format_args!("call ptr @csxx_env_text(i32 {code})")),
                 5 => self.value("call i64 @csxx_env_info(i32 5)"),
                 6 => self.value("call ptr @csxx_env_args()"),
+                10 => {
+                    let wide = super::stride(&Type::Pointer(Box::new(Type::Void)));
+                    self.value(format_args!("icmp eq i64 {wide}, 8"))
+                }
                 _ => unreachable!("invalid EnvInfo code"),
             },
+            TargetInfo(code) => {
+                let spec = self
+                    .target_spec
+                    .unwrap_or_else(crate::target::TargetSpec::host);
+                match code {
+                    0 => self.value(format_args!("add i32 0, {}", spec.os_code())),
+                    1 => self.value(format_args!("add i32 0, {}", spec.arch_code())),
+                    2 => self.literal(spec.rid()),
+                    _ => unreachable!("invalid TargetInfo code"),
+                }
+            }
             EnvExit => {
                 self.line(format_args!("call void @csxx_env_exit(i32 {})", values[0]));
                 String::new()
@@ -1917,6 +2018,313 @@ impl Emitter {
                 "call i32 @csxx_process_run(ptr {}, ptr {}, ptr {}, ptr {}, ptr {})",
                 values[0], values[1], values[2], values[3], values[4]
             )),
+            SocketCreate => self.value(format_args!(
+                "call i64 @csxx_sock_create(i32 {}, i32 {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3]
+            )),
+            SocketErrorText => self.value(format_args!(
+                "call ptr @csxx_sock_err_text(i32 {})",
+                values[0]
+            )),
+            SocketBindIp => self.value(format_args!(
+                "call i32 @csxx_sock_bind_ip(i64 {}, ptr {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            SocketBindUnix => self.value(format_args!(
+                "call i32 @csxx_sock_bind_unix(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            SocketListen => self.value(format_args!(
+                "call i32 @csxx_sock_listen(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            SocketConnectIp => self.value(format_args!(
+                "call i32 @csxx_sock_connect_ip(i64 {}, ptr {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            SocketConnectUnix => self.value(format_args!(
+                "call i32 @csxx_sock_connect_unix(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            SocketAccept => self.value(format_args!(
+                "call i64 @csxx_sock_accept(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            SocketSendArr => self.value(format_args!(
+                "call i32 @csxx_sock_send_arr(i64 {}, ptr {}, i32 {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            SocketRecvArr => self.value(format_args!(
+                "call i32 @csxx_sock_recv_arr(i64 {}, ptr {}, i32 {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            SocketSendSpan => {
+                let len = self.value(format_args!("extractvalue %csxx.span {}, 2", values[1]));
+                let data = self.span_address(&values[1], None, &Type::Byte);
+                self.value(format_args!(
+                    "call i32 @csxx_sock_send_raw(i64 {}, ptr {data}, i32 {len}, ptr {})",
+                    values[0], values[2]
+                ))
+            }
+            SocketRecvSpan => {
+                let len = self.value(format_args!("extractvalue %csxx.span {}, 2", values[1]));
+                let data = self.span_address(&values[1], None, &Type::Byte);
+                self.value(format_args!(
+                    "call i32 @csxx_sock_recv_raw(i64 {}, ptr {data}, i32 {len}, ptr {})",
+                    values[0], values[2]
+                ))
+            }
+            SocketSendPtr => {
+                let ptr = self.ptr_cast(
+                    &Type::Long,
+                    &Type::Pointer(Box::new(Type::Void)),
+                    values[1].clone(),
+                );
+                self.value(format_args!(
+                    "call i32 @csxx_sock_send_raw(i64 {}, ptr {ptr}, i32 {}, ptr {})",
+                    values[0], values[2], values[3]
+                ))
+            }
+            SocketRecvPtr => {
+                let ptr = self.ptr_cast(
+                    &Type::Long,
+                    &Type::Pointer(Box::new(Type::Void)),
+                    values[1].clone(),
+                );
+                self.value(format_args!(
+                    "call i32 @csxx_sock_recv_raw(i64 {}, ptr {ptr}, i32 {}, ptr {})",
+                    values[0], values[2], values[3]
+                ))
+            }
+            SocketSendToArr => self.value(format_args!(
+                "call i32 @csxx_sock_sendto_arr(i64 {}, ptr {}, i32 {}, i32 {}, ptr {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+            )),
+            SocketRecvFromArr => self.value(format_args!(
+                "call i32 @csxx_sock_recvfrom_arr(i64 {}, ptr {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+            )),
+            SocketSetOpt => self.value(format_args!(
+                "call i32 @csxx_sock_setopt(i64 {}, i32 {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            SocketInfo => self.value(format_args!(
+                "call i32 @csxx_sock_info(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            SocketAddr => self.value(format_args!(
+                "call ptr @csxx_sock_addr_text(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            SocketShutdown => self.value(format_args!(
+                "call i32 @csxx_sock_shutdown(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            SocketClose => {
+                self.line(format_args!("call void @csxx_sock_close(i64 {})", values[0]));
+                String::new()
+            }
+            PipeCreateServer => self.value(format_args!(
+                "call i64 @csxx_pipe_create_server(ptr {}, i32 {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            PipeWaitConnection => self.value(format_args!(
+                "call i32 @csxx_pipe_wait_connection(i64 {})",
+                values[0]
+            )),
+            PipeDisconnect => {
+                self.line(format_args!(
+                    "call void @csxx_pipe_disconnect(i64 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            PipeCreateClient => self.value(format_args!(
+                "call i64 @csxx_pipe_create_client(ptr {}, ptr {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            PipeConnectClient => self.value(format_args!(
+                "call i32 @csxx_pipe_connect_client(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            PipeIsConnected => self.value(format_args!(
+                "call i32 @csxx_pipe_is_connected(i64 {})",
+                values[0]
+            )),
+            PipeRead => self.value(format_args!(
+                "call i32 @csxx_pipe_read_arr(i64 {}, ptr {}, i32 {}, i32 {})",
+                values[0], values[1], values[2], values[3]
+            )),
+            PipeWrite => {
+                self.line(format_args!(
+                    "call void @csxx_pipe_write_arr(i64 {}, ptr {}, i32 {}, i32 {})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                String::new()
+            }
+            PipeFlush => {
+                self.line(format_args!("call void @csxx_pipe_flush(i64 {})", values[0]));
+                String::new()
+            }
+            PipeClose => {
+                self.line(format_args!("call void @csxx_pipe_close(i64 {})", values[0]));
+                String::new()
+            }
+            ProcStart => self.value(format_args!(
+                "call i64 @csxx_proc_start(ptr {}, ptr {}, ptr {}, ptr {}, i32 {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5]
+            )),
+            ProcWriteStdin => {
+                self.line(format_args!(
+                    "call void @csxx_proc_write_stdin(i64 {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            ProcCloseStdin => {
+                self.line(format_args!(
+                    "call void @csxx_proc_close_stdin(i64 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            ProcReadArr => self.value(format_args!(
+                "call i32 @csxx_proc_read_arr(i64 {}, i32 {}, ptr {}, i32 {}, i32 {})",
+                values[0], values[1], values[2], values[3], values[4]
+            )),
+            ProcReadLine => self.value(format_args!(
+                "call ptr @csxx_proc_read_line(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            ProcReadToEnd => self.value(format_args!(
+                "call ptr @csxx_proc_read_to_end(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            ProcWait => self.value(format_args!(
+                "call i32 @csxx_proc_wait(i64 {}, i32 {}, ptr {})",
+                values[0], values[1], values[2]
+            )),
+            ProcKill => {
+                self.line(format_args!("call void @csxx_proc_kill(i64 {})", values[0]));
+                String::new()
+            }
+            ProcKillPid => {
+                self.line(format_args!(
+                    "call void @csxx_proc_kill_pid(i32 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            ProcClose => {
+                self.line(format_args!("call void @csxx_proc_close(i64 {})", values[0]));
+                String::new()
+            }
+            StreamLock => {
+                let unlock = self.value(format_args!("zext i1 {} to i32", values[3]));
+                self.line(format_args!(
+                    "call void @csxx_stream_lock(ptr {}, i64 {}, i64 {}, i32 {unlock})",
+                    values[0], values[1], values[2]
+                ));
+                String::new()
+            }
+            MmfCreateFromFile => self.value(format_args!(
+                "call i64 @csxx_mmf_create_from_file(ptr {}, i64 {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            MmfCreateNamed => self.value(format_args!(
+                "call i64 @csxx_mmf_create_named(ptr {}, i64 {}, i32 {})",
+                values[0], values[1], values[2]
+            )),
+            MmfMapView => self.value(format_args!(
+                "call i64 @csxx_mmf_map_view(i64 {}, i64 {}, i64 {}, i32 {}, ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3], values[4], values[5], values[6]
+            )),
+            MmfViewPtr => self.value(format_args!(
+                "call ptr @csxx_mmf_view_ptr(i64 {})",
+                values[0]
+            )),
+            MmfViewFlush => {
+                self.line(format_args!(
+                    "call void @csxx_mmf_view_flush(i64 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            MmfViewClose => {
+                self.line(format_args!(
+                    "call void @csxx_mmf_view_close(i64 {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            MmfClose => {
+                self.line(format_args!("call void @csxx_mmf_close(i64 {})", values[0]));
+                String::new()
+            }
+            FsStat => self.value(format_args!(
+                "call i32 @csxx_fs_stat(ptr {}, ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3]
+            )),
+            FsChmod => {
+                self.line(format_args!(
+                    "call void @csxx_fs_chmod(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            FsSymLink => {
+                self.line(format_args!(
+                    "call void @csxx_fs_symlink(ptr {}, ptr {}, i32 {})",
+                    values[0], values[1], values[2]
+                ));
+                String::new()
+            }
+            FsReadLink => self.value(format_args!(
+                "call ptr @csxx_fs_readlink(ptr {})",
+                values[0]
+            )),
+            FsHardLink => {
+                self.line(format_args!(
+                    "call void @csxx_fs_hardlink(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            RegOpen => self.value(format_args!(
+                "call i64 @csxx_reg_open(i64 {}, ptr {}, i32 {}, i32 {})",
+                values[0], values[1], values[2], values[3]
+            )),
+            RegQuery => self.value(format_args!(
+                "call i32 @csxx_reg_query_value(i64 {}, ptr {}, ptr {}, ptr {})",
+                values[0], values[1], values[2], values[3]
+            )),
+            RegQueryBytes => self.value(format_args!(
+                "call ptr @csxx_reg_query_bytes(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            RegSet => {
+                self.line(format_args!(
+                    "call void @csxx_reg_set_value(i64 {}, ptr {}, i32 {}, ptr {}, i64 {}, ptr {})",
+                    values[0], values[1], values[2], values[3], values[4], values[5]
+                ));
+                String::new()
+            }
+            RegDeleteValue => self.value(format_args!(
+                "call i32 @csxx_reg_delete_value(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            RegDeleteTree => self.value(format_args!(
+                "call i32 @csxx_reg_delete_tree(i64 {}, ptr {})",
+                values[0], values[1]
+            )),
+            RegEnumNames => self.value(format_args!(
+                "call ptr @csxx_reg_enum_names(i64 {}, i32 {})",
+                values[0], values[1]
+            )),
+            RegClose => {
+                self.line(format_args!("call void @csxx_reg_close(i64 {})", values[0]));
+                String::new()
+            }
             ListenReplyAsync => {
                 let fault = self.class_tags["System.Net.HttpListenerException"];
                 let canceled = self.class_tags[crate::stdlib::CANCELED];
@@ -2888,6 +3296,53 @@ impl Emitter {
                     | FsMove
                     | FileCopy
                     | FileWriteLines { .. }
+                    | SocketBindIp
+                    | SocketBindUnix
+                    | SocketListen
+                    | SocketConnectIp
+                    | SocketConnectUnix
+                    | SocketAccept
+                    | SocketSendArr
+                    | SocketRecvArr
+                    | SocketSendSpan
+                    | SocketRecvSpan
+                    | SocketSendPtr
+                    | SocketRecvPtr
+                    | SocketSendToArr
+                    | SocketRecvFromArr
+                    | SocketSetOpt
+                    | SocketInfo
+                    | SocketAddr
+                    | SocketShutdown
+                    | PipeCreateServer
+                    | PipeWaitConnection
+                    | PipeCreateClient
+                    | PipeRead
+                    | PipeWrite
+                    | ProcStart
+                    | ProcWriteStdin
+                    | ProcReadArr
+                    | ProcReadLine
+                    | ProcReadToEnd
+                    | ProcWait
+                    | ProcKill
+                    | ProcKillPid
+                    | StreamLock
+                    | MmfCreateFromFile
+                    | MmfCreateNamed
+                    | MmfMapView
+                    | MmfViewPtr
+                    | MmfViewFlush
+                    | FsChmod
+                    | FsSymLink
+                    | FsReadLink
+                    | FsHardLink
+                    | RegOpen
+                    | RegQuery
+                    | RegQueryBytes
+                    | RegSet
+                    | RegDeleteValue
+                    | RegDeleteTree
             )
         {
             self.check_exception();

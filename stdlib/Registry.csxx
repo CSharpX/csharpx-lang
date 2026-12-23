@@ -1,0 +1,337 @@
+namespace Microsoft.Win32
+{
+    public enum RegistryHive
+    {
+        ClassesRoot = -2147483648,
+        CurrentUser = -2147483647,
+        LocalMachine = -2147483646,
+        Users = -2147483645,
+        PerformanceData = -2147483644,
+        CurrentConfig = -2147483643
+    }
+
+    public enum RegistryValueKind
+    {
+        None = -1,
+        Unknown = 0,
+        String = 1,
+        ExpandString = 2,
+        Binary = 3,
+        DWord = 4,
+        MultiString = 7,
+        QWord = 11
+    }
+
+    public sealed class RegistryKey : System.IDisposable
+    {
+        private long hkey;
+        private readonly bool writable;
+        private readonly bool isRoot;
+        private bool disposed;
+
+        public string Name { get; }
+
+        private RegistryKey(long hkey, string name, bool writable, bool isRoot)
+        {
+            this.hkey = hkey;
+            this.Name = name;
+            this.writable = writable;
+            this.isRoot = isRoot;
+        }
+
+        internal static void EnsureWindows()
+        {
+            if (!System.OperatingSystem.IsWindows())
+            {
+                throw new System.PlatformNotSupportedException("Microsoft.Win32.Registry is only supported on Windows.");
+            }
+        }
+
+        private long CheckHandle(bool needWrite)
+        {
+            EnsureWindows();
+            if (disposed || hkey == 0L)
+            {
+                throw new System.ObjectDisposedException("RegistryKey");
+            }
+            if (needWrite && !writable)
+            {
+                throw new System.UnauthorizedAccessException("Cannot write to the registry key.");
+            }
+            return hkey;
+        }
+
+        private static string HiveName(RegistryHive hive)
+        {
+            if (hive == RegistryHive.ClassesRoot) return "HKEY_CLASSES_ROOT";
+            if (hive == RegistryHive.CurrentUser) return "HKEY_CURRENT_USER";
+            if (hive == RegistryHive.LocalMachine) return "HKEY_LOCAL_MACHINE";
+            if (hive == RegistryHive.Users) return "HKEY_USERS";
+            if (hive == RegistryHive.PerformanceData) return "HKEY_PERFORMANCE_DATA";
+            if (hive == RegistryHive.CurrentConfig) return "HKEY_CURRENT_CONFIG";
+            throw new System.ArgumentOutOfRangeException("hKey");
+        }
+
+        public static RegistryKey OpenBaseKey(RegistryHive hKey)
+        {
+            EnsureWindows();
+            string name = HiveName(hKey);
+            long raw = (long)(int)hKey;
+            return new RegistryKey(raw, name, true, true);
+        }
+
+        public RegistryKey? OpenSubKey(string name) => OpenSubKey(name, false);
+
+        public RegistryKey? OpenSubKey(string name, bool writable)
+        {
+            if (name == null) throw new System.ArgumentNullException("name");
+            long h = CheckHandle(false);
+            long sub = Intrinsic.RegOpen(h, name, writable ? 1 : 0, 0);
+            if (sub == 0L) return null;
+            return new RegistryKey(sub, Name + "\\" + name, writable, false);
+        }
+
+        public RegistryKey CreateSubKey(string subkey) => CreateSubKey(subkey, true);
+
+        public RegistryKey CreateSubKey(string subkey, bool writable)
+        {
+            if (subkey == null) throw new System.ArgumentNullException("subkey");
+            if (subkey.Length == 0) throw new System.ArgumentException("subkey cannot be empty.");
+            long h = CheckHandle(true);
+            long sub = Intrinsic.RegOpen(h, subkey, writable ? 1 : 0, 1);
+            if (sub == 0L)
+            {
+                throw new System.IO.IOException("Failed to create registry subkey '" + subkey + "'.");
+            }
+            return new RegistryKey(sub, Name + "\\" + subkey, writable, false);
+        }
+
+        public RegistryValueKind GetValueKind(string? name)
+        {
+            long h = CheckHandle(false);
+            var sarr = new string[1];
+            long num = 0L;
+            int kind = Intrinsic.RegQuery(h, name ?? "", sarr, out num);
+            if (kind == 0) return RegistryValueKind.None;
+            return (RegistryValueKind)kind;
+        }
+
+        public string? GetString(string? name) => GetString(name, null);
+
+        public string? GetString(string? name, string? defaultValue)
+        {
+            long h = CheckHandle(false);
+            var sarr = new string[1];
+            long num = 0L;
+            int kind = Intrinsic.RegQuery(h, name ?? "", sarr, out num);
+            if (kind == 1 || kind == 2) return sarr[0] ?? "";
+            if (kind == 4) return ((int)num).ToString();
+            if (kind == 11) return num.ToString();
+            return defaultValue;
+        }
+
+        public int GetInt32(string? name, int defaultValue)
+        {
+            long h = CheckHandle(false);
+            var sarr = new string[1];
+            long num = 0L;
+            int kind = Intrinsic.RegQuery(h, name ?? "", sarr, out num);
+            if (kind == 4 || kind == 11) return (int)num;
+            return defaultValue;
+        }
+
+        public long GetInt64(string? name, long defaultValue)
+        {
+            long h = CheckHandle(false);
+            var sarr = new string[1];
+            long num = 0L;
+            int kind = Intrinsic.RegQuery(h, name ?? "", sarr, out num);
+            if (kind == 4 || kind == 11) return num;
+            return defaultValue;
+        }
+
+        public byte[]? GetBytes(string? name)
+        {
+            long h = CheckHandle(false);
+            return Intrinsic.RegQueryBytes(h, name ?? "");
+        }
+
+        public void SetString(string? name, string value)
+        {
+            if (value == null) throw new System.ArgumentNullException("value");
+            Intrinsic.RegSet(CheckHandle(true), name ?? "", 1, value, 0L, new byte[0]);
+        }
+
+        public void SetExpandString(string? name, string value)
+        {
+            if (value == null) throw new System.ArgumentNullException("value");
+            Intrinsic.RegSet(CheckHandle(true), name ?? "", 2, value, 0L, new byte[0]);
+        }
+
+        public void SetInt32(string? name, int value)
+        {
+            Intrinsic.RegSet(CheckHandle(true), name ?? "", 4, "", (long)value, new byte[0]);
+        }
+
+        public void SetInt64(string? name, long value)
+        {
+            Intrinsic.RegSet(CheckHandle(true), name ?? "", 11, "", value, new byte[0]);
+        }
+
+        public void SetBytes(string? name, byte[] value)
+        {
+            if (value == null) throw new System.ArgumentNullException("value");
+            Intrinsic.RegSet(CheckHandle(true), name ?? "", 3, "", 0L, value);
+        }
+
+        public void SetValue(string? name, string value) => SetString(name, value);
+        public void SetValue(string? name, int value) => SetInt32(name, value);
+        public void SetValue(string? name, long value) => SetInt64(name, value);
+        public void SetValue(string? name, byte[] value) => SetBytes(name, value);
+
+        public bool DeleteValue(string name)
+        {
+            if (name == null) throw new System.ArgumentNullException("name");
+            return Intrinsic.RegDeleteValue(CheckHandle(true), name) != 0;
+        }
+
+        public void DeleteValue(string name, bool throwOnMissingValue)
+        {
+            bool removed = DeleteValue(name);
+            if (!removed && throwOnMissingValue)
+            {
+                throw new System.ArgumentException("No value exists with that name.");
+            }
+        }
+
+        public bool DeleteSubKeyTree(string subkey)
+        {
+            if (subkey == null) throw new System.ArgumentNullException("subkey");
+            return Intrinsic.RegDeleteTree(CheckHandle(true), subkey) != 0;
+        }
+
+        public void DeleteSubKeyTree(string subkey, bool throwOnMissingSubKey)
+        {
+            bool removed = DeleteSubKeyTree(subkey);
+            if (!removed && throwOnMissingSubKey)
+            {
+                throw new System.ArgumentException("Cannot delete a subkey tree because the subkey does not exist.");
+            }
+        }
+
+        public string[] GetSubKeyNames()
+        {
+            return Intrinsic.RegEnumNames(CheckHandle(false), 0);
+        }
+
+        public string[] GetValueNames()
+        {
+            return Intrinsic.RegEnumNames(CheckHandle(false), 1);
+        }
+
+        public string ToString() => Name;
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            long h = hkey;
+            hkey = 0L;
+            if (!isRoot && h != 0L && System.OperatingSystem.IsWindows())
+            {
+                Intrinsic.RegClose(h);
+            }
+        }
+
+        public void Dispose() => Close();
+    }
+
+    public static class Registry
+    {
+        public static RegistryKey ClassesRoot => RegistryKey.OpenBaseKey(RegistryHive.ClassesRoot);
+        public static RegistryKey CurrentUser => RegistryKey.OpenBaseKey(RegistryHive.CurrentUser);
+        public static RegistryKey LocalMachine => RegistryKey.OpenBaseKey(RegistryHive.LocalMachine);
+        public static RegistryKey Users => RegistryKey.OpenBaseKey(RegistryHive.Users);
+        public static RegistryKey CurrentConfig => RegistryKey.OpenBaseKey(RegistryHive.CurrentConfig);
+
+        private static RegistryHive ParseRoot(string keyName, out string subKey)
+        {
+            RegistryKey.EnsureWindows();
+            if (keyName == null) throw new System.ArgumentNullException("keyName");
+            int slash = keyName.IndexOf('\\');
+            string root = slash < 0 ? keyName : keyName.Substring(0, slash);
+            subKey = slash < 0 ? "" : keyName.Substring(slash + 1);
+            string upper = root.ToUpperInvariant();
+            if (upper == "HKEY_CURRENT_USER" || upper == "HKCU") return RegistryHive.CurrentUser;
+            if (upper == "HKEY_LOCAL_MACHINE" || upper == "HKLM") return RegistryHive.LocalMachine;
+            if (upper == "HKEY_CLASSES_ROOT" || upper == "HKCR") return RegistryHive.ClassesRoot;
+            if (upper == "HKEY_USERS" || upper == "HKU") return RegistryHive.Users;
+            if (upper == "HKEY_CURRENT_CONFIG" || upper == "HKCC") return RegistryHive.CurrentConfig;
+            throw new System.ArgumentException("Invalid registry root key '" + root + "'.");
+        }
+
+        public static string? GetString(string keyName, string? valueName, string? defaultValue)
+        {
+            string sub = "";
+            RegistryHive hive = ParseRoot(keyName, out sub);
+            using var baseKey = RegistryKey.OpenBaseKey(hive);
+            if (sub.Length == 0) return baseKey.GetString(valueName, defaultValue);
+            using var key = baseKey.OpenSubKey(sub, false);
+            if (key == null) return defaultValue;
+            return key.GetString(valueName, defaultValue);
+        }
+
+        public static int GetInt32(string keyName, string? valueName, int defaultValue)
+        {
+            string sub = "";
+            RegistryHive hive = ParseRoot(keyName, out sub);
+            using var baseKey = RegistryKey.OpenBaseKey(hive);
+            if (sub.Length == 0) return baseKey.GetInt32(valueName, defaultValue);
+            using var key = baseKey.OpenSubKey(sub, false);
+            if (key == null) return defaultValue;
+            return key.GetInt32(valueName, defaultValue);
+        }
+
+        public static void SetValue(string keyName, string? valueName, string value)
+        {
+            string sub = "";
+            RegistryHive hive = ParseRoot(keyName, out sub);
+            using var baseKey = RegistryKey.OpenBaseKey(hive);
+            if (sub.Length == 0)
+            {
+                baseKey.SetString(valueName, value);
+                return;
+            }
+            using var key = baseKey.CreateSubKey(sub, true);
+            key.SetString(valueName, value);
+        }
+
+        public static void SetValue(string keyName, string? valueName, int value)
+        {
+            string sub = "";
+            RegistryHive hive = ParseRoot(keyName, out sub);
+            using var baseKey = RegistryKey.OpenBaseKey(hive);
+            if (sub.Length == 0)
+            {
+                baseKey.SetInt32(valueName, value);
+                return;
+            }
+            using var key = baseKey.CreateSubKey(sub, true);
+            key.SetInt32(valueName, value);
+        }
+
+        public static void SetValue(string keyName, string? valueName, long value)
+        {
+            string sub = "";
+            RegistryHive hive = ParseRoot(keyName, out sub);
+            using var baseKey = RegistryKey.OpenBaseKey(hive);
+            if (sub.Length == 0)
+            {
+                baseKey.SetInt64(valueName, value);
+                return;
+            }
+            using var key = baseKey.CreateSubKey(sub, true);
+            key.SetInt64(valueName, value);
+        }
+    }
+}

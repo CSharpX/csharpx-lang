@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "csharpx"
-version = "0.35.1b1"
+version = "0.36.0b1"
 description = "Direct-to-LLVM native AOT compiler and SDK for the CSharpX systems language (csxx CLI)"
 readme = "README.md"
 license = { text = "MIT" }

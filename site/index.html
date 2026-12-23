@@ -2,7 +2,7 @@
             <div class="wrap hero-center">
                 <p class="hero-version">$version</p>
                 <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
-                <p class="hero-lead">CSharpX compiles a focused C# 14 subset straight through LLVM IR to standalone native executables and WebAssembly, with thread-local garbage collection, zero-copy spans, C FFI 2.0, cloud-native HTTP/SSE/WebSockets, and optional Z3 and Lean 4 proofs.</p>
+                <p class="hero-lead">CSharpX compiles an expanded C# 14 subset straight through LLVM IR to standalone native executables and WebAssembly, with Managed, Hybrid, and Freestanding (<code>--no-gc</code>) memory profiles, zero-copy spans, C FFI 2.0 &amp; Native AOT COM Interop, cross-platform OS sockets/pipes/processes/mmap, cloud-native HTTP/SSE/WebSockets, and optional Z3 &amp; Lean 4 proofs.</p>
                 <div class="actions">
                     <a href="download/" class="cta">Download SDK</a>
                     <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
@@ -120,7 +120,7 @@ Console.WriteLine(total);</code></pre>
                     <a href="download/">All downloads and checksums <span aria-hidden="true">›</span></a>
                     <a href="start/">First-run guide <span aria-hidden="true">›</span></a>
                     <a href="examples/">Browse 21 runnable projects <span aria-hidden="true">›</span></a>
-                    <a href="contribute/">Build 0.35 from source <span aria-hidden="true">›</span></a>
+                    <a href="contribute/">Build 0.36 from source <span aria-hidden="true">›</span></a>
                 </div>
             </div>
         </section>
@@ -147,20 +147,20 @@ Console.WriteLine(total);</code></pre>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Thread-local GC &amp; async tasks</h3>
-                    <p>Each native thread manages its own nonmoving mark-and-sweep heap with zero cross-thread stop-the-world pauses. Static and instance <code>async</code> methods transfer only surviving result graphs and deep-immutable <code>record</code> or <code>T?</code> messages.</p>
-                    <a class="chevron-link" href="$source/docs/memory.md">Memory model <span aria-hidden="true">›</span></a>
+                    <h3>Managed, Hybrid &amp; Freestanding (<code>--no-gc</code>)</h3>
+                    <p>Choose per-thread nonmoving GC heaps with zero stop-the-world pauses, <code>Hybrid</code> RAII <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeMemory</code> with zero-copy <code>Move()</code>, or compile-time verified <code>Freestanding (--no-gc)</code> binaries with zero GC runtime.</p>
+                    <a class="chevron-link" href="$source/docs/memory.md">Memory profiles <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Modern C# 14 &amp; core libraries</h3>
-                    <p>Write expressive code with nullable value types <code>T?</code>, 128-bit <code>decimal</code>, narrow scalars, <code>struct</code> methods, generic positional records, <code>HashSet&lt;T&gt;</code>, <code>StringBuilder</code>, <code>Regex</code>, <code>DateTimeOffset</code>, <code>Guid</code>, and single-pass fused LINQ.</p>
+                    <h3>Expanded C# 14 &amp; BCL mega-pack</h3>
+                    <p>Target-aware <code>#if</code> conditional compilation, <code>const</code>, <code>static T()</code>, <code>in</code>/<code>params</code>/optional args, raw strings, <code>as</code> casts, <code>T?</code>, 128-bit <code>decimal</code>, generic positional records, <code>Random.Shared</code>, <code>BitOperations</code>, <code>Convert</code>, <code>Queue</code>/<code>Stack</code>/<code>PriorityQueue</code>, and fused LINQ.</p>
                     <a class="chevron-link" href="$source/docs/language.md">Language guide <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
                     <h3>Zero-copy spans and UTF-8</h3>
-                    <p>Eight scalar <code>Span&lt;T&gt;</code> types slice arrays and bounded <code>stackalloc</code> frames, paired with inline UTF-8 integer decoders, <code>BinaryPrimitives</code>, <code>IndexOfAnyInRange</code>, and <code>XxHash32</code>.</p>
+                    <p>Twelve scalar <code>Span&lt;T&gt;</code> types slice arrays, bounded <code>stackalloc</code> frames, <code>NativeBuffer&lt;T&gt;</code>, and <code>MemoryMappedFile</code> views, paired with inline UTF-8 decoders, full 16/32/64-bit LE/BE <code>BinaryPrimitives</code>, <code>IndexOfAnyInRange</code>, and <code>XxHash32</code>.</p>
                     <a class="chevron-link" href="$source/docs/byte-views.md">Scalar spans <span aria-hidden="true">›</span></a>
                 </article>
 
@@ -171,9 +171,9 @@ Console.WriteLine(total);</code></pre>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>C FFI 2.0 &amp; native interop</h3>
-                    <p>Drive OS, windowing, and GPU APIs with <code>IntPtr</code>, <code>void*</code>/<code>T*</code>, target-aware struct-by-value C ABI lowering, <code>[UnmanagedCallersOnly]</code> C callbacks, dynamic <code>dlopen</code>/<code>LoadLibraryW</code>, <code>Marshal</code>, and <code>csxx abi</code> checks.</p>
-                    <a class="chevron-link" href="$source/docs/native-abi.md">Native ABI &amp; FFI <span aria-hidden="true">›</span></a>
+                    <h3>Native OS systems, COM &amp; C FFI 2.0</h3>
+                    <p>Call C and Win32 with <code>[DllImport(..., SetLastError = true)]</code>, <code>[UnmanagedCallersOnly]</code>, and Native AOT <code>[ComImport]</code> (<code>new IComInterface()</code>), plus raw TCP/UDP/Unix <code>Socket</code>s, cross-platform <code>NamedPipe*Stream</code>, streaming <code>Process.Start</code>, <code>MemoryMappedFile</code>, symlinks/<code>UnixFileMode</code>, and Win32 <code>Registry</code>.</p>
+                    <a class="chevron-link" href="$source/docs/native-abi.md">Native ABI, COM &amp; OS <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
@@ -203,6 +203,6 @@ Console.WriteLine(total);</code></pre>
                 <a class="external" href="$source/docs/language.md"><span>CSharpX language guide</span></a>
                 <a class="external" href="$source/docs/proofs.md"><span>Proving contracts with Z3 and Lean 4</span></a>
                 <a class="external" href="$source/editors/vscode/README.md"><span>VS Code extension and LSP server</span></a>
-                <a href="releases/"><span>0.35 public beta and release history</span><span aria-hidden="true">›</span></a>
+                <a href="releases/"><span>0.36 public beta and release history</span><span aria-hidden="true">›</span></a>
             </div>
         </section>

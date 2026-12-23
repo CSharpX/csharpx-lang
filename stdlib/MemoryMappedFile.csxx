@@ -1,0 +1,347 @@
+namespace System.IO.MemoryMappedFiles
+{
+    public enum MemoryMappedFileAccess
+    {
+        ReadWrite = 0,
+        Read = 1,
+        Write = 0,
+        CopyOnWrite = 2
+    }
+
+    public unsafe sealed class MemoryMappedViewAccessor : System.IDisposable
+    {
+        private long viewHandle;
+        private long nbufHandle;
+        private long nbufGen;
+        private bool disposed;
+
+        public long Capacity { get; }
+        public bool CanRead { get; }
+        public bool CanWrite { get; }
+
+        internal MemoryMappedViewAccessor(long viewHandle, long capacity, long nbufHandle, long nbufGen, MemoryMappedFileAccess access)
+        {
+            this.viewHandle = viewHandle;
+            this.Capacity = capacity;
+            this.nbufHandle = nbufHandle;
+            this.nbufGen = nbufGen;
+            this.CanRead = true;
+            this.CanWrite = access != MemoryMappedFileAccess.Read;
+        }
+
+        private long CheckHandle()
+        {
+            if (disposed || viewHandle == 0L)
+            {
+                throw new System.ObjectDisposedException("MemoryMappedViewAccessor");
+            }
+            return viewHandle;
+        }
+
+        private unsafe byte* CheckRangePtr(long position, long size, bool write)
+        {
+            long h = CheckHandle();
+            if (write && !CanWrite)
+            {
+                throw new System.NotSupportedException("Accessor does not support writing.");
+            }
+            if (position < 0L || size < 0L || position > Capacity - size)
+            {
+                throw new System.ArgumentOutOfRangeException("position");
+            }
+            byte* basePtr = (byte*)Intrinsic.MmfViewPtr(h);
+            return basePtr + position;
+        }
+
+        public unsafe byte* AsPointer() => (byte*)Intrinsic.MmfViewPtr(CheckHandle());
+
+        public System.IntPtr PointerHandle
+        {
+            get
+            {
+                unsafe
+                {
+                    return new System.IntPtr((long)(ulong)(byte*)Intrinsic.MmfViewPtr(CheckHandle()));
+                }
+            }
+        }
+
+        public System.Span<byte> AsSpan()
+        {
+            CheckHandle();
+            if (!CanWrite)
+            {
+                throw new System.NotSupportedException("Accessor does not support writing.");
+            }
+            return Intrinsic.BorrowSpan(nbufHandle, nbufGen, 0, -1);
+        }
+
+        public System.Span<byte> AsSpan(int start, int length)
+        {
+            CheckHandle();
+            if (!CanWrite)
+            {
+                throw new System.NotSupportedException("Accessor does not support writing.");
+            }
+            return Intrinsic.BorrowSpan(nbufHandle, nbufGen, start, length);
+        }
+
+        public System.ReadOnlySpan<byte> AsReadOnlySpan()
+        {
+            CheckHandle();
+            return Intrinsic.BorrowReadOnlySpan(nbufHandle, nbufGen, 0, -1);
+        }
+
+        public System.ReadOnlySpan<byte> AsReadOnlySpan(int start, int length)
+        {
+            CheckHandle();
+            return Intrinsic.BorrowReadOnlySpan(nbufHandle, nbufGen, start, length);
+        }
+
+        public unsafe byte ReadByte(long position)
+        {
+            byte* p = CheckRangePtr(position, 1L, false);
+            return *p;
+        }
+
+        public unsafe short ReadInt16(long position)
+        {
+            byte* p = CheckRangePtr(position, 2L, false);
+            return (short)((int)p[0] | ((int)p[1] << 8));
+        }
+
+        public unsafe int ReadInt32(long position)
+        {
+            byte* p = CheckRangePtr(position, 4L, false);
+            return (int)p[0]
+                | ((int)p[1] << 8)
+                | ((int)p[2] << 16)
+                | ((int)p[3] << 24);
+        }
+
+        public unsafe long ReadInt64(long position)
+        {
+            byte* p = CheckRangePtr(position, 8L, false);
+            ulong lo = (uint)((int)p[0] | ((int)p[1] << 8) | ((int)p[2] << 16) | ((int)p[3] << 24));
+            ulong hi = (uint)((int)p[4] | ((int)p[5] << 8) | ((int)p[6] << 16) | ((int)p[7] << 24));
+            return (long)(lo | (hi << 32));
+        }
+
+        public double ReadDouble(long position)
+        {
+            return System.BitConverter.Int64BitsToDouble(ReadInt64(position));
+        }
+
+        public unsafe int ReadArray(long position, byte[] array, int offset, int count)
+        {
+            if (array == null) throw new System.ArgumentNullException("array");
+            if (offset < 0 || count < 0 || offset > array.Length - count)
+            {
+                throw new System.ArgumentOutOfRangeException("offset/count");
+            }
+            CheckHandle();
+            if (position < 0L || position > Capacity)
+            {
+                throw new System.ArgumentOutOfRangeException("position");
+            }
+            long avail = Capacity - position;
+            int n = (long)count > avail ? (int)avail : count;
+            if (n <= 0) return 0;
+            byte* p = CheckRangePtr(position, (long)n, false);
+            for (int i = 0; i < n; i++)
+            {
+                array[offset + i] = p[i];
+            }
+            return n;
+        }
+
+        public unsafe void Write(long position, byte value)
+        {
+            byte* p = CheckRangePtr(position, 1L, true);
+            *p = value;
+        }
+
+        public unsafe void Write(long position, short value)
+        {
+            byte* p = CheckRangePtr(position, 2L, true);
+            p[0] = (byte)(value & 0xFF);
+            p[1] = (byte)((value >> 8) & 0xFF);
+        }
+
+        public unsafe void Write(long position, int value)
+        {
+            byte* p = CheckRangePtr(position, 4L, true);
+            p[0] = (byte)(value & 0xFF);
+            p[1] = (byte)((value >> 8) & 0xFF);
+            p[2] = (byte)((value >> 16) & 0xFF);
+            p[3] = (byte)((value >> 24) & 0xFF);
+        }
+
+        public unsafe void Write(long position, long value)
+        {
+            byte* p = CheckRangePtr(position, 8L, true);
+            ulong u = (ulong)value;
+            p[0] = (byte)(u & 0xFFUL);
+            p[1] = (byte)((u >> 8) & 0xFFUL);
+            p[2] = (byte)((u >> 16) & 0xFFUL);
+            p[3] = (byte)((u >> 24) & 0xFFUL);
+            p[4] = (byte)((u >> 32) & 0xFFUL);
+            p[5] = (byte)((u >> 40) & 0xFFUL);
+            p[6] = (byte)((u >> 48) & 0xFFUL);
+            p[7] = (byte)((u >> 56) & 0xFFUL);
+        }
+
+        public void Write(long position, double value)
+        {
+            Write(position, System.BitConverter.DoubleToInt64Bits(value));
+        }
+
+        public unsafe void WriteArray(long position, byte[] array, int offset, int count)
+        {
+            if (array == null) throw new System.ArgumentNullException("array");
+            if (offset < 0 || count < 0 || offset > array.Length - count)
+            {
+                throw new System.ArgumentOutOfRangeException("offset/count");
+            }
+            byte* p = CheckRangePtr(position, (long)count, true);
+            for (int i = 0; i < count; i++)
+            {
+                p[i] = array[offset + i];
+            }
+        }
+
+        public void Flush()
+        {
+            Intrinsic.MmfViewFlush(CheckHandle());
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            long h = viewHandle;
+            viewHandle = 0L;
+            nbufHandle = 0L;
+            nbufGen = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.MmfViewClose(h);
+            }
+        }
+
+        public void Dispose() => Close();
+    }
+
+    public sealed class MemoryMappedFile : System.IDisposable
+    {
+        private long mmfHandle;
+        private readonly MemoryMappedFileAccess defaultAccess;
+        private bool disposed;
+
+        private MemoryMappedFile(long mmfHandle, MemoryMappedFileAccess access)
+        {
+            this.mmfHandle = mmfHandle;
+            this.defaultAccess = access;
+        }
+
+        private long CheckHandle()
+        {
+            if (disposed || mmfHandle == 0L)
+            {
+                throw new System.ObjectDisposedException("MemoryMappedFile");
+            }
+            return mmfHandle;
+        }
+
+        public static MemoryMappedFile CreateFromFile(string path)
+        {
+            return CreateFromFile(path, 0L, MemoryMappedFileAccess.ReadWrite);
+        }
+
+        public static MemoryMappedFile CreateFromFile(string path, System.IO.FileMode mode)
+        {
+            if (path == null) throw new System.ArgumentNullException("path");
+            if (mode == System.IO.FileMode.Open && !System.IO.File.Exists(path))
+            {
+                throw new System.IO.FileNotFoundException(path);
+            }
+            if (mode == System.IO.FileMode.CreateNew && System.IO.File.Exists(path))
+            {
+                throw new System.IO.IOException("File already exists: " + path);
+            }
+            return CreateFromFile(path, 0L, MemoryMappedFileAccess.ReadWrite);
+        }
+
+        public static MemoryMappedFile CreateFromFile(string path, long capacity)
+        {
+            return CreateFromFile(path, capacity, MemoryMappedFileAccess.ReadWrite);
+        }
+
+        public static MemoryMappedFile CreateFromFile(string path, long capacity, MemoryMappedFileAccess access)
+        {
+            if (path == null) throw new System.ArgumentNullException("path");
+            if (path.Length == 0) throw new System.ArgumentException("path cannot be empty.");
+            if (capacity < 0L) throw new System.ArgumentOutOfRangeException("capacity");
+            long h = Intrinsic.MmfCreateFromFile(path, capacity, (int)access);
+            return new MemoryMappedFile(h, access);
+        }
+
+        public static MemoryMappedFile CreateNew(string? mapName, long capacity)
+        {
+            if (capacity <= 0L) throw new System.ArgumentOutOfRangeException("capacity");
+            long h = Intrinsic.MmfCreateNamed(mapName ?? "", capacity, 0);
+            return new MemoryMappedFile(h, MemoryMappedFileAccess.ReadWrite);
+        }
+
+        public static MemoryMappedFile CreateOrOpen(string mapName, long capacity)
+        {
+            if (mapName == null) throw new System.ArgumentNullException("mapName");
+            if (mapName.Length == 0) throw new System.ArgumentException("mapName cannot be empty.");
+            if (capacity <= 0L) throw new System.ArgumentOutOfRangeException("capacity");
+            long h = Intrinsic.MmfCreateNamed(mapName, capacity, 1);
+            return new MemoryMappedFile(h, MemoryMappedFileAccess.ReadWrite);
+        }
+
+        public MemoryMappedViewAccessor CreateViewAccessor()
+        {
+            return CreateViewAccessor(0L, 0L, defaultAccess);
+        }
+
+        public MemoryMappedViewAccessor CreateViewAccessor(long offset, long size)
+        {
+            return CreateViewAccessor(offset, size, defaultAccess);
+        }
+
+        public MemoryMappedViewAccessor CreateViewAccessor(long offset, long size, MemoryMappedFileAccess access)
+        {
+            long h = CheckHandle();
+            if (offset < 0L || size < 0L)
+            {
+                throw new System.ArgumentOutOfRangeException("offset/size");
+            }
+            if (defaultAccess == MemoryMappedFileAccess.Read && access != MemoryMappedFileAccess.Read)
+            {
+                throw new System.UnauthorizedAccessException("Cannot create writable view over read-only MemoryMappedFile.");
+            }
+            long actualSize = 0L;
+            long nbufH = 0L;
+            long nbufGen = 0L;
+            long vh = Intrinsic.MmfMapView(h, offset, size, (int)access, out actualSize, out nbufH, out nbufGen);
+            return new MemoryMappedViewAccessor(vh, actualSize, nbufH, nbufGen, access);
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            long h = mmfHandle;
+            mmfHandle = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.MmfClose(h);
+            }
+        }
+
+        public void Dispose() => Close();
+    }
+}

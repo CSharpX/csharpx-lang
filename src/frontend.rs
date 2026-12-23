@@ -31,6 +31,7 @@ fn read<'a>(
     owned: &HashSet<&PathBuf>,
     implicit: &HashSet<PathBuf>,
     owners: &HashMap<PathBuf, usize>,
+    defines_blob: &[u8],
 ) -> Result<Vec<Source<'a>>> {
     paths
         .iter()
@@ -38,7 +39,11 @@ fn read<'a>(
             let text =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
             let stamp = if cache::enabled() {
-                cache::digest(&[path.as_os_str().as_encoded_bytes(), text.as_bytes()])
+                cache::digest(&[
+                    path.as_os_str().as_encoded_bytes(),
+                    text.as_bytes(),
+                    defines_blob,
+                ])
             } else {
                 [0; 32]
             };
@@ -58,6 +63,7 @@ pub struct Snapshot<'a> {
     pack: String,
     pub sources: Vec<Source<'a>>,
     pub memory_profile: ast::MemoryProfile,
+    pub defines: Vec<String>,
     pub id: String,
 }
 
@@ -72,7 +78,17 @@ fn miss() -> &'static str {
     if cache::enabled() { "miss" } else { "disabled" }
 }
 
+#[allow(dead_code)]
 pub fn parse(path: &Path, text: &str, stamp: &[u8; 32]) -> Result<Vec<ast::File>> {
+    parse_with_defines(path, text, stamp, &parser::default_defines())
+}
+
+pub fn parse_with_defines(
+    path: &Path,
+    text: &str,
+    stamp: &[u8; 32],
+    defines: &[String],
+) -> Result<Vec<ast::File>> {
     let start = Instant::now();
     let key = cache::key(&[stamp]);
     if let Some(units) = cache::read("syntax", &key) {
@@ -81,7 +97,7 @@ pub fn parse(path: &Path, text: &str, stamp: &[u8; 32]) -> Result<Vec<ast::File>
     }
     // Only cache the unbound tree. Imports, generated declarations and
     // enum constants must be rebound in the context of the current graph.
-    let result = parser::parse_uncached(path, text);
+    let result = parser::parse_uncached_with_defines(path, text, defines);
     if let Ok(units) = &result {
         cache::write("syntax", &key, units);
     }
@@ -95,20 +111,43 @@ pub(crate) fn optimization(name: &str) -> bool {
 
 impl<'a> Snapshot<'a> {
     pub fn load(project: &'a Project) -> Result<Self> {
+        Self::load_for_target(project, None)
+    }
+
+    pub fn load_for_target(
+        project: &'a Project,
+        target: Option<crate::target::TargetSpec>,
+    ) -> Result<Self> {
         cache::measured("sources", || {
+            let effective_target = target.unwrap_or_else(crate::target::TargetSpec::host);
+            let mut defines: Vec<String> = effective_target
+                .preproc_symbols(project.memory_profile)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            for extra in &project.defines {
+                if !defines.iter().any(|d| d == extra) {
+                    defines.push(extra.clone());
+                }
+            }
+            let defines_blob = defines.join(";");
             let owned: HashSet<_> = project.own_files.iter().collect();
             let implicit = &project.implicit_usings_files;
             let owners = &project.file_owners;
             let paths = &project.files;
             let sources = if paths.len() < 128 {
-                read(paths, &owned, implicit, owners)?
+                read(paths, &owned, implicit, owners, defines_blob.as_bytes())?
             } else {
                 // Bound parallel I/O. Join in discovery order so scheduling
                 // never determines source positions or diagnostic priority.
                 thread::scope(|scope| -> Result<Vec<_>> {
                     let workers: Vec<_> = paths
                         .chunks(paths.len().div_ceil(4))
-                        .map(|part| scope.spawn(|| read(part, &owned, implicit, owners)))
+                        .map(|part| {
+                            scope.spawn(|| {
+                                read(part, &owned, implicit, owners, defines_blob.as_bytes())
+                            })
+                        })
                         .collect();
                     let mut sources = Vec::with_capacity(paths.len());
                     for worker in workers {
@@ -132,14 +171,16 @@ impl<'a> Snapshot<'a> {
                 u8::from(optimization("CSXX_ARRAY_BOUNDS")),
                 u8::from(optimization("CSXX_INLINE")),
             ];
-            let id = cache::key(&[&graph, &options]);
+            let id = cache::key(&[&graph, &options, defines_blob.as_bytes()]);
             let pack = cache::key(&[
                 project.directory.as_os_str().as_encoded_bytes(),
                 project.name.as_bytes(),
+                defines_blob.as_bytes(),
             ]);
             Ok(Self {
                 sources,
                 memory_profile: project.memory_profile,
+                defines,
                 id,
                 pack,
             })
@@ -153,7 +194,7 @@ impl<'a> Snapshot<'a> {
             return self
                 .sources
                 .iter()
-                .map(|s| parse(s.path, &s.text, &s.stamp))
+                .map(|s| parse_with_defines(s.path, &s.text, &s.stamp, &self.defines))
                 .collect();
         }
         let mut old: HashMap<_, _> = cache::measured("unpack", || {
@@ -173,7 +214,8 @@ impl<'a> Snapshot<'a> {
                     return Ok(units);
                 }
                 changed = true;
-                let result = parser::parse_uncached(source.path, &source.text);
+                let result =
+                    parser::parse_uncached_with_defines(source.path, &source.text, &self.defines);
                 cache::trace_file("miss", source.path, start);
                 result
             })
@@ -321,6 +363,146 @@ pub fn lower_product(program: &hir::Program, release: bool, native: bool) -> Res
     lower_product_for_target(program, release, native, None)
 }
 
+fn program_uses_os_sys(program: &hir::Program) -> bool {
+    fn expr_uses(e: &hir::Expr) -> bool {
+        use hir::{Builtin as B, ExprKind as E};
+        match &e.kind {
+            E::Builtin(
+                B::SocketCreate
+                | B::SocketErrorText
+                | B::SocketBindIp
+                | B::SocketBindUnix
+                | B::SocketListen
+                | B::SocketConnectIp
+                | B::SocketConnectUnix
+                | B::SocketAccept
+                | B::SocketSendArr
+                | B::SocketRecvArr
+                | B::SocketSendSpan
+                | B::SocketRecvSpan
+                | B::SocketSendPtr
+                | B::SocketRecvPtr
+                | B::SocketSendToArr
+                | B::SocketRecvFromArr
+                | B::SocketSetOpt
+                | B::SocketInfo
+                | B::SocketAddr
+                | B::SocketShutdown
+                | B::SocketClose
+                | B::PipeCreateServer
+                | B::PipeWaitConnection
+                | B::PipeDisconnect
+                | B::PipeCreateClient
+                | B::PipeConnectClient
+                | B::PipeIsConnected
+                | B::PipeRead
+                | B::PipeWrite
+                | B::PipeFlush
+                | B::PipeClose
+                | B::ProcStart
+                | B::ProcWriteStdin
+                | B::ProcCloseStdin
+                | B::ProcReadArr
+                | B::ProcReadLine
+                | B::ProcReadToEnd
+                | B::ProcWait
+                | B::ProcKill
+                | B::ProcKillPid
+                | B::ProcClose
+                | B::MmfCreateFromFile
+                | B::MmfCreateNamed
+                | B::MmfMapView
+                | B::MmfViewPtr
+                | B::MmfViewFlush
+                | B::MmfViewClose
+                | B::MmfClose
+                | B::FsStat
+                | B::FsChmod
+                | B::FsSymLink
+                | B::FsReadLink
+                | B::FsHardLink
+                | B::RegOpen
+                | B::RegQuery
+                | B::RegQueryBytes
+                | B::RegSet
+                | B::RegDeleteValue
+                | B::RegDeleteTree
+                | B::RegEnumNames
+                | B::RegClose,
+                _,
+            ) => true,
+            E::Builtin(_, args) | E::Call(_, args) => args.iter().any(expr_uses),
+            E::InstanceCall(_, recv, args) => expr_uses(recv) || args.iter().any(expr_uses),
+            E::NewObject { args, fields, .. } => {
+                args.iter().any(expr_uses) || fields.iter().any(|(_, v)| expr_uses(v))
+            }
+            E::CollectionInit(recv, entries) => {
+                expr_uses(recv) || entries.iter().any(|(_, xs)| xs.iter().any(expr_uses))
+            }
+            E::Array(len, items) => expr_uses(len) || items.iter().any(expr_uses),
+            E::Matrix(r, c, items) => expr_uses(r) || expr_uses(c) || items.iter().any(expr_uses),
+            E::RecordCopy(base, updates) => {
+                expr_uses(base) || updates.iter().any(|(_, v)| expr_uses(v))
+            }
+            E::Borrow(x)
+            | E::Deref(x)
+            | E::Widen(x)
+            | E::Unary(_, x)
+            | E::Length(x)
+            | E::Field(x, _)
+            | E::ObjectField(x, _)
+            | E::AsInterface(x)
+            | E::IsInstance(x, _) => expr_uses(x),
+            E::Binary(_, a, b)
+            | E::Sequence(a, b)
+            | E::Index(a, b)
+            | E::Assign {
+                target: a,
+                value: b,
+                ..
+            } => expr_uses(a) || expr_uses(b),
+            E::Cell(a, b, c) => expr_uses(a) || expr_uses(b) || expr_uses(c),
+            E::Choice(a, b, c) => {
+                expr_uses(a) || expr_uses(b) || c.as_deref().is_some_and(expr_uses)
+            }
+            E::Struct(base, fields) => {
+                base.as_deref().is_some_and(expr_uses) || fields.iter().any(|(_, v)| expr_uses(v))
+            }
+            E::Item {
+                receiver, index, ..
+            } => expr_uses(receiver) || expr_uses(index),
+            _ => false,
+        }
+    }
+    fn stmt_uses(s: &hir::Stmt) -> bool {
+        use hir::Stmt as S;
+        match s {
+            S::Located(_, inner) => stmt_uses(inner),
+            S::Block(items) => items.iter().any(stmt_uses),
+            S::Expr(e) | S::Return(Some(e)) | S::Throw(e) => expr_uses(e),
+            S::If(c, y, n) => expr_uses(c) || stmt_uses(y) || n.as_deref().is_some_and(stmt_uses),
+            S::While(c, b) | S::Do(c, b) => expr_uses(c) || stmt_uses(b),
+            S::For(i, c, st, b) => {
+                i.as_deref().is_some_and(stmt_uses)
+                    || c.as_ref().is_some_and(expr_uses)
+                    || st.as_ref().is_some_and(expr_uses)
+                    || stmt_uses(b)
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                stmt_uses(body)
+                    || catches.iter().any(|c| stmt_uses(&c.body))
+                    || finally.as_deref().is_some_and(stmt_uses)
+            }
+            _ => false,
+        }
+    }
+    program.functions.iter().any(|f| stmt_uses(&f.body))
+}
+
 pub fn lower_product_for_target(
     program: &hir::Program,
     release: bool,
@@ -328,6 +510,10 @@ pub fn lower_product_for_target(
     target: Option<crate::target::TargetSpec>,
 ) -> Result<Product> {
     let used = |name: &str| program.structs.iter().any(|s| s.name == name);
+    let os_sys = used(stdlib::SOCKET)
+        || used(stdlib::NAMED_PIPE_SERVER)
+        || used(stdlib::NAMED_PIPE_CLIENT)
+        || program_uses_os_sys(program);
     let features = tools::Runtime {
         memory_profile: program.memory_profile,
         sqlite: used(stdlib::SQLITE_HANDLE),
@@ -342,6 +528,7 @@ pub fn lower_product_for_target(
         ffi: used(stdlib::INT_PTR)
             || used(stdlib::UINT_PTR)
             || program.functions.iter().any(|f| f.ffi.is_some()),
+        os_sys,
     };
     if let Some(spec) = target
         && spec.is_wasm()
@@ -352,7 +539,8 @@ pub fn lower_product_for_target(
             || features.http
             || features.tasks
             || features.queue
-            || features.channels)
+            || features.channels
+            || features.os_sys)
     {
         anyhow::bail!(
             "error CSXX4010: WebAssembly target '{}' does not support OS socket, thread pool, or database runtimes",

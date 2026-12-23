@@ -316,6 +316,7 @@ pub fn check_with_profile(
                 ast::FfiAttr::Import {
                     library,
                     entry_point,
+                    ..
                 } => {
                     let sym = entry_point.as_deref().unwrap_or(&m.name);
                     if library == "__Internal" {
@@ -766,6 +767,7 @@ impl<'a> Checker<'a> {
                 Some(ast::FfiAttr::Import {
                     library,
                     entry_point,
+                    ..
                 }) if library == "__Internal" => {
                     Some(entry_point.clone().unwrap_or_else(|| method.name.clone()))
                 }
@@ -1095,7 +1097,9 @@ impl<'a> Checker<'a> {
                 if ret.span_view()
                     && !matches!(
                         self.definition.class.as_str(),
-                        crate::stdlib::BYTE_VIEW_OPS | crate::stdlib::MEMORY_OPS
+                        crate::stdlib::BYTE_VIEW_OPS
+                            | crate::stdlib::MEMORY_OPS
+                            | crate::stdlib::MMF_VIEW_ACCESSOR
                     )
                     && !ast::struct_owner(&self.definition.class)
                         .is_some_and(|n| crate::stdlib::is_native_buffer(&n))

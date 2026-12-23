@@ -161,4 +161,71 @@ impl TargetSpec {
     pub fn obj_ext(self) -> &'static str {
         if self.is_windows() { "obj" } else { "o" }
     }
+
+    pub fn rid(self) -> &'static str {
+        match (self.os, self.arch) {
+            (TargetOs::Linux, TargetArch::X86_64SysV) => "linux-x64",
+            (TargetOs::Linux, TargetArch::AArch64) => "linux-arm64",
+            (TargetOs::MacOs, TargetArch::X86_64SysV) => "osx-x64",
+            (TargetOs::MacOs, TargetArch::AArch64) => "osx-arm64",
+            (TargetOs::Windows, TargetArch::X86_64Win64) => "win-x64",
+            (TargetOs::Windows, TargetArch::AArch64Win64) => "win-arm64",
+            (TargetOs::Wasm, _) => "browser-wasm",
+            (TargetOs::Wasi, _) => "wasi-wasm",
+            (TargetOs::Ios, _) => "ios-arm64",
+            (TargetOs::Android, _) => "android-arm64",
+            _ => self.triple,
+        }
+    }
+
+    pub fn os_code(self) -> i32 {
+        match self.os {
+            TargetOs::Windows => 0,
+            TargetOs::Linux => 1,
+            TargetOs::MacOs => 2,
+            TargetOs::Ios => 3,
+            TargetOs::Android => 4,
+            TargetOs::Wasm => 5,
+            TargetOs::Wasi => 6,
+        }
+    }
+
+    // Matches System.Runtime.InteropServices.Architecture enum discriminants.
+    pub fn arch_code(self) -> i32 {
+        match self.arch {
+            TargetArch::X86_64SysV | TargetArch::X86_64Win64 => 1,
+            TargetArch::AArch64 | TargetArch::AArch64Win64 => 3,
+            TargetArch::Wasm32 => 4,
+        }
+    }
+
+    pub fn preproc_symbols(self, profile: crate::ast::MemoryProfile) -> Vec<&'static str> {
+        let mut out = vec!["CSHARPX"];
+        match self.os {
+            TargetOs::Windows => out.push("WINDOWS"),
+            TargetOs::Linux => out.extend_from_slice(&["LINUX", "UNIX", "POSIX"]),
+            TargetOs::MacOs => out.extend_from_slice(&["MACOS", "OSX", "UNIX", "POSIX"]),
+            TargetOs::Ios => out.extend_from_slice(&["IOS", "UNIX", "POSIX"]),
+            TargetOs::Android => out.extend_from_slice(&["ANDROID", "LINUX", "UNIX", "POSIX"]),
+            TargetOs::Wasm => out.push("WASM"),
+            TargetOs::Wasi => out.extend_from_slice(&["WASI", "WASM"]),
+        }
+        match self.arch {
+            TargetArch::X86_64SysV | TargetArch::X86_64Win64 => {
+                out.extend_from_slice(&["X64", "X86_64"]);
+            }
+            TargetArch::AArch64 | TargetArch::AArch64Win64 => {
+                out.extend_from_slice(&["ARM64", "AARCH64"]);
+            }
+            TargetArch::Wasm32 => out.push("WASM32"),
+        }
+        match profile {
+            crate::ast::MemoryProfile::Managed => out.push("MANAGED"),
+            crate::ast::MemoryProfile::Hybrid => out.push("HYBRID"),
+            crate::ast::MemoryProfile::Freestanding => {
+                out.extend_from_slice(&["FREESTANDING", "NO_GC"]);
+            }
+        }
+        out
+    }
 }

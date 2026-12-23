@@ -19,7 +19,9 @@ fn is_stdlib_loc(loc: &Loc) -> bool {
 }
 
 pub(super) fn is_stdlib_def(def: &Definition) -> bool {
-    is_stdlib_loc(&def.method.loc) || def.class.starts_with("System.")
+    is_stdlib_loc(&def.method.loc)
+        || def.class.starts_with("System.")
+        || def.class.starts_with("Microsoft.Win32.")
 }
 
 fn is_synthesized_record_string_helper(def: &Definition, structs: &[Struct]) -> bool {
@@ -109,6 +111,10 @@ fn is_allowed_freestanding_builtin(
         | MarshalStrToUtf16 { .. }
         | MarshalFreeCoTaskMem
         | MarshalFreeBstr
+        | MarshalGetLastError
+        | MarshalSetLastError
+        | MarshalGetSystemError
+        | MarshalSetSystemError
         | InvalidCast
         | ComCreate { .. }
         | ComQueryInterface { .. }
@@ -138,7 +144,8 @@ fn is_allowed_freestanding_builtin(
         | Timestamp
         | UtcNowTicks
         | LocalOffsetMinutes
-        | EnvInfo(_)
+        | EnvInfo(0..=2 | 5 | 7 | 10)
+        | TargetInfo(_)
         | EnvExit
         | Print { .. }
         | Math1(_)

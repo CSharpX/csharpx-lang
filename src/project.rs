@@ -46,6 +46,8 @@ pub struct Project {
     pub file_owners: HashMap<PathBuf, usize>,
     /// Explicitly requested C sources from the same graph.
     pub native_sources: Vec<PathBuf>,
+    /// Project-level `<DefineConstants>` preprocessor symbols.
+    pub defines: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -54,6 +56,7 @@ struct Manifest {
     is_library: bool,
     memory_profile: MemoryProfile,
     implicit_usings: bool,
+    defines: Vec<String>,
     registry: Option<String>,
     items: Vec<Item>,
 }
@@ -151,6 +154,7 @@ impl Project {
                 is_library: false,
                 memory_profile: MemoryProfile::Managed,
                 implicit_usings: false,
+                defines: vec![],
                 registry: None,
                 items: vec![],
             },
@@ -249,6 +253,7 @@ impl Project {
             implicit_usings_files,
             file_owners,
             native_sources,
+            defines: manifest.defines,
         })
     }
 
@@ -851,6 +856,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     let mut is_library = false;
     let mut memory_profile = MemoryProfile::Managed;
     let mut implicit_usings = false;
+    let mut defines = Vec::new();
     let mut registry = None;
     let mut items = vec![];
     for node in doc.descendants().skip(1) {
@@ -874,6 +880,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                                 | "RootNamespace"
                                 | "InvariantGlobalization"
                                 | "MemoryProfile"
+                                | "DefineConstants"
                         )
                     ),
                 "{at}: unexpected text"
@@ -954,7 +961,8 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 | "Nullable"
                 | "RootNamespace"
                 | "InvariantGlobalization"
-                | "MemoryProfile",
+                | "MemoryProfile"
+                | "DefineConstants",
             ) => {
                 let text = node
                     .children()
@@ -1015,6 +1023,24 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                             )
                         })?;
                     }
+                    "DefineConstants" => {
+                        for raw_sym in value.split([';', ',', ' ', '\t', '\r', '\n']) {
+                            let sym = raw_sym.trim();
+                            if sym.is_empty() {
+                                continue;
+                            }
+                            let mut chars = sym.chars();
+                            ensure!(
+                                chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+                                    && chars.all(|c| c == '_' || c.is_alphanumeric())
+                                    && !matches!(sym, "true" | "false"),
+                                "{at}: invalid DefineConstants symbol '{sym}'"
+                            );
+                            if !defines.iter().any(|existing| existing == sym) {
+                                defines.push(sym.to_owned());
+                            }
+                        }
+                    }
                     "PackageRegistry" => {
                         ensure!(
                             !value.is_empty() && !value.chars().any(char::is_control),
@@ -1041,6 +1067,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
         is_library,
         memory_profile,
         implicit_usings,
+        defines,
         registry,
         items,
     })

@@ -1,0 +1,771 @@
+namespace System.Net
+{
+    public sealed class IPEndPoint
+    {
+        public string Address { get; }
+        public int Port { get; }
+
+        public IPEndPoint(string address, int port)
+        {
+            if (address == null) throw new System.ArgumentNullException("address");
+            if (port < 0 || port > 65535) throw new System.ArgumentOutOfRangeException("port");
+            Address = address;
+            Port = port;
+        }
+
+        public static IPEndPoint Loopback(int port) => new IPEndPoint("127.0.0.1", port);
+        public static IPEndPoint Any(int port) => new IPEndPoint("0.0.0.0", port);
+        public static IPEndPoint IPv6Loopback(int port) => new IPEndPoint("::1", port);
+        public static IPEndPoint IPv6Any(int port) => new IPEndPoint("::", port);
+
+        public string ToString()
+        {
+            if (Address.Contains(":"))
+            {
+                return "[" + Address + "]:" + Port;
+            }
+            return Address + ":" + Port;
+        }
+    }
+}
+
+namespace System.Net.Sockets
+{
+    public enum AddressFamily
+    {
+        Unspecified = 0,
+        Unix = 1,
+        InterNetwork = 2,
+        InterNetworkV6 = 23
+    }
+
+    public enum SocketType
+    {
+        Stream = 1,
+        Dgram = 2
+    }
+
+    public enum ProtocolType
+    {
+        Unspecified = 0,
+        Tcp = 6,
+        Udp = 17
+    }
+
+    public enum SocketShutdown
+    {
+        Receive = 0,
+        Send = 1,
+        Both = 2
+    }
+
+    public class SocketException : System.IO.IOException
+    {
+        public int ErrorCode { get; }
+        public int SocketErrorCode => ErrorCode;
+
+        public SocketException() : base("A socket operation encountered an error.")
+        {
+            ErrorCode = 0;
+        }
+
+        public SocketException(int errorCode) : base("Socket error " + errorCode)
+        {
+            ErrorCode = errorCode;
+        }
+
+        public SocketException(string message, int errorCode) : base(message)
+        {
+            ErrorCode = errorCode;
+        }
+    }
+
+    public sealed class UnixDomainSocketEndPoint
+    {
+        public string Path { get; }
+
+        public UnixDomainSocketEndPoint(string path)
+        {
+            if (path == null) throw new System.ArgumentNullException("path");
+            if (path.Length == 0) throw new System.ArgumentException("Unix domain socket path cannot be empty.");
+            Path = path;
+        }
+
+        public string ToString() => Path;
+    }
+
+    public sealed class Socket : System.IDisposable
+    {
+        private long handle;
+        private bool disposed;
+        private bool noDelay;
+        private bool reuseAddress;
+        private bool dualMode;
+        private int receiveTimeout;
+        private int sendTimeout;
+
+        public AddressFamily AddressFamily { get; }
+        public SocketType SocketType { get; }
+        public ProtocolType ProtocolType { get; }
+
+        internal Socket(long acceptedHandle, AddressFamily af, SocketType st, ProtocolType pt)
+        {
+            this.handle = acceptedHandle;
+            this.AddressFamily = af;
+            this.SocketType = st;
+            this.ProtocolType = pt;
+        }
+
+        public Socket(SocketType socketType, ProtocolType protocolType)
+            : this(System.Net.Sockets.AddressFamily.InterNetwork, socketType, protocolType)
+        {
+        }
+
+        public Socket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType)
+        {
+            int err = 0;
+            long h = Intrinsic.SocketCreate((int)addressFamily, (int)socketType, (int)protocolType, out err);
+            if (err != 0 || h == 0L)
+            {
+                throw new SocketException(Intrinsic.SocketErrorText(err), err);
+            }
+            this.handle = h;
+            this.AddressFamily = addressFamily;
+            this.SocketType = socketType;
+            this.ProtocolType = protocolType;
+        }
+
+        internal long CheckHandle()
+        {
+            if (disposed || handle == 0L)
+            {
+                throw new System.ObjectDisposedException("Socket");
+            }
+            return handle;
+        }
+
+        private static void CheckRange(byte[] buffer, int offset, int size)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            if (offset < 0 || size < 0 || offset > buffer.Length - size)
+            {
+                throw new System.ArgumentOutOfRangeException("offset/size");
+            }
+        }
+
+        private static void ThrowIfError(int err)
+        {
+            if (err != 0)
+            {
+                throw new SocketException(Intrinsic.SocketErrorText(err), err);
+            }
+        }
+
+        public bool Connected => !disposed && handle != 0L && Intrinsic.SocketInfo(handle, 0) != 0;
+        public int LocalPort => Intrinsic.SocketInfo(CheckHandle(), 1);
+        public int RemotePort => Intrinsic.SocketInfo(CheckHandle(), 2);
+        public string LocalAddress => Intrinsic.SocketAddr(CheckHandle(), 0);
+        public string RemoteAddress => Intrinsic.SocketAddr(CheckHandle(), 1);
+        public System.Net.IPEndPoint LocalEndPoint => new System.Net.IPEndPoint(LocalAddress, LocalPort);
+        public System.Net.IPEndPoint RemoteEndPoint => new System.Net.IPEndPoint(RemoteAddress, RemotePort);
+        public int Available => Intrinsic.SocketInfo(CheckHandle(), 3);
+
+        public bool NoDelay
+        {
+            get => noDelay;
+            set
+            {
+                ThrowIfError(Intrinsic.SocketSetOpt(CheckHandle(), 1, value ? 1 : 0));
+                noDelay = value;
+            }
+        }
+
+        public bool ReuseAddress
+        {
+            get => reuseAddress;
+            set
+            {
+                ThrowIfError(Intrinsic.SocketSetOpt(CheckHandle(), 2, value ? 1 : 0));
+                reuseAddress = value;
+            }
+        }
+
+        public bool DualMode
+        {
+            get => dualMode;
+            set
+            {
+                ThrowIfError(Intrinsic.SocketSetOpt(CheckHandle(), 5, value ? 1 : 0));
+                dualMode = value;
+            }
+        }
+
+        public int ReceiveTimeout
+        {
+            get => receiveTimeout;
+            set
+            {
+                if (value < -1) throw new System.ArgumentOutOfRangeException("ReceiveTimeout");
+                int ms = value < 0 ? 0 : value;
+                ThrowIfError(Intrinsic.SocketSetOpt(CheckHandle(), 3, ms));
+                receiveTimeout = value;
+            }
+        }
+
+        public int SendTimeout
+        {
+            get => sendTimeout;
+            set
+            {
+                if (value < -1) throw new System.ArgumentOutOfRangeException("SendTimeout");
+                int ms = value < 0 ? 0 : value;
+                ThrowIfError(Intrinsic.SocketSetOpt(CheckHandle(), 4, ms));
+                sendTimeout = value;
+            }
+        }
+
+        public void Bind(string address, int port)
+        {
+            if (address == null) throw new System.ArgumentNullException("address");
+            if (port < 0 || port > 65535) throw new System.ArgumentOutOfRangeException("port");
+            ThrowIfError(Intrinsic.SocketBindIp(CheckHandle(), address, port));
+        }
+
+        public void Bind(System.Net.IPEndPoint localEP)
+        {
+            if (localEP == null) throw new System.ArgumentNullException("localEP");
+            Bind(localEP.Address, localEP.Port);
+        }
+
+        public void Bind(UnixDomainSocketEndPoint localEP)
+        {
+            if (localEP == null) throw new System.ArgumentNullException("localEP");
+            BindUnix(localEP.Path);
+        }
+
+        public void BindUnix(string path)
+        {
+            if (path == null) throw new System.ArgumentNullException("path");
+            if (path.Length == 0) throw new System.ArgumentException("Unix socket path cannot be empty.");
+            ThrowIfError(Intrinsic.SocketBindUnix(CheckHandle(), path));
+        }
+
+        public void Listen() => Listen(128);
+
+        public void Listen(int backlog)
+        {
+            ThrowIfError(Intrinsic.SocketListen(CheckHandle(), backlog));
+        }
+
+        public void Connect(string host, int port)
+        {
+            if (host == null) throw new System.ArgumentNullException("host");
+            if (port < 0 || port > 65535) throw new System.ArgumentOutOfRangeException("port");
+            ThrowIfError(Intrinsic.SocketConnectIp(CheckHandle(), host, port));
+        }
+
+        public void Connect(System.Net.IPEndPoint remoteEP)
+        {
+            if (remoteEP == null) throw new System.ArgumentNullException("remoteEP");
+            Connect(remoteEP.Address, remoteEP.Port);
+        }
+
+        public void Connect(UnixDomainSocketEndPoint remoteEP)
+        {
+            if (remoteEP == null) throw new System.ArgumentNullException("remoteEP");
+            ConnectUnix(remoteEP.Path);
+        }
+
+        public void ConnectUnix(string path)
+        {
+            if (path == null) throw new System.ArgumentNullException("path");
+            if (path.Length == 0) throw new System.ArgumentException("Unix socket path cannot be empty.");
+            ThrowIfError(Intrinsic.SocketConnectUnix(CheckHandle(), path));
+        }
+
+        private static async System.Threading.Tasks.Task ConnectIpCoreAsync(long h, string host, int port)
+        {
+            int err = Intrinsic.SocketConnectIp(h, host, port);
+            ThrowIfError(err);
+        }
+
+        private static async System.Threading.Tasks.Task ConnectUnixCoreAsync(long h, string path)
+        {
+            int err = Intrinsic.SocketConnectUnix(h, path);
+            ThrowIfError(err);
+        }
+
+        public System.Threading.Tasks.Task ConnectAsync(string host, int port)
+        {
+            if (host == null) throw new System.ArgumentNullException("host");
+            if (port < 0 || port > 65535) throw new System.ArgumentOutOfRangeException("port");
+            return ConnectIpCoreAsync(CheckHandle(), host, port);
+        }
+
+        public System.Threading.Tasks.Task ConnectAsync(System.Net.IPEndPoint remoteEP)
+        {
+            if (remoteEP == null) throw new System.ArgumentNullException("remoteEP");
+            return ConnectAsync(remoteEP.Address, remoteEP.Port);
+        }
+
+        public System.Threading.Tasks.Task ConnectAsync(UnixDomainSocketEndPoint remoteEP)
+        {
+            if (remoteEP == null) throw new System.ArgumentNullException("remoteEP");
+            return ConnectUnixCoreAsync(CheckHandle(), remoteEP.Path);
+        }
+
+        public Socket Accept()
+        {
+            int err = 0;
+            long accepted = Intrinsic.SocketAccept(CheckHandle(), out err);
+            if (err != 0 || accepted == 0L)
+            {
+                throw new SocketException(Intrinsic.SocketErrorText(err), err);
+            }
+            return new Socket(accepted, AddressFamily, System.Net.Sockets.SocketType.Stream, AddressFamily == System.Net.Sockets.AddressFamily.Unix ? System.Net.Sockets.ProtocolType.Unspecified : System.Net.Sockets.ProtocolType.Tcp);
+        }
+
+        private static async System.Threading.Tasks.Task<Socket> AcceptCoreAsync(long listenerHandle, AddressFamily af)
+        {
+            int err = 0;
+            long accepted = Intrinsic.SocketAccept(listenerHandle, out err);
+            if (err != 0 || accepted == 0L)
+            {
+                throw new SocketException(Intrinsic.SocketErrorText(err), err);
+            }
+            return new Socket(accepted, af, System.Net.Sockets.SocketType.Stream, af == System.Net.Sockets.AddressFamily.Unix ? System.Net.Sockets.ProtocolType.Unspecified : System.Net.Sockets.ProtocolType.Tcp);
+        }
+
+        public System.Threading.Tasks.Task<Socket> AcceptAsync()
+        {
+            return AcceptCoreAsync(CheckHandle(), AddressFamily);
+        }
+
+        public int Send(byte[] buffer)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            return Send(buffer, 0, buffer.Length);
+        }
+
+        public int Send(byte[] buffer, int offset, int size)
+        {
+            CheckRange(buffer, offset, size);
+            int err = 0;
+            int n = Intrinsic.SocketSendArr(CheckHandle(), buffer, offset, size, out err);
+            if (n < 0) ThrowIfError(err);
+            return n;
+        }
+
+        public int Send(System.ReadOnlySpan<byte> buffer)
+        {
+            int err = 0;
+            int n = Intrinsic.SocketSendSpan(CheckHandle(), buffer, out err);
+            if (n < 0) ThrowIfError(err);
+            return n;
+        }
+
+        public int Receive(byte[] buffer)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            return Receive(buffer, 0, buffer.Length);
+        }
+
+        public int Receive(byte[] buffer, int offset, int size)
+        {
+            CheckRange(buffer, offset, size);
+            int err = 0;
+            int n = Intrinsic.SocketRecvArr(CheckHandle(), buffer, offset, size, out err);
+            if (n < 0) ThrowIfError(err);
+            return n;
+        }
+
+        public int Receive(System.Span<byte> buffer)
+        {
+            int err = 0;
+            int n = Intrinsic.SocketRecvSpan(CheckHandle(), buffer, out err);
+            if (n < 0) ThrowIfError(err);
+            return n;
+        }
+
+        private static async System.Threading.Tasks.Task<int> SendPtrCoreAsync(long h, long rawPtr, int len)
+        {
+            if (len == 0) return 0;
+            try
+            {
+                int err = 0;
+                int sent = Intrinsic.SocketSendPtr(h, rawPtr, len, out err);
+                if (sent < 0) ThrowIfError(err);
+                return sent;
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(new System.IntPtr(rawPtr));
+            }
+        }
+
+        public System.Threading.Tasks.Task<int> SendAsync(byte[] buffer, int offset, int size)
+        {
+            CheckRange(buffer, offset, size);
+            long h = CheckHandle();
+            if (size == 0) return SendPtrCoreAsync(h, 0L, 0);
+            System.IntPtr raw = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+            System.Runtime.InteropServices.Marshal.Copy(buffer, offset, raw, size);
+            return SendPtrCoreAsync(h, raw.ToInt64(), size);
+        }
+
+        private static async System.Threading.Tasks.Task<byte[]> ReceiveBytesCoreAsync(long h, int maxBytes)
+        {
+            if (maxBytes == 0) return new byte[0];
+            var scratch = new byte[maxBytes];
+            int err = 0;
+            int got = Intrinsic.SocketRecvArr(h, scratch, 0, maxBytes, out err);
+            if (got < 0) ThrowIfError(err);
+            if (got == maxBytes) return scratch;
+            var exact = new byte[got];
+            for (int i = 0; i < got; i++)
+            {
+                exact[i] = scratch[i];
+            }
+            return exact;
+        }
+
+        public System.Threading.Tasks.Task<byte[]> ReceiveBytesAsync(int maxBytes)
+        {
+            if (maxBytes < 0) throw new System.ArgumentOutOfRangeException("maxBytes");
+            return ReceiveBytesCoreAsync(CheckHandle(), maxBytes);
+        }
+
+        public int SendTo(byte[] buffer, string host, int port)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            return SendTo(buffer, 0, buffer.Length, new System.Net.IPEndPoint(host, port));
+        }
+
+        public int SendTo(byte[] buffer, int offset, int size, System.Net.IPEndPoint remoteEP)
+        {
+            CheckRange(buffer, offset, size);
+            if (remoteEP == null) throw new System.ArgumentNullException("remoteEP");
+            int err = 0;
+            int n = Intrinsic.SocketSendToArr(CheckHandle(), buffer, offset, size, remoteEP.Address, remoteEP.Port, out err);
+            if (n < 0) ThrowIfError(err);
+            return n;
+        }
+
+        public int ReceiveFrom(byte[] buffer, out System.Net.IPEndPoint remoteEP)
+        {
+            if (buffer == null) throw new System.ArgumentNullException("buffer");
+            return ReceiveFrom(buffer, 0, buffer.Length, out remoteEP);
+        }
+
+        public int ReceiveFrom(byte[] buffer, int offset, int size, out System.Net.IPEndPoint remoteEP)
+        {
+            CheckRange(buffer, offset, size);
+            var addrHolder = new string[1];
+            int port = 0;
+            int err = 0;
+            int n = Intrinsic.SocketRecvFromArr(CheckHandle(), buffer, offset, size, addrHolder, out port, out err);
+            if (n < 0) ThrowIfError(err);
+            remoteEP = new System.Net.IPEndPoint(addrHolder[0] ?? "", port);
+            return n;
+        }
+
+        public void Shutdown(SocketShutdown how)
+        {
+            ThrowIfError(Intrinsic.SocketShutdown(CheckHandle(), (int)how));
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            long h = handle;
+            handle = 0L;
+            if (h != 0L)
+            {
+                Intrinsic.SocketClose(h);
+            }
+        }
+
+        public void Dispose() => Close();
+    }
+
+    public sealed class NetworkStream : System.IO.Stream
+    {
+        private readonly bool ownsSocket;
+        public Socket Socket { get; }
+        public bool DataAvailable => !closed && Socket.Available > 0;
+
+        public NetworkStream(Socket socket) : this(socket, false)
+        {
+        }
+
+        public NetworkStream(Socket socket, bool ownsSocket)
+        {
+            if (socket == null) throw new System.ArgumentNullException("socket");
+            this.Socket = socket;
+            this.ownsSocket = ownsSocket;
+            this.CanRead = true;
+            this.CanWrite = true;
+            this.CanSeek = false;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, false);
+            if (count == 0) return 0;
+            return Socket.Receive(buffer, offset, count);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            CheckBuffer(buffer, offset, count, true);
+            int sent = 0;
+            while (sent < count)
+            {
+                int n = Socket.Send(buffer, offset + sent, count - sent);
+                if (n <= 0) throw new System.IO.IOException("Socket closed during write.");
+                sent += n;
+            }
+        }
+
+        public override void Flush()
+        {
+            CheckOpen();
+        }
+
+        public override void Close()
+        {
+            if (closed) return;
+            base.Close();
+            if (ownsSocket)
+            {
+                Socket.Close();
+            }
+        }
+    }
+
+    public sealed class TcpClient : System.IDisposable
+    {
+        private NetworkStream? activeStream;
+        private bool disposed;
+        public Socket Client { get; private set; }
+
+        public TcpClient() : this(AddressFamily.InterNetwork)
+        {
+        }
+
+        public TcpClient(AddressFamily family)
+        {
+            Client = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+        }
+
+        public TcpClient(string hostname, int port)
+        {
+            if (hostname == null) throw new System.ArgumentNullException("hostname");
+            AddressFamily af = hostname.Contains(":") ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+            Client = new Socket(af, SocketType.Stream, ProtocolType.Tcp);
+            Client.Connect(hostname, port);
+        }
+
+        internal TcpClient(Socket acceptedSocket)
+        {
+            Client = acceptedSocket;
+        }
+
+        public bool Connected => !disposed && Client.Connected;
+        public int Available => Client.Available;
+
+        public bool NoDelay
+        {
+            get => Client.NoDelay;
+            set => Client.NoDelay = value;
+        }
+
+        public int ReceiveTimeout
+        {
+            get => Client.ReceiveTimeout;
+            set => Client.ReceiveTimeout = value;
+        }
+
+        public int SendTimeout
+        {
+            get => Client.SendTimeout;
+            set => Client.SendTimeout = value;
+        }
+
+        public void Connect(string hostname, int port) => Client.Connect(hostname, port);
+        public void Connect(System.Net.IPEndPoint remoteEP) => Client.Connect(remoteEP);
+        public System.Threading.Tasks.Task ConnectAsync(string hostname, int port) => Client.ConnectAsync(hostname, port);
+        public System.Threading.Tasks.Task ConnectAsync(System.Net.IPEndPoint remoteEP) => Client.ConnectAsync(remoteEP);
+
+        public NetworkStream GetStream()
+        {
+            if (disposed) throw new System.ObjectDisposedException("TcpClient");
+            if (!Client.Connected) throw new System.InvalidOperationException("TcpClient is not connected.");
+            if (activeStream == null)
+            {
+                activeStream = new NetworkStream(Client, false);
+            }
+            return activeStream;
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            if (activeStream != null)
+            {
+                activeStream.Close();
+                activeStream = null;
+            }
+            Client.Close();
+        }
+
+        public void Dispose() => Close();
+    }
+
+    public sealed class TcpListener : System.IDisposable
+    {
+        private readonly System.Net.IPEndPoint localEP;
+        private bool active;
+        public Socket Server { get; private set; }
+        public int LocalPort => Server.LocalPort;
+        public System.Net.IPEndPoint LocalEndpoint => Server.LocalEndPoint;
+
+        public TcpListener(int port) : this("0.0.0.0", port)
+        {
+        }
+
+        public TcpListener(string address, int port) : this(new System.Net.IPEndPoint(address, port))
+        {
+        }
+
+        public TcpListener(System.Net.IPEndPoint localEP)
+        {
+            if (localEP == null) throw new System.ArgumentNullException("localEP");
+            this.localEP = localEP;
+            AddressFamily af = localEP.Address.Contains(":") ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+            this.Server = new Socket(af, SocketType.Stream, ProtocolType.Tcp);
+        }
+
+        public void Start() => Start(128);
+
+        public void Start(int backlog)
+        {
+            if (active) return;
+            Server.ReuseAddress = true;
+            Server.Bind(localEP);
+            Server.Listen(backlog);
+            active = true;
+        }
+
+        public void Stop()
+        {
+            active = false;
+            Server.Close();
+        }
+
+        public Socket AcceptSocket()
+        {
+            if (!active) throw new System.InvalidOperationException("TcpListener has not been started.");
+            return Server.Accept();
+        }
+
+        public System.Threading.Tasks.Task<Socket> AcceptSocketAsync()
+        {
+            if (!active) throw new System.InvalidOperationException("TcpListener has not been started.");
+            return Server.AcceptAsync();
+        }
+
+        public TcpClient AcceptTcpClient()
+        {
+            return new TcpClient(AcceptSocket());
+        }
+
+        private static async System.Threading.Tasks.Task<TcpClient> AcceptClientCoreAsync(long listenerHandle, AddressFamily af)
+        {
+            int err = 0;
+            long accepted = Intrinsic.SocketAccept(listenerHandle, out err);
+            if (err != 0 || accepted == 0L)
+            {
+                throw new SocketException(Intrinsic.SocketErrorText(err), err);
+            }
+            Socket s = new Socket(accepted, af, SocketType.Stream, af == AddressFamily.Unix ? ProtocolType.Unspecified : ProtocolType.Tcp);
+            return new TcpClient(s);
+        }
+
+        public System.Threading.Tasks.Task<TcpClient> AcceptTcpClientAsync()
+        {
+            if (!active) throw new System.InvalidOperationException("TcpListener has not been started.");
+            return AcceptClientCoreAsync(Server.CheckHandle(), Server.AddressFamily);
+        }
+
+        public void Dispose() => Stop();
+    }
+
+    public sealed class UdpClient : System.IDisposable
+    {
+        private bool disposed;
+        public Socket Client { get; }
+        public int LocalPort => Client.LocalPort;
+        public int Available => Client.Available;
+
+        public UdpClient() : this(AddressFamily.InterNetwork)
+        {
+        }
+
+        public UdpClient(AddressFamily family)
+        {
+            Client = new Socket(family, SocketType.Dgram, ProtocolType.Udp);
+        }
+
+        public UdpClient(int port) : this("0.0.0.0", port)
+        {
+        }
+
+        public UdpClient(string address, int port) : this(new System.Net.IPEndPoint(address, port))
+        {
+        }
+
+        public UdpClient(System.Net.IPEndPoint localEP)
+        {
+            if (localEP == null) throw new System.ArgumentNullException("localEP");
+            AddressFamily af = localEP.Address.Contains(":") ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork;
+            Client = new Socket(af, SocketType.Dgram, ProtocolType.Udp);
+            Client.Bind(localEP);
+        }
+
+        public int Send(byte[] dgram, int bytes, string hostname, int port)
+        {
+            if (dgram == null) throw new System.ArgumentNullException("dgram");
+            return Client.SendTo(dgram, 0, bytes, new System.Net.IPEndPoint(hostname, port));
+        }
+
+        public int Send(byte[] dgram, int bytes, System.Net.IPEndPoint endPoint)
+        {
+            if (dgram == null) throw new System.ArgumentNullException("dgram");
+            return Client.SendTo(dgram, 0, bytes, endPoint);
+        }
+
+        public byte[] Receive(out System.Net.IPEndPoint remoteEP)
+        {
+            var buf = new byte[65536];
+            int n = Client.ReceiveFrom(buf, 0, buf.Length, out remoteEP);
+            var exact = new byte[n];
+            for (int i = 0; i < n; i++)
+            {
+                exact[i] = buf[i];
+            }
+            return exact;
+        }
+
+        public void Close()
+        {
+            if (disposed) return;
+            disposed = true;
+            Client.Close();
+        }
+
+        public void Dispose() => Close();
+    }
+}

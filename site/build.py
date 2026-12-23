@@ -302,7 +302,7 @@ def downloads(preview):
         <p>Check your downloaded archive against <code>SHA256SUMS</code> with <code>shasum -a 256</code> on macOS,
         <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. Public beta builds do not carry a separate publisher code signature.</p>
         <p class="downloads">{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")}
-        {link("../contribute/", "Build 0.35 from source")}
+        {link("../contribute/", "Build 0.36 from source")}
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
@@ -424,14 +424,19 @@ def compatibility(preview):
             )
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p class="provenance">{preview.provenance()}</p>
-        <p>CSharpX implements a subset of C# 14 source syntax. Applications compile directly to native code
-        (or freestanding WebAssembly via <code>--target wasm32-unknown-unknown</code>) and cannot load CLR assemblies or NuGet packages.
-        Positional record classes and structs support fields, delegating constructors, <code>with</code> copies, nested property patterns,
-        typed equality, and cross-thread channel transfer. Nullable value types <code>T?</code>, 128-bit <code>decimal</code>,
-        <code>char</code>/<code>sbyte</code>/<code>short</code>/<code>ushort</code>, <code>struct</code> constructors and methods,
-        instance <code>async</code> methods, managed <code>Exception.StackTrace</code>, C FFI 2.0, <code>kqueue</code>/<code>epoll</code>
-        HTTP/SSE/WebSocket services, scalar <code>Span&lt;T&gt;</code>, <code>Utf8Parser</code>, invariant <code>N2</code> formatting,
-        and bounded <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
+        <p>CSharpX implements an expanded subset of C# 14 source syntax across three selectable memory profiles
+        (<code>Managed</code>, <code>Hybrid</code> with <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeMemory</code>, and <code>Freestanding --no-gc</code>).
+        Applications compile directly to native code (or freestanding WebAssembly via <code>--target wasm32-unknown-unknown</code>)
+        and cannot load CLR assemblies or NuGet packages. Positional record classes and structs support fields, delegating constructors,
+        <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Target-aware <code>#if</code> conditional compilation,
+        <code>const</code>, <code>static T()</code>, <code>in</code>/<code>params</code>/optional parameters, raw string literals, reference downcasts and <code>as</code>,
+        nullable value types <code>T?</code>, 128-bit <code>decimal</code>,
+        <code>Random.Shared</code>, <code>BitOperations</code>, <code>Convert</code>, <code>BitConverter</code>, <code>Queue&lt;T&gt;</code>/<code>Stack&lt;T&gt;</code>/<code>PriorityQueue&lt;TElement, TPriority&gt;</code>,
+        C FFI 2.0 with <code>SetLastError = true</code>, Native AOT Windows COM Interop (<code>[ComImport]</code> &amp; <code>new IComInterface()</code>),
+        raw TCP/UDP/Unix <code>System.Net.Sockets</code>, cross-platform <code>System.IO.Pipes</code>, interactive streaming <code>Process.Start</code>,
+        zero-copy <code>MemoryMappedFile</code>, <code>FileInfo</code>/symlinks/<code>UnixFileMode</code>/<code>FileStream.Lock</code>,
+        <code>Microsoft.Win32.Registry</code>, <code>kqueue</code>/<code>epoll</code> HTTP/SSE/WebSocket services, scalar <code>Span&lt;T&gt;</code>,
+        <code>Utf8Parser</code>, and bounded <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
         See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn differential suite</h2>
         <p>{len(rows)} cases · {counts}</p>
@@ -540,7 +545,37 @@ def releases(preview):
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
-                <h2>Public beta: .NET-familiar CLI with csxx clean, auto-bounded build cache, C# 14, C FFI 2.0, Web 2.0, and 10-target AOT</h2>
+                <h2>Public beta 0.36: Native OS systems pack, 3 memory profiles (Managed / Hybrid / --no-gc), Native AOT COM Interop, and expanded C# 14 &amp; BCL</h2>
+                <p><strong>Native OS &amp; systems programming across Linux, macOS, and Windows:</strong> Added target- and profile-aware C# conditional compilation
+                (<code>#define</code>, <code>#undef</code>, <code>#if</code>, <code>#elif</code>, <code>#else</code>, <code>#endif</code>, <code>#region</code>, <code>#error</code>, <code>#warning</code>, and <code>&lt;DefineConstants&gt;</code>),
+                <code>System.OperatingSystem</code>, <code>RuntimeInformation</code>, and <code>[DllImport(..., SetLastError = true)]</code> with immediate LLVM call-site
+                <code>errno</code>/<code>GetLastError()</code> capture via <code>Marshal.GetLastPInvokeError()</code>. Added raw <code>System.Net.Sockets</code>
+                (<code>Socket</code> with IPv4/IPv6 TCP, UDP <code>SendTo</code>/<code>ReceiveFrom</code>, <code>AF_UNIX</code> Unix Domain Sockets, zero-copy <code>Span&lt;byte&gt;</code> transfers,
+                <code>NetworkStream</code>, <code>TcpClient</code>, <code>TcpListener</code>, <code>UdpClient</code>), cross-platform <code>System.IO.Pipes</code>
+                (<code>NamedPipeServerStream</code> and <code>NamedPipeClientStream</code>), interactive streaming <code>Process.Start</code> with redirected
+                <code>stdin</code>/<code>stdout</code>/<code>stderr</code> pipes, timeouts, and <code>Kill()</code>, zero-copy <code>System.IO.MemoryMappedFiles</code>
+                (<code>AsSpan()</code>, <code>AsPointer()</code>, and named shared memory), <code>FileInfo</code>/symlinks/hardlinks/<code>UnixFileMode</code>/<code>FileStream.Lock</code>,
+                and Windows <code>Microsoft.Win32.Registry</code> ({link(preview.source + "/docs/compatibility.md", "compatibility matrix")}).</p>
+                <p><strong>Three memory profiles (<code>Managed</code>, <code>Hybrid</code>, <code>Freestanding --no-gc</code>):</strong> Select
+                <code>&lt;MemoryProfile&gt;Managed|Hybrid|Freestanding&lt;/MemoryProfile&gt;</code> (or <code>--memory-profile</code> / <code>--no-gc</code>).
+                <code>Hybrid</code> adds 64-byte-aligned generational <code>NativeBuffer&lt;T&gt;</code> with deterministic <code>using</code> disposal,
+                zero-copy cross-task <code>Move()</code>, and <code>NativeMemory</code>; <code>Freestanding</code> enforces a compile-time GC-free subset (<code>CSXX2031</code>)
+                and links a standalone zero-GC C runtime ({link(preview.source + "/docs/memory.md", "memory profiles")}).</p>
+                <p><strong>Native AOT Windows COM Interop &amp; C# 14 / BCL mega-pack:</strong> Added zero-reflection LLVM vtable COM interop with
+                <code>[ComImport]</code>, <code>[Guid]</code>, <code>[InterfaceType]</code>, <code>[CoClass(typeof(T))]</code>, direct <strong><code>new IMyComInterface()</code></strong> activation,
+                <code>QueryInterface</code> casts and <code>as</code>, <code>[PreserveSig]</code>, <code>LPWStr</code>/<code>BStr</code>/<code>VariantBool</code> marshaling,
+                <code>COMException</code>, and deterministic <code>using</code> RCW <code>Release()</code> across all three memory profiles ({link(preview.source + "/docs/native-abi.md", "native ABI & COM guide")}).
+                Expanded C# 14 and the BCL with <code>const</code>, <code>static T()</code>, <code>: this(...)</code> constructor chaining, <code>in</code>/<code>params</code>/optional parameters,
+                raw strings (<code>&quot;&quot;&quot;...&quot;&quot;&quot;</code>), reference downcasts and <code>expr!</code>, target-typed <code>new(...)</code>, collection expressions,
+                <code>Random.Shared</code>, <code>MathF</code>, <code>BitConverter</code>, <code>Convert</code>, <code>BitOperations</code>, full 16/32/64-bit LE/BE <code>BinaryPrimitives</code>,
+                <code>Path</code>/<code>Directory</code>, and <code>Queue&lt;T&gt;</code>/<code>Stack&lt;T&gt;</code>/<code>PriorityQueue&lt;TElement, TPriority&gt;</code>.</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.35.0 – 0.35.1</strong><span>Public beta</span></div>
+            <div>
+                <h2>First public beta: .NET-familiar CLI with csxx clean, auto-bounded build cache, C FFI 2.0, Web 2.0, and 10-target AOT</h2>
                 <p><strong>Public beta release, <code>csxx clean</code> &amp; bounded build cache:</strong> CSharpX ships its public beta toolchain with
                 <code>csxx new console</code> (defaulting to <code>Console.WriteLine("Hello, World!");</code> with
                 <code>&lt;ImplicitUsings&gt;enable&lt;/ImplicitUsings&gt;</code> and <code>&lt;Nullable&gt;enable&lt;/Nullable&gt;</code>) and

@@ -58,6 +58,8 @@ pub struct Runtime {
     pub channels: bool,
     #[serde(default)]
     pub ffi: bool,
+    #[serde(default)]
+    pub os_sys: bool,
 }
 
 #[allow(dead_code)]
@@ -114,6 +116,9 @@ fn runtime_for_target(
     }
     if features.ffi {
         runtime.extend_from_slice(b"#define CSXX_FFI 1\n");
+    }
+    if features.os_sys {
+        runtime.extend_from_slice(b"#define CSXX_OS_SYS 1\n");
     }
     if target.is_some_and(|t| t.is_wasm()) {
         runtime.extend_from_slice(include_bytes!("../runtime/wasm.c"));
@@ -185,6 +190,10 @@ fn runtime_for_target(
     if features.http {
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/http.c"));
+    }
+    if features.os_sys {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/os_sys.c"));
     }
     runtime
 }

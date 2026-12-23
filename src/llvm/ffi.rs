@@ -558,6 +558,7 @@ pub(super) enum FfiImportKind {
 pub(super) struct FfiImport {
     pub kind: FfiImportKind,
     pub sig: FfiSignature,
+    pub set_last_error: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -611,6 +612,7 @@ impl Emitter {
                 FfiAttr::Import {
                     library,
                     entry_point,
+                    set_last_error,
                 } => {
                     let sym_name = entry_point.clone().unwrap_or_else(|| {
                         f.source
@@ -661,7 +663,14 @@ impl Emitter {
                             sym_global,
                         }
                     };
-                    self.ffi_imports.insert(id, FfiImport { kind, sig });
+                    self.ffi_imports.insert(
+                        id,
+                        FfiImport {
+                            kind,
+                            sig,
+                            set_last_error: *set_last_error,
+                        },
+                    );
                 }
                 FfiAttr::Export { entry_point } => {
                     let (wrapper_symbol, public_linkage) = match entry_point {
@@ -818,6 +827,9 @@ impl Emitter {
         } else {
             self.value(call_str)
         };
+        if import.set_last_error {
+            self.line("call void @csxx_capture_last_error()");
+        }
         if let Some(prev) = saved_frame {
             self.line(format_args!("call void @csxx_ffi_leave(ptr {prev})"));
         }

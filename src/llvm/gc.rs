@@ -354,6 +354,53 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::NativeBufSpan
                 | Op::NativeBufPtr
                 | Op::NativeBufMove
+                | Op::SocketBindIp
+                | Op::SocketBindUnix
+                | Op::SocketListen
+                | Op::SocketConnectIp
+                | Op::SocketConnectUnix
+                | Op::SocketAccept
+                | Op::SocketSendArr
+                | Op::SocketRecvArr
+                | Op::SocketSendSpan
+                | Op::SocketRecvSpan
+                | Op::SocketSendPtr
+                | Op::SocketRecvPtr
+                | Op::SocketSendToArr
+                | Op::SocketRecvFromArr
+                | Op::SocketSetOpt
+                | Op::SocketInfo
+                | Op::SocketAddr
+                | Op::SocketShutdown
+                | Op::PipeCreateServer
+                | Op::PipeWaitConnection
+                | Op::PipeCreateClient
+                | Op::PipeRead
+                | Op::PipeWrite
+                | Op::ProcStart
+                | Op::ProcWriteStdin
+                | Op::ProcReadArr
+                | Op::ProcReadLine
+                | Op::ProcReadToEnd
+                | Op::ProcWait
+                | Op::ProcKill
+                | Op::ProcKillPid
+                | Op::StreamLock
+                | Op::MmfCreateFromFile
+                | Op::MmfCreateNamed
+                | Op::MmfMapView
+                | Op::MmfViewPtr
+                | Op::MmfViewFlush
+                | Op::FsChmod
+                | Op::FsSymLink
+                | Op::FsReadLink
+                | Op::FsHardLink
+                | Op::RegOpen
+                | Op::RegQuery
+                | Op::RegQueryBytes
+                | Op::RegSet
+                | Op::RegDeleteValue
+                | Op::RegDeleteTree
                 | Op::StructureToPtr
                 | Op::PtrToStructure
                 | Op::MathRound
@@ -452,10 +499,19 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             | Op::DirList
             | Op::FileReadLines
             | Op::FileWriteLines { .. }
-            | Op::EnvInfo(3 | 4 | 6)
+            | Op::EnvInfo(3 | 4 | 6 | 8 | 9)
             | Op::ProcessRun
             | Op::MarshalUtf8ToStr
-            | Op::MarshalUtf16ToStr { .. },
+            | Op::MarshalUtf16ToStr { .. }
+            | Op::SocketErrorText
+            | Op::SocketAddr
+            | Op::SocketRecvFromArr
+            | Op::ProcReadLine
+            | Op::ProcReadToEnd
+            | Op::FsReadLink
+            | Op::RegQuery
+            | Op::RegQueryBytes
+            | Op::RegEnumNames,
             _,
         ) => true,
         Builtin(Op::ComCall(id), _) => calls.com_calls.get(*id as usize).is_some_and(|spec| {

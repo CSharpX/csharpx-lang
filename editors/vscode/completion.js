@@ -11,7 +11,7 @@ const path = require('node:path');
 // adapters and require no installed SDK or automatic compiler invocation.
 const declarationsByFile = [
     'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Interop.txt', 'Utf8Parser.txt', 'BinaryPrimitives.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
-    'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'
+    'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt', 'OsSystems.txt'
 ].flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
@@ -506,7 +506,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const [first, ...overloads] = owner.constructors
             // Listener, transaction and stream resources are created by their owners.
             .filter(row => !(row.access === 'internal' &&
-                ['System.Net', 'System.IO', 'System.Data.Postgres'].includes(row.namespace)))
+                ['System.Net', 'System.IO', 'System.IO.MemoryMappedFiles', 'System.Diagnostics', 'System.Data.Postgres', 'Microsoft.Win32'].includes(row.namespace)))
             .filter(row => accessible(row, owner, [], throughBase))
             .map(row => {
                 const { name, typeParams } = owner.row;

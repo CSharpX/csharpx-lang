@@ -66,6 +66,115 @@ namespace System.Runtime.InteropServices
         Auto = 3
     }
 
+    public enum CallingConvention
+    {
+        Winapi = 1,
+        Cdecl = 2,
+        StdCall = 3,
+        ThisCall = 4,
+        FastCall = 5
+    }
+
+    public enum Architecture
+    {
+        X86 = 0,
+        X64 = 1,
+        Arm = 2,
+        Arm64 = 3,
+        Wasm = 4,
+        S390x = 5,
+        LoongArch64 = 6,
+        Armv6 = 7,
+        Ppc64le = 8,
+        RiscV64 = 9
+    }
+
+    public readonly struct OSPlatform
+    {
+        private readonly string name;
+
+        private OSPlatform(string osPlatform)
+        {
+            this.name = osPlatform;
+        }
+
+        public static OSPlatform Windows => new OSPlatform("WINDOWS");
+        public static OSPlatform Linux => new OSPlatform("LINUX");
+        public static OSPlatform OSX => new OSPlatform("OSX");
+        public static OSPlatform FreeBSD => new OSPlatform("FREEBSD");
+
+        public static OSPlatform Create(string osPlatform)
+        {
+            if (osPlatform == null)
+            {
+                throw new System.ArgumentNullException("osPlatform");
+            }
+            if (osPlatform.Length == 0)
+            {
+                throw new System.ArgumentException("empty OSPlatform name");
+            }
+            return new OSPlatform(osPlatform);
+        }
+
+        public bool Equals(OSPlatform other)
+        {
+            string a = this.name ?? "";
+            string b = other.name ?? "";
+            if (a.Length != b.Length)
+            {
+                return false;
+            }
+            for (int i = 0; i < a.Length; i++)
+            {
+                char ca = a[i];
+                char cb = b[i];
+                if (ca >= 'a' && ca <= 'z') ca = (char)((int)ca - 32);
+                if (cb >= 'a' && cb <= 'z') cb = (char)((int)cb - 32);
+                if (ca != cb)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public int GetHashCode()
+        {
+            string s = this.name ?? "";
+            uint h = 2166136261u;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= 'a' && c <= 'z') c = (char)((int)c - 32);
+                h = (h ^ (uint)c) * 16777619u;
+            }
+            return unchecked((int)h);
+        }
+        public string ToString() => this.name ?? "";
+    }
+
+    public static class RuntimeInformation
+    {
+        public static Architecture ProcessArchitecture => (Architecture)Intrinsic.TargetArch();
+        public static Architecture OSArchitecture => (Architecture)Intrinsic.TargetArch();
+        public static string OSDescription => Intrinsic.OSDescription();
+        public static string FrameworkDescription => "CSharpX Native AOT";
+        public static string RuntimeIdentifier => Intrinsic.TargetRid();
+
+        public static bool IsOSPlatform(OSPlatform osPlatform)
+        {
+            int os = Intrinsic.TargetOs();
+            if (os == 0) return osPlatform.Equals(OSPlatform.Windows);
+            if (os == 1) return osPlatform.Equals(OSPlatform.Linux);
+            if (os == 2) return osPlatform.Equals(OSPlatform.OSX) || osPlatform.Equals(OSPlatform.Create("MACOS"));
+            if (os == 3) return osPlatform.Equals(OSPlatform.Create("IOS"));
+            if (os == 4) return osPlatform.Equals(OSPlatform.Create("ANDROID"));
+            if (os == 5) return osPlatform.Equals(OSPlatform.Create("BROWSER"));
+            if (os == 6) return osPlatform.Equals(OSPlatform.Create("WASI"));
+            return false;
+        }
+    }
+
     public enum ComInterfaceType
     {
         InterfaceIsDual = 0,
@@ -190,6 +299,12 @@ namespace System.Runtime.InteropServices
         public static System.IntPtr AllocHGlobal(int cb) => new System.IntPtr(Intrinsic.Alloc((long)cb));
         public static System.IntPtr AllocHGlobal(System.IntPtr cb) => new System.IntPtr(Intrinsic.Alloc(cb.ToInt64()));
         public static void FreeHGlobal(System.IntPtr hglobal) => Intrinsic.FreeMem(hglobal.ToInt64());
+
+        public static int GetLastPInvokeError() => Intrinsic.GetLastError();
+        public static int GetLastWin32Error() => Intrinsic.GetLastError();
+        public static void SetLastPInvokeError(int error) => Intrinsic.SetLastError(error);
+        public static int GetLastSystemError() => Intrinsic.GetSystemError();
+        public static void SetLastSystemError(int error) => Intrinsic.SetSystemError(error);
 
         public static System.IntPtr StringToCoTaskMemUTF8(string? s)
         {

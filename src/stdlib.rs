@@ -14,6 +14,7 @@ pub const REGEX: &str = "System.Text.RegularExpressions.Regex";
 pub const REGEX_MATCH: &str = "System.Text.RegularExpressions.Match";
 pub const REGEX_OPTIONS: &str = "System.Text.RegularExpressions.RegexOptions";
 pub const ENVIRONMENT: &str = "System.Environment";
+pub const OPERATING_SYSTEM: &str = "System.OperatingSystem";
 pub const PROCESS: &str = "System.Diagnostics.Process";
 pub const PROCESS_START_INFO: &str = "System.Diagnostics.ProcessStartInfo";
 pub const PROCESS_RESULT: &str = "System.Diagnostics.ProcessResult";
@@ -26,6 +27,10 @@ pub const COM_EXCEPTION: &str = "System.Runtime.InteropServices.COMException";
 pub const COM_INTERFACE_TYPE: &str = "System.Runtime.InteropServices.ComInterfaceType";
 pub const UNMANAGED_TYPE: &str = "System.Runtime.InteropServices.UnmanagedType";
 pub const LAYOUT_KIND: &str = "System.Runtime.InteropServices.LayoutKind";
+pub const ARCHITECTURE: &str = "System.Runtime.InteropServices.Architecture";
+pub const CALLING_CONVENTION: &str = "System.Runtime.InteropServices.CallingConvention";
+pub const OS_PLATFORM: &str = "System.Runtime.InteropServices.OSPlatform";
+pub const RUNTIME_INFORMATION: &str = "System.Runtime.InteropServices.RuntimeInformation";
 pub const INVALID_CAST_EXCEPTION: &str = "System.InvalidCastException";
 pub const NATIVE_BUFFER: &str = "System.Buffers.NativeBuffer";
 pub const MATHF: &str = "System.MathF";
@@ -43,6 +48,17 @@ pub const PRIORITY_QUEUE: &str = "System.Collections.Generic.PriorityQueue";
 pub const PATH: &str = "System.IO.Path";
 pub const DIRECTORY: &str = "System.IO.Directory";
 pub const DIRECTORY_INFO: &str = "System.IO.DirectoryInfo";
+pub const FILE_INFO: &str = "System.IO.FileInfo";
+pub const UNIX_FILE_MODE: &str = "System.IO.UnixFileMode";
+pub const MEMORY_MAPPED_FILE: &str = "System.IO.MemoryMappedFiles.MemoryMappedFile";
+pub const MMF_VIEW_ACCESSOR: &str = "System.IO.MemoryMappedFiles.MemoryMappedViewAccessor";
+pub const MMF_ACCESS: &str = "System.IO.MemoryMappedFiles.MemoryMappedFileAccess";
+const MMF_TYPES: &[&str] = &[MEMORY_MAPPED_FILE, MMF_VIEW_ACCESSOR, MMF_ACCESS];
+pub const REGISTRY: &str = "Microsoft.Win32.Registry";
+pub const REGISTRY_KEY: &str = "Microsoft.Win32.RegistryKey";
+pub const REGISTRY_HIVE: &str = "Microsoft.Win32.RegistryHive";
+pub const REGISTRY_VALUE_KIND: &str = "Microsoft.Win32.RegistryValueKind";
+const REGISTRY_TYPES: &[&str] = &[REGISTRY, REGISTRY_KEY, REGISTRY_HIVE, REGISTRY_VALUE_KIND];
 pub const MEMORY: &str = "System.Memory";
 pub const READONLY_MEMORY: &str = "System.ReadOnlyMemory";
 pub const WRITABLE_MEMORY: &str = "System.Memory<byte>";
@@ -154,6 +170,38 @@ const HTTP_TYPES: &[&str] = &[
     "System.Net.Http.HttpRequestException",
 ];
 
+pub const IP_END_POINT: &str = "System.Net.IPEndPoint";
+pub const ADDRESS_FAMILY: &str = "System.Net.Sockets.AddressFamily";
+pub const SOCKET_TYPE: &str = "System.Net.Sockets.SocketType";
+pub const PROTOCOL_TYPE: &str = "System.Net.Sockets.ProtocolType";
+pub const SOCKET_SHUTDOWN: &str = "System.Net.Sockets.SocketShutdown";
+pub const SOCKET_EXCEPTION: &str = "System.Net.Sockets.SocketException";
+pub const UNIX_DOMAIN_SOCKET_END_POINT: &str = "System.Net.Sockets.UnixDomainSocketEndPoint";
+pub const SOCKET: &str = "System.Net.Sockets.Socket";
+pub const NETWORK_STREAM: &str = "System.Net.Sockets.NetworkStream";
+pub const TCP_CLIENT: &str = "System.Net.Sockets.TcpClient";
+pub const TCP_LISTENER: &str = "System.Net.Sockets.TcpListener";
+pub const UDP_CLIENT: &str = "System.Net.Sockets.UdpClient";
+const SOCKET_TYPES: &[&str] = &[
+    IP_END_POINT,
+    ADDRESS_FAMILY,
+    SOCKET_TYPE,
+    PROTOCOL_TYPE,
+    SOCKET_SHUTDOWN,
+    SOCKET_EXCEPTION,
+    UNIX_DOMAIN_SOCKET_END_POINT,
+    SOCKET,
+    NETWORK_STREAM,
+    TCP_CLIENT,
+    TCP_LISTENER,
+    UDP_CLIENT,
+];
+
+pub const PIPE_DIRECTION: &str = "System.IO.Pipes.PipeDirection";
+pub const NAMED_PIPE_SERVER: &str = "System.IO.Pipes.NamedPipeServerStream";
+pub const NAMED_PIPE_CLIENT: &str = "System.IO.Pipes.NamedPipeClientStream";
+const PIPE_TYPES: &[&str] = &[PIPE_DIRECTION, NAMED_PIPE_SERVER, NAMED_PIPE_CLIENT];
+
 const FAULT_TYPES: &[&str] = &[
     "System.SystemException",
     "System.InvalidCastException",
@@ -165,6 +213,8 @@ const FAULT_TYPES: &[&str] = &[
     "System.InvalidOperationException",
     "System.ObjectDisposedException",
     "System.NotSupportedException",
+    "System.PlatformNotSupportedException",
+    "System.TimeoutException",
     "System.FormatException",
     "System.ArgumentException",
     "System.ArgumentNullException",
@@ -186,6 +236,7 @@ pub fn value_types() -> HashSet<String> {
         GUID,
         INT_PTR,
         UINT_PTR,
+        OS_PLATFORM,
         NATIVE_BUFFER,
         PAIR,
         SPAN,
@@ -227,6 +278,7 @@ pub fn types() -> HashSet<String> {
         REGEX_MATCH,
         REGEX_OPTIONS,
         ENVIRONMENT,
+        OPERATING_SYSTEM,
         PROCESS,
         PROCESS_START_INFO,
         PROCESS_RESULT,
@@ -239,6 +291,10 @@ pub fn types() -> HashSet<String> {
         COM_INTERFACE_TYPE,
         UNMANAGED_TYPE,
         LAYOUT_KIND,
+        ARCHITECTURE,
+        CALLING_CONVENTION,
+        OS_PLATFORM,
+        RUNTIME_INFORMATION,
         NATIVE_BUFFER,
         MATHF,
         BIT_CONVERTER,
@@ -255,6 +311,8 @@ pub fn types() -> HashSet<String> {
         PATH,
         DIRECTORY,
         DIRECTORY_INFO,
+        FILE_INFO,
+        UNIX_FILE_MODE,
         HASH_SET,
         READONLY_SPAN,
         SPAN,
@@ -332,6 +390,10 @@ pub fn types() -> HashSet<String> {
             .chain(STREAM_TYPES)
             .chain(SQLITE_TYPES)
             .chain(POSTGRES_TYPES)
+            .chain(SOCKET_TYPES)
+            .chain(PIPE_TYPES)
+            .chain(MMF_TYPES)
+            .chain(REGISTRY_TYPES)
             .chain(FAULT_TYPES)
             .copied(),
     )
@@ -463,6 +525,17 @@ pub fn is_builtin_enum_short_name(name: &str) -> bool {
             | "ComInterfaceType"
             | "UnmanagedType"
             | "LayoutKind"
+            | "Architecture"
+            | "CallingConvention"
+            | "AddressFamily"
+            | "SocketType"
+            | "ProtocolType"
+            | "SocketShutdown"
+            | "PipeDirection"
+            | "UnixFileMode"
+            | "MemoryMappedFileAccess"
+            | "RegistryHive"
+            | "RegistryValueKind"
     )
 }
 
@@ -496,6 +569,17 @@ pub fn builtin_enum(name: &str) -> Result<Option<&'static crate::ast::Type>> {
     static COM_IFACE_KIND: OnceLock<crate::ast::Type> = OnceLock::new();
     static UNMANAGED_KIND: OnceLock<crate::ast::Type> = OnceLock::new();
     static LAYOUT_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static ARCH_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static CALLCONV_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static AF_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static SOCKTYPE_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static PROTOTYPE_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static SOCKSHUT_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static PIPEDIR_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static UNIXMODE_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static MMFACCESS_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static REGHIVE_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    static REGKIND_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
     match name {
         FILE_MODE => file_mode().map(Some),
         REGEX_OPTIONS => regex_options().map(Some),
@@ -519,6 +603,83 @@ pub fn builtin_enum(name: &str) -> Result<Option<&'static crate::ast::Type>> {
             LAYOUT_KIND,
             "stdlib/Interop.csxx",
             include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        ARCHITECTURE => load_stdlib_enum(
+            &ARCH_ENUM,
+            ARCHITECTURE,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        CALLING_CONVENTION => load_stdlib_enum(
+            &CALLCONV_ENUM,
+            CALLING_CONVENTION,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        ADDRESS_FAMILY => load_stdlib_enum(
+            &AF_ENUM,
+            ADDRESS_FAMILY,
+            "stdlib/Sockets.csxx",
+            include_str!("../stdlib/Sockets.csxx"),
+        )
+        .map(Some),
+        SOCKET_TYPE => load_stdlib_enum(
+            &SOCKTYPE_ENUM,
+            SOCKET_TYPE,
+            "stdlib/Sockets.csxx",
+            include_str!("../stdlib/Sockets.csxx"),
+        )
+        .map(Some),
+        PROTOCOL_TYPE => load_stdlib_enum(
+            &PROTOTYPE_ENUM,
+            PROTOCOL_TYPE,
+            "stdlib/Sockets.csxx",
+            include_str!("../stdlib/Sockets.csxx"),
+        )
+        .map(Some),
+        SOCKET_SHUTDOWN => load_stdlib_enum(
+            &SOCKSHUT_ENUM,
+            SOCKET_SHUTDOWN,
+            "stdlib/Sockets.csxx",
+            include_str!("../stdlib/Sockets.csxx"),
+        )
+        .map(Some),
+        PIPE_DIRECTION => load_stdlib_enum(
+            &PIPEDIR_ENUM,
+            PIPE_DIRECTION,
+            "stdlib/Pipes.csxx",
+            include_str!("../stdlib/Pipes.csxx"),
+        )
+        .map(Some),
+        UNIX_FILE_MODE => load_stdlib_enum(
+            &UNIXMODE_ENUM,
+            UNIX_FILE_MODE,
+            "stdlib/FileSystem.csxx",
+            include_str!("../stdlib/FileSystem.csxx"),
+        )
+        .map(Some),
+        MMF_ACCESS => load_stdlib_enum(
+            &MMFACCESS_ENUM,
+            MMF_ACCESS,
+            "stdlib/MemoryMappedFile.csxx",
+            include_str!("../stdlib/MemoryMappedFile.csxx"),
+        )
+        .map(Some),
+        REGISTRY_HIVE => load_stdlib_enum(
+            &REGHIVE_ENUM,
+            REGISTRY_HIVE,
+            "stdlib/Registry.csxx",
+            include_str!("../stdlib/Registry.csxx"),
+        )
+        .map(Some),
+        REGISTRY_VALUE_KIND => load_stdlib_enum(
+            &REGKIND_ENUM,
+            REGISTRY_VALUE_KIND,
+            "stdlib/Registry.csxx",
+            include_str!("../stdlib/Registry.csxx"),
         )
         .map(Some),
         STRING_COMPARISON => load_stdlib_enum(
@@ -571,7 +732,9 @@ pub fn file_mode() -> Result<&'static crate::ast::Type> {
 pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let sqlite = SQLITE_TYPES.iter().any(|name| required.contains(*name));
     let postgres = POSTGRES_TYPES.iter().any(|name| required.contains(*name));
-    let streams = STREAM_TYPES.iter().any(|name| required.contains(*name));
+    let sockets = SOCKET_TYPES.iter().any(|name| required.contains(*name));
+    let pipes = PIPE_TYPES.iter().any(|name| required.contains(*name));
+    let streams = sockets || pipes || STREAM_TYPES.iter().any(|name| required.contains(*name));
     let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
         .iter()
         .any(|name| required.contains(*name));
@@ -586,7 +749,10 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         .iter()
         .flat_map(|f| &f.classes)
         .any(|c| c.com_import.is_some());
+    let mmf = MMF_TYPES.iter().any(|name| required.contains(*name));
     let interop = has_com
+        || sockets
+        || mmf
         || [
             INT_PTR,
             UINT_PTR,
@@ -597,38 +763,51 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             COM_INTERFACE_TYPE,
             UNMANAGED_TYPE,
             LAYOUT_KIND,
+            ARCHITECTURE,
+            CALLING_CONVENTION,
+            OS_PLATFORM,
+            RUNTIME_INFORMATION,
         ]
+        .iter()
+        .any(|name| required.contains(*name));
+    let registry = REGISTRY_TYPES.iter().any(|name| required.contains(*name));
+    let fs_ext = [PATH, DIRECTORY, DIRECTORY_INFO, FILE_INFO, UNIX_FILE_MODE]
         .iter()
         .any(|name| required.contains(*name));
     let time_guid = [TIME_SPAN, DATE_TIME, DATE_TIME_OFFSET, GUID, STOPWATCH]
         .iter()
         .any(|name| required.contains(*name))
-        || interop;
+        || interop
+        || fs_ext;
     let regex = [REGEX, REGEX_MATCH, REGEX_OPTIONS]
         .iter()
         .any(|name| required.contains(*name));
-    let sys_env = [ENVIRONMENT, PROCESS, PROCESS_START_INFO, PROCESS_RESULT]
+    let proc = [PROCESS, PROCESS_START_INFO, PROCESS_RESULT]
         .iter()
         .any(|name| required.contains(*name));
-    let fs_ext = [PATH, DIRECTORY, DIRECTORY_INFO]
+    let sys_env = proc
+        || registry
+        || [ENVIRONMENT, OPERATING_SYSTEM]
+            .iter()
+            .any(|name| required.contains(*name));
+    let math_ext = mmf
+        || [
+            MATHF,
+            BIT_CONVERTER,
+            STRING_COMPARISON,
+            STRING_SPLIT_OPTIONS,
+            MIDPOINT_ROUNDING,
+            CONVERT,
+        ]
         .iter()
         .any(|name| required.contains(*name));
-    let math_ext = [
-        MATHF,
-        BIT_CONVERTER,
-        STRING_COMPARISON,
-        STRING_SPLIT_OPTIONS,
-        MIDPOINT_ROUNDING,
-        CONVERT,
-    ]
-    .iter()
-    .any(|name| required.contains(*name));
     let json = access || JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
         .iter()
         .any(|name| required.contains(*name));
     let tasks = http
+        || proc
         || postgres
         || listener
         || channels
@@ -663,6 +842,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             ENVIRONMENT,
             "stdlib/SystemEnv.csxx",
             include_str!("../stdlib/SystemEnv.csxx"),
+        ),
+        (
+            PROCESS,
+            "stdlib/Process.csxx",
+            include_str!("../stdlib/Process.csxx"),
         ),
         (
             INT_PTR,
@@ -826,6 +1010,26 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Http.csxx"),
         ),
         (
+            SOCKET,
+            "stdlib/Sockets.csxx",
+            include_str!("../stdlib/Sockets.csxx"),
+        ),
+        (
+            NAMED_PIPE_SERVER,
+            "stdlib/Pipes.csxx",
+            include_str!("../stdlib/Pipes.csxx"),
+        ),
+        (
+            MEMORY_MAPPED_FILE,
+            "stdlib/MemoryMappedFile.csxx",
+            include_str!("../stdlib/MemoryMappedFile.csxx"),
+        ),
+        (
+            REGISTRY,
+            "stdlib/Registry.csxx",
+            include_str!("../stdlib/Registry.csxx"),
+        ),
+        (
             EXCEPTION,
             "stdlib/Exception.csxx",
             include_str!("../stdlib/Exception.csxx"),
@@ -862,6 +1066,8 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         ),
     ] {
         let views = memory
+            || sockets
+            || mmf
             || required.contains(BINARY_PRIMITIVES)
             || required.contains(BIT_CONVERTER)
             || required.contains(CONVERT)
@@ -896,6 +1102,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || time_guid && name == TIME_SPAN
             || regex && matches!(name, REGEX | STRING_BUILDER | LIST)
             || sys_env && matches!(name, ENVIRONMENT | LIST | DICTIONARY | PAIR)
+            || proc && matches!(name, PROCESS | DISPOSABLE)
             || interop && name == INT_PTR
             || linq
                 && matches!(
@@ -925,7 +1132,12 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || name == PAIR && required.contains(DICTIONARY)
             || required.contains(BLOCKING) && matches!(name, DISPOSABLE | EXCEPTION)
             || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
-            || http && matches!(name, HTTP_CLIENT | ENCODING))
+            || http && matches!(name, HTTP_CLIENT | ENCODING)
+            || sockets && name == SOCKET
+            || pipes && name == NAMED_PIPE_SERVER
+            || mmf && matches!(name, MEMORY_MAPPED_FILE | DISPOSABLE | EXCEPTION)
+            || registry && matches!(name, REGISTRY | DISPOSABLE | EXCEPTION)
+            || name == FILE_MODE && mmf)
         {
             continue;
         }

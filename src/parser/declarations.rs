@@ -1468,8 +1468,8 @@ impl Reader<'_> {
             };
             let arg_nodes: Vec<_> = named(args).collect();
             ensure!(
-                (1..=2).contains(&arg_nodes.len()),
-                "{}: error CSXX1002: DllImport expects a library name and optional EntryPoint",
+                !arg_nodes.is_empty(),
+                "{}: error CSXX1002: DllImport expects a library name",
                 self.loc(args)
             );
             ensure!(
@@ -1484,26 +1484,90 @@ impl Reader<'_> {
                 self.loc(arg_nodes[0])
             );
             let mut entry_point = None;
-            if let Some(&second) = arg_nodes.get(1) {
-                let Some((key, val)) = self.named_attr_arg(second)? else {
-                    return Err(self.unsupported(second));
+            let mut set_last_error = false;
+            let mut saw_set_last_error = false;
+            let mut saw_exact_spelling = false;
+            let mut saw_calling_conv = false;
+            for &extra in &arg_nodes[1..] {
+                let Some((key, val)) = self.named_attr_arg(extra)? else {
+                    return Err(self.unsupported(extra));
                 };
-                ensure!(
-                    key == "EntryPoint",
-                    "{}: error CSXX1002: unsupported DllImport argument '{key}'",
-                    self.loc(second)
-                );
-                let sym = self.string_arg(val)?;
-                ensure!(
-                    !sym.is_empty(),
-                    "{}: error CSXX1002: DllImport EntryPoint cannot be empty",
-                    self.loc(second)
-                );
-                entry_point = Some(sym);
+                match key.as_str() {
+                    "EntryPoint" => {
+                        ensure!(
+                            entry_point.is_none(),
+                            "{}: error CSXX1002: duplicate DllImport EntryPoint",
+                            self.loc(extra)
+                        );
+                        let sym = self.string_arg(val)?;
+                        ensure!(
+                            !sym.is_empty(),
+                            "{}: error CSXX1002: DllImport EntryPoint cannot be empty",
+                            self.loc(extra)
+                        );
+                        entry_point = Some(sym);
+                    }
+                    "SetLastError" => {
+                        ensure!(
+                            !saw_set_last_error,
+                            "{}: error CSXX1002: duplicate DllImport SetLastError",
+                            self.loc(extra)
+                        );
+                        saw_set_last_error = true;
+                        set_last_error = match self.text(val) {
+                            "true" => true,
+                            "false" => false,
+                            _ => bail!(
+                                "{}: error CSXX1002: DllImport SetLastError expects 'true' or 'false'",
+                                self.loc(val)
+                            ),
+                        };
+                    }
+                    "ExactSpelling" => {
+                        ensure!(
+                            !saw_exact_spelling,
+                            "{}: error CSXX1002: duplicate DllImport ExactSpelling",
+                            self.loc(extra)
+                        );
+                        saw_exact_spelling = true;
+                        ensure!(
+                            matches!(self.text(val), "true" | "false"),
+                            "{}: error CSXX1002: DllImport ExactSpelling expects 'true' or 'false'",
+                            self.loc(val)
+                        );
+                    }
+                    "CallingConvention" => {
+                        ensure!(
+                            !saw_calling_conv,
+                            "{}: error CSXX1002: duplicate DllImport CallingConvention",
+                            self.loc(extra)
+                        );
+                        saw_calling_conv = true;
+                        let raw = self.text(val).trim();
+                        ensure!(
+                            matches!(
+                                raw,
+                                "CallingConvention.Winapi"
+                                    | "CallingConvention.Cdecl"
+                                    | "CallingConvention.StdCall"
+                                    | "System.Runtime.InteropServices.CallingConvention.Winapi"
+                                    | "System.Runtime.InteropServices.CallingConvention.Cdecl"
+                                    | "System.Runtime.InteropServices.CallingConvention.StdCall"
+                            ),
+                            "{}: error CSXX1002: unsupported DllImport CallingConvention '{raw}'",
+                            self.loc(val)
+                        );
+                    }
+                    _ => bail!(
+                        "{}: error CSXX1002: unsupported DllImport argument '{key}'",
+                        self.loc(extra)
+                    ),
+                }
             }
             Ok(FfiAttr::Import {
                 library,
                 entry_point,
+                set_last_error,
             })
         } else {
             let mut entry_point = None;

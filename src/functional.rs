@@ -224,7 +224,11 @@ pub fn lower(files: &mut [File]) -> Result<()> {
     let mut serial = 0;
     let mut generated_names = HashSet::new();
     for file in files.iter_mut() {
-        if file.namespace == "System" || file.namespace.starts_with("System.") {
+        if file.namespace == "System"
+            || file.namespace.starts_with("System.")
+            || file.namespace == "Microsoft.Win32"
+            || file.namespace.starts_with("Microsoft.Win32.")
+        {
             continue;
         }
         let linq = file.imports.iter().any(|i| i.path == "System.Linq");

@@ -862,6 +862,9 @@ impl Checker<'_> {
             (crate::stdlib::FILE_STREAM, "Intrinsic.Close") => {
                 Some((B::StreamClose, Void, vec![stream()]))
             }
+            (crate::stdlib::FILE_STREAM, "Intrinsic.Lock") => {
+                Some((B::StreamLock, Void, vec![stream(), Long, Long, Bool]))
+            }
             (crate::stdlib::MEMORY_STREAM | crate::stdlib::STREAM, "Intrinsic.Copy") => {
                 Some((B::CopyBytes, Void, vec![bytes(), Int, bytes(), Int, Int]))
             }
@@ -1129,7 +1132,10 @@ impl Checker<'_> {
                 Some((B::EnvInfo(1), Int, vec![]))
             }
             (
-                crate::stdlib::ENVIRONMENT | crate::stdlib::PATH | crate::stdlib::DIRECTORY,
+                crate::stdlib::ENVIRONMENT
+                | crate::stdlib::PATH
+                | crate::stdlib::DIRECTORY
+                | crate::stdlib::FILE_INFO,
                 "Intrinsic.IsWindows",
             ) => Some((B::EnvInfo(2), Bool, vec![])),
             (crate::stdlib::PATH, "Intrinsic.FullPath") => {
@@ -1152,6 +1158,101 @@ impl Checker<'_> {
             (crate::stdlib::DIRECTORY, "Intrinsic.FsMove") => {
                 Some((B::FsMove, Void, vec![Type::String, Type::String, Bool]))
             }
+            (crate::stdlib::FILE_INFO, "Intrinsic.FsStat") => Some((
+                B::FsStat,
+                Int,
+                vec![
+                    Type::String,
+                    Type::ByRef(Box::new(Long), true),
+                    Type::ByRef(Box::new(Long), true),
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::FILE_INFO, "Intrinsic.FsChmod") => {
+                Some((B::FsChmod, Void, vec![Type::String, Int]))
+            }
+            (crate::stdlib::FILE_INFO | crate::stdlib::DIRECTORY, "Intrinsic.FsSymLink") => {
+                Some((B::FsSymLink, Void, vec![Type::String, Type::String, Int]))
+            }
+            (crate::stdlib::FILE_INFO, "Intrinsic.FsReadLink") => {
+                Some((B::FsReadLink, string, vec![Type::String]))
+            }
+            (crate::stdlib::FILE_INFO, "Intrinsic.FsHardLink") => {
+                Some((B::FsHardLink, Void, vec![Type::String, Type::String]))
+            }
+            (crate::stdlib::MEMORY_MAPPED_FILE, "Intrinsic.MmfCreateFromFile") => {
+                Some((B::MmfCreateFromFile, Long, vec![Type::String, Long, Int]))
+            }
+            (crate::stdlib::MEMORY_MAPPED_FILE, "Intrinsic.MmfCreateNamed") => {
+                Some((B::MmfCreateNamed, Long, vec![Type::String, Long, Int]))
+            }
+            (crate::stdlib::MEMORY_MAPPED_FILE, "Intrinsic.MmfMapView") => Some((
+                B::MmfMapView,
+                Long,
+                vec![
+                    Long,
+                    Long,
+                    Long,
+                    Int,
+                    Type::ByRef(Box::new(Long), true),
+                    Type::ByRef(Box::new(Long), true),
+                    Type::ByRef(Box::new(Long), true),
+                ],
+            )),
+            (crate::stdlib::MEMORY_MAPPED_FILE, "Intrinsic.MmfClose") => {
+                Some((B::MmfClose, Void, vec![Long]))
+            }
+            (crate::stdlib::MMF_VIEW_ACCESSOR, "Intrinsic.MmfViewPtr") => {
+                Some((B::MmfViewPtr, Type::Pointer(Box::new(Void)), vec![Long]))
+            }
+            (crate::stdlib::MMF_VIEW_ACCESSOR, "Intrinsic.MmfViewFlush") => {
+                Some((B::MmfViewFlush, Void, vec![Long]))
+            }
+            (crate::stdlib::MMF_VIEW_ACCESSOR, "Intrinsic.MmfViewClose") => {
+                Some((B::MmfViewClose, Void, vec![Long]))
+            }
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegOpen") => {
+                Some((B::RegOpen, Long, vec![Long, Type::String, Int, Int]))
+            }
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegQuery") => Some((
+                B::RegQuery,
+                Int,
+                vec![
+                    Long,
+                    Type::String,
+                    strings(),
+                    Type::ByRef(Box::new(Long), true),
+                ],
+            )),
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegQueryBytes") => Some((
+                B::RegQueryBytes,
+                Type::Array(Box::new(Byte)),
+                vec![Long, Type::String],
+            )),
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegSet") => Some((
+                B::RegSet,
+                Void,
+                vec![
+                    Long,
+                    Type::String,
+                    Int,
+                    Type::String,
+                    Long,
+                    Type::Array(Box::new(Byte)),
+                ],
+            )),
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegDeleteValue") => {
+                Some((B::RegDeleteValue, Int, vec![Long, Type::String]))
+            }
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegDeleteTree") => {
+                Some((B::RegDeleteTree, Int, vec![Long, Type::String]))
+            }
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegEnumNames") => {
+                Some((B::RegEnumNames, strings(), vec![Long, Int]))
+            }
+            (crate::stdlib::REGISTRY_KEY, "Intrinsic.RegClose") => {
+                Some((B::RegClose, Void, vec![Long]))
+            }
             (crate::stdlib::ENVIRONMENT, "Intrinsic.OSVersion") => {
                 Some((B::EnvInfo(3), string, vec![]))
             }
@@ -1164,12 +1265,244 @@ impl Checker<'_> {
             (crate::stdlib::ENVIRONMENT, "Intrinsic.CommandLineArgs") => {
                 Some((B::EnvInfo(6), strings(), vec![]))
             }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.SystemPageSize") => {
+                Some((B::EnvInfo(7), Int, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.UserName") => {
+                Some((B::EnvInfo(8), string, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.ProcessPath") => {
+                Some((B::EnvInfo(9), string, vec![]))
+            }
+            (crate::stdlib::ENVIRONMENT, "Intrinsic.Is64Bit") => {
+                Some((B::EnvInfo(10), Bool, vec![]))
+            }
             (crate::stdlib::ENVIRONMENT, "Intrinsic.Exit") => Some((B::EnvExit, Void, vec![Int])),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketCreate") => Some((
+                B::SocketCreate,
+                Long,
+                vec![Int, Int, Int, Type::ByRef(Box::new(Int), true)],
+            )),
+            (crate::stdlib::SOCKET | crate::stdlib::TCP_LISTENER, "Intrinsic.SocketErrorText") => {
+                Some((B::SocketErrorText, string, vec![Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketBindIp") => {
+                Some((B::SocketBindIp, Int, vec![Long, Type::String, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketBindUnix") => {
+                Some((B::SocketBindUnix, Int, vec![Long, Type::String]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketListen") => {
+                Some((B::SocketListen, Int, vec![Long, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketConnectIp") => {
+                Some((B::SocketConnectIp, Int, vec![Long, Type::String, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketConnectUnix") => {
+                Some((B::SocketConnectUnix, Int, vec![Long, Type::String]))
+            }
+            (crate::stdlib::SOCKET | crate::stdlib::TCP_LISTENER, "Intrinsic.SocketAccept") => {
+                Some((
+                    B::SocketAccept,
+                    Long,
+                    vec![Long, Type::ByRef(Box::new(Int), true)],
+                ))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketSendArr") => Some((
+                B::SocketSendArr,
+                Int,
+                vec![
+                    Long,
+                    Type::Array(Box::new(Byte)),
+                    Int,
+                    Int,
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketRecvArr") => Some((
+                B::SocketRecvArr,
+                Int,
+                vec![
+                    Long,
+                    Type::Array(Box::new(Byte)),
+                    Int,
+                    Int,
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketSendSpan") => Some((
+                B::SocketSendSpan,
+                Int,
+                vec![
+                    Long,
+                    Type::Struct(crate::stdlib::BYTE_VIEW.into()),
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketRecvSpan") => Some((
+                B::SocketRecvSpan,
+                Int,
+                vec![
+                    Long,
+                    Type::Struct(crate::stdlib::WRITABLE_VIEW.into()),
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketSendPtr") => Some((
+                B::SocketSendPtr,
+                Int,
+                vec![Long, Long, Int, Type::ByRef(Box::new(Int), true)],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketRecvPtr") => Some((
+                B::SocketRecvPtr,
+                Int,
+                vec![Long, Long, Int, Type::ByRef(Box::new(Int), true)],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketSendToArr") => Some((
+                B::SocketSendToArr,
+                Int,
+                vec![
+                    Long,
+                    Type::Array(Box::new(Byte)),
+                    Int,
+                    Int,
+                    Type::String,
+                    Int,
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketRecvFromArr") => Some((
+                B::SocketRecvFromArr,
+                Int,
+                vec![
+                    Long,
+                    Type::Array(Box::new(Byte)),
+                    Int,
+                    Int,
+                    strings(),
+                    Type::ByRef(Box::new(Int), true),
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::SOCKET, "Intrinsic.SocketSetOpt") => {
+                Some((B::SocketSetOpt, Int, vec![Long, Int, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketInfo") => {
+                Some((B::SocketInfo, Int, vec![Long, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketAddr") => {
+                Some((B::SocketAddr, string, vec![Long, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketShutdown") => {
+                Some((B::SocketShutdown, Int, vec![Long, Int]))
+            }
+            (crate::stdlib::SOCKET, "Intrinsic.SocketClose") => {
+                Some((B::SocketClose, Void, vec![Long]))
+            }
+            (crate::stdlib::NAMED_PIPE_SERVER, "Intrinsic.PipeCreateServer") => {
+                Some((B::PipeCreateServer, Long, vec![Type::String, Int, Int]))
+            }
+            (crate::stdlib::NAMED_PIPE_SERVER, "Intrinsic.PipeWaitConnection") => {
+                Some((B::PipeWaitConnection, Int, vec![Long]))
+            }
+            (crate::stdlib::NAMED_PIPE_SERVER, "Intrinsic.PipeDisconnect") => {
+                Some((B::PipeDisconnect, Void, vec![Long]))
+            }
+            (crate::stdlib::NAMED_PIPE_CLIENT, "Intrinsic.PipeCreateClient") => Some((
+                B::PipeCreateClient,
+                Long,
+                vec![Type::String, Type::String, Int],
+            )),
+            (crate::stdlib::NAMED_PIPE_CLIENT, "Intrinsic.PipeConnectClient") => {
+                Some((B::PipeConnectClient, Int, vec![Long, Int]))
+            }
+            (
+                crate::stdlib::NAMED_PIPE_SERVER | crate::stdlib::NAMED_PIPE_CLIENT,
+                "Intrinsic.PipeIsConnected",
+            ) => Some((B::PipeIsConnected, Int, vec![Long])),
+            (
+                crate::stdlib::NAMED_PIPE_SERVER | crate::stdlib::NAMED_PIPE_CLIENT,
+                "Intrinsic.PipeRead",
+            ) => Some((
+                B::PipeRead,
+                Int,
+                vec![Long, Type::Array(Box::new(Byte)), Int, Int],
+            )),
+            (
+                crate::stdlib::NAMED_PIPE_SERVER | crate::stdlib::NAMED_PIPE_CLIENT,
+                "Intrinsic.PipeWrite",
+            ) => Some((
+                B::PipeWrite,
+                Void,
+                vec![Long, Type::Array(Box::new(Byte)), Int, Int],
+            )),
+            (
+                crate::stdlib::NAMED_PIPE_SERVER | crate::stdlib::NAMED_PIPE_CLIENT,
+                "Intrinsic.PipeFlush",
+            ) => Some((B::PipeFlush, Void, vec![Long])),
+            (
+                crate::stdlib::NAMED_PIPE_SERVER | crate::stdlib::NAMED_PIPE_CLIENT,
+                "Intrinsic.PipeClose",
+            ) => Some((B::PipeClose, Void, vec![Long])),
+            (
+                crate::stdlib::OPERATING_SYSTEM | crate::stdlib::RUNTIME_INFORMATION,
+                "Intrinsic.TargetOs",
+            ) => Some((B::TargetInfo(0), Int, vec![])),
+            (crate::stdlib::RUNTIME_INFORMATION, "Intrinsic.TargetArch") => {
+                Some((B::TargetInfo(1), Int, vec![]))
+            }
+            (crate::stdlib::RUNTIME_INFORMATION, "Intrinsic.TargetRid") => {
+                Some((B::TargetInfo(2), string, vec![]))
+            }
+            (crate::stdlib::RUNTIME_INFORMATION, "Intrinsic.OSDescription") => {
+                Some((B::EnvInfo(3), string, vec![]))
+            }
             (crate::stdlib::PROCESS, "Intrinsic.RunProcess") => Some((
                 B::ProcessRun,
                 Int,
                 vec![string.clone(), strings(), string, strings(), strings()],
             )),
+            (crate::stdlib::PROCESS, "Intrinsic.ProcStart") => Some((
+                B::ProcStart,
+                Long,
+                vec![
+                    Type::String,
+                    strings(),
+                    Type::String,
+                    strings(),
+                    Int,
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::PROCESS, "Intrinsic.ProcWriteStdin") => {
+                Some((B::ProcWriteStdin, Void, vec![Long, Type::String]))
+            }
+            (crate::stdlib::PROCESS, "Intrinsic.ProcCloseStdin") => {
+                Some((B::ProcCloseStdin, Void, vec![Long]))
+            }
+            (crate::stdlib::PROCESS, "Intrinsic.ProcReadArr") => Some((
+                B::ProcReadArr,
+                Int,
+                vec![Long, Int, Type::Array(Box::new(Byte)), Int, Int],
+            )),
+            (crate::stdlib::PROCESS, "Intrinsic.ProcReadLine") => {
+                Some((B::ProcReadLine, string, vec![Long, Int]))
+            }
+            (crate::stdlib::PROCESS, "Intrinsic.ProcReadToEnd") => {
+                Some((B::ProcReadToEnd, string, vec![Long, Int]))
+            }
+            (crate::stdlib::PROCESS, "Intrinsic.ProcWait") => Some((
+                B::ProcWait,
+                Int,
+                vec![Long, Int, Type::ByRef(Box::new(Int), true)],
+            )),
+            (crate::stdlib::PROCESS, "Intrinsic.ProcKill") => Some((B::ProcKill, Void, vec![Long])),
+            (crate::stdlib::PROCESS, "Intrinsic.ProcKillPid") => {
+                Some((B::ProcKillPid, Void, vec![Int]))
+            }
+            (crate::stdlib::PROCESS, "Intrinsic.ProcClose") => {
+                Some((B::ProcClose, Void, vec![Long]))
+            }
             (crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR, "Intrinsic.PointerSize") => {
                 Some((B::PointerSize, Int, vec![]))
             }
@@ -1204,6 +1537,18 @@ impl Checker<'_> {
             }
             (crate::stdlib::MARSHAL, "Intrinsic.FreeMem") => {
                 Some((B::MarshalFree, Void, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.GetLastError") => {
+                Some((B::MarshalGetLastError, Int, vec![]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.SetLastError") => {
+                Some((B::MarshalSetLastError, Void, vec![Int]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.GetSystemError") => {
+                Some((B::MarshalGetSystemError, Int, vec![]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.SetSystemError") => {
+                Some((B::MarshalSetSystemError, Void, vec![Int]))
             }
             (crate::stdlib::MARSHAL, "Intrinsic.StrToUtf8") => {
                 Some((B::MarshalStrToUtf8, Long, vec![Type::String]))
@@ -1443,7 +1788,8 @@ impl Checker<'_> {
                 Some((B::NativeBufClear, Void, vec![Long, Long]))
             }
             (owner, "Intrinsic.BorrowSpan" | "Intrinsic.BorrowReadOnlySpan")
-                if crate::stdlib::is_native_buffer(owner) =>
+                if crate::stdlib::is_native_buffer(owner)
+                    || owner == crate::stdlib::MMF_VIEW_ACCESSOR =>
             {
                 Some((
                     B::NativeBufSpan,

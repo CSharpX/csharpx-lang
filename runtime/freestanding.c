@@ -807,9 +807,53 @@ int64_t csxx_env_info(int32_t code) {
 #else
             return 0;
 #endif
+        case 7: // SystemPageSize
+#if defined(_WIN32)
+        { SYSTEM_INFO si; GetSystemInfo(&si); return si.dwPageSize > 0 ? (int64_t)si.dwPageSize : 4096; }
+#elif defined(_SC_PAGESIZE) && !defined(CSXX_WASM_FREESTANDING)
+        { long pg = sysconf(_SC_PAGESIZE); return pg > 0 ? (int64_t)pg : 4096; }
+#elif defined(CSXX_WASM_FREESTANDING)
+            return 65536;
+#else
+            return 4096;
+#endif
         default: // TickCount64
             return csxx_timestamp() / 1000000LL;
     }
+}
+
+static _Thread_local int32_t csxx_fs_last_pinvoke_error;
+
+void csxx_capture_last_error(void) {
+#if defined(_WIN32)
+    csxx_fs_last_pinvoke_error = (int32_t)GetLastError();
+#else
+    csxx_fs_last_pinvoke_error = (int32_t)errno;
+#endif
+}
+
+int32_t csxx_get_last_error(void) {
+    return csxx_fs_last_pinvoke_error;
+}
+
+void csxx_set_last_error(int32_t err) {
+    csxx_fs_last_pinvoke_error = err;
+}
+
+int32_t csxx_get_system_error(void) {
+#if defined(_WIN32)
+    return (int32_t)GetLastError();
+#else
+    return (int32_t)errno;
+#endif
+}
+
+void csxx_set_system_error(int32_t err) {
+#if defined(_WIN32)
+    SetLastError((DWORD)err);
+#else
+    errno = (int)err;
+#endif
 }
 
 // GC-free C FFI & unmanaged Marshal primitives.

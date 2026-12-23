@@ -47,7 +47,7 @@
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
-#if defined(CSXX_LISTENER) || defined(CSXX_POSTGRES)
+#if defined(CSXX_LISTENER) || defined(CSXX_POSTGRES) || defined(CSXX_OS_SYS)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #endif
@@ -4755,10 +4755,12 @@ void csxx_write_file(void *path, void *contents, int32_t append) {
 
 #if !defined(_WIN32) && !defined(__wasm__)
 #include <poll.h>
+#include <pwd.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #ifdef __APPLE__
 #include <crt_externs.h>
+#include <mach-o/dyld.h>
 #else
 extern char **environ;
 #endif
@@ -5696,12 +5698,122 @@ int64_t csxx_env_info(int32_t code) {
 #endif
         case 5:
             return csxx_timestamp() / INT64_C(1000000);
+        case 7: {
+#ifdef _WIN32
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            return si.dwPageSize > 0 ? (int64_t)si.dwPageSize : 4096;
+#elif defined(__wasm__)
+            return 65536;
+#else
+            long pg = sysconf(_SC_PAGESIZE);
+            return pg > 0 ? (int64_t)pg : 4096;
+#endif
+        }
         default:
             return 0;
     }
 }
 
+static _Thread_local int32_t csxx_last_pinvoke_error;
+
+void csxx_capture_last_error(void) {
+#ifdef _WIN32
+    csxx_last_pinvoke_error = (int32_t)GetLastError();
+#else
+    csxx_last_pinvoke_error = (int32_t)errno;
+#endif
+}
+
+int32_t csxx_get_last_error(void) {
+    return csxx_last_pinvoke_error;
+}
+
+void csxx_set_last_error(int32_t err) {
+    csxx_last_pinvoke_error = err;
+}
+
+int32_t csxx_get_system_error(void) {
+#ifdef _WIN32
+    return (int32_t)GetLastError();
+#else
+    return (int32_t)errno;
+#endif
+}
+
+void csxx_set_system_error(int32_t err) {
+#ifdef _WIN32
+    SetLastError((DWORD)err);
+#else
+    errno = (int)err;
+#endif
+}
+
 void *csxx_env_text(int32_t code) {
+    if (code == 8) {
+#ifdef _WIN32
+        wchar_t buf[256];
+        DWORD len = GetEnvironmentVariableW(L"USERNAME", buf, 256);
+        if (len > 0 && len < 256) return from_wide(buf, (int)len);
+        len = GetEnvironmentVariableW(L"USER", buf, 256);
+        if (len > 0 && len < 256) return from_wide(buf, (int)len);
+        return csxx_string("user", 4);
+#elif defined(__wasm__)
+        return csxx_string("wasm", 4);
+#else
+        const char *u = getenv("USER");
+        if (!u || !*u) u = getenv("LOGNAME");
+        if (u && *u) {
+            Text *res = decode_utf8(u, (int64_t)strlen(u), 0);
+            if (res) return res;
+        }
+        struct passwd pwd;
+        struct passwd *pw_res = NULL;
+        char pwbuf[1024];
+        if (getpwuid_r(geteuid(), &pwd, pwbuf, sizeof pwbuf, &pw_res) == 0 && pw_res && pw_res->pw_name) {
+            Text *res = decode_utf8(pw_res->pw_name, (int64_t)strlen(pw_res->pw_name), 0);
+            if (res) return res;
+        }
+        return csxx_string("user", 4);
+#endif
+    }
+    if (code == 9) {
+#ifdef _WIN32
+        wchar_t wbuf[32768];
+        DWORD len = GetModuleFileNameW(NULL, wbuf, 32768);
+        if (len > 0 && len < 32768) return from_wide(wbuf, (int)len);
+        return NULL;
+#elif defined(__wasm__)
+        return NULL;
+#elif defined(__APPLE__)
+        char pathbuf[4096];
+        uint32_t sz = (uint32_t)sizeof(pathbuf);
+        if (_NSGetExecutablePath(pathbuf, &sz) == 0) {
+            char *resolved = realpath(pathbuf, NULL);
+            const char *use = resolved ? resolved : pathbuf;
+            Text *res = decode_utf8(use, (int64_t)strlen(use), 0);
+            free(resolved);
+            if (res) return res;
+        }
+        return NULL;
+#else
+        char pathbuf[4096];
+        ssize_t n = readlink("/proc/self/exe", pathbuf, sizeof(pathbuf) - 1);
+        if (n > 0) {
+            pathbuf[n] = '\0';
+            Text *res = decode_utf8(pathbuf, (int64_t)n, 0);
+            if (res) return res;
+        }
+        if (saved_argc > 0 && saved_argv && saved_argv[0] && *saved_argv[0]) {
+            char *resolved = realpath(saved_argv[0], NULL);
+            const char *use = resolved ? resolved : saved_argv[0];
+            Text *res = decode_utf8(use, (int64_t)strlen(use), 0);
+            free(resolved);
+            if (res) return res;
+        }
+        return NULL;
+#endif
+    }
     if (code == 3) {
 #ifdef _WIN32
         return csxx_string("Windows", 7);

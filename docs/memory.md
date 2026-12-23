@@ -1,8 +1,8 @@
 # Memory management in CSharpX
 
-All CSharpX 0.35 public beta applications use the hosted native runtime. LLVM compiles the program ahead of time. The runtime supplies a tracing collector without a CLR.
+All CSharpX 0.36 public beta applications use the native runtime (`Managed`, `Hybrid`, or `Freestanding --no-gc`). LLVM compiles the program ahead of time without a CLR.
 
-| Profile | Audience | 0.35 beta status |
+| Profile | Audience | 0.36 beta status |
 | --- | --- | --- |
 | Managed | C# application developers | Default profile (`<MemoryProfile>Managed</MemoryProfile>`). Per-task non-moving tracing collector owns strings, arrays, objects and async continuations. |
 | Hybrid | Applications combining managed code with deterministic off-GC native buffers | Supported (`<MemoryProfile>Hybrid</MemoryProfile>` or `--memory-profile hybrid`). Provides `NativeMemory` and 64-byte-aligned generational `NativeBuffer<T>` with `using` RAII cleanup, scoped `Span<T>` escape diagnostics and O(1) zero-copy cross-task `Move()`. |

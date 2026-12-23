@@ -1,5 +1,23 @@
 namespace System.IO;
 
+[System.Flags]
+public enum UnixFileMode
+{
+    None = 0,
+    OtherExecute = 1,
+    OtherWrite = 2,
+    OtherRead = 4,
+    GroupExecute = 8,
+    GroupWrite = 16,
+    GroupRead = 32,
+    UserExecute = 64,
+    UserWrite = 128,
+    UserRead = 256,
+    StickyBit = 512,
+    SetGroup = 1024,
+    SetUser = 2048
+}
+
 public static class Path
 {
     public static char DirectorySeparatorChar => Intrinsic.IsWindows() ? '\\' : '/';
@@ -222,6 +240,206 @@ public sealed class DirectoryInfo
     public string ToString() => FullName;
 }
 
+public sealed class FileInfo
+{
+    public string FullName { get; private set; }
+    public string Name { get; private set; }
+    public string Extension => Path.GetExtension(FullName) ?? "";
+    public string? DirectoryName => Path.GetDirectoryName(FullName);
+
+    public DirectoryInfo? Directory
+    {
+        get
+        {
+            string? d = DirectoryName;
+            return string.IsNullOrEmpty(d) ? null : new DirectoryInfo(d ?? "");
+        }
+    }
+
+    public FileInfo(string fileName)
+    {
+        if (fileName == null) throw new System.ArgumentNullException("fileName");
+        if (fileName.Trim().Length == 0) throw new System.ArgumentException("fileName cannot be empty");
+        FullName = Path.GetFullPath(fileName);
+        Name = Path.GetFileName(FullName) ?? FullName;
+    }
+
+    public bool Exists
+    {
+        get
+        {
+            long sz = 0L;
+            long mt = 0L;
+            int md = 0;
+            return Intrinsic.FsStat(FullName, out sz, out mt, out md) != 0;
+        }
+    }
+
+    public long Length
+    {
+        get
+        {
+            long sz = 0L;
+            long mt = 0L;
+            int md = 0;
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            {
+                throw new FileNotFoundException(FullName);
+            }
+            return sz;
+        }
+    }
+
+    public System.DateTime LastWriteTimeUtc
+    {
+        get
+        {
+            long sz = 0L;
+            long mt = 0L;
+            int md = 0;
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            {
+                throw new FileNotFoundException(FullName);
+            }
+            return new System.DateTime(mt);
+        }
+    }
+
+    public bool IsReadOnly
+    {
+        get
+        {
+            long sz = 0L;
+            long mt = 0L;
+            int md = 0;
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            {
+                throw new FileNotFoundException(FullName);
+            }
+            return (md & 146) == 0;
+        }
+        set
+        {
+            long sz = 0L;
+            long mt = 0L;
+            int md = 0;
+            if (Intrinsic.FsStat(FullName, out sz, out mt, out md) == 0)
+            {
+                throw new FileNotFoundException(FullName);
+            }
+            int next = value ? (md & ~146) : (md | 128);
+            Intrinsic.FsChmod(FullName, next);
+        }
+    }
+
+    public UnixFileMode UnixFileMode
+    {
+        get => GetUnixFileModeCore(FullName);
+        set => SetUnixFileModeCore(FullName, value);
+    }
+
+    public string? LinkTarget => Intrinsic.FsReadLink(FullName);
+
+    public string? ResolveLinkTarget(bool returnFinalTarget)
+    {
+        string? target = Intrinsic.FsReadLink(FullName);
+        if (target == null || !returnFinalTarget) return target;
+        string baseDir = DirectoryName ?? "";
+        string combined = Path.IsPathRooted(target) ? target : Path.Combine(baseDir, target);
+        return Path.GetFullPath(combined);
+    }
+
+    public void Delete() => System.IO.File.Delete(FullName);
+
+    public FileInfo CopyTo(string destFileName) => CopyTo(destFileName, false);
+
+    public FileInfo CopyTo(string destFileName, bool overwrite)
+    {
+        System.IO.File.Copy(FullName, destFileName, overwrite);
+        return new FileInfo(destFileName);
+    }
+
+    public void MoveTo(string destFileName) => MoveTo(destFileName, false);
+
+    public void MoveTo(string destFileName, bool overwrite)
+    {
+        System.IO.File.Move(FullName, destFileName, overwrite);
+        FullName = Path.GetFullPath(destFileName);
+        Name = Path.GetFileName(FullName) ?? FullName;
+    }
+
+    public string ToString() => FullName;
+
+    internal static UnixFileMode GetUnixFileModeCore(string path)
+    {
+        if (Intrinsic.IsWindows())
+        {
+            throw new System.PlatformNotSupportedException("UnixFileMode is not supported on Windows.");
+        }
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Length == 0) throw new System.ArgumentException("path cannot be empty");
+        long sz = 0L;
+        long mt = 0L;
+        int md = 0;
+        if (Intrinsic.FsStat(path, out sz, out mt, out md) == 0)
+        {
+            throw new FileNotFoundException(path);
+        }
+        return (UnixFileMode)md;
+    }
+
+    internal static void SetUnixFileModeCore(string path, UnixFileMode mode)
+    {
+        if (Intrinsic.IsWindows())
+        {
+            throw new System.PlatformNotSupportedException("UnixFileMode is not supported on Windows.");
+        }
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Length == 0) throw new System.ArgumentException("path cannot be empty");
+        Intrinsic.FsChmod(path, (int)mode);
+    }
+
+    internal static FileInfo CreateSymbolicLinkCore(string path, string pathToTarget)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (pathToTarget == null) throw new System.ArgumentNullException("pathToTarget");
+        if (path.Length == 0 || pathToTarget.Length == 0)
+        {
+            throw new System.ArgumentException("symbolic link path cannot be empty");
+        }
+        Intrinsic.FsSymLink(path, pathToTarget, 0);
+        return new FileInfo(path);
+    }
+
+    internal static string? ResolveLinkTargetCore(string linkPath)
+    {
+        return ResolveLinkTargetCore(linkPath, false);
+    }
+
+    internal static string? ResolveLinkTargetCore(string linkPath, bool returnFinalTarget)
+    {
+        if (linkPath == null) throw new System.ArgumentNullException("linkPath");
+        if (linkPath.Length == 0) throw new System.ArgumentException("linkPath cannot be empty");
+        string? target = Intrinsic.FsReadLink(linkPath);
+        if (target == null || !returnFinalTarget) return target;
+        string fullLink = Path.GetFullPath(linkPath);
+        string baseDir = Path.GetDirectoryName(fullLink) ?? "";
+        string combined = Path.IsPathRooted(target) ? target : Path.Combine(baseDir, target);
+        return Path.GetFullPath(combined);
+    }
+
+    internal static void CreateHardLinkCore(string path, string pathToTarget)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (pathToTarget == null) throw new System.ArgumentNullException("pathToTarget");
+        if (path.Length == 0 || pathToTarget.Length == 0)
+        {
+            throw new System.ArgumentException("hard link path cannot be empty");
+        }
+        Intrinsic.FsHardLink(path, pathToTarget);
+    }
+}
+
 public static class Directory
 {
     public static bool Exists(string? path)
@@ -236,6 +454,28 @@ public static class Directory
         if (path.Trim().Length == 0) throw new System.ArgumentException("path cannot be empty");
         string full = Intrinsic.DirCreate(path);
         return new DirectoryInfo(full);
+    }
+
+    public static DirectoryInfo CreateSymbolicLink(string path, string pathToTarget)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (pathToTarget == null) throw new System.ArgumentNullException("pathToTarget");
+        if (path.Length == 0 || pathToTarget.Length == 0)
+        {
+            throw new System.ArgumentException("symbolic link path cannot be empty");
+        }
+        Intrinsic.FsSymLink(path, pathToTarget, 1);
+        return new DirectoryInfo(Path.GetFullPath(path));
+    }
+
+    public static string? ResolveLinkTarget(string linkPath)
+    {
+        return FileInfo.ResolveLinkTargetCore(linkPath, false);
+    }
+
+    public static string? ResolveLinkTarget(string linkPath, bool returnFinalTarget)
+    {
+        return FileInfo.ResolveLinkTargetCore(linkPath, returnFinalTarget);
     }
 
     public static void Delete(string path) => Delete(path, false);

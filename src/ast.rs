@@ -418,6 +418,8 @@ pub enum FfiAttr {
     Import {
         library: String,
         entry_point: Option<String>,
+        #[serde(default)]
+        set_last_error: bool,
     },
     Export {
         entry_point: Option<String>,

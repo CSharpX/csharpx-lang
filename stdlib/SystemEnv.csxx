@@ -54,6 +54,11 @@ namespace System
 
         public static int ProcessorCount => Intrinsic.ProcessorCount();
         public static int ProcessId => Intrinsic.ProcessId();
+        public static bool Is64BitProcess => Intrinsic.Is64Bit();
+        public static bool Is64BitOperatingSystem => Intrinsic.Is64Bit();
+        public static int SystemPageSize => Intrinsic.SystemPageSize();
+        public static string UserName => Intrinsic.UserName();
+        public static string? ProcessPath => Intrinsic.ProcessPath();
         public static string NewLine => Intrinsic.IsWindows() ? "\r\n" : "\n";
         public static string OSVersion => Intrinsic.OSVersion();
         public static string MachineName => Intrinsic.MachineName();
@@ -61,113 +66,54 @@ namespace System
         public static string[] GetCommandLineArgs() => Intrinsic.CommandLineArgs();
         public static void Exit(int exitCode) => Intrinsic.Exit(exitCode);
     }
-}
 
-namespace System.Diagnostics
-{
-    public sealed class ProcessStartInfo
+    public static class OperatingSystem
     {
-        public string FileName { get; set; }
-        public string WorkingDirectory { get; set; }
-        public System.Collections.Generic.List<string> ArgumentList { get; }
-        public System.Collections.Generic.Dictionary<string, string> Environment { get; }
+        public static bool IsWindows() => Intrinsic.TargetOs() == 0;
+        public static bool IsLinux() => Intrinsic.TargetOs() == 1;
+        public static bool IsMacOS() => Intrinsic.TargetOs() == 2;
+        public static bool IsFreeBSD() => false;
+        public static bool IsIOS() => Intrinsic.TargetOs() == 3;
+        public static bool IsAndroid() => Intrinsic.TargetOs() == 4;
+        public static bool IsBrowser() => Intrinsic.TargetOs() == 5;
+        public static bool IsWasi() => Intrinsic.TargetOs() == 6;
 
-        public ProcessStartInfo()
+        private static bool AsciiEqualsIgnoreCase(string a, string upper)
         {
-            FileName = "";
-            WorkingDirectory = "";
-            ArgumentList = new System.Collections.Generic.List<string>();
-            Environment = new System.Collections.Generic.Dictionary<string, string>();
-        }
-
-        public ProcessStartInfo(string fileName)
-        {
-            FileName = fileName ?? "";
-            WorkingDirectory = "";
-            ArgumentList = new System.Collections.Generic.List<string>();
-            Environment = new System.Collections.Generic.Dictionary<string, string>();
-        }
-
-        public ProcessStartInfo(string fileName, string[] arguments)
-        {
-            FileName = fileName ?? "";
-            WorkingDirectory = "";
-            ArgumentList = new System.Collections.Generic.List<string>();
-            Environment = new System.Collections.Generic.Dictionary<string, string>();
-            if (arguments != null)
+            if (a.Length != upper.Length)
             {
-                for (int i = 0; i < arguments.Length; i++)
+                return false;
+            }
+            for (int i = 0; i < a.Length; i++)
+            {
+                char ch = a[i];
+                if (ch >= 'a' && ch <= 'z')
                 {
-                    ArgumentList.Add(arguments[i]);
+                    ch = (char)((int)ch - 32);
+                }
+                if (ch != upper[i])
+                {
+                    return false;
                 }
             }
-        }
-    }
-
-    public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
-
-    public static class Process
-    {
-        public static ProcessResult Run(string fileName)
-        {
-            return Run(fileName, new string[0]);
+            return true;
         }
 
-        public static ProcessResult Run(string fileName, string[] arguments)
+        public static bool IsOSPlatform(string platform)
         {
-            if (fileName == null || fileName.Length == 0)
+            if (platform == null)
             {
-                throw new System.ArgumentException("process FileName cannot be empty");
+                throw new ArgumentNullException("platform");
             }
-            var args = arguments ?? new string[0];
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i] == null)
-                {
-                    throw new System.ArgumentNullException("null process argument");
-                }
-            }
-            var outText = new string[2];
-            int code = Intrinsic.RunProcess(fileName, args, "", new string[0], outText);
-            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
-        }
-
-        public static ProcessResult Run(ProcessStartInfo startInfo)
-        {
-            if (startInfo == null)
-            {
-                throw new System.ArgumentNullException("null ProcessStartInfo");
-            }
-            if (startInfo.FileName == null || startInfo.FileName.Length == 0)
-            {
-                throw new System.ArgumentException("process FileName cannot be empty");
-            }
-            var args = startInfo.ArgumentList.ToArray();
-            for (int i = 0; i < args.Length; i++)
-            {
-                if (args[i] == null)
-                {
-                    throw new System.ArgumentNullException("null process argument");
-                }
-            }
-            var envList = new System.Collections.Generic.List<string>();
-            foreach (var entry in startInfo.Environment)
-            {
-                if (entry.Key == null || entry.Key.Length == 0 || entry.Key.Contains("="))
-                {
-                    throw new System.ArgumentException("invalid process environment variable name");
-                }
-                envList.Add(entry.Key);
-                envList.Add(entry.Value ?? "");
-            }
-            var outText = new string[2];
-            int code = Intrinsic.RunProcess(
-                startInfo.FileName,
-                args,
-                startInfo.WorkingDirectory ?? "",
-                envList.ToArray(),
-                outText);
-            return new ProcessResult(code, outText[0] ?? "", outText[1] ?? "");
+            int os = Intrinsic.TargetOs();
+            if (AsciiEqualsIgnoreCase(platform, "WINDOWS")) return os == 0;
+            if (AsciiEqualsIgnoreCase(platform, "LINUX")) return os == 1;
+            if (AsciiEqualsIgnoreCase(platform, "OSX") || AsciiEqualsIgnoreCase(platform, "MACOS")) return os == 2;
+            if (AsciiEqualsIgnoreCase(platform, "IOS")) return os == 3;
+            if (AsciiEqualsIgnoreCase(platform, "ANDROID")) return os == 4;
+            if (AsciiEqualsIgnoreCase(platform, "BROWSER")) return os == 5;
+            if (AsciiEqualsIgnoreCase(platform, "WASI")) return os == 6;
+            return false;
         }
     }
 }

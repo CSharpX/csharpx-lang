@@ -29,7 +29,7 @@ const arrayMembers = ['Length', 'Rank', 'GetLength'];
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
     assert.deepEqual(labels('System.IO.File.Re'),
-        ['ReadAllText', 'ReadAllLines', 'ReadAllBytes', 'ReadAllTextAsync', 'ReadAllLinesAsync', 'ReadAllBytesAsync']);
+        ['ReadAllText', 'ReadAllLines', 'ReadAllBytes', 'ReadAllTextAsync', 'ReadAllLinesAsync', 'ReadAllBytesAsync', 'ResolveLinkTarget']);
     assert.deepEqual(labels('Math.Sq'), ['Sqrt']);
     assert.deepEqual(labels('args.L'), ['Length']);
     assert.deepEqual(labels('double.P'), ['Parse', 'PositiveInfinity']);
@@ -601,7 +601,7 @@ test('HTTP suggestions distinguish static properties, clients, requests and resp
     const response = ['StatusCode', 'Body', 'IsSuccessStatusCode', 'EnsureSuccessStatusCode'];
     assert.deepEqual(labels('HttpClie'), []);
     assert.deepEqual(labels('System.Net.'), ['Http', 'HttpListener', 'HttpListenerContext', 'HttpListenerRequest',
-        'HttpListenerResponse', 'HttpListenerException', 'JwtBearer', 'JwtIdentity', 'HttpRateLimit']);
+        'HttpListenerResponse', 'HttpListenerException', 'JwtBearer', 'JwtIdentity', 'HttpRateLimit', 'IPEndPoint', 'Sockets']);
     assert.deepEqual(labels('System.Text.Encoding.'), ['UTF8']);
     assert.deepEqual(labels('System.Net.Http.HttpMethod.'), ['Get', 'Post', 'Put', 'Delete']);
     assert.deepEqual(labels('var result = new System.Net.Http.HttpClient().Get(url); result.'), response);
@@ -1082,7 +1082,7 @@ test('stream operations and using statements resolve inherited members within sc
     const stream = ['Length', 'Position', 'CanRead', 'CanWrite', 'CanSeek', 'Read', 'Write',
         'ReadByte', 'WriteByte', 'Flush', 'CopyTo', 'Close', 'Dispose',
         'ReadAsync', 'WriteAsync', 'CopyToAsync', 'FlushAsync', 'DisposeAsync'];
-    const fileStream = ['Flush', ...stream.filter(name => name !== 'Flush')];
+    const fileStream = ['Flush', 'Lock', 'Unlock', ...stream.filter(name => name !== 'Flush')];
     assert.deepEqual(labels('System.IDisposable value; value.'), ['Dispose']);
     assert.deepEqual(labels(source + 'using va'), ['var']);
     assert.deepEqual(labels(source + 'using Me'), ['MemoryStream']);
@@ -1162,7 +1162,7 @@ test('await using filters resource types and keeps the parenthesized binding loc
     assert.deepEqual(labels(source + 'await using IA'), ['IAsyncDisposable']);
     assert.deepEqual(labels(source + 'await using ID'), []);
     assert.deepEqual(labels(source + 'using IA'), []);
-    assert.deepEqual(labels(source + 'await using System.IO.'), ['Stream', 'FileStream', 'MemoryStream']);
+    assert.deepEqual(labels(source + 'await using System.IO.'), ['Stream', 'FileStream', 'MemoryStream', 'Pipes']);
     assert.deepEqual(labels(source + 'await using HttpList'), []);
     assert.deepEqual(labels(source + 'await using Block'), []);
     assert.deepEqual(labels(source + 'using Block'), ['BlockingCollection']);
@@ -1693,13 +1693,14 @@ test('fault types follow using scopes and retain inherited Message and both cons
 
 test('namespace and exception completions distinguish File, fault types and custom subclasses', () => {
     assert.deepEqual(labels('using System.I'), ['IO']);
-    assert.deepEqual(labels('using System.IO.'), ['Hashing']);
+    assert.deepEqual(labels('using System.IO.'), ['Hashing', 'Pipes', 'MemoryMappedFiles']);
     assert.deepEqual(labels('using System; IO.'), []);
     assert.deepEqual(labels('using System; FileNot'), []);
     assert.deepEqual(labels('namespace A { using System.IO; } namespace B { FileNot'), []);
     assert.deepEqual(labels('System.IO.'), [
-        'Hashing', 'File', 'Path', 'DirectoryInfo', 'Directory',
-        'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException'
+        'Hashing', 'File', 'Path', 'DirectoryInfo', 'FileInfo', 'Directory',
+        'UnixFileMode', 'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException',
+        'Pipes', 'MemoryMappedFiles'
     ]);
     assert.deepEqual(labels('try {} catch (System.IO.'), ['IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('throw new System.Collections.Generic.'), ['KeyNotFoundException']);
@@ -3967,4 +3968,70 @@ test('BCL mega-pack and Native AOT COM Interop completions, as-casts, null-forgi
 
     const saveCall = comSource + 'persist!.Save("a.lnk", ';
     assert.equal(signatureHelp(saveCall, saveCall.length).signatures[0].label, 'void Save(string path, bool remember)');
+});
+
+test('native OS systems pack and C# preprocessor directives preserve editor completions, hover, and navigation', () => {
+    const preproc = [
+        '#define CUSTOM_FEATURE',
+        'using System;',
+        'using System.Diagnostics;',
+        'using System.IO;',
+        'using System.IO.Pipes;',
+        'using System.IO.MemoryMappedFiles;',
+        'using System.Net;',
+        'using System.Net.Sockets;',
+        'using System.Runtime.InteropServices;',
+        'using Microsoft.Win32;',
+        '#region PlatformSetup',
+        '#if WINDOWS && X64',
+        'var sock = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);',
+        '#elif LINUX || MACOS',
+        'var pipe = new NamedPipeServerStream("demo", PipeDirection.InOut);',
+        '#endif',
+        '#endregion',
+        'using var proc = Process.Start("echo");',
+        'using var mmf = MemoryMappedFile.CreateNew(null, 4096);',
+        'using var view = mmf.CreateViewAccessor();',
+        'var fi = new FileInfo("test.bin");',
+        'using var fs = File.Open("test.bin", FileMode.OpenOrCreate);',
+        ''
+    ].join('\n');
+
+    // Cursor directly on a preprocessor directive suppresses completions like a comment.
+    assert.deepEqual(labels('#if OperatingSystem.'), []);
+
+    // Declarations surrounded by #define / #region / #if / #elif / #endif remain live.
+    assert.ok(labels(preproc + 'OperatingSystem.Is').includes('IsWindows'));
+    assert.ok(labels(preproc + 'OperatingSystem.Is').includes('IsLinux'));
+    assert.ok(labels(preproc + 'OperatingSystem.Is').includes('IsMacOS'));
+    assert.ok(labels(preproc + 'Environment.System').includes('SystemPageSize'));
+    assert.deepEqual(labels(preproc + 'RuntimeInformation.Process'), ['ProcessArchitecture']);
+    assert.deepEqual(labels(preproc + 'OSPlatform.'), ['Windows', 'Linux', 'OSX', 'FreeBSD', 'Create']);
+    assert.deepEqual(labels(preproc + 'Marshal.GetLast'), [
+        'GetLastPInvokeError', 'GetLastWin32Error', 'GetLastSystemError'
+    ]);
+
+    // Sockets, Named Pipes, Process, MemoryMappedFile, FileInfo, FileStream.Lock, and Registry.
+    assert.ok(labels(preproc + 'sock.').includes('ConnectAsync'));
+    assert.ok(labels(preproc + 'sock.').includes('ReceiveFrom'));
+    assert.ok(labels(preproc + 'pipe.').includes('WaitForConnectionAsync'));
+    assert.ok(labels(preproc + 'pipe.').includes('CopyToAsync'));
+    assert.ok(labels(preproc + 'proc.').includes('WriteInputLine'));
+    assert.ok(labels(preproc + 'proc.').includes('ReadOutputLine'));
+    assert.ok(labels(preproc + 'proc.').includes('WaitForExitAsync'));
+    assert.ok(labels(preproc + 'proc.').includes('Kill'));
+    assert.ok(labels(preproc + 'view.').includes('AsSpan'));
+    assert.ok(labels(preproc + 'view.').includes('AsPointer'));
+    assert.ok(labels(preproc + 'view.').includes('Write'));
+    assert.ok(labels(preproc + 'fi.').includes('UnixFileMode'));
+    assert.ok(labels(preproc + 'fi.').includes('ResolveLinkTarget'));
+    assert.deepEqual(labels(preproc + 'fs.Lo'), ['Lock']);
+    assert.deepEqual(labels(preproc + 'Registry.CurrentUser.Create'), ['CreateSubKey']);
+    assert.ok(!labels(preproc + 'new MemoryMappedFile').includes('MemoryMappedFile'));
+    assert.deepEqual(labels(preproc + 'new MemoryMappedViewAccessor'), []);
+    assert.deepEqual(labels(preproc + 'new Process'), ['ProcessStartInfo', 'ProcessResult']);
+    assert.deepEqual(labels(preproc + 'new RegistryKey'), []);
+
+    const def = definition(preproc + 'Registry.CurrentUser', (preproc + 'Registry.').length + 3);
+    assert.equal(path.basename(def.file), 'OsSystems.txt');
 });

@@ -169,6 +169,7 @@ fn lower(
 ) -> Emitter {
     let mut ir = Emitter {
         freestanding: program.memory_profile == crate::ast::MemoryProfile::Freestanding,
+        target_spec: target,
         ..Default::default()
     };
     if let Some(spec) = target {
@@ -589,6 +590,7 @@ struct Emitter {
     class_tags: HashMap<String, usize>,
     field_types: HashMap<String, Vec<Type>>,
     target_arch: ffi::TargetArch,
+    target_spec: Option<crate::target::TargetSpec>,
     com_calls: Vec<crate::hir::ComCallSpec>,
     structs_map: HashMap<String, crate::ast::Struct>,
     guid_globals: HashMap<[u8; 16], String>,

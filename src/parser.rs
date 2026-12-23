@@ -12,6 +12,7 @@ mod deconstruction;
 mod enums;
 mod exceptions;
 mod functional;
+mod preproc;
 mod records;
 mod strings;
 mod units;
@@ -23,12 +24,35 @@ pub fn parse(path: &Path, source: &str) -> Result<File> {
     Ok(parse_units(path, source)?.remove(0))
 }
 
-pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
-    let key = crate::cache::digest(&[path.as_os_str().as_encoded_bytes(), source.as_bytes()]);
-    crate::frontend::parse(path, source, &key)
+pub fn default_defines() -> Vec<String> {
+    crate::target::TargetSpec::host()
+        .preproc_symbols(MemoryProfile::Managed)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
 }
 
+pub fn parse_units(path: &Path, source: &str) -> Result<Vec<File>> {
+    let defines = default_defines();
+    let def_blob = defines.join(";");
+    let key = crate::cache::digest(&[
+        path.as_os_str().as_encoded_bytes(),
+        source.as_bytes(),
+        def_blob.as_bytes(),
+    ]);
+    crate::frontend::parse_with_defines(path, source, &key, &defines)
+}
+
+#[allow(dead_code)]
 pub(super) fn parse_uncached(path: &Path, source: &str) -> Result<Vec<File>> {
+    parse_uncached_with_defines(path, source, &default_defines())
+}
+
+pub(super) fn parse_uncached_with_defines(
+    path: &Path,
+    source: &str,
+    defines: &[String],
+) -> Result<Vec<File>> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
@@ -39,6 +63,7 @@ pub(super) fn parse_uncached(path: &Path, source: &str) -> Result<Vec<File>> {
         grouped: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
+    preproc::preprocess(path, source, &mut input, defines)?;
     strings::mask_empty_interpolations(source, &mut input);
     let mut reparses = 0;
     loop {

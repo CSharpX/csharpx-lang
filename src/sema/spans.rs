@@ -152,7 +152,7 @@ pub(super) fn check_extension(
 pub(super) fn validate_signature(def: &Definition) -> Result<()> {
     if matches!(
         def.class.as_str(),
-        stdlib::BYTE_VIEW_OPS | stdlib::MEMORY_OPS
+        stdlib::BYTE_VIEW_OPS | stdlib::MEMORY_OPS | stdlib::MMF_VIEW_ACCESSOR
     ) || ast::struct_owner(&def.class).is_some_and(|n| stdlib::is_native_buffer(&n))
     {
         return Ok(());
@@ -458,7 +458,10 @@ impl StackBudget {
             E::Call(_, args) => {
                 args.first().is_some_and(|first| match &first.ty {
                     Type::ByRef(inner, _) => inner.native_buffer(),
-                    other => other.native_buffer(),
+                    other => {
+                        other.native_buffer()
+                            || matches!(other, Type::Class(n) if n == stdlib::MMF_VIEW_ACCESSOR)
+                    }
                 }) || args.first().is_some_and(Self::is_native_view_source)
             }
             E::Builtin(Builtin::ViewCast, args) => {

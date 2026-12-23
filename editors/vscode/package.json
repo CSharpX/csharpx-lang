@@ -2,7 +2,7 @@
   "name": "csharpx",
   "displayName": "CSharpX",
   "description": "Language support and native build commands for CSharpX.",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "publisher": "csharpx",
   "license": "MIT",
   "repository": {

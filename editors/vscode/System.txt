@@ -531,7 +531,20 @@ namespace System
 
     public class NotSupportedException : SystemException
     {
+        public NotSupportedException();
         public NotSupportedException(string message);
+    }
+
+    public class PlatformNotSupportedException : NotSupportedException
+    {
+        public PlatformNotSupportedException();
+        public PlatformNotSupportedException(string message);
+    }
+
+    public class TimeoutException : SystemException
+    {
+        public TimeoutException();
+        public TimeoutException(string message);
     }
 
     public class FormatException : SystemException
@@ -562,6 +575,52 @@ namespace System
     {
         public UnauthorizedAccessException();
         public UnauthorizedAccessException(string message);
+    }
+
+    public class DllNotFoundException : SystemException
+    {
+        public DllNotFoundException();
+        public DllNotFoundException(string message);
+    }
+
+    public class EntryPointNotFoundException : SystemException
+    {
+        public EntryPointNotFoundException();
+        public EntryPointNotFoundException(string message);
+    }
+
+    public static class Environment
+    {
+        public static string? GetEnvironmentVariable(string variable);
+        public static void SetEnvironmentVariable(string variable, string? value);
+        public static System.Collections.Generic.Dictionary<string, string> GetEnvironmentVariables();
+        public static string CurrentDirectory { get; set; }
+        public static int ProcessorCount { get; }
+        public static int ProcessId { get; }
+        public static bool Is64BitProcess { get; }
+        public static bool Is64BitOperatingSystem { get; }
+        public static int SystemPageSize { get; }
+        public static string UserName { get; }
+        public static string? ProcessPath { get; }
+        public static string NewLine { get; }
+        public static string OSVersion { get; }
+        public static string MachineName { get; }
+        public static long TickCount64 { get; }
+        public static string[] GetCommandLineArgs();
+        public static void Exit(int exitCode);
+    }
+
+    public static class OperatingSystem
+    {
+        public static bool IsWindows();
+        public static bool IsLinux();
+        public static bool IsMacOS();
+        public static bool IsFreeBSD();
+        public static bool IsIOS();
+        public static bool IsAndroid();
+        public static bool IsBrowser();
+        public static bool IsWasi();
+        public static bool IsOSPlatform(string platform);
     }
 }
 

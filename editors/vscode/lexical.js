@@ -43,7 +43,7 @@ const reserved = new Set(('using namespace new stackalloc return if else for for
 // expose only the expression containing the cursor. Other holes and escaped
 // braces must not change the scope stack or the active call's argument count.
 function maskSource(source, offset = -1, allowLiteral = false) {
-    const token = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|\$+"""+|"""+|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
+    const token = /(?:^|(?<=[\r\n]))[ \t]*#[ \t]*(?:if|elif|else|endif|define|undef|region|endregion|error|warning)\b[^\r\n]*|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|\$+"""+|"""+|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
     const code = source.split('');
     let inside = false;
     function hide(start, end, closed, comment = false) {
@@ -153,9 +153,10 @@ function maskSource(source, offset = -1, allowLiteral = false) {
             } else if (text.startsWith('$') || text.startsWith('@$')) {
                 token.lastIndex = interpolation(match.index, text, depth);
             } else {
-                const comment = text.startsWith('/');
-                const closed = comment ? text.endsWith('*/')
-                    : text.length > (text.startsWith('@') ? 2 : 1) && text.endsWith('"');
+                const preproc = text.trimStart().startsWith('#');
+                const comment = preproc || text.startsWith('/');
+                const closed = !preproc && (comment ? text.endsWith('*/')
+                    : text.length > (text.startsWith('@') ? 2 : 1) && text.endsWith('"'));
                 hide(match.index, token.lastIndex, closed, comment);
             }
         }

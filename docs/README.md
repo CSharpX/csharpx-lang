@@ -1,6 +1,6 @@
 # CSharpX Documentation
 
-This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.35.1-beta.1` public beta SDK and `main` branch).
+This directory contains the engineering guides, language reference, formal verification notes, and performance reports for CSharpX (`0.36.0-beta.1` public beta SDK and `main` branch).
 
 Browse interactively with live search and category filtering on the [CSharpX Documentation site](https://csharpx.org/docs/).
 
@@ -81,5 +81,5 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 - [Windows StoreApi measurements in 0.30 development](windows-store-030.md) — Mixed read/write arrivals and WAL sync diagnostics on Windows.
 - [Native task soak test](soak.md) — Long-running multi-worker stress verification under normal and forced (`CSXX_GC_STRESS=1`) collections.
 - [Independent first-use trials](first-use-trials.md) — Protocol for evaluating fresh developer onboarding and diagnostic clarity prior to beta.
-- [Road to a public beta](roadmap.md) — Milestone evaluation windows (`0.19` through `0.35`) and beta exit criteria.
+- [Road to a public beta](roadmap.md) — Milestone evaluation windows (`0.19` through `0.36`) and beta exit criteria.
 - [Contributing to CSharpX](CONTRIBUTING.md) — Building, linting, running Rust and Python verification suites, LLDB/GDB debugging, and packaging SDK archives.

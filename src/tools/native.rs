@@ -154,11 +154,18 @@ impl Flags {
                 link.push("-Wl,--gc-sections".into());
             }
         }
-        if (features.listener || features.postgres) && is_windows {
+        if (features.listener || features.postgres || features.os_sys) && is_windows {
             if mingw {
                 link.push("-lws2_32".into());
             } else {
                 link.extend(["-Xlinker".into(), "ws2_32.lib".into()]);
+            }
+        }
+        if features.os_sys && is_windows {
+            if mingw {
+                link.push("-ladvapi32".into());
+            } else {
+                link.extend(["-Xlinker".into(), "advapi32.lib".into()]);
             }
         }
         if features.http && !is_wasm {

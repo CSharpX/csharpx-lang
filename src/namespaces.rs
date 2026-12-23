@@ -7,6 +7,10 @@ use crate::stdlib;
 use anyhow::{Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 
+fn is_builtin_type_prefix(name: &str) -> bool {
+    name.starts_with("System.") || name.starts_with("Microsoft.Win32.")
+}
+
 fn path(expr: &Expr) -> Option<String> {
     match &expr.kind {
         E::Name(n) => Some(n.clone()),
@@ -40,6 +44,8 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Buffers.Binary".to_owned(),
         "System.Buffers.Text".to_owned(),
         "System.IO.Hashing".to_owned(),
+        "System.IO.Pipes".to_owned(),
+        "System.IO.MemoryMappedFiles".to_owned(),
         "System.Linq".to_owned(),
         "System.Data".to_owned(),
         "System.Data.Sqlite".to_owned(),
@@ -50,6 +56,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Threading.Channels".to_owned(),
         "System.Net".to_owned(),
         "System.Net.Http".to_owned(),
+        "System.Net.Sockets".to_owned(),
         "System.Text".to_owned(),
         "System.Text.Json".to_owned(),
         "System.Text.RegularExpressions".to_owned(),
@@ -59,10 +66,15 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Runtime".to_owned(),
         "System.Runtime.InteropServices".to_owned(),
         "System.Numerics".to_owned(),
+        "Microsoft".to_owned(),
+        "Microsoft.Win32".to_owned(),
     ]);
     for file in units.iter_mut() {
         ensure!(
-            file.namespace != "System" && !file.namespace.starts_with("System."),
+            file.namespace != "System"
+                && !file.namespace.starts_with("System.")
+                && file.namespace != "Microsoft.Win32"
+                && !file.namespace.starts_with("Microsoft.Win32."),
             "{}: error CSXX2016: the System namespace is reserved for built-ins",
             file.loc
         );
@@ -629,7 +641,7 @@ impl Resolver<'_> {
     fn ty(&mut self, loc: &Loc, ty: &mut Type) -> Result<()> {
         match ty {
             Type::Struct(name) | Type::Generic(name, _) => {
-                if name.starts_with("System.") && self.types.contains(name) {
+                if is_builtin_type_prefix(name) && self.types.contains(name) {
                     self.required.insert(name.clone());
                 }
                 if let Some(resolved) = self.lookup(loc, name)? {
@@ -641,7 +653,7 @@ impl Resolver<'_> {
                         *ty = scalar;
                         return Ok(());
                     }
-                    if resolved.starts_with("System.") {
+                    if is_builtin_type_prefix(&resolved) {
                         self.required.insert(resolved.clone());
                     }
                     if let Some(def) = self.enum_type(&resolved)? {
@@ -1426,7 +1438,7 @@ impl Resolver<'_> {
                     } else if self.values.iter().any(|scope| scope.names.contains(first)) {
                         e.qualifier = self.span_extension(method).or(Some(Qualifier::Value));
                     } else if let Some(resolved) = self.lookup(loc, owner)? {
-                        if resolved.starts_with("System.") {
+                        if is_builtin_type_prefix(&resolved) {
                             self.required.insert(resolved.clone());
                         }
                         e.qualifier = Some(Qualifier::Type(owner.into()));
@@ -1496,6 +1508,20 @@ impl Resolver<'_> {
                     self.required.insert(stdlib::FILE_STREAM.into());
                     e.qualifier = Some(Qualifier::Type(owner.into()));
                     *name = format!("System.IO.File.{method}");
+                }
+                if e.qualifier.is_none()
+                    && let Some((
+                        owner,
+                        method @ ("GetUnixFileMode" | "SetUnixFileMode" | "CreateSymbolicLink"
+                        | "ResolveLinkTarget" | "CreateHardLink"),
+                    )) = ast::call_parts(name)
+                    && (owner == "System.IO.File"
+                        || (owner == "File"
+                            && self.imports.iter().any(|import| import.path == "System.IO")))
+                {
+                    self.required.insert(stdlib::FILE_INFO.into());
+                    e.qualifier = Some(Qualifier::Type("System.IO.FileInfo".into()));
+                    *name = format!("System.IO.FileInfo.{method}Core");
                 }
                 // File helpers are intrinsics. They can be the sole source of
                 // Task types in a program with no explicit task declaration.
@@ -1594,7 +1620,7 @@ impl Resolver<'_> {
         match &mut target.kind {
             E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
                 if let Some(resolved) = self.lookup(&loc, name)? {
-                    if resolved.starts_with("System.") {
+                    if is_builtin_type_prefix(&resolved) {
                         self.required.insert(resolved.clone());
                     }
                     *name = resolved;
@@ -1611,7 +1637,7 @@ impl Resolver<'_> {
                         .any(|p| p == id)
                 {
                     if let Some(resolved) = self.lookup(&loc, id)? {
-                        if resolved.starts_with("System.") {
+                        if is_builtin_type_prefix(&resolved) {
                             self.required.insert(resolved.clone());
                         }
                         let ty = if let Some(scalar) = Type::scalar_alias(&resolved) {
@@ -1633,7 +1659,7 @@ impl Resolver<'_> {
                     let first = cand.split('.').next().unwrap();
                     if !self.values.iter().any(|scope| scope.names.contains(first)) {
                         if let Some(resolved) = self.lookup(&loc, &cand)? {
-                            if resolved.starts_with("System.") {
+                            if is_builtin_type_prefix(&resolved) {
                                 self.required.insert(resolved.clone());
                             }
                             let ty = if let Some(scalar) = Type::scalar_alias(&resolved) {

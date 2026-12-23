@@ -107,6 +107,9 @@ enum Action {
     Check {
         #[command(flatten)]
         input: Input,
+        /// Target architecture triple or RID for conditional compilation (#if).
+        #[arg(short = 'r', long, visible_alias = "runtime")]
+        target: Option<String>,
         /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
         #[arg(long)]
         memory_profile: Option<String>,
@@ -522,7 +525,7 @@ fn compile_with_default_profile(
     } else {
         sema::Mode::Application
     };
-    let snapshot = Snapshot::load(&project)?;
+    let snapshot = Snapshot::load_for_target(&project, parsed_target)?;
     let native_sources = !project.native_sources.is_empty();
     let product = if let Some(checks) = proof {
         if checks.elf {
@@ -910,14 +913,19 @@ fn execute() -> Result<ExitCode> {
         }
         Action::Check {
             input,
+            target,
             memory_profile,
             no_gc,
         } => {
+            let parsed_target = target
+                .as_deref()
+                .map(target::TargetSpec::parse)
+                .transpose()?;
             let mut project = Project::load_for_check(input.path.as_deref())?;
             if let Some(mem) = parse_memory_profile(memory_profile.as_deref(), no_gc)? {
                 project.memory_profile = mem;
             }
-            Snapshot::load(&project)?.check(project.is_library)?;
+            Snapshot::load_for_target(&project, parsed_target)?.check(project.is_library)?;
             eprintln!(
                 "Checked {} ({} source files)",
                 project.name,
@@ -940,7 +948,7 @@ fn execute() -> Result<ExitCode> {
             }
             print!(
                 "{}",
-                Snapshot::load(&project)?
+                Snapshot::load_for_target(&project, parsed_target)?
                     .product_for_target(sema::Mode::Application, true, false, parsed_target)?
                     .ir
             );

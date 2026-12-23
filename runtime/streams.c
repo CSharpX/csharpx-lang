@@ -183,3 +183,57 @@ void csxx_copy_bytes(Array *source, int32_t start, Array *target, int32_t offset
     Array *src = byte_storage(source), *dst = byte_storage(target);
     csxx_span_move(src, src->data + start, dst, dst->data + offset, count);
 }
+
+void csxx_stream_lock(void *value, int64_t pos, int64_t len, int32_t unlock) {
+    StreamHandle *handle = value;
+    if (!handle || !handle->file) {
+        runtime_fault(FAULT_IO, "stream closed");
+        return;
+    }
+    if (pos < 0 || len < 0) {
+        runtime_fault(FAULT_RANGE, "negative file lock offset or length");
+        return;
+    }
+#ifdef _WIN32
+    intptr_t osfh = _get_osfhandle(_fileno(handle->file));
+    if (osfh == -1) {
+        runtime_fault(FAULT_IO, "invalid file stream handle");
+        return;
+    }
+    OVERLAPPED ov;
+    ZeroMemory(&ov, sizeof ov);
+    ov.Offset = (DWORD)((uint64_t)pos & 0xFFFFFFFFu);
+    ov.OffsetHigh = (DWORD)((uint64_t)pos >> 32);
+    DWORD len_lo = (DWORD)((uint64_t)len & 0xFFFFFFFFu);
+    DWORD len_hi = (DWORD)((uint64_t)len >> 32);
+    BOOL ok = unlock
+        ? UnlockFileEx((HANDLE)osfh, 0, len_lo, len_hi, &ov)
+        : LockFileEx((HANDLE)osfh, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, len_lo, len_hi, &ov);
+    if (!ok) {
+        runtime_fault(FAULT_IO, unlock ? "cannot unlock file region" : "cannot lock file region");
+    }
+#elif defined(__wasm__)
+    (void)unlock;
+    runtime_fault(FAULT_IO, "file locking is unsupported on WebAssembly");
+#else
+    int fd = fileno(handle->file);
+    if (fd < 0) {
+        runtime_fault(FAULT_IO, "invalid file descriptor");
+        return;
+    }
+    struct flock fl;
+    memset(&fl, 0, sizeof fl);
+    fl.l_type = unlock ? F_UNLCK : F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = (off_t)pos;
+    fl.l_len = (off_t)len;
+    int rc = fcntl(fd, F_SETLK, &fl);
+    if (rc < 0 && !unlock && errno == EBADF) {
+        fl.l_type = F_RDLCK;
+        rc = fcntl(fd, F_SETLK, &fl);
+    }
+    if (rc < 0) {
+        runtime_fault(FAULT_IO, unlock ? "cannot unlock file region" : "cannot lock file region");
+    }
+#endif
+}

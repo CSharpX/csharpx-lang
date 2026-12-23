@@ -1,0 +1,404 @@
+// CSharpX native OS, raw sockets, named pipes, child processes, memory-mapped files, and Windows Registry declarations for editor navigation.
+namespace System.Net
+{
+    public sealed class IPEndPoint
+    {
+        public IPEndPoint(string address, int port);
+        public string Address { get; }
+        public int Port { get; }
+        public static IPEndPoint Loopback(int port);
+        public static IPEndPoint Any(int port);
+        public static IPEndPoint IPv6Loopback(int port);
+        public static IPEndPoint IPv6Any(int port);
+        public string ToString();
+    }
+}
+
+namespace System.Net.Sockets
+{
+    using System.Net;
+    using System.Threading.Tasks;
+
+    public enum AddressFamily
+    {
+        Unspecified = 0,
+        Unix = 1,
+        InterNetwork = 2,
+        InterNetworkV6 = 23
+    }
+
+    public enum SocketType
+    {
+        Stream = 1,
+        Dgram = 2
+    }
+
+    public enum ProtocolType
+    {
+        Unspecified = 0,
+        Tcp = 6,
+        Udp = 17
+    }
+
+    public enum SocketShutdown
+    {
+        Receive = 0,
+        Send = 1,
+        Both = 2
+    }
+
+    public class SocketException : System.IO.IOException
+    {
+        public SocketException();
+        public SocketException(int errorCode);
+        public SocketException(string message, int errorCode);
+        public int ErrorCode { get; }
+        public int SocketErrorCode { get; }
+    }
+
+    public sealed class UnixDomainSocketEndPoint
+    {
+        public UnixDomainSocketEndPoint(string path);
+        public string Path { get; }
+        public string ToString();
+    }
+
+    public sealed class Socket : System.IDisposable
+    {
+        public Socket(SocketType socketType, ProtocolType protocolType);
+        public Socket(AddressFamily addressFamily, SocketType socketType, ProtocolType protocolType);
+        public AddressFamily AddressFamily { get; }
+        public SocketType SocketType { get; }
+        public ProtocolType ProtocolType { get; }
+        public bool Connected { get; }
+        public int LocalPort { get; }
+        public int RemotePort { get; }
+        public string LocalAddress { get; }
+        public string RemoteAddress { get; }
+        public IPEndPoint LocalEndPoint { get; }
+        public IPEndPoint RemoteEndPoint { get; }
+        public int Available { get; }
+        public bool NoDelay { get; set; }
+        public bool ReuseAddress { get; set; }
+        public bool DualMode { get; set; }
+        public int ReceiveTimeout { get; set; }
+        public int SendTimeout { get; set; }
+        public void Bind(string address, int port);
+        public void Bind(IPEndPoint localEP);
+        public void Bind(UnixDomainSocketEndPoint localEP);
+        public void BindUnix(string path);
+        public void Listen();
+        public void Listen(int backlog);
+        public void Connect(string host, int port);
+        public void Connect(IPEndPoint remoteEP);
+        public void Connect(UnixDomainSocketEndPoint remoteEP);
+        public void ConnectUnix(string path);
+        public Task ConnectAsync(string host, int port);
+        public Task ConnectAsync(IPEndPoint remoteEP);
+        public Task ConnectAsync(UnixDomainSocketEndPoint remoteEP);
+        public Socket Accept();
+        public Task<Socket> AcceptAsync();
+        public int Send(byte[] buffer);
+        public int Send(byte[] buffer, int offset, int size);
+        public int Send(System.ReadOnlySpan<byte> buffer);
+        public int Receive(byte[] buffer);
+        public int Receive(byte[] buffer, int offset, int size);
+        public int Receive(System.Span<byte> buffer);
+        public Task<int> SendAsync(byte[] buffer, int offset, int size);
+        public Task<byte[]> ReceiveBytesAsync(int maxBytes);
+        public int SendTo(byte[] buffer, string host, int port);
+        public int SendTo(byte[] buffer, int offset, int size, IPEndPoint remoteEP);
+        public int ReceiveFrom(byte[] buffer, out IPEndPoint remoteEP);
+        public int ReceiveFrom(byte[] buffer, int offset, int size, out IPEndPoint remoteEP);
+        public void Shutdown(SocketShutdown how);
+        public void Close();
+        public void Dispose();
+    }
+
+    public sealed class NetworkStream : System.IO.Stream
+    {
+        public NetworkStream(Socket socket);
+        public NetworkStream(Socket socket, bool ownsSocket);
+        public Socket Socket { get; }
+        public bool DataAvailable { get; }
+    }
+
+    public sealed class TcpClient : System.IDisposable
+    {
+        public TcpClient();
+        public TcpClient(AddressFamily family);
+        public TcpClient(string hostname, int port);
+        public Socket Client { get; }
+        public bool Connected { get; }
+        public int Available { get; }
+        public bool NoDelay { get; set; }
+        public int ReceiveTimeout { get; set; }
+        public int SendTimeout { get; set; }
+        public void Connect(string hostname, int port);
+        public void Connect(IPEndPoint remoteEP);
+        public Task ConnectAsync(string hostname, int port);
+        public Task ConnectAsync(IPEndPoint remoteEP);
+        public NetworkStream GetStream();
+        public void Close();
+        public void Dispose();
+    }
+
+    public sealed class TcpListener : System.IDisposable
+    {
+        public TcpListener(int port);
+        public TcpListener(string address, int port);
+        public TcpListener(IPEndPoint localEP);
+        public Socket Server { get; }
+        public int LocalPort { get; }
+        public IPEndPoint LocalEndpoint { get; }
+        public void Start();
+        public void Start(int backlog);
+        public void Stop();
+        public Socket AcceptSocket();
+        public Task<Socket> AcceptSocketAsync();
+        public TcpClient AcceptTcpClient();
+        public Task<TcpClient> AcceptTcpClientAsync();
+        public void Dispose();
+    }
+
+    public sealed class UdpClient : System.IDisposable
+    {
+        public UdpClient();
+        public UdpClient(AddressFamily family);
+        public UdpClient(int port);
+        public UdpClient(string address, int port);
+        public UdpClient(IPEndPoint localEP);
+        public Socket Client { get; }
+        public int LocalPort { get; }
+        public int Available { get; }
+        public int Send(byte[] dgram, int bytes, string hostname, int port);
+        public int Send(byte[] dgram, int bytes, IPEndPoint endPoint);
+        public byte[] Receive(out IPEndPoint remoteEP);
+        public void Close();
+        public void Dispose();
+    }
+}
+
+namespace System.IO.Pipes
+{
+    using System.Threading.Tasks;
+
+    public enum PipeDirection
+    {
+        In = 1,
+        Out = 2,
+        InOut = 3
+    }
+
+    public sealed class NamedPipeServerStream : System.IO.Stream
+    {
+        public const int MaxAllowedServerInstances = -1;
+        public NamedPipeServerStream(string pipeName);
+        public NamedPipeServerStream(string pipeName, PipeDirection direction);
+        public NamedPipeServerStream(string pipeName, PipeDirection direction, int maxNumberOfServerInstances);
+        public string PipeName { get; }
+        public PipeDirection Direction { get; }
+        public bool IsConnected { get; }
+        public void WaitForConnection();
+        public Task WaitForConnectionAsync();
+        public void Disconnect();
+    }
+
+    public sealed class NamedPipeClientStream : System.IO.Stream
+    {
+        public NamedPipeClientStream(string pipeName);
+        public NamedPipeClientStream(string serverName, string pipeName);
+        public NamedPipeClientStream(string serverName, string pipeName, PipeDirection direction);
+        public string ServerName { get; }
+        public string PipeName { get; }
+        public PipeDirection Direction { get; }
+        public bool IsConnected { get; }
+        public void Connect();
+        public void Connect(int timeoutMs);
+        public Task ConnectAsync();
+        public Task ConnectAsync(int timeoutMs);
+    }
+}
+
+namespace System.IO.MemoryMappedFiles
+{
+    public enum MemoryMappedFileAccess
+    {
+        ReadWrite = 0,
+        Read = 1,
+        Write = 0,
+        CopyOnWrite = 2
+    }
+
+    public sealed class MemoryMappedViewAccessor : System.IDisposable
+    {
+        internal MemoryMappedViewAccessor(long viewHandle);
+        public long Capacity { get; }
+        public bool CanRead { get; }
+        public bool CanWrite { get; }
+        public unsafe byte* AsPointer();
+        public System.IntPtr PointerHandle { get; }
+        public System.Span<byte> AsSpan();
+        public System.Span<byte> AsSpan(int start, int length);
+        public System.ReadOnlySpan<byte> AsReadOnlySpan();
+        public System.ReadOnlySpan<byte> AsReadOnlySpan(int start, int length);
+        public byte ReadByte(long position);
+        public short ReadInt16(long position);
+        public int ReadInt32(long position);
+        public long ReadInt64(long position);
+        public double ReadDouble(long position);
+        public int ReadArray(long position, byte[] array, int offset, int count);
+        public void Write(long position, byte value);
+        public void Write(long position, short value);
+        public void Write(long position, int value);
+        public void Write(long position, long value);
+        public void Write(long position, double value);
+        public void WriteArray(long position, byte[] array, int offset, int count);
+        public void Flush();
+        public void Close();
+        public void Dispose();
+    }
+
+    public sealed class MemoryMappedFile : System.IDisposable
+    {
+        internal MemoryMappedFile(long mmfHandle);
+        public static MemoryMappedFile CreateFromFile(string path);
+        public static MemoryMappedFile CreateFromFile(string path, System.IO.FileMode mode);
+        public static MemoryMappedFile CreateFromFile(string path, long capacity);
+        public static MemoryMappedFile CreateFromFile(string path, long capacity, MemoryMappedFileAccess access);
+        public static MemoryMappedFile CreateNew(string? mapName, long capacity);
+        public static MemoryMappedFile CreateOrOpen(string mapName, long capacity);
+        public MemoryMappedViewAccessor CreateViewAccessor();
+        public MemoryMappedViewAccessor CreateViewAccessor(long offset, long size);
+        public MemoryMappedViewAccessor CreateViewAccessor(long offset, long size, MemoryMappedFileAccess access);
+        public void Close();
+        public void Dispose();
+    }
+}
+
+namespace System.Diagnostics
+{
+    using System.Collections.Generic;
+    using System.Threading.Tasks;
+
+    public sealed class ProcessStartInfo
+    {
+        public ProcessStartInfo();
+        public ProcessStartInfo(string fileName);
+        public ProcessStartInfo(string fileName, string[] arguments);
+        public string FileName { get; set; }
+        public string WorkingDirectory { get; set; }
+        public bool RedirectStandardInput { get; set; }
+        public bool RedirectStandardOutput { get; set; }
+        public bool RedirectStandardError { get; set; }
+        public List<string> ArgumentList { get; }
+        public Dictionary<string, string> Environment { get; }
+    }
+
+    public sealed record ProcessResult(int ExitCode, string StandardOutput, string StandardError);
+
+    public sealed class Process : System.IDisposable
+    {
+        internal Process(long handle, int pid);
+        public int Id { get; }
+        public bool HasExited { get; }
+        public int ExitCode { get; }
+        public static int GetCurrentProcessId();
+        public static void Kill(int pid);
+        public static Process Start(string fileName);
+        public static Process Start(string fileName, string[] arguments);
+        public static Process Start(ProcessStartInfo startInfo);
+        public static ProcessResult Run(string fileName);
+        public static ProcessResult Run(string fileName, string[] arguments);
+        public static ProcessResult Run(ProcessStartInfo startInfo);
+        public void WriteInput(string text);
+        public void WriteInputLine(string line);
+        public void CloseInput();
+        public int ReadOutput(byte[] buffer, int offset, int count);
+        public string? ReadOutputLine();
+        public string ReadOutputToEnd();
+        public int ReadError(byte[] buffer, int offset, int count);
+        public string? ReadErrorLine();
+        public string ReadErrorToEnd();
+        public void WaitForExit();
+        public bool WaitForExit(int milliseconds);
+        public Task WaitForExitAsync();
+        public void Kill();
+        public void Close();
+        public void Dispose();
+    }
+}
+
+namespace Microsoft.Win32
+{
+    public enum RegistryHive
+    {
+        ClassesRoot = -2147483648,
+        CurrentUser = -2147483647,
+        LocalMachine = -2147483646,
+        Users = -2147483645,
+        PerformanceData = -2147483644,
+        CurrentConfig = -2147483643
+    }
+
+    public enum RegistryValueKind
+    {
+        None = -1,
+        Unknown = 0,
+        String = 1,
+        ExpandString = 2,
+        Binary = 3,
+        DWord = 4,
+        MultiString = 7,
+        QWord = 11
+    }
+
+    public sealed class RegistryKey : System.IDisposable
+    {
+        internal RegistryKey(long hkey);
+        public string Name { get; }
+        public static RegistryKey OpenBaseKey(RegistryHive hKey);
+        public RegistryKey? OpenSubKey(string name);
+        public RegistryKey? OpenSubKey(string name, bool writable);
+        public RegistryKey CreateSubKey(string subkey);
+        public RegistryKey CreateSubKey(string subkey, bool writable);
+        public RegistryValueKind GetValueKind(string? name);
+        public string? GetString(string? name);
+        public string? GetString(string? name, string? defaultValue);
+        public int GetInt32(string? name, int defaultValue);
+        public long GetInt64(string? name, long defaultValue);
+        public byte[]? GetBytes(string? name);
+        public void SetString(string? name, string value);
+        public void SetExpandString(string? name, string value);
+        public void SetInt32(string? name, int value);
+        public void SetInt64(string? name, long value);
+        public void SetBytes(string? name, byte[] value);
+        public void SetValue(string? name, string value);
+        public void SetValue(string? name, int value);
+        public void SetValue(string? name, long value);
+        public void SetValue(string? name, byte[] value);
+        public bool DeleteValue(string name);
+        public void DeleteValue(string name, bool throwOnMissingValue);
+        public bool DeleteSubKeyTree(string subkey);
+        public void DeleteSubKeyTree(string subkey, bool throwOnMissingSubKey);
+        public string[] GetSubKeyNames();
+        public string[] GetValueNames();
+        public string ToString();
+        public void Close();
+        public void Dispose();
+    }
+
+    public static class Registry
+    {
+        public static RegistryKey ClassesRoot { get; }
+        public static RegistryKey CurrentUser { get; }
+        public static RegistryKey LocalMachine { get; }
+        public static RegistryKey Users { get; }
+        public static RegistryKey CurrentConfig { get; }
+        public static string? GetString(string keyName, string? valueName, string? defaultValue);
+        public static int GetInt32(string keyName, string? valueName, int defaultValue);
+        public static void SetValue(string keyName, string? valueName, string value);
+        public static void SetValue(string keyName, string? valueName, int value);
+        public static void SetValue(string keyName, string? valueName, long value);
+    }
+}

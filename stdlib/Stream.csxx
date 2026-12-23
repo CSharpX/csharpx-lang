@@ -42,6 +42,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     protected StreamHandle handle;
     protected byte[] data;
     protected bool expandable;
+    protected bool closed;
 
     protected Stream()
     {
@@ -50,7 +51,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
 
     protected void CheckOpen()
     {
-        if (!CanSeek) throw new System.ObjectDisposedException("Stream");
+        if (closed) throw new System.ObjectDisposedException("Stream");
         CheckIdle();
         // A wrapped array can be returned while the stream is open.
         // Check each new operation independently of existing transfers.
@@ -246,7 +247,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
 
     public Task DisposeAsync()
     {
-        if (!CanSeek) return Intrinsic.Completed(0, null);
+        if (closed) return Intrinsic.Completed(0, null);
         CheckIdle();
         if (handle == null)
         {
@@ -258,6 +259,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
         try
         {
             Task closing = Intrinsic.Transfer(4, handle, cursor, null, null, null, null, 0, 0, null);
+            closed = true;
             CanRead = false;
             CanWrite = false;
             CanSeek = false;
@@ -310,6 +312,7 @@ public abstract class Stream : System.IDisposable, System.IAsyncDisposable
     public virtual void Close()
     {
         CheckIdle();
+        closed = true;
         CanRead = false;
         CanWrite = false;
         CanSeek = false;
@@ -361,9 +364,29 @@ public sealed class FileStream : Stream
         if (flushToDisk && CanWrite) Intrinsic.Sync(handle);
     }
 
+    public void Lock(long position, long length)
+    {
+        if (position < 0L || length < 0L)
+        {
+            throw new System.ArgumentOutOfRangeException("position/length");
+        }
+        CheckOpen();
+        Intrinsic.Lock(handle, position, length, false);
+    }
+
+    public void Unlock(long position, long length)
+    {
+        if (position < 0L || length < 0L)
+        {
+            throw new System.ArgumentOutOfRangeException("position/length");
+        }
+        CheckOpen();
+        Intrinsic.Lock(handle, position, length, true);
+    }
+
     public override void Close()
     {
-        if (!CanSeek) return;
+        if (closed) return;
         base.Close();
         Intrinsic.Close(handle);
     }

@@ -41,6 +41,51 @@ namespace System.Runtime.InteropServices
         Auto = 3
     }
 
+    public enum CallingConvention
+    {
+        Winapi = 1,
+        Cdecl = 2,
+        StdCall = 3,
+        ThisCall = 4,
+        FastCall = 5
+    }
+
+    public enum Architecture
+    {
+        X86 = 0,
+        X64 = 1,
+        Arm = 2,
+        Arm64 = 3,
+        Wasm = 4,
+        S390x = 5,
+        LoongArch64 = 6,
+        Armv6 = 7,
+        Ppc64le = 8,
+        RiscV64 = 9
+    }
+
+    public readonly struct OSPlatform
+    {
+        public static OSPlatform Windows { get; }
+        public static OSPlatform Linux { get; }
+        public static OSPlatform OSX { get; }
+        public static OSPlatform FreeBSD { get; }
+        public static OSPlatform Create(string osPlatform);
+        public bool Equals(OSPlatform other);
+        public int GetHashCode();
+        public string ToString();
+    }
+
+    public static class RuntimeInformation
+    {
+        public static Architecture ProcessArchitecture { get; }
+        public static Architecture OSArchitecture { get; }
+        public static string OSDescription { get; }
+        public static string FrameworkDescription { get; }
+        public static string RuntimeIdentifier { get; }
+        public static bool IsOSPlatform(OSPlatform osPlatform);
+    }
+
     public enum ComInterfaceType
     {
         InterfaceIsDual = 0,
@@ -110,6 +155,11 @@ namespace System.Runtime.InteropServices
         public static System.IntPtr AllocHGlobal(int cb);
         public static System.IntPtr AllocHGlobal(System.IntPtr cb);
         public static void FreeHGlobal(System.IntPtr hglobal);
+        public static int GetLastPInvokeError();
+        public static int GetLastWin32Error();
+        public static void SetLastPInvokeError(int error);
+        public static int GetLastSystemError();
+        public static void SetLastSystemError(int error);
         public static System.IntPtr StringToCoTaskMemUTF8(string? s);
         public static System.IntPtr StringToHGlobalUTF8(string? s);
         public static string? PtrToStringUTF8(System.IntPtr ptr);

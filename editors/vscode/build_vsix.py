@@ -29,6 +29,7 @@ FILES = (
     "Json.txt",
     "Tasks.txt",
     "Functional.txt",
+    "OsSystems.txt",
     "types.js",
     "lexical.js",
     "symbols.js",

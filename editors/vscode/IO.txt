@@ -41,6 +41,12 @@ public static class File
     public static Task<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken);
     public static Task WriteAllBytesAsync(string path, byte[] contents);
     public static Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken);
+    public static UnixFileMode GetUnixFileMode(string path);
+    public static void SetUnixFileMode(string path, UnixFileMode mode);
+    public static FileInfo CreateSymbolicLink(string path, string pathToTarget);
+    public static string? ResolveLinkTarget(string linkPath);
+    public static string? ResolveLinkTarget(string linkPath, bool returnFinalTarget);
+    public static void CreateHardLink(string path, string pathToTarget);
 }
 
 public static class Path
@@ -77,10 +83,36 @@ public sealed class DirectoryInfo
     public string ToString();
 }
 
+public sealed class FileInfo
+{
+    public FileInfo(string fileName);
+    public string FullName { get; }
+    public string Name { get; }
+    public string Extension { get; }
+    public string? DirectoryName { get; }
+    public DirectoryInfo? Directory { get; }
+    public bool Exists { get; }
+    public long Length { get; }
+    public System.DateTime LastWriteTimeUtc { get; }
+    public bool IsReadOnly { get; set; }
+    public UnixFileMode UnixFileMode { get; set; }
+    public string? LinkTarget { get; }
+    public string? ResolveLinkTarget(bool returnFinalTarget);
+    public void Delete();
+    public FileInfo CopyTo(string destFileName);
+    public FileInfo CopyTo(string destFileName, bool overwrite);
+    public void MoveTo(string destFileName);
+    public void MoveTo(string destFileName, bool overwrite);
+    public string ToString();
+}
+
 public static class Directory
 {
     public static bool Exists(string? path);
     public static DirectoryInfo CreateDirectory(string path);
+    public static DirectoryInfo CreateSymbolicLink(string path, string pathToTarget);
+    public static string? ResolveLinkTarget(string linkPath);
+    public static string? ResolveLinkTarget(string linkPath, bool returnFinalTarget);
     public static void Delete(string path);
     public static void Delete(string path, bool recursive);
     public static string GetCurrentDirectory();
@@ -92,6 +124,23 @@ public static class Directory
     public static string[] GetDirectories(string path, string searchPattern);
     public static string[] GetFileSystemEntries(string path);
     public static string[] GetFileSystemEntries(string path, string searchPattern);
+}
+
+public enum UnixFileMode
+{
+    None = 0,
+    OtherExecute = 1,
+    OtherWrite = 2,
+    OtherRead = 4,
+    GroupExecute = 8,
+    GroupWrite = 16,
+    GroupRead = 32,
+    UserExecute = 64,
+    UserWrite = 128,
+    UserRead = 256,
+    StickyBit = 512,
+    SetGroup = 1024,
+    SetUser = 2048
 }
 
 public enum FileMode
@@ -141,6 +190,8 @@ public sealed class FileStream : Stream
 {
     internal FileStream(string path, int mode);
     public void Flush(bool flushToDisk);
+    public void Lock(long position, long length);
+    public void Unlock(long position, long length);
 }
 
 public sealed class MemoryStream : Stream

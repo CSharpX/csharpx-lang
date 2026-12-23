@@ -882,6 +882,16 @@ namespace System.Linq
             if (source == null) return null;
             return new Source<T>(source);
         }
+        internal static IEnumerable<T> FromQueue<T>(Queue<T> source)
+        {
+            if (source == null) return null;
+            return new Source<T>(source.ToArray());
+        }
+        internal static IEnumerable<T> FromStack<T>(Stack<T> source)
+        {
+            if (source == null) return null;
+            return new Source<T>(source.ToArray());
+        }
 
         // Validate at operator invocation so empty inputs and deferred
         // pipelines report invalid arguments before enumeration begins.

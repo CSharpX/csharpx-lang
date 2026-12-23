@@ -155,6 +155,9 @@ pub(super) fn float_cast(loc: &Loc, ty: Type, n: f64, mode: Overflow) -> Result<
 }
 
 pub(crate) fn implicit_constant(value: &Expr, ty: &Type) -> bool {
+    if matches!(ty, Type::Struct(n) if n == crate::stdlib::UINT_PTR) {
+        return value.ty == Int && matches!(value.kind, E::Const(n) if n >= 0);
+    }
     matches!(
         (&value.ty, ty),
         (Int, SByte | Byte | Short | UShort | UInt | ULong) | (Long, ULong)

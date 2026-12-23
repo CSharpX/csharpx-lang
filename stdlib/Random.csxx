@@ -1,0 +1,243 @@
+namespace System;
+
+public class Random
+{
+    private ulong s0;
+    private ulong s1;
+    private ulong s2;
+    private ulong s3;
+
+    public static Random Shared => Intrinsic.SharedRandom();
+
+    public Random()
+    {
+        s0 = Intrinsic.ThreadRandomU64();
+        s1 = Intrinsic.ThreadRandomU64();
+        s2 = Intrinsic.ThreadRandomU64();
+        s3 = Intrinsic.ThreadRandomU64();
+        if ((s0 | s1 | s2 | s3) == 0UL)
+        {
+            s0 = 0x9E3779B97F4A7C15UL;
+        }
+    }
+
+    public Random(int seed)
+    {
+        ulong z = (ulong)(uint)seed;
+        s0 = SplitMix64(ref z);
+        s1 = SplitMix64(ref z);
+        s2 = SplitMix64(ref z);
+        s3 = SplitMix64(ref z);
+        if ((s0 | s1 | s2 | s3) == 0UL)
+        {
+            s0 = 0x9E3779B97F4A7C15UL;
+        }
+    }
+
+    private static ulong SplitMix64(ref ulong state)
+    {
+        state += 0x9E3779B97F4A7C15UL;
+        ulong z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+        return z ^ (z >> 31);
+    }
+
+    private static ulong Rotl(ulong x, int k) => (x << k) | (x >> (64 - k));
+
+    private ulong NextUInt64()
+    {
+        if ((s0 | s1 | s2 | s3) == 0UL)
+        {
+            return Intrinsic.ThreadRandomU64();
+        }
+        ulong result = Rotl(s1 * 5UL, 7) * 9UL;
+        ulong t = s1 << 17;
+        s2 ^= s0;
+        s3 ^= s1;
+        s1 ^= s2;
+        s0 ^= s3;
+        s2 ^= t;
+        s3 = Rotl(s3, 45);
+        return result;
+    }
+
+    private ulong NextUInt64Bounded(ulong maxExclusive)
+    {
+        if (maxExclusive <= 1UL) return 0UL;
+        ulong threshold = (0UL - maxExclusive) % maxExclusive;
+        while (true)
+        {
+            ulong r = NextUInt64();
+            ulong low;
+            ulong high = System.Math.BigMul(r, maxExclusive, out low);
+            if (low >= threshold)
+            {
+                return high;
+            }
+        }
+    }
+
+    public int Next()
+    {
+        return (int)NextUInt64Bounded((ulong)int.MaxValue);
+    }
+
+    public int Next(int maxValue)
+    {
+        if (maxValue < 0)
+        {
+            throw new ArgumentOutOfRangeException("maxValue cannot be negative");
+        }
+        if (maxValue == 0) return 0;
+        return (int)NextUInt64Bounded((ulong)maxValue);
+    }
+
+    public int Next(int minValue, int maxValue)
+    {
+        if (minValue > maxValue)
+        {
+            throw new ArgumentOutOfRangeException("minValue cannot exceed maxValue");
+        }
+        ulong range = (ulong)((long)maxValue - (long)minValue);
+        if (range == 0UL) return minValue;
+        return (int)((long)minValue + (long)NextUInt64Bounded(range));
+    }
+
+    public long NextInt64()
+    {
+        return (long)NextUInt64Bounded((ulong)long.MaxValue);
+    }
+
+    public long NextInt64(long maxValue)
+    {
+        if (maxValue < 0L)
+        {
+            throw new ArgumentOutOfRangeException("maxValue cannot be negative");
+        }
+        if (maxValue == 0L) return 0L;
+        return (long)NextUInt64Bounded((ulong)maxValue);
+    }
+
+    public long NextInt64(long minValue, long maxValue)
+    {
+        if (minValue > maxValue)
+        {
+            throw new ArgumentOutOfRangeException("minValue cannot exceed maxValue");
+        }
+        ulong range = (ulong)maxValue - (ulong)minValue;
+        if (range == 0UL) return minValue;
+        return (long)((ulong)minValue + NextUInt64Bounded(range));
+    }
+
+    public double NextDouble()
+    {
+        return (double)(NextUInt64() >> 11) * (1.0 / 9007199254740992.0);
+    }
+
+    public float NextSingle()
+    {
+        return (float)(uint)(NextUInt64() >> 40) * (1.0f / 16777216.0f);
+    }
+
+    public void NextBytes(byte[] buffer)
+    {
+        if (buffer == null)
+        {
+            throw new ArgumentNullException("buffer");
+        }
+        int i = 0;
+        int n = buffer.Length;
+        while (i + 8 <= n)
+        {
+            ulong w = NextUInt64();
+            buffer[i] = (byte)w;
+            buffer[i + 1] = (byte)(w >> 8);
+            buffer[i + 2] = (byte)(w >> 16);
+            buffer[i + 3] = (byte)(w >> 24);
+            buffer[i + 4] = (byte)(w >> 32);
+            buffer[i + 5] = (byte)(w >> 40);
+            buffer[i + 6] = (byte)(w >> 48);
+            buffer[i + 7] = (byte)(w >> 56);
+            i += 8;
+        }
+        if (i < n)
+        {
+            ulong w = NextUInt64();
+            while (i < n)
+            {
+                buffer[i++] = (byte)w;
+                w >>= 8;
+            }
+        }
+    }
+
+    public void NextBytes(Span<byte> buffer)
+    {
+        int i = 0;
+        int n = buffer.Length;
+        while (i + 8 <= n)
+        {
+            ulong w = NextUInt64();
+            buffer[i] = (byte)w;
+            buffer[i + 1] = (byte)(w >> 8);
+            buffer[i + 2] = (byte)(w >> 16);
+            buffer[i + 3] = (byte)(w >> 24);
+            buffer[i + 4] = (byte)(w >> 32);
+            buffer[i + 5] = (byte)(w >> 40);
+            buffer[i + 6] = (byte)(w >> 48);
+            buffer[i + 7] = (byte)(w >> 56);
+            i += 8;
+        }
+        if (i < n)
+        {
+            ulong w = NextUInt64();
+            while (i < n)
+            {
+                buffer[i++] = (byte)w;
+                w >>= 8;
+            }
+        }
+    }
+
+    public void Shuffle<T>(T[] values)
+    {
+        if (values == null)
+        {
+            throw new ArgumentNullException("values");
+        }
+        int n = values.Length;
+        for (int i = 0; i < n - 1; i++)
+        {
+            int j = Next(i, n);
+            if (j != i)
+            {
+                T tmp = values[i];
+                values[i] = values[j];
+                values[j] = tmp;
+            }
+        }
+    }
+
+    public T[] GetItems<T>(T[] choices, int length)
+    {
+        if (choices == null)
+        {
+            throw new ArgumentNullException("choices");
+        }
+        if (choices.Length == 0)
+        {
+            throw new ArgumentException("choices cannot be empty");
+        }
+        if (length < 0)
+        {
+            throw new ArgumentOutOfRangeException("length cannot be negative");
+        }
+        var result = new T[length];
+        for (int i = 0; i < length; i++)
+        {
+            result[i] = choices[Next(choices.Length)];
+        }
+        return result;
+    }
+}

@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
@@ -22,7 +26,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 55 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 75 }}
     defaults:
       run:
         shell: bash
@@ -62,7 +66,13 @@ jobs:
             CSXX_WORKERS=4 CSXX_GC_STRESS=0 target/task-timers.exe "$mode"
           done
       - name: Run unit and native integration tests
-        run: cargo test --locked
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # Avoid starving the hosted macOS VM heartbeat with parallel clang + multi-worker processes.
+            export CARGO_BUILD_JOBS=2
+            export RUST_TEST_THREADS=2
+          fi
+          cargo test --locked
       - name: Exercise workers and GC in a long-lived native process
         env:
           SOAK_SECONDS: ${{ inputs.soak_seconds || '10' }}
@@ -90,6 +100,12 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
+      - name: Cache compiled loopback PostgreSQL 17 on Intel macOS
+        if: runner.os == 'macOS' && runner.arch == 'X64'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/csxx-pg-17.12
+          key: csxx-pg-17.12-macos-x64
       - name: Provide PostgreSQL tools and OpenSSL 3 on macOS
         if: runner.os == 'macOS'
         env:
@@ -104,15 +120,19 @@ jobs:
           if [[ ! -x "$pg/bin/initdb" && "$RUNNER_ARCH" == X64 ]]; then
             # Avoid a source build of the entire Homebrew dependency tree
             # on Intel runners without bottles. This is a loopback test server.
-            pg="$RUNNER_TEMP/pg"
-            cd "$RUNNER_TEMP"
-            curl -fsSL --retry 3 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o pg.tar.bz2
-            echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  pg.tar.bz2" | shasum -a 256 -c -
-            tar -xjf pg.tar.bz2
-            cd postgresql-17.12
-            ./configure --quiet --prefix="$pg" --without-icu --without-readline --without-zlib --without-llvm
-            make -s -j "$(sysctl -n hw.ncpu)"
-            make -s install
+            pg="$HOME/.cache/csxx-pg-17.12"
+            if [[ ! -x "$pg/bin/initdb" ]]; then
+              rm -rf "$pg"
+              cd "$RUNNER_TEMP"
+              curl -fsSL --retry 3 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o pg.tar.bz2
+              echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  pg.tar.bz2" | shasum -a 256 -c -
+              tar -xjf pg.tar.bz2
+              cd postgresql-17.12
+              ./configure --quiet --prefix="$pg" --without-icu --without-readline --without-zlib --without-llvm
+              jobs=$(( $(sysctl -n hw.ncpu) > 2 ? $(sysctl -n hw.ncpu) - 1 : 1 ))
+              make -s -j "$jobs"
+              make -s install
+            fi
           elif [[ ! -x "$pg/bin/initdb" ]]; then
             brew install postgresql@17
           fi

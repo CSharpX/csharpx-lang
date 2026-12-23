@@ -6,6 +6,7 @@ use std::fmt::{self, Display, Write};
 mod bounds;
 mod choices;
 mod collections;
+mod com;
 mod coroutines;
 mod debug;
 mod enums;
@@ -20,22 +21,172 @@ mod shared;
 mod spans;
 mod tasks;
 
+fn reachable_freestanding(program: &Program) -> std::collections::HashSet<usize> {
+    use crate::hir::Builtin;
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    if let Some(entry) = program.entry
+        && seen.insert(entry)
+    {
+        queue.push_back(entry);
+    }
+    for &cctor in &program.cctors {
+        if seen.insert(cctor) {
+            queue.push_back(cctor);
+        }
+    }
+    for (id, f) in program.functions.iter().enumerate() {
+        if matches!(f.ffi, Some(crate::ast::FfiAttr::Export { .. })) && seen.insert(id) {
+            queue.push_back(id);
+        }
+    }
+    fn visit_expr(
+        e: &Expr,
+        program: &Program,
+        seen: &mut std::collections::HashSet<usize>,
+        queue: &mut std::collections::VecDeque<usize>,
+    ) {
+        match &e.kind {
+            ExprKind::Static(sid) => {
+                if let Some(cctor) = program.statics.get(*sid).and_then(|s| s.cctor)
+                    && seen.insert(cctor)
+                {
+                    queue.push_back(cctor);
+                }
+            }
+            ExprKind::Call(id, args) => {
+                if seen.insert(*id) {
+                    queue.push_back(*id);
+                }
+                for a in args {
+                    visit_expr(a, program, seen, queue);
+                }
+            }
+            ExprKind::Builtin(Builtin::CallbackPtr(id), _) => {
+                if seen.insert(*id) {
+                    queue.push_back(*id);
+                }
+            }
+            ExprKind::Builtin(_, args) => {
+                for a in args {
+                    visit_expr(a, program, seen, queue);
+                }
+            }
+            ExprKind::Borrow(x)
+            | ExprKind::Deref(x)
+            | ExprKind::Widen(x)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Length(x)
+            | ExprKind::Field(x, _) => visit_expr(x, program, seen, queue),
+            ExprKind::Binary(_, a, b)
+            | ExprKind::Sequence(a, b)
+            | ExprKind::Index(a, b)
+            | ExprKind::Assign {
+                target: a,
+                value: b,
+                ..
+            } => {
+                visit_expr(a, program, seen, queue);
+                visit_expr(b, program, seen, queue);
+            }
+            ExprKind::Choice(a, b, c) => {
+                visit_expr(a, program, seen, queue);
+                visit_expr(b, program, seen, queue);
+                if let Some(alt) = c {
+                    visit_expr(alt, program, seen, queue);
+                }
+            }
+            ExprKind::Struct(base, fields) => {
+                if let Some(b) = base {
+                    visit_expr(b, program, seen, queue);
+                }
+                for (_, v) in fields {
+                    visit_expr(v, program, seen, queue);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit_stmt(
+        s: &Stmt,
+        program: &Program,
+        seen: &mut std::collections::HashSet<usize>,
+        queue: &mut std::collections::VecDeque<usize>,
+    ) {
+        match s {
+            Stmt::Located(_, inner) => visit_stmt(inner, program, seen, queue),
+            Stmt::Block(items) => {
+                for i in items {
+                    visit_stmt(i, program, seen, queue);
+                }
+            }
+            // In Freestanding, Throw lowers directly to csxx_fail without invoking NewObject.
+            Stmt::Throw(_) => {}
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => visit_expr(e, program, seen, queue),
+            Stmt::If(c, y, n) => {
+                visit_expr(c, program, seen, queue);
+                visit_stmt(y, program, seen, queue);
+                if let Some(alt) = n {
+                    visit_stmt(alt, program, seen, queue);
+                }
+            }
+            Stmt::While(c, b) | Stmt::Do(c, b) => {
+                visit_expr(c, program, seen, queue);
+                visit_stmt(b, program, seen, queue);
+            }
+            Stmt::For(init, cond, step, body) => {
+                if let Some(i) = init {
+                    visit_stmt(i, program, seen, queue);
+                }
+                if let Some(c) = cond {
+                    visit_expr(c, program, seen, queue);
+                }
+                if let Some(st) = step {
+                    visit_expr(st, program, seen, queue);
+                }
+                visit_stmt(body, program, seen, queue);
+            }
+            Stmt::Try { body, finally, .. } => {
+                visit_stmt(body, program, seen, queue);
+                if let Some(fin) = finally {
+                    visit_stmt(fin, program, seen, queue);
+                }
+            }
+            _ => {}
+        }
+    }
+    while let Some(id) = queue.pop_front() {
+        visit_stmt(&program.functions[id].body, program, &mut seen, &mut queue);
+    }
+    seen
+}
+
 fn lower(
     program: &Program,
     debug: bool,
     trace_frames: bool,
     target: Option<crate::target::TargetSpec>,
 ) -> Emitter {
-    let mut ir = Emitter::default();
+    let mut ir = Emitter {
+        freestanding: program.memory_profile == crate::ast::MemoryProfile::Freestanding,
+        ..Default::default()
+    };
     if let Some(spec) = target {
         ir.target_arch = spec.arch;
     }
     ir.records.clone_from(&program.records);
     ir.ret_types = program.functions.iter().map(|f| f.ret.clone()).collect();
     ir.stream_classes.clone_from(&program.stream_classes);
+    ir.com_calls.clone_from(&program.com_calls);
+    ir.structs_map = program
+        .structs
+        .iter()
+        .map(|s| (s.name.clone(), s.clone()))
+        .collect();
     ir.gc.analyze(program);
-    ir.trace_frames =
-        trace_frames && (ir.gc.recover || program.entry.is_some_and(|e| ir.gc.throws(e)));
+    ir.trace_frames = !ir.freestanding
+        && trace_frames
+        && (ir.gc.recover || program.entry.is_some_and(|e| ir.gc.throws(e)));
     ir.shared_arrays = ir.gc.array_workers
         || program.functions.iter().any(|f| {
             f.source
@@ -47,10 +198,13 @@ fn lower(
         });
     ir.shared_references = ir.shared_arrays
         || ir.gc.stream_leases
+        || (program.tasks && program.statics.iter().any(|s| s.ty.shareable_element()))
         || program
             .structs
             .iter()
             .any(|s| s.name.starts_with("#Shared<"));
+    ir.cctors = program.cctors.iter().copied().collect();
+    ir.static_cctors = program.statics.iter().map(|s| s.cctor).collect();
     ir.inline = !debug
         && crate::frontend::optimization("CSXX_INLINE")
         && ir.target_arch != ffi::TargetArch::Wasm32;
@@ -67,7 +221,7 @@ fn lower(
         .any(|s| crate::stdlib::is_pool(&s.name));
     // Reuse addresses only in code that cannot migrate between workers.
     let single = ir.gc.single_thread(program.entry);
-    if ir.inline && (single || ir.gc.worker_tls.contains(&true)) {
+    if !ir.freestanding && ir.inline && (single || ir.gc.worker_tls.contains(&true)) {
         ir.globals.push_str("declare ptr @csxx_due_slot() readnone nounwind willreturn speculatable\ndeclare ptr @csxx_pending_slot() readnone nounwind willreturn speculatable\n");
     }
     for (ordinal, s) in program.structs.iter().enumerate() {
@@ -83,6 +237,15 @@ fn lower(
                     if message == "Message" && state == "SqlState"
                 ),
                 "invalid PostgresException layout"
+            );
+        }
+        if s.name == crate::stdlib::COM_EXCEPTION {
+            assert!(
+                matches!(&s.fields[..],
+                    [(_, Type::String, message), (_, Type::Int, hr)]
+                    if message == "Message" && hr == "HResult"
+                ),
+                "invalid COMException layout"
             );
         }
         if s.name == crate::stdlib::WEBSOCKET_MESSAGE {
@@ -107,11 +270,20 @@ fn lower(
         // Identity is independent of field layout. Even empty classes and
         // distinct concrete generic types need separate tags in this program.
         ir.class_tags.insert(s.name.clone(), ordinal + 1);
-        if crate::stdlib::is_pool(&s.name) {
+        if !ir.freestanding && crate::stdlib::is_pool(&s.name) {
             // Shared has no mutable fields. A GC_LITERAL header keeps its
             // identity stable across heaps without allocating a wrapper.
             assert!(s.fields.is_empty());
             writeln!(ir.globals, "@csxx.pool.{0} = private constant %csxx.instance {{ %csxx.object zeroinitializer, ptr null, i64 {0}, [0 x i8] zeroinitializer }}", ordinal + 1).unwrap();
+        }
+        if !ir.freestanding && s.name == crate::stdlib::RANDOM {
+            assert_eq!(s.fields.len(), 4);
+            writeln!(
+                ir.globals,
+                "@csxx.pool.{0} = private constant {{ %csxx.object, ptr, i64, [32 x i8] }} {{ %csxx.object zeroinitializer, ptr null, i64 {0}, [32 x i8] zeroinitializer }}",
+                ordinal + 1
+            )
+            .unwrap();
         }
         ir.field_types.insert(
             s.name.clone(),
@@ -124,6 +296,21 @@ fn lower(
         } else {
             writeln!(ir.globals, "{}", struct_declaration(s)).unwrap();
         }
+    }
+    for &cctor in &program.cctors {
+        writeln!(
+            ir.globals,
+            "@csxx.cctor_done.{cctor} = internal global i1 false"
+        )
+        .unwrap();
+    }
+    for (id, item) in program.statics.iter().enumerate() {
+        writeln!(
+            ir.globals,
+            "@csxx.static.{id} = internal global {} zeroinitializer, align 16",
+            ty(&item.ty)
+        )
+        .unwrap();
     }
     ir.register_ffi(program);
     for (id, f) in program.functions.iter().enumerate() {
@@ -144,9 +331,17 @@ fn lower(
                 .push_str("declare i64 @csxx_read_u64le(ptr nocapture readonly, ptr nocapture readonly) readonly nounwind willreturn\n");
         }
     }
+    let reachable_fs = ir.freestanding.then(|| reachable_freestanding(program));
     for (id, f) in program.functions.iter().enumerate() {
+        if let Some(ref keep) = reachable_fs
+            && !keep.contains(&id)
+        {
+            continue;
+        }
         if !matches!(f.ffi, Some(crate::ast::FfiAttr::Import { .. })) && f.external.is_none() {
-            ir.local_tls = ir.inline && (single || ir.gc.worker_tls.get(id) == Some(&true));
+            ir.local_tls = !ir.freestanding
+                && ir.inline
+                && (single || ir.gc.worker_tls.get(id) == Some(&true));
             ir.bounds = program.array_bounds.get(id).cloned().unwrap_or_default();
             ir.function(id, f, debug);
         }
@@ -246,15 +441,25 @@ done:"
         }
         writeln!(target_header, "target triple = \"{}\"", spec.triple).unwrap();
     }
-    let declarations = if is_wasm {
-        std::borrow::Cow::Owned(library::DECLARATIONS.replace("thread_local ", ""))
+    let raw_decls = if ir.freestanding {
+        library::FREESTANDING_DECLARATIONS
     } else {
-        std::borrow::Cow::Borrowed(library::DECLARATIONS)
+        library::DECLARATIONS
+    };
+    let declarations = if is_wasm {
+        std::borrow::Cow::Owned(raw_decls.replace("thread_local ", ""))
+    } else {
+        std::borrow::Cow::Borrowed(raw_decls)
     };
     let main_attr = if is_wasm {
         " \"wasm-export-name\"=\"main\""
     } else {
         ""
+    };
+    let args_setup = if ir.freestanding {
+        ""
+    } else {
+        "\n  %args = call ptr @csxx_args(i32 %argc, ptr %argv)"
     };
     format!(
         r#"; CSharpX
@@ -263,8 +468,7 @@ source_filename = "CSharpX"
 {declarations}
 {}{}
 define i32 @main(i32 %argc, ptr %argv){main_attr} {{
-entry:{faults}
-  %args = call ptr @csxx_args(i32 %argc, ptr %argv)
+entry:{faults}{args_setup}
   {main}{check}
   ret i32 {status}
 }}
@@ -355,6 +559,7 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     bounds: crate::hir::bounds::Facts,
+    freestanding: bool,
     local_vectors: bool,
     task_layout: bool,
     has_pool: bool,
@@ -373,6 +578,9 @@ struct Emitter {
     coroutine: Option<coroutines::Coroutine>,
     has_coroutines: bool,
     trace_frames: bool,
+    current_fn: Option<usize>,
+    cctors: std::collections::HashSet<usize>,
+    static_cctors: Vec<Option<usize>>,
     current_method: Option<(String, String)>,
     current_line: usize,
     frames: HashMap<String, usize>,
@@ -381,6 +589,9 @@ struct Emitter {
     class_tags: HashMap<String, usize>,
     field_types: HashMap<String, Vec<Type>>,
     target_arch: ffi::TargetArch,
+    com_calls: Vec<crate::hir::ComCallSpec>,
+    structs_map: HashMap<String, crate::ast::Struct>,
+    guid_globals: HashMap<[u8; 16], String>,
     ffi_imports: HashMap<usize, ffi::FfiImport>,
     ffi_exports: HashMap<usize, ffi::FfiExport>,
     ffi_cstrings: usize,
@@ -421,6 +632,7 @@ impl Emitter {
 
     fn function(&mut self, id: usize, function: &Function, debug: bool) {
         self.next = 0;
+        self.current_fn = Some(id);
         self.current_method = function.source.as_ref().and_then(|(name, loc)| {
             let clean = name.strip_suffix(".#beforeAwait").unwrap_or(name);
             (!clean.starts_with('#')).then(|| (clean.to_owned(), loc.file.display().to_string()))
@@ -504,6 +716,16 @@ impl Emitter {
         self.begin_exceptions(function);
         self.init_roots(function.param_count);
         self.init_bounds(id, function);
+        if self.cctors.contains(&id) {
+            let done = self.value(format_args!("load i1, ptr @csxx.cctor_done.{id}"));
+            let skip = self.label("cctor.skip");
+            let run = self.label("cctor.run");
+            self.branch(&done, skip, run);
+            self.start(skip);
+            self.emit_return(None);
+            self.start(run);
+            self.line(format_args!("store i1 true, ptr @csxx.cctor_done.{id}"));
+        }
         self.stmt(&function.body);
         if self.open.is_some() {
             // Non-void fallthrough was rejected by the type checker. A loop
@@ -522,6 +744,7 @@ impl Emitter {
             self.stack_slots.clear();
         }
         self.code.push_str("}\n");
+        self.current_fn = None;
         self.current_method = None;
         self.current_line = 0;
     }
@@ -800,6 +1023,7 @@ impl Emitter {
                 ))
             }
             ExprKind::Load(_)
+            | ExprKind::Static(_)
             | ExprKind::Cell(..)
             | ExprKind::Index(..)
             | ExprKind::Deref(_)
@@ -981,6 +1205,12 @@ impl Emitter {
                     self.store_at(target, &new, &address);
                     return new;
                 }
+                if op.is_none() && matches!(target.kind, ExprKind::Static(_)) {
+                    let new = self.expr(value);
+                    let address = self.address(target);
+                    self.store_at(target, &new, &address);
+                    return new;
+                }
                 let address = self.address(target);
                 let (new, old) = if let Some(op) = op {
                     let old = self.load_at(target, &address);
@@ -1104,6 +1334,26 @@ impl Emitter {
     fn address(&mut self, target: &Expr) -> String {
         match &target.kind {
             ExprKind::Load(i) => format!("%slot{i}"),
+            ExprKind::Static(id) => {
+                if let Some(Some(cctor)) = self.static_cctors.get(*id).copied()
+                    && self.current_fn != Some(cctor)
+                {
+                    let saved = self.location;
+                    if self.location.is_none() && self.current_line > 0 {
+                        self.location = self.debug.location(self.current_line);
+                    }
+                    let done = self.value(format_args!("load i1, ptr @csxx.cctor_done.{cctor}"));
+                    let ready = self.label("cctor.ready");
+                    let init = self.label("cctor.init");
+                    self.branch(&done, ready, init);
+                    self.start(init);
+                    self.invoke(cctor, &Type::Void, None, vec![]);
+                    self.jump(ready);
+                    self.start(ready);
+                    self.location = saved;
+                }
+                format!("@csxx.static.{id}")
+            }
             ExprKind::Deref(ptr) => self.expr(ptr),
             ExprKind::Field(obj, field) => {
                 let base = self.address(obj);

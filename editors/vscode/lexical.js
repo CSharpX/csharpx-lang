@@ -15,7 +15,7 @@ const declarations = new RegExp(
     '(?<![.@\\p{L}\\p{N}_])var\\s*\\(\\s*(' + identifier + '(?:\\s*,\\s*' + identifier +
     ')+)\\s*\\)\\s*(=(?![=>])|in\\b)|' +
     '(?<![.@\\p{L}\\p{N}_])((?:(?:public|internal|private|protected|static|extern|unsafe|' +
-    'abstract|virtual|override|sealed|async|ref|out|params|required|readonly)\\s+)*)' +
+    'abstract|virtual|override|sealed|async|const|in|ref|out|params|required|readonly)\\s+)*)' +
     '(?:record\\s+(?:(?:class|struct)\\s+)?(' + identifier + ')(?:\\s*' + generic + ')?\\s*\\(' + recordFields + '\\)?|' +
     '(' + typeName + '(?:\\s*\\[\\s*,?\\s*\\]|\\*|\\s*\\?)?)\\s+(' + identifier + ')(' + generic +
     ')?\\s*(?=[=(;,){:\\[]|\\bin\\b)|(' + identifier + ')\\s*(?=\\())|' +
@@ -24,7 +24,7 @@ const declarations = new RegExp(
 const enumMember = new RegExp(String.raw`(?:^|,)\s*(${identifier})`, 'gu');
 const positional = new RegExp(String.raw`^\s*(${typeName})(\s*\?)?(\s*\[\s*\](?:\s*\?)?)?\s+(${identifier})\s*$`, 'u');
 const typeParameter = new RegExp('^' + identifier + '$', 'u');
-const scalar = /^(?:bool|byte|int|uint|long|ulong|float|double|string)$/;
+const scalar = /^(?:bool|char|sbyte|byte|short|ushort|int|uint|long|ulong|float|double|decimal|nint|nuint|string)$/;
 const creation = new RegExp('^=\\s*new\\b\\s*(' + typeName + ')?\\s*(\\[)?', 'u');
 const implicitElement = new RegExp('^\\[\\s*\\]\\s*\\{\\s*(?:(' + identifier + ')\\s*(?=[,}]|with\\s*\\{)|' +
     'new\\s+(' + typeName + ')\\s*(?=[({]))', 'u');
@@ -37,13 +37,13 @@ function arraySeed(text) {
 }
 
 const reserved = new Set(('using namespace new stackalloc return if else for foreach while in break continue ref out checked unchecked ' +
-    'try catch finally throw await switch case default do is delegate from where select group by orderby ascending descending let join on equals into').split(' '));
+    'try catch finally throw await switch case default do is as typeof delegate from where select group by orderby ascending descending let join on equals into').split(' '));
 
 // Keep a quote as the receiver token for a string. Inside an interpolation,
 // expose only the expression containing the cursor. Other holes and escaped
 // braces must not change the scope stack or the active call's argument count.
 function maskSource(source, offset = -1, allowLiteral = false) {
-    const token = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
+    const token = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|\$+"""+|"""+|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
     const code = source.split('');
     let inside = false;
     function hide(start, end, closed, comment = false) {
@@ -52,6 +52,52 @@ function maskSource(source, offset = -1, allowLiteral = false) {
         }
         code.fill(' ', start, end);
         if (!comment) code[start] = '"';
+    }
+    function rawString(start, prefix, depth) {
+        let dollars = 0;
+        while (prefix[dollars] === '$') dollars++;
+        const quotes = prefix.length - dollars;
+        const closePat = '"'.repeat(quotes);
+        let i = start + prefix.length, closed = false, hasHoles = false, active;
+        while (i < source.length) {
+            if (source.startsWith(closePat, i)) {
+                let q = quotes;
+                while (source[i + q] === '"') q++;
+                if (q === quotes) {
+                    i += quotes;
+                    closed = true;
+                    break;
+                }
+                i += q;
+                continue;
+            }
+            if (dollars > 0 && source[i] === '{') {
+                let b = 0;
+                while (source[i + b] === '{') b++;
+                if (b >= dollars && b < 2 * dollars) {
+                    const extra = b - dollars;
+                    const openBrace = i + extra;
+                    hasHoles = true;
+                    const end = block(openBrace + dollars, depth + 1, dollars);
+                    if (offset > openBrace + dollars - 1 && offset <= end) {
+                        active = [openBrace + dollars, end];
+                    }
+                    i = end + dollars;
+                    continue;
+                }
+                i += b;
+                continue;
+            }
+            i++;
+        }
+        if (active) {
+            code.fill(' ', start, active[0]);
+            code.fill(' ', active[1], Math.min(i, source.length));
+        } else {
+            hide(start, Math.min(i, source.length), closed);
+            if (hasHoles) code[start] = '$';
+        }
+        return Math.min(i, source.length);
     }
     function interpolation(start, prefix, depth) {
         const verbatim = prefix.includes('@');
@@ -67,7 +113,7 @@ function maskSource(source, offset = -1, allowLiteral = false) {
             if (c === '"') { i++; closed = true; break; }
             if (c === '{') {
                 hasHoles = true;
-                const end = block(i + 1, depth + 1);
+                const end = block(i + 1, depth + 1, 1);
                 if (offset > i && offset <= end) active = [i + 1, end];
                 i = end;
             }
@@ -84,7 +130,7 @@ function maskSource(source, offset = -1, allowLiteral = false) {
         }
         return i;
     }
-    function block(start, depth) {
+    function block(start, depth, closeBraces = 1) {
         if (depth > 128) return source.length;
         let braces = 0, match;
         token.lastIndex = start;
@@ -92,8 +138,18 @@ function maskSource(source, offset = -1, allowLiteral = false) {
             const text = match[0];
             if (text === '{') braces++;
             else if (text === '}') {
-                if (depth && !braces) return match.index;
-                braces--;
+                if (depth && !braces) {
+                    if (closeBraces > 1) {
+                        let run = 1;
+                        while (source[match.index + run] === '}' && run < closeBraces) run++;
+                        if (run === closeBraces) return match.index;
+                    } else {
+                        return match.index;
+                    }
+                }
+                if (braces > 0) braces--;
+            } else if (text.includes('"""')) {
+                token.lastIndex = rawString(match.index, text, depth);
             } else if (text.startsWith('$') || text.startsWith('@$')) {
                 token.lastIndex = interpolation(match.index, text, depth);
             } else {
@@ -105,7 +161,7 @@ function maskSource(source, offset = -1, allowLiteral = false) {
         }
         return source.length;
     }
-    block(0, 0);
+    block(0, 0, 1);
     return inside ? null : code.join('');
 }
 
@@ -339,8 +395,20 @@ function scan(source, offset, allowLiteral = false) {
                 const list = /^[^{};]*/u.exec(code.slice(next + 1))[0];
                 symbol.interfaces = list.match(new RegExp(typeName, 'gu')) || [];
             }
+            const attrStart = Math.max(
+                code.lastIndexOf(';', match.index - 1),
+                code.lastIndexOf('{', match.index - 1),
+                code.lastIndexOf('}', match.index - 1)
+            ) + 1;
+            const attrs = code.slice(attrStart, match.index);
+            const comImport = (type === 'interface' || type === 'class') &&
+                /\[\s*(?:[\w.]+\.)?ComImport(?:Attribute)?(?:\s*\(\s*\))?\s*[,\]]/.test(attrs);
+            const coClass = type === 'interface' && comImport
+                ? /\bCoClass(?:Attribute)?\s*\(\s*typeof\s*\(\s*(@?[\p{L}_][\p{L}\p{N}_.]*)\s*\)\s*\)/u.exec(attrs)?.[1]
+                : undefined;
             rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers),
-                abstract: /\babstract\b/.test(modifiers), sealed: /\bsealed\b/.test(modifiers) });
+                abstract: /\babstract\b/.test(modifiers), sealed: /\bsealed\b/.test(modifiers),
+                ...(comImport ? { comImport: true } : {}), ...(coClass ? { coClass } : {}) });
         } else if (!owner && depth === 0 && !scope.namespace && !method && !constructor && code[next] === '(') {
             symbol.owner = '';
             symbol.instance = false;
@@ -351,7 +419,8 @@ function scan(source, offset, allowLiteral = false) {
             rows.push(method);
         } else if (owner?.depth === depth && !method) {
             symbol.owner = owner.name;
-            symbol.instance = !/\bstatic\b/.test(modifiers);
+            symbol.instance = !/\b(?:static|const)\b/.test(modifiers);
+            if (/\bconst\b/.test(modifiers)) symbol.const = true;
             symbol.access = owner.kind === 'interface' ? 'public'
                 : /\b(public|internal|private|protected)\b/.exec(modifiers)?.[0] || 'private';
             if (code[next] === '(') {
@@ -374,7 +443,8 @@ function scan(source, offset, allowLiteral = false) {
             } else {
                 symbol.kind = code[next] === '{' ? 'property' : 'field';
                 if (/\brequired\b/.test(modifiers)) symbol.required = true;
-                if (symbol.kind === 'field' && /\breadonly\b/.test(modifiers)) symbol.setter = 'constructor';
+                if (symbol.kind === 'field' && symbol.const) symbol.setter = 'readonly';
+                else if (symbol.kind === 'field' && /\breadonly\b/.test(modifiers)) symbol.setter = 'constructor';
                 if (symbol.kind === 'property') {
                     // An incomplete edit can leave only a setter. The compiler
                     // accepts auto-properties with an unrestricted get accessor.
@@ -384,23 +454,19 @@ function scan(source, offset, allowLiteral = false) {
                     symbol.setter = setter === 'set' ? 'public' : setter;
                 }
                 rows.push(symbol);
-                if (owner.record && symbol.kind === 'field') {
+                if (symbol.kind === 'field') {
                     followingFields(rows, symbol, code, next);
-                    continue;
-                }
-                const following = /,\s*(@?[\p{L}_][\p{L}\p{N}_]*)/uy;
-                following.lastIndex = next;
-                let field;
-                while ((field = following.exec(code))) {
-                    rows.push({ ...symbol, name: field[1], offset: following.lastIndex - field[1].length });
                 }
             }
         } else {
             // Neither 'item with { ... }' nor 'item is { ... }' declares a local.
             if ((name === 'with' || name === 'is') && code[next] === '{') continue;
             const parameter = method && (owner ? owner.depth === depth : depth === 0);
-            const mode = /\b(ref|out|params)\b/.exec(modifiers)?.[0];
-            if (parameter) method.params.push({ type: mode ? mode + ' ' + type : type, name });
+            const mode = /\b(in|ref|out|params)\b/.exec(modifiers)?.[0];
+            if (parameter) {
+                const optional = code[next] === '=';
+                method.params.push({ type: mode ? mode + ' ' + type : type, name, ...(optional ? { optional: true } : {}) });
+            }
             if (!parameter && mode === 'out' && name === '_') continue;
             if (start > offset) continue;
             const iteration = code.startsWith('in', next);

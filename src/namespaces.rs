@@ -58,6 +58,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Collections.Concurrent".to_owned(),
         "System.Runtime".to_owned(),
         "System.Runtime.InteropServices".to_owned(),
+        "System.Numerics".to_owned(),
     ]);
     for file in units.iter_mut() {
         ensure!(
@@ -109,7 +110,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         for import in &mut file.imports {
             if matches!(
                 import.path.as_str(),
-                "System" | "System.IO" | "System.Runtime.InteropServices"
+                "System" | "System.IO" | "System.Buffers" | "System.Runtime.InteropServices"
             ) {
                 continue;
             }
@@ -128,7 +129,14 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             }
             import.path = path;
         }
-        resolve_file(file, &mut required, &types, &value_types, &enums)?;
+        resolve_file(
+            file,
+            &mut required,
+            &types,
+            &value_types,
+            &enums,
+            &namespaces,
+        )?;
     }
     let first_builtin = units.len();
     stdlib::append(units, &required)?;
@@ -141,6 +149,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &builtin_types,
             &builtin_values,
             &HashMap::new(),
+            &namespaces,
         )?;
     }
     crate::functional::builtin_types(units, &required);
@@ -157,8 +166,11 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
         }
         E::Capture(_, _, inner)
         | E::Cast(_, inner)
+        | E::As(inner, _)
         | E::Position(inner, ..)
         | E::ByRef(inner, _)
+        | E::InRef(inner)
+        | E::Throw(inner)
         | E::Group(inner)
         | E::Unary(_, inner)
         | E::Increment(inner, ..)
@@ -230,12 +242,30 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
                 collect_top_locals_expr(a, out);
             }
         }
+        E::Sequence(items) => {
+            for item in items {
+                collect_top_locals_expr(item, out);
+            }
+        }
         E::NewInstance(_, args, fields) => {
             for a in args {
                 collect_top_locals_expr(a, out);
             }
             for (_, v) in fields {
                 collect_top_locals_expr(v, out);
+            }
+        }
+        E::TargetNew(args, fields, inits) => {
+            for a in args {
+                collect_top_locals_expr(a, out);
+            }
+            for (_, v) in fields {
+                collect_top_locals_expr(v, out);
+            }
+            if let Some(elements) = inits {
+                for a in elements.entries.iter().flatten() {
+                    collect_top_locals_expr(a, out);
+                }
             }
         }
         _ => {}
@@ -248,6 +278,9 @@ fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
             S::Block(inner) => collect_top_locals(inner, out),
             S::Local(_, name, val) | S::Using(_, name, val, _) => {
                 out.insert(name.clone());
+                collect_top_locals_expr(val, out);
+            }
+            S::Const(_, _, val) => {
                 collect_top_locals_expr(val, out);
             }
             S::Uninitialized(_, name) => {
@@ -311,10 +344,38 @@ fn resolve_file(
     types: &HashSet<String>,
     value_types: &HashSet<String>,
     enums: &HashMap<String, Type>,
+    namespaces: &HashSet<String>,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
     if !file.top_level.is_empty() {
         collect_top_locals(&file.top_level, &mut top_locals);
+        let top_consts: Vec<ast::ClassField> = file
+            .top_level
+            .iter()
+            .filter_map(|s| match &s.kind {
+                S::Const(ty, name, val) => Some(ast::ClassField {
+                    loc: s.loc.clone(),
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    access: ast::Access::Private,
+                    property: false,
+                    required: false,
+                    is_static: true,
+                    is_const: true,
+                    const_value: Some(val.clone()),
+                    setter: ast::Setter::Constructor,
+                }),
+                _ => None,
+            })
+            .collect();
+        if !top_consts.is_empty()
+            && let Some(top_class) = file
+                .classes
+                .iter_mut()
+                .find(|c| c.name == ast::TOP_LEVEL_CLASS)
+        {
+            top_class.fields.extend(top_consts);
+        }
     }
     let top_methods: HashSet<String> = file
         .classes
@@ -327,6 +388,7 @@ fn resolve_file(
         types,
         value_types,
         enums,
+        namespaces,
         namespace: &file.namespace,
         imports: &file.imports,
         parameters: &[],
@@ -398,6 +460,20 @@ fn resolve_file(
                 )
                 .chain(inherited_struct_fields),
         ));
+        for field in &mut class.fields {
+            if let Some(val) = &mut field.const_value {
+                resolver.expr(val)?;
+            }
+        }
+        if let Some(com) = &mut class.com_import {
+            resolver.required.insert(stdlib::COM_EXCEPTION.into());
+            resolver
+                .required
+                .insert(stdlib::INVALID_CAST_EXCEPTION.into());
+            if let Some(cc) = &mut com.coclass {
+                resolver.ty(&class.loc, cc)?;
+            }
+        }
         for method in &mut class.methods {
             resolver.method_params = &method.type_params;
             resolver.struct_params.clone_from(&class_struct_params);
@@ -416,6 +492,9 @@ fn resolve_file(
             resolver.ty(&method.loc, &mut method.ret)?;
             for (loc, ty, _) in &mut method.params {
                 resolver.ty(loc, ty)?;
+            }
+            for e in method.param_defaults.iter_mut().flatten() {
+                resolver.expr(e)?;
             }
             resolver
                 .values
@@ -462,6 +541,7 @@ struct Resolver<'a> {
     types: &'a HashSet<String>,
     value_types: &'a HashSet<String>,
     enums: &'a HashMap<String, Type>,
+    namespaces: &'a HashSet<String>,
     namespace: &'a str,
     imports: &'a [Import],
     parameters: &'a [String],
@@ -496,14 +576,8 @@ impl Resolver<'_> {
     }
 
     fn enum_type(&self, name: &str) -> Result<Option<&Type>> {
-        if name == stdlib::FILE_MODE {
-            return stdlib::file_mode().map(Some);
-        }
-        if name == stdlib::REGEX_OPTIONS {
-            return stdlib::regex_options().map(Some);
-        }
-        if name == stdlib::WEBSOCKET_MESSAGE_TYPE {
-            return stdlib::websocket_message_type().map(Some);
+        if let Some(ty) = stdlib::builtin_enum(name)? {
+            return Ok(Some(ty));
         }
         Ok(self.enums.get(name))
     }
@@ -589,6 +663,19 @@ impl Resolver<'_> {
                     };
                     // Preserve open parameters until ordinary method specialization.
                     // Every concrete instantiation is checked before code generation.
+                    return self.ty(loc, element);
+                }
+                if name == stdlib::NATIVE_BUFFER {
+                    let Type::Generic(_, args) = ty else {
+                        bail!(
+                            "{loc}: error CSXX2028: NativeBuffer<T> requires one scalar element type"
+                        );
+                    };
+                    let [element] = args.as_mut_slice() else {
+                        bail!(
+                            "{loc}: error CSXX2028: NativeBuffer<T> requires one scalar element type"
+                        );
+                    };
                     return self.ty(loc, element);
                 }
                 let closed = match name.as_str() {
@@ -701,9 +788,10 @@ impl Resolver<'_> {
 
     fn local(stmt: &Stmt) -> Option<String> {
         match &stmt.kind {
-            S::Local(_, name, _) | S::Using(_, name, _, _) | S::Uninitialized(_, name) => {
-                Some(name.clone())
-            }
+            S::Local(_, name, _)
+            | S::Const(_, name, _)
+            | S::Using(_, name, _, _)
+            | S::Uninitialized(_, name) => Some(name.clone()),
             _ => None,
         }
     }
@@ -718,6 +806,10 @@ impl Resolver<'_> {
         match &mut stmt.kind {
             S::Block(body) => self.block(body)?,
             S::Uninitialized(ty, _) => self.ty(&stmt.loc, ty)?,
+            S::Const(ty, _, value) => {
+                self.ty(&stmt.loc, ty)?;
+                self.expr(value)?;
+            }
             S::Throw(value) => {
                 self.required.insert(stdlib::EXCEPTION.into());
                 if let Some(value) = value {
@@ -772,10 +864,24 @@ impl Resolver<'_> {
                 }
             }
             S::For(init, test, step, body) => {
-                self.values
-                    .push(ValueScope::new(init.as_deref().and_then(Self::local)));
+                let init_locals: Vec<String> = match init.as_deref() {
+                    Some(Stmt {
+                        kind: S::Block(items),
+                        ..
+                    }) => items.iter().filter_map(Self::local).collect(),
+                    Some(s) => Self::local(s).into_iter().collect(),
+                    None => vec![],
+                };
+                self.values.push(ValueScope::new(init_locals));
                 if let Some(s) = init {
-                    self.stmt(s)?;
+                    match &mut s.kind {
+                        S::Block(items) => {
+                            for item in items {
+                                self.stmt(item)?;
+                            }
+                        }
+                        _ => self.stmt(s)?,
+                    }
                 }
                 for e in test.iter_mut().chain(step.iter_mut()) {
                     self.expr(e)?;
@@ -810,6 +916,7 @@ impl Resolver<'_> {
         let args = match (ty.as_str(), name) {
             (stdlib::HTTP_METHOD, "Get" | "Post" | "Put" | "Delete") => vec![Expr {
                 loc: loc.clone(),
+                label: None,
                 qualifier: None,
                 kind: E::String(name.to_ascii_uppercase()),
             }],
@@ -825,6 +932,15 @@ impl Resolver<'_> {
             if matches!(owner, "decimal" | "Decimal") {
                 return Ok(E::decimal_bound(member));
             }
+            if owner == "float" {
+                return Ok(E::float_bound(true, member));
+            }
+            if owner == "double" {
+                return Ok(E::float_bound(false, member));
+            }
+            if owner == "string" && member == "Empty" {
+                return Ok(Some(E::String(String::new())));
+            }
             if let Some(ty) = Type::integer_alias(owner) {
                 return Ok(E::integer_bound(ty, member));
             }
@@ -836,6 +952,16 @@ impl Resolver<'_> {
         {
             return Ok(None);
         }
+        if (owner == "System.Math"
+            || (owner == "Math"
+                && (self.namespace == "System"
+                    || self.namespace.starts_with("System.")
+                    || self.imports.iter().any(|i| i.path == "System"))
+                && self.lookup(loc, owner)?.is_none()))
+            && let Some(c) = E::math_constant(member)
+        {
+            return Ok(Some(c));
+        }
         let Some(name) = self.lookup(loc, owner)? else {
             return Ok(None);
         };
@@ -844,6 +970,15 @@ impl Resolver<'_> {
         }
         if name == "System.Decimal" {
             return Ok(E::decimal_bound(member));
+        }
+        if name == "System.Single" {
+            return Ok(E::float_bound(true, member));
+        }
+        if name == "System.Double" {
+            return Ok(E::float_bound(false, member));
+        }
+        if name == "System.String" && member == "Empty" {
+            return Ok(Some(E::String(String::new())));
         }
         if let Some(ty) = Type::integer_alias(&name) {
             return Ok(E::integer_bound(ty, member));
@@ -897,8 +1032,11 @@ impl Resolver<'_> {
                 self.values.pop();
             }
             E::ScalarConstant(..) => {}
-            E::Cast(ty, value) => {
+            E::Cast(ty, value) | E::As(value, ty) => {
                 self.ty(loc, ty)?;
+                if matches!(ty, Type::Struct(_) | Type::Class(_)) {
+                    self.required.insert(stdlib::INVALID_CAST_EXCEPTION.into());
+                }
                 self.expr(value)?;
             }
             E::Default(ty) => {
@@ -972,6 +1110,37 @@ impl Resolver<'_> {
                 self.expr(rhs)?;
             }
             E::Present(ty, value) => {
+                if let Some(Type::Struct(id)) = ty.as_ref()
+                    && !id.contains('.')
+                    && !self
+                        .parameters
+                        .iter()
+                        .chain(self.method_params)
+                        .any(|p| p == id)
+                    && (self.values.iter().any(|s| s.names.contains(id))
+                        || self.lookup(loc, id)?.is_none())
+                {
+                    let name = id.clone();
+                    let mut subject = std::mem::replace(
+                        value.as_mut(),
+                        Expr {
+                            loc: loc.clone(),
+                            label: None,
+                            qualifier: None,
+                            kind: E::Null,
+                        },
+                    );
+                    self.expr(&mut subject)?;
+                    let mut rhs = Expr {
+                        loc: loc.clone(),
+                        label: None,
+                        qualifier: None,
+                        kind: E::Name(name),
+                    };
+                    self.expr(&mut rhs)?;
+                    e.kind = E::Pattern("==".into(), Box::new(subject), Box::new(rhs));
+                    return Ok(());
+                }
                 if let Some(ty) = ty {
                     self.ty(loc, ty)?;
                 }
@@ -988,22 +1157,37 @@ impl Resolver<'_> {
             }
             E::Position(inner, ..)
             | E::ByRef(inner, _)
+            | E::InRef(inner)
             | E::Group(inner)
             | E::Unary(_, inner)
             | E::Increment(inner, ..) => self.expr(inner)?,
+            E::Throw(inner) => {
+                self.required.insert(stdlib::EXCEPTION.into());
+                self.expr(inner)?;
+            }
             E::Member(owner, member) => {
                 if (!self.enums.is_empty()
                     || matches!(
                         member.as_str(),
-                        "MinValue" | "MaxValue" | "Frequency" | "Zero" | "One" | "MinusOne"
+                        "MinValue"
+                            | "MaxValue"
+                            | "Frequency"
+                            | "Zero"
+                            | "One"
+                            | "MinusOne"
+                            | "Empty"
+                            | "NaN"
+                            | "PositiveInfinity"
+                            | "NegativeInfinity"
+                            | "Epsilon"
+                            | "PI"
+                            | "E"
+                            | "Tau"
                     )
                     || matches!(
                         &owner.kind,
                         E::Name(n) | E::Member(_, n)
-                            if matches!(
-                                n.as_str(),
-                                "FileMode" | "RegexOptions" | "WebSocketMessageType"
-                            )
+                            if stdlib::is_builtin_enum_short_name(n.as_str())
                     ))
                     && let Some(ty) = path(owner)
                     && let Some(value) = self.scalar_constant(loc, &ty, member)?
@@ -1079,7 +1263,13 @@ impl Resolver<'_> {
                     self.expr(v)?;
                 }
             }
-            E::TypeName(ty) => self.ty(loc, ty)?,
+            E::TypeName(ty) | E::SizeOf(ty) => self.ty(loc, ty)?,
+            E::Sequence(items) => {
+                for item in items {
+                    self.expr(item)?;
+                }
+            }
+            E::NameOf(target, _) => self.resolve_nameof(target)?,
             E::GenericInvoke(base, method, parameters, args) => {
                 if self.imports.iter().any(|i| i.path == "System.Linq")
                     && crate::functional::is_linq_method(method)
@@ -1129,6 +1319,19 @@ impl Resolver<'_> {
                     self.expr(v)?;
                 }
             }
+            E::TargetNew(args, fields, inits) => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                for (_, v) in fields {
+                    self.expr(v)?;
+                }
+                if let Some(elements) = inits {
+                    for arg in elements.entries.iter_mut().flatten() {
+                        self.expr(arg)?;
+                    }
+                }
+            }
             E::Call(name, args) | E::GenericCall(name, _, args) => {
                 if name == "System.Linq.Enumerable.Pair"
                     && self.imports.iter().any(|i| i.path == "System.Linq")
@@ -1142,6 +1345,7 @@ impl Resolver<'_> {
                             loc,
                             &Expr {
                                 loc: loc.clone(),
+                                label: None,
                                 qualifier: None,
                                 kind: E::Name(ty.into()),
                             },
@@ -1154,6 +1358,7 @@ impl Resolver<'_> {
                         let receiver = Expr {
                             kind,
                             loc: loc.clone(),
+                            label: None,
                             qualifier: None,
                         };
                         e.kind = E::Invoke(Box::new(receiver), method.into(), std::mem::take(args));
@@ -1163,16 +1368,23 @@ impl Resolver<'_> {
                         && (!self.enums.is_empty()
                             || matches!(
                                 member,
-                                "MinValue" | "MaxValue" | "Frequency" | "Zero" | "One" | "MinusOne"
+                                "MinValue"
+                                    | "MaxValue"
+                                    | "Frequency"
+                                    | "Zero"
+                                    | "One"
+                                    | "MinusOne"
+                                    | "Empty"
+                                    | "NaN"
+                                    | "PositiveInfinity"
+                                    | "NegativeInfinity"
+                                    | "Epsilon"
+                                    | "PI"
+                                    | "E"
+                                    | "Tau"
                             )
-                            || matches!(
-                                ty,
-                                "FileMode"
-                                    | stdlib::FILE_MODE
-                                    | "RegexOptions"
-                                    | stdlib::REGEX_OPTIONS
-                                    | "WebSocketMessageType"
-                                    | stdlib::WEBSOCKET_MESSAGE_TYPE
+                            || stdlib::is_builtin_enum_short_name(
+                                ty.rsplit('.').next().unwrap_or(ty),
                             ))
                         && let Some(kind) = self.scalar_constant(loc, ty, member)?
                     {
@@ -1186,6 +1398,7 @@ impl Resolver<'_> {
                         let receiver = Expr {
                             kind,
                             loc: loc.clone(),
+                            label: None,
                             qualifier: None,
                         };
                         e.kind = E::Invoke(Box::new(receiver), method.into(), std::mem::take(args));
@@ -1236,12 +1449,14 @@ impl Resolver<'_> {
                     } {
                         let mut receiver = Expr {
                             loc: loc.clone(),
+                            label: None,
                             qualifier: None,
                             kind: E::TypeName(Type::Struct(resolved)),
                         };
                         for prop in rest.split('.') {
                             receiver = Expr {
                                 loc: loc.clone(),
+                                label: None,
                                 qualifier: None,
                                 kind: E::Member(Box::new(receiver), prop.into()),
                             };
@@ -1263,7 +1478,9 @@ impl Resolver<'_> {
                             e.kind = E::Invoke(Box::new(receiver), method, taken_args);
                         }
                         return Ok(());
-                    } else if let Some(q) = self.span_extension(method) {
+                    } else if owner != "Intrinsic"
+                        && let Some(q) = self.span_extension(method)
+                    {
                         e.qualifier = Some(q);
                     }
                 }
@@ -1358,6 +1575,87 @@ impl Resolver<'_> {
             | E::Null
             | E::Bool(_)
             | E::String(_) => {}
+        }
+        Ok(())
+    }
+
+    fn known_namespace(&self, cand: &str) -> bool {
+        if cand == "System" || self.namespaces.contains(cand) {
+            return true;
+        }
+        ancestors(self.namespace)
+            .filter(|s| !s.is_empty())
+            .any(|scope| self.namespaces.contains(&qualify(scope, cand)))
+    }
+
+    fn resolve_nameof(&mut self, target: &mut Expr) -> Result<()> {
+        let loc = target.loc.clone();
+        let cand = path(target);
+        match &mut target.kind {
+            E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
+                if let Some(resolved) = self.lookup(&loc, name)? {
+                    if resolved.starts_with("System.") {
+                        self.required.insert(resolved.clone());
+                    }
+                    *name = resolved;
+                }
+                return Ok(());
+            }
+            E::TypeName(ty) => return self.ty(&loc, ty),
+            E::Name(id) => {
+                if !self.values.iter().any(|scope| scope.names.contains(id))
+                    && !self
+                        .parameters
+                        .iter()
+                        .chain(self.method_params)
+                        .any(|p| p == id)
+                {
+                    if let Some(resolved) = self.lookup(&loc, id)? {
+                        if resolved.starts_with("System.") {
+                            self.required.insert(resolved.clone());
+                        }
+                        let ty = if let Some(scalar) = Type::scalar_alias(&resolved) {
+                            scalar
+                        } else if let Some(def) = self.enum_type(&resolved)? {
+                            def.clone()
+                        } else {
+                            Type::Struct(resolved)
+                        };
+                        target.kind = E::TypeName(ty);
+                    } else if self.known_namespace(id) {
+                        target.qualifier = Some(Qualifier::Predefined);
+                    }
+                }
+                return Ok(());
+            }
+            E::Member(base, _) => {
+                if let Some(cand) = cand {
+                    let first = cand.split('.').next().unwrap();
+                    if !self.values.iter().any(|scope| scope.names.contains(first)) {
+                        if let Some(resolved) = self.lookup(&loc, &cand)? {
+                            if resolved.starts_with("System.") {
+                                self.required.insert(resolved.clone());
+                            }
+                            let ty = if let Some(scalar) = Type::scalar_alias(&resolved) {
+                                scalar
+                            } else if let Some(def) = self.enum_type(&resolved)? {
+                                def.clone()
+                            } else {
+                                Type::Struct(resolved)
+                            };
+                            target.kind = E::TypeName(ty);
+                            return Ok(());
+                        }
+                        if self.known_namespace(&cand) {
+                            target.qualifier = Some(Qualifier::Predefined);
+                            return Ok(());
+                        }
+                    }
+                }
+                self.resolve_nameof(base)?;
+            }
+            E::This | E::Base => {}
+            _ => {}
         }
         Ok(())
     }

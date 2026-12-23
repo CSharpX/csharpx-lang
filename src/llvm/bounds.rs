@@ -89,6 +89,16 @@ impl Emitter {
         let E::Index(array, index) = &target.kind else {
             unreachable!()
         };
+        if array.ty.native_buffer() {
+            let struct_ty = ty(&array.ty);
+            let handle = self.value(format_args!("extractvalue {struct_ty} {base}, 0"));
+            let generation = self.value(format_args!("extractvalue {struct_ty} {base}, 1"));
+            let ptr = self.value(format_args!(
+                "call ptr @csxx_native_buf_slot(i64 {handle}, i64 {generation}, i32 {ix})"
+            ));
+            self.checked_pointer(&ptr);
+            return ptr;
+        }
         let Some(slot) = self.bounds.vector(array) else {
             if self.local_vectors
                 && matches!(array.kind, E::ObjectField(..))

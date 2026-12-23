@@ -7,9 +7,17 @@ using System.Threading.Tasks;
 public static class File
 {
     public static string ReadAllText(string path);
+    public static string[] ReadAllLines(string path);
     public static void WriteAllText(string path, string contents);
+    public static void WriteAllLines(string path, string[] contents);
     public static void AppendAllText(string path, string contents);
+    public static void AppendAllLines(string path, string[] contents);
     public static bool Exists(string path);
+    public static void Delete(string path);
+    public static void Copy(string sourceFileName, string destFileName);
+    public static void Copy(string sourceFileName, string destFileName, bool overwrite);
+    public static void Move(string sourceFileName, string destFileName);
+    public static void Move(string sourceFileName, string destFileName, bool overwrite);
     public static byte[] ReadAllBytes(string path);
     public static void WriteAllBytes(string path, byte[] contents);
     public static FileStream Open(string path, FileMode mode);
@@ -33,6 +41,57 @@ public static class File
     public static Task<byte[]> ReadAllBytesAsync(string path, CancellationToken cancellationToken);
     public static Task WriteAllBytesAsync(string path, byte[] contents);
     public static Task WriteAllBytesAsync(string path, byte[] contents, CancellationToken cancellationToken);
+}
+
+public static class Path
+{
+    public static char DirectorySeparatorChar { get; }
+    public static char AltDirectorySeparatorChar { get; }
+    public static char PathSeparator { get; }
+    public static char VolumeSeparatorChar { get; }
+    public static bool IsPathRooted(string? path);
+    public static string Combine(string path1, string path2);
+    public static string Combine(string path1, string path2, string path3);
+    public static string Combine(string path1, string path2, string path3, string path4);
+    public static string Combine(params string[] paths);
+    public static string Join(string? path1, string? path2);
+    public static string Join(string? path1, string? path2, string? path3);
+    public static string? GetFileName(string? path);
+    public static string? GetFileNameWithoutExtension(string? path);
+    public static string? GetExtension(string? path);
+    public static bool HasExtension(string? path);
+    public static string? ChangeExtension(string? path, string? extension);
+    public static string? GetDirectoryName(string? path);
+    public static string GetFullPath(string path);
+    public static string GetTempPath();
+    public static string GetRandomFileName();
+    public static string GetTempFileName();
+}
+
+public sealed class DirectoryInfo
+{
+    internal DirectoryInfo(string fullPath);
+    public string FullName { get; }
+    public string Name { get; }
+    public bool Exists { get; }
+    public string ToString();
+}
+
+public static class Directory
+{
+    public static bool Exists(string? path);
+    public static DirectoryInfo CreateDirectory(string path);
+    public static void Delete(string path);
+    public static void Delete(string path, bool recursive);
+    public static string GetCurrentDirectory();
+    public static void SetCurrentDirectory(string path);
+    public static void Move(string sourceDirName, string destDirName);
+    public static string[] GetFiles(string path);
+    public static string[] GetFiles(string path, string searchPattern);
+    public static string[] GetDirectories(string path);
+    public static string[] GetDirectories(string path, string searchPattern);
+    public static string[] GetFileSystemEntries(string path);
+    public static string[] GetFileSystemEntries(string path, string searchPattern);
 }
 
 public enum FileMode

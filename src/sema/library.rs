@@ -3,6 +3,94 @@ use super::*;
 use crate::hir::Builtin as B;
 
 impl Checker<'_> {
+    pub(super) fn new_string(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
+        overloads::validate_named_call_site(args)?;
+        match args.len() {
+            1 => {
+                let char_arr = Type::Array(Box::new(Char));
+                let (ordered, prefix) =
+                    self.evaluate_fixed_args("string", args, &[("value", char_arr)])?;
+                let call = Expr {
+                    ty: Type::String,
+                    kind: E::Builtin(B::StringFromChars, ordered),
+                };
+                Ok(Self::with_prefix(prefix, call))
+            }
+            2 => {
+                let (ordered, prefix) =
+                    self.evaluate_fixed_args("string", args, &[("c", Char), ("count", Int)])?;
+                let call = Expr {
+                    ty: Type::String,
+                    kind: E::Builtin(B::StringRepeatChar, ordered),
+                };
+                Ok(Self::with_prefix(prefix, call))
+            }
+            3 => {
+                let char_arr = Type::Array(Box::new(Char));
+                let (ordered, prefix) = self.evaluate_fixed_args(
+                    "string",
+                    args,
+                    &[("value", char_arr), ("startIndex", Int), ("length", Int)],
+                )?;
+                let call = Expr {
+                    ty: Type::String,
+                    kind: E::Builtin(B::StringFromCharSlice, ordered),
+                };
+                Ok(Self::with_prefix(prefix, call))
+            }
+            _ => bail!(
+                "{loc}: error CSXX2008: 'new string' expects (char, int), (char[]), or (char[], int, int)"
+            ),
+        }
+    }
+
+    fn coerce_char_or_string(&mut self, loc: &Loc, e: Expr) -> Result<Expr> {
+        if e.ty == Char {
+            Ok(Expr {
+                ty: Type::String,
+                kind: E::Builtin(B::ScalarText, vec![e]),
+            })
+        } else {
+            self.convert(loc, e, Type::String)
+        }
+    }
+
+    fn parse_string_comparison_expr(&mut self, loc: &Loc, e: Expr) -> Result<Expr> {
+        if let Type::Enum(def) = &e.ty
+            && def.name == crate::stdlib::STRING_COMPARISON
+        {
+            return enums::cast(loc, e, Int, Overflow::Unchecked);
+        }
+        bail!(
+            "{loc}: error CSXX2003: expected 'System.StringComparison', found '{}'",
+            e.ty
+        )
+    }
+
+    fn parse_split_options_expr(&mut self, loc: &Loc, e: Expr) -> Result<Expr> {
+        if let Type::Enum(def) = &e.ty
+            && def.name == crate::stdlib::STRING_SPLIT_OPTIONS
+        {
+            return enums::cast(loc, e, Int, Overflow::Unchecked);
+        }
+        bail!(
+            "{loc}: error CSXX2003: expected 'System.StringSplitOptions', found '{}'",
+            e.ty
+        )
+    }
+
+    fn parse_midpoint_rounding_expr(&mut self, loc: &Loc, e: Expr) -> Result<Expr> {
+        if let Type::Enum(def) = &e.ty
+            && def.name == crate::stdlib::MIDPOINT_ROUNDING
+        {
+            return enums::cast(loc, e, Int, Overflow::Unchecked);
+        }
+        bail!(
+            "{loc}: error CSXX2003: expected 'System.MidpointRounding', found '{}'",
+            e.ty
+        )
+    }
+
     pub(super) fn string_method(
         &mut self,
         loc: &Loc,
@@ -11,17 +99,471 @@ impl Checker<'_> {
         args: &[ast::Expr],
     ) -> Result<Expr> {
         let string = Type::String;
-        let (op, ty, params) = match name {
-            "Trim" => (B::Trim, string, vec![]),
-            "StartsWith" => (B::StartsWith, Bool, vec![string]),
-            "EndsWith" => (B::EndsWith, Bool, vec![string]),
-            "IndexOf" => (B::StringIndexOf, Int, vec![string]),
-            "Contains" => (B::Contains, Bool, vec![string]),
-            "Replace" => (B::Replace, string.clone(), vec![string.clone(), string]),
-            "Split" => (
-                B::Split,
-                Type::Array(Box::new(string.clone())),
-                vec![string],
+        match name {
+            "ToUpper" | "ToUpperInvariant" | "ToLower" | "ToLowerInvariant" => {
+                ensure!(
+                    args.is_empty(),
+                    "{loc}: error CSXX2008: 'string.{name}' expects 0 arguments"
+                );
+                let upper = name.starts_with("ToUpper");
+                return Ok(Expr {
+                    ty: string,
+                    kind: E::Builtin(B::StringCase { upper }, vec![receiver]),
+                });
+            }
+            "Trim" | "TrimStart" | "TrimEnd" => {
+                let mode = match name {
+                    "Trim" => 0,
+                    "TrimStart" => 1,
+                    _ => 2,
+                };
+                if args.is_empty() {
+                    let op = if mode == 0 {
+                        B::Trim
+                    } else {
+                        B::StringTrimEx { mode }
+                    };
+                    return Ok(Expr {
+                        ty: string,
+                        kind: E::Builtin(op, vec![receiver]),
+                    });
+                }
+                if args.len() == 1 && !matches!(args[0].qualifier, Some(ast::Qualifier::Collection))
+                {
+                    let probe = self.expr(&args[0])?;
+                    if probe.ty == Char {
+                        let mut steps = Vec::new();
+                        let rec = self.hoist_value(loc, receiver, &mut steps);
+                        let c0 = self.hoist_value(&args[0].loc, probe, &mut steps);
+                        return Ok(Self::with_prefix(
+                            Self::chain_steps(steps),
+                            Expr {
+                                ty: string,
+                                kind: E::Builtin(B::StringTrimEx { mode }, vec![rec, c0]),
+                            },
+                        ));
+                    }
+                    ensure!(
+                        probe.ty == Null
+                            || matches!(&probe.ty, Type::Array(elem) if **elem == Char),
+                        "{}: error CSXX2008: no overload of 'string.{name}' accepts argument of type '{}'",
+                        args[0].loc,
+                        probe.ty
+                    );
+                    let char_arr_ty = Type::Array(Box::new(Char));
+                    let arr_expr = self.convert(&args[0].loc, probe, char_arr_ty)?;
+                    let mut steps = Vec::new();
+                    let rec = self.hoist_value(loc, receiver, &mut steps);
+                    return Ok(Self::with_prefix(
+                        Self::chain_steps(steps),
+                        Expr {
+                            ty: string,
+                            kind: E::Builtin(B::StringTrimEx { mode }, vec![rec, arr_expr]),
+                        },
+                    ));
+                }
+                let char_arr_ty = Type::Array(Box::new(Char));
+                let mut steps = Vec::new();
+                let rec = self.hoist_value(loc, receiver, &mut steps);
+                let arr_expr = if args.len() == 1 {
+                    self.value_as(&args[0], char_arr_ty)?
+                } else {
+                    ensure!(
+                        args.iter().all(|a| a.label.is_none()),
+                        "{loc}: error CSXX2008: 'string.{name}' params char[] arguments must be positional"
+                    );
+                    let mut chars = Vec::with_capacity(args.len());
+                    for a in args {
+                        chars.push(self.value_as(a, Char)?);
+                    }
+                    Expr {
+                        ty: char_arr_ty,
+                        kind: E::Array(Box::new(constant(Int, chars.len() as i64)), chars),
+                    }
+                };
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: string,
+                        kind: E::Builtin(B::StringTrimEx { mode }, vec![rec, arr_expr]),
+                    },
+                ));
+            }
+            "PadLeft" | "PadRight" => {
+                ensure!(
+                    (1..=2).contains(&args.len()),
+                    "{loc}: error CSXX2008: 'string.{name}' expects 1 or 2 arguments"
+                );
+                let right = name == "PadRight";
+                let callee = format!("string.{name}");
+                let params: Vec<(&str, Type)> = if args.len() == 1 {
+                    vec![("totalWidth", Int)]
+                } else {
+                    vec![("totalWidth", Int), ("paddingChar", Char)]
+                };
+                let (mut ordered, prefix) = self.evaluate_fixed_args(&callee, args, &params)?;
+                if ordered.len() == 1 {
+                    ordered.push(constant(Char, i64::from(b' ')));
+                }
+                let mut steps = Vec::new();
+                let rec = if prefix.is_some() {
+                    self.hoist_value(loc, receiver, &mut steps)
+                } else {
+                    receiver
+                };
+                if let Some(p) = prefix {
+                    steps.push(p);
+                }
+                let mut vals = vec![rec];
+                vals.extend(ordered);
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: string,
+                        kind: E::Builtin(B::StringPad { right }, vals),
+                    },
+                ));
+            }
+            "StartsWith" | "EndsWith" | "Contains" => {
+                ensure!(
+                    (1..=2).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: 'string.{name}' expects 1 or 2 positional arguments"
+                );
+                let mut steps = Vec::new();
+                let rec = self.hoist_value(loc, receiver, &mut steps);
+                let raw0 = self.expr(&args[0])?;
+                if args.len() == 1 {
+                    if raw0.ty == Char {
+                        let s0 = self.coerce_char_or_string(&args[0].loc, raw0)?;
+                        let op = match name {
+                            "StartsWith" => B::StartsWith,
+                            "EndsWith" => B::EndsWith,
+                            _ => B::Contains,
+                        };
+                        return Ok(Self::with_prefix(
+                            Self::chain_steps(steps),
+                            Expr {
+                                ty: Bool,
+                                kind: E::Builtin(op, vec![rec, s0]),
+                            },
+                        ));
+                    }
+                    let s0 = self.convert(&args[0].loc, raw0, Type::String)?;
+                    let op = match name {
+                        "StartsWith" => B::StartsWith,
+                        "EndsWith" => B::EndsWith,
+                        _ => B::Contains,
+                    };
+                    return Ok(Self::with_prefix(
+                        Self::chain_steps(steps),
+                        Expr {
+                            ty: Bool,
+                            kind: E::Builtin(op, vec![rec, s0]),
+                        },
+                    ));
+                }
+                let s0 = self.coerce_char_or_string(&args[0].loc, raw0)?;
+                let raw1 = self.expr(&args[1])?;
+                let comp = self.parse_string_comparison_expr(&args[1].loc, raw1)?;
+                let op_code = match name {
+                    "StartsWith" => 2,
+                    "EndsWith" => 3,
+                    _ => 4,
+                };
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: Bool,
+                        kind: E::Builtin(
+                            B::StringSearchEx { op: op_code },
+                            vec![rec, s0, constant(Int, 0), constant(Int, 0), comp],
+                        ),
+                    },
+                ));
+            }
+            "Equals" => {
+                ensure!(
+                    (1..=2).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: 'string.Equals' expects 1 or 2 arguments"
+                );
+                let mut steps = Vec::new();
+                let rec = self.hoist_value(loc, receiver, &mut steps);
+                let other = self.value_as(&args[0], Type::String)?;
+                let comp = if args.len() == 2 {
+                    let raw1 = self.expr(&args[1])?;
+                    self.parse_string_comparison_expr(&args[1].loc, raw1)?
+                } else {
+                    constant(Int, 4)
+                };
+                // Instance string.Equals checks that the receiver is non-null.
+                steps.push(Expr {
+                    ty: Int,
+                    kind: E::Length(Box::new(rec.clone())),
+                });
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: Bool,
+                        kind: E::Builtin(
+                            B::StringSearchEx { op: 5 },
+                            vec![rec, other, constant(Int, 0), constant(Int, 0), comp],
+                        ),
+                    },
+                ));
+            }
+            "IndexOf" | "LastIndexOf" => {
+                ensure!(
+                    (1..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: 'string.{name}' expects 1 to 3 positional arguments"
+                );
+                let is_last = name == "LastIndexOf";
+                let op_code = u8::from(is_last);
+                let mut steps = Vec::new();
+                let rec = self.hoist_value(loc, receiver, &mut steps);
+                let raw0 = self.expr(&args[0])?;
+                if args.len() == 1 && !is_last && raw0.ty != Char {
+                    let s0 = self.convert(&args[0].loc, raw0, Type::String)?;
+                    return Ok(Self::with_prefix(
+                        Self::chain_steps(steps),
+                        Expr {
+                            ty: Int,
+                            kind: E::Builtin(B::StringIndexOf, vec![rec, s0]),
+                        },
+                    ));
+                }
+                let needle = self.coerce_char_or_string(&args[0].loc, raw0)?;
+                let (start_expr, has_start, comp_expr) = match args.len() {
+                    1 => (constant(Int, 0), constant(Int, 0), constant(Int, 4)),
+                    2 => {
+                        let raw1 = self.expr(&args[1])?;
+                        if matches!(&raw1.ty, Type::Enum(d) if d.name == crate::stdlib::STRING_COMPARISON)
+                        {
+                            let comp = self.parse_string_comparison_expr(&args[1].loc, raw1)?;
+                            (constant(Int, 0), constant(Int, 0), comp)
+                        } else {
+                            let st = self.convert(&args[1].loc, raw1, Int)?;
+                            (st, constant(Int, 1), constant(Int, 4))
+                        }
+                    }
+                    _ => {
+                        let st = self.value_as(&args[1], Int)?;
+                        let raw2 = self.expr(&args[2])?;
+                        let comp = self.parse_string_comparison_expr(&args[2].loc, raw2)?;
+                        (st, constant(Int, 1), comp)
+                    }
+                };
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: Int,
+                        kind: E::Builtin(
+                            B::StringSearchEx { op: op_code },
+                            vec![rec, needle, start_expr, has_start, comp_expr],
+                        ),
+                    },
+                ));
+            }
+            "Replace" => {
+                ensure!(
+                    args.len() == 2,
+                    "{loc}: error CSXX2008: 'string.Replace' expects 2 arguments"
+                );
+                if args.iter().all(|a| a.label.is_none()) {
+                    let probe = self.expr(&args[0])?;
+                    if probe.ty == Char {
+                        let mut steps = Vec::new();
+                        let rec = self.hoist_value(loc, receiver, &mut steps);
+                        let old_c = self.hoist_value(&args[0].loc, probe, &mut steps);
+                        let new_c = self.value_as(&args[1], Char)?;
+                        return Ok(Self::with_prefix(
+                            Self::chain_steps(steps),
+                            Expr {
+                                ty: string,
+                                kind: E::Builtin(B::StringEdit { op: 2 }, vec![rec, old_c, new_c]),
+                            },
+                        ));
+                    }
+                }
+            }
+            "Insert" => {
+                ensure!(
+                    args.len() == 2,
+                    "{loc}: error CSXX2008: 'string.Insert' expects 2 arguments"
+                );
+                let (ordered, prefix) = self.evaluate_fixed_args(
+                    "string.Insert",
+                    args,
+                    &[("startIndex", Int), ("value", string.clone())],
+                )?;
+                let mut steps = Vec::new();
+                let rec = if prefix.is_some() {
+                    self.hoist_value(loc, receiver, &mut steps)
+                } else {
+                    receiver
+                };
+                if let Some(p) = prefix {
+                    steps.push(p);
+                }
+                let mut vals = vec![rec];
+                vals.extend(ordered);
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: string,
+                        kind: E::Builtin(B::StringEdit { op: 0 }, vals),
+                    },
+                ));
+            }
+            "Remove" => {
+                ensure!(
+                    (1..=2).contains(&args.len()),
+                    "{loc}: error CSXX2008: 'string.Remove' expects 1 or 2 arguments"
+                );
+                let params: Vec<(&str, Type)> = if args.len() == 1 {
+                    vec![("startIndex", Int)]
+                } else {
+                    vec![("startIndex", Int), ("count", Int)]
+                };
+                let (ordered, prefix) = self.evaluate_fixed_args("string.Remove", args, &params)?;
+                let mut steps = Vec::new();
+                let rec = if prefix.is_some() {
+                    self.hoist_value(loc, receiver, &mut steps)
+                } else {
+                    receiver
+                };
+                if let Some(p) = prefix {
+                    steps.push(p);
+                }
+                let mut vals = vec![rec];
+                vals.extend(ordered);
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: string,
+                        kind: E::Builtin(B::StringEdit { op: 1 }, vals),
+                    },
+                ));
+            }
+            "Split" => {
+                let res_ty = Type::Array(Box::new(Type::String));
+                if args.is_empty() {
+                    return Ok(Expr {
+                        ty: res_ty,
+                        kind: E::Builtin(
+                            B::StringSplitEx,
+                            vec![
+                                receiver,
+                                Expr {
+                                    ty: Type::Array(Box::new(Char)),
+                                    kind: E::Null,
+                                },
+                                constant(Int, 1),
+                                constant(Int, 0),
+                            ],
+                        ),
+                    });
+                }
+                ensure!(
+                    (1..=2).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: 'string.Split' expects 0 to 2 positional arguments"
+                );
+                let sep = if matches!(args[0].qualifier, Some(ast::Qualifier::Collection)) {
+                    self.value_as(&args[0], Type::Array(Box::new(Char)))?
+                } else {
+                    self.expr(&args[0])?
+                };
+                if args.len() == 1 && sep.ty == Type::String {
+                    return Ok(Expr {
+                        ty: res_ty,
+                        kind: E::Builtin(B::Split, vec![receiver, sep]),
+                    });
+                }
+                let mut steps = Vec::new();
+                let rec = self.hoist_value(loc, receiver, &mut steps);
+                if args.len() == 1 && sep.ty == Null {
+                    return Ok(Self::with_prefix(
+                        Self::chain_steps(steps),
+                        Expr {
+                            ty: res_ty,
+                            kind: E::Builtin(
+                                B::StringSplitEx,
+                                vec![
+                                    rec,
+                                    Expr {
+                                        ty: Type::Array(Box::new(Char)),
+                                        kind: E::Null,
+                                    },
+                                    constant(Int, 1),
+                                    constant(Int, 0),
+                                ],
+                            ),
+                        },
+                    ));
+                }
+                let (seps_arr, is_chars) = match &sep.ty {
+                    Char => (
+                        Expr {
+                            ty: Type::Array(Box::new(Char)),
+                            kind: E::Array(Box::new(constant(Int, 1)), vec![sep]),
+                        },
+                        1,
+                    ),
+                    Type::String => (
+                        Expr {
+                            ty: Type::Array(Box::new(Type::String)),
+                            kind: E::Array(Box::new(constant(Int, 1)), vec![sep]),
+                        },
+                        0,
+                    ),
+                    Type::Array(elem) if **elem == Char => (sep, 1),
+                    Type::Array(elem) if **elem == Type::String => (sep, 0),
+                    Null => (
+                        Expr {
+                            ty: Type::Array(Box::new(Char)),
+                            kind: E::Null,
+                        },
+                        1,
+                    ),
+                    other => bail!(
+                        "{}: error CSXX2003: invalid 'string.Split' separator type '{other}'",
+                        args[0].loc
+                    ),
+                };
+                let opts = if args.len() == 2 {
+                    let seps_hoisted = self.hoist_value(&args[0].loc, seps_arr, &mut steps);
+                    let raw_opt = self.expr(&args[1])?;
+                    let opt_i = self.parse_split_options_expr(&args[1].loc, raw_opt)?;
+                    return Ok(Self::with_prefix(
+                        Self::chain_steps(steps),
+                        Expr {
+                            ty: res_ty,
+                            kind: E::Builtin(
+                                B::StringSplitEx,
+                                vec![rec, seps_hoisted, constant(Int, is_chars), opt_i],
+                            ),
+                        },
+                    ));
+                } else {
+                    constant(Int, 0)
+                };
+                return Ok(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty: res_ty,
+                        kind: E::Builtin(
+                            B::StringSplitEx,
+                            vec![rec, seps_arr, constant(Int, is_chars), opts],
+                        ),
+                    },
+                ));
+            }
+            _ => {}
+        }
+        let (op, ty, params): (B, Type, Vec<(&str, Type)>) = match name {
+            "Replace" => (
+                B::Replace,
+                string.clone(),
+                vec![("oldValue", string.clone()), ("newValue", string)],
             ),
             "ToCharArray" => (B::StringToCharArray, Type::Array(Box::new(Char)), vec![]),
             "Substring" => {
@@ -29,7 +571,12 @@ impl Checker<'_> {
                     (1..=2).contains(&args.len()),
                     "{loc}: error CSXX2008: 'string.Substring' expects 1 or 2 arguments"
                 );
-                (B::Substring, string, vec![Int; args.len()])
+                let p = if args.len() == 1 {
+                    vec![("startIndex", Int)]
+                } else {
+                    vec![("startIndex", Int), ("length", Int)]
+                };
+                (B::Substring, string, p)
             }
             _ => bail!("{loc}: error CSXX2008: unknown method 'string.{name}'"),
         };
@@ -38,16 +585,26 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: 'string.{name}' expects {} arguments",
             params.len()
         );
+        let callee = format!("string.{name}");
+        let (ordered_args, arg_prefix) = self.evaluate_fixed_args(&callee, args, &params)?;
         // The receiver has already been bound. Evaluate it before the arguments,
         // including when a later argument mutates the original variable.
-        let mut values = vec![receiver];
-        for (arg, expected) in args.iter().zip(params) {
-            values.push(self.value_as(arg, expected)?);
+        let mut steps = Vec::new();
+        let receiver = if arg_prefix.is_some() {
+            self.hoist_value(loc, receiver, &mut steps)
+        } else {
+            receiver
+        };
+        if let Some(p) = arg_prefix {
+            steps.push(p);
         }
-        Ok(Expr {
+        let mut values = vec![receiver];
+        values.extend(ordered_args);
+        let call = Expr {
             ty,
             kind: E::Builtin(op, values),
-        })
+        };
+        Ok(Self::with_prefix(Self::chain_steps(steps), call))
     }
 
     pub(super) fn builtin(
@@ -559,10 +1116,10 @@ impl Checker<'_> {
             (crate::stdlib::ENVIRONMENT, "Intrinsic.GetEnvAll") => {
                 Some((B::EnvAll, strings(), vec![]))
             }
-            (crate::stdlib::ENVIRONMENT, "Intrinsic.GetCwd") => {
+            (crate::stdlib::ENVIRONMENT | crate::stdlib::DIRECTORY, "Intrinsic.GetCwd") => {
                 Some((B::EnvGetCwd, string, vec![]))
             }
-            (crate::stdlib::ENVIRONMENT, "Intrinsic.SetCwd") => {
+            (crate::stdlib::ENVIRONMENT | crate::stdlib::DIRECTORY, "Intrinsic.SetCwd") => {
                 Some((B::EnvSetCwd, Void, vec![string]))
             }
             (crate::stdlib::ENVIRONMENT, "Intrinsic.ProcessorCount") => {
@@ -571,8 +1128,29 @@ impl Checker<'_> {
             (crate::stdlib::ENVIRONMENT, "Intrinsic.ProcessId") => {
                 Some((B::EnvInfo(1), Int, vec![]))
             }
-            (crate::stdlib::ENVIRONMENT, "Intrinsic.IsWindows") => {
-                Some((B::EnvInfo(2), Bool, vec![]))
+            (
+                crate::stdlib::ENVIRONMENT | crate::stdlib::PATH | crate::stdlib::DIRECTORY,
+                "Intrinsic.IsWindows",
+            ) => Some((B::EnvInfo(2), Bool, vec![])),
+            (crate::stdlib::PATH, "Intrinsic.FullPath") => {
+                Some((B::PathFull, string, vec![Type::String]))
+            }
+            (crate::stdlib::PATH, "Intrinsic.TempPath") => Some((B::PathTemp, string, vec![])),
+            (crate::stdlib::PATH, "Intrinsic.TempFile") => Some((B::PathTempFile, string, vec![])),
+            (crate::stdlib::DIRECTORY, "Intrinsic.DirExists") => {
+                Some((B::DirExists, Bool, vec![Type::String]))
+            }
+            (crate::stdlib::DIRECTORY, "Intrinsic.DirCreate") => {
+                Some((B::DirCreate, string, vec![Type::String]))
+            }
+            (crate::stdlib::DIRECTORY, "Intrinsic.DirDelete") => {
+                Some((B::DirDelete, Void, vec![Type::String, Bool]))
+            }
+            (crate::stdlib::DIRECTORY, "Intrinsic.DirList") => {
+                Some((B::DirList, strings(), vec![Type::String, Int]))
+            }
+            (crate::stdlib::DIRECTORY, "Intrinsic.FsMove") => {
+                Some((B::FsMove, Void, vec![Type::String, Type::String, Bool]))
             }
             (crate::stdlib::ENVIRONMENT, "Intrinsic.OSVersion") => {
                 Some((B::EnvInfo(3), string, vec![]))
@@ -757,6 +1335,133 @@ impl Checker<'_> {
                     kind: E::Builtin(B::PtrToStructure, vec![ptr]),
                 }));
             }
+            (crate::stdlib::MARSHAL, "Intrinsic.StrToUtf16") => {
+                let bstr = matches!(args.get(1).map(|a| &a.kind), Some(A::Bool(true)));
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(
+                        B::MarshalStrToUtf16 { bstr },
+                        vec![self.value_as(&args[0], Type::String)?],
+                    ),
+                }));
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.Utf16ToStr") => {
+                let bstr = matches!(args.get(2).map(|a| &a.kind), Some(A::Bool(true)));
+                return Ok(Some(Expr {
+                    ty: Type::String,
+                    kind: E::Builtin(
+                        B::MarshalUtf16ToStr { bstr },
+                        vec![
+                            self.value_as(&args[0], Long)?,
+                            self.value_as(&args[1], Int)?,
+                        ],
+                    ),
+                }));
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.FreeCoTaskMem") => {
+                Some((B::MarshalFreeCoTaskMem, Void, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.FreeBstr") => {
+                Some((B::MarshalFreeBstr, Void, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.RawComAddRef") => {
+                Some((B::ComRawAddRef, Int, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.RawComRelease") => {
+                Some((B::ComRawRelease, Int, vec![Long]))
+            }
+            (crate::stdlib::MARSHAL, "Intrinsic.RawComQueryInterface") => Some((
+                B::ComRawQueryInterface,
+                Long,
+                vec![
+                    Long,
+                    Type::ByRef(Box::new(Type::Struct(crate::stdlib::GUID.into())), false),
+                    Type::ByRef(Box::new(Int), true),
+                ],
+            )),
+            (crate::stdlib::MARSHAL, "Intrinsic.RegisterComFactory") => Some((
+                B::ComRegisterFactory,
+                Void,
+                vec![Type::Struct(crate::stdlib::GUID.into()), Long],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.Alloc") => Some((
+                B::NativeMemAlloc,
+                Type::Pointer(Box::new(Void)),
+                vec![ULong, ULong, Bool],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.AlignedAlloc") => Some((
+                B::NativeMemAlignedAlloc,
+                Type::Pointer(Box::new(Void)),
+                vec![ULong, ULong],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.Free") => {
+                Some((B::NativeMemFree, Void, vec![Type::Pointer(Box::new(Void))]))
+            }
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.AlignedFree") => Some((
+                B::NativeMemAlignedFree,
+                Void,
+                vec![Type::Pointer(Box::new(Void))],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.Clear") => Some((
+                B::NativeMemClear,
+                Void,
+                vec![Type::Pointer(Box::new(Void)), ULong],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.Fill") => Some((
+                B::NativeMemFill,
+                Void,
+                vec![Type::Pointer(Box::new(Void)), ULong, Byte],
+            )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.Copy") => Some((
+                B::NativeMemCopy,
+                Void,
+                vec![
+                    Type::Pointer(Box::new(Void)),
+                    Type::Pointer(Box::new(Void)),
+                    ULong,
+                ],
+            )),
+            (owner, "Intrinsic.Alloc") if crate::stdlib::is_native_buffer(owner) => {
+                let len = self.value_as(&args[0], Int)?;
+                let sample = self.expr(&args[1])?;
+                let zeroed = self.value_as(&args[2], Bool)?;
+                let out_arg = self.argument(&args[3])?;
+                let out_gen =
+                    self.finish_argument(&args[3], out_arg, &Type::ByRef(Box::new(Long), true))?;
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(B::NativeBufAlloc, vec![len, sample, zeroed, out_gen]),
+                }));
+            }
+            (owner, "Intrinsic.Length") if crate::stdlib::is_native_buffer(owner) => {
+                Some((B::NativeBufLength, Int, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.IsDisposed") if crate::stdlib::is_native_buffer(owner) => {
+                Some((B::NativeBufIsDisposed, Bool, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.Clear") if crate::stdlib::is_native_buffer(owner) => {
+                Some((B::NativeBufClear, Void, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.BorrowSpan" | "Intrinsic.BorrowReadOnlySpan")
+                if crate::stdlib::is_native_buffer(owner) =>
+            {
+                Some((
+                    B::NativeBufSpan,
+                    self.definition.method.ret.clone(),
+                    vec![Long, Long, Int, Int],
+                ))
+            }
+            (owner, "Intrinsic.AsPointer") if crate::stdlib::is_native_buffer(owner) => Some((
+                B::NativeBufPtr,
+                Type::Pointer(Box::new(Void)),
+                vec![Long, Long],
+            )),
+            (owner, "Intrinsic.Move") if crate::stdlib::is_native_buffer(owner) => {
+                Some((B::NativeBufMove, Long, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.Dispose") if crate::stdlib::is_native_buffer(owner) => {
+                Some((B::NativeBufDispose, Void, vec![Long, Long]))
+            }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))
             }
@@ -786,6 +1491,44 @@ impl Checker<'_> {
                 string.clone(),
                 vec![Type::Class(crate::stdlib::EXCEPTION.to_owned())],
             )),
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.F64ToBits") => {
+                Some((B::BitCast, Long, vec![Double]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToF64") => {
+                Some((B::BitCast, Double, vec![Long]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.F32ToBits") => {
+                Some((B::BitCast, Int, vec![Float]))
+            }
+            (crate::stdlib::BIT_CONVERTER, "Intrinsic.BitsToF32") => {
+                Some((B::BitCast, Float, vec![Int]))
+            }
+            (crate::stdlib::RANDOM, "Intrinsic.SharedRandom") => Some((
+                B::PoolShared,
+                Type::Class(crate::stdlib::RANDOM.to_owned()),
+                vec![],
+            )),
+            (crate::stdlib::RANDOM, "Intrinsic.ThreadRandomU64") => {
+                Some((B::ThreadRandomU64, ULong, vec![]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Ctlz32") => {
+                Some((B::BitOp { op: 0, wide: false }, Int, vec![UInt]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Ctlz64") => {
+                Some((B::BitOp { op: 0, wide: true }, Int, vec![ULong]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Cttz32") => {
+                Some((B::BitOp { op: 1, wide: false }, Int, vec![UInt]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Cttz64") => {
+                Some((B::BitOp { op: 1, wide: true }, Int, vec![ULong]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Ctpop32") => {
+                Some((B::BitOp { op: 2, wide: false }, Int, vec![UInt]))
+            }
+            (crate::stdlib::BIT_OPERATIONS, "Intrinsic.Ctpop64") => {
+                Some((B::BitOp { op: 2, wide: true }, Int, vec![ULong]))
+            }
             _ => None,
         };
         if let Some((op, ty, params)) = native {
@@ -800,6 +1543,8 @@ impl Checker<'_> {
             }));
         }
         if (crate::stdlib::collection(&self.definition.class)
+            || crate::stdlib::is_priority_queue(&self.definition.class)
+            || self.definition.class == crate::stdlib::ARRAY_CLASS
             || (self.definition.class == crate::stdlib::LINQ && name == "Intrinsic.Equal"))
             && let Some(method) = name.strip_prefix("Intrinsic.")
         {
@@ -843,7 +1588,10 @@ impl Checker<'_> {
             return Ok(None);
         };
         let string = Type::String;
-        let (op, ty, params) = match qualified.as_str() {
+        overloads::validate_named_call_site(args)?;
+        let (op, ty, params, param_names): (B, Type, Vec<Type>, Vec<&str>) = match qualified
+            .as_str()
+        {
             "Console.Write"
             | "Console.WriteLine"
             | "Console.Error.Write"
@@ -854,6 +1602,15 @@ impl Checker<'_> {
                     args.len() == 1 || (args.is_empty() && newline),
                     "{loc}: error CSXX2008: wrong argument count for '{name}'"
                 );
+                if let Some(arg) = args.first()
+                    && let Some(lbl) = arg.label.as_deref()
+                {
+                    ensure!(
+                        lbl == "value",
+                        "{}: error CSXX2008: '{name}' has no parameter named '{lbl}'",
+                        arg.loc
+                    );
+                }
                 let mut values = args
                     .iter()
                     .map(|a| self.expr(a))
@@ -882,105 +1639,382 @@ impl Checker<'_> {
                     kind: E::Builtin(B::Print { newline, stderr }, values),
                 }));
             }
-            "Console.ReadLine" => (B::ReadLine, string, vec![]),
-            "string.CompareOrdinal" | "String.CompareOrdinal" => {
-                (B::CompareOrdinal, Int, vec![string.clone(), string])
-            }
-            "string.Join" | "String.Join" => (
-                B::Join,
-                string.clone(),
-                vec![string.clone(), Type::Array(Box::new(string))],
+            "Console.ReadLine" => (B::ReadLine, string, vec![], vec![]),
+            "string.CompareOrdinal" | "String.CompareOrdinal" => (
+                B::CompareOrdinal,
+                Int,
+                vec![string.clone(), string],
+                vec!["strA", "strB"],
             ),
-            "char.IsDigit" | "Char.IsDigit" => (B::CharOp(0), Bool, vec![Char]),
-            "char.IsLetter" | "Char.IsLetter" => (B::CharOp(1), Bool, vec![Char]),
-            "char.IsLetterOrDigit" | "Char.IsLetterOrDigit" => (B::CharOp(2), Bool, vec![Char]),
-            "char.IsWhiteSpace" | "Char.IsWhiteSpace" => (B::CharOp(3), Bool, vec![Char]),
-            "char.IsUpper" | "Char.IsUpper" => (B::CharOp(4), Bool, vec![Char]),
-            "char.IsLower" | "Char.IsLower" => (B::CharOp(5), Bool, vec![Char]),
+            "string.IsNullOrEmpty" | "String.IsNullOrEmpty" => {
+                (B::StringIsNullOrEmpty, Bool, vec![string], vec!["value"])
+            }
+            "string.IsNullOrWhiteSpace" | "String.IsNullOrWhiteSpace" => (
+                B::StringIsNullOrWhiteSpace,
+                Bool,
+                vec![string],
+                vec!["value"],
+            ),
+            "string.Equals" | "String.Equals" => {
+                ensure!(
+                    (2..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects 2 or 3 positional arguments"
+                );
+                let a = self.value_as(&args[0], Type::String)?;
+                let b = self.value_as(&args[1], Type::String)?;
+                let comp = if args.len() == 3 {
+                    let raw = self.expr(&args[2])?;
+                    self.parse_string_comparison_expr(&args[2].loc, raw)?
+                } else {
+                    constant(Int, 4)
+                };
+                return Ok(Some(Expr {
+                    ty: Bool,
+                    kind: E::Builtin(
+                        B::StringSearchEx { op: 5 },
+                        vec![a, b, constant(Int, 0), constant(Int, 0), comp],
+                    ),
+                }));
+            }
+            "string.Compare" | "String.Compare" => {
+                ensure!(
+                    (2..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects 2 or 3 positional arguments"
+                );
+                let a = self.value_as(&args[0], Type::String)?;
+                let b = self.value_as(&args[1], Type::String)?;
+                if args.len() == 2 {
+                    return Ok(Some(Expr {
+                        ty: Int,
+                        kind: E::Builtin(B::CompareOrdinal, vec![a, b]),
+                    }));
+                }
+                let raw = self.expr(&args[2])?;
+                let comp = if raw.ty == Bool {
+                    Expr {
+                        ty: Int,
+                        kind: E::Choice(
+                            Box::new(raw),
+                            Box::new(constant(Int, 5)),
+                            Some(Box::new(constant(Int, 4))),
+                        ),
+                    }
+                } else {
+                    self.parse_string_comparison_expr(&args[2].loc, raw)?
+                };
+                return Ok(Some(Expr {
+                    ty: Int,
+                    kind: E::Builtin(
+                        B::StringSearchEx { op: 6 },
+                        vec![a, b, constant(Int, 0), constant(Int, 0), comp],
+                    ),
+                }));
+            }
+            "string.Concat" | "String.Concat" => {
+                ensure!(
+                    args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects positional arguments"
+                );
+                if args.is_empty() {
+                    return Ok(Some(Expr {
+                        ty: Type::String,
+                        kind: E::String(String::new()),
+                    }));
+                }
+                if args.len() == 1 {
+                    if matches!(args[0].qualifier, Some(ast::Qualifier::Collection)) {
+                        let arr = self.value_as(&args[0], Type::Array(Box::new(Type::String)))?;
+                        return Ok(Some(Expr {
+                            ty: Type::String,
+                            kind: E::Builtin(
+                                B::Join,
+                                vec![
+                                    Expr {
+                                        ty: Type::String,
+                                        kind: E::Null,
+                                    },
+                                    arr,
+                                ],
+                            ),
+                        }));
+                    }
+                    let v = self.expr(&args[0])?;
+                    if matches!(&v.ty, Type::Array(elem) if **elem == Type::String) {
+                        return Ok(Some(Expr {
+                            ty: Type::String,
+                            kind: E::Builtin(
+                                B::Join,
+                                vec![
+                                    Expr {
+                                        ty: Type::String,
+                                        kind: E::Null,
+                                    },
+                                    v,
+                                ],
+                            ),
+                        }));
+                    }
+                    let s = match self.format_to_string(&args[0].loc, v)? {
+                        Ok(f) => f,
+                        Err(raw) if raw.ty == Null => Expr {
+                            ty: Type::String,
+                            kind: E::String(String::new()),
+                        },
+                        Err(raw) => self.convert(&args[0].loc, raw, Type::String)?,
+                    };
+                    return Ok(Some(s));
+                }
+                let mut parts = Vec::with_capacity(args.len());
+                for a in args {
+                    let v = self.expr(a)?;
+                    let s = match self.format_to_string(&a.loc, v)? {
+                        Ok(f) => f,
+                        Err(raw) if raw.ty == Null => Expr {
+                            ty: Type::String,
+                            kind: E::String(String::new()),
+                        },
+                        Err(raw) => self.convert(&a.loc, raw, Type::String)?,
+                    };
+                    parts.push(s);
+                }
+                if parts.len() == 2 {
+                    let b = parts.pop().unwrap();
+                    let a = parts.pop().unwrap();
+                    return self.binary(loc, "+", a, b).map(Some);
+                }
+                let arr = Expr {
+                    ty: Type::Array(Box::new(Type::String)),
+                    kind: E::Array(Box::new(constant(Int, parts.len() as i64)), parts),
+                };
+                return Ok(Some(Expr {
+                    ty: Type::String,
+                    kind: E::Builtin(
+                        B::Join,
+                        vec![
+                            Expr {
+                                ty: Type::String,
+                                kind: E::Null,
+                            },
+                            arr,
+                        ],
+                    ),
+                }));
+            }
+            "string.Join" | "String.Join" => {
+                if args.len() == 2 && args.iter().any(|a| a.label.is_some()) {
+                    (
+                        B::Join,
+                        string.clone(),
+                        vec![string.clone(), Type::Array(Box::new(string))],
+                        vec!["separator", "value"],
+                    )
+                } else {
+                    ensure!(
+                        args.len() >= 2 && args.iter().all(|a| a.label.is_none()),
+                        "{loc}: error CSXX2008: '{name}' expects at least 2 arguments"
+                    );
+                    let raw_sep = self.expr(&args[0])?;
+                    let sep = self.coerce_char_or_string(&args[0].loc, raw_sep)?;
+                    if args.len() == 2 {
+                        if matches!(args[1].qualifier, Some(ast::Qualifier::Collection)) {
+                            let arr =
+                                self.value_as(&args[1], Type::Array(Box::new(Type::String)))?;
+                            return Ok(Some(Expr {
+                                ty: Type::String,
+                                kind: E::Builtin(B::Join, vec![sep, arr]),
+                            }));
+                        }
+                        let second = self.expr(&args[1])?;
+                        if matches!(&second.ty, Type::Array(elem) if **elem == Type::String)
+                            || second.ty == Null
+                        {
+                            let arr = self.convert(
+                                &args[1].loc,
+                                second,
+                                Type::Array(Box::new(Type::String)),
+                            )?;
+                            return Ok(Some(Expr {
+                                ty: Type::String,
+                                kind: E::Builtin(B::Join, vec![sep, arr]),
+                            }));
+                        }
+                        let s1 = match self.format_to_string(&args[1].loc, second)? {
+                            Ok(f) => f,
+                            Err(raw) => self.convert(&args[1].loc, raw, Type::String)?,
+                        };
+                        let arr = Expr {
+                            ty: Type::Array(Box::new(Type::String)),
+                            kind: E::Array(Box::new(constant(Int, 1)), vec![s1]),
+                        };
+                        return Ok(Some(Expr {
+                            ty: Type::String,
+                            kind: E::Builtin(B::Join, vec![sep, arr]),
+                        }));
+                    }
+                    let mut items = Vec::with_capacity(args.len() - 1);
+                    for a in &args[1..] {
+                        let v = self.expr(a)?;
+                        let s = match self.format_to_string(&a.loc, v)? {
+                            Ok(f) => f,
+                            Err(raw) if raw.ty == Null => Expr {
+                                ty: Type::String,
+                                kind: E::String(String::new()),
+                            },
+                            Err(raw) => self.convert(&a.loc, raw, Type::String)?,
+                        };
+                        items.push(s);
+                    }
+                    let arr = Expr {
+                        ty: Type::Array(Box::new(Type::String)),
+                        kind: E::Array(Box::new(constant(Int, items.len() as i64)), items),
+                    };
+                    return Ok(Some(Expr {
+                        ty: Type::String,
+                        kind: E::Builtin(B::Join, vec![sep, arr]),
+                    }));
+                }
+            }
+            "float.IsNaN" | "Single.IsNaN" => (B::FloatPred(0), Bool, vec![Float], vec!["f"]),
+            "float.IsInfinity" | "Single.IsInfinity" => {
+                (B::FloatPred(1), Bool, vec![Float], vec!["f"])
+            }
+            "float.IsPositiveInfinity" | "Single.IsPositiveInfinity" => {
+                (B::FloatPred(2), Bool, vec![Float], vec!["f"])
+            }
+            "float.IsNegativeInfinity" | "Single.IsNegativeInfinity" => {
+                (B::FloatPred(3), Bool, vec![Float], vec!["f"])
+            }
+            "float.IsFinite" | "Single.IsFinite" => (B::FloatPred(4), Bool, vec![Float], vec!["f"]),
+            "float.IsNormal" | "Single.IsNormal" => (B::FloatPred(5), Bool, vec![Float], vec!["f"]),
+            "float.IsSubnormal" | "Single.IsSubnormal" => {
+                (B::FloatPred(6), Bool, vec![Float], vec!["f"])
+            }
+            "double.IsNaN" | "Double.IsNaN" => (B::FloatPred(0), Bool, vec![Double], vec!["d"]),
+            "double.IsInfinity" | "Double.IsInfinity" => {
+                (B::FloatPred(1), Bool, vec![Double], vec!["d"])
+            }
+            "double.IsPositiveInfinity" | "Double.IsPositiveInfinity" => {
+                (B::FloatPred(2), Bool, vec![Double], vec!["d"])
+            }
+            "double.IsNegativeInfinity" | "Double.IsNegativeInfinity" => {
+                (B::FloatPred(3), Bool, vec![Double], vec!["d"])
+            }
+            "double.IsFinite" | "Double.IsFinite" => {
+                (B::FloatPred(4), Bool, vec![Double], vec!["d"])
+            }
+            "double.IsNormal" | "Double.IsNormal" => {
+                (B::FloatPred(5), Bool, vec![Double], vec!["d"])
+            }
+            "double.IsSubnormal" | "Double.IsSubnormal" => {
+                (B::FloatPred(6), Bool, vec![Double], vec!["d"])
+            }
+            "char.IsDigit" | "Char.IsDigit" => (B::CharOp(0), Bool, vec![Char], vec!["c"]),
+            "char.IsLetter" | "Char.IsLetter" => (B::CharOp(1), Bool, vec![Char], vec!["c"]),
+            "char.IsLetterOrDigit" | "Char.IsLetterOrDigit" => {
+                (B::CharOp(2), Bool, vec![Char], vec!["c"])
+            }
+            "char.IsWhiteSpace" | "Char.IsWhiteSpace" => {
+                (B::CharOp(3), Bool, vec![Char], vec!["c"])
+            }
+            "char.IsUpper" | "Char.IsUpper" => (B::CharOp(4), Bool, vec![Char], vec!["c"]),
+            "char.IsLower" | "Char.IsLower" => (B::CharOp(5), Bool, vec![Char], vec!["c"]),
             "char.ToUpper" | "Char.ToUpper" | "char.ToUpperInvariant" | "Char.ToUpperInvariant" => {
-                (B::CharOp(6), Char, vec![Char])
+                (B::CharOp(6), Char, vec![Char], vec!["c"])
             }
             "char.ToLower" | "Char.ToLower" | "char.ToLowerInvariant" | "Char.ToLowerInvariant" => {
-                (B::CharOp(7), Char, vec![Char])
+                (B::CharOp(7), Char, vec![Char], vec!["c"])
             }
             "bool.TryParse" | "Boolean.TryParse" => (
                 B::TryParse { bits: 1 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Bool), true)],
+                vec!["value", "result"],
             ),
             "char.TryParse" | "Char.TryParse" => (
                 B::TryParse { bits: 2 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Char), true)],
+                vec!["s", "result"],
             ),
             "sbyte.TryParse" | "SByte.TryParse" => (
                 B::TryParse { bits: 108 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(SByte), true)],
+                vec!["s", "result"],
             ),
             "byte.TryParse" | "Byte.TryParse" => (
                 B::TryParse { bits: 8 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Byte), true)],
+                vec!["s", "result"],
             ),
             "short.TryParse" | "Int16.TryParse" => (
                 B::TryParse { bits: 16 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Short), true)],
+                vec!["s", "result"],
             ),
             "ushort.TryParse" | "UInt16.TryParse" => (
                 B::TryParse { bits: 16 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(UShort), true)],
+                vec!["s", "result"],
             ),
             "int.TryParse" | "Int32.TryParse" => (
                 B::TryParse { bits: 32 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Int), true)],
+                vec!["s", "result"],
             ),
             "long.TryParse" | "Int64.TryParse" => (
                 B::TryParse { bits: 64 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Long), true)],
+                vec!["s", "result"],
             ),
             "uint.TryParse" | "UInt32.TryParse" => (
                 B::TryParse { bits: 32 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(UInt), true)],
+                vec!["s", "result"],
             ),
             "ulong.TryParse" | "UInt64.TryParse" => (
                 B::TryParse { bits: 64 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(ULong), true)],
+                vec!["s", "result"],
             ),
             "float.TryParse" | "Single.TryParse" => (
                 B::TryParse { bits: 132 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Float), true)],
+                vec!["s", "result"],
             ),
             "double.TryParse" | "Double.TryParse" => (
                 B::TryParse { bits: 164 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Double), true)],
+                vec!["s", "result"],
             ),
             "decimal.TryParse" | "Decimal.TryParse" => (
                 B::TryParse { bits: 128 },
                 Bool,
                 vec![string, Type::ByRef(Box::new(Decimal), true)],
+                vec!["s", "result"],
             ),
-            "bool.Parse" | "Boolean.Parse" => (B::Parse, Bool, vec![string]),
-            "char.Parse" | "Char.Parse" => (B::Parse, Char, vec![string]),
-            "sbyte.Parse" | "SByte.Parse" => (B::Parse, SByte, vec![string]),
-            "short.Parse" | "Int16.Parse" => (B::Parse, Short, vec![string]),
-            "ushort.Parse" | "UInt16.Parse" => (B::Parse, UShort, vec![string]),
-            "uint.Parse" | "UInt32.Parse" => (B::Parse, UInt, vec![string]),
-            "ulong.Parse" | "UInt64.Parse" => (B::Parse, ULong, vec![string]),
-            "byte.Parse" | "Byte.Parse" => (B::Parse, Byte, vec![string]),
-            "int.Parse" | "Int32.Parse" => (B::Parse, Int, vec![string]),
-            "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string]),
-            "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string]),
-            "float.Parse" | "Single.Parse" => (B::Parse, Float, vec![string]),
-            "decimal.Parse" | "Decimal.Parse" => (B::Parse, Decimal, vec![string]),
+            "bool.Parse" | "Boolean.Parse" => (B::Parse, Bool, vec![string], vec!["value"]),
+            "char.Parse" | "Char.Parse" => (B::Parse, Char, vec![string], vec!["s"]),
+            "sbyte.Parse" | "SByte.Parse" => (B::Parse, SByte, vec![string], vec!["s"]),
+            "short.Parse" | "Int16.Parse" => (B::Parse, Short, vec![string], vec!["s"]),
+            "ushort.Parse" | "UInt16.Parse" => (B::Parse, UShort, vec![string], vec!["s"]),
+            "uint.Parse" | "UInt32.Parse" => (B::Parse, UInt, vec![string], vec!["s"]),
+            "ulong.Parse" | "UInt64.Parse" => (B::Parse, ULong, vec![string], vec!["s"]),
+            "byte.Parse" | "Byte.Parse" => (B::Parse, Byte, vec![string], vec!["s"]),
+            "int.Parse" | "Int32.Parse" => (B::Parse, Int, vec![string], vec!["s"]),
+            "long.Parse" | "Int64.Parse" => (B::Parse, Long, vec![string], vec!["s"]),
+            "double.Parse" | "Double.Parse" => (B::Parse, Double, vec![string], vec!["s"]),
+            "float.Parse" | "Single.Parse" => (B::Parse, Float, vec![string], vec!["s"]),
+            "decimal.Parse" | "Decimal.Parse" => (B::Parse, Decimal, vec![string], vec!["s"]),
             method if method.starts_with("IO.File.") && method.ends_with("Async") => {
                 let Some(operation) = crate::stdlib::FileOp::parse(&method["IO.File.".len()..])
                 else {
@@ -994,10 +2028,16 @@ impl Checker<'_> {
                     string.clone()
                 };
                 let mut params = vec![string];
+                let mut names = vec!["path"];
                 let output = if operation.read() {
                     data
                 } else {
                     params.push(data);
+                    names.push(if operation.bytes() {
+                        "bytes"
+                    } else {
+                        "contents"
+                    });
                     Void
                 };
                 ensure!(
@@ -1011,55 +2051,356 @@ impl Checker<'_> {
                 );
                 if args.len() > params.len() {
                     params.push(Type::Class(crate::stdlib::TOKEN.into()));
+                    names.push("cancellationToken");
                 }
                 (
                     B::FileAsync(operation),
                     Type::Task(Box::new(output)),
                     params,
+                    names,
                 )
             }
             "IO.File.ReadAllBytes" => (
                 B::ReadBytes,
                 Type::Array(Box::new(Type::Byte)),
                 vec![string],
+                vec!["path"],
             ),
             "IO.File.WriteAllBytes" => (
                 B::WriteBytes,
                 Void,
                 vec![string, Type::Array(Box::new(Type::Byte))],
+                vec!["path", "bytes"],
             ),
-            "IO.File.ReadAllText" => (B::ReadFile, string.clone(), vec![string]),
+            "IO.File.ReadAllText" => (B::ReadFile, string.clone(), vec![string], vec!["path"]),
             "IO.File.WriteAllText" | "IO.File.AppendAllText" => (
                 B::WriteFile {
                     append: name.ends_with("AppendAllText"),
                 },
                 Void,
                 vec![string.clone(), string],
+                vec!["path", "contents"],
             ),
-            "IO.File.Exists" => (B::FileExists, Bool, vec![string]),
-            "Math.Sqrt" => (B::Sqrt, Double, vec![Double]),
+            "IO.File.Exists" => (B::FileExists, Bool, vec![string], vec!["path"]),
+            "IO.File.Delete" => (B::FileDelete, Void, vec![string], vec!["path"]),
+            "IO.File.ReadAllLines" => (
+                B::FileReadLines,
+                Type::Array(Box::new(string.clone())),
+                vec![string],
+                vec!["path"],
+            ),
+            "IO.File.WriteAllLines" | "IO.File.AppendAllLines" => (
+                B::FileWriteLines {
+                    append: name.ends_with("AppendAllLines"),
+                },
+                Void,
+                vec![string.clone(), Type::Array(Box::new(string))],
+                vec!["path", "contents"],
+            ),
+            "IO.File.Copy" | "IO.File.Move" => {
+                ensure!(
+                    (2..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects 2 or 3 positional arguments"
+                );
+                let src = self.value_as(&args[0], Type::String)?;
+                let dst = self.value_as(&args[1], Type::String)?;
+                let overwrite = if args.len() == 3 {
+                    self.value_as(&args[2], Bool)?
+                } else {
+                    constant(Bool, 0)
+                };
+                let op = if qualified == "IO.File.Copy" {
+                    B::FileCopy
+                } else {
+                    B::FsMove
+                };
+                return Ok(Some(Expr {
+                    ty: Void,
+                    kind: E::Builtin(op, vec![src, dst, overwrite]),
+                }));
+            }
+            "Math.Sqrt" => (B::Sqrt, Double, vec![Double], vec!["d"]),
+            "Math.Sin" => (B::Math1(0), Double, vec![Double], vec!["a"]),
+            "Math.Cos" => (B::Math1(1), Double, vec![Double], vec!["d"]),
+            "Math.Tan" => (B::Math1(2), Double, vec![Double], vec!["a"]),
+            "Math.Asin" => (B::Math1(3), Double, vec![Double], vec!["d"]),
+            "Math.Acos" => (B::Math1(4), Double, vec![Double], vec!["d"]),
+            "Math.Atan" => (B::Math1(5), Double, vec![Double], vec!["d"]),
+            "Math.Sinh" => (B::Math1(6), Double, vec![Double], vec!["value"]),
+            "Math.Cosh" => (B::Math1(7), Double, vec![Double], vec!["value"]),
+            "Math.Tanh" => (B::Math1(8), Double, vec![Double], vec!["value"]),
+            "Math.Exp" => (B::Math1(9), Double, vec![Double], vec!["d"]),
+            "Math.Log2" => (B::Math1(11), Double, vec![Double], vec!["x"]),
+            "Math.Log10" => (B::Math1(12), Double, vec![Double], vec!["d"]),
+            "Math.Cbrt" => (B::Math1(13), Double, vec![Double], vec!["d"]),
+            "Math.Log" => {
+                if args.len() == 2 {
+                    (
+                        B::Math2(2),
+                        Double,
+                        vec![Double, Double],
+                        vec!["a", "newBase"],
+                    )
+                } else {
+                    (B::Math1(10), Double, vec![Double], vec!["d"])
+                }
+            }
+            "Math.Pow" => (B::Math2(0), Double, vec![Double, Double], vec!["x", "y"]),
+            "Math.Atan2" => (B::Math2(1), Double, vec![Double, Double], vec!["y", "x"]),
+            "Math.CopySign" => (B::Math2(3), Double, vec![Double, Double], vec!["x", "y"]),
+            "Math.MaxMagnitude" => (B::Math2(4), Double, vec![Double, Double], vec!["x", "y"]),
+            "Math.MinMagnitude" => (B::Math2(5), Double, vec![Double, Double], vec!["x", "y"]),
+            "Math.IEEERemainder" => (B::Math2(6), Double, vec![Double, Double], vec!["x", "y"]),
+            "Math.FusedMultiplyAdd" => (
+                B::MathFma,
+                Double,
+                vec![Double, Double, Double],
+                vec!["x", "y", "z"],
+            ),
+            "Math.Floor" | "Math.Ceiling" | "Math.Truncate" => {
+                ensure!(
+                    args.len() == 1 && args[0].label.is_none(),
+                    "{loc}: error CSXX2008: '{name}' expects 1 argument"
+                );
+                let code = match qualified.as_str() {
+                    "Math.Floor" => 14,
+                    "Math.Ceiling" => 15,
+                    _ => 16,
+                };
+                let val = self.expr(&args[0])?;
+                let (ty, converted) = if val.ty == Decimal {
+                    (Decimal, val)
+                } else {
+                    (Double, self.convert(&args[0].loc, val, Double)?)
+                };
+                return Ok(Some(Expr {
+                    ty,
+                    kind: E::Builtin(B::Math1(code), vec![converted]),
+                }));
+            }
+            "Math.Round" => {
+                ensure!(
+                    (1..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects 1 to 3 positional arguments"
+                );
+                let val = self.expr(&args[0])?;
+                let (ty, converted) = if val.ty == Decimal {
+                    (Decimal, val)
+                } else {
+                    (Double, self.convert(&args[0].loc, val, Double)?)
+                };
+                let (digits, mode) = match args.len() {
+                    1 => (constant(Int, 0), constant(Int, 0)),
+                    2 => {
+                        let raw1 = self.expr(&args[1])?;
+                        if matches!(&raw1.ty, Type::Enum(d) if d.name == crate::stdlib::MIDPOINT_ROUNDING)
+                        {
+                            let m = self.parse_midpoint_rounding_expr(&args[1].loc, raw1)?;
+                            (constant(Int, 0), m)
+                        } else {
+                            let d = self.convert(&args[1].loc, raw1, Int)?;
+                            (d, constant(Int, 0))
+                        }
+                    }
+                    _ => {
+                        let d = self.value_as(&args[1], Int)?;
+                        let raw2 = self.expr(&args[2])?;
+                        let m = self.parse_midpoint_rounding_expr(&args[2].loc, raw2)?;
+                        (d, m)
+                    }
+                };
+                return Ok(Some(Expr {
+                    ty,
+                    kind: E::Builtin(B::MathRound, vec![converted, digits, mode]),
+                }));
+            }
+            "Math.Sign" => {
+                ensure!(
+                    args.len() == 1 && args[0].label.is_none(),
+                    "{loc}: error CSXX2008: '{name}' expects 1 argument"
+                );
+                let mut val = self.expr(&args[0])?;
+                ensure!(
+                    val.ty.numeric(),
+                    "{loc}: error CSXX2003: '{name}' requires a numeric argument"
+                );
+                val = match val.ty {
+                    Byte | UShort => convert(loc, val, Int)?,
+                    UInt => convert(loc, val, Long)?,
+                    ULong => bail!("{loc}: error CSXX2008: Math.Sign has no ulong overload"),
+                    _ => val,
+                };
+                return Ok(Some(Expr {
+                    ty: Int,
+                    kind: E::Builtin(B::MathSign, vec![val]),
+                }));
+            }
+            "Math.Clamp" => {
+                ensure!(
+                    args.len() == 3,
+                    "{loc}: error CSXX2008: '{name}' expects 3 arguments"
+                );
+                let pnames = ["value", "min", "max"];
+                let order = overloads::match_names(name, args, |i| Some(pnames[i]), 3)
+                    .map_err(|msg| anyhow!("{msg}"))?;
+                let mut raw_eval = Vec::with_capacity(3);
+                for (arg, &p) in args.iter().zip(&order) {
+                    raw_eval.push((&arg.loc, p, self.expr(arg)?));
+                }
+                let promote_pair = |x: &Expr, y: &Expr| -> Option<Type> {
+                    if x.ty.numeric() && y.ty.numeric() && x.ty != y.ty {
+                        numbers::promotion(x, y)
+                    } else {
+                        common_type(&x.ty, &y.ty).filter(Type::numeric)
+                    }
+                };
+                let t01 = promote_pair(&raw_eval[0].2, &raw_eval[1].2).ok_or_else(|| {
+                    anyhow!("{loc}: error CSXX2003: '{name}' requires numeric arguments")
+                })?;
+                let dummy = Expr {
+                    ty: t01,
+                    kind: E::Const(0),
+                };
+                let ty = promote_pair(&dummy, &raw_eval[2].2).ok_or_else(|| {
+                    anyhow!("{loc}: error CSXX2003: '{name}' requires compatible numeric arguments")
+                })?;
+                let mut converted = Vec::with_capacity(3);
+                for (aloc, p, v) in raw_eval {
+                    converted.push((aloc, p, convert(loc, v, ty.clone())?));
+                }
+                let (values, prefix) = self.order_evaluated_arguments(3, converted);
+                let call = Expr {
+                    ty,
+                    kind: E::Builtin(B::MathClamp, values),
+                };
+                return Ok(Some(Self::with_prefix(prefix, call)));
+            }
+            "Math.DivRem" => {
+                ensure!(
+                    args.len() == 3 && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects (a, b, out result)"
+                );
+                let mut steps = Vec::new();
+                let a_raw = self.expr(&args[0])?;
+                let b_raw = self.expr(&args[1])?;
+                let ty = if a_raw.ty == Long || b_raw.ty == Long {
+                    Long
+                } else {
+                    Int
+                };
+                let a = self.hoist_value(
+                    &args[0].loc,
+                    convert(&args[0].loc, a_raw, ty.clone())?,
+                    &mut steps,
+                );
+                let b = self.hoist_value(
+                    &args[1].loc,
+                    convert(&args[1].loc, b_raw, ty.clone())?,
+                    &mut steps,
+                );
+                let out_arg = self.argument(&args[2])?;
+                let out_ptr = self.finish_argument(
+                    &args[2],
+                    out_arg,
+                    &Type::ByRef(Box::new(ty.clone()), true),
+                )?;
+                let q = self.hoist_value(
+                    loc,
+                    Expr {
+                        ty: ty.clone(),
+                        kind: E::Binary("/".into(), Box::new(a.clone()), Box::new(b.clone())),
+                    },
+                    &mut steps,
+                );
+                let r = Expr {
+                    ty: ty.clone(),
+                    kind: E::Binary("%".into(), Box::new(a), Box::new(b)),
+                };
+                steps.push(Expr {
+                    ty: ty.clone(),
+                    kind: E::Assign {
+                        target: Box::new(Expr {
+                            ty: ty.clone(),
+                            kind: E::Deref(Box::new(out_ptr)),
+                        }),
+                        op: None,
+                        value: Box::new(r),
+                        postfix: false,
+                    },
+                });
+                return Ok(Some(Self::with_prefix(Self::chain_steps(steps), q)));
+            }
+            "Math.BigMul" => {
+                ensure!(
+                    (2..=3).contains(&args.len()) && args.iter().all(|a| a.label.is_none()),
+                    "{loc}: error CSXX2008: '{name}' expects (int, int) or (long/ulong, long/ulong, out low)"
+                );
+                if args.len() == 2 {
+                    let a = convert(&args[0].loc, self.value_as(&args[0], Int)?, Long)?;
+                    let b = convert(&args[1].loc, self.value_as(&args[1], Int)?, Long)?;
+                    return Ok(Some(Expr {
+                        ty: Long,
+                        kind: E::Binary("*".into(), Box::new(a), Box::new(b)),
+                    }));
+                }
+                let mut steps = Vec::new();
+                let a_raw = self.expr(&args[0])?;
+                let b_raw = self.expr(&args[1])?;
+                let ty = if a_raw.ty == ULong || b_raw.ty == ULong {
+                    ULong
+                } else {
+                    Long
+                };
+                let a = self.hoist_value(
+                    &args[0].loc,
+                    convert(&args[0].loc, a_raw, ty.clone())?,
+                    &mut steps,
+                );
+                let b = self.hoist_value(
+                    &args[1].loc,
+                    convert(&args[1].loc, b_raw, ty.clone())?,
+                    &mut steps,
+                );
+                let out_arg = self.argument(&args[2])?;
+                let out_ptr = self.finish_argument(
+                    &args[2],
+                    out_arg,
+                    &Type::ByRef(Box::new(ty.clone()), true),
+                )?;
+                return Ok(Some(Self::with_prefix(
+                    Self::chain_steps(steps),
+                    Expr {
+                        ty,
+                        kind: E::Builtin(B::BigMul128, vec![a, b, out_ptr]),
+                    },
+                )));
+            }
             "Math.Abs" | "Math.Min" | "Math.Max" => {
-                let (op, n) = match qualified.as_str() {
-                    "Math.Min" => (B::Min, 2),
-                    "Math.Max" => (B::Max, 2),
-                    _ => (B::Abs, 1),
+                let (op, n, pnames): (B, usize, &[&str]) = match qualified.as_str() {
+                    "Math.Min" => (B::Min, 2, &["val1", "val2"]),
+                    "Math.Max" => (B::Max, 2, &["val1", "val2"]),
+                    _ => (B::Abs, 1, &["value"]),
                 };
                 ensure!(
                     args.len() == n,
                     "{loc}: error CSXX2008: '{name}' expects {n} arguments"
                 );
-                let mut values = args
-                    .iter()
-                    .map(|a| self.expr(a))
-                    .collect::<Result<Vec<_>>>()?;
-                if n == 2 && values.iter().any(|v| v.ty == Byte) && values.iter().any(byte_constant)
+                let order = overloads::match_names(name, args, |i| Some(pnames[i]), n)
+                    .map_err(|msg| anyhow!("{msg}"))?;
+                let mut raw_eval = Vec::with_capacity(n);
+                for (arg, &p) in args.iter().zip(&order) {
+                    raw_eval.push((&arg.loc, p, self.expr(arg)?));
+                }
+                if n == 2
+                    && raw_eval.iter().any(|(_, _, v)| v.ty == Byte)
+                    && raw_eval.iter().any(|(_, _, v)| byte_constant(v))
                 {
                     bail!(
                         "{loc}: error CSXX2008: ambiguous call between '{name}(byte, byte)' and '{name}(int, int)'. Cast one argument explicitly"
                     );
                 }
-                let a = &values[0];
-                let b = &values[n - 1];
+                let a = &raw_eval[0].2;
+                let b = &raw_eval[n - 1].2;
                 let mut ty = if a.ty.numeric() && b.ty.numeric() && a.ty != b.ty {
                     numbers::promotion(a, b)
                 } else {
@@ -1076,14 +2417,16 @@ impl Checker<'_> {
                         _ => ty,
                     };
                 }
-                values = values
-                    .into_iter()
-                    .map(|v| convert(loc, v, ty.clone()))
-                    .collect::<Result<_>>()?;
-                return Ok(Some(Expr {
+                let mut converted = Vec::with_capacity(n);
+                for (aloc, p, v) in raw_eval {
+                    converted.push((aloc, p, convert(loc, v, ty.clone())?));
+                }
+                let (values, prefix) = self.order_evaluated_arguments(n, converted);
+                let call = Expr {
                     ty,
                     kind: E::Builtin(op, values),
-                }));
+                };
+                return Ok(Some(Self::with_prefix(prefix, call)));
             }
             _ => return Ok(None),
         };
@@ -1092,6 +2435,41 @@ impl Checker<'_> {
             "{loc}: error CSXX2008: '{name}' expects {} arguments",
             params.len()
         );
+        let order = overloads::match_names(
+            name,
+            args,
+            |i| {
+                // Accept both 's' and 'value' for Parse/TryParse, and 'value'/'values' for Join.
+                Some(param_names[i])
+            },
+            params.len(),
+        )
+        .or_else(|err| {
+            if matches!(op, B::Parse | B::TryParse { .. }) {
+                let alt = if param_names[0] == "value" {
+                    "s"
+                } else {
+                    "value"
+                };
+                overloads::match_names(
+                    name,
+                    args,
+                    |i| Some(if i == 0 { alt } else { param_names[i] }),
+                    params.len(),
+                )
+            } else if matches!(op, B::Join) {
+                overloads::match_names(
+                    name,
+                    args,
+                    |i| Some(if i == 1 { "values" } else { param_names[i] }),
+                    params.len(),
+                )
+            } else {
+                Err(err)
+            }
+        })
+        .map_err(|msg| anyhow!("{msg}"))?;
+        let s_call_idx = order.iter().position(|&p| p == 0).unwrap_or(0);
         // Bind once. A null literal still selects the string overload.
         if (matches!(
             op,
@@ -1099,39 +2477,64 @@ impl Checker<'_> {
                 bits: 8 | 16 | 32 | 64 | 108 | 116
             }
         ) || matches!(op, B::Parse) && ty.integral())
-            && !matches!(args[0].kind, A::Default(None))
+            && !matches!(args[s_call_idx].kind, A::Default(None))
         {
-            let first = self.expr(&args[0])?;
-            let target = if first.ty.view_element() == Some(Byte)
-                || matches!(&first.ty, Type::Array(t) if **t == Byte)
-            {
-                Type::Struct(crate::stdlib::BYTE_VIEW.into())
-            } else {
-                Type::String
-            };
-            let first = self.convert(&args[0].loc, first, target)?;
-            if matches!(op, B::Parse)
-                && let E::Builtin(B::Substring, parts) = first.kind
-            {
-                // No code can observe a fresh immutable substring in this position.
-                return Ok(Some(Expr {
-                    ty,
-                    kind: E::Builtin(B::ParseSlice, parts),
-                }));
+            let mut evaluated = Vec::with_capacity(args.len());
+            for (i, (arg, &p)) in args.iter().zip(&order).enumerate() {
+                if i == s_call_idx {
+                    let first = self.expr(arg)?;
+                    let target = if first.ty.view_element() == Some(Byte)
+                        || matches!(&first.ty, Type::Array(t) if **t == Byte)
+                    {
+                        Type::Struct(crate::stdlib::BYTE_VIEW.into())
+                    } else {
+                        Type::String
+                    };
+                    let first = self.convert(&arg.loc, first, target)?;
+                    if matches!(op, B::Parse)
+                        && let E::Builtin(B::Substring, parts) = first.kind
+                    {
+                        return Ok(Some(Expr {
+                            ty,
+                            kind: E::Builtin(B::ParseSlice, parts),
+                        }));
+                    }
+                    evaluated.push((&arg.loc, p, first));
+                } else {
+                    let expected = &params[p];
+                    let expr = if matches!(expected, Type::ByRef(..)) {
+                        let v = self.argument(arg)?;
+                        self.finish_argument(arg, v, expected)?
+                    } else {
+                        self.value_as(arg, expected.clone())?
+                    };
+                    evaluated.push((&arg.loc, p, expr));
+                }
             }
-            let mut values = vec![first];
-            values
-                .extend(self.builtin_arguments(&args[1..], params.into_iter().skip(1).collect())?);
-            return Ok(Some(Expr {
+            let (values, prefix) = self.order_evaluated_arguments(params.len(), evaluated);
+            let call = Expr {
                 ty,
                 kind: E::Builtin(op, values),
-            }));
+            };
+            return Ok(Some(Self::with_prefix(prefix, call)));
         }
-        let args = self.builtin_arguments(args, params)?;
-        Ok(Some(Expr {
+        let mut evaluated = Vec::with_capacity(args.len());
+        for (arg, &p) in args.iter().zip(&order) {
+            let expected = &params[p];
+            let expr = if matches!(expected, Type::ByRef(..)) {
+                let v = self.argument(arg)?;
+                self.finish_argument(arg, v, expected)?
+            } else {
+                self.value_as(arg, expected.clone())?
+            };
+            evaluated.push((&arg.loc, p, expr));
+        }
+        let (values, prefix) = self.order_evaluated_arguments(params.len(), evaluated);
+        let call = Expr {
             ty,
-            kind: E::Builtin(op, args),
-        }))
+            kind: E::Builtin(op, values),
+        };
+        Ok(Some(Self::with_prefix(prefix, call)))
     }
 
     fn builtin_arguments(&mut self, args: &[ast::Expr], params: Vec<Type>) -> Result<Vec<Expr>> {

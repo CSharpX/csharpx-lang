@@ -9,10 +9,23 @@ namespace System
 
 namespace System.Diagnostics
 {
-    public static class Stopwatch
+    public sealed class Stopwatch
     {
+        public Stopwatch();
         public static long Frequency { get; }
+        public static bool IsHighResolution { get; }
         public static long GetTimestamp();
+        public static Stopwatch StartNew();
+        public static System.TimeSpan GetElapsedTime(long startingTimestamp);
+        public static System.TimeSpan GetElapsedTime(long startingTimestamp, long endingTimestamp);
+        public bool IsRunning { get; }
+        public long ElapsedTicks { get; }
+        public long ElapsedMilliseconds { get; }
+        public System.TimeSpan Elapsed { get; }
+        public void Start();
+        public void Stop();
+        public void Reset();
+        public void Restart();
     }
 }
 

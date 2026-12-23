@@ -104,7 +104,15 @@ impl Emitter {
     }
 
     pub(super) fn throw_exception(&mut self, expr: &Expr) {
+        if self.freestanding {
+            self.fail(&format!("Unhandled exception. {}", expr.ty));
+            return;
+        }
         let value = self.full_expr(expr);
+        self.throw_operand(&value);
+    }
+
+    pub(super) fn throw_operand(&mut self, value: &str) {
         let null = self.value(format_args!("icmp eq ptr {value}, null"));
         self.fault_if(&null, "System.NullReferenceException", "cannot throw null");
         self.line(format_args!("store ptr {value}, ptr @csxx_pending"));
@@ -160,14 +168,15 @@ impl Emitter {
         let after = self.label("try.end");
         let outer = self.exceptions.handler;
         let depth = self.exceptions.depth();
-        let unwind = finally.map(|_| {
+        if finally.is_some() {
             let entry = self.label("finally");
             self.exceptions.cleanups.push(Cleanup {
                 entry,
                 routes: vec![],
             });
-            self.label("finally.unwind")
-        });
+        }
+        let unwind =
+            (finally.is_some() && !self.freestanding).then(|| self.label("finally.unwind"));
         let dispatch = (!catches.is_empty()).then(|| self.label("catch.dispatch"));
         self.exceptions.handler = dispatch.or(unwind).or(outer);
         self.stmt(body);
@@ -181,11 +190,17 @@ impl Emitter {
         }
 
         self.exceptions.handler = outer;
-        if let (Some(unwind), Some(finally)) = (unwind, finally) {
-            self.start(unwind);
-            let target = self.exception_target();
-            self.transfer(target, depth);
-            self.finally_block(finally);
+        if let Some(finally) = finally {
+            if let Some(unwind) = unwind {
+                self.start(unwind);
+                let target = self.exception_target();
+                self.transfer(target, depth);
+            }
+            if !self.exceptions.cleanups.last().unwrap().routes.is_empty() {
+                self.finally_block(finally);
+            } else {
+                self.exceptions.cleanups.pop();
+            }
         }
         self.start(after);
     }
@@ -243,6 +258,16 @@ impl Emitter {
             }
         }
         let reason = self.value(format_args!("phi i32 {}", incoming.join(", ")));
+        if self.freestanding {
+            self.stmt(body);
+            if self.open.is_some() {
+                let fallback = cleanup.routes[0].1;
+                self.end(format_args!(
+                    "switch i32 {reason}, label %{fallback} [{cases} ]"
+                ));
+            }
+            return;
+        }
         // A nested throw may be handled inside the finally. Only normal
         // completion restores the old exception. A new escaping throw wins.
         let saved = self.value("load ptr, ptr @csxx_pending");

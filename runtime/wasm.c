@@ -45,6 +45,16 @@ static int fesetround(int mode) { (void)mode; return 0; }
 #define isfinite(x) __builtin_isfinite(x)
 #define fabs(x) __builtin_fabs(x)
 #define sqrt(x) __builtin_sqrt(x)
+#define trunc(x) __builtin_trunc(x)
+#define floor(x) __builtin_floor(x)
+#define ceil(x) __builtin_ceil(x)
+#define copysign(x, y) __builtin_copysign((x), (y))
+
+static double fmod(double x, double y) {
+    if (__builtin_isnan(x) || __builtin_isnan(y) || __builtin_isinf(x) || y == 0.0) return (double)NAN;
+    if (__builtin_isinf(y)) return x;
+    return x - __builtin_trunc(x / y) * y;
+}
 
 // Linear-memory allocator backed by __builtin_wasm_memory_grow.
 extern unsigned char __heap_base;

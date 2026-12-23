@@ -21,6 +21,7 @@ impl Bodies {
         files: &mut [ast::File],
         mode: Mode,
         expansion: &crate::generics::Expansion,
+        memory_profile: ast::MemoryProfile,
     ) -> Option<Self> {
         // Witness-only specializations may have additional implicit bounds.
         if !cache::enabled() || matches!(mode, Mode::Validation) {
@@ -41,7 +42,8 @@ impl Bodies {
         for (method, body) in files.iter_mut().flat_map(methods).zip(bodies) {
             method.body.kind = body;
         }
-        let key = cache::key(&[&graph.ok()?, &expansion.dependencies()?]);
+        let profile_byte = [memory_profile as u8];
+        let key = cache::key(&[&graph.ok()?, &expansion.dependencies()?, &profile_byte]);
         let (stamps, functions) = cache::read::<SavedBodies>("bodies", &key).unwrap_or_default();
         let old = stamps.into_iter().zip(functions);
         Some(Self {

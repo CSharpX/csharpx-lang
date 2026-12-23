@@ -1,0 +1,198 @@
+namespace System.Collections.Generic;
+
+public class Queue<T>
+{
+    private T[] items;
+    private int head;
+    private int tail;
+    private int version;
+    public int Count { get; private set; }
+
+    public Queue()
+    {
+        items = new T[0];
+    }
+
+    public Queue(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative queue capacity");
+        items = new T[capacity];
+    }
+
+    public Queue(T[] collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null queue source");
+        int n = collection.Length;
+        items = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            items[i] = collection[i];
+        }
+        Count = n;
+    }
+
+    private void SetCapacity(int capacity)
+    {
+        var expanded = new T[capacity];
+        if (Count > 0)
+        {
+            if (head < tail)
+            {
+                for (int i = 0; i < Count; i++)
+                {
+                    expanded[i] = items[head + i];
+                }
+            }
+            else
+            {
+                int first = items.Length - head;
+                for (int i = 0; i < first; i++)
+                {
+                    expanded[i] = items[head + i];
+                }
+                for (int i = 0; i < tail; i++)
+                {
+                    expanded[first + i] = items[i];
+                }
+            }
+        }
+        items = expanded;
+        head = 0;
+        tail = Count == capacity ? 0 : Count;
+        version++;
+    }
+
+    public int EnsureCapacity(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative queue capacity");
+        if (items.Length < capacity)
+        {
+            int next = items.Length == 0 ? 4 : items.Length * 2;
+            if (next < capacity) next = capacity;
+            SetCapacity(next);
+        }
+        return items.Length;
+    }
+
+    private void Grow()
+    {
+        int capacity = items.Length;
+        Intrinsic.Require(capacity <= 1073741823, "queue capacity exceeded");
+        SetCapacity(capacity == 0 ? 4 : capacity * 2);
+    }
+
+    private int GetVersion() => version;
+
+    private int NextIndex(int previous, int expected)
+    {
+        Intrinsic.Require(version == expected, "queue modified during enumeration");
+        int next = previous + 1;
+        return next < Count ? next : -1;
+    }
+
+    private T GetEntry(int index)
+    {
+        int pos = head + index;
+        if (pos >= items.Length) pos -= items.Length;
+        return items[pos];
+    }
+
+    private void Add(T item) => Enqueue(item);
+
+    public void Enqueue(T item)
+    {
+        if (Count == items.Length)
+        {
+            Grow();
+        }
+        items[tail] = item;
+        tail++;
+        if (tail == items.Length) tail = 0;
+        Count++;
+        version++;
+    }
+
+    public T Dequeue()
+    {
+        Intrinsic.Require(Count > 0, "queue is empty");
+        T removed = items[head];
+        items[head] = Intrinsic.DefaultValue(items[head]);
+        head++;
+        if (head == items.Length) head = 0;
+        Count--;
+        version++;
+        return removed;
+    }
+
+    public bool TryDequeue(out T result)
+    {
+        if (Count == 0)
+        {
+            result = default(T);
+            return false;
+        }
+        result = Dequeue();
+        return true;
+    }
+
+    public T Peek()
+    {
+        Intrinsic.Require(Count > 0, "queue is empty");
+        return items[head];
+    }
+
+    public bool TryPeek(out T result)
+    {
+        if (Count == 0)
+        {
+            result = default(T);
+            return false;
+        }
+        result = items[head];
+        return true;
+    }
+
+    public bool Contains(T item)
+    {
+        if (Count == 0) return false;
+        int pos = head;
+        for (int i = 0; i < Count; i++)
+        {
+            if (Intrinsic.Equal(items[pos], item)) return true;
+            pos++;
+            if (pos == items.Length) pos = 0;
+        }
+        return false;
+    }
+
+    public void Clear()
+    {
+        if (Count > 0)
+        {
+            int pos = head;
+            for (int i = 0; i < Count; i++)
+            {
+                items[pos] = Intrinsic.DefaultValue(items[pos]);
+                pos++;
+                if (pos == items.Length) pos = 0;
+            }
+            Count = 0;
+        }
+        head = 0;
+        tail = 0;
+        version++;
+    }
+
+    public T[] ToArray()
+    {
+        var result = new T[Count];
+        int pos = head;
+        for (int i = 0; i < Count; i++)
+        {
+            result[i] = items[pos];
+            pos++;
+            if (pos == items.Length) pos = 0;
+        }
+        return result;
+    }
+}

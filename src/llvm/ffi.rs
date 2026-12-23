@@ -208,7 +208,11 @@ pub(super) enum AbiLowering {
     },
 }
 
-fn classify_type(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch) -> AbiLowering {
+pub(super) fn classify_type(
+    t: &Type,
+    structs: &HashMap<String, Struct>,
+    arch: TargetArch,
+) -> AbiLowering {
     match t {
         Type::Void => AbiLowering::Void,
         Type::Bool => AbiLowering::Direct {
@@ -564,7 +568,7 @@ pub(super) struct FfiExport {
 }
 
 impl Emitter {
-    fn entry_alloca(&mut self, alloc_ty: &str, align: usize) -> String {
+    pub(super) fn entry_alloca(&mut self, alloc_ty: &str, align: usize) -> String {
         self.next += 1;
         let slot = format!("%ffi.tmp.{}", self.next);
         writeln!(
@@ -598,8 +602,12 @@ impl Emitter {
             .collect();
         for (id, f) in program.functions.iter().enumerate() {
             let Some(ffi) = &f.ffi else { continue };
+            if matches!(ffi, FfiAttr::ComMethod(_)) {
+                continue;
+            }
             let sig = FfiSignature::of(f, &structs_map, self.target_arch);
             match ffi {
+                FfiAttr::ComMethod(_) => continue,
                 FfiAttr::Import {
                     library,
                     entry_point,
@@ -673,7 +681,7 @@ impl Emitter {
         }
     }
 
-    fn lower_arg_to_c(&mut self, lowering: &AbiLowering, val: String) -> String {
+    pub(super) fn lower_arg_to_c(&mut self, lowering: &AbiLowering, val: String) -> String {
         match lowering {
             AbiLowering::Void => unreachable!(),
             AbiLowering::Direct { ir_ty, attr } => format!("{ir_ty}{attr} {val}"),
@@ -726,7 +734,7 @@ impl Emitter {
         }
     }
 
-    fn lift_c_value(&mut self, lowering: &AbiLowering, c_val: String) -> String {
+    pub(super) fn lift_c_value(&mut self, lowering: &AbiLowering, c_val: String) -> String {
         match lowering {
             AbiLowering::Void => String::new(),
             AbiLowering::Direct { .. } => c_val,

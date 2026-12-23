@@ -21,6 +21,28 @@ pub const INT_PTR: &str = "System.IntPtr";
 pub const UINT_PTR: &str = "System.UIntPtr";
 pub const MARSHAL: &str = "System.Runtime.InteropServices.Marshal";
 pub const NATIVE_LIBRARY: &str = "System.Runtime.InteropServices.NativeLibrary";
+pub const NATIVE_MEMORY: &str = "System.Runtime.InteropServices.NativeMemory";
+pub const COM_EXCEPTION: &str = "System.Runtime.InteropServices.COMException";
+pub const COM_INTERFACE_TYPE: &str = "System.Runtime.InteropServices.ComInterfaceType";
+pub const UNMANAGED_TYPE: &str = "System.Runtime.InteropServices.UnmanagedType";
+pub const LAYOUT_KIND: &str = "System.Runtime.InteropServices.LayoutKind";
+pub const INVALID_CAST_EXCEPTION: &str = "System.InvalidCastException";
+pub const NATIVE_BUFFER: &str = "System.Buffers.NativeBuffer";
+pub const MATHF: &str = "System.MathF";
+pub const BIT_CONVERTER: &str = "System.BitConverter";
+pub const STRING_COMPARISON: &str = "System.StringComparison";
+pub const STRING_SPLIT_OPTIONS: &str = "System.StringSplitOptions";
+pub const MIDPOINT_ROUNDING: &str = "System.MidpointRounding";
+pub const RANDOM: &str = "System.Random";
+pub const BIT_OPERATIONS: &str = "System.Numerics.BitOperations";
+pub const CONVERT: &str = "System.Convert";
+pub const ARRAY_CLASS: &str = "System.Array";
+pub const GENERIC_QUEUE: &str = "System.Collections.Generic.Queue";
+pub const STACK: &str = "System.Collections.Generic.Stack";
+pub const PRIORITY_QUEUE: &str = "System.Collections.Generic.PriorityQueue";
+pub const PATH: &str = "System.IO.Path";
+pub const DIRECTORY: &str = "System.IO.Directory";
+pub const DIRECTORY_INFO: &str = "System.IO.DirectoryInfo";
 pub const MEMORY: &str = "System.Memory";
 pub const READONLY_MEMORY: &str = "System.ReadOnlyMemory";
 pub const WRITABLE_MEMORY: &str = "System.Memory<byte>";
@@ -35,6 +57,10 @@ pub const BYTE_MEMORY_OWNER: &str = "System.Buffers.IMemoryOwner<byte>";
 
 pub fn is_pool(name: &str) -> bool {
     matches!(name, BYTE_ARRAY_POOL | BYTE_MEMORY_POOL)
+}
+
+pub fn is_native_buffer(name: &str) -> bool {
+    name.split('<').next() == Some(NATIVE_BUFFER)
 }
 
 pub const SPAN: &str = "System.Span";
@@ -130,6 +156,7 @@ const HTTP_TYPES: &[&str] = &[
 
 const FAULT_TYPES: &[&str] = &[
     "System.SystemException",
+    "System.InvalidCastException",
     "System.ArithmeticException",
     "System.DivideByZeroException",
     "System.OverflowException",
@@ -159,6 +186,7 @@ pub fn value_types() -> HashSet<String> {
         GUID,
         INT_PTR,
         UINT_PTR,
+        NATIVE_BUFFER,
         PAIR,
         SPAN,
         READONLY_SPAN,
@@ -206,6 +234,27 @@ pub fn types() -> HashSet<String> {
         UINT_PTR,
         MARSHAL,
         NATIVE_LIBRARY,
+        NATIVE_MEMORY,
+        COM_EXCEPTION,
+        COM_INTERFACE_TYPE,
+        UNMANAGED_TYPE,
+        LAYOUT_KIND,
+        NATIVE_BUFFER,
+        MATHF,
+        BIT_CONVERTER,
+        STRING_COMPARISON,
+        STRING_SPLIT_OPTIONS,
+        MIDPOINT_ROUNDING,
+        RANDOM,
+        BIT_OPERATIONS,
+        CONVERT,
+        ARRAY_CLASS,
+        GENERIC_QUEUE,
+        STACK,
+        PRIORITY_QUEUE,
+        PATH,
+        DIRECTORY,
+        DIRECTORY_INFO,
         HASH_SET,
         READONLY_SPAN,
         SPAN,
@@ -346,7 +395,14 @@ pub fn indexable_collection(name: &str) -> bool {
 }
 
 pub fn collection(name: &str) -> bool {
-    matches!(name.split('<').next(), Some(LIST | DICTIONARY | HASH_SET))
+    matches!(
+        name.split('<').next(),
+        Some(LIST | DICTIONARY | HASH_SET | GENERIC_QUEUE | STACK)
+    )
+}
+
+pub fn is_priority_queue(name: &str) -> bool {
+    name.split('<').next() == Some(PRIORITY_QUEUE)
 }
 
 pub fn regex_options() -> Result<&'static crate::ast::Type> {
@@ -395,6 +451,101 @@ pub fn websocket_message_type() -> Result<&'static crate::ast::Type> {
 
 // Enum constants are bound before the library classes are appended. Parse
 // this declaration on first use, independently of stream and task support.
+pub fn is_builtin_enum_short_name(name: &str) -> bool {
+    matches!(
+        name,
+        "FileMode"
+            | "RegexOptions"
+            | "WebSocketMessageType"
+            | "StringComparison"
+            | "StringSplitOptions"
+            | "MidpointRounding"
+            | "ComInterfaceType"
+            | "UnmanagedType"
+            | "LayoutKind"
+    )
+}
+
+fn load_stdlib_enum(
+    slot: &'static std::sync::OnceLock<crate::ast::Type>,
+    full_name: &str,
+    rel_path: &str,
+    src: &str,
+) -> Result<&'static crate::ast::Type> {
+    if let Some(ty) = slot.get() {
+        return Ok(ty);
+    }
+    let units = parser::parse_units(Path::new(rel_path), src)?;
+    let (namespace, name) = full_name.rsplit_once('.').unwrap();
+    let mut decl = units
+        .into_iter()
+        .filter(|unit| unit.namespace == namespace)
+        .flat_map(|unit| unit.enums)
+        .find(|decl| decl.name == name)
+        .ok_or_else(|| anyhow::anyhow!("missing {full_name} declaration"))?;
+    decl.name = full_name.into();
+    let ty = crate::sema::enums::define(&decl)?;
+    Ok(slot.get_or_init(|| ty))
+}
+
+pub fn builtin_enum(name: &str) -> Result<Option<&'static crate::ast::Type>> {
+    use std::sync::OnceLock;
+    static STRING_COMP: OnceLock<crate::ast::Type> = OnceLock::new();
+    static SPLIT_OPTS: OnceLock<crate::ast::Type> = OnceLock::new();
+    static ROUND_MODE: OnceLock<crate::ast::Type> = OnceLock::new();
+    static COM_IFACE_KIND: OnceLock<crate::ast::Type> = OnceLock::new();
+    static UNMANAGED_KIND: OnceLock<crate::ast::Type> = OnceLock::new();
+    static LAYOUT_ENUM: OnceLock<crate::ast::Type> = OnceLock::new();
+    match name {
+        FILE_MODE => file_mode().map(Some),
+        REGEX_OPTIONS => regex_options().map(Some),
+        WEBSOCKET_MESSAGE_TYPE => websocket_message_type().map(Some),
+        COM_INTERFACE_TYPE => load_stdlib_enum(
+            &COM_IFACE_KIND,
+            COM_INTERFACE_TYPE,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        UNMANAGED_TYPE => load_stdlib_enum(
+            &UNMANAGED_KIND,
+            UNMANAGED_TYPE,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        LAYOUT_KIND => load_stdlib_enum(
+            &LAYOUT_ENUM,
+            LAYOUT_KIND,
+            "stdlib/Interop.csxx",
+            include_str!("../stdlib/Interop.csxx"),
+        )
+        .map(Some),
+        STRING_COMPARISON => load_stdlib_enum(
+            &STRING_COMP,
+            STRING_COMPARISON,
+            "stdlib/Math.csxx",
+            include_str!("../stdlib/Math.csxx"),
+        )
+        .map(Some),
+        STRING_SPLIT_OPTIONS => load_stdlib_enum(
+            &SPLIT_OPTS,
+            STRING_SPLIT_OPTIONS,
+            "stdlib/Math.csxx",
+            include_str!("../stdlib/Math.csxx"),
+        )
+        .map(Some),
+        MIDPOINT_ROUNDING => load_stdlib_enum(
+            &ROUND_MODE,
+            MIDPOINT_ROUNDING,
+            "stdlib/Math.csxx",
+            include_str!("../stdlib/Math.csxx"),
+        )
+        .map(Some),
+        _ => Ok(None),
+    }
+}
+
 pub fn file_mode() -> Result<&'static crate::ast::Type> {
     use std::sync::OnceLock;
     static MODE: OnceLock<crate::ast::Type> = OnceLock::new();
@@ -431,18 +582,47 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
         .any(|name| required.contains(*name));
-    let time_guid = [TIME_SPAN, DATE_TIME, DATE_TIME_OFFSET, GUID]
+    let has_com = files
+        .iter()
+        .flat_map(|f| &f.classes)
+        .any(|c| c.com_import.is_some());
+    let interop = has_com
+        || [
+            INT_PTR,
+            UINT_PTR,
+            MARSHAL,
+            NATIVE_LIBRARY,
+            NATIVE_MEMORY,
+            COM_EXCEPTION,
+            COM_INTERFACE_TYPE,
+            UNMANAGED_TYPE,
+            LAYOUT_KIND,
+        ]
         .iter()
         .any(|name| required.contains(*name));
+    let time_guid = [TIME_SPAN, DATE_TIME, DATE_TIME_OFFSET, GUID, STOPWATCH]
+        .iter()
+        .any(|name| required.contains(*name))
+        || interop;
     let regex = [REGEX, REGEX_MATCH, REGEX_OPTIONS]
         .iter()
         .any(|name| required.contains(*name));
     let sys_env = [ENVIRONMENT, PROCESS, PROCESS_START_INFO, PROCESS_RESULT]
         .iter()
         .any(|name| required.contains(*name));
-    let interop = [INT_PTR, UINT_PTR, MARSHAL, NATIVE_LIBRARY]
+    let fs_ext = [PATH, DIRECTORY, DIRECTORY_INFO]
         .iter()
         .any(|name| required.contains(*name));
+    let math_ext = [
+        MATHF,
+        BIT_CONVERTER,
+        STRING_COMPARISON,
+        STRING_SPLIT_OPTIONS,
+        MIDPOINT_ROUNDING,
+        CONVERT,
+    ]
+    .iter()
+    .any(|name| required.contains(*name));
     let json = access || JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
     let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
@@ -488,6 +668,61 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             INT_PTR,
             "stdlib/Interop.csxx",
             include_str!("../stdlib/Interop.csxx"),
+        ),
+        (
+            NATIVE_MEMORY,
+            "stdlib/NativeMemory.csxx",
+            include_str!("../stdlib/NativeMemory.csxx"),
+        ),
+        (
+            NATIVE_BUFFER,
+            "stdlib/NativeBuffer.csxx",
+            include_str!("../stdlib/NativeBuffer.csxx"),
+        ),
+        (
+            MATHF,
+            "stdlib/Math.csxx",
+            include_str!("../stdlib/Math.csxx"),
+        ),
+        (
+            RANDOM,
+            "stdlib/Random.csxx",
+            include_str!("../stdlib/Random.csxx"),
+        ),
+        (
+            BIT_OPERATIONS,
+            "stdlib/BitOperations.csxx",
+            include_str!("../stdlib/BitOperations.csxx"),
+        ),
+        (
+            CONVERT,
+            "stdlib/Convert.csxx",
+            include_str!("../stdlib/Convert.csxx"),
+        ),
+        (
+            ARRAY_CLASS,
+            "stdlib/ArrayOps.csxx",
+            include_str!("../stdlib/ArrayOps.csxx"),
+        ),
+        (
+            GENERIC_QUEUE,
+            "stdlib/Queue.csxx",
+            include_str!("../stdlib/Queue.csxx"),
+        ),
+        (
+            STACK,
+            "stdlib/Stack.csxx",
+            include_str!("../stdlib/Stack.csxx"),
+        ),
+        (
+            PRIORITY_QUEUE,
+            "stdlib/PriorityQueue.csxx",
+            include_str!("../stdlib/PriorityQueue.csxx"),
+        ),
+        (
+            PATH,
+            "stdlib/FileSystem.csxx",
+            include_str!("../stdlib/FileSystem.csxx"),
         ),
         (
             HASH_SET,
@@ -628,11 +863,20 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     ] {
         let views = memory
             || required.contains(BINARY_PRIMITIVES)
+            || required.contains(BIT_CONVERTER)
+            || required.contains(CONVERT)
+            || required.contains(RANDOM)
             || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)
+            || required.contains(NATIVE_BUFFER)
             || required.contains(READONLY_SPAN)
             || required.contains(SPAN);
         if !(required.contains(name)
+            || name == MATHF && math_ext
+            || name == PATH && fs_ext
+            || fs_ext && matches!(name, RANDOM | LIST | ARRAY_CLASS | EXCEPTION)
+            || required.contains(ARRAY_CLASS) && matches!(name, LIST | EXCEPTION)
+            || required.contains(PRIORITY_QUEUE) && name == EXCEPTION
             || name == READONLY_SPAN && views
             || name == MEMORY && memory
             || pools && matches!(name, ARRAY_POOL | DISPOSABLE)
@@ -642,15 +886,22 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                     || regex
                     || sys_env
                     || interop
+                    || math_ext
                     || required.contains(NULLABLE)
                     || required.contains(STRING_BUILDER)
                     || required.contains(HASH_SET)
+                    || required.contains(GENERIC_QUEUE)
+                    || required.contains(STACK)
                     || FAULT_TYPES.iter().any(|ty| required.contains(*ty)))
             || time_guid && name == TIME_SPAN
             || regex && matches!(name, REGEX | STRING_BUILDER | LIST)
             || sys_env && matches!(name, ENVIRONMENT | LIST | DICTIONARY | PAIR)
             || interop && name == INT_PTR
-            || linq && matches!(name, LINQ | LIST | HASH_SET | EXCEPTION | DICTIONARY | PAIR)
+            || linq
+                && matches!(
+                    name,
+                    LINQ | LIST | HASH_SET | GENERIC_QUEUE | STACK | EXCEPTION | DICTIONARY | PAIR
+                )
             || streams && matches!(name, STREAM | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)
             || sqlite && matches!(name, SQLITE | DISPOSABLE | EXCEPTION)
             || postgres && matches!(name, POSTGRES | DISPOSABLE | ASYNC_DISPOSABLE | EXCEPTION)

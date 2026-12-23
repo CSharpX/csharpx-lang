@@ -64,12 +64,15 @@ impl Expansion {
         &mut self,
         files: &mut [File],
         mode: sema::Mode,
+        memory_profile: crate::ast::MemoryProfile,
     ) -> Result<crate::hir::Program> {
         // A round always adds at least one concrete method. request() bounds
         // both specialization count and nested type growth. The normal checker
         // sees the resulting layouts, interfaces, overloads and dispatchers.
         loop {
-            match crate::cache::measured("check", || sema::check(files.to_vec(), mode, self)) {
+            match crate::cache::measured("check", || {
+                sema::check_with_profile(files.to_vec(), mode, self, memory_profile)
+            }) {
                 Ok(program) => return Ok(program),
                 Err(error) => {
                     let needed = error.downcast::<Required>()?;
@@ -184,9 +187,18 @@ impl Expansion {
             parameters: &method.type_params,
             bounds: vec![vec![]; method.type_params.len()],
         };
-        for ((_, formal, _), actual) in method.params.iter().zip(args) {
+        for (idx, ((_, formal, _), actual)) in method.params.iter().zip(args).enumerate() {
             match actual {
-                Evidence::Value(value) => inference.collect(formal, value, Out),
+                Evidence::Value(value) => {
+                    if method.is_in_param(idx)
+                        && !matches!(value, Type::ByRef(..))
+                        && let Type::ByRef(inner, false) = formal
+                    {
+                        inference.collect(inner, value, Out);
+                    } else {
+                        inference.collect(formal, value, Out);
+                    }
+                }
                 Evidence::Elements(values) => {
                     let formal = match formal {
                         Type::Annotated(inner) => inner.as_ref(),

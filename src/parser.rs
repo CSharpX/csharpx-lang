@@ -348,6 +348,86 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    pub(super) fn locals(&self, node: Node, output: &mut Vec<Stmt>) -> Result<()> {
+        let children = parts(node);
+        let [ty_node, rest @ ..] = children.as_slice() else {
+            return Err(self.unsupported(node));
+        };
+        if rest.is_empty() || rest.len() % 2 == 0 {
+            return Err(self.unsupported(node));
+        }
+        let mut vars = Vec::with_capacity(rest.len().div_ceil(2));
+        for (idx, item) in rest.iter().enumerate() {
+            if idx % 2 == 0 {
+                if item.kind() != "variable_declarator" {
+                    return Err(self.unsupported(*item));
+                }
+                vars.push(*item);
+            } else if item.kind() != "," {
+                return Err(self.unsupported(*item));
+            }
+        }
+        let ty = if ty_node.kind() == "pointer_type" {
+            Some(self.ty_or_ptr(*ty_node, false)?)
+        } else {
+            self.local_type(*ty_node)?
+        };
+        if ty.is_none() && vars.len() > 1 {
+            bail!(
+                "{}: error CSXX1003: implicitly-typed variables cannot have multiple declarators",
+                self.loc(node)
+            );
+        }
+        for var in vars {
+            output.push(Stmt {
+                loc: self.loc(var),
+                kind: self.local_declarator(ty.clone(), var)?,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn const_locals(&self, node: Node, output: &mut Vec<Stmt>) -> Result<()> {
+        let children = parts(node);
+        let [ty_node, rest @ ..] = children.as_slice() else {
+            return Err(self.unsupported(node));
+        };
+        if rest.is_empty() || rest.len() % 2 == 0 {
+            return Err(self.unsupported(node));
+        }
+        ensure!(
+            ty_node.kind() != "implicit_type",
+            "{}: error CSXX1003: implicitly-typed variables cannot be constant",
+            self.loc(*ty_node)
+        );
+        let ty = self.ty(*ty_node, false)?;
+        for (idx, item) in rest.iter().enumerate() {
+            if idx % 2 == 1 {
+                if item.kind() != "," {
+                    return Err(self.unsupported(*item));
+                }
+                continue;
+            }
+            if item.kind() != "variable_declarator" {
+                return Err(self.unsupported(*item));
+            }
+            let [id, eq, value] = parts(*item)[..] else {
+                bail!(
+                    "{}: error CSXX1003: a const local requires an initializer",
+                    self.loc(*item)
+                );
+            };
+            if eq.kind() != "=" {
+                return Err(self.unsupported(*item));
+            }
+            output.push(Stmt {
+                loc: self.loc(*item),
+                kind: StmtKind::Const(ty.clone(), self.local_name(id)?, self.expr(value)?),
+            });
+        }
+        Ok(())
+    }
+
     fn local(&self, node: Node) -> Result<StmtKind> {
         let children = parts(node);
         let [ty, var] = children.as_slice() else {
@@ -361,7 +441,11 @@ impl<'a> Reader<'a> {
         } else {
             self.local_type(*ty)?
         };
-        match parts(*var).as_slice() {
+        self.local_declarator(ty, *var)
+    }
+
+    fn local_declarator(&self, ty: Option<Type>, var: Node) -> Result<StmtKind> {
+        match parts(var).as_slice() {
             [id, eq, value] if eq.kind() == "=" => {
                 let name = self.local_name(*id)?;
                 let init = match (&ty, value.kind()) {
@@ -369,22 +453,16 @@ impl<'a> Reader<'a> {
                         Some(Type::Array(element)),
                         "initializer_expression" | "collection_expression",
                     ) => Expr {
+                        label: None,
                         qualifier: None,
                         loc: self.loc(*value),
                         kind: self.array_init(Some(element.as_ref().clone()), *value)?,
                     },
                     (Some(Type::Matrix(element)), "initializer_expression") => Expr {
+                        label: None,
                         qualifier: None,
                         loc: self.loc(*value),
                         kind: self.matrix_init(element.as_ref().clone(), *value)?,
-                    },
-                    (
-                        Some(ty @ (Type::Struct(_) | Type::Generic(..))),
-                        "implicit_object_creation_expression",
-                    ) => Expr {
-                        qualifier: None,
-                        loc: self.loc(*value),
-                        kind: self.new_typed(*value, ty.clone())?,
                     },
                     _ => self.expr(*value)?,
                 };
@@ -393,11 +471,11 @@ impl<'a> Reader<'a> {
             [id] => match ty {
                 None | Some(Type::Pointer(_)) => bail!(
                     "{}: error CSXX1002: inferred and pointer locals require an initializer",
-                    self.loc(*var)
+                    self.loc(var)
                 ),
                 Some(ty) => Ok(StmtKind::Uninitialized(ty, self.local_name(*id)?)),
             },
-            _ => Err(self.unsupported(*var)),
+            _ => Err(self.unsupported(var)),
         }
     }
 
@@ -449,6 +527,19 @@ impl<'a> Reader<'a> {
             },
             "local_declaration_statement" => match parts(node).as_slice() {
                 [decl, _] if decl.kind() == "variable_declaration" => self.local(*decl)?,
+                [mod_node, decl, _]
+                    if mod_node.kind() == "modifier"
+                        && self.text(*mod_node) == "const"
+                        && decl.kind() == "variable_declaration" =>
+                {
+                    let mut out = vec![];
+                    self.const_locals(*decl, &mut out)?;
+                    if out.len() == 1 {
+                        out.pop().unwrap().kind
+                    } else {
+                        S::Block(out)
+                    }
+                }
                 [kw, decl, _] if kw.kind() == "using" => self.using_local(*decl, Disposal::Sync)?,
                 [wait, kw, decl, _] if wait.kind() == "await" && kw.kind() == "using" => {
                     self.using_local(*decl, Disposal::Async)?
@@ -497,34 +588,82 @@ impl<'a> Reader<'a> {
                 _ => return Err(self.unsupported(node)),
             },
             "for_statement" => {
-                if parts(node).iter().any(|n| n.kind() == ",") {
-                    bail!(
-                        "{loc}: error CSXX1002: multiple for initializers or updates are unsupported"
-                    );
-                }
-                let init = if let Some(n) = node.child_by_field_name("initializer") {
-                    let kind = if n.kind() == "variable_declaration" {
-                        self.local(n)?
-                    } else {
-                        S::Expr(self.statement_expr(n)?)
-                    };
-                    Some(Box::new(Stmt {
-                        loc: self.loc(n),
-                        kind,
-                    }))
-                } else {
-                    None
+                let children = parts(node);
+                let [kw, open, middle @ .., close, body] = children.as_slice() else {
+                    return Err(self.unsupported(node));
                 };
-                S::For(
-                    init,
-                    node.child_by_field_name("condition")
-                        .map(|e| self.expr(e))
-                        .transpose()?,
-                    node.child_by_field_name("update")
-                        .map(|e| self.statement_expr(e))
-                        .transpose()?,
-                    self.embedded(self.field(node, "body")?)?,
-                )
+                if kw.kind() != "for" || open.kind() != "(" || close.kind() != ")" {
+                    return Err(self.unsupported(node));
+                }
+                let semis: Vec<usize> = middle
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, n)| (n.kind() == ";").then_some(i))
+                    .collect();
+                let [s1, s2] = semis.as_slice() else {
+                    return Err(self.unsupported(node));
+                };
+                let init_nodes = &middle[..*s1];
+                let cond_nodes = &middle[*s1 + 1..*s2];
+                let update_nodes = &middle[*s2 + 1..];
+                let init = match init_nodes {
+                    [] => None,
+                    [decl] if decl.kind() == "variable_declaration" => {
+                        let mut stmts = vec![];
+                        self.locals(*decl, &mut stmts)?;
+                        Some(Box::new(if stmts.len() == 1 {
+                            stmts.pop().unwrap()
+                        } else {
+                            Stmt {
+                                loc: self.loc(*decl),
+                                kind: S::Block(stmts),
+                            }
+                        }))
+                    }
+                    exprs => {
+                        let mut list = self.comma_statement_exprs(node, exprs)?;
+                        Some(Box::new(if list.len() == 1 {
+                            let e = list.pop().unwrap();
+                            Stmt {
+                                loc: e.loc.clone(),
+                                kind: S::Expr(e),
+                            }
+                        } else {
+                            Stmt {
+                                loc: list[0].loc.clone(),
+                                kind: S::Block(
+                                    list.into_iter()
+                                        .map(|e| Stmt {
+                                            loc: e.loc.clone(),
+                                            kind: S::Expr(e),
+                                        })
+                                        .collect(),
+                                ),
+                            }
+                        }))
+                    }
+                };
+                let cond = match cond_nodes {
+                    [] => None,
+                    [e] => Some(self.expr(*e)?),
+                    _ => return Err(self.unsupported(node)),
+                };
+                let update = if update_nodes.is_empty() {
+                    None
+                } else {
+                    let mut list = self.comma_statement_exprs(node, update_nodes)?;
+                    Some(if list.len() == 1 {
+                        list.pop().unwrap()
+                    } else {
+                        Expr {
+                            loc: list[0].loc.clone(),
+                            label: None,
+                            qualifier: None,
+                            kind: ExprKind::Sequence(list),
+                        }
+                    })
+                };
+                S::For(init, cond, update, self.embedded(*body)?)
             }
             "return_statement" => match parts(node).as_slice() {
                 [_, _] => S::Return(None),
@@ -547,6 +686,137 @@ impl<'a> Reader<'a> {
             });
         }
         Ok(Stmt { loc, kind })
+    }
+
+    fn comma_statement_exprs(&self, parent: Node, items: &[Node]) -> Result<Vec<Expr>> {
+        if items.is_empty() || items.len().is_multiple_of(2) {
+            return Err(self.unsupported(parent));
+        }
+        let mut out = Vec::with_capacity(items.len().div_ceil(2));
+        for (idx, item) in items.iter().enumerate() {
+            if idx.is_multiple_of(2) {
+                out.push(self.statement_expr(*item)?);
+            } else if item.kind() != "," {
+                return Err(self.unsupported(*item));
+            }
+        }
+        Ok(out)
+    }
+
+    fn nameof_target(&self, node: Node, top: bool) -> Result<(Expr, String)> {
+        let loc = self.loc(node);
+        match node.kind() {
+            "identifier" => {
+                let id = self.ident(node)?;
+                Ok((
+                    Expr {
+                        loc,
+                        label: None,
+                        qualifier: None,
+                        kind: ExprKind::Name(id.clone()),
+                    },
+                    id,
+                ))
+            }
+            "generic_name" => {
+                let [id, types] = parts(node)[..] else {
+                    return Err(self.unsupported(node));
+                };
+                let name = self.ident(id)?;
+                let mut args = Vec::new();
+                let named_args: Vec<Node> = named(types).collect();
+                let all_omitted = named_args.is_empty()
+                    || named_args
+                        .iter()
+                        .all(|n| n.kind() == "omitted_type_argument");
+                if all_omitted {
+                    let arity = 1 + parts(types).iter().filter(|n| n.kind() == ",").count();
+                    args.resize(arity, Type::Void);
+                } else {
+                    for arg in named_args {
+                        if arg.kind() == "omitted_type_argument" {
+                            bail!(
+                                "{}: error CSXX1003: unbound generic in nameof cannot mix omitted and concrete type arguments",
+                                self.loc(node)
+                            );
+                        }
+                        args.push(self.ty(arg, false)?);
+                    }
+                }
+                Ok((
+                    Expr {
+                        loc,
+                        label: None,
+                        qualifier: None,
+                        kind: ExprKind::TypeName(Type::Generic(name.clone(), args)),
+                    },
+                    name,
+                ))
+            }
+            "this" if !top => Ok((
+                Expr {
+                    loc,
+                    label: None,
+                    qualifier: None,
+                    kind: ExprKind::This,
+                },
+                "this".into(),
+            )),
+            "base" if !top => Ok((
+                Expr {
+                    loc,
+                    label: None,
+                    qualifier: None,
+                    kind: ExprKind::Base,
+                },
+                "base".into(),
+            )),
+            "predefined_type" if !top => {
+                let ty = self.ty(node, false)?;
+                Ok((
+                    Expr {
+                        loc,
+                        label: None,
+                        qualifier: None,
+                        kind: ExprKind::TypeName(ty),
+                    },
+                    self.text(node).to_owned(),
+                ))
+            }
+            "member_access_expression" | "qualified_name" => match parts(node).as_slice() {
+                [base, dot, id] if dot.kind() == "." => {
+                    let (base_expr, _) = self.nameof_target(*base, false)?;
+                    let member_name = if id.kind() == "generic_name" {
+                        let [ident, types] = parts(*id)[..] else {
+                            return Err(self.unsupported(*id));
+                        };
+                        for arg in named(types) {
+                            if arg.kind() != "omitted_type_argument" {
+                                self.ty(arg, false)?;
+                            }
+                        }
+                        self.ident(ident)?
+                    } else {
+                        self.ident(*id)?
+                    };
+                    Ok((
+                        Expr {
+                            loc,
+                            label: None,
+                            qualifier: None,
+                            kind: ExprKind::Member(Box::new(base_expr), member_name.clone()),
+                        },
+                        member_name,
+                    ))
+                }
+                _ => bail!(
+                    "{loc}: error CSXX1003: nameof expects an identifier, member access, or type name"
+                ),
+            },
+            _ => bail!(
+                "{loc}: error CSXX1003: nameof expects an identifier, member access, or type name"
+            ),
+        }
     }
 
     fn statement_expr(&self, node: Node) -> Result<Expr> {
@@ -651,16 +921,33 @@ impl<'a> Reader<'a> {
     }
 
     fn arguments(&self, args: Node) -> Result<Vec<Expr>> {
-        named(args).map(|arg| self.argument(arg)).collect()
+        named(args).map(|arg| self.argument(arg, true)).collect()
     }
 
-    fn argument(&self, arg: Node) -> Result<Expr> {
+    fn argument(&self, arg: Node, allow_named: bool) -> Result<Expr> {
         if arg.kind() != "argument" {
             return Err(self.unsupported(arg));
         }
-        let (out, value) = match parts(arg).as_slice() {
+        let children = parts(arg);
+        let (label, rest) = match children.as_slice() {
+            [key, colon, rest @ ..] if allow_named && colon.kind() == ":" => {
+                (Some(self.ident(*key)?.into_boxed_str()), rest)
+            }
+            [nc, rest @ ..] if allow_named && nc.kind() == "name_colon" => {
+                let [key, colon] = parts(*nc)[..] else {
+                    return Err(self.unsupported(*nc));
+                };
+                if colon.kind() != ":" {
+                    return Err(self.unsupported(*nc));
+                }
+                (Some(self.ident(key)?.into_boxed_str()), rest)
+            }
+            other => (None, other),
+        };
+        let (out, value) = match rest {
             [value] if value.kind() == "collection_expression" => {
                 return Ok(Expr {
+                    label,
                     qualifier: Some(Qualifier::Collection),
                     loc: self.loc(*value),
                     kind: self.array_init(None, *value)?,
@@ -680,12 +967,28 @@ impl<'a> Reader<'a> {
                     return Err(self.unsupported(*value));
                 }
                 return Ok(Expr {
+                    label,
                     qualifier: None,
                     loc: self.loc(*value),
                     kind: choices::binary("*".into(), self.operand(left)?, self.operand(right)?),
                 });
             }
-            [value] => return self.expr(*value),
+            [value] => {
+                let mut expr = self.expr(*value)?;
+                expr.label = label;
+                return Ok(expr);
+            }
+            [modifier, value] if modifier.kind() == "in" => {
+                if value.kind() == "declaration_expression" {
+                    return Err(self.unsupported(*value));
+                }
+                return Ok(Expr {
+                    label,
+                    qualifier: None,
+                    loc: self.loc(arg),
+                    kind: ExprKind::InRef(Box::new(self.expr(*value)?)),
+                });
+            }
             [modifier, value] if matches!(modifier.kind(), "ref" | "out") => {
                 (modifier.kind() == "out", *value)
             }
@@ -716,6 +1019,7 @@ impl<'a> Reader<'a> {
             )
         };
         Ok(Expr {
+            label,
             qualifier: discard.then_some(Qualifier::OutDiscard),
             loc,
             kind,
@@ -734,6 +1038,7 @@ impl<'a> Reader<'a> {
         let expr = if node.kind() == "base" {
             Expr {
                 loc: self.loc(node),
+                label: None,
                 qualifier: None,
                 kind: ExprKind::Base,
             }
@@ -741,6 +1046,7 @@ impl<'a> Reader<'a> {
             // A closed type can qualify a static call or a method group.
             Expr {
                 loc: self.loc(node),
+                label: None,
                 qualifier: None,
                 kind: ExprKind::TypeName(self.named_type(node)?),
             }
@@ -803,6 +1109,15 @@ impl<'a> Reader<'a> {
             && let Some(call) = self.worker_lambda(function, arguments)?
         {
             return Ok(call);
+        }
+        if function.kind() == "identifier" && self.text(function) == "nameof" {
+            let arg_nodes: Vec<Node> = named(arguments).collect();
+            if let [arg] = arg_nodes.as_slice()
+                && let [target] = parts(*arg).as_slice()
+                && let Ok((expr, simple)) = self.nameof_target(*target, true)
+            {
+                return Ok(ExprKind::NameOf(Box::new(expr), simple));
+            }
         }
         let args = self.arguments(arguments)?;
         if matches!(
@@ -879,6 +1194,7 @@ impl<'a> Reader<'a> {
                     .map(|ty| self.ty_or_ptr(ty, false))
                     .transpose()?,
             ),
+            "sizeof_expression" => E::SizeOf(self.ty_or_ptr(self.field(node, "type")?, false)?),
             "checked_expression" => match parts(node).as_slice() {
                 [mode, _, inner, _] => {
                     E::Unary(mode.kind().to_owned(), Box::new(self.expr(*inner)?))
@@ -889,9 +1205,14 @@ impl<'a> Reader<'a> {
                 self.ty_or_ptr(self.field(node, "type")?, false)?,
                 self.operand(self.field(node, "value")?)?,
             ),
+            "as_expression" => E::As(
+                Box::new(self.expr(self.field(node, "left")?)?),
+                self.ty(self.field(node, "right")?, false)?,
+            ),
             "null_literal" => E::Null,
             "boolean_literal" => E::Bool(self.text(node) == "true"),
             "string_literal" | "interpolated_string_expression" => self.string_expression(node)?,
+            "raw_string_literal" => self.raw_string_expression(node)?,
             "verbatim_string_literal" => {
                 let text = self
                     .text(node)
@@ -929,6 +1250,32 @@ impl<'a> Reader<'a> {
                     }
                     [base, dot, id]
                         if dot.kind() == "."
+                            && base.kind() == "predefined_type"
+                            && matches!(self.text(*base), "float" | "double") =>
+                    {
+                        let name = self.ident(*id)?;
+                        let single = self.text(*base) == "float";
+                        E::float_bound(single, &name).ok_or_else(|| {
+                            anyhow!(
+                                "{loc}: error CSXX2005: '{}' has no field '{name}'",
+                                self.text(*base)
+                            )
+                        })?
+                    }
+                    [base, dot, id]
+                        if dot.kind() == "."
+                            && base.kind() == "predefined_type"
+                            && self.text(*base) == "string" =>
+                    {
+                        let name = self.ident(*id)?;
+                        ensure!(
+                            name == "Empty",
+                            "{loc}: error CSXX2005: 'string' has no field '{name}'"
+                        );
+                        E::String(String::new())
+                    }
+                    [base, dot, id]
+                        if dot.kind() == "."
                             && base.kind() == "prefix_unary_expression"
                             && matches!(parts(*base).as_slice(), [op, _] if op.kind() == "&") =>
                     {
@@ -938,6 +1285,7 @@ impl<'a> Reader<'a> {
                         };
                         let member_expr = Expr {
                             loc: self.loc(node),
+                            label: None,
                             qualifier: None,
                             kind: E::Member(self.receiver(inner)?, self.ident(*id)?),
                         };
@@ -950,6 +1298,7 @@ impl<'a> Reader<'a> {
                         self.require_unsafe(node)?;
                         let deref = Expr {
                             loc: self.loc(*base),
+                            label: None,
                             qualifier: None,
                             kind: E::Unary("*".into(), self.operand(*base)?),
                         };
@@ -977,7 +1326,51 @@ impl<'a> Reader<'a> {
             "array_creation_expression" | "implicit_array_creation_expression" => {
                 self.new_array(node)?
             }
+            "collection_expression" => {
+                return Ok(Expr {
+                    loc,
+                    label: None,
+                    qualifier: Some(Qualifier::Collection),
+                    kind: self.array_init(None, node)?,
+                });
+            }
             "object_creation_expression" => self.new_struct(node)?,
+            "implicit_object_creation_expression" => self.new_implicit(node)?,
+            "throw_expression" => {
+                let mut cur = node;
+                while let Some(p) = cur.parent()
+                    && p.kind() == "parenthesized_expression"
+                {
+                    cur = p;
+                }
+                let allowed = cur.parent().is_some_and(|p| match p.kind() {
+                    "conditional_expression" => {
+                        p.child_by_field_name("consequence") == Some(cur)
+                            || p.child_by_field_name("alternative") == Some(cur)
+                    }
+                    "binary_expression" => {
+                        p.child_by_field_name("right") == Some(cur)
+                            && p.child_by_field_name("operator")
+                                .is_some_and(|op| op.kind() == "??")
+                    }
+                    "assignment_expression" => {
+                        p.child_by_field_name("right") == Some(cur)
+                            && p.child_by_field_name("operator")
+                                .is_some_and(|op| op.kind() == "??=")
+                    }
+                    "switch_expression_arm" => true,
+                    _ => false,
+                });
+                if !allowed {
+                    bail!(
+                        "{loc}: error CSXX1003: throw expressions are only valid in '??', '??=', '?:', switch arms, and '=>' bodies"
+                    );
+                }
+                match parts(node).as_slice() {
+                    [_, value] => E::Throw(Box::new(self.expr(*value)?)),
+                    _ => return Err(self.unsupported(node)),
+                }
+            }
             "with_expression" => self.with_expression(node)?,
             "await_expression" => {
                 let [_, value] = parts(node)[..] else {
@@ -1006,6 +1399,7 @@ impl<'a> Reader<'a> {
                     "+" | "-" | "~" | "!" if prefix => {
                         E::Unary(op.kind().to_owned(), self.operand(value)?)
                     }
+                    "!" if !prefix => self.expr(value)?.kind,
                     _ => return Err(self.unsupported(op)),
                 }
             }
@@ -1055,6 +1449,7 @@ impl<'a> Reader<'a> {
         };
         Ok(Expr {
             loc,
+            label: None,
             kind: self.extend_guard(node, kind),
             qualifier: None,
         })
@@ -1482,7 +1877,8 @@ mod tests {
         for src in [
             "int i = ;",
             "var x;",
-            "int i = 0, j = 1;",
+            "var i = 0, j = 1;",
+            "int i = 0, ;",
             "if (true) int x = 1;",
             "int y = 2 + x = 1;",
             "int x = (void) -1;",
@@ -1497,7 +1893,7 @@ mod tests {
             "F(1,);",
             "class C { static int F(int n, /*c*/) => n; }",
             "for (;; i + 1) ;",
-            "for (;; i++, j--) ;",
+            "for (;; i++, ) ;",
             "class C {} return;",
             "using static System;",
             "return; using System;",
@@ -1506,9 +1902,8 @@ mod tests {
             "public internal class C {}",
             "class C { static static void F() {} }",
             "class C { virtual void F() {} }",
-            "class C { static void F(in int n) {} }",
-            "class C { static int x; }",
-            "Console.WriteLine(in x);",
+            "class C { static void F(params int n) {} }",
+            "class C { static void F(int a = 1, int b) {} }",
             "Console.WriteLine(\"abc\"u8);",
             "int x = 1;\n#nullable enable\nreturn;",
         ] {

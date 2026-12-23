@@ -57,6 +57,7 @@ fn read<'a>(
 pub struct Snapshot<'a> {
     pack: String,
     pub sources: Vec<Source<'a>>,
+    pub memory_profile: ast::MemoryProfile,
     pub id: String,
 }
 
@@ -124,19 +125,24 @@ impl<'a> Snapshot<'a> {
                 graph.extend_from_slice(&source.stamp);
             }
             let options = [
-                project.is_library,
-                optimization("CSXX_LINQ_FUSION"),
-                optimization("CSXX_SPLIT_VIEWS"),
-                optimization("CSXX_ARRAY_BOUNDS"),
-                optimization("CSXX_INLINE"),
-            ]
-            .map(u8::from);
+                u8::from(project.is_library),
+                project.memory_profile as u8,
+                u8::from(optimization("CSXX_LINQ_FUSION")),
+                u8::from(optimization("CSXX_SPLIT_VIEWS")),
+                u8::from(optimization("CSXX_ARRAY_BOUNDS")),
+                u8::from(optimization("CSXX_INLINE")),
+            ];
             let id = cache::key(&[&graph, &options]);
             let pack = cache::key(&[
                 project.directory.as_os_str().as_encoded_bytes(),
                 project.name.as_bytes(),
             ]);
-            Ok(Self { sources, id, pack })
+            Ok(Self {
+                sources,
+                memory_profile: project.memory_profile,
+                id,
+                pack,
+            })
         })
     }
 
@@ -259,7 +265,7 @@ impl<'a> Snapshot<'a> {
     }
 
     pub fn analyze(&self, mode: sema::Mode) -> Result<hir::Program> {
-        crate::check_files(self.resolve()?, mode)
+        crate::check_files_with_profile(self.resolve()?, mode, self.memory_profile)
     }
 
     pub fn check(&self, library: bool) -> Result<()> {
@@ -323,6 +329,7 @@ pub fn lower_product_for_target(
 ) -> Result<Product> {
     let used = |name: &str| program.structs.iter().any(|s| s.name == name);
     let features = tools::Runtime {
+        memory_profile: program.memory_profile,
         sqlite: used(stdlib::SQLITE_HANDLE),
         postgres: used(stdlib::POSTGRES_HANDLE),
         streams: used(stdlib::STREAM_HANDLE),

@@ -230,6 +230,16 @@ impl Checker<'_> {
             }
             _ => bail!("{loc}: error CSXX2024: Task.{method}<T> takes one type argument"),
         };
+        overloads::validate_named_call_site(args)?;
+        for arg in args {
+            if let Some(lbl) = arg.label.as_deref() {
+                ensure!(
+                    args.len() == 1 && lbl == "tasks",
+                    "{}: error CSXX2008: 'Task.{method}' has no parameter named '{lbl}'",
+                    arg.loc
+                );
+            }
+        }
         // A collection expression supplies the expanded elements directly:
         // [null] is one null task, whereas null by itself denotes a null vector.
         let (args, collection) = match args {
@@ -318,6 +328,13 @@ impl Checker<'_> {
         let [target] = args else {
             bail!("{loc}: error CSXX2024: Task.Run expects a method group or worker lambda");
         };
+        if let Some(lbl) = target.label.as_deref() {
+            ensure!(
+                matches!(lbl, "function" | "action"),
+                "{}: error CSXX2008: 'Task.Run' has no parameter named '{lbl}'",
+                target.loc
+            );
+        }
         let call = self.expr(target)?;
         // Worker lambdas have already become private async entry points.
         // An async static method already queues its body and returns a flat
@@ -346,21 +363,45 @@ impl Checker<'_> {
         args: &[ast::Expr],
     ) -> Result<Expr> {
         use crate::hir::AtomicOp::*;
-        let (op, n) = match name {
-            "Increment" => (Increment, 1),
-            "Decrement" => (Decrement, 1),
-            "Read" => (Read, 1),
-            "Add" => (Add, 2),
-            "Exchange" => (Exchange, 2),
-            "CompareExchange" => (CompareExchange, 3),
+        overloads::validate_named_call_site(args)?;
+        let (op, n, pnames): (_, usize, &[&str]) = match name {
+            "Increment" => (Increment, 1, &["location"]),
+            "Decrement" => (Decrement, 1, &["location"]),
+            "Read" => (Read, 1, &["location"]),
+            "Add" => (Add, 2, &["location1", "value"]),
+            "Exchange" => (Exchange, 2, &["location1", "value"]),
+            "CompareExchange" => (CompareExchange, 3, &["location1", "value", "comparand"]),
             _ => bail!("{loc}: error CSXX2027: unsupported Interlocked operation '{name}'"),
         };
         ensure!(
-            args.len() == n && matches!(args[0].kind, A::ByRef(_, false)),
+            args.len() == n,
             "{loc}: error CSXX2027: Interlocked.{name} expects {n} arguments starting with a ref variable"
         );
-        let first = self.argument(&args[0])?.unwrap();
-        let Type::ByRef(inner, _) = &first.ty else {
+        let callee = format!("Interlocked.{name}");
+        let order = overloads::match_names(&callee, args, |i| Some(pnames[i]), n)
+            .or_else(|err| {
+                if n >= 2 {
+                    overloads::match_names(
+                        &callee,
+                        args,
+                        |i| Some(if i == 0 { "location" } else { pnames[i] }),
+                        n,
+                    )
+                } else {
+                    Err(err)
+                }
+            })
+            .map_err(|msg| anyhow!("{msg}"))?;
+        let loc_call_idx = order.iter().position(|&p| p == 0).unwrap();
+        ensure!(
+            matches!(args[loc_call_idx].kind, A::ByRef(_, false)),
+            "{loc}: error CSXX2027: Interlocked.{name} expects {n} arguments starting with a ref variable"
+        );
+        // Determine the atomic scalar type from the ref target without altering evaluation order.
+        let saved_locals = self.locals.len();
+        let probe = self.argument(&args[loc_call_idx])?.unwrap();
+        self.locals.truncate(saved_locals);
+        let Type::ByRef(inner, _) = &probe.ty else {
             unreachable!()
         };
         let ty = *inner.clone();
@@ -368,20 +409,34 @@ impl Checker<'_> {
             ty == Long || (ty == Int && !matches!(op, Read)),
             "{loc}: error CSXX2027: Interlocked.{name} requires a ref int or ref long (Read requires ref long)"
         );
-        let mut values = vec![first];
-        for arg in &args[1..] {
-            values.push(self.value_as(arg, ty.clone())?);
+        let mut evaluated = Vec::with_capacity(n);
+        for (arg, &p) in args.iter().zip(&order) {
+            let expr = if p == 0 {
+                self.argument(arg)?.unwrap()
+            } else {
+                self.value_as(arg, ty.clone())?
+            };
+            evaluated.push((&arg.loc, p, expr));
         }
-        Ok(Expr {
+        let (values, prefix) = self.order_evaluated_arguments(n, evaluated);
+        let call = Expr {
             ty,
             kind: E::Builtin(Builtin::Interlocked(op), values),
-        })
+        };
+        Ok(Self::with_prefix(prefix, call))
     }
 
     pub(super) fn sleep(&mut self, loc: &Loc, args: &[ast::Expr]) -> Result<Expr> {
         let [ms] = args else {
             bail!("{loc}: error CSXX2024: Thread.Sleep expects an integer duration");
         };
+        if let Some(lbl) = ms.label.as_deref() {
+            ensure!(
+                matches!(lbl, "millisecondsTimeout" | "timeout"),
+                "{}: error CSXX2008: 'Thread.Sleep' has no parameter named '{lbl}'",
+                ms.loc
+            );
+        }
         Ok(Expr {
             ty: Void,
             kind: E::Builtin(Builtin::Sleep, vec![self.value_as(ms, Int)?]),

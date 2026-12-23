@@ -1,262 +1,593 @@
 // CSharpX built-in declarations for editor navigation.
-namespace System;
-
-using System.Threading.Tasks;
-
-public interface IDisposable
+namespace System
 {
-    void Dispose();
+    using System.Threading.Tasks;
+
+    public interface IDisposable
+    {
+        void Dispose();
+    }
+
+    public interface IAsyncDisposable
+    {
+        Task DisposeAsync();
+    }
+
+    public enum StringComparison
+    {
+        CurrentCulture = 0,
+        CurrentCultureIgnoreCase = 1,
+        InvariantCulture = 2,
+        InvariantCultureIgnoreCase = 3,
+        Ordinal = 4,
+        OrdinalIgnoreCase = 5
+    }
+
+    public enum StringSplitOptions
+    {
+        None = 0,
+        RemoveEmptyEntries = 1,
+        TrimEntries = 2
+    }
+
+    public enum MidpointRounding
+    {
+        ToEven = 0,
+        AwayFromZero = 1,
+        ToZero = 2,
+        ToNegativeInfinity = 3,
+        ToPositiveInfinity = 4
+    }
+
+    public struct Char
+    {
+        public static char MinValue;
+        public static char MaxValue;
+        public static char Parse(string s);
+        public static bool TryParse(string s, out char result);
+        public static bool IsDigit(char c);
+        public static bool IsLetter(char c);
+        public static bool IsLetterOrDigit(char c);
+        public static bool IsWhiteSpace(char c);
+        public static bool IsUpper(char c);
+        public static bool IsLower(char c);
+        public static char ToUpper(char c);
+        public static char ToUpperInvariant(char c);
+        public static char ToLower(char c);
+        public static char ToLowerInvariant(char c);
+        public string ToString();
+    }
+
+    public struct Byte
+    {
+        public static byte MinValue;
+        public static byte MaxValue;
+        public static byte Parse(string s);
+        public static bool TryParse(string s, out byte result);
+        public static byte Parse(ReadOnlySpan<byte> utf8Text);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out byte result);
+        public string ToString();
+        public string ToString(string format);
+    }
+
+    public sealed class String
+    {
+        public static string Empty { get; }
+        public int Length { get; }
+        public char this[int index] { get; }
+        public string Trim();
+        public string Trim(char trimChar);
+        public string Trim(params char[] trimChars);
+        public string TrimStart();
+        public string TrimStart(char trimChar);
+        public string TrimStart(params char[] trimChars);
+        public string TrimEnd();
+        public string TrimEnd(char trimChar);
+        public string TrimEnd(params char[] trimChars);
+        public string ToUpper();
+        public string ToUpperInvariant();
+        public string ToLower();
+        public string ToLowerInvariant();
+        public string PadLeft(int totalWidth);
+        public string PadLeft(int totalWidth, char paddingChar);
+        public string PadRight(int totalWidth);
+        public string PadRight(int totalWidth, char paddingChar);
+        public string[] Split(string separator);
+        public string[] Split();
+        public string[] Split(char separator);
+        public string[] Split(char separator, StringSplitOptions options);
+        public string[] Split(string separator, StringSplitOptions options);
+        public string[] Split(char[] separators, StringSplitOptions options);
+        public string[] Split(string[] separators, StringSplitOptions options);
+        public bool Contains(string value);
+        public bool Contains(char value);
+        public bool Contains(string value, StringComparison comparisonType);
+        public int IndexOf(string value);
+        public int IndexOf(char value);
+        public int IndexOf(char value, int startIndex);
+        public int IndexOf(string value, int startIndex);
+        public int IndexOf(string value, StringComparison comparisonType);
+        public int IndexOf(string value, int startIndex, StringComparison comparisonType);
+        public int LastIndexOf(char value);
+        public int LastIndexOf(char value, int startIndex);
+        public int LastIndexOf(string value);
+        public int LastIndexOf(string value, int startIndex);
+        public int LastIndexOf(string value, StringComparison comparisonType);
+        public int LastIndexOf(string value, int startIndex, StringComparison comparisonType);
+        public bool StartsWith(string value);
+        public bool StartsWith(char value);
+        public bool StartsWith(string value, StringComparison comparisonType);
+        public bool EndsWith(string value);
+        public bool EndsWith(char value);
+        public bool EndsWith(string value, StringComparison comparisonType);
+        public string Replace(string oldValue, string newValue);
+        public string Replace(char oldChar, char newChar);
+        public string Insert(int startIndex, string value);
+        public string Remove(int startIndex);
+        public string Remove(int startIndex, int count);
+        public string Substring(int startIndex);
+        public string Substring(int startIndex, int length);
+        public bool Equals(string value);
+        public bool Equals(string value, StringComparison comparisonType);
+        public static bool IsNullOrEmpty(string? value);
+        public static bool IsNullOrWhiteSpace(string? value);
+        public static string Concat(params string[] values);
+        public static string Join(string separator, string[] value);
+        public static string Join(char separator, string[] value);
+        public static string Join<T>(string separator, System.Collections.Generic.IEnumerable<T> values);
+        public static int Compare(string? strA, string? strB);
+        public static int Compare(string? strA, string? strB, StringComparison comparisonType);
+        public static bool Equals(string? a, string? b);
+        public static bool Equals(string? a, string? b, StringComparison comparisonType);
+    }
+
+    public struct Int32
+    {
+        public static int MinValue;
+        public static int MaxValue;
+        public static int Parse(string s);
+        public static bool TryParse(string s, out int result);
+        public static int Parse(ReadOnlySpan<byte> utf8Text);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out int result);
+        public string ToString();
+        public string ToString(string format);
+    }
+
+    public struct UInt32
+    {
+        public static uint MinValue;
+        public static uint MaxValue;
+        public static uint Parse(string s);
+        public static bool TryParse(string s, out uint result);
+        public static uint Parse(ReadOnlySpan<byte> utf8Text);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out uint result);
+        public string ToString();
+        public string ToString(string format);
+    }
+
+    public struct Int64
+    {
+        public static long MinValue;
+        public static long MaxValue;
+        public static long Parse(string s);
+        public static bool TryParse(string s, out long result);
+        public static long Parse(ReadOnlySpan<byte> utf8Text);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out long result);
+        public string ToString();
+        public string ToString(string format);
+    }
+
+    public struct UInt64
+    {
+        public static ulong MinValue;
+        public static ulong MaxValue;
+        public static ulong Parse(string s);
+        public static bool TryParse(string s, out ulong result);
+        public static ulong Parse(ReadOnlySpan<byte> utf8Text);
+        public static bool TryParse(ReadOnlySpan<byte> utf8Text, out ulong result);
+        public string ToString();
+        public string ToString(string format);
+    }
+
+    public static class MathF
+    {
+        public const float PI = 3.14159265f;
+        public const float E = 2.71828183f;
+        public const float Tau = 6.28318531f;
+        public static float Abs(float x);
+        public static float Min(float x, float y);
+        public static float Max(float x, float y);
+        public static float Clamp(float value, float min, float max);
+        public static int Sign(float value);
+        public static float Sqrt(float x);
+        public static float Cbrt(float x);
+        public static float Pow(float x, float y);
+        public static float Exp(float x);
+        public static float Log(float x);
+        public static float Log(float x, float y);
+        public static float Log2(float x);
+        public static float Log10(float x);
+        public static float Sin(float x);
+        public static float Cos(float x);
+        public static float Tan(float x);
+        public static float Asin(float x);
+        public static float Acos(float x);
+        public static float Atan(float x);
+        public static float Atan2(float y, float x);
+        public static float Sinh(float x);
+        public static float Cosh(float x);
+        public static float Tanh(float x);
+        public static float Floor(float x);
+        public static float Ceiling(float x);
+        public static float Truncate(float x);
+        public static float Round(float x);
+        public static float Round(float x, int digits);
+        public static float Round(float x, MidpointRounding mode);
+        public static float Round(float x, int digits, MidpointRounding mode);
+        public static float IEEERemainder(float x, float y);
+        public static float CopySign(float x, float y);
+        public static float MaxMagnitude(float x, float y);
+        public static float MinMagnitude(float x, float y);
+        public static float FusedMultiplyAdd(float x, float y, float z);
+    }
+
+    public static class BitConverter
+    {
+        public static bool IsLittleEndian { get; }
+        public static long DoubleToInt64Bits(double value);
+        public static ulong DoubleToUInt64Bits(double value);
+        public static double Int64BitsToDouble(long value);
+        public static double UInt64BitsToDouble(ulong value);
+        public static int SingleToInt32Bits(float value);
+        public static uint SingleToUInt32Bits(float value);
+        public static float Int32BitsToSingle(int value);
+        public static float UInt32BitsToSingle(uint value);
+        public static byte[] GetBytes(bool value);
+        public static byte[] GetBytes(char value);
+        public static byte[] GetBytes(short value);
+        public static byte[] GetBytes(ushort value);
+        public static byte[] GetBytes(int value);
+        public static byte[] GetBytes(uint value);
+        public static byte[] GetBytes(long value);
+        public static byte[] GetBytes(ulong value);
+        public static byte[] GetBytes(float value);
+        public static byte[] GetBytes(double value);
+        public static bool ToBoolean(byte[] value, int startIndex);
+        public static bool ToBoolean(ReadOnlySpan<byte> value);
+        public static char ToChar(byte[] value, int startIndex);
+        public static char ToChar(ReadOnlySpan<byte> value);
+        public static short ToInt16(byte[] value, int startIndex);
+        public static short ToInt16(ReadOnlySpan<byte> value);
+        public static ushort ToUInt16(byte[] value, int startIndex);
+        public static ushort ToUInt16(ReadOnlySpan<byte> value);
+        public static int ToInt32(byte[] value, int startIndex);
+        public static int ToInt32(ReadOnlySpan<byte> value);
+        public static uint ToUInt32(byte[] value, int startIndex);
+        public static uint ToUInt32(ReadOnlySpan<byte> value);
+        public static long ToInt64(byte[] value, int startIndex);
+        public static long ToInt64(ReadOnlySpan<byte> value);
+        public static ulong ToUInt64(byte[] value, int startIndex);
+        public static ulong ToUInt64(ReadOnlySpan<byte> value);
+        public static float ToSingle(byte[] value, int startIndex);
+        public static float ToSingle(ReadOnlySpan<byte> value);
+        public static double ToDouble(byte[] value, int startIndex);
+        public static double ToDouble(ReadOnlySpan<byte> value);
+    }
+
+    public static class Convert
+    {
+        public static string ToBase64String(byte[] inArray);
+        public static string ToBase64String(byte[] inArray, int offset, int length);
+        public static string ToBase64String(ReadOnlySpan<byte> bytes);
+        public static byte[] FromBase64String(string s);
+        public static string ToHexString(byte[] inArray);
+        public static string ToHexString(byte[] inArray, int offset, int length);
+        public static string ToHexString(ReadOnlySpan<byte> bytes);
+        public static string ToHexStringLower(byte[] inArray);
+        public static string ToHexStringLower(byte[] inArray, int offset, int length);
+        public static string ToHexStringLower(ReadOnlySpan<byte> bytes);
+        public static byte[] FromHexString(string s);
+        public static string ToString(int value, int toBase);
+        public static string ToString(long value, int toBase);
+        public static int ToInt32(string value, int fromBase);
+        public static long ToInt64(string value, int fromBase);
+        public static bool ToBoolean(int value);
+        public static bool ToBoolean(long value);
+        public static bool ToBoolean(double value);
+        public static bool ToBoolean(string? value);
+        public static byte ToByte(int value);
+        public static byte ToByte(string? value);
+        public static char ToChar(int value);
+        public static char ToChar(string value);
+        public static int ToInt32(bool value);
+        public static int ToInt32(byte value);
+        public static int ToInt32(sbyte value);
+        public static int ToInt32(short value);
+        public static int ToInt32(ushort value);
+        public static int ToInt32(int value);
+        public static int ToInt32(uint value);
+        public static int ToInt32(long value);
+        public static int ToInt32(ulong value);
+        public static int ToInt32(float value);
+        public static int ToInt32(double value);
+        public static int ToInt32(decimal value);
+        public static int ToInt32(string? value);
+        public static long ToInt64(bool value);
+        public static long ToInt64(int value);
+        public static long ToInt64(uint value);
+        public static long ToInt64(long value);
+        public static long ToInt64(ulong value);
+        public static long ToInt64(double value);
+        public static long ToInt64(decimal value);
+        public static long ToInt64(string? value);
+        public static double ToDouble(bool value);
+        public static double ToDouble(int value);
+        public static double ToDouble(long value);
+        public static double ToDouble(float value);
+        public static double ToDouble(double value);
+        public static double ToDouble(decimal value);
+        public static double ToDouble(string? value);
+        public static decimal ToDecimal(int value);
+        public static decimal ToDecimal(long value);
+        public static decimal ToDecimal(double value);
+        public static decimal ToDecimal(string? value);
+    }
+
+    public class Random
+    {
+        public static Random Shared { get; }
+        public Random();
+        public Random(int seed);
+        public int Next();
+        public int Next(int maxValue);
+        public int Next(int minValue, int maxValue);
+        public long NextInt64();
+        public long NextInt64(long maxValue);
+        public long NextInt64(long minValue, long maxValue);
+        public double NextDouble();
+        public float NextSingle();
+        public void NextBytes(byte[] buffer);
+        public void NextBytes(Span<byte> buffer);
+        public void Shuffle<T>(T[] values);
+        public T[] GetItems<T>(T[] choices, int length);
+    }
+
+    public static class Array
+    {
+        public static T[] Empty<T>();
+        public static void Clear<T>(T[] array);
+        public static void Clear<T>(T[] array, int index, int length);
+        public static void Fill<T>(T[] array, T value);
+        public static void Fill<T>(T[] array, T value, int startIndex, int count);
+        public static void Copy<T>(T[] sourceArray, T[] destinationArray, int length);
+        public static void Copy<T>(T[] sourceArray, int sourceIndex, T[] destinationArray, int destinationIndex, int length);
+        public static void Reverse<T>(T[] array);
+        public static void Reverse<T>(T[] array, int index, int length);
+        public static void Sort<T>(T[] array);
+        public static void Sort<T>(T[] array, int index, int length);
+        public static void Sort<T>(T[] array, Comparison<T> comparison);
+        public static int BinarySearch<T>(T[] array, T value);
+        public static int BinarySearch<T>(T[] array, int index, int length, T value);
+        public static int IndexOf<T>(T[] array, T value);
+        public static int IndexOf<T>(T[] array, T value, int startIndex);
+        public static int IndexOf<T>(T[] array, T value, int startIndex, int count);
+        public static int LastIndexOf<T>(T[] array, T value);
+        public static int LastIndexOf<T>(T[] array, T value, int startIndex);
+        public static int LastIndexOf<T>(T[] array, T value, int startIndex, int count);
+        public static void Resize<T>(ref T[]? array, int newSize);
+        public static bool Exists<T>(T[] array, Predicate<T> match);
+        public static T? Find<T>(T[] array, Predicate<T> match);
+        public static T? FindLast<T>(T[] array, Predicate<T> match);
+        public static int FindIndex<T>(T[] array, Predicate<T> match);
+        public static int FindLastIndex<T>(T[] array, Predicate<T> match);
+        public static T[] FindAll<T>(T[] array, Predicate<T> match);
+        public static bool TrueForAll<T>(T[] array, Predicate<T> match);
+        public static void ForEach<T>(T[] array, Action<T> action);
+    }
+
+    // Scalar elements. IndexOf and SequenceEqual require byte elements.
+    public struct ReadOnlySpan<T>
+    {
+        public ReadOnlySpan();
+        public ReadOnlySpan(T[] array);
+        public ReadOnlySpan(T[] array, int start, int length);
+        public static ReadOnlySpan<T> Empty { get; }
+        public int Length { get; }
+        public bool IsEmpty { get; }
+        public T this[int index] { get; }
+        public ReadOnlySpan<T> Slice(int start);
+        public ReadOnlySpan<T> Slice(int start, int length);
+        public void CopyTo(Span<T> destination);
+        public bool TryCopyTo(Span<T> destination);
+        public int IndexOf(byte value);
+        public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
+        public bool SequenceEqual(ReadOnlySpan<byte> other);
+    }
+
+    // Scalar elements. IndexOf and SequenceEqual require byte elements.
+    public struct Span<T>
+    {
+        public Span();
+        public Span(T[] array);
+        public Span(T[] array, int start, int length);
+        public static Span<T> Empty { get; }
+        public int Length { get; }
+        public bool IsEmpty { get; }
+        public T this[int index] { get; set; }
+        public Span<T> Slice(int start);
+        public Span<T> Slice(int start, int length);
+        public void CopyTo(Span<T> destination);
+        public bool TryCopyTo(Span<T> destination);
+        public int IndexOf(byte value);
+        public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
+        public bool SequenceEqual(ReadOnlySpan<byte> other);
+        public void Fill(T value);
+        public void Clear();
+    }
+
+    // A memory value retains its backing array across calls and suspension.
+    public struct Memory<T>
+    {
+        public Memory();
+        public Memory(T[] array);
+        public Memory(T[] array, int start, int length);
+        public static Memory<T> Empty { get; }
+        public int Length { get; }
+        public bool IsEmpty { get; }
+        public Span<T> Span { get; }
+        public Memory<T> Slice(int start);
+        public Memory<T> Slice(int start, int length);
+        public void CopyTo(Memory<T> destination);
+        public bool TryCopyTo(Memory<T> destination);
+        public T[] ToArray();
+    }
+
+    public struct ReadOnlyMemory<T>
+    {
+        public ReadOnlyMemory();
+        public ReadOnlyMemory(T[] array);
+        public ReadOnlyMemory(T[] array, int start, int length);
+        public static ReadOnlyMemory<T> Empty { get; }
+        public int Length { get; }
+        public bool IsEmpty { get; }
+        public ReadOnlySpan<T> Span { get; }
+        public ReadOnlyMemory<T> Slice(int start);
+        public ReadOnlyMemory<T> Slice(int start, int length);
+        public void CopyTo(Memory<T> destination);
+        public bool TryCopyTo(Memory<T> destination);
+        public T[] ToArray();
+    }
+
+    // With using System, scalar arrays expose AsSpan and byte arrays also expose AsMemory.
+    public static class MemoryExtensions
+    {
+        public static Span<T> AsSpan<T>(this T[] array);
+        public static Span<T> AsSpan<T>(this T[] array, int start);
+        public static Span<T> AsSpan<T>(this T[] array, int start, int length);
+        public static Memory<byte> AsMemory(this byte[] array);
+        public static Memory<byte> AsMemory(this byte[] array, int start);
+        public static Memory<byte> AsMemory(this byte[] array, int start, int length);
+    }
+
+    public class Exception
+    {
+        public Exception();
+        public Exception(string message);
+        public string Message { get; }
+    }
+
+    public class SystemException : Exception
+    {
+        public SystemException();
+        public SystemException(string message);
+    }
+
+    public class InvalidCastException : SystemException
+    {
+        public InvalidCastException();
+        public InvalidCastException(string message);
+    }
+
+    public class ArithmeticException : SystemException
+    {
+        public ArithmeticException();
+        public ArithmeticException(string message);
+    }
+
+    public class DivideByZeroException : ArithmeticException
+    {
+        public DivideByZeroException();
+        public DivideByZeroException(string message);
+    }
+
+    public class OverflowException : ArithmeticException
+    {
+        public OverflowException();
+        public OverflowException(string message);
+    }
+
+    public class IndexOutOfRangeException : SystemException
+    {
+        public IndexOutOfRangeException();
+        public IndexOutOfRangeException(string message);
+    }
+
+    public class NullReferenceException : SystemException
+    {
+        public NullReferenceException();
+        public NullReferenceException(string message);
+    }
+
+    public class InvalidOperationException : SystemException
+    {
+        public InvalidOperationException();
+        public InvalidOperationException(string message);
+    }
+
+    public class ObjectDisposedException : InvalidOperationException
+    {
+        public ObjectDisposedException(string name);
+    }
+
+    public class NotSupportedException : SystemException
+    {
+        public NotSupportedException(string message);
+    }
+
+    public class FormatException : SystemException
+    {
+        public FormatException();
+        public FormatException(string message);
+    }
+
+    public class ArgumentException : SystemException
+    {
+        public ArgumentException();
+        public ArgumentException(string message);
+    }
+
+    public class ArgumentNullException : ArgumentException
+    {
+        public ArgumentNullException();
+        public ArgumentNullException(string message);
+    }
+
+    public class ArgumentOutOfRangeException : ArgumentException
+    {
+        public ArgumentOutOfRangeException();
+        public ArgumentOutOfRangeException(string message);
+    }
+
+    public class UnauthorizedAccessException : SystemException
+    {
+        public UnauthorizedAccessException();
+        public UnauthorizedAccessException(string message);
+    }
 }
 
-public interface IAsyncDisposable
+namespace System.Numerics
 {
-    Task DisposeAsync();
-}
-
-public struct Byte
-{
-    public static byte MinValue;
-    public static byte MaxValue;
-    public static byte Parse(string s);
-    public static bool TryParse(string s, out byte result);
-    public static byte Parse(ReadOnlySpan<byte> utf8Text);
-    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out byte result);
-    public string ToString();
-    public string ToString(string format);
-}
-
-public sealed class String
-{
-    public int Length { get; }
-    public string Trim();
-    public string[] Split(string separator);
-    public bool Contains(string value);
-    public int IndexOf(string value);
-    public bool StartsWith(string value);
-    public bool EndsWith(string value);
-    public string Replace(string oldValue, string newValue);
-    public string Substring(int startIndex);
-    public string Substring(int startIndex, int length);
-    public static string Join(string separator, string[] value);
-}
-
-public struct Int32
-{
-    public static int MinValue;
-    public static int MaxValue;
-    public static int Parse(string s);
-    public static bool TryParse(string s, out int result);
-    public static int Parse(ReadOnlySpan<byte> utf8Text);
-    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out int result);
-    public string ToString();
-    public string ToString(string format);
-}
-
-public struct UInt32
-{
-    public static uint MinValue;
-    public static uint MaxValue;
-    public static uint Parse(string s);
-    public static bool TryParse(string s, out uint result);
-    public static uint Parse(ReadOnlySpan<byte> utf8Text);
-    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out uint result);
-    public string ToString();
-    public string ToString(string format);
-}
-
-public struct Int64
-{
-    public static long MinValue;
-    public static long MaxValue;
-    public static long Parse(string s);
-    public static bool TryParse(string s, out long result);
-    public static long Parse(ReadOnlySpan<byte> utf8Text);
-    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out long result);
-    public string ToString();
-    public string ToString(string format);
-}
-
-public struct UInt64
-{
-    public static ulong MinValue;
-    public static ulong MaxValue;
-    public static ulong Parse(string s);
-    public static bool TryParse(string s, out ulong result);
-    public static ulong Parse(ReadOnlySpan<byte> utf8Text);
-    public static bool TryParse(ReadOnlySpan<byte> utf8Text, out ulong result);
-    public string ToString();
-    public string ToString(string format);
-}
-
-// Scalar elements. IndexOf and SequenceEqual require byte elements.
-public struct ReadOnlySpan<T>
-{
-    public ReadOnlySpan();
-    public ReadOnlySpan(T[] array);
-    public ReadOnlySpan(T[] array, int start, int length);
-    public static ReadOnlySpan<T> Empty { get; }
-    public int Length { get; }
-    public bool IsEmpty { get; }
-    public T this[int index] { get; }
-    public ReadOnlySpan<T> Slice(int start);
-    public ReadOnlySpan<T> Slice(int start, int length);
-    public void CopyTo(Span<T> destination);
-    public bool TryCopyTo(Span<T> destination);
-    public int IndexOf(byte value);
-    public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
-    public bool SequenceEqual(ReadOnlySpan<byte> other);
-}
-
-// Scalar elements. IndexOf and SequenceEqual require byte elements.
-public struct Span<T>
-{
-    public Span();
-    public Span(T[] array);
-    public Span(T[] array, int start, int length);
-    public static Span<T> Empty { get; }
-    public int Length { get; }
-    public bool IsEmpty { get; }
-    public T this[int index] { get; set; }
-    public Span<T> Slice(int start);
-    public Span<T> Slice(int start, int length);
-    public void CopyTo(Span<T> destination);
-    public bool TryCopyTo(Span<T> destination);
-    public int IndexOf(byte value);
-    public int IndexOfAnyInRange(byte lowInclusive, byte highInclusive);
-    public bool SequenceEqual(ReadOnlySpan<byte> other);
-    public void Fill(T value);
-    public void Clear();
-}
-
-// A memory value retains its backing array across calls and suspension.
-public struct Memory<T>
-{
-    public Memory();
-    public Memory(T[] array);
-    public Memory(T[] array, int start, int length);
-    public static Memory<T> Empty { get; }
-    public int Length { get; }
-    public bool IsEmpty { get; }
-    public Span<T> Span { get; }
-    public Memory<T> Slice(int start);
-    public Memory<T> Slice(int start, int length);
-    public void CopyTo(Memory<T> destination);
-    public bool TryCopyTo(Memory<T> destination);
-    public T[] ToArray();
-}
-
-public struct ReadOnlyMemory<T>
-{
-    public ReadOnlyMemory();
-    public ReadOnlyMemory(T[] array);
-    public ReadOnlyMemory(T[] array, int start, int length);
-    public static ReadOnlyMemory<T> Empty { get; }
-    public int Length { get; }
-    public bool IsEmpty { get; }
-    public ReadOnlySpan<T> Span { get; }
-    public ReadOnlyMemory<T> Slice(int start);
-    public ReadOnlyMemory<T> Slice(int start, int length);
-    public void CopyTo(Memory<T> destination);
-    public bool TryCopyTo(Memory<T> destination);
-    public T[] ToArray();
-}
-
-// With using System, scalar arrays expose AsSpan and byte arrays also expose AsMemory.
-public static class MemoryExtensions
-{
-    public static Span<T> AsSpan<T>(this T[] array);
-    public static Span<T> AsSpan<T>(this T[] array, int start);
-    public static Span<T> AsSpan<T>(this T[] array, int start, int length);
-    public static Memory<byte> AsMemory(this byte[] array);
-    public static Memory<byte> AsMemory(this byte[] array, int start);
-    public static Memory<byte> AsMemory(this byte[] array, int start, int length);
-}
-
-public class Exception
-{
-    public Exception();
-    public Exception(string message);
-    public string Message { get; }
-}
-
-public class SystemException : Exception
-{
-    public SystemException();
-    public SystemException(string message);
-}
-
-public class ArithmeticException : SystemException
-{
-    public ArithmeticException();
-    public ArithmeticException(string message);
-}
-
-public class DivideByZeroException : ArithmeticException
-{
-    public DivideByZeroException();
-    public DivideByZeroException(string message);
-}
-
-public class OverflowException : ArithmeticException
-{
-    public OverflowException();
-    public OverflowException(string message);
-}
-
-public class IndexOutOfRangeException : SystemException
-{
-    public IndexOutOfRangeException();
-    public IndexOutOfRangeException(string message);
-}
-
-public class NullReferenceException : SystemException
-{
-    public NullReferenceException();
-    public NullReferenceException(string message);
-}
-
-public class InvalidOperationException : SystemException
-{
-    public InvalidOperationException();
-    public InvalidOperationException(string message);
-}
-
-public class ObjectDisposedException : InvalidOperationException
-{
-    public ObjectDisposedException(string name);
-}
-
-public class NotSupportedException : SystemException
-{
-    public NotSupportedException(string message);
-}
-
-public class FormatException : SystemException
-{
-    public FormatException();
-    public FormatException(string message);
-}
-
-public class ArgumentException : SystemException
-{
-    public ArgumentException();
-    public ArgumentException(string message);
-}
-
-public class ArgumentNullException : ArgumentException
-{
-    public ArgumentNullException();
-    public ArgumentNullException(string message);
-}
-
-public class ArgumentOutOfRangeException : ArgumentException
-{
-    public ArgumentOutOfRangeException();
-    public ArgumentOutOfRangeException(string message);
-}
-
-public class UnauthorizedAccessException : SystemException
-{
-    public UnauthorizedAccessException();
-    public UnauthorizedAccessException(string message);
+    public static class BitOperations
+    {
+        public static bool IsPow2(int value);
+        public static bool IsPow2(uint value);
+        public static bool IsPow2(long value);
+        public static bool IsPow2(ulong value);
+        public static int LeadingZeroCount(uint value);
+        public static int LeadingZeroCount(ulong value);
+        public static int TrailingZeroCount(int value);
+        public static int TrailingZeroCount(uint value);
+        public static int TrailingZeroCount(long value);
+        public static int TrailingZeroCount(ulong value);
+        public static int PopCount(uint value);
+        public static int PopCount(ulong value);
+        public static int Log2(uint value);
+        public static int Log2(ulong value);
+        public static uint RoundUpToPowerOf2(uint value);
+        public static ulong RoundUpToPowerOf2(ulong value);
+        public static uint RotateLeft(uint value, int offset);
+        public static ulong RotateLeft(ulong value, int offset);
+        public static uint RotateRight(uint value, int offset);
+        public static ulong RotateRight(ulong value, int offset);
+    }
 }

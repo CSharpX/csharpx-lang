@@ -104,7 +104,16 @@ enum Action {
         project: Option<PathBuf>,
     },
     /// Parse and type-check without invoking LLVM.
-    Check(Input),
+    Check {
+        #[command(flatten)]
+        input: Input,
+        /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+        #[arg(long)]
+        memory_profile: Option<String>,
+        /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
+        #[arg(long)]
+        no_gc: bool,
+    },
     /// Prove all annotated scalar methods in a source file or project.
     Prove {
         #[command(flatten)]
@@ -124,6 +133,12 @@ enum Action {
         /// Target architecture triple or RID (e.g. linux-arm64, wasm32-unknown-unknown).
         #[arg(short = 'r', long, visible_alias = "runtime")]
         target: Option<String>,
+        /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+        #[arg(long)]
+        memory_profile: Option<String>,
+        /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
+        #[arg(long)]
+        no_gc: bool,
     },
     /// Print a C header for the project's scalar native imports.
     EmitHeader(Input),
@@ -275,6 +290,12 @@ pub(crate) struct BuildArgs {
     /// Emit a relocatable target object file (.o/.obj) without running the target OS linker.
     #[arg(long)]
     pub(crate) emit_obj: bool,
+    /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+    #[arg(long)]
+    pub(crate) memory_profile: Option<String>,
+    /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
+    #[arg(long)]
+    pub(crate) no_gc: bool,
     /// Copy the compiled output artifact(s) into a custom directory.
     #[arg(short = 'o', long)]
     pub(crate) output: Option<PathBuf>,
@@ -321,6 +342,30 @@ impl BuildArgs {
             .map(target::TargetSpec::parse)
             .transpose()
     }
+
+    fn effective_memory_profile(&self) -> Result<Option<ast::MemoryProfile>> {
+        parse_memory_profile(self.memory_profile.as_deref(), self.no_gc)
+    }
+}
+
+fn parse_memory_profile(profile: Option<&str>, no_gc: bool) -> Result<Option<ast::MemoryProfile>> {
+    match (profile, no_gc) {
+        (None, false) => Ok(None),
+        (None, true) => Ok(Some(ast::MemoryProfile::Freestanding)),
+        (Some(raw), flag) => {
+            let parsed = ast::MemoryProfile::parse(raw).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unsupported memory profile '{raw}' (expected managed, hybrid, or freestanding)"
+                )
+            })?;
+            ensure!(
+                !flag || parsed == ast::MemoryProfile::Freestanding,
+                "--no-gc conflicts with --memory-profile {}",
+                parsed.as_str()
+            );
+            Ok(Some(parsed))
+        }
+    }
 }
 
 fn parse_configuration(release_flag: bool, configuration: Option<&str>) -> Result<bool> {
@@ -340,9 +385,18 @@ fn parse_configuration(release_flag: bool, configuration: Option<&str>) -> Resul
     Ok(release_flag)
 }
 
-fn check_files(mut files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Program> {
+#[allow(dead_code)]
+fn check_files(files: Vec<ast::File>, mode: sema::Mode) -> Result<hir::Program> {
+    check_files_with_profile(files, mode, ast::MemoryProfile::Managed)
+}
+
+fn check_files_with_profile(
+    mut files: Vec<ast::File>,
+    mode: sema::Mode,
+    memory_profile: ast::MemoryProfile,
+) -> Result<hir::Program> {
     cache::measured("lower", || functional::lower(&mut files))?;
-    let mut program = generics::check(files, mode)?;
+    let mut program = generics::check_with_profile(files, mode, memory_profile)?;
     cache::measured("optimize", || frontend::optimize(&mut program));
     Ok(program)
 }
@@ -459,6 +513,9 @@ fn compile_with_default_profile(
     } else {
         Project::load(input_path.as_deref())?
     };
+    if let Some(mem) = options.effective_memory_profile()? {
+        project.memory_profile = mem;
+    }
     let mode = if tests {
         project.name.push_str(".tests");
         sema::Mode::Tests(&project.own_files)
@@ -851,8 +908,15 @@ fn execute() -> Result<ExitCode> {
             let project = Project::load_for_check(input.path.as_deref())?;
             symbols::print(&project)?;
         }
-        Action::Check(input) => {
-            let project = Project::load_for_check(input.path.as_deref())?;
+        Action::Check {
+            input,
+            memory_profile,
+            no_gc,
+        } => {
+            let mut project = Project::load_for_check(input.path.as_deref())?;
+            if let Some(mem) = parse_memory_profile(memory_profile.as_deref(), no_gc)? {
+                project.memory_profile = mem;
+            }
             Snapshot::load(&project)?.check(project.is_library)?;
             eprintln!(
                 "Checked {} ({} source files)",
@@ -860,12 +924,20 @@ fn execute() -> Result<ExitCode> {
                 project.files.len()
             );
         }
-        Action::EmitIr { input, target } => {
+        Action::EmitIr {
+            input,
+            target,
+            memory_profile,
+            no_gc,
+        } => {
             let parsed_target = target
                 .as_deref()
                 .map(target::TargetSpec::parse)
                 .transpose()?;
-            let project = input.load()?;
+            let mut project = input.load()?;
+            if let Some(mem) = parse_memory_profile(memory_profile.as_deref(), no_gc)? {
+                project.memory_profile = mem;
+            }
             print!(
                 "{}",
                 Snapshot::load(&project)?

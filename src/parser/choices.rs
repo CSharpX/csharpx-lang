@@ -26,6 +26,7 @@ impl Reader<'_> {
     fn at(&self, node: Node, kind: E) -> Expr {
         Expr {
             loc: self.loc(node),
+            label: None,
             kind,
             qualifier: None,
         }
@@ -52,11 +53,11 @@ impl Reader<'_> {
             }
             "element_binding_expression" if args.is_none() => {
                 match named(binding).collect::<Vec<_>>().as_slice() {
-                    [index] => E::Index(obj, Box::new(self.argument(*index)?)),
+                    [index] => E::Index(obj, Box::new(self.argument(*index, false)?)),
                     [row, col] => E::Cell(
                         obj,
-                        Box::new(self.argument(*row)?),
-                        Box::new(self.argument(*col)?),
+                        Box::new(self.argument(*row, false)?),
+                        Box::new(self.argument(*col, false)?),
                     ),
                     _ => return Err(self.unsupported(binding)),
                 }
@@ -312,7 +313,12 @@ impl Reader<'_> {
             ),
             ("constant_pattern", [literal]) | ("relational_pattern", [_, literal]) => {
                 let literal = end.unwrap_or(*literal);
+                let is_nameof = literal.kind() == "invocation_expression"
+                    && literal
+                        .child_by_field_name("function")
+                        .is_some_and(|f| f.kind() == "identifier" && self.text(f) == "nameof");
                 if node.kind() == "constant_pattern"
+                    && !is_nameof
                     && matches!(literal.kind(), "tuple_expression" | "invocation_expression")
                 {
                     return self.position_expression(literal, subject, properties);
@@ -336,6 +342,9 @@ impl Reader<'_> {
                             | E::Bool(_)
                             | E::Null
                             | E::String(_)
+                            | E::Name(_)
+                            | E::NameOf(..)
+                            | E::SizeOf(..)
                             | E::Member(..)
                             | E::Cast(..)
                     ) || matches!(&expr.kind, E::Unary(sign, n) if matches!(sign.as_str(),"+"|"-") && matches!(n.kind,E::Integer(_)|E::Float(_)|E::Decimal(_))),
@@ -873,6 +882,7 @@ pub(super) fn binary(op: String, left: Box<Expr>, mut right: Box<Expr>) -> E {
                 first,
                 Box::new(Expr {
                     loc,
+                    label: None,
                     kind: E::Null,
                     qualifier: None,
                 }),

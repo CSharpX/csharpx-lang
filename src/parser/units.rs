@@ -195,6 +195,7 @@ impl Reader<'_> {
             file.classes.push(Class {
                 delegate: false,
                 record: false,
+                com_import: None,
                 loc: top_functions[0].loc.clone(),
                 name: crate::ast::TOP_LEVEL_CLASS.into(),
                 type_params: vec![],

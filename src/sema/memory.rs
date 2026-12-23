@@ -68,19 +68,34 @@ impl Checker<'_> {
         ty: Type,
         args: &[ast::Expr],
     ) -> Result<Expr> {
-        match args {
-            [] => Ok(Expr {
+        let bytes = Type::Array(Box::new(Byte));
+        match args.len() {
+            0 => Ok(Expr {
                 ty,
                 kind: E::Struct(None, vec![]),
             }),
-            [src] | [src, _, _] => {
-                let array = self.value_as(src, Type::Array(Box::new(Byte)))?;
-                let memory = self.convert_memory(loc, array, ty)?;
-                if args.len() == 1 {
-                    Ok(memory)
+            1 => {
+                let (mut vals, prefix) =
+                    self.evaluate_fixed_args(&ty.to_string(), args, &[("array", bytes)])?;
+                let memory = self.convert_memory(loc, vals.remove(0), ty)?;
+                Ok(Self::with_prefix(prefix, memory))
+            }
+            3 => {
+                let (mut vals, prefix) = self.evaluate_fixed_args(
+                    &ty.to_string(),
+                    args,
+                    &[("array", bytes), ("start", Int), ("length", Int)],
+                )?;
+                let op = if ty.writable_memory() {
+                    "Range"
                 } else {
-                    self.memory_method(loc, memory, "Slice", &args[1..])
-                }
+                    "ReadRange"
+                };
+                let memory = self.convert_memory(loc, vals.remove(0), ty)?;
+                let mut operands = vec![memory];
+                operands.extend(vals);
+                let sliced = self.memory_call(loc, op, operands)?;
+                Ok(Self::with_prefix(prefix, sliced))
             }
             _ => bail!("{loc}: error CSXX2030: expected {ty}(byte[]) or {ty}(byte[], int, int)"),
         }
@@ -125,34 +140,64 @@ impl Checker<'_> {
         name: &str,
         args: &[ast::Expr],
     ) -> Result<Expr> {
-        let (operation, operands) = match (name, args) {
-            ("Slice", [_] | [_, _]) => {
+        let callee = format!("{}.{name}", memory.ty);
+        let (operation, operands, steps) = match (name, args.len()) {
+            ("Slice", 1 | 2) => {
                 let op = match (memory.ty.writable_memory(), args.len()) {
                     (true, 1) => "Tail",
                     (true, _) => "Range",
                     (false, 1) => "ReadTail",
                     (false, _) => "ReadRange",
                 };
+                let slice_params: &[(&str, Type)] = if args.len() == 1 {
+                    &[("start", Int)]
+                } else {
+                    &[("start", Int), ("length", Int)]
+                };
+                let (vals, arg_prefix) = self.evaluate_fixed_args(&callee, args, slice_params)?;
+                let mut steps = Vec::new();
+                let memory = if arg_prefix.is_some() {
+                    self.hoist_value(loc, memory, &mut steps)
+                } else {
+                    memory
+                };
+                if let Some(p) = arg_prefix {
+                    steps.push(p);
+                }
                 let mut operands = vec![memory];
-                for arg in args {
-                    operands.push(self.value_as(arg, Int)?);
-                }
-                (op, operands)
+                operands.extend(vals);
+                (op, operands, steps)
             }
-            ("CopyTo" | "TryCopyTo", [_]) | ("ToArray", []) => {
+            ("CopyTo" | "TryCopyTo", 1) => {
+                let (vals, arg_prefix) = self.evaluate_fixed_args(
+                    &callee,
+                    args,
+                    &[("destination", Type::Struct(stdlib::WRITABLE_MEMORY.into()))],
+                )?;
+                let mut steps = Vec::new();
                 let read = self.convert(loc, memory, Type::Struct(stdlib::BYTE_MEMORY.into()))?;
-                let mut operands = vec![read];
-                if let Some(dest) = args.first() {
-                    operands
-                        .push(self.value_as(dest, Type::Struct(stdlib::WRITABLE_MEMORY.into()))?);
+                let read = if arg_prefix.is_some() {
+                    self.hoist_value(loc, read, &mut steps)
+                } else {
+                    read
+                };
+                if let Some(p) = arg_prefix {
+                    steps.push(p);
                 }
-                (name, operands)
+                let mut operands = vec![read];
+                operands.extend(vals);
+                (name, operands, steps)
+            }
+            ("ToArray", 0) => {
+                let read = self.convert(loc, memory, Type::Struct(stdlib::BYTE_MEMORY.into()))?;
+                (name, vec![read], Vec::new())
             }
             _ => bail!(
                 "{loc}: error CSXX2030: invalid {0}.{name} call. Use Slice(int), Slice(int, int), ToArray(), CopyTo(Memory<byte>) or TryCopyTo(Memory<byte>)",
                 memory.ty
             ),
         };
-        self.memory_call(loc, operation, operands)
+        let call = self.memory_call(loc, operation, operands)?;
+        Ok(Self::with_prefix(Self::chain_steps(steps), call))
     }
 }

@@ -360,6 +360,7 @@ impl Expansion {
                     name: name.clone(),
                     delegate: false,
                     record: false,
+                    com_import: None,
                     type_params: vec![],
                     rules: vec![],
                     interface: false,

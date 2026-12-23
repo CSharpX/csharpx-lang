@@ -266,25 +266,74 @@ impl Checker<'_> {
         arms: &[(ast::Expr, ast::Expr)],
         other: &ast::Expr,
     ) -> Result<Expr> {
-        let mut values = Vec::with_capacity(arms.len());
+        self.switch_value_as(loc, arms, other, None)
+    }
+
+    pub(super) fn switch_value_as(
+        &mut self,
+        loc: &Loc,
+        arms: &[(ast::Expr, ast::Expr)],
+        other: &ast::Expr,
+        expected: Option<Type>,
+    ) -> Result<Expr> {
+        enum ArmVal<'e> {
+            Ready(Expr),
+            Throw(&'e ast::Expr, Loc),
+            Deferred(&'e ast::Expr),
+        }
+        let mut evaluated = Vec::with_capacity(arms.len());
         for (guard, value) in arms {
             self.scopes.push(Scope::default());
-            values.push((self.condition(guard)?, self.expr(value)?));
+            let g = self.condition(guard)?;
+            let v = match &value.kind {
+                A::Throw(exc) => ArmVal::Throw(exc, value.loc.clone()),
+                A::TargetNew(..) | A::Default(None) => ArmVal::Deferred(value),
+                _ => ArmVal::Ready(self.expr(value)?),
+            };
             self.scopes.pop();
+            evaluated.push((g, v));
         }
-        let fallback = self.expr(other)?;
-        let candidates = values.iter().map(|(_, value)| value).chain([&fallback]);
-        let ty = if let Some(base) = self.class_candidate(candidates) {
+        let fallback_val = match &other.kind {
+            A::Throw(exc) => ArmVal::Throw(exc, other.loc.clone()),
+            A::TargetNew(..) | A::Default(None) => ArmVal::Deferred(other),
+            _ => ArmVal::Ready(self.expr(other)?),
+        };
+        let ready_exprs: Vec<&Expr> = evaluated
+            .iter()
+            .filter_map(|(_, v)| match v {
+                ArmVal::Ready(e) => Some(e),
+                _ => None,
+            })
+            .chain(match &fallback_val {
+                ArmVal::Ready(e) => Some(e),
+                _ => None,
+            })
+            .collect();
+        let ty = if let Some(target) = expected {
+            target
+        } else if ready_exprs.is_empty() {
+            bail!(
+                "{loc}: error CSXX2003: cannot determine switch expression type when all arms are throw, default or target-typed new"
+            );
+        } else if let Some(base) = self.class_candidate(ready_exprs.iter().copied()) {
             base.clone()
         } else {
-            let initial = self.result_type(loc, &fallback.ty, &fallback.ty)?;
-            values.iter().try_fold(initial, |ty, (_, value)| {
-                self.branch_type(loc, &ty, &value.ty)
-            })?
+            let first_ty = &ready_exprs[0].ty;
+            let initial = self.result_type(loc, first_ty, first_ty)?;
+            ready_exprs[1..]
+                .iter()
+                .try_fold(initial, |acc, value| self.branch_type(loc, &acc, &value.ty))?
         };
-        let mut result = self.convert(loc, fallback, ty.clone())?;
-        for (guard, value) in values.into_iter().rev() {
-            let yes = self.convert(loc, value, ty.clone())?;
+        let mut finish_arm = |arm: ArmVal<'_>| -> Result<Expr> {
+            match arm {
+                ArmVal::Ready(v) => self.convert(loc, v, ty.clone()),
+                ArmVal::Throw(exc, at) => self.throw_expr_as(&at, exc, ty.clone()),
+                ArmVal::Deferred(node) => self.value_as(node, ty.clone()),
+            }
+        };
+        let mut result = finish_arm(fallback_val)?;
+        for (guard, arm) in evaluated.into_iter().rev() {
+            let yes = finish_arm(arm)?;
             result = Expr {
                 ty: ty.clone(),
                 kind: E::Choice(Box::new(guard), Box::new(yes), Some(Box::new(result))),
@@ -397,13 +446,28 @@ impl Checker<'_> {
         } else if yes.ty.reference() {
             let result = self.choice(loc, test, yes, null())?;
             if let Some(other) = fallback {
-                let rhs = self.expr(other)?;
-                self.coalesce(loc, result, rhs)?
+                if let A::Throw(exc) = &other.kind {
+                    let rhs = self.throw_expr_as(&other.loc, exc, result.ty.clone())?;
+                    self.coalesce(loc, result, rhs)?
+                } else if matches!(other.kind, A::TargetNew(..) | A::Default(None)) {
+                    let rhs = self.value_as(other, result.ty.clone())?;
+                    self.coalesce(loc, result, rhs)?
+                } else {
+                    let rhs = self.expr(other)?;
+                    self.coalesce(loc, result, rhs)?
+                }
             } else {
                 result
             }
         } else if let Some(other) = fallback {
-            let no = self.expr(other)?;
+            let inner_ty = self
+                .nullable_inner(&yes.ty)
+                .unwrap_or_else(|| yes.ty.clone());
+            let no = match &other.kind {
+                A::Throw(exc) => self.throw_expr_as(&other.loc, exc, inner_ty)?,
+                A::TargetNew(..) | A::Default(None) => self.value_as(other, inner_ty)?,
+                _ => self.expr(other)?,
+            };
             if self.nullable_inner(&yes.ty).is_some() {
                 let empty = Expr {
                     ty: yes.ty.clone(),

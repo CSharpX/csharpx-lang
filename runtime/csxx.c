@@ -36,6 +36,9 @@
 #include <fcntl.h>
 #ifndef _WIN32
 #include <unistd.h>
+#ifndef __wasm__
+#include <dirent.h>
+#endif
 #if defined(CSXX_TASKS) || defined(CSXX_QUEUE)
 #include <pthread.h>
 #endif
@@ -1232,6 +1235,50 @@ void csxx_raise(uint64_t tag, void *message) {
 }
 
 void *csxx_string(const char *data, int64_t size);
+typedef struct {
+    void *message;
+    int32_t hresult;
+} CsxxComExceptionPayload;
+
+void csxx_raise_com(uint64_t com_tag, int32_t hr) {
+    char msg_buf[128];
+    uint32_t uhr = (uint32_t)hr;
+    switch (uhr) {
+        case 0x80004002u:
+            snprintf(msg_buf, sizeof msg_buf, "No such interface supported (0x%08X)", uhr);
+            break;
+        case 0x80004003u:
+            snprintf(msg_buf, sizeof msg_buf, "Invalid pointer (0x%08X)", uhr);
+            break;
+        case 0x80004005u:
+            snprintf(msg_buf, sizeof msg_buf, "Unspecified COM error (0x%08X)", uhr);
+            break;
+        case 0x80040154u:
+            snprintf(msg_buf, sizeof msg_buf, "Class not registered (0x%08X)", uhr);
+            break;
+        case 0x80070005u:
+            snprintf(msg_buf, sizeof msg_buf, "Access is denied (0x%08X)", uhr);
+            break;
+        case 0x80070057u:
+            snprintf(msg_buf, sizeof msg_buf, "The parameter is incorrect (0x%08X)", uhr);
+            break;
+        case 0x80131527u:
+            snprintf(msg_buf, sizeof msg_buf,
+                     "COM object that has been separated from its underlying RCW cannot be used (0x%08X)", uhr);
+            break;
+        default:
+            snprintf(msg_buf, sizeof msg_buf, "Exception from HRESULT: 0x%08X", uhr);
+            break;
+    }
+    void *msg_text = csxx_string(msg_buf, (int64_t)strlen(msg_buf));
+    CsxxComExceptionPayload payload;
+    memset(&payload, 0, sizeof payload);
+    payload.message = msg_text;
+    payload.hresult = hr;
+    Instance *exception = csxx_object(sizeof payload, fault_layout, com_tag);
+    memcpy(exception->data, &payload, sizeof payload);
+    csxx_pending = exception;
+}
 
 static void runtime_fault(FaultKind kind, const char *reason) {
     if (!fault_tags) {
@@ -2705,6 +2752,608 @@ int32_t csxx_char_op(int32_t kind, int32_t ch) {
     }
 }
 
+static uint32_t decode_utf8_scalar(const char *p, int *width, int *units) {
+    unsigned char b0 = (unsigned char)p[0];
+    if (b0 < 0x80) {
+        *width = 1;
+        *units = 1;
+        return b0;
+    }
+    if (b0 < 0xE0) {
+        *width = 2;
+        *units = 1;
+        return ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)((unsigned char)p[1] & 0x3F);
+    }
+    if (b0 < 0xF0) {
+        *width = 3;
+        *units = 1;
+        return ((uint32_t)(b0 & 0x0F) << 12) |
+               ((uint32_t)((unsigned char)p[1] & 0x3F) << 6) |
+               (uint32_t)((unsigned char)p[2] & 0x3F);
+    }
+    *width = 4;
+    *units = 2;
+    return ((uint32_t)(b0 & 0x07) << 18) |
+           ((uint32_t)((unsigned char)p[1] & 0x3F) << 12) |
+           ((uint32_t)((unsigned char)p[2] & 0x3F) << 6) |
+           (uint32_t)((unsigned char)p[3] & 0x3F);
+}
+
+static int encode_utf16_unit_utf8(uint32_t u, char out[4]) {
+    if (u < 0x80) {
+        out[0] = (char)u;
+        return 1;
+    }
+    if (u < 0x800) {
+        out[0] = (char)(0xC0 | (u >> 6));
+        out[1] = (char)(0x80 | (u & 0x3F));
+        return 2;
+    }
+    if (u >= 0xD800 && u <= 0xDFFF) u = 0xFFFD;
+    out[0] = (char)(0xE0 | (u >> 12));
+    out[1] = (char)(0x80 | ((u >> 6) & 0x3F));
+    out[2] = (char)(0x80 | (u & 0x3F));
+    return 3;
+}
+
+static uint32_t fold_scalar_upper(uint32_t cp) {
+    return cp <= 0xFFFF ? (uint32_t)(uint16_t)csxx_char_op(6, (int32_t)cp) : cp;
+}
+
+int32_t csxx_is_null_or_ws(void *value) {
+    if (!value) return 1;
+    const Text *t = value;
+    for (int32_t i = 0; i < t->bytes;) {
+        if (!whitespace(t->data + i)) return 0;
+        i += scalar_width((unsigned char)t->data[i]);
+    }
+    return 1;
+}
+
+void *csxx_string_case(void *value, int32_t upper) {
+    Text *t = value;
+    if (!t) FAIL("null string reference");
+    if (!t->bytes) return t;
+    int64_t out_bytes = 0;
+    int32_t out_units = 0;
+    int changed = 0;
+    for (int32_t i = 0; i < t->bytes;) {
+        int w = 0, u = 0;
+        uint32_t cp = decode_utf8_scalar(t->data + i, &w, &u);
+        if (u == 1) {
+            uint32_t mapped = (uint32_t)(uint16_t)csxx_char_op(upper ? 6 : 7, (int32_t)cp);
+            if (mapped != cp) changed = 1;
+            char tmp[4];
+            out_bytes += encode_utf16_unit_utf8(mapped, tmp);
+            out_units += 1;
+        } else {
+            out_bytes += w;
+            out_units += u;
+        }
+        i += w;
+    }
+    if (!changed) return t;
+    Text *out = new_text(out_bytes);
+    out->units = out_units;
+    char *dst = out->data;
+    for (int32_t i = 0; i < t->bytes;) {
+        int w = 0, u = 0;
+        uint32_t cp = decode_utf8_scalar(t->data + i, &w, &u);
+        if (u == 1) {
+            uint32_t mapped = (uint32_t)(uint16_t)csxx_char_op(upper ? 6 : 7, (int32_t)cp);
+            dst += encode_utf16_unit_utf8(mapped, dst);
+        } else {
+            memcpy(dst, t->data + i, (size_t)w);
+            dst += w;
+        }
+        i += w;
+    }
+    return out;
+}
+
+static int match_trim_char(const char *p, int32_t has_char, uint32_t target) {
+    if (!has_char) return whitespace(p);
+    int w = 0, u = 0;
+    uint32_t cp = decode_utf8_scalar(p, &w, &u);
+    return u == 1 && cp == target;
+}
+
+void *csxx_trim_ex(void *value, int32_t mode, int32_t has_char, int32_t trim_ch) {
+    Text *text = value;
+    int32_t units = csxx_strlen(text);
+    uint32_t target = (uint16_t)trim_ch;
+    if (has_char && target >= 0xD800 && target <= 0xDFFF) target = 0xFFFD;
+    int32_t start = 0, end = text->bytes;
+    if (mode == 0 || mode == 1) {
+        while (start < end && match_trim_char(text->data + start, has_char, target)) {
+            start += scalar_width((unsigned char)text->data[start]);
+            --units;
+        }
+    }
+    if (mode == 0 || mode == 2) {
+        while (end > start) {
+            int32_t i = end - 1;
+            while (i > start && (text->data[i] & 0xc0) == 0x80) --i;
+            if (!match_trim_char(text->data + i, has_char, target)) break;
+            end = i;
+            --units;
+        }
+    }
+    return slice(text, start, end, units);
+}
+
+static int match_trim_set(const char *p, const uint16_t *chars, int32_t count) {
+    int w = 0, u = 0;
+    uint32_t cp = decode_utf8_scalar(p, &w, &u);
+    if (u != 1) return 0;
+    for (int32_t k = 0; k < count; ++k) {
+        uint32_t target = chars[k];
+        if (target >= 0xD800 && target <= 0xDFFF) target = 0xFFFD;
+        if (cp == target) return 1;
+    }
+    return 0;
+}
+
+void *csxx_trim_chars(void *value, int32_t mode, void *chars_obj) {
+    if (!chars_obj) return csxx_trim_ex(value, mode, 0, 0);
+    Array *arr = (Array *)chars_obj;
+    Text *text = (Text *)value;
+    int32_t units = csxx_strlen(text);
+    if (arr->length == 0) return slice(text, 0, text->bytes, units);
+    const uint16_t *chars = (const uint16_t *)arr->data;
+    int32_t start = 0, end = text->bytes;
+    if (mode == 0 || mode == 1) {
+        while (start < end && match_trim_set(text->data + start, chars, arr->length)) {
+            start += scalar_width((unsigned char)text->data[start]);
+            --units;
+        }
+    }
+    if (mode == 0 || mode == 2) {
+        while (end > start) {
+            int32_t i = end - 1;
+            while (i > start && (text->data[i] & 0xc0) == 0x80) --i;
+            if (!match_trim_set(text->data + i, chars, arr->length)) break;
+            end = i;
+            --units;
+        }
+    }
+    return slice(text, start, end, units);
+}
+
+void *csxx_string_pad(void *value, int32_t total_width, int32_t pad_ch, int32_t right) {
+    Text *text = value;
+    int32_t len = csxx_strlen(text);
+    if (total_width < 0) {
+        runtime_fault(FAULT_RANGE, "totalWidth cannot be negative");
+        return NULL;
+    }
+    if (total_width <= len) return text;
+    int32_t pad_count = total_width - len;
+    char enc[4];
+    int enc_len = encode_utf16_unit_utf8((uint16_t)pad_ch, enc);
+    int64_t total_bytes = (int64_t)text->bytes + (int64_t)pad_count * enc_len;
+    Text *out = new_text(total_bytes);
+    out->units = total_width;
+    char *dst = out->data;
+    if (right) {
+        if (text->bytes) {
+            memcpy(dst, text->data, (size_t)text->bytes);
+            dst += text->bytes;
+        }
+        if (enc_len == 1) {
+            memset(dst, (unsigned char)enc[0], (size_t)pad_count);
+        } else {
+            for (int32_t i = 0; i < pad_count; ++i, dst += enc_len) {
+                memcpy(dst, enc, (size_t)enc_len);
+            }
+        }
+    } else {
+        if (enc_len == 1) {
+            memset(dst, (unsigned char)enc[0], (size_t)pad_count);
+            dst += pad_count;
+        } else {
+            for (int32_t i = 0; i < pad_count; ++i, dst += enc_len) {
+                memcpy(dst, enc, (size_t)enc_len);
+            }
+        }
+        if (text->bytes) memcpy(dst, text->data, (size_t)text->bytes);
+    }
+    return out;
+}
+
+void *csxx_string_repeat_char(int32_t ch, int32_t count) {
+    if (count < 0) {
+        runtime_fault(FAULT_RANGE, "string count cannot be negative");
+        return NULL;
+    }
+    if (count == 0) return new_text(0);
+    char enc[4];
+    int enc_len = encode_utf16_unit_utf8((uint16_t)ch, enc);
+    int64_t total_bytes = (int64_t)count * enc_len;
+    Text *out = new_text(total_bytes);
+    out->units = count;
+    if (enc_len == 1) {
+        memset(out->data, (unsigned char)enc[0], (size_t)count);
+    } else {
+        char *dst = out->data;
+        for (int32_t i = 0; i < count; ++i, dst += enc_len) {
+            memcpy(dst, enc, (size_t)enc_len);
+        }
+    }
+    return out;
+}
+
+void *csxx_chars_slice_string(void *chars_array, int32_t start, int32_t len, int32_t has_slice) {
+    Array *arr = chars_array;
+    if (!arr) {
+        if (!has_slice) return new_text(0);
+        runtime_fault(FAULT_NULL_ARGUMENT, "null char array");
+        return NULL;
+    }
+    if (!has_slice) {
+        start = 0;
+        len = arr->length;
+    } else if (start < 0 || len < 0 || start > arr->length - len) {
+        runtime_fault(FAULT_RANGE, "char array range out of bounds");
+        return NULL;
+    }
+    if (len == 0) return new_text(0);
+    arr = array_storage(arr);
+    const uint16_t *src = (const uint16_t *)arr->data + start;
+    int64_t utf8_bytes = 0;
+    int32_t units = 0;
+    for (int32_t i = 0; i < len; ++i) {
+        uint32_t u = src[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < len && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+            utf8_bytes += 4;
+            units += 2;
+            ++i;
+        } else if (u < 0x80) {
+            utf8_bytes += 1;
+            units += 1;
+        } else if (u < 0x800) {
+            utf8_bytes += 2;
+            units += 1;
+        } else {
+            utf8_bytes += 3;
+            units += 1;
+        }
+    }
+    Text *out = new_text(utf8_bytes);
+    out->units = units;
+    char *dst = out->data;
+    for (int32_t i = 0; i < len; ++i) {
+        uint32_t u = src[i];
+        if (u >= 0xD800 && u <= 0xDBFF && i + 1 < len && src[i + 1] >= 0xDC00 && src[i + 1] <= 0xDFFF) {
+            uint32_t cp = 0x10000 + (((u - 0xD800) << 10) | (src[++i] - 0xDC00));
+            *dst++ = (char)(0xF0 | (cp >> 18));
+            *dst++ = (char)(0x80 | ((cp >> 12) & 0x3F));
+            *dst++ = (char)(0x80 | ((cp >> 6) & 0x3F));
+            *dst++ = (char)(0x80 | (cp & 0x3F));
+        } else {
+            dst += encode_utf16_unit_utf8(u, dst);
+        }
+    }
+    return out;
+}
+
+static int match_at_utf8(const Text *text, int32_t byte_pos, const Text *needle, int ignore_case) {
+    if (!ignore_case) {
+        if (byte_pos + needle->bytes > text->bytes) return 0;
+        return needle->bytes == 0 || memcmp(text->data + byte_pos, needle->data, (size_t)needle->bytes) == 0;
+    }
+    int32_t ti = byte_pos, ni = 0;
+    while (ni < needle->bytes) {
+        if (ti >= text->bytes) return 0;
+        int tw = 0, tu = 0, nw = 0, nu = 0;
+        uint32_t tc = fold_scalar_upper(decode_utf8_scalar(text->data + ti, &tw, &tu));
+        uint32_t nc = fold_scalar_upper(decode_utf8_scalar(needle->data + ni, &nw, &nu));
+        if (tc != nc) return 0;
+        ti += tw;
+        ni += nw;
+    }
+    return 1;
+}
+
+int32_t csxx_string_search_ex(void *value, void *pattern, int32_t start_units, int32_t has_start, int32_t comparison, int32_t op) {
+    if (comparison < 0 || comparison > 5) {
+        runtime_fault(FAULT_ARGUMENT, "invalid StringComparison value");
+        return 0;
+    }
+    int ignore_case = (comparison == 1 || comparison == 3 || comparison == 5);
+    const Text *text = value;
+    const Text *needle = pattern;
+    if (op == 5) {
+        if (text == needle) return 1;
+        if (!text || !needle) return 0;
+        if (text->units != needle->units) return 0;
+        if (!ignore_case) return text->bytes == needle->bytes && memcmp(text->data, needle->data, (size_t)text->bytes) == 0;
+        return match_at_utf8(text, 0, needle, 1);
+    }
+    if (op == 6) {
+        if (text == needle) return 0;
+        if (!text || !needle) return text ? 1 : -1;
+        if (!ignore_case) return csxx_compare_ordinal(value, pattern);
+        int32_t ti = 0, ni = 0;
+        while (ti < text->bytes && ni < needle->bytes) {
+            int tw = 0, tu = 0, nw = 0, nu = 0;
+            uint32_t tc = fold_scalar_upper(decode_utf8_scalar(text->data + ti, &tw, &tu));
+            uint32_t nc = fold_scalar_upper(decode_utf8_scalar(needle->data + ni, &nw, &nu));
+            if (tc != nc) {
+                if (tc >= 0x10000 && nc >= 0xE000 && nc <= 0xFFFF) return -1;
+                if (nc >= 0x10000 && tc >= 0xE000 && tc <= 0xFFFF) return 1;
+                return tc < nc ? -1 : 1;
+            }
+            ti += tw;
+            ni += nw;
+        }
+        return (ti < text->bytes) - (ni < needle->bytes);
+    }
+    if (!text) FAIL("null string reference");
+    if (!needle) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null string argument");
+        return -1;
+    }
+    if (op == 2) {
+        if (needle->units > text->units) return 0;
+        return match_at_utf8(text, 0, needle, ignore_case);
+    }
+    if (op == 3) {
+        if (needle->units > text->units) return 0;
+        if (!needle->bytes) return 1;
+        if (!ignore_case) {
+            if (needle->bytes > text->bytes) return 0;
+            return memcmp(text->data + (text->bytes - needle->bytes), needle->data, (size_t)needle->bytes) == 0;
+        }
+        int32_t skip_units = text->units - needle->units;
+        int32_t byte_pos = advance_units(text, 0, skip_units);
+        if (byte_pos < 0) return 0;
+        return match_at_utf8(text, byte_pos, needle, 1);
+    }
+    if (op == 4) {
+        if (!needle->bytes) return 1;
+        if (!ignore_case) return csxx_contains(value, pattern);
+        for (int32_t bi = 0; bi < text->bytes;) {
+            if (match_at_utf8(text, bi, needle, 1)) return 1;
+            bi += scalar_width((unsigned char)text->data[bi]);
+        }
+        return 0;
+    }
+    if (op == 0) {
+        int32_t start = has_start ? start_units : 0;
+        if (start < 0 || start > text->units) {
+            runtime_fault(FAULT_RANGE, "startIndex out of range");
+            return -1;
+        }
+        if (!needle->bytes) return start;
+        int32_t byte_pos = advance_units(text, 0, start);
+        if (byte_pos < 0) return -1;
+        int32_t cur_unit = start;
+        while (byte_pos < text->bytes && cur_unit + needle->units <= text->units) {
+            if (match_at_utf8(text, byte_pos, needle, ignore_case)) return cur_unit;
+            int w = scalar_width((unsigned char)text->data[byte_pos]);
+            cur_unit += (w == 4) ? 2 : 1;
+            byte_pos += w;
+        }
+        return -1;
+    }
+    if (text->units == 0) {
+        if (has_start && start_units != 0 && start_units != -1) {
+            runtime_fault(FAULT_RANGE, "startIndex out of range");
+            return -1;
+        }
+        return needle->bytes == 0 && (!has_start || start_units == 0) ? 0 : -1;
+    }
+    int32_t max_end_unit = text->units;
+    if (has_start) {
+        if (start_units < 0 || start_units >= text->units) {
+            runtime_fault(FAULT_RANGE, "startIndex out of range");
+            return -1;
+        }
+        max_end_unit = start_units + 1;
+    }
+    if (!needle->bytes) return has_start ? start_units : text->units;
+    int32_t last_hit = -1;
+    int32_t cur_unit = 0;
+    for (int32_t bi = 0; bi < text->bytes;) {
+        if (cur_unit + needle->units > max_end_unit) break;
+        if (match_at_utf8(text, bi, needle, ignore_case)) last_hit = cur_unit;
+        int w = scalar_width((unsigned char)text->data[bi]);
+        cur_unit += (w == 4) ? 2 : 1;
+        bi += w;
+    }
+    return last_hit;
+}
+
+void *csxx_string_edit(void *value, int32_t idx, int32_t arg2, void *ins_str, int32_t op) {
+    Text *text = value;
+    int32_t len = csxx_strlen(text);
+    if (op == 0) {
+        Text *ins = ins_str;
+        if (!ins) {
+            runtime_fault(FAULT_NULL_ARGUMENT, "null insert string");
+            return NULL;
+        }
+        if (idx < 0 || idx > len) {
+            runtime_fault(FAULT_RANGE, "insert startIndex out of range");
+            return NULL;
+        }
+        if (!ins->bytes) return text;
+        int32_t bpos = advance_units(text, 0, idx);
+        if (bpos < 0) return NULL;
+        Text *out = new_text((int64_t)text->bytes + ins->bytes);
+        out->units = text->units + ins->units;
+        if (bpos) memcpy(out->data, text->data, (size_t)bpos);
+        memcpy(out->data + bpos, ins->data, (size_t)ins->bytes);
+        if (bpos < text->bytes) memcpy(out->data + bpos + ins->bytes, text->data + bpos, (size_t)(text->bytes - bpos));
+        return out;
+    }
+    if (op == 1) {
+        int has_count = (arg2 >= 0);
+        int32_t count = has_count ? arg2 : (len - idx);
+        if (!has_count && arg2 < -1) {
+            runtime_fault(FAULT_RANGE, "remove count cannot be negative");
+            return NULL;
+        }
+        if (idx < 0 || idx > len || count < 0 || count > len - idx) {
+            runtime_fault(FAULT_RANGE, "remove range out of bounds");
+            return NULL;
+        }
+        if (count == 0) return text;
+        int32_t bstart = advance_units(text, 0, idx);
+        if (bstart < 0) return NULL;
+        int32_t bend = count == len - idx ? text->bytes : advance_units(text, bstart, count);
+        if (bend < 0) return NULL;
+        int32_t rem_bytes = text->bytes - (bend - bstart);
+        Text *out = new_text(rem_bytes);
+        out->units = len - count;
+        if (bstart) memcpy(out->data, text->data, (size_t)bstart);
+        if (bend < text->bytes) memcpy(out->data + bstart, text->data + bend, (size_t)(text->bytes - bend));
+        return out;
+    }
+    uint32_t old_u = (uint16_t)idx;
+    uint32_t new_u = (uint16_t)arg2;
+    if (old_u == new_u) return text;
+    if (old_u >= 0xD800 && old_u <= 0xDFFF) old_u = 0xFFFD;
+    char new_enc[4];
+    int new_enc_len = encode_utf16_unit_utf8(new_u, new_enc);
+    int32_t hits = 0;
+    int old_enc_len = 0;
+    for (int32_t i = 0; i < text->bytes;) {
+        int w = 0, u = 0;
+        uint32_t cp = decode_utf8_scalar(text->data + i, &w, &u);
+        if (u == 1 && cp == old_u) {
+            ++hits;
+            old_enc_len = w;
+        }
+        i += w;
+    }
+    if (!hits) return text;
+    int64_t out_bytes = (int64_t)text->bytes + (int64_t)hits * (new_enc_len - old_enc_len);
+    Text *out = new_text(out_bytes);
+    out->units = text->units;
+    char *dst = out->data;
+    for (int32_t i = 0; i < text->bytes;) {
+        int w = 0, u = 0;
+        uint32_t cp = decode_utf8_scalar(text->data + i, &w, &u);
+        if (u == 1 && cp == old_u) {
+            memcpy(dst, new_enc, (size_t)new_enc_len);
+            dst += new_enc_len;
+        } else {
+            memcpy(dst, text->data + i, (size_t)w);
+            dst += w;
+        }
+        i += w;
+    }
+    return out;
+}
+
+static int match_split_delim(const Text *text, int32_t pos, Array *seps, int32_t sep_is_chars, int32_t *delim_bytes) {
+    if (!seps || seps->length == 0) {
+        if (whitespace(text->data + pos)) {
+            *delim_bytes = scalar_width((unsigned char)text->data[pos]);
+            return 1;
+        }
+        return 0;
+    }
+    if (sep_is_chars) {
+        int w = 0, u = 0;
+        uint32_t cp = decode_utf8_scalar(text->data + pos, &w, &u);
+        if (u != 1) return 0;
+        const uint16_t *chars = (const uint16_t *)seps->data;
+        for (int32_t i = 0; i < seps->length; ++i) {
+            uint32_t target = chars[i];
+            if (target >= 0xD800 && target <= 0xDFFF) target = 0xFFFD;
+            if (cp == target) {
+                *delim_bytes = w;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    Text **strs = (Text **)seps->data;
+    for (int32_t i = 0; i < seps->length; ++i) {
+        Text *s = strs[i];
+        if (s && s->bytes > 0 && pos + s->bytes <= text->bytes &&
+            memcmp(text->data + pos, s->data, (size_t)s->bytes) == 0) {
+            *delim_bytes = s->bytes;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void trim_utf8_span(const char *data, int32_t *start, int32_t *end) {
+    while (*start < *end && whitespace(data + *start)) {
+        *start += scalar_width((unsigned char)data[*start]);
+    }
+    while (*end > *start) {
+        int32_t i = *end - 1;
+        while (i > *start && (data[i] & 0xc0) == 0x80) --i;
+        if (!whitespace(data + i)) break;
+        *end = i;
+    }
+}
+
+void *csxx_split_ex(void *value, void *seps_obj, int32_t sep_is_chars, int32_t options) {
+    Text *text = value;
+    if (!text) FAIL("null string reference");
+    if (options < 0 || options > 3) {
+        runtime_fault(FAULT_ARGUMENT, "invalid StringSplitOptions");
+        return NULL;
+    }
+    Array *seps = seps_obj ? array_storage((Array *)seps_obj) : NULL;
+    int remove_empty = (options & 1) != 0;
+    int trim_entries = (options & 2) != 0;
+    int32_t cap = 16, count = 0;
+    int32_t *starts = malloc((size_t)cap * 2 * sizeof(int32_t));
+    if (!starts) FAIL("out of memory");
+    int32_t seg_start = 0, pos = 0;
+    while (pos <= text->bytes) {
+        int32_t dbytes = 0;
+        int is_end = (pos == text->bytes);
+        if (is_end || match_split_delim(text, pos, seps, sep_is_chars, &dbytes)) {
+            int32_t s = seg_start, e = pos;
+            if (trim_entries) trim_utf8_span(text->data, &s, &e);
+            if (!remove_empty || e > s) {
+                if (count == cap) {
+                    if (cap > INT32_MAX / 4) { free(starts); FAIL("too many split fields"); }
+                    cap *= 2;
+                    int32_t *grown = realloc(starts, (size_t)cap * 2 * sizeof(int32_t));
+                    if (!grown) { free(starts); FAIL("out of memory"); }
+                    starts = grown;
+                }
+                starts[count * 2] = s;
+                starts[count * 2 + 1] = e;
+                ++count;
+            }
+            if (is_end) break;
+            pos += dbytes;
+            seg_start = pos;
+        } else {
+            pos += scalar_width((unsigned char)text->data[pos]);
+        }
+    }
+    Array *array = text_array(count);
+    Text **parts = (Text **)array->data;
+    Text *empty = NULL;
+    for (int32_t i = 0; i < count; ++i) {
+        int32_t s = starts[i * 2], e = starts[i * 2 + 1];
+        if (s == e) {
+            if (!empty) empty = new_text(0);
+            parts[i] = empty;
+        } else if (s == 0 && e == text->bytes) {
+            parts[i] = text;
+        } else if (text->bytes == text->units) {
+            parts[i] = copy_text(text->data + s, e - s, e - s);
+        } else {
+            parts[i] = csxx_string(text->data + s, e - s);
+        }
+    }
+    free(starts);
+    return array;
+}
+
 // --- Portable 128-bit System.Decimal (96-bit mantissa + base-10 scale 0..28 + sign) ---
 typedef struct {
     uint32_t w[3];
@@ -2839,6 +3488,96 @@ static int mp6_round_to_96(uint32_t m[6], int *scale, uint32_t extra_rem, int ex
         }
     }
     return mp6_fits96(m) && *scale >= 0 && *scale <= 28;
+}
+
+double csxx_round_f64(double x, int32_t digits, int32_t mode) {
+    if (digits < 0 || digits > 15) {
+        runtime_fault(FAULT_RANGE, "rounding digits must be between 0 and 15");
+        return 0.0;
+    }
+    if (mode < 0 || mode > 4) {
+        runtime_fault(FAULT_ARGUMENT, "invalid MidpointRounding value");
+        return 0.0;
+    }
+    if (!isfinite(x) || fabs(x) >= 1e16) return x;
+    static const double p10[16] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7,
+        1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+    };
+    double scale = p10[digits];
+    double int_part = trunc(x);
+    double scaled = (x - int_part) * scale;
+    double r = 0.0;
+    switch (mode) {
+    case 0: { // ToEven
+        double fl = floor(scaled);
+        double diff = scaled - fl;
+        if (diff > 0.5) fl += 1.0;
+        else if (diff == 0.5) {
+            double total_even = int_part * scale + fl;
+            if (fmod(fabs(total_even), 2.0) != 0.0) fl += 1.0;
+        }
+        r = fl;
+        break;
+    }
+    case 1: { // AwayFromZero
+        double ax = fabs(scaled);
+        double fl = floor(ax);
+        if (ax - fl >= 0.5) fl += 1.0;
+        r = copysign(fl, scaled);
+        break;
+    }
+    case 2: r = trunc(scaled); break;
+    case 3: {
+        double total = x * scale;
+        return copysign(floor(total) / scale, x == 0.0 ? x : floor(total));
+    }
+    case 4: {
+        double total = x * scale;
+        return copysign(ceil(total) / scale, x == 0.0 ? x : ceil(total));
+    }
+    }
+    double res = int_part + r / scale;
+    return res == 0.0 ? copysign(0.0, x) : res;
+}
+
+void csxx_decimal_round(uint64_t lo, uint64_t hi, int32_t digits, int32_t mode, void *out) {
+    memset(out, 0, 16);
+    if (digits < 0 || digits > 28) {
+        runtime_fault(FAULT_RANGE, "decimal rounding digits must be between 0 and 28");
+        return;
+    }
+    if (mode < 0 || mode > 4) {
+        runtime_fault(FAULT_ARGUMENT, "invalid MidpointRounding value");
+        return;
+    }
+    Dec96 d = dec_unpack(lo, hi);
+    if (d.scale <= digits) {
+        dec_pack(d, out);
+        return;
+    }
+    uint32_t m[6] = {d.w[0], d.w[1], d.w[2], 0, 0, 0};
+    uint32_t last_rem = 0;
+    int sticky = 0;
+    while (d.scale > digits) {
+        if (last_rem != 0) sticky = 1;
+        last_rem = mp6_div10(m);
+        --d.scale;
+    }
+    int has_frac = (last_rem != 0 || sticky != 0);
+    int inc = 0;
+    switch (mode) {
+    case 0: inc = last_rem > 5 || (last_rem == 5 && (sticky || (m[0] & 1u))); break;
+    case 1: inc = last_rem >= 5; break;
+    case 2: inc = 0; break;
+    case 3: inc = d.neg && has_frac; break;
+    case 4: inc = !d.neg && has_frac; break;
+    }
+    if (inc) mp6_add_u32(m, 1);
+    d.w[0] = m[0];
+    d.w[1] = m[1];
+    d.w[2] = m[2];
+    dec_pack(d, out);
 }
 
 int32_t csxx_decimal_cmp(uint64_t alo, uint64_t ahi, uint64_t blo, uint64_t bhi) {
@@ -4063,6 +4802,68 @@ int32_t csxx_local_offset_minutes(int64_t ticks) {
 #endif
 }
 
+static _Thread_local uint64_t tls_rng_state[4];
+static _Thread_local int tls_rng_ready;
+
+static uint64_t rng_rotl64(uint64_t x, int k) {
+    return (x << k) | (x >> (64 - k));
+}
+
+static uint64_t rng_splitmix64(uint64_t *x) {
+    uint64_t z = (*x += UINT64_C(0x9E3779B97F4A7C15));
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+uint64_t csxx_random_u64(void) {
+    if (!tls_rng_ready) {
+        uint64_t seed_words[4] = {0, 0, 0, 0};
+#ifdef _WIN32
+        for (int i = 0; i < 8; ++i) {
+            unsigned int r = 0;
+            if (rand_s(&r) == 0) {
+                seed_words[i >> 1] |= ((uint64_t)r) << ((i & 1) * 32);
+            }
+        }
+#elif defined(__APPLE__)
+        arc4random_buf(seed_words, sizeof seed_words);
+#elif !defined(__wasm__)
+        int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            size_t got = 0;
+            uint8_t *dst = (uint8_t *)seed_words;
+            while (got < sizeof seed_words) {
+                ssize_t n = read(fd, dst + got, sizeof seed_words - got);
+                if (n <= 0) {
+                    if (n < 0 && errno == EINTR) continue;
+                    break;
+                }
+                got += (size_t)n;
+            }
+            close(fd);
+        }
+#endif
+        uint64_t mix = (uint64_t)csxx_timestamp() ^ (uint64_t)(uintptr_t)&tls_rng_ready;
+        for (int i = 0; i < 4; ++i) {
+            tls_rng_state[i] = seed_words[i] ^ rng_splitmix64(&mix);
+        }
+        if ((tls_rng_state[0] | tls_rng_state[1] | tls_rng_state[2] | tls_rng_state[3]) == 0) {
+            tls_rng_state[0] = UINT64_C(0x9E3779B97F4A7C15);
+        }
+        tls_rng_ready = 1;
+    }
+    uint64_t result = rng_rotl64(tls_rng_state[1] * 5u, 7) * 9u;
+    uint64_t t = tls_rng_state[1] << 17;
+    tls_rng_state[2] ^= tls_rng_state[0];
+    tls_rng_state[3] ^= tls_rng_state[1];
+    tls_rng_state[1] ^= tls_rng_state[2];
+    tls_rng_state[0] ^= tls_rng_state[3];
+    tls_rng_state[2] ^= t;
+    tls_rng_state[3] = rng_rotl64(tls_rng_state[3], 45);
+    return result;
+}
+
 void *csxx_random_guid(void) {
     uint8_t b[16];
 #ifdef _WIN32
@@ -5176,4 +5977,627 @@ int32_t csxx_process_run(void *file_obj, void *args_obj, void *cwd_obj, void *en
     if (WIFSIGNALED(status)) return (int32_t)(128 + WTERMSIG(status));
     return -1;
 #endif
+}
+
+static int valid_fs_path(const Text *p, int fault_on_bad) {
+    if (!p) {
+        if (fault_on_bad) runtime_fault(FAULT_NULL_ARGUMENT, "null path");
+        return 0;
+    }
+    if (p->bytes == 0 || memchr(p->data, '\0', (size_t)p->bytes)) {
+        if (fault_on_bad) runtime_fault(FAULT_ARGUMENT, "invalid path");
+        return 0;
+    }
+    return 1;
+}
+
+void *csxx_path_full(void *path_obj) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 1)) return NULL;
+#ifdef _WIN32
+    wchar_t *wp = to_wide(p);
+    DWORD needed = GetFullPathNameW(wp, 0, NULL, NULL);
+    if (!needed) {
+        free(wp);
+        runtime_fault(FAULT_IO, "cannot resolve full path");
+        return NULL;
+    }
+    wchar_t *buf = malloc((size_t)needed * sizeof(wchar_t));
+    if (!buf) { free(wp); FAIL("out of memory"); }
+    DWORD len = GetFullPathNameW(wp, needed, buf, NULL);
+    free(wp);
+    void *res = len ? from_wide(buf, (int)len) : NULL;
+    free(buf);
+    if (!res) runtime_fault(FAULT_IO, "cannot resolve full path");
+    return res;
+#elif defined(__wasm__)
+    return path_obj;
+#else
+    char *combined = NULL;
+    if (p->data[0] == '/') {
+        combined = malloc((size_t)p->bytes + 1);
+        if (!combined) FAIL("out of memory");
+        memcpy(combined, p->data, (size_t)p->bytes);
+        combined[p->bytes] = '\0';
+    } else {
+        char cwd[4096];
+        if (!getcwd(cwd, sizeof cwd)) {
+            runtime_fault(FAULT_IO, "cannot read current directory");
+            return NULL;
+        }
+        size_t clen = strlen(cwd);
+        combined = malloc(clen + 1 + (size_t)p->bytes + 1);
+        if (!combined) FAIL("out of memory");
+        memcpy(combined, cwd, clen);
+        combined[clen] = '/';
+        memcpy(combined + clen + 1, p->data, (size_t)p->bytes);
+        combined[clen + 1 + (size_t)p->bytes] = '\0';
+    }
+    size_t max_len = strlen(combined) + 2;
+    char *norm = malloc(max_len);
+    const char **segs = malloc((max_len / 2 + 2) * sizeof(char *));
+    size_t *seglens = malloc((max_len / 2 + 2) * sizeof(size_t));
+    if (!norm || !segs || !seglens) FAIL("out of memory");
+    size_t depth = 0;
+    const char *cur = combined;
+    while (*cur) {
+        while (*cur == '/') ++cur;
+        if (!*cur) break;
+        const char *start = cur;
+        while (*cur && *cur != '/') ++cur;
+        size_t slen = (size_t)(cur - start);
+        if (slen == 1 && start[0] == '.') continue;
+        if (slen == 2 && start[0] == '.' && start[1] == '.') {
+            if (depth > 0) --depth;
+            continue;
+        }
+        segs[depth] = start;
+        seglens[depth] = slen;
+        ++depth;
+    }
+    size_t pos = 0;
+    norm[pos++] = '/';
+    for (size_t i = 0; i < depth; ++i) {
+        if (i > 0) norm[pos++] = '/';
+        memcpy(norm + pos, segs[i], seglens[i]);
+        pos += seglens[i];
+    }
+    norm[pos] = '\0';
+    Text *res = decode_utf8(norm, (int64_t)pos, 0);
+    free(segs);
+    free(seglens);
+    free(norm);
+    free(combined);
+    if (!res) runtime_fault(FAULT_ARGUMENT, "path is not valid UTF-8");
+    return res;
+#endif
+}
+
+void *csxx_path_temp(void) {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH + 2];
+    DWORD len = GetTempPathW(MAX_PATH + 1, buf);
+    if (!len) {
+        runtime_fault(FAULT_IO, "cannot locate temp directory");
+        return NULL;
+    }
+    return from_wide(buf, (int)len);
+#elif defined(__wasm__)
+    return csxx_string("/tmp/", 5);
+#else
+    const char *env = getenv("TMPDIR");
+    if (!env || !*env) env = "/tmp";
+    size_t n = strlen(env);
+    int has_sep = env[n - 1] == '/';
+    char *buf = malloc(n + 2);
+    if (!buf) FAIL("out of memory");
+    memcpy(buf, env, n);
+    if (!has_sep) buf[n++] = '/';
+    buf[n] = '\0';
+    Text *res = decode_utf8(buf, (int64_t)n, 0);
+    free(buf);
+    return res ? res : csxx_string("/tmp/", 5);
+#endif
+}
+
+void *csxx_path_temp_file(void) {
+#ifdef _WIN32
+    wchar_t dir[MAX_PATH + 2];
+    wchar_t file[MAX_PATH + 2];
+    if (!GetTempPathW(MAX_PATH + 1, dir) || !GetTempFileNameW(dir, L"tmp", 0, file)) {
+        runtime_fault(FAULT_IO, "cannot create temporary file");
+        return NULL;
+    }
+    return from_wide(file, (int)wcslen(file));
+#elif defined(__wasm__)
+    runtime_fault(FAULT_IO, "temporary files unavailable in wasm");
+    return NULL;
+#else
+    Text *tmp_dir = csxx_path_temp();
+    if (!tmp_dir) return NULL;
+    const char suffix[] = "tmpXXXXXX";
+    size_t len = (size_t)tmp_dir->bytes + sizeof suffix - 1;
+    char *tmpl = malloc(len + 1);
+    if (!tmpl) FAIL("out of memory");
+    memcpy(tmpl, tmp_dir->data, (size_t)tmp_dir->bytes);
+    memcpy(tmpl + tmp_dir->bytes, suffix, sizeof suffix);
+    int fd = mkstemp(tmpl);
+    if (fd < 0) {
+        free(tmpl);
+        runtime_fault(FAULT_IO, "cannot create temporary file");
+        return NULL;
+    }
+    close(fd);
+    Text *res = decode_utf8(tmpl, (int64_t)len, 0);
+    free(tmpl);
+    return res;
+#endif
+}
+
+int32_t csxx_dir_exists(void *path_obj) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 0)) return 0;
+#ifdef _WIN32
+    wchar_t *wp = to_wide(p);
+    DWORD attr = GetFileAttributesW(wp);
+    free(wp);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#elif defined(__wasm__)
+    return 0;
+#else
+    struct stat st;
+    return stat(p->data, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+void *csxx_dir_create(void *path_obj) {
+    Text *full = csxx_path_full(path_obj);
+    if (!full) return NULL;
+#ifdef _WIN32
+    wchar_t *wfull = to_wide(full);
+    size_t wlen = wcslen(wfull);
+    for (size_t i = 0; i <= wlen; ++i) {
+        if (i > 0 && (wfull[i] == L'\\' || wfull[i] == L'/' || wfull[i] == L'\0')) {
+            if (i == 2 && wfull[1] == L':') continue;
+            wchar_t saved = wfull[i];
+            wfull[i] = L'\0';
+            DWORD attr = GetFileAttributesW(wfull);
+            if (attr == INVALID_FILE_ATTRIBUTES) {
+                if (!CreateDirectoryW(wfull, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+                    free(wfull);
+                    runtime_fault(FAULT_IO, "cannot create directory");
+                    return NULL;
+                }
+            } else if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+                free(wfull);
+                runtime_fault(FAULT_IO, "a file with the same name already exists");
+                return NULL;
+            }
+            wfull[i] = saved;
+        }
+    }
+    free(wfull);
+    return full;
+#elif defined(__wasm__)
+    runtime_fault(FAULT_IO, "cannot create directory in wasm");
+    return NULL;
+#else
+    char *buf = malloc((size_t)full->bytes + 1);
+    if (!buf) FAIL("out of memory");
+    memcpy(buf, full->data, (size_t)full->bytes + 1);
+    for (int32_t i = 1; i <= full->bytes; ++i) {
+        if (buf[i] == '/' || buf[i] == '\0') {
+            char saved = buf[i];
+            buf[i] = '\0';
+            struct stat st;
+            if (stat(buf, &st) != 0) {
+                if (mkdir(buf, 0777) != 0 && errno != EEXIST) {
+                    free(buf);
+                    runtime_fault(FAULT_IO, "cannot create directory");
+                    return NULL;
+                }
+            } else if (!S_ISDIR(st.st_mode)) {
+                free(buf);
+                runtime_fault(FAULT_IO, "a file with the same name already exists");
+                return NULL;
+            }
+            buf[i] = saved;
+        }
+    }
+    free(buf);
+    return full;
+#endif
+}
+
+#if !defined(_WIN32) && !defined(__wasm__)
+static int remove_tree_posix(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlink(path);
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    size_t plen = strlen(path);
+    struct dirent *ent;
+    int rc = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        size_t nlen = strlen(ent->d_name);
+        char *child = malloc(plen + 1 + nlen + 1);
+        if (!child) { closedir(d); FAIL("out of memory"); }
+        memcpy(child, path, plen);
+        child[plen] = '/';
+        memcpy(child + plen + 1, ent->d_name, nlen + 1);
+        if (remove_tree_posix(child) != 0) rc = -1;
+        free(child);
+        if (rc != 0) break;
+    }
+    closedir(d);
+    if (rc == 0) rc = rmdir(path);
+    return rc;
+}
+#elif defined(_WIN32)
+static int remove_tree_win32(const wchar_t *wpath) {
+    DWORD attr = GetFileAttributesW(wpath);
+    if (attr == INVALID_FILE_ATTRIBUTES) return -1;
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(wpath) ? 0 : -1;
+    size_t plen = wcslen(wpath);
+    wchar_t *pattern = malloc((plen + 4) * sizeof(wchar_t));
+    if (!pattern) FAIL("out of memory");
+    memcpy(pattern, wpath, plen * sizeof(wchar_t));
+    size_t pos = plen;
+    if (pos > 0 && pattern[pos - 1] != L'\\' && pattern[pos - 1] != L'/') pattern[pos++] = L'\\';
+    pattern[pos++] = L'*';
+    pattern[pos] = L'\0';
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    free(pattern);
+    int rc = 0;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            size_t clen = wcslen(fd.cFileName);
+            wchar_t *child = malloc((plen + clen + 3) * sizeof(wchar_t));
+            if (!child) { FindClose(h); FAIL("out of memory"); }
+            memcpy(child, wpath, plen * sizeof(wchar_t));
+            size_t cp = plen;
+            if (cp > 0 && child[cp - 1] != L'\\' && child[cp - 1] != L'/') child[cp++] = L'\\';
+            memcpy(child + cp, fd.cFileName, (clen + 1) * sizeof(wchar_t));
+            if (remove_tree_win32(child) != 0) rc = -1;
+            free(child);
+        } while (rc == 0 && FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    if (rc == 0 && !RemoveDirectoryW(wpath)) rc = -1;
+    return rc;
+}
+#endif
+
+void csxx_dir_delete(void *path_obj, int32_t recursive) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 1)) return;
+#ifdef _WIN32
+    wchar_t *wp = to_wide(p);
+    DWORD attr = GetFileAttributesW(wp);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        free(wp);
+        runtime_fault(FAULT_IO, "directory not found");
+        return;
+    }
+    int ok = recursive ? (remove_tree_win32(wp) == 0) : (RemoveDirectoryW(wp) != 0);
+    free(wp);
+    if (!ok) runtime_fault(FAULT_IO, "cannot delete directory");
+#elif defined(__wasm__)
+    (void)recursive;
+    runtime_fault(FAULT_IO, "cannot delete directory in wasm");
+#else
+    struct stat st;
+    if (stat(p->data, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        runtime_fault(FAULT_IO, "directory not found");
+        return;
+    }
+    int ok = recursive ? (remove_tree_posix(p->data) == 0) : (rmdir(p->data) == 0);
+    if (!ok) runtime_fault(FAULT_IO, "cannot delete directory");
+#endif
+}
+
+void *csxx_dir_list(void *path_obj, int32_t mode) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 1)) return NULL;
+#ifdef _WIN32
+    wchar_t *wp = to_wide(p);
+    DWORD attr = GetFileAttributesW(wp);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        free(wp);
+        runtime_fault(FAULT_IO, "directory not found");
+        return NULL;
+    }
+    size_t plen = wcslen(wp);
+    wchar_t *pattern = malloc((plen + 4) * sizeof(wchar_t));
+    if (!pattern) { free(wp); FAIL("out of memory"); }
+    memcpy(pattern, wp, plen * sizeof(wchar_t));
+    size_t pos = plen;
+    if (pos > 0 && pattern[pos - 1] != L'\\' && pattern[pos - 1] != L'/') pattern[pos++] = L'\\';
+    pattern[pos++] = L'*';
+    pattern[pos] = L'\0';
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    free(pattern);
+    int32_t cap = 16, count = 0;
+    wchar_t **items = malloc((size_t)cap * sizeof(wchar_t *));
+    if (!items) { free(wp); FAIL("out of memory"); }
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if ((mode == 1 && is_dir) || (mode == 2 && !is_dir)) continue;
+            if (count == cap) {
+                cap *= 2;
+                wchar_t **grown = realloc(items, (size_t)cap * sizeof(wchar_t *));
+                if (!grown) FAIL("out of memory");
+                items = grown;
+            }
+            size_t clen = wcslen(fd.cFileName);
+            wchar_t *joined = malloc((plen + clen + 3) * sizeof(wchar_t));
+            if (!joined) FAIL("out of memory");
+            memcpy(joined, wp, plen * sizeof(wchar_t));
+            size_t jp = plen;
+            if (jp > 0 && joined[jp - 1] != L'\\' && joined[jp - 1] != L'/') joined[jp++] = L'\\';
+            memcpy(joined + jp, fd.cFileName, (clen + 1) * sizeof(wchar_t));
+            items[count++] = joined;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    free(wp);
+    Array *arr = text_array(count);
+    Text **out = (Text **)arr->data;
+    for (int32_t i = 0; i < count; ++i) {
+        Text *t = from_wide(items[i], (int)wcslen(items[i]));
+        out[i] = t ? t : csxx_string("", 0);
+        free(items[i]);
+    }
+    free(items);
+    return arr;
+#elif defined(__wasm__)
+    (void)mode;
+    runtime_fault(FAULT_IO, "cannot list directory in wasm");
+    return NULL;
+#else
+    DIR *d = opendir(p->data);
+    if (!d) {
+        runtime_fault(FAULT_IO, "directory not found");
+        return NULL;
+    }
+    int32_t cap = 16, count = 0;
+    char **items = malloc((size_t)cap * sizeof(char *));
+    if (!items) { closedir(d); FAIL("out of memory"); }
+    int has_sep = p->bytes > 0 && p->data[p->bytes - 1] == '/';
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        size_t nlen = strlen(ent->d_name);
+        size_t jlen = (size_t)p->bytes + (has_sep ? 0 : 1) + nlen;
+        char *joined = malloc(jlen + 1);
+        if (!joined) { closedir(d); FAIL("out of memory"); }
+        memcpy(joined, p->data, (size_t)p->bytes);
+        size_t jp = (size_t)p->bytes;
+        if (!has_sep) joined[jp++] = '/';
+        memcpy(joined + jp, ent->d_name, nlen + 1);
+        if (mode != 0) {
+            struct stat st;
+            if (stat(joined, &st) != 0) { free(joined); continue; }
+            int is_dir = S_ISDIR(st.st_mode);
+            if ((mode == 1 && is_dir) || (mode == 2 && !is_dir)) { free(joined); continue; }
+        }
+        if (count == cap) {
+            cap *= 2;
+            char **grown = realloc(items, (size_t)cap * sizeof(char *));
+            if (!grown) FAIL("out of memory");
+            items = grown;
+        }
+        items[count++] = joined;
+    }
+    closedir(d);
+    Array *arr = text_array(count);
+    Text **out = (Text **)arr->data;
+    for (int32_t i = 0; i < count; ++i) {
+        Text *t = decode_utf8(items[i], (int64_t)strlen(items[i]), 0);
+        out[i] = t ? t : csxx_string("", 0);
+        free(items[i]);
+    }
+    free(items);
+    return arr;
+#endif
+}
+
+void csxx_file_delete(void *path_obj) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 1)) return;
+#ifdef _WIN32
+    wchar_t *wp = to_wide(p);
+    DWORD attr = GetFileAttributesW(wp);
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        free(wp);
+        runtime_fault(FAULT_ACCESS, "cannot File.Delete a directory");
+        return;
+    }
+    if (!DeleteFileW(wp)) {
+        DWORD err = GetLastError();
+        free(wp);
+        if (err == ERROR_FILE_NOT_FOUND) return;
+        runtime_fault(err == ERROR_ACCESS_DENIED ? FAULT_ACCESS : FAULT_IO, "cannot delete file");
+        return;
+    }
+    free(wp);
+#elif defined(__wasm__)
+    runtime_fault(FAULT_IO, "cannot delete file in wasm");
+#else
+    struct stat st;
+    if (stat(p->data, &st) == 0 && S_ISDIR(st.st_mode)) {
+        runtime_fault(FAULT_ACCESS, "cannot File.Delete a directory");
+        return;
+    }
+    if (unlink(p->data) != 0 && errno != ENOENT) {
+        runtime_fault(errno == EACCES || errno == EPERM ? FAULT_ACCESS : FAULT_IO, "cannot delete file");
+    }
+#endif
+}
+
+void csxx_fs_move(void *src_obj, void *dst_obj, int32_t overwrite) {
+    const Text *src = (const Text *)src_obj;
+    const Text *dst = (const Text *)dst_obj;
+    if (!valid_fs_path(src, 1) || !valid_fs_path(dst, 1)) return;
+#ifdef _WIN32
+    wchar_t *ws = to_wide(src);
+    wchar_t *wd = to_wide(dst);
+    DWORD flags = MOVEFILE_COPY_ALLOWED | (overwrite ? MOVEFILE_REPLACE_EXISTING : 0);
+    BOOL ok = MoveFileExW(ws, wd, flags);
+    DWORD err = ok ? 0 : GetLastError();
+    free(ws);
+    free(wd);
+    if (!ok) {
+        runtime_fault(err == ERROR_FILE_NOT_FOUND ? FAULT_NOT_FOUND : FAULT_IO, "cannot move path");
+    }
+#elif defined(__wasm__)
+    (void)overwrite;
+    runtime_fault(FAULT_IO, "cannot move path in wasm");
+#else
+    struct stat st;
+    if (stat(src->data, &st) != 0) {
+        runtime_fault(FAULT_NOT_FOUND, "source path not found");
+        return;
+    }
+    if (!overwrite && stat(dst->data, &st) == 0) {
+        runtime_fault(FAULT_IO, "destination path already exists");
+        return;
+    }
+    if (rename(src->data, dst->data) != 0) {
+        runtime_fault(FAULT_IO, "cannot move path");
+    }
+#endif
+}
+
+void csxx_file_copy(void *src_obj, void *dst_obj, int32_t overwrite) {
+    const Text *src = (const Text *)src_obj;
+    const Text *dst = (const Text *)dst_obj;
+    if (!valid_fs_path(src, 1) || !valid_fs_path(dst, 1)) return;
+#ifdef _WIN32
+    wchar_t *ws = to_wide(src);
+    wchar_t *wd = to_wide(dst);
+    BOOL ok = CopyFileW(ws, wd, !overwrite);
+    DWORD err = ok ? 0 : GetLastError();
+    free(ws);
+    free(wd);
+    if (!ok) {
+        runtime_fault(err == ERROR_FILE_NOT_FOUND ? FAULT_NOT_FOUND : FAULT_IO, "cannot copy file");
+    }
+#elif defined(__wasm__)
+    (void)overwrite;
+    runtime_fault(FAULT_IO, "cannot copy file in wasm");
+#else
+    int in_fd = open(src->data, O_RDONLY | O_CLOEXEC);
+    if (in_fd < 0) {
+        runtime_fault(errno == ENOENT ? FAULT_NOT_FOUND : FAULT_IO, "cannot open source file");
+        return;
+    }
+    struct stat st;
+    if (fstat(in_fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+        close(in_fd);
+        runtime_fault(FAULT_IO, "source path is not a regular file");
+        return;
+    }
+    int out_flags = O_WRONLY | O_CREAT | O_CLOEXEC | (overwrite ? O_TRUNC : O_EXCL);
+    int out_fd = open(dst->data, out_flags, st.st_mode & 0777);
+    if (out_fd < 0) {
+        close(in_fd);
+        runtime_fault(FAULT_IO, "cannot open destination file");
+        return;
+    }
+    char buf[32768];
+    int failed = 0;
+    while (1) {
+        ssize_t n = read(in_fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            failed = 1;
+            break;
+        }
+        if (n == 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                failed = 1;
+                break;
+            }
+            off += w;
+        }
+        if (failed) break;
+    }
+    close(in_fd);
+    if (close(out_fd) != 0) failed = 1;
+    if (failed) runtime_fault(FAULT_IO, "file copy failed");
+#endif
+}
+
+void *csxx_read_lines(void *path_obj) {
+    Text *text = csxx_read_file(path_obj);
+    if (!text) return NULL;
+    int32_t count = 0;
+    for (int32_t i = 0; i < text->bytes; ++i) {
+        char c = text->data[i];
+        if (c == '\r' || (c == '\n' && (!i || text->data[i - 1] != '\r'))) ++count;
+    }
+    if (text->bytes && text->data[text->bytes - 1] != '\n' && text->data[text->bytes - 1] != '\r') {
+        ++count;
+    }
+    Array *lines = text_array(count);
+    Text **rows = (Text **)lines->data;
+    int32_t start = 0;
+    for (int32_t n = 0; n < count; ++n) {
+        int32_t end = start;
+        while (end < text->bytes && text->data[end] != '\r' && text->data[end] != '\n') ++end;
+        rows[n] = csxx_string(text->data + start, end - start);
+        start = end;
+        if (start < text->bytes && text->data[start] == '\r') ++start;
+        if (start < text->bytes && text->data[start] == '\n') ++start;
+    }
+    return lines;
+}
+
+void csxx_write_lines(void *path_obj, void *lines_obj, int32_t append) {
+    const Text *p = (const Text *)path_obj;
+    if (!valid_fs_path(p, 1)) return;
+    Array *array = lines_obj;
+    if (!array) {
+        runtime_fault(FAULT_NULL_ARGUMENT, "null lines array");
+        return;
+    }
+#ifdef _WIN32
+    const char nl[] = "\r\n";
+    const size_t nl_len = 2;
+#else
+    const char nl[] = "\n";
+    const size_t nl_len = 1;
+#endif
+    Text **rows = (Text **)array->data;
+    int64_t total = 0;
+    for (int32_t i = 0; i < array->length; ++i) {
+        total += (int64_t)nl_len + (rows[i] ? rows[i]->bytes : 0);
+    }
+    Text *joined = new_text(total);
+    char *dst = joined->data;
+    int32_t units = 0;
+    for (int32_t i = 0; i < array->length; ++i) {
+        if (rows[i] && rows[i]->bytes) {
+            memcpy(dst, rows[i]->data, (size_t)rows[i]->bytes);
+            dst += rows[i]->bytes;
+            units += rows[i]->units;
+        }
+        memcpy(dst, nl, nl_len);
+        dst += nl_len;
+        units += (int32_t)nl_len;
+    }
+    joined->units = units;
+    csxx_write_file(path_obj, joined, append);
 }

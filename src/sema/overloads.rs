@@ -41,19 +41,169 @@ fn types<'a>(values: impl Iterator<Item = &'a Type>) -> String {
 }
 
 pub(super) fn signature(class: &str, method: &Method) -> String {
-    format!(
-        "{}({})",
-        method_label(class, &method.name),
-        types(method.params.iter().map(|p| &p.1))
-    )
+    let params = method
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if method.is_in_param(i)
+                && let Type::ByRef(inner, false) = &p.1
+            {
+                format!("in {inner}")
+            } else if method.is_params && i + 1 == method.params.len() {
+                format!("params {}", p.1)
+            } else {
+                p.1.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{}({params})", method_label(class, &method.name))
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Applicable<'a> {
     depth: usize,
     index: usize,
     method: &'a Method,
     template: Option<&'a Method>,
+    order: Vec<usize>,
+    expanded: bool,
+    omitted_defaults: usize,
+}
+
+impl Applicable<'_> {
+    fn formal(&self, p: usize) -> &Type {
+        if self.expanded
+            && p + 1 == self.method.params.len()
+            && let Type::Array(item) = &self.method.params[p].1
+        {
+            return item;
+        }
+        &self.method.params[p].1
+    }
+
+    fn is_in(&self, p: usize) -> bool {
+        !self.expanded && self.method.is_in_param(p)
+    }
+}
+
+pub(crate) fn effective_param_name(method: &Method, index: usize) -> Option<&str> {
+    let raw = method.params[index].2.as_str();
+    if raw == "#other" {
+        Some("other")
+    } else if let Some(rest) = raw.strip_prefix("#out") {
+        (!rest.is_empty()).then_some(rest)
+    } else if raw.starts_with('#') {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
+pub(super) fn validate_named_call_site(args: &[ast::Expr]) -> Result<()> {
+    let mut seen = HashSet::new();
+    for arg in args {
+        if let Some(label) = arg.label.as_deref() {
+            ensure!(
+                seen.insert(label),
+                "{}: error CSXX2008: duplicate named argument '{label}'",
+                arg.loc
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn match_names<'n>(
+    callee: &str,
+    args: &[ast::Expr],
+    param_name: impl FnMut(usize) -> Option<&'n str>,
+    arity: usize,
+) -> std::result::Result<Vec<usize>, String> {
+    match_names_ext(callee, args, param_name, |_| false, false, false, arity).map(|(o, _)| o)
+}
+
+pub(super) fn match_names_ext<'n>(
+    callee: &str,
+    args: &[ast::Expr],
+    mut param_name: impl FnMut(usize) -> Option<&'n str>,
+    mut has_default: impl FnMut(usize) -> bool,
+    is_params: bool,
+    expanded: bool,
+    arity: usize,
+) -> std::result::Result<(Vec<usize>, usize), String> {
+    if expanded && (!is_params || arity == 0) {
+        return Err(format!("'{callee}' expects {arity} arguments"));
+    }
+    let last = arity.saturating_sub(1);
+    if !expanded && args.len() > arity {
+        return Err(format!("'{callee}' expects at most {arity} arguments"));
+    }
+    let mut order = Vec::with_capacity(args.len());
+    let mut covered = vec![false; arity];
+    let mut out_of_position: Option<(&Loc, &str)> = None;
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(label) = arg.label.as_deref() {
+            let Some(p_idx) = (0..arity).find(|&p| param_name(p) == Some(label)) else {
+                return Err(format!(
+                    "{}: error CSXX2008: '{}' has no parameter named '{label}'",
+                    arg.loc, callee
+                ));
+            };
+            if expanded && p_idx == last {
+                return Err(format!(
+                    "{}: error CSXX2008: named argument '{label}' cannot specify expanded params elements",
+                    arg.loc
+                ));
+            }
+            if covered[p_idx] {
+                return Err(format!(
+                    "{}: error CSXX2008: named argument '{label}' specifies a parameter for which a positional argument has already been given",
+                    arg.loc
+                ));
+            }
+            if p_idx != i && out_of_position.is_none() {
+                out_of_position = Some((&arg.loc, label));
+            }
+            covered[p_idx] = true;
+            order.push(p_idx);
+        } else {
+            if let Some((named_loc, label)) = out_of_position {
+                return Err(format!(
+                    "{named_loc}: error CSXX2008: named argument '{label}' is used out-of-position but is followed by an unnamed argument"
+                ));
+            }
+            let p_idx = if expanded && i >= last { last } else { i };
+            if p_idx >= arity {
+                return Err(format!("'{callee}' expects {arity} arguments"));
+            }
+            if (!expanded || p_idx != last) && covered[p_idx] {
+                return Err(format!(
+                    "{}: error CSXX2008: parameter at position {} was already specified",
+                    arg.loc, p_idx
+                ));
+            }
+            covered[p_idx] = true;
+            order.push(p_idx);
+        }
+    }
+    let mut omitted_defaults = 0;
+    for (p, &cov) in covered.iter().enumerate() {
+        if !cov {
+            if has_default(p) {
+                omitted_defaults += 1;
+            } else if is_params && p == last {
+                // Omitted params array receives an empty T[0].
+            } else {
+                let missing = param_name(p).unwrap_or("?");
+                return Err(format!(
+                    "'{callee}' is missing required argument for parameter '{missing}'"
+                ));
+            }
+        }
+    }
+    Ok((order, omitted_defaults))
 }
 
 // Bind argument expressions once, in source order. Keep the values of
@@ -98,6 +248,14 @@ impl<'a> Checker<'a> {
             || target.view_of(source)
             || target.memory_of(source)
             || widens(source, target)
+            || (matches!(target, Type::Struct(n) if n == crate::stdlib::INT_PTR)
+                && matches!(source, SByte | Byte | Short | UShort | Int))
+            || (matches!(target, Type::Struct(n) if n == crate::stdlib::UINT_PTR)
+                && matches!(source, Byte | UShort | UInt | Char))
+            || (self.unsafe_depth > 0
+                && ((*source == Null && matches!(target, Type::Pointer(_)))
+                    || (matches!(source, Type::Pointer(_))
+                        && matches!(target, Type::Pointer(inner) if **inner == Void))))
             || (*source == Null && (target.reference() || self.nullable_inner(target).is_some()))
             || self.nullable_inner(target).is_some_and(|inner| {
                 if let Some(src_inner) = self.nullable_inner(source) {
@@ -122,7 +280,13 @@ impl<'a> Checker<'a> {
         self.argument(arg).map(Argument::Scalar)
     }
 
-    fn accepts_argument(&self, value: &Argument, arg: &ast::Expr, target: &Type) -> bool {
+    fn accepts_argument(
+        &self,
+        value: &Argument,
+        arg: &ast::Expr,
+        target: &Type,
+        is_in_param: bool,
+    ) -> bool {
         let accepts = |v: &Expr, ty: &Type| {
             self.implicit(&v.ty, ty)
                 || enums::zero(v, ty)
@@ -131,9 +295,53 @@ impl<'a> Checker<'a> {
                     enums::zero(v, &inner) || numbers::implicit_constant(v, &inner)
                 })
         };
+        if matches!(arg.kind, A::InRef(_)) {
+            if !is_in_param {
+                return false;
+            }
+            let (Argument::Scalar(Some(v)), Type::ByRef(inner, false)) = (value, target) else {
+                return false;
+            };
+            let Type::ByRef(src_inner, false) = &v.ty else {
+                return false;
+            };
+            return src_inner.as_ref() == inner.as_ref();
+        }
+        if is_in_param {
+            if matches!(arg.kind, A::ByRef(..) | A::OutVar(..)) {
+                return false;
+            }
+            let Type::ByRef(inner, false) = target else {
+                return false;
+            };
+            return self.accepts_argument(value, arg, inner, false);
+        }
         match (value, &arg.kind, target) {
             (Argument::Items(items), _, Type::Array(ty)) => {
                 items.iter().flatten().all(|v| accepts(v, ty))
+            }
+            (Argument::Items(items), _, ty) if ty.span_view() => ty
+                .view_element()
+                .is_some_and(|elem| items.iter().flatten().all(|v| accepts(v, &elem))),
+            (Argument::Items(items), _, Type::Class(name))
+                if matches!(
+                    name.split('<').next(),
+                    Some(
+                        crate::stdlib::LIST
+                            | crate::stdlib::HASH_SET
+                            | crate::stdlib::GENERIC_QUEUE
+                            | crate::stdlib::STACK,
+                    )
+                ) =>
+            {
+                self.objects
+                    .get(name.as_str())
+                    .and_then(|fs| fs.first())
+                    .and_then(|f| match &f.ty {
+                        Type::Array(elem) => Some(elem.as_ref()),
+                        _ => None,
+                    })
+                    .is_some_and(|elem| items.iter().flatten().all(|v| accepts(v, elem)))
             }
             (Argument::Scalar(Some(v)), _, ty) => accepts(v, ty),
             (Argument::Scalar(None), A::OutVar(t, _), Type::ByRef(element, true)) => {
@@ -141,6 +349,13 @@ impl<'a> Checker<'a> {
             }
             (Argument::Scalar(None), A::ByRef(_, true), Type::ByRef(_, true)) => true,
             (Argument::Scalar(None), A::Default(None), ty) => !matches!(ty, Type::ByRef(..)),
+            (Argument::Scalar(None), A::TargetNew(..), ty) => {
+                let construct_ty = self.nullable_inner(ty).unwrap_or_else(|| ty.clone());
+                matches!(
+                    construct_ty,
+                    Type::Struct(_) | Type::Class(_) | Type::Enum(_)
+                )
+            }
             _ => false,
         }
     }
@@ -150,15 +365,64 @@ impl<'a> Checker<'a> {
         arg: &ast::Expr,
         value: Argument,
         target: &Type,
+        is_in_param: bool,
     ) -> Result<Expr> {
+        if is_in_param {
+            let Type::ByRef(inner, false) = target else {
+                unreachable!("in parameter must be ByRef(_, false)");
+            };
+            if matches!(arg.kind, A::InRef(_)) {
+                let Argument::Scalar(Some(borrowed)) = value else {
+                    bail!("{}: error CSXX2021: invalid 'in' argument", arg.loc);
+                };
+                ensure!(
+                    borrowed.ty == *target,
+                    "{}: error CSXX2021: 'in' argument type '{}' must match 'in {inner}'",
+                    arg.loc,
+                    borrowed.ty
+                );
+                return Ok(borrowed);
+            }
+            ensure!(
+                !matches!(arg.kind, A::ByRef(..) | A::OutVar(..)),
+                "{}: error CSXX2021: cannot pass ref or out to an 'in' parameter",
+                arg.loc
+            );
+            let val = self.convert_argument(arg, value, inner, false)?;
+            if val.ty == **inner && self.is_addressable_for_in(&val) {
+                return Ok(Expr {
+                    ty: target.clone(),
+                    kind: E::Borrow(Box::new(val)),
+                });
+            }
+            let slot = self.locals.len();
+            self.locals.push((**inner).clone());
+            let init = store(slot, val);
+            let borrow = Expr {
+                ty: target.clone(),
+                kind: E::Borrow(Box::new(local(slot, (**inner).clone()))),
+            };
+            return Ok(Expr {
+                ty: target.clone(),
+                kind: E::Sequence(Box::new(init), Box::new(borrow)),
+            });
+        }
+        ensure!(
+            !matches!(arg.kind, A::InRef(_)),
+            "{}: error CSXX2021: argument has 'in' modifier, which requires an 'in' parameter",
+            arg.loc
+        );
         let items = match value {
             Argument::Scalar(v) => return self.finish_argument(arg, v, target),
             Argument::Items(items) => items,
         };
         self.validate_type(&arg.loc, target)?;
+        if matches!(target, Type::Class(_)) || target.span_view() {
+            return self.value_as(arg, target.clone());
+        }
         let Type::Array(item) = target else {
             bail!(
-                "{}: error CSXX2003: a collection expression requires an array parameter, found '{target}'",
+                "{}: error CSXX2003: a collection expression requires an array, span or list parameter, found '{target}'",
                 arg.loc
             )
         };
@@ -196,67 +460,409 @@ impl<'a> Checker<'a> {
             || self.implicit(a, b) && !self.implicit(b, a)
     }
 
-    fn better(&self, left: Applicable, right: Applicable, args: &[Argument]) -> bool {
+    fn better(
+        &self,
+        left: &Applicable,
+        right: &Applicable,
+        raw_args: &[ast::Expr],
+        args: &[Argument],
+    ) -> bool {
         let mut equal = true;
         let mut better = false;
-        for (((_, a, _), (_, b, _)), arg) in left
-            .method
-            .params
-            .iter()
-            .zip(&right.method.params)
-            .zip(args)
+        let mut in_tie_favor_left = false;
+        let mut in_tie_favor_right = false;
+        for (((&lp, &rp), arg), raw) in left.order.iter().zip(&right.order).zip(args).zip(raw_args)
         {
+            let a_raw = left.formal(lp);
+            let b_raw = right.formal(rp);
+            let a = match (left.is_in(lp), a_raw) {
+                (true, Type::ByRef(inner, false)) if !matches!(raw.kind, A::InRef(_)) => {
+                    inner.as_ref()
+                }
+                _ => a_raw,
+            };
+            let b = match (right.is_in(rp), b_raw) {
+                (true, Type::ByRef(inner, false)) if !matches!(raw.kind, A::InRef(_)) => {
+                    inner.as_ref()
+                }
+                _ => b_raw,
+            };
             if a == b {
+                if !matches!(raw.kind, A::InRef(_)) && left.is_in(lp) != right.is_in(rp) {
+                    if !left.is_in(lp) {
+                        in_tie_favor_left = true;
+                    } else {
+                        in_tie_favor_right = true;
+                    }
+                }
                 continue;
             }
             equal = false;
-            if let (Argument::Items(items), Type::Array(a), Type::Array(b)) = (arg, a, b) {
-                // [] cannot favor either element type.
-                for value in items {
-                    if self.prefers(value.as_ref(), b, a) {
+            if let Argument::Items(items) = arg {
+                if let (Type::Array(ea), Type::Array(eb)) = (a, b) {
+                    // [] cannot favor either element type.
+                    for value in items {
+                        if self.prefers(value.as_ref(), eb, ea) {
+                            return false;
+                        }
+                        better |= self.prefers(value.as_ref(), ea, eb);
+                    }
+                    continue;
+                }
+                if let Some(pref) = a.prefers_view(b, None) {
+                    if !pref {
                         return false;
                     }
-                    better |= self.prefers(value.as_ref(), a, b);
+                    better = true;
+                    continue;
                 }
-            } else {
-                if self.prefers(arg.scalar(), b, a) {
-                    return false;
-                }
-                better |= self.prefers(arg.scalar(), a, b);
             }
+            if self.prefers(arg.scalar(), b, a) {
+                return false;
+            }
+            better |= self.prefers(arg.scalar(), a, b);
         }
         if !equal {
             return better;
         }
-        match (left.template, right.template) {
-            (None, Some(_)) => true,
-            (Some(a), Some(b)) => crate::generics::more_specific(
-                &a.type_params,
-                &b.type_params,
-                a.params.iter().zip(&b.params).map(|(a, b)| (&a.1, &b.1)),
-            ),
-            _ => false,
+        if in_tie_favor_left != in_tie_favor_right {
+            return in_tie_favor_left;
+        }
+        let template_cmp = match (left.template, right.template) {
+            (None, Some(_)) => Some(true),
+            (Some(_), None) => Some(false),
+            (Some(a), Some(b)) => {
+                let left_more = crate::generics::more_specific(
+                    &a.type_params,
+                    &b.type_params,
+                    left.order
+                        .iter()
+                        .zip(&right.order)
+                        .map(|(&lp, &rp)| (&a.params[lp].1, &b.params[rp].1)),
+                );
+                let right_more = crate::generics::more_specific(
+                    &b.type_params,
+                    &a.type_params,
+                    right
+                        .order
+                        .iter()
+                        .zip(&left.order)
+                        .map(|(&rp, &lp)| (&b.params[rp].1, &a.params[lp].1)),
+                );
+                if left_more != right_more {
+                    Some(left_more)
+                } else {
+                    None
+                }
+            }
+            (None, None) => None,
+        };
+        if let Some(win) = template_cmp {
+            return win;
+        }
+        if left.expanded != right.expanded {
+            return !left.expanded;
+        }
+        if left.omitted_defaults != right.omitted_defaults {
+            return left.omitted_defaults < right.omitted_defaults;
+        }
+        false
+    }
+
+    pub(super) fn with_prefix(prefix: Option<Expr>, call: Expr) -> Expr {
+        match prefix {
+            None => call,
+            Some(init) => Expr {
+                ty: call.ty.clone(),
+                kind: E::Sequence(Box::new(init), Box::new(call)),
+            },
         }
     }
 
-    pub(super) fn resolve_call(
+    pub(super) fn chain_steps(steps: Vec<Expr>) -> Option<Expr> {
+        let mut iter = steps.into_iter();
+        let mut acc = iter.next()?;
+        for step in iter {
+            acc = Expr {
+                ty: step.ty.clone(),
+                kind: E::Sequence(Box::new(acc), Box::new(step)),
+            };
+        }
+        Some(acc)
+    }
+
+    pub(super) fn hoist_lvalue(&mut self, loc: &Loc, target: Expr, steps: &mut Vec<Expr>) -> Expr {
+        let ty = target.ty.clone();
+        match target.kind {
+            E::Load(_) | E::Static(_) => target,
+            E::Deref(ptr) if matches!(ptr.ty, Type::ByRef(..)) => Expr {
+                ty,
+                kind: E::Deref(ptr),
+            },
+            E::Deref(ptr) => {
+                let ptr = self.hoist_value(loc, *ptr, steps);
+                Expr {
+                    ty,
+                    kind: E::Deref(Box::new(ptr)),
+                }
+            }
+            E::Field(base, index) => {
+                let base = self.hoist_lvalue(loc, *base, steps);
+                Expr {
+                    ty,
+                    kind: E::Field(Box::new(base), index),
+                }
+            }
+            E::ObjectField(obj, index) => {
+                let obj = self.hoist_value(loc, *obj, steps);
+                Expr {
+                    ty,
+                    kind: E::ObjectField(Box::new(obj), index),
+                }
+            }
+            E::Index(arr, idx) => {
+                let arr = self.hoist_value(loc, *arr, steps);
+                let idx = self.hoist_value(loc, *idx, steps);
+                Expr {
+                    ty,
+                    kind: E::Index(Box::new(arr), Box::new(idx)),
+                }
+            }
+            E::Cell(mat, r, c) => {
+                let mat = self.hoist_value(loc, *mat, steps);
+                let r = self.hoist_value(loc, *r, steps);
+                let c = self.hoist_value(loc, *c, steps);
+                Expr {
+                    ty,
+                    kind: E::Cell(Box::new(mat), Box::new(r), Box::new(c)),
+                }
+            }
+            _ => self.hoist_value(loc, target, steps),
+        }
+    }
+
+    pub(super) fn hoist_value(&mut self, loc: &Loc, expr: Expr, steps: &mut Vec<Expr>) -> Expr {
+        if matches!(
+            expr.kind,
+            E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_)
+        ) {
+            return expr;
+        }
+        if let E::Borrow(target) = expr.kind {
+            let target = self.hoist_lvalue(loc, *target, steps);
+            return Expr {
+                ty: expr.ty,
+                kind: E::Borrow(Box::new(target)),
+            };
+        }
+        let ty = expr.ty.clone();
+        let slot = self.locals.len();
+        self.locals.push(ty.clone());
+        if ty.span_view() {
+            self.stack_budget.initialize(slot, loc, &expr);
+        }
+        steps.push(store(slot, expr));
+        local(slot, ty)
+    }
+
+    pub(super) fn order_evaluated_arguments(
+        &mut self,
+        arity: usize,
+        call_site_exprs: Vec<(&Loc, usize, Expr)>,
+    ) -> (Vec<Expr>, Option<Expr>) {
+        if call_site_exprs
+            .iter()
+            .enumerate()
+            .all(|(i, &(_, p, _))| i == p)
+        {
+            return (
+                call_site_exprs.into_iter().map(|(_, _, e)| e).collect(),
+                None,
+            );
+        }
+        let mut steps = Vec::new();
+        let mut ordered: Vec<Option<Expr>> = (0..arity).map(|_| None).collect();
+        for (loc, p, expr) in call_site_exprs {
+            let value = self.hoist_value(loc, expr, &mut steps);
+            ordered[p] = Some(value);
+        }
+        (
+            ordered.into_iter().map(|e| e.unwrap()).collect(),
+            Self::chain_steps(steps),
+        )
+    }
+
+    pub(super) fn eval_default_param(
+        &mut self,
+        declaring_class: &str,
+        method: &Method,
+        p: usize,
+    ) -> Result<Expr> {
+        let def_expr = method
+            .param_default(p)
+            .expect("missing default parameter expression");
+        let formal = &method.params[p].1;
+        let is_in = method.is_in_param(p);
+        let value_ty = if is_in && let Type::ByRef(inner, false) = formal {
+            inner.as_ref()
+        } else {
+            formal
+        };
+        let val = if matches!(def_expr.kind, A::Default(None))
+            || matches!(&def_expr.kind, A::Default(Some(t)) if t == value_ty)
+        {
+            Expr {
+                ty: value_ty.clone(),
+                kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+            }
+        } else {
+            let mut env = consts::ConstEnv {
+                current_class: declaring_class,
+                entries: self.const_entries,
+                table: self.consts,
+                evaluated: Some(self.const_values),
+                cache: None,
+                visiting: None,
+                local_consts: None,
+                contracts: self.contracts,
+                layouts: self.layouts,
+                objects: self.objects,
+                statics: self.statics,
+                symbols: self.symbols,
+                expansion: self.expansion,
+            };
+            env.eval_as(def_expr, value_ty, 0, Overflow::Default)?
+        };
+        if is_in {
+            let slot = self.locals.len();
+            self.locals.push(value_ty.clone());
+            let init = store(slot, val);
+            let borrow = Expr {
+                ty: formal.clone(),
+                kind: E::Borrow(Box::new(local(slot, value_ty.clone()))),
+            };
+            Ok(Expr {
+                ty: formal.clone(),
+                kind: E::Sequence(Box::new(init), Box::new(borrow)),
+            })
+        } else {
+            Ok(val)
+        }
+    }
+
+    pub(super) fn finalize_method_arguments(
+        &mut self,
+        declaring_class: &str,
+        method: &Method,
+        expanded: bool,
+        call_site_exprs: Vec<(&Loc, usize, Expr)>,
+    ) -> Result<(Vec<Expr>, Option<Expr>)> {
+        let arity = method.params.len();
+        let last = arity.saturating_sub(1);
+        if !expanded
+            && call_site_exprs.len() == arity
+            && call_site_exprs
+                .iter()
+                .enumerate()
+                .all(|(i, &(_, p, _))| i == p)
+        {
+            return Ok((
+                call_site_exprs.into_iter().map(|(_, _, e)| e).collect(),
+                None,
+            ));
+        }
+        let needs_hoisting = call_site_exprs
+            .iter()
+            .enumerate()
+            .any(|(i, &(_, p, _))| p < i)
+            || call_site_exprs.windows(2).any(|w| w[0].1 > w[1].1);
+        let mut steps = Vec::new();
+        let mut ordered: Vec<Option<Expr>> = (0..arity).map(|_| None).collect();
+        let mut expanded_items: Vec<Expr> = Vec::new();
+        for (loc, p, expr) in call_site_exprs {
+            let value = if needs_hoisting {
+                self.hoist_value(loc, expr, &mut steps)
+            } else {
+                expr
+            };
+            if expanded && p == last {
+                expanded_items.push(value);
+            } else {
+                ordered[p] = Some(value);
+            }
+        }
+        if method.is_params && ordered[last].is_none() {
+            let arr_ty = method.params[last].1.clone();
+            let count = constant(Int, expanded_items.len() as i64);
+            ordered[last] = Some(Expr {
+                ty: arr_ty,
+                kind: E::Array(Box::new(count), expanded_items),
+            });
+        }
+        for (p, slot) in ordered.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(self.eval_default_param(declaring_class, method, p)?);
+            }
+        }
+        Ok((
+            ordered.into_iter().map(|e| e.unwrap()).collect(),
+            Self::chain_steps(steps),
+        ))
+    }
+
+    pub(super) fn evaluate_fixed_args(
+        &mut self,
+        callee: &str,
+        args: &[ast::Expr],
+        params: &[(&str, Type)],
+    ) -> Result<(Vec<Expr>, Option<Expr>)> {
+        validate_named_call_site(args)?;
+        let order = match_names(callee, args, |i| Some(params[i].0), params.len())
+            .map_err(|msg| anyhow!("{msg}"))?;
+        let mut evaluated = Vec::with_capacity(args.len());
+        for (arg, &p) in args.iter().zip(&order) {
+            let expected = &params[p].1;
+            let expr = if matches!(expected, Type::ByRef(..)) {
+                let v = self.argument(arg)?;
+                self.finish_argument(arg, v, expected)?
+            } else {
+                self.value_as(arg, expected.clone())?
+            };
+            evaluated.push((&arg.loc, p, expr));
+        }
+        if evaluated.iter().enumerate().all(|(i, &(_, p, _))| i == p) {
+            return Ok((evaluated.into_iter().map(|(_, _, e)| e).collect(), None));
+        }
+        let mut steps = Vec::new();
+        let mut ordered: Vec<Option<Expr>> = (0..params.len()).map(|_| None).collect();
+        for (loc, p, expr) in evaluated {
+            let value = self.hoist_value(loc, expr, &mut steps);
+            ordered[p] = Some(value);
+        }
+        Ok((
+            ordered.into_iter().map(|e| e.unwrap()).collect(),
+            Self::chain_steps(steps),
+        ))
+    }
+
+    pub(super) fn resolve_call_ordered(
         &mut self,
         loc: &Loc,
         (class, name): (&str, &str),
         receiver: Receiver,
         args: &[ast::Expr],
-    ) -> Result<(usize, &'a Method, Vec<Expr>)> {
-        self.resolve_generic_call(loc, (class, name), receiver, args, None)
+    ) -> Result<(usize, &'a Method, Vec<Expr>, Option<Expr>)> {
+        self.resolve_generic_call_ordered(loc, (class, name), receiver, args, None)
     }
 
-    pub(super) fn resolve_generic_call(
+    pub(super) fn resolve_generic_call_ordered(
         &mut self,
         loc: &Loc,
         (class, name): (&str, &str),
         receiver: Receiver,
         args: &[ast::Expr],
         explicit: Option<&[Type]>,
-    ) -> Result<(usize, &'a Method, Vec<Expr>)> {
+    ) -> Result<(usize, &'a Method, Vec<Expr>, Option<Expr>)> {
         if crate::stdlib::is_blocking_collection(class) && name == "GetConsumingEnumerable" {
             bail!(
                 "{loc}: error CSXX2008: BlockingCollection<T>.GetConsumingEnumerable is unsupported. Use TryTake(out item, -1) to drain until completion"
@@ -269,8 +875,9 @@ impl<'a> Checker<'a> {
             }
             text
         };
-        let mut candidates = vec![];
-        let mut templates = vec![];
+        validate_named_call_site(args)?;
+        let mut raw_candidates = vec![];
+        let mut raw_templates = vec![];
         let mut found = false;
         for (depth, owner) in self.contracts.chain(class).enumerate() {
             if owner != class && name == "<ctor>" {
@@ -290,12 +897,7 @@ impl<'a> Checker<'a> {
                         class,
                         !method.instance || matches!(receiver, Receiver::Base),
                     ) {
-                        candidates.push(Applicable {
-                            depth,
-                            index,
-                            method,
-                            template: None,
-                        });
+                        raw_candidates.push((depth, index, method));
                     }
                 }
             }
@@ -316,7 +918,7 @@ impl<'a> Checker<'a> {
                     class,
                     !open.instance || matches!(receiver, Receiver::Base),
                 ) {
-                    templates.push((depth, owner, id, open));
+                    raw_templates.push((depth, owner, id, open));
                 }
             }
         }
@@ -327,29 +929,96 @@ impl<'a> Checker<'a> {
         );
         ensure!(found, "{loc}: error CSXX2008: unknown method '{}'", label());
         ensure!(
-            !candidates.is_empty() || !templates.is_empty(),
+            !raw_candidates.is_empty() || !raw_templates.is_empty(),
             "{loc}: error CSXX2008: '{}' is private or protected",
             label()
         );
-        if candidates.len() + templates.len() == 1 {
-            let method = candidates
+        let arity_ok = |m: &Method| {
+            args.len() >= m.min_arity() && (m.is_params || args.len() <= m.params.len())
+        };
+        if raw_candidates.len() + raw_templates.len() == 1 {
+            let method = raw_candidates
                 .first()
-                .map_or_else(|| templates[0].3, |c| c.method);
+                .map_or_else(|| raw_templates[0].3, |c| c.2);
             ensure!(
-                method.params.len() == args.len(),
+                arity_ok(method),
                 "{loc}: error CSXX2008: '{}' expects {} arguments",
                 label(),
                 method.params.len()
             );
         }
-        candidates.retain(|c| c.method.params.len() == args.len());
-        templates.retain(|(_, _, _, open)| open.params.len() == args.len());
+        raw_candidates.retain(|c| arity_ok(c.2));
+        raw_templates.retain(|(_, _, _, open)| arity_ok(open));
         ensure!(
-            !candidates.is_empty() || !templates.is_empty(),
+            !raw_candidates.is_empty() || !raw_templates.is_empty(),
             "{loc}: error CSXX2008: no overload of '{}' takes {} arguments",
             label(),
             args.len()
         );
+        let callee_name = label();
+        let mut first_name_error: Option<String> = None;
+        let mut candidates = Vec::with_capacity(raw_candidates.len());
+        for (depth, index, method) in raw_candidates {
+            for expanded in [false, true] {
+                if expanded && !method.is_params {
+                    continue;
+                }
+                match match_names_ext(
+                    &callee_name,
+                    args,
+                    |p| effective_param_name(method, p),
+                    |p| method.param_default(p).is_some(),
+                    method.is_params,
+                    expanded,
+                    method.params.len(),
+                ) {
+                    Ok((order, omitted_defaults)) => candidates.push(Applicable {
+                        depth,
+                        index,
+                        method,
+                        template: None,
+                        order,
+                        expanded,
+                        omitted_defaults,
+                    }),
+                    Err(err) => {
+                        first_name_error.get_or_insert(err);
+                    }
+                }
+            }
+        }
+        let mut templates = Vec::with_capacity(raw_templates.len());
+        for (depth, owner, id, open) in raw_templates {
+            for expanded in [false, true] {
+                if expanded && !open.is_params {
+                    continue;
+                }
+                match match_names_ext(
+                    &callee_name,
+                    args,
+                    |p| effective_param_name(open, p),
+                    |p| open.param_default(p).is_some(),
+                    open.is_params,
+                    expanded,
+                    open.params.len(),
+                ) {
+                    Ok((order, omitted_defaults)) => {
+                        templates.push((depth, owner, id, open, order, expanded, omitted_defaults))
+                    }
+                    Err(err) => {
+                        first_name_error.get_or_insert(err);
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() && templates.is_empty() {
+            let err = first_name_error.unwrap();
+            if err.contains("error CSXX") {
+                bail!("{err}");
+            } else {
+                bail!("{loc}: error CSXX2008: {err}");
+            }
+        }
 
         // The regular argument binder supplies types for inferred locals,
         // nested calls, indexers, ref/out and every other supported expression.
@@ -365,25 +1034,56 @@ impl<'a> Checker<'a> {
                 .collect();
             let mut instances = vec![];
             let mut violation = None;
-            for (depth, owner, id, open) in templates {
+            for (depth, owner, id, open, order, expanded, omitted_defaults) in templates {
                 // No inferred specialization can beat an exact, non-generic
                 // match on a receiver at least as derived as this template.
-                if candidates.iter().any(|c| {
-                    c.template.is_none()
-                        && c.depth <= depth
-                        && receiver.accepts(c.method)
-                        && values
-                            .iter()
-                            .zip(&c.method.params)
-                            .all(|(v, (_, ty, _))| v.scalar().is_some_and(|value| &value.ty == ty))
-                }) {
+                if !expanded
+                    && omitted_defaults == 0
+                    && candidates.iter().any(|c| {
+                        c.template.is_none()
+                            && !c.expanded
+                            && c.omitted_defaults == 0
+                            && c.depth <= depth
+                            && receiver.accepts(c.method)
+                            && values.iter().zip(&c.order).all(|(v, &p)| {
+                                !c.is_in(p)
+                                    && v.scalar()
+                                        .is_some_and(|value| value.ty == c.method.params[p].1)
+                            })
+                    })
+                {
                     continue;
+                }
+                let mut ordered_actual = vec![Evidence::None; open.params.len()];
+                let last = open.params.len().saturating_sub(1);
+                let mut expanded_elems = Vec::new();
+                for (i, &p) in order.iter().enumerate() {
+                    if expanded && p == last {
+                        match &actual[i] {
+                            Evidence::Value(ty) if !expanded_elems.contains(ty) => {
+                                expanded_elems.push(ty.clone());
+                            }
+                            Evidence::Elements(ts) => {
+                                for t in ts {
+                                    if !expanded_elems.contains(t) {
+                                        expanded_elems.push(t.clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        ordered_actual[p] = actual[i].clone();
+                    }
+                }
+                if expanded && !expanded_elems.is_empty() {
+                    ordered_actual[last] = Evidence::Elements(expanded_elems);
                 }
                 let parameters = if let Some(explicit) = explicit {
                     explicit.to_vec()
                 } else if let Some(types) =
                     self.expansion
-                        .infer(open, &actual, &self.contracts.bases, |a, b| {
+                        .infer(open, &ordered_actual, &self.contracts.bases, |a, b| {
                             self.implicit(a, b)
                         })
                 {
@@ -407,6 +1107,9 @@ impl<'a> Checker<'a> {
                         index,
                         method,
                         template: Some(open),
+                        order,
+                        expanded,
+                        omitted_defaults,
                     });
                 } else {
                     instances.push((loc.clone(), key.0, key.1));
@@ -433,8 +1136,10 @@ impl<'a> Checker<'a> {
                 values
                     .iter()
                     .zip(args)
-                    .zip(&c.method.params)
-                    .all(|((value, arg), p)| self.accepts_argument(value, arg, &p.1))
+                    .zip(&c.order)
+                    .all(|((value, arg), &p)| {
+                        self.accepts_argument(value, arg, c.formal(p), c.is_in(p))
+                    })
             });
             ensure!(
                 !candidates.is_empty(),
@@ -442,8 +1147,12 @@ impl<'a> Checker<'a> {
                 label(),
                 values
                     .iter()
-                    .map(|v| match v {
+                    .zip(args)
+                    .map(|(v, raw)| match v {
                         Argument::Items(_) => "collection expression".to_owned(),
+                        Argument::Scalar(None) if matches!(raw.kind, A::TargetNew(..)) => {
+                            "target-typed new".to_owned()
+                        }
                         Argument::Scalar(v) => v.as_ref().map_or(&Null, |v| &v.ty).to_string(),
                     })
                     .collect::<Vec<_>>()
@@ -451,7 +1160,7 @@ impl<'a> Checker<'a> {
             );
         }
         candidates.retain(|c| receiver.accepts(c.method));
-        let Some((&first, rest)) = candidates.split_first() else {
+        let Some((first, rest)) = candidates.split_first() else {
             if matches!(receiver, Receiver::Static) {
                 bail!(
                     "{loc}: error CSXX2017: instance method '{}' requires an object",
@@ -465,20 +1174,25 @@ impl<'a> Checker<'a> {
         };
         let rest = rest.iter().take_while(|c| c.depth == first.depth);
         let mut best = first;
-        for &other in rest.clone() {
-            if self.better(other, best, &values) {
+        for other in rest.clone() {
+            if self.better(other, best, args, &values) {
                 best = other;
             }
         }
-        for &other in std::iter::once(&first).chain(rest) {
+        for other in std::iter::once(first).chain(rest) {
+            let same_entry = other.index == best.index && other.expanded == best.expanded;
             ensure!(
-                other.index == best.index || self.better(best, other, &values),
+                same_entry || self.better(best, other, args, &values),
                 "{loc}: error CSXX2008: ambiguous call between '{}' and '{}'",
                 signature(class, best.method),
                 signature(class, other.method)
             );
         }
-        let Applicable { index, method, .. } = best;
+        let index = best.index;
+        let method = best.method;
+        let order = best.order.clone();
+        let expanded = best.expanded;
+        let best_app = best.clone();
         let index = if matches!(receiver, Receiver::Base) {
             let (index, implementation) = self
                 .contracts
@@ -496,12 +1210,28 @@ impl<'a> Checker<'a> {
                 .copied()
                 .unwrap_or(index)
         };
-        let converted = values
-            .into_iter()
-            .zip(args)
-            .zip(&method.params)
-            .map(|((value, arg), (_, ty, _))| self.convert_argument(arg, value, ty))
-            .collect::<Result<_>>()?;
-        Ok((index, method, converted))
+        if matches!(method.ret, Type::Pointer(_))
+            || method
+                .params
+                .iter()
+                .any(|(_, ty, _)| matches!(ty, Type::Pointer(_)))
+        {
+            ensure!(
+                self.unsafe_depth > 0,
+                "{loc}: error CSXX2015: calling '{}' with pointer types requires an unsafe context",
+                signature(class, method)
+            );
+        }
+        let mut evaluated = Vec::with_capacity(args.len());
+        for ((value, arg), &p) in values.into_iter().zip(args).zip(&order) {
+            let converted =
+                self.convert_argument(arg, value, best_app.formal(p), best_app.is_in(p))?;
+            evaluated.push((&arg.loc, p, converted));
+        }
+        let owner = ast::struct_owner(class);
+        let declaring = owner.as_deref().unwrap_or(class);
+        let (param_args, prefix) =
+            self.finalize_method_arguments(declaring, method, expanded, evaluated)?;
+        Ok((index, method, param_args, prefix))
     }
 }

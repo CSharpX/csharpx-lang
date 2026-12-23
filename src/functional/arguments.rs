@@ -5,9 +5,9 @@ use super::*;
 
 use crate::generics::Evidence;
 
-type Candidate = (Signature, SourceBounds);
+pub(super) type Candidate = (Signature, SourceBounds, Vec<usize>);
 
-fn ready(ty: &Type, (sig, bounds): &Candidate) -> Option<Type> {
+fn ready(ty: &Type, (sig, bounds, _): &Candidate) -> Option<Type> {
     (!unresolved(ty, &sig.generics, bounds)).then(|| substitute(ty, bounds))
 }
 
@@ -21,7 +21,11 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
         Type::Generic(name, args)
             if matches!(
                 name.as_str(),
-                stdlib::LIST | stdlib::HASH_SET | stdlib::SEQUENCE
+                stdlib::LIST
+                    | stdlib::HASH_SET
+                    | stdlib::GENERIC_QUEUE
+                    | stdlib::STACK
+                    | stdlib::SEQUENCE
             ) =>
         {
             args.first()
@@ -33,7 +37,12 @@ pub(super) fn collection_item(target: &Type) -> Option<&Type> {
 pub(super) fn adapted_item(source: &Type) -> Option<&Type> {
     match plain(source) {
         Type::Array(item) => Some(item),
-        Type::Generic(name, items) if matches!(name.as_str(), stdlib::LIST | stdlib::HASH_SET) => {
+        Type::Generic(name, items)
+            if matches!(
+                name.as_str(),
+                stdlib::LIST | stdlib::HASH_SET | stdlib::GENERIC_QUEUE | stdlib::STACK
+            ) =>
+        {
             items.first()
         }
         _ => None,
@@ -48,7 +57,9 @@ pub(super) fn finish_collection(
     evidence: &Evidence,
     candidates: &[Candidate],
 ) -> Result<()> {
-    let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
+    let mut targets = candidates
+        .iter()
+        .map(|c| ready(c.0.value_formal(c.2[i]), c));
     let Some(Some(target)) = targets.next() else {
         return Ok(());
     };
@@ -59,6 +70,7 @@ pub(super) fn finish_collection(
         return Ok(());
     };
     let at = arg.loc.clone();
+    let saved_label = arg.label.clone();
     if name == stdlib::SEQUENCE {
         let vector;
         let (ty, item) = match evidence {
@@ -76,8 +88,11 @@ pub(super) fn finish_collection(
         };
         let source = std::mem::replace(arg, expr(&at, E::Null));
         *arg = super::linq::source(&at, source, ty, item)?;
-    } else if matches!(name, stdlib::LIST | stdlib::HASH_SET)
-        && matches!(evidence, Evidence::Elements(_))
+        arg.label = saved_label;
+    } else if matches!(
+        name,
+        stdlib::LIST | stdlib::HASH_SET | stdlib::GENERIC_QUEUE | stdlib::STACK
+    ) && matches!(evidence, Evidence::Elements(_))
         && let E::NewArray(_, _, items) = &mut arg.kind
     {
         let count = expr(&at, E::Integer(items.len().to_string()));
@@ -96,6 +111,7 @@ pub(super) fn finish_collection(
                 },
             ),
         );
+        arg.label = saved_label;
     }
     Ok(())
 }
@@ -136,13 +152,13 @@ impl Context<'_> {
         deferred: &[usize],
         infer: bool,
         budget: usize,
-        (sig, map): &mut Candidate,
+        (sig, map, order): &mut Candidate,
     ) -> Vec<Option<Type>> {
         let mut observed = vec![None; args.len()];
         let mut pending: Vec<_> = deferred
             .iter()
             .filter_map(|&i| {
-                let (inputs, result) = self.catalog.signature(&sig.params[i])?;
+                let (inputs, result) = self.catalog.signature(sig.value_formal(order[i]))?;
                 Some((i, inputs, result))
             })
             .collect();
@@ -213,8 +229,8 @@ impl Context<'_> {
                 || !infer
                 || candidates[0].0.generics.is_empty()
                 || (deferred.len() == 1 && {
-                    let (s, map) = &candidates[0];
-                    let formal = &s.params[deferred[0]];
+                    let (s, map, order) = &candidates[0];
+                    let formal = s.value_formal(order[deferred[0]]);
                     unresolved(formal, &s.generics, map)
                         && self.catalog.contextual(formal, &s.generics, map).is_some()
                         // A sequence output needs its element type before
@@ -253,7 +269,7 @@ impl Context<'_> {
         }
 
         let complete = |&i: &usize| {
-            let (sig, map) = &candidates[i];
+            let (sig, map, _) = &candidates[i];
             sig.generics.iter().all(|p| map.contains_key(p))
         };
         if viable.iter().any(complete) {
@@ -288,7 +304,9 @@ impl Context<'_> {
                 {
                     continue;
                 }
-                let mut targets = candidates.iter().filter_map(|c| ready(&c.0.params[i], c));
+                let mut targets = candidates
+                    .iter()
+                    .filter_map(|c| ready(c.0.value_formal(c.2[i]), c));
                 if let Some(first) = targets.next()
                     && targets.any(|t| {
                         first != t
@@ -304,7 +322,9 @@ impl Context<'_> {
             }
             if self.probe_budget > 0 {
                 for &i in deferred {
-                    let mut targets = candidates.iter().map(|c| ready(&c.0.params[i], c));
+                    let mut targets = candidates
+                        .iter()
+                        .map(|c| ready(c.0.value_formal(c.2[i]), c));
                     if let Some(Some(first)) = targets.next()
                         && targets.any(|t| t.is_some_and(|other| other != first))
                     {
@@ -370,12 +390,26 @@ impl Catalog {
                     ) | (Type::Long, Type::ULong)
                 )
         };
-        for (i, formal) in candidate.0.params.iter().enumerate() {
+        for (i, &p) in candidate.2.iter().enumerate() {
+            let formal = candidate.0.formal(p);
+            let is_in = candidate.0.in_flags.get(p) == Some(&true);
+            let is_explicit_in = matches!(args[i].kind, E::InRef(_));
             let is_reference = matches!(args[i].kind, E::OutVar(..) | E::ByRef(..));
-            if is_reference != matches!(formal, Type::ByRef(..)) {
+            if is_explicit_in && !is_in {
                 return false;
             }
-            let Some(target) = ready(formal, candidate) else {
+            if is_reference && (is_in || !matches!(formal, Type::ByRef(..))) {
+                return false;
+            }
+            if !is_in && !is_reference && matches!(formal, Type::ByRef(..)) {
+                return false;
+            }
+            let effective_formal = if is_in && !is_explicit_in {
+                candidate.0.value_formal(p)
+            } else {
+                formal
+            };
+            let Some(target) = ready(effective_formal, candidate) else {
                 continue;
             };
             match (&values[i], plain(&target)) {
@@ -419,7 +453,8 @@ impl Catalog {
                     && x.prefers_view(y, Some(value))
                         .unwrap_or_else(|| self.implicit(x, y, 0) && !self.implicit(y, x, 0)))
         };
-        for (i, (x, y)) in a.0.params.iter().zip(&b.0.params).enumerate() {
+        for (i, (&pa, &pb)) in a.2.iter().zip(&b.2).enumerate() {
+            let (x, y) = (a.0.value_formal(pa), b.0.value_formal(pb));
             let (Some(x), Some(y)) = (ready(x, a), ready(y, b)) else {
                 identical = false;
                 continue;
@@ -480,13 +515,16 @@ impl Catalog {
             }
         }
         better
+            || (identical && !a.0.expanded && b.0.expanded)
             || (identical
                 && !b.0.generics.is_empty()
                 && (a.0.generics.is_empty()
                     || crate::generics::more_specific(
                         &a.0.generics,
                         &b.0.generics,
-                        a.0.params.iter().zip(&b.0.params),
+                        a.2.iter()
+                            .zip(&b.2)
+                            .map(|(&pa, &pb)| (a.0.value_formal(pa), b.0.value_formal(pb))),
                     )))
     }
 }

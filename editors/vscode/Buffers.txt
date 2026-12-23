@@ -23,3 +23,23 @@ public interface IMemoryOwner<T> : System.IDisposable
     System.Memory<T> Memory { get; }
     void Dispose();
 }
+
+public readonly struct NativeBuffer<T> : System.IDisposable
+{
+    public static NativeBuffer<T> Allocate(int length);
+    public static NativeBuffer<T> AllocateUninitialized(int length);
+    public int Length { get; }
+    public bool IsDisposed { get; }
+    public T this[int index] { get; set; }
+    public void Clear();
+    public void Fill(T value);
+    public System.Span<T> AsSpan();
+    public System.Span<T> AsSpan(int start);
+    public System.Span<T> AsSpan(int start, int length);
+    public System.ReadOnlySpan<T> AsReadOnlySpan();
+    public System.ReadOnlySpan<T> AsReadOnlySpan(int start);
+    public System.ReadOnlySpan<T> AsReadOnlySpan(int start, int length);
+    public unsafe void* AsPointer();
+    public NativeBuffer<T> Move();
+    public void Dispose();
+}

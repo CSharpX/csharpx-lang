@@ -1,0 +1,63 @@
+namespace System.Numerics;
+
+public static class BitOperations
+{
+    public static bool IsPow2(int value) => (value & (value - 1)) == 0 && value > 0;
+    public static bool IsPow2(uint value) => (value & (value - 1U)) == 0U && value != 0U;
+    public static bool IsPow2(long value) => (value & (value - 1L)) == 0L && value > 0L;
+    public static bool IsPow2(ulong value) => (value & (value - 1UL)) == 0UL && value != 0UL;
+
+    public static int LeadingZeroCount(uint value) => Intrinsic.Ctlz32(value);
+    public static int LeadingZeroCount(ulong value) => Intrinsic.Ctlz64(value);
+
+    public static int TrailingZeroCount(int value) => Intrinsic.Cttz32((uint)value);
+    public static int TrailingZeroCount(uint value) => Intrinsic.Cttz32(value);
+    public static int TrailingZeroCount(long value) => Intrinsic.Cttz64((ulong)value);
+    public static int TrailingZeroCount(ulong value) => Intrinsic.Cttz64(value);
+
+    public static int PopCount(uint value) => Intrinsic.Ctpop32(value);
+    public static int PopCount(ulong value) => Intrinsic.Ctpop64(value);
+
+    public static int Log2(uint value) => value == 0U ? 0 : 31 - Intrinsic.Ctlz32(value);
+    public static int Log2(ulong value) => value == 0UL ? 0 : 63 - Intrinsic.Ctlz64(value);
+
+    public static uint RoundUpToPowerOf2(uint value)
+    {
+        if (value <= 1U) return 1U;
+        uint v = value - 1U;
+        int lz = Intrinsic.Ctlz32(v);
+        return lz == 0 ? 0U : (1U << (32 - lz));
+    }
+
+    public static ulong RoundUpToPowerOf2(ulong value)
+    {
+        if (value <= 1UL) return 1UL;
+        ulong v = value - 1UL;
+        int lz = Intrinsic.Ctlz64(v);
+        return lz == 0 ? 0UL : (1UL << (64 - lz));
+    }
+
+    public static uint RotateLeft(uint value, int offset)
+    {
+        int s = offset & 31;
+        return s == 0 ? value : ((value << s) | (value >> (32 - s)));
+    }
+
+    public static ulong RotateLeft(ulong value, int offset)
+    {
+        int s = offset & 63;
+        return s == 0 ? value : ((value << s) | (value >> (64 - s)));
+    }
+
+    public static uint RotateRight(uint value, int offset)
+    {
+        int s = offset & 31;
+        return s == 0 ? value : ((value >> s) | (value << (32 - s)));
+    }
+
+    public static ulong RotateRight(ulong value, int offset)
+    {
+        int s = offset & 63;
+        return s == 0 ? value : ((value >> s) | (value << (64 - s)));
+    }
+}

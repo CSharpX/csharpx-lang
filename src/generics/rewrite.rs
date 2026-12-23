@@ -57,6 +57,9 @@ impl<'a> Rewrite<'a> {
             self.binding(loc, param)?;
             self.ty(loc, ty)?;
         }
+        for e in method.param_defaults.iter_mut().flatten() {
+            self.expr(e)?;
+        }
         if let Some(args) = &mut method.base_args {
             for arg in args {
                 self.expr(arg)?;
@@ -76,6 +79,9 @@ impl<'a> Rewrite<'a> {
         }
         for field in fields {
             self.ty(&field.loc, &mut field.ty)?;
+            if let Some(val) = &mut field.const_value {
+                self.expr(val)?;
+            }
         }
         for method in methods {
             self.method(method)?;
@@ -177,6 +183,11 @@ impl<'a> Rewrite<'a> {
                 self.binding(&stmt.loc, name)?;
                 self.ty(&stmt.loc, ty)?;
             }
+            S::Const(ty, name, init) => {
+                self.binding(&stmt.loc, name)?;
+                self.ty(&stmt.loc, ty)?;
+                self.expr(init)?;
+            }
             S::Throw(value) => {
                 if let Some(value) = value {
                     self.expr(value)?;
@@ -252,7 +263,7 @@ impl<'a> Rewrite<'a> {
         let loc = &expr.loc;
         match &mut expr.kind {
             E::Lambda(_) => bail!("{loc}: error CSXX2025: lambda needs a delegate target"),
-            E::Cast(ty, value) => {
+            E::Cast(ty, value) | E::As(value, ty) => {
                 self.ty(loc, ty)?;
                 self.expr(value)?;
             }
@@ -306,6 +317,8 @@ impl<'a> Rewrite<'a> {
             }
             E::Position(e, ..)
             | E::ByRef(e, _)
+            | E::InRef(e)
+            | E::Throw(e)
             | E::Group(e)
             | E::Unary(_, e)
             | E::Member(e, _)
@@ -337,6 +350,13 @@ impl<'a> Rewrite<'a> {
                 }
             }
             E::TypeName(ty) => self.resolve_type(loc, ty, true)?,
+            E::SizeOf(ty) => self.ty(loc, ty)?,
+            E::Sequence(items) => {
+                for item in items {
+                    self.expr(item)?;
+                }
+            }
+            E::NameOf(target, _) => self.rewrite_nameof(target)?,
             E::GenericInvoke(base, _, parameters, args) => {
                 self.expr(base)?;
                 for ty in parameters {
@@ -362,6 +382,19 @@ impl<'a> Rewrite<'a> {
                 self.expr(base)?;
                 for arg in elements.entries.iter_mut().flatten() {
                     self.expr(arg)?;
+                }
+            }
+            E::TargetNew(args, fields, inits) => {
+                for arg in args {
+                    self.expr(arg)?;
+                }
+                for (_, value) in fields {
+                    self.expr(value)?;
+                }
+                if let Some(elements) = inits {
+                    for arg in elements.entries.iter_mut().flatten() {
+                        self.expr(arg)?;
+                    }
                 }
             }
             E::NewInstance(ty, args, fields) => {
@@ -397,9 +430,13 @@ impl<'a> Rewrite<'a> {
                 }
                 if (crate::stdlib::collection(self.class)
                     || crate::stdlib::is_queue(self.class)
+                    || crate::stdlib::is_native_buffer(self.class)
+                    || crate::ast::struct_owner(self.class)
+                        .is_some_and(|n| crate::stdlib::is_native_buffer(&n))
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
+                            | crate::stdlib::NATIVE_MEMORY
                             | crate::stdlib::BYTE_ARRAY_POOL
                             | crate::stdlib::BYTE_MEMORY_OWNER
                             | crate::stdlib::MEMORY_OPS
@@ -430,7 +467,8 @@ impl<'a> Rewrite<'a> {
                         | Qualifier::Deconstruction
                         | Qualifier::IterationDiscard
                         | Qualifier::CaseGuard
-                        | Qualifier::IterationElement,
+                        | Qualifier::IterationElement
+                        | Qualifier::UsingGuard,
                     ) => {
                         unreachable!("non-call qualifier on method name")
                     }
@@ -496,6 +534,22 @@ impl<'a> Rewrite<'a> {
             | E::Bool(_)
             | E::String(_)
             | E::Name(_) => {}
+        }
+        Ok(())
+    }
+
+    fn rewrite_nameof(&mut self, target: &mut Expr) -> Result<()> {
+        let loc = target.loc.clone();
+        match &mut target.kind {
+            E::TypeName(Type::Generic(name, args)) if args.iter().all(|a| *a == Type::Void) => {
+                ensure!(
+                    self.expansion.type_templates.contains_key(name),
+                    "{loc}: error CSXX2014: unknown generic type '{name}' in nameof"
+                );
+            }
+            E::TypeName(ty) => self.resolve_type(&loc, ty, true)?,
+            E::Member(base, _) => self.rewrite_nameof(base)?,
+            _ => {}
         }
         Ok(())
     }

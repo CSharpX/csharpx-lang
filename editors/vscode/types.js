@@ -59,10 +59,10 @@ function hierarchy({ types, unique }, visible, buffer) {
             const row = owner.row;
             const full = qualify(row.namespace, row.name);
             chain.push({ owner, args, type: args.length ? full + '<' + args.join(', ') + '>' : full });
-            if (row.kind !== 'class' || !row.interfaces?.length) break;
+            if ((row.kind !== 'class' && !(row.kind === 'interface' && row.comImport)) || !row.interfaces?.length) break;
             [name, args] = splitType(specialize(row.interfaces[0], row.typeParams, args));
             owner = resolve(name, row.namespace) || (row.file && unique.get(name));
-            if (owner?.row.kind !== 'class') break;
+            if (owner?.row.kind !== row.kind) break;
         }
         return chain;
     }

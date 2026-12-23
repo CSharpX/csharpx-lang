@@ -30,6 +30,7 @@ impl Reader<'_> {
         tokens.remove(index);
         let target = Expr {
             loc: self.loc(lambda),
+            label: None,
             kind: self.lambda_parts(lambda, &tokens)?,
             qualifier: Some(Qualifier::TaskLambda),
         };

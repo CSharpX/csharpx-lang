@@ -45,6 +45,8 @@ pub(crate) fn tool(variable: &str, default: &str) -> Command {
 
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
+    #[serde(default)]
+    pub memory_profile: crate::ast::MemoryProfile,
     pub sqlite: bool,
     pub postgres: bool,
     pub streams: bool,
@@ -70,6 +72,18 @@ fn runtime_for_target(
 ) -> Vec<u8> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = Vec::new();
+    if features.memory_profile == crate::ast::MemoryProfile::Freestanding {
+        if target.is_some_and(|t| t.is_wasm()) {
+            runtime.extend_from_slice(include_bytes!("../runtime/wasm.c"));
+            runtime.extend_from_slice(b"\n");
+        }
+        runtime.extend_from_slice(include_bytes!("../runtime/freestanding.c"));
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/native_mem.c"));
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/com.c"));
+        return runtime;
+    }
     if native {
         // Linked C code may interleave its own stdio reads with Console.
         runtime.extend_from_slice(b"#define CSXX_NATIVE_INPUT 1\n");
@@ -106,6 +120,10 @@ fn runtime_for_target(
         runtime.extend_from_slice(b"\n");
     }
     runtime.extend_from_slice(include_bytes!("../runtime/csxx.c"));
+    runtime.extend_from_slice(b"\n");
+    runtime.extend_from_slice(include_bytes!("../runtime/native_mem.c"));
+    runtime.extend_from_slice(b"\n");
+    runtime.extend_from_slice(include_bytes!("../runtime/com.c"));
     if features.ffi {
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/ffi.c"));

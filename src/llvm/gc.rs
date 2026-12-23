@@ -36,6 +36,10 @@ impl Effects {
 // run in the caller, but a spawned body begins a new native stack.
 struct Calls<'a> {
     effects: &'a [Effects],
+    static_cctors: &'a [Option<usize>],
+    com_calls: &'a [crate::hir::ComCallSpec],
+    export_effects: Effects,
+    current_fn: Option<usize>,
     record: Option<(&'a mut Vec<usize>, &'a mut Vec<usize>)>,
 }
 
@@ -156,6 +160,14 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         }
         Call(id, args) => return calls.direct(*id).combine(expressions(args, calls)),
         Builtin(_, args) => expressions(args, calls),
+        Static(id) => {
+            if let Some(Some(cctor)) = calls.static_cctors.get(*id).copied()
+                && calls.current_fn != Some(cctor)
+            {
+                return calls.direct(cctor);
+            }
+            return Effects::default();
+        }
         String(_) | Const(_) | Float(_) | Decimal(_) | Null | Load(_) | Address(_) => {
             return Effects::default();
         }
@@ -170,7 +182,27 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
     }
     effects.transfers_bytes |= matches!(&e.kind, Builtin(Op::StreamTransfer, _));
     effects.suspends |= matches!(&e.kind, Builtin(Op::Await | Op::Delay, _));
-    effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait, _));
+    effects.throws |= matches!(&e.kind, Builtin(Op::Await | Op::Wait | Op::ThrowValue, _));
+    if matches!(
+        &e.kind,
+        Builtin(
+            Op::ComCreate { .. }
+                | Op::ComQueryInterface { .. }
+                | Op::ComCall(_)
+                | Op::ComRelease { .. }
+                | Op::ComGetIUnknown
+                | Op::ComWrapIUnknown { .. }
+                | Op::ComRawAddRef
+                | Op::ComRawRelease
+                | Op::ComRawQueryInterface,
+            _
+        )
+    ) {
+        effects.allocates |= calls.export_effects.allocates;
+        effects.polls |= calls.export_effects.polls || calls.export_effects.allocates;
+        effects.throws |= calls.export_effects.throws;
+        effects.faults |= calls.export_effects.faults;
+    }
     // A fault can unwind through any number of otherwise pure helpers.
     // Keep it separate from explicit throws so programs with no handler
     // or worker boundary still use the direct fatal checks.
@@ -237,6 +269,7 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::QueueRead { .. }
                 | Op::QueueSnapshot
                 | Op::QueueComplete
+                | Op::ThrowValue
                 | Op::Require(_)
                 | Op::Rank
                 | Op::Dimension
@@ -295,12 +328,56 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 }
                 | Op::MarshalAlloc
                 | Op::MarshalUtf8ToStr
+                | Op::MarshalUtf16ToStr { .. }
                 | Op::MarshalRead { .. }
                 | Op::MarshalWrite { .. }
                 | Op::MarshalCopyToPtr
                 | Op::MarshalCopyFromPtr
+                | Op::InvalidCast
+                | Op::ComCreate { .. }
+                | Op::ComQueryInterface { .. }
+                | Op::ComCall(_)
+                | Op::ComRelease { .. }
+                | Op::ComGetIUnknown
+                | Op::ComWrapIUnknown { .. }
+                | Op::ComRawAddRef
+                | Op::ComRawRelease
+                | Op::ComRawQueryInterface
+                | Op::NativeMemAlloc
+                | Op::NativeMemAlignedAlloc
+                | Op::NativeMemClear
+                | Op::NativeMemFill
+                | Op::NativeMemCopy
+                | Op::NativeBufAlloc
+                | Op::NativeBufLength
+                | Op::NativeBufClear
+                | Op::NativeBufSpan
+                | Op::NativeBufPtr
+                | Op::NativeBufMove
                 | Op::StructureToPtr
                 | Op::PtrToStructure
+                | Op::MathRound
+                | Op::MathSign
+                | Op::MathClamp
+                | Op::StringCase { .. }
+                | Op::StringTrimEx { .. }
+                | Op::StringPad { .. }
+                | Op::StringRepeatChar
+                | Op::StringFromCharSlice
+                | Op::StringSearchEx { .. }
+                | Op::StringEdit { .. }
+                | Op::StringSplitEx
+                | Op::PathFull
+                | Op::PathTemp
+                | Op::PathTempFile
+                | Op::DirCreate
+                | Op::DirDelete
+                | Op::DirList
+                | Op::FileDelete
+                | Op::FileCopy
+                | Op::FsMove
+                | Op::FileReadLines
+                | Op::FileWriteLines { .. }
         ),
         _ => false,
     };
@@ -357,15 +434,37 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
             | Op::ExceptionToString
             | Op::StringToCharArray
             | Op::StringFromChars
+            | Op::StringCase { .. }
+            | Op::StringTrimEx { .. }
+            | Op::StringPad { .. }
+            | Op::StringRepeatChar
+            | Op::StringFromCharSlice
+            | Op::StringEdit { .. }
+            | Op::StringSplitEx
             | Op::RandomGuidBytes
             | Op::EnvGet
             | Op::EnvAll
             | Op::EnvGetCwd
+            | Op::PathFull
+            | Op::PathTemp
+            | Op::PathTempFile
+            | Op::DirCreate
+            | Op::DirList
+            | Op::FileReadLines
+            | Op::FileWriteLines { .. }
             | Op::EnvInfo(3 | 4 | 6)
             | Op::ProcessRun
-            | Op::MarshalUtf8ToStr,
+            | Op::MarshalUtf8ToStr
+            | Op::MarshalUtf16ToStr { .. },
             _,
         ) => true,
+        Builtin(Op::ComCall(id), _) => calls.com_calls.get(*id as usize).is_some_and(|spec| {
+            spec.ret == Type::String
+                || spec
+                    .params
+                    .iter()
+                    .any(|(t, _)| matches!(t, Type::ByRef(inner, _) if **inner == Type::String))
+        }),
         Builtin(Op::QueuePush, args) => {
             matches!(&args[1].ty, Type::Decimal | Type::Struct(_))
         }
@@ -462,7 +561,9 @@ fn statement(s: &Stmt, calls: &mut Calls<'_>) -> Effects {
 #[derive(Default)]
 pub(super) struct Collector {
     pub(super) recover: bool,
+    export_effects: Effects,
     effects: Vec<Effects>,
+    pub(super) static_cctors: Vec<Option<usize>>,
     pub(super) worker_tls: Vec<bool>,
     pub(super) array_workers: bool,
     pub(super) stream_leases: bool,
@@ -484,6 +585,11 @@ impl Collector {
         // without polling, so calling it need not spill any roots.
         self.effects
             .resize(program.functions.len(), Effects::default());
+        self.static_cctors = program.statics.iter().map(|s| s.cctor).collect();
+        if program.memory_profile == crate::ast::MemoryProfile::Freestanding {
+            self.recover = false;
+            return;
+        }
         let mut workers = Vec::new();
         let count = if program.tasks {
             program.functions.len()
@@ -500,11 +606,16 @@ impl Collector {
                     export_effects = export_effects.combine(self.effects[i]);
                 }
             }
+            self.export_effects = export_effects;
             for (i, function) in program.functions.iter().enumerate() {
                 let mut effects = statement(
                     &function.body,
                     &mut Calls {
                         effects: &self.effects,
+                        static_cctors: &self.static_cctors,
+                        com_calls: &program.com_calls,
+                        export_effects,
+                        current_fn: Some(i),
                         record: record.then(|| (&mut edges[i], &mut workers)),
                     },
                 );
@@ -772,6 +883,10 @@ impl Emitter {
     pub(super) fn poll(&mut self, test: Option<&Expr>, step: Option<&Expr>, body: &Stmt) {
         let mut calls = Calls {
             effects: &self.gc.effects,
+            static_cctors: &self.gc.static_cctors,
+            com_calls: &self.com_calls,
+            export_effects: self.gc.export_effects,
+            current_fn: self.current_fn,
             record: None,
         };
         if !iteration(test, step, body, &mut calls).polls {

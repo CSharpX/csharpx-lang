@@ -1,0 +1,200 @@
+namespace System.Collections.Generic;
+
+public class PriorityQueue<TElement, TPriority>
+{
+    private TElement[] elements;
+    private TPriority[] priorities;
+    public int Count { get; private set; }
+
+    public PriorityQueue()
+    {
+        elements = new TElement[0];
+        priorities = new TPriority[0];
+    }
+
+    public PriorityQueue(int initialCapacity)
+    {
+        if (initialCapacity < 0)
+        {
+            throw new System.ArgumentOutOfRangeException("negative priority queue capacity");
+        }
+        elements = new TElement[initialCapacity];
+        priorities = new TPriority[initialCapacity];
+    }
+
+    public int EnsureCapacity(int capacity)
+    {
+        if (capacity < 0)
+        {
+            throw new System.ArgumentOutOfRangeException("negative priority queue capacity");
+        }
+        if (elements.Length < capacity)
+        {
+            int next = elements.Length == 0 ? 4 : elements.Length * 2;
+            if (next < capacity) next = capacity;
+            var newElems = new TElement[next];
+            var newPrios = new TPriority[next];
+            for (int i = 0; i < Count; i++)
+            {
+                newElems[i] = elements[i];
+                newPrios[i] = priorities[i];
+            }
+            elements = newElems;
+            priorities = newPrios;
+        }
+        return elements.Length;
+    }
+
+    private void Grow()
+    {
+        int cap = elements.Length;
+        if (cap > 1073741823)
+        {
+            throw new System.InvalidOperationException("priority queue capacity exceeded");
+        }
+        EnsureCapacity(cap == 0 ? 4 : cap * 2);
+    }
+
+    private void MoveUp(TElement element, TPriority priority, int nodeIndex)
+    {
+        while (nodeIndex > 0)
+        {
+            int parentIndex = (nodeIndex - 1) >> 2;
+            if (Intrinsic.Compare(priority, priorities[parentIndex]) < 0)
+            {
+                elements[nodeIndex] = elements[parentIndex];
+                priorities[nodeIndex] = priorities[parentIndex];
+                nodeIndex = parentIndex;
+            }
+            else
+            {
+                break;
+            }
+        }
+        elements[nodeIndex] = element;
+        priorities[nodeIndex] = priority;
+    }
+
+    private void MoveDown(TElement element, TPriority priority, int nodeIndex)
+    {
+        int size = Count;
+        int firstChild;
+        while ((firstChild = (nodeIndex << 2) + 1) < size)
+        {
+            TElement minElem = elements[firstChild];
+            TPriority minPrio = priorities[firstChild];
+            int minIdx = firstChild;
+            int limit = firstChild + 4;
+            if (limit > size) limit = size;
+            for (int c = firstChild + 1; c < limit; c++)
+            {
+                if (Intrinsic.Compare(priorities[c], minPrio) < 0)
+                {
+                    minElem = elements[c];
+                    minPrio = priorities[c];
+                    minIdx = c;
+                }
+            }
+            if (Intrinsic.Compare(priority, minPrio) <= 0)
+            {
+                break;
+            }
+            elements[nodeIndex] = minElem;
+            priorities[nodeIndex] = minPrio;
+            nodeIndex = minIdx;
+        }
+        elements[nodeIndex] = element;
+        priorities[nodeIndex] = priority;
+    }
+
+    public void Enqueue(TElement element, TPriority priority)
+    {
+        int idx = Count;
+        if (idx == elements.Length)
+        {
+            Grow();
+        }
+        Count = idx + 1;
+        MoveUp(element, priority, idx);
+    }
+
+    public TElement Peek()
+    {
+        if (Count == 0)
+        {
+            throw new System.InvalidOperationException("priority queue is empty");
+        }
+        return elements[0];
+    }
+
+    public bool TryPeek(out TElement element, out TPriority priority)
+    {
+        if (Count == 0)
+        {
+            element = default(TElement);
+            priority = default(TPriority);
+            return false;
+        }
+        element = elements[0];
+        priority = priorities[0];
+        return true;
+    }
+
+    public TElement Dequeue()
+    {
+        if (Count == 0)
+        {
+            throw new System.InvalidOperationException("priority queue is empty");
+        }
+        TElement top = elements[0];
+        int last = --Count;
+        if (last > 0)
+        {
+            MoveDown(elements[last], priorities[last], 0);
+        }
+        elements[last] = Intrinsic.DefaultValue(elements[last]);
+        priorities[last] = Intrinsic.DefaultValue(priorities[last]);
+        return top;
+    }
+
+    public bool TryDequeue(out TElement element, out TPriority priority)
+    {
+        if (Count == 0)
+        {
+            element = default(TElement);
+            priority = default(TPriority);
+            return false;
+        }
+        element = elements[0];
+        priority = priorities[0];
+        int last = --Count;
+        if (last > 0)
+        {
+            MoveDown(elements[last], priorities[last], 0);
+        }
+        elements[last] = Intrinsic.DefaultValue(elements[last]);
+        priorities[last] = Intrinsic.DefaultValue(priorities[last]);
+        return true;
+    }
+
+    public TElement EnqueueDequeue(TElement element, TPriority priority)
+    {
+        if (Count != 0 && Intrinsic.Compare(priority, priorities[0]) > 0)
+        {
+            TElement top = elements[0];
+            MoveDown(element, priority, 0);
+            return top;
+        }
+        return element;
+    }
+
+    public void Clear()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            elements[i] = Intrinsic.DefaultValue(elements[i]);
+            priorities[i] = Intrinsic.DefaultValue(priorities[i]);
+        }
+        Count = 0;
+    }
+}

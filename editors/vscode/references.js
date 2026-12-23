@@ -249,6 +249,12 @@ function isInitializerBrace(code, braceIndex, openOf) {
 function memberSlotContext(code, start, end, openOf) {
     const prev = prevNonSpace(code, start);
     if (prev >= 0 && code[prev] === '.') return { kind: 'dot' };
+    if (prev >= 0 && (code[prev] === '(' || code[prev] === ',')) {
+        const next = nextNonSpace(code, end);
+        if (next >= 0 && code[next] === ':' && code[next + 1] !== ':') {
+            return { kind: 'namedArg' };
+        }
+    }
     if (prev >= 0 && (code[prev] === '{' || code[prev] === ',')) {
         const next = nextNonSpace(code, end);
         const brace = code[prev] === '{' ? prev : enclosingBrace(code, start, openOf);

@@ -15,6 +15,7 @@ declare void @csxx_enable_classes(ptr, i64)
 declare void @csxx_record_frame(ptr, i32) cold nounwind
 declare ptr @csxx_exception_trace(ptr, i32)
 declare void @csxx_raise(i64, ptr) cold
+declare void @csxx_raise_com(i64, i32) cold
 declare void @csxx_gc_collect(ptr)
 declare ptr @csxx_pool_rent(i32)
 declare void @csxx_pool_return(ptr, i32)
@@ -40,6 +41,7 @@ declare i32 @csxx_char_op(i32, i32) nounwind willreturn
 declare i64 @csxx_utc_now_ticks()
 declare i32 @csxx_local_offset_minutes(i64)
 declare ptr @csxx_random_guid()
+declare i64 @csxx_random_u64() nounwind
 declare void @csxx_regex_validate(ptr, i32)
 declare i32 @csxx_regex_match(ptr, i32, ptr, i32, ptr)
 declare ptr @csxx_env_get(ptr)
@@ -67,6 +69,38 @@ declare i64 @csxx_marshal_read(i64, i32, i32)
 declare void @csxx_marshal_write(i64, i32, i32, i64)
 declare void @csxx_marshal_copy_to_ptr(ptr, i32, i64, i32)
 declare void @csxx_marshal_copy_from_ptr(i64, ptr, i32, i32)
+declare i64 @csxx_marshal_str_to_utf16(ptr, i32)
+declare ptr @csxx_marshal_utf16_to_str(i64, i32, i32)
+declare void @csxx_free_cotaskmem(i64)
+declare void @csxx_free_bstr(i64)
+declare ptr @csxx_com_adopt(ptr)
+declare void @csxx_com_register_factory(i64, i64, i64)
+declare ptr @csxx_com_create(ptr, ptr, ptr)
+declare ptr @csxx_com_require_punk(ptr, ptr)
+declare ptr @csxx_com_arg_punk(ptr, ptr)
+declare ptr @csxx_com_qi(ptr, ptr, ptr)
+declare i32 @csxx_com_release_slot(ptr, i32)
+declare i64 @csxx_com_get_iunknown(ptr, ptr)
+declare ptr @csxx_com_wrap_iunknown(i64, ptr, ptr)
+declare i32 @csxx_com_raw_addref(i64)
+declare i32 @csxx_com_raw_release(i64)
+declare i64 @csxx_com_raw_qi(i64, ptr, ptr)
+declare ptr @csxx_native_mem_alloc(i64, i64, i32)
+declare ptr @csxx_native_mem_aligned_alloc(i64, i64)
+declare void @csxx_native_mem_free(ptr) nounwind
+declare void @csxx_native_mem_aligned_free(ptr) nounwind
+declare void @csxx_native_mem_clear(ptr, i64)
+declare void @csxx_native_mem_fill(ptr, i64, i8)
+declare void @csxx_native_mem_copy(ptr, ptr, i64)
+declare i64 @csxx_native_buf_alloc(i32, i32, i32, ptr)
+declare i32 @csxx_native_buf_is_disposed(i64, i64) nounwind
+declare i32 @csxx_native_buf_length(i64, i64)
+declare ptr @csxx_native_buf_slot(i64, i64, i32)
+declare ptr @csxx_native_buf_ptr(i64, i64)
+declare void @csxx_native_buf_clear(i64, i64)
+declare ptr @csxx_native_buf_view(i64, i64, i32, i32, ptr)
+declare i64 @csxx_native_buf_move(i64, i64)
+declare void @csxx_native_buf_dispose(i64, i64) nounwind
 declare i32 @csxx_parse_bool(ptr)
 declare i32 @csxx_try_parse_bool(ptr, ptr)
 declare i32 @csxx_parse_char(ptr)
@@ -178,7 +212,17 @@ declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
 declare i32 @csxx_try_utf8(ptr, ptr, i32, i32, ptr, ptr)
 declare i32 @csxx_try_parse_i64(ptr, ptr, i32)
 declare ptr @csxx_trim(ptr)
+declare ptr @csxx_trim_ex(ptr, i32, i32, i32)
+declare ptr @csxx_trim_chars(ptr, i32, ptr)
+declare i32 @csxx_is_null_or_ws(ptr) nounwind readonly
+declare ptr @csxx_string_case(ptr, i32)
+declare ptr @csxx_string_pad(ptr, i32, i32, i32)
+declare ptr @csxx_string_repeat_char(i32, i32)
+declare ptr @csxx_chars_slice_string(ptr, i32, i32, i32)
+declare i32 @csxx_string_search_ex(ptr, ptr, i32, i32, i32, i32)
+declare ptr @csxx_string_edit(ptr, i32, i32, ptr, i32)
 declare ptr @csxx_split(ptr, ptr)
+declare ptr @csxx_split_ex(ptr, ptr, i32, i32)
 declare i32 @csxx_compare_ordinal(ptr,ptr)
 declare i32 @csxx_contains(ptr, ptr)
 declare ptr @csxx_replace(ptr, ptr, ptr)
@@ -202,6 +246,18 @@ declare void @csxx_copy_bytes(ptr, i32, ptr, i32, i32)
 declare ptr @csxx_read_file(ptr)
 declare void @csxx_write_file(ptr, ptr, i32)
 declare i32 @csxx_file_exists(ptr)
+declare ptr @csxx_path_full(ptr)
+declare ptr @csxx_path_temp()
+declare ptr @csxx_path_temp_file()
+declare i32 @csxx_dir_exists(ptr)
+declare ptr @csxx_dir_create(ptr)
+declare void @csxx_dir_delete(ptr, i32)
+declare ptr @csxx_dir_list(ptr, i32)
+declare void @csxx_file_delete(ptr)
+declare void @csxx_fs_move(ptr, ptr, i32)
+declare void @csxx_file_copy(ptr, ptr, i32)
+declare ptr @csxx_read_lines(ptr)
+declare void @csxx_write_lines(ptr, ptr, i32)
 declare ptr @csxx_object(i64, ptr, i64)
 declare ptr @csxx_matrix(i32,i32,i64,ptr)
 declare ptr @csxx_at2(ptr,i32,i32,i64)
@@ -255,6 +311,177 @@ declare double @llvm.minimum.f64(double, double)
 declare float @llvm.minimum.f32(float, float)
 declare double @llvm.maximum.f64(double, double)
 declare float @llvm.maximum.f32(float, float)
+declare double @llvm.floor.f64(double)
+declare double @llvm.ceil.f64(double)
+declare double @llvm.copysign.f64(double, double)
+declare double @llvm.fma.f64(double, double, double)
+declare double @sin(double) nounwind
+declare double @cos(double) nounwind
+declare double @tan(double) nounwind
+declare double @asin(double) nounwind
+declare double @acos(double) nounwind
+declare double @atan(double) nounwind
+declare double @atan2(double, double) nounwind
+declare double @sinh(double) nounwind
+declare double @cosh(double) nounwind
+declare double @tanh(double) nounwind
+declare double @exp(double) nounwind
+declare double @log(double) nounwind
+declare double @log2(double) nounwind
+declare double @log10(double) nounwind
+declare double @pow(double, double) nounwind
+declare double @cbrt(double) nounwind
+declare double @remainder(double, double) nounwind
+declare double @csxx_round_f64(double, i32, i32)
+declare void @csxx_decimal_round(i64, i64, i32, i32, ptr)
+declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.cttz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.cttz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.ctpop.i32(i32) nounwind willreturn
+declare i64 @llvm.ctpop.i64(i64) nounwind willreturn
+"#;
+
+pub(super) const FREESTANDING_DECLARATIONS: &str = r#"
+%csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
+%csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
+%csxx.span = type { ptr, i32, i32, i64 }
+declare void @csxx_fail(ptr) noreturn
+declare void @csxx_env_exit(i32) noreturn
+declare i64 @csxx_env_info(i32)
+declare void @csxx_print(ptr, i32, i32)
+declare void @csxx_print_i64(i64, i32, i32)
+declare void @csxx_print_u64(i64, i32, i32)
+declare void @csxx_print_f64(double, i32, i32, i32)
+declare void @csxx_print_char(i32, i32, i32)
+declare void @csxx_print_decimal(i64, i64, i32, i32)
+declare i32 @csxx_equal(ptr, ptr)
+declare i32 @csxx_strlen(ptr)
+declare i32 @csxx_string_char(ptr, i32)
+declare i32 @csxx_char_op(i32, i32) nounwind willreturn
+declare i64 @csxx_timestamp()
+declare i64 @csxx_utc_now_ticks()
+declare i32 @csxx_local_offset_minutes(i64)
+declare void @csxx_decimal_op(i32, i64, i64, i64, i64, ptr)
+declare i32 @csxx_decimal_cmp(i64, i64, i64, i64) nounwind willreturn
+declare void @csxx_decimal_from_i64(i64, i32, ptr) nounwind willreturn
+declare i64 @csxx_decimal_to_i64(i64, i64, i32, i32)
+declare void @csxx_decimal_from_f64(double, i32, ptr)
+declare double @csxx_decimal_to_f64(i64, i64) nounwind willreturn
+declare i32 @csxx_byte_range(ptr nocapture readonly, ptr nocapture readonly, i32, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_xxh32(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_index(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_equal(ptr nocapture readonly, ptr nocapture readonly, i32, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn
+declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
+declare i32 @csxx_try_utf8(ptr, ptr, i32, i32, ptr, ptr)
+declare ptr @csxx_ffi_enter(ptr) nounwind
+declare void @csxx_ffi_leave(ptr) nounwind
+declare ptr @csxx_ffi_current() nounwind
+declare ptr @csxx_ffi_resolve(ptr, ptr, ptr)
+declare i64 @csxx_marshal_alloc(i64)
+declare void @csxx_marshal_free(i64)
+declare i64 @csxx_marshal_str_to_utf8(ptr)
+declare i64 @csxx_marshal_read(i64, i32, i32)
+declare void @csxx_marshal_write(i64, i32, i32, i64)
+declare i64 @csxx_marshal_str_to_utf16(ptr, i32)
+declare ptr @csxx_marshal_utf16_to_str(i64, i32, i32)
+declare void @csxx_free_cotaskmem(i64)
+declare void @csxx_free_bstr(i64)
+declare ptr @csxx_com_adopt(ptr)
+declare void @csxx_com_register_factory(i64, i64, i64)
+declare ptr @csxx_com_create(ptr, ptr, ptr)
+declare ptr @csxx_com_require_punk(ptr, ptr)
+declare ptr @csxx_com_arg_punk(ptr, ptr)
+declare ptr @csxx_com_qi(ptr, ptr, ptr)
+declare i32 @csxx_com_release_slot(ptr, i32)
+declare i64 @csxx_com_get_iunknown(ptr, ptr)
+declare ptr @csxx_com_wrap_iunknown(i64, ptr, ptr)
+declare i32 @csxx_com_raw_addref(i64)
+declare i32 @csxx_com_raw_release(i64)
+declare i64 @csxx_com_raw_qi(i64, ptr, ptr)
+declare ptr @csxx_native_mem_alloc(i64, i64, i32)
+declare ptr @csxx_native_mem_aligned_alloc(i64, i64)
+declare void @csxx_native_mem_free(ptr) nounwind
+declare void @csxx_native_mem_aligned_free(ptr) nounwind
+declare void @csxx_native_mem_clear(ptr, i64)
+declare void @csxx_native_mem_fill(ptr, i64, i8)
+declare void @csxx_native_mem_copy(ptr, ptr, i64)
+declare i64 @csxx_native_buf_alloc(i32, i32, i32, ptr)
+declare i32 @csxx_native_buf_is_disposed(i64, i64) nounwind
+declare i32 @csxx_native_buf_length(i64, i64)
+declare ptr @csxx_native_buf_slot(i64, i64, i32)
+declare ptr @csxx_native_buf_ptr(i64, i64)
+declare void @csxx_native_buf_clear(i64, i64)
+declare ptr @csxx_native_buf_view(i64, i64, i32, i32, ptr)
+declare i64 @csxx_native_buf_move(i64, i64)
+declare void @csxx_native_buf_dispose(i64, i64) nounwind
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
+declare { i8, i1 } @llvm.sadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.ssub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.smul.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.uadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.usub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.umul.with.overflow.i8(i8, i8)
+declare { i16, i1 } @llvm.sadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.ssub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.uadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.usub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.umul.with.overflow.i16(i16, i16)
+declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.usub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.umul.with.overflow.i32(i32, i32)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
+declare double @llvm.trunc.f64(double)
+declare i32 @llvm.fptosi.sat.i32.f64(double)
+declare i32 @llvm.fptoui.sat.i32.f64(double)
+declare i64 @llvm.fptosi.sat.i64.f64(double)
+declare i64 @llvm.fptoui.sat.i64.f64(double)
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.fabs.f64(double)
+declare float @llvm.fabs.f32(float)
+declare double @llvm.minimum.f64(double, double)
+declare float @llvm.minimum.f32(float, float)
+declare double @llvm.maximum.f64(double, double)
+declare float @llvm.maximum.f32(float, float)
+declare double @llvm.floor.f64(double)
+declare double @llvm.ceil.f64(double)
+declare double @llvm.copysign.f64(double, double)
+declare double @llvm.fma.f64(double, double, double)
+declare double @sin(double) nounwind
+declare double @cos(double) nounwind
+declare double @tan(double) nounwind
+declare double @asin(double) nounwind
+declare double @acos(double) nounwind
+declare double @atan(double) nounwind
+declare double @atan2(double, double) nounwind
+declare double @sinh(double) nounwind
+declare double @cosh(double) nounwind
+declare double @tanh(double) nounwind
+declare double @exp(double) nounwind
+declare double @log(double) nounwind
+declare double @log2(double) nounwind
+declare double @log10(double) nounwind
+declare double @pow(double, double) nounwind
+declare double @cbrt(double) nounwind
+declare double @remainder(double, double) nounwind
+declare double @csxx_round_f64(double, i32, i32)
+declare void @csxx_decimal_round(i64, i64, i32, i32, ptr)
+declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.cttz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.cttz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.ctpop.i32(i32) nounwind willreturn
+declare i64 @llvm.ctpop.i64(i64) nounwind willreturn
 "#;
 
 // Retain the original C ABI for byte, int and long. A negative code
@@ -899,6 +1126,16 @@ impl Emitter {
             Hash => self.hash_code(&args[0].ty, &values[0], false),
             Equal => self.equals(receiver_type.unwrap_or(&args[0].ty), &values[0], &values[1]),
             DefaultValue => "zeroinitializer".to_owned(),
+            ThrowValue => {
+                self.throw_operand(&values[0]);
+                let dead = self.label("throw.dead");
+                self.start(dead);
+                if *result == Type::Void {
+                    String::new()
+                } else {
+                    "zeroinitializer".to_owned()
+                }
+            }
             Require(exception) => {
                 let ExprKind::String(message) = &args[1].kind else {
                     unreachable!("Require expects a literal diagnostic")
@@ -910,15 +1147,116 @@ impl Emitter {
                 String::new()
             }
             Print { newline, stderr } => {
+                let nl = i32::from(newline);
+                let err = i32::from(stderr);
+                if self.freestanding {
+                    let Some(arg) = args.first() else {
+                        self.line(format_args!("call void @csxx_print(ptr null, i32 {nl}, i32 {err})"));
+                        return String::new();
+                    };
+                    let v = values[0].clone();
+                    match &arg.ty {
+                        Type::Null | Type::String => {
+                            self.line(format_args!(
+                                "call void @csxx_print(ptr {v}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::Bool => {
+                            let yes = self.literal("True");
+                            let no = self.literal("False");
+                            let s = self.value(format_args!("select i1 {v}, ptr {yes}, ptr {no}"));
+                            self.line(format_args!(
+                                "call void @csxx_print(ptr {s}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::Char => {
+                            let wide = self.value(format_args!("zext i16 {v} to i32"));
+                            self.line(format_args!(
+                                "call void @csxx_print_char(i32 {wide}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::Byte | Type::UShort | Type::UInt | Type::ULong => {
+                            let wide = self.numeric_cast(&arg.ty, &Type::ULong, v, false);
+                            self.line(format_args!(
+                                "call void @csxx_print_u64(i64 {wide}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::SByte | Type::Short | Type::Int | Type::Long => {
+                            let wide = self.numeric_cast(&arg.ty, &Type::Long, v, false);
+                            self.line(format_args!(
+                                "call void @csxx_print_i64(i64 {wide}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::Float | Type::Double => {
+                            let single = arg.ty == Type::Float;
+                            let wide = if single {
+                                self.value(format_args!("fpext float {v} to double"))
+                            } else {
+                                v
+                            };
+                            self.line(format_args!(
+                                "call void @csxx_print_f64(double {wide}, i32 {}, i32 {nl}, i32 {err})",
+                                i32::from(single)
+                            ));
+                        }
+                        Type::Decimal => {
+                            let (lo, hi) = self.decimal_parts(&v);
+                            self.line(format_args!(
+                                "call void @csxx_print_decimal(i64 {lo}, i64 {hi}, i32 {nl}, i32 {err})"
+                            ));
+                        }
+                        Type::Enum(def) => {
+                            let underlying = def.underlying();
+                            let scalar = ty(&underlying);
+                            let done_lbl = self.label("enum.printed");
+                            let other_lbl = self.label("enum.num");
+                            let mut members = def.members.iter().collect::<Vec<_>>();
+                            members.sort_by_key(|(_, val)| std::cmp::Reverse(*val as u64));
+                            members.dedup_by_key(|(_, val)| *val);
+                            let mut cases = String::new();
+                            let mut blocks = Vec::new();
+                            for (name, n) in members {
+                                let lbl = self.label("enum.case");
+                                let lit = self.literal(name);
+                                cases.push_str(&format!(" {scalar} {n}, label %{lbl}"));
+                                blocks.push((lbl, lit));
+                            }
+                            self.end(format_args!(
+                                "switch {scalar} {v}, label %{other_lbl} [{cases} ]"
+                            ));
+                            for (lbl, lit) in blocks {
+                                self.start(lbl);
+                                self.line(format_args!(
+                                    "call void @csxx_print(ptr {lit}, i32 {nl}, i32 {err})"
+                                ));
+                                self.jump(done_lbl);
+                            }
+                            self.start(other_lbl);
+                            if underlying.unsigned() {
+                                let wide = self.numeric_cast(&underlying, &Type::ULong, v, false);
+                                self.line(format_args!(
+                                    "call void @csxx_print_u64(i64 {wide}, i32 {nl}, i32 {err})"
+                                ));
+                            } else {
+                                let wide = self.numeric_cast(&underlying, &Type::Long, v, false);
+                                self.line(format_args!(
+                                    "call void @csxx_print_i64(i64 {wide}, i32 {nl}, i32 {err})"
+                                ));
+                            }
+                            self.jump(done_lbl);
+                            self.start(done_lbl);
+                        }
+                        _ => unreachable!("non-printable freestanding type"),
+                    }
+                    return String::new();
+                }
                 let text = if let Some(arg) = args.first() {
                     self.stringify(&arg.ty, values[0].clone())
                 } else {
                     "null".to_owned()
                 };
                 self.line(format_args!(
-                    "call void @csxx_print(ptr {text}, i32 {}, i32 {})",
-                    i32::from(newline),
-                    i32::from(stderr)
+                    "call void @csxx_print(ptr {text}, i32 {nl}, i32 {err})"
                 ));
                 String::new()
             }
@@ -1190,6 +1528,106 @@ impl Emitter {
                 ));
                 String::new()
             }
+            NativeMemAlloc => {
+                let zeroed = self.value(format_args!("zext i1 {} to i32", values[2]));
+                self.value(format_args!(
+                    "call ptr @csxx_native_mem_alloc(i64 {}, i64 {}, i32 {zeroed})",
+                    values[0], values[1]
+                ))
+            }
+            NativeMemAlignedAlloc => self.value(format_args!(
+                "call ptr @csxx_native_mem_aligned_alloc(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeMemFree => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_free(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            NativeMemAlignedFree => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_aligned_free(ptr {})",
+                    values[0]
+                ));
+                String::new()
+            }
+            NativeMemClear => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_clear(ptr {}, i64 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            NativeMemFill => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_fill(ptr {}, i64 {}, i8 {})",
+                    values[0], values[1], values[2]
+                ));
+                String::new()
+            }
+            NativeMemCopy => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_copy(ptr {}, ptr {}, i64 {})",
+                    values[0], values[1], values[2]
+                ));
+                String::new()
+            }
+            NativeBufAlloc => {
+                let stride = args[1].ty.span_width();
+                let zeroed = self.value(format_args!("zext i1 {} to i32", values[2]));
+                self.value(format_args!(
+                    "call i64 @csxx_native_buf_alloc(i32 {}, i32 {stride}, i32 {zeroed}, ptr {})",
+                    values[0], values[3]
+                ))
+            }
+            NativeBufIsDisposed => {
+                let flag = self.value(format_args!(
+                    "call i32 @csxx_native_buf_is_disposed(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
+            NativeBufLength => self.value(format_args!(
+                "call i32 @csxx_native_buf_length(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeBufClear => {
+                self.line(format_args!(
+                    "call void @csxx_native_buf_clear(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            NativeBufSpan => {
+                self.next += 1;
+                let count_slot = format!("%nbuf.cnt.{}", self.next);
+                self.stack_slots
+                    .push_str(&format!("  {count_slot} = alloca i32, align 4\n"));
+                let data = self.value(format_args!(
+                    "call ptr @csxx_native_buf_view(i64 {}, i64 {}, i32 {}, i32 {}, ptr {count_slot})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.checked_pointer(&data);
+                let count = self.value(format_args!("load i32, ptr {count_slot}, align 4"));
+                self.byte_view("null", &count, &data)
+            }
+            NativeBufPtr => self.value(format_args!(
+                "call ptr @csxx_native_buf_ptr(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeBufMove => self.value(format_args!(
+                "call i64 @csxx_native_buf_move(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeBufDispose => {
+                self.line(format_args!(
+                    "call void @csxx_native_buf_dispose(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
             DecodeUtf8 => self.value(format_args!(
                 "call ptr @csxx_decode_utf8(ptr {}, i32 {}, i32 {})",
                 values[0], values[1], values[2]
@@ -1301,6 +1739,130 @@ impl Emitter {
                 values[0], values[1]
             )),
             Timestamp => self.value("call i64 @csxx_timestamp()"),
+            Compare => {
+                let item_ty = &args[0].ty;
+                let a = &values[0];
+                let b = &values[1];
+                if *item_ty == Type::String {
+                    self.value(format_args!("call i32 @csxx_compare_ordinal(ptr {a}, ptr {b})"))
+                } else if *item_ty == Type::Decimal {
+                    let (alo, ahi) = self.decimal_parts(a);
+                    let (blo, bhi) = self.decimal_parts(b);
+                    self.value(format_args!(
+                        "call i32 @csxx_decimal_cmp(i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi})"
+                    ))
+                } else if item_ty.floating() {
+                    let ft = ty(item_ty);
+                    let nan_a = self.value(format_args!("fcmp uno {ft} {a}, 0.0"));
+                    let nan_b = self.value(format_args!("fcmp uno {ft} {b}, 0.0"));
+                    let both_nan = self.value(format_args!("and i1 {nan_a}, {nan_b}"));
+                    let gt = self.value(format_args!("fcmp ogt {ft} {a}, {b}"));
+                    let lt = self.value(format_args!("fcmp olt {ft} {a}, {b}"));
+                    let gti = self.value(format_args!("zext i1 {gt} to i32"));
+                    let lti = self.value(format_args!("zext i1 {lt} to i32"));
+                    let ord = self.value(format_args!("sub i32 {gti}, {lti}"));
+                    let only_b_nan = self.value(format_args!("select i1 {nan_b}, i32 1, i32 {ord}"));
+                    let only_a_nan =
+                        self.value(format_args!("select i1 {nan_a}, i32 -1, i32 {only_b_nan}"));
+                    self.value(format_args!("select i1 {both_nan}, i32 0, i32 {only_a_nan}"))
+                } else {
+                    let it = ty(item_ty);
+                    let (gt_p, lt_p) = if item_ty.unsigned() || matches!(item_ty, Type::Bool | Type::Char)
+                    {
+                        ("ugt", "ult")
+                    } else {
+                        ("sgt", "slt")
+                    };
+                    let gt = self.value(format_args!("icmp {gt_p} {it} {a}, {b}"));
+                    let lt = self.value(format_args!("icmp {lt_p} {it} {a}, {b}"));
+                    let gti = self.value(format_args!("zext i1 {gt} to i32"));
+                    let lti = self.value(format_args!("zext i1 {lt} to i32"));
+                    self.value(format_args!("sub i32 {gti}, {lti}"))
+                }
+            }
+            PathFull => {
+                let s = self.value(format_args!("call ptr @csxx_path_full(ptr {})", values[0]));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            PathTemp => {
+                let s = self.value("call ptr @csxx_path_temp()");
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            PathTempFile => {
+                let s = self.value("call ptr @csxx_path_temp_file()");
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            DirExists => {
+                let r = self.value(format_args!("call i32 @csxx_dir_exists(ptr {})", values[0]));
+                self.value(format_args!("icmp ne i32 {r}, 0"))
+            }
+            DirCreate => {
+                let s = self.value(format_args!("call ptr @csxx_dir_create(ptr {})", values[0]));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            DirDelete => {
+                let rec = self.value(format_args!("zext i1 {} to i32", values[1]));
+                self.line(format_args!(
+                    "call void @csxx_dir_delete(ptr {}, i32 {rec})",
+                    values[0]
+                ));
+                String::new()
+            }
+            DirList => {
+                let arr = self.value(format_args!(
+                    "call ptr @csxx_dir_list(ptr {}, i32 {})",
+                    values[0], values[1]
+                ));
+                self.checked_pointer(&arr);
+                self.gc.hold(result, &arr);
+                arr
+            }
+            FileDelete => {
+                self.line(format_args!("call void @csxx_file_delete(ptr {})", values[0]));
+                String::new()
+            }
+            FsMove => {
+                let ov = self.value(format_args!("zext i1 {} to i32", values[2]));
+                self.line(format_args!(
+                    "call void @csxx_fs_move(ptr {}, ptr {}, i32 {ov})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            FileCopy => {
+                let ov = self.value(format_args!("zext i1 {} to i32", values[2]));
+                self.line(format_args!(
+                    "call void @csxx_file_copy(ptr {}, ptr {}, i32 {ov})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            FileReadLines => {
+                let arr = self.value(format_args!(
+                    "call ptr @csxx_read_lines(ptr {})",
+                    values[0]
+                ));
+                self.checked_pointer(&arr);
+                self.gc.hold(result, &arr);
+                arr
+            }
+            FileWriteLines { append } => {
+                self.line(format_args!(
+                    "call void @csxx_write_lines(ptr {}, ptr {}, i32 {})",
+                    values[0],
+                    values[1],
+                    i32::from(append)
+                ));
+                String::new()
+            }
             RateClock => self.value("call i64 @csxx_rate_clock()"),
             UtcNowTicks => self.value("call i64 @csxx_utc_now_ticks()"),
             LocalOffsetMinutes => self.value(format_args!(
@@ -1742,6 +2304,454 @@ impl Emitter {
                 "call double @llvm.sqrt.f64(double {})",
                 values[0]
             )),
+            Math1(code) => {
+                if *result == Type::Decimal {
+                    let mode = match code {
+                        14 => 3, // Floor -> ToNegativeInfinity
+                        15 => 4, // Ceiling -> ToPositiveInfinity
+                        _ => 2,  // Truncate -> ToZero
+                    };
+                    let (lo, hi) = self.decimal_parts(&values[0]);
+                    let slot = self.decimal_slot();
+                    self.line(format_args!(
+                        "call void @csxx_decimal_round(i64 {lo}, i64 {hi}, i32 0, i32 {mode}, ptr {slot})"
+                    ));
+                    self.value(format_args!("load i128, ptr {slot}, align 8"))
+                } else {
+                    let callee = match code {
+                        0 => "@sin",
+                        1 => "@cos",
+                        2 => "@tan",
+                        3 => "@asin",
+                        4 => "@acos",
+                        5 => "@atan",
+                        6 => "@sinh",
+                        7 => "@cosh",
+                        8 => "@tanh",
+                        9 => "@exp",
+                        10 => "@log",
+                        11 => "@log2",
+                        12 => "@log10",
+                        13 => "@cbrt",
+                        14 => "@llvm.floor.f64",
+                        15 => "@llvm.ceil.f64",
+                        _ => "@llvm.trunc.f64",
+                    };
+                    self.value(format_args!("call double {callee}(double {})", values[0]))
+                }
+            }
+            Math2(code) => match code {
+                0 => self.value(format_args!(
+                    "call double @pow(double {}, double {})",
+                    values[0], values[1]
+                )),
+                1 => self.value(format_args!(
+                    "call double @atan2(double {}, double {})",
+                    values[0], values[1]
+                )),
+                2 => {
+                    let la = self.value(format_args!("call double @log(double {})", values[0]));
+                    let lb = self.value(format_args!("call double @log(double {})", values[1]));
+                    self.value(format_args!("fdiv double {la}, {lb}"))
+                }
+                3 => self.value(format_args!(
+                    "call double @llvm.copysign.f64(double {}, double {})",
+                    values[0], values[1]
+                )),
+                4 | 5 => {
+                    let ax = self.value(format_args!(
+                        "call double @llvm.fabs.f64(double {})",
+                        values[0]
+                    ));
+                    let ay = self.value(format_args!(
+                        "call double @llvm.fabs.f64(double {})",
+                        values[1]
+                    ));
+                    let any_nan =
+                        self.value(format_args!("fcmp uno double {}, {}", values[0], values[1]));
+                    let pred = if code == 4 { "ogt" } else { "olt" };
+                    let pick_x = self.value(format_args!("fcmp {pred} double {ax}, {ay}"));
+                    let tie = self.value(format_args!("fcmp oeq double {ax}, {ay}"));
+                    let tie_fn = if code == 4 {
+                        "@llvm.maximum.f64"
+                    } else {
+                        "@llvm.minimum.f64"
+                    };
+                    let tie_val = self.value(format_args!(
+                        "call double {tie_fn}(double {}, double {})",
+                        values[0], values[1]
+                    ));
+                    let non_tie = self.value(format_args!(
+                        "select i1 {pick_x}, double {}, double {}",
+                        values[0], values[1]
+                    ));
+                    let ordered = self.value(format_args!(
+                        "select i1 {tie}, double {tie_val}, double {non_tie}"
+                    ));
+                    let nan_val = self.value(format_args!(
+                        "fadd double {}, {}",
+                        values[0], values[1]
+                    ));
+                    self.value(format_args!(
+                        "select i1 {any_nan}, double {nan_val}, double {ordered}"
+                    ))
+                }
+                _ => self.value(format_args!(
+                    "call double @remainder(double {}, double {})",
+                    values[0], values[1]
+                )),
+            },
+            MathFma => self.value(format_args!(
+                "call double @llvm.fma.f64(double {}, double {}, double {})",
+                values[0], values[1], values[2]
+            )),
+            MathRound => {
+                if *result == Type::Decimal {
+                    let (lo, hi) = self.decimal_parts(&values[0]);
+                    let slot = self.decimal_slot();
+                    self.line(format_args!(
+                        "call void @csxx_decimal_round(i64 {lo}, i64 {hi}, i32 {}, i32 {}, ptr {slot})",
+                        values[1], values[2]
+                    ));
+                    if self.gc.recover {
+                        self.check_exception();
+                    }
+                    self.value(format_args!("load i128, ptr {slot}, align 8"))
+                } else {
+                    self.value(format_args!(
+                        "call double @csxx_round_f64(double {}, i32 {}, i32 {})",
+                        values[0], values[1], values[2]
+                    ))
+                }
+            }
+            MathSign => {
+                let v = &values[0];
+                let vt = &args[0].ty;
+                if *vt == Type::Decimal {
+                    let zero = "0";
+                    let gt = self.decimal_binary(">", v, zero);
+                    let lt = self.decimal_binary("<", v, zero);
+                    let pos = self.value(format_args!("select i1 {gt}, i32 1, i32 0"));
+                    self.value(format_args!("select i1 {lt}, i32 -1, i32 {pos}"))
+                } else if vt.floating() {
+                    let ft = ty(vt);
+                    let is_nan = self.value(format_args!("fcmp uno {ft} {v}, 0.0"));
+                    self.fault_if(
+                        &is_nan,
+                        "System.ArithmeticException",
+                        "Math.Sign does not accept NaN",
+                    );
+                    let gt = self.value(format_args!("fcmp ogt {ft} {v}, 0.0"));
+                    let lt = self.value(format_args!("fcmp olt {ft} {v}, 0.0"));
+                    let pos = self.value(format_args!("select i1 {gt}, i32 1, i32 0"));
+                    self.value(format_args!("select i1 {lt}, i32 -1, i32 {pos}"))
+                } else {
+                    let it = ty(vt);
+                    let gt = self.value(format_args!("icmp sgt {it} {v}, 0"));
+                    let lt = self.value(format_args!("icmp slt {it} {v}, 0"));
+                    let pos = self.value(format_args!("select i1 {gt}, i32 1, i32 0"));
+                    self.value(format_args!("select i1 {lt}, i32 -1, i32 {pos}"))
+                }
+            }
+            MathClamp => {
+                let val = &values[0];
+                let min_v = &values[1];
+                let max_v = &values[2];
+                if *result == Type::Decimal {
+                    let bad = self.decimal_binary(">", min_v, max_v);
+                    self.fault_if(&bad, "System.ArgumentException", "min cannot exceed max");
+                    let lt_min = self.decimal_binary("<", val, min_v);
+                    let gt_max = self.decimal_binary(">", val, max_v);
+                    let c1 = self.value(format_args!(
+                        "select i1 {lt_min}, i128 {min_v}, i128 {val}"
+                    ));
+                    self.value(format_args!(
+                        "select i1 {gt_max}, i128 {max_v}, i128 {c1}"
+                    ))
+                } else if result.floating() {
+                    let bad = self.value(format_args!("fcmp ogt {t} {min_v}, {max_v}"));
+                    self.fault_if(&bad, "System.ArgumentException", "min cannot exceed max");
+                    let width = if *result == Type::Float { 32 } else { 64 };
+                    let c1 = self.value(format_args!(
+                        "call {t} @llvm.maximum.f{width}({t} {val}, {t} {min_v})"
+                    ));
+                    self.value(format_args!(
+                        "call {t} @llvm.minimum.f{width}({t} {c1}, {t} {max_v})"
+                    ))
+                } else {
+                    let (gt_p, lt_p) = if result.unsigned() {
+                        ("ugt", "ult")
+                    } else {
+                        ("sgt", "slt")
+                    };
+                    let bad = self.value(format_args!("icmp {gt_p} {t} {min_v}, {max_v}"));
+                    self.fault_if(&bad, "System.ArgumentException", "min cannot exceed max");
+                    let lt_min = self.value(format_args!("icmp {lt_p} {t} {val}, {min_v}"));
+                    let gt_max = self.value(format_args!("icmp {gt_p} {t} {val}, {max_v}"));
+                    let c1 = self.value(format_args!(
+                        "select i1 {lt_min}, {t} {min_v}, {t} {val}"
+                    ));
+                    self.value(format_args!(
+                        "select i1 {gt_max}, {t} {max_v}, {t} {c1}"
+                    ))
+                }
+            }
+            BigMul128 => {
+                let ext = if result.unsigned() { "zext" } else { "sext" };
+                let a128 = self.value(format_args!("{ext} i64 {} to i128", values[0]));
+                let b128 = self.value(format_args!("{ext} i64 {} to i128", values[1]));
+                let prod = self.value(format_args!("mul i128 {a128}, {b128}"));
+                let low = self.value(format_args!("trunc i128 {prod} to i64"));
+                if self.shared_references {
+                    self.atomic_store(result, &low, &values[2]);
+                } else {
+                    self.line(format_args!("store i64 {low}, ptr {}", values[2]));
+                }
+                let shifted = self.value(format_args!("lshr i128 {prod}, 64"));
+                self.value(format_args!("trunc i128 {shifted} to i64"))
+            }
+            FloatPred(kind) => {
+                let v = &values[0];
+                let single = args[0].ty == Type::Float;
+                let (ft, it, width, exp_mask, mant_mask, pos_inf, neg_inf) = if single {
+                    (
+                        "float",
+                        "i32",
+                        32,
+                        0x7F80_0000_u64,
+                        0x007F_FFFF_u64,
+                        "0x7FF0000000000000",
+                        "0xFFF0000000000000",
+                    )
+                } else {
+                    (
+                        "double",
+                        "i64",
+                        64,
+                        0x7FF0_0000_0000_0000_u64,
+                        0x000F_FFFF_FFFF_FFFF_u64,
+                        "0x7FF0000000000000",
+                        "0xFFF0000000000000",
+                    )
+                };
+                match kind {
+                    0 => self.value(format_args!("fcmp uno {ft} {v}, 0.0")),
+                    1 => {
+                        let av = self.value(format_args!(
+                            "call {ft} @llvm.fabs.f{width}({ft} {v})"
+                        ));
+                        self.value(format_args!("fcmp oeq {ft} {av}, {pos_inf}"))
+                    }
+                    2 => self.value(format_args!("fcmp oeq {ft} {v}, {pos_inf}")),
+                    3 => self.value(format_args!("fcmp oeq {ft} {v}, {neg_inf}")),
+                    4 => {
+                        let av = self.value(format_args!(
+                            "call {ft} @llvm.fabs.f{width}({ft} {v})"
+                        ));
+                        self.value(format_args!("fcmp olt {ft} {av}, {pos_inf}"))
+                    }
+                    5 => {
+                        let bits = self.value(format_args!("bitcast {ft} {v} to {it}"));
+                        let exp = self.value(format_args!("and {it} {bits}, {exp_mask}"));
+                        let nz = self.value(format_args!("icmp ne {it} {exp}, 0"));
+                        let nmax = self.value(format_args!("icmp ne {it} {exp}, {exp_mask}"));
+                        self.value(format_args!("and i1 {nz}, {nmax}"))
+                    }
+                    _ => {
+                        let bits = self.value(format_args!("bitcast {ft} {v} to {it}"));
+                        let exp = self.value(format_args!("and {it} {bits}, {exp_mask}"));
+                        let mant = self.value(format_args!("and {it} {bits}, {mant_mask}"));
+                        let ez = self.value(format_args!("icmp eq {it} {exp}, 0"));
+                        let mnz = self.value(format_args!("icmp ne {it} {mant}, 0"));
+                        self.value(format_args!("and i1 {ez}, {mnz}"))
+                    }
+                }
+            }
+            BitCast => {
+                let src_ty = ty(&args[0].ty);
+                self.value(format_args!("bitcast {src_ty} {} to {t}", values[0]))
+            }
+            ThreadRandomU64 => self.value(format_args!("call i64 @csxx_random_u64()")),
+            BitOp { op: kind, wide } => {
+                let (it, suf) = if wide { ("i64", "i64") } else { ("i32", "i32") };
+                let raw = match kind {
+                    0 => self.value(format_args!(
+                        "call {it} @llvm.ctlz.{suf}({it} {}, i1 false)",
+                        values[0]
+                    )),
+                    1 => self.value(format_args!(
+                        "call {it} @llvm.cttz.{suf}({it} {}, i1 false)",
+                        values[0]
+                    )),
+                    _ => self.value(format_args!(
+                        "call {it} @llvm.ctpop.{suf}({it} {})",
+                        values[0]
+                    )),
+                };
+                if wide {
+                    self.value(format_args!("trunc i64 {raw} to i32"))
+                } else {
+                    raw
+                }
+            }
+            StringIsNullOrEmpty => {
+                let s = &values[0];
+                let is_null = self.value(format_args!("icmp eq ptr {s}, null"));
+                let chk_bb = self.label("str.nonnull");
+                let done_bb = self.label("str.empty.done");
+                let cur_bb = self.open.unwrap();
+                self.branch(&is_null, done_bb, chk_bb);
+                self.start(chk_bb);
+                let len = self.value(format_args!("call i32 @csxx_strlen(ptr {s})"));
+                let is_zero = self.value(format_args!("icmp eq i32 {len}, 0"));
+                let chk_end = self.open.unwrap();
+                self.jump(done_bb);
+                self.start(done_bb);
+                self.value(format_args!(
+                    "phi i1 [ true, %{cur_bb} ], [ {is_zero}, %{chk_end} ]"
+                ))
+            }
+            StringIsNullOrWhiteSpace => {
+                let r = self.value(format_args!(
+                    "call i32 @csxx_is_null_or_ws(ptr {})",
+                    values[0]
+                ));
+                self.value(format_args!("icmp ne i32 {r}, 0"))
+            }
+            StringCase { upper } => {
+                self.check_length(&values[0], &Type::String);
+                let s = self.value(format_args!(
+                    "call ptr @csxx_string_case(ptr {}, i32 {})",
+                    values[0],
+                    i32::from(upper)
+                ));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringTrimEx { mode } => {
+                self.check_length(&values[0], &Type::String);
+                let s = if values.len() == 2 && args[1].ty != Type::Char {
+                    self.value(format_args!(
+                        "call ptr @csxx_trim_chars(ptr {}, i32 {}, ptr {})",
+                        values[0],
+                        i32::from(mode),
+                        values[1]
+                    ))
+                } else {
+                    let (has_c, ch) = if let Some(c) = values.get(1) {
+                        (1, self.value(format_args!("zext i16 {c} to i32")))
+                    } else {
+                        (0, "0".to_owned())
+                    };
+                    self.value(format_args!(
+                        "call ptr @csxx_trim_ex(ptr {}, i32 {}, i32 {has_c}, i32 {ch})",
+                        values[0],
+                        i32::from(mode)
+                    ))
+                };
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringPad { right } => {
+                self.check_length(&values[0], &Type::String);
+                let ch = self.value(format_args!("zext i16 {} to i32", values[2]));
+                let s = self.value(format_args!(
+                    "call ptr @csxx_string_pad(ptr {}, i32 {}, i32 {ch}, i32 {})",
+                    values[0],
+                    values[1],
+                    i32::from(right)
+                ));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringRepeatChar => {
+                let ch = self.value(format_args!("zext i16 {} to i32", values[0]));
+                let s = self.value(format_args!(
+                    "call ptr @csxx_string_repeat_char(i32 {ch}, i32 {})",
+                    values[1]
+                ));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringFromCharSlice => {
+                let s = self.value(format_args!(
+                    "call ptr @csxx_chars_slice_string(ptr {}, i32 {}, i32 {}, i32 1)",
+                    values[0], values[1], values[2]
+                ));
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringSearchEx { op: search_op } => {
+                if search_op < 5 {
+                    self.check_length(&values[0], &Type::String);
+                }
+                let r = self.value(format_args!(
+                    "call i32 @csxx_string_search_ex(ptr {}, ptr {}, i32 {}, i32 {}, i32 {}, i32 {})",
+                    values[0],
+                    values[1],
+                    values[2],
+                    values[3],
+                    values[4],
+                    i32::from(search_op)
+                ));
+                if *result == Type::Bool {
+                    self.value(format_args!("icmp ne i32 {r}, 0"))
+                } else {
+                    r
+                }
+            }
+            StringEdit { op: edit_op } => {
+                self.check_length(&values[0], &Type::String);
+                let s = match edit_op {
+                    0 => self.value(format_args!(
+                        "call ptr @csxx_string_edit(ptr {}, i32 {}, i32 0, ptr {}, i32 0)",
+                        values[0], values[1], values[2]
+                    )),
+                    1 => {
+                        let count = if let Some(c) = values.get(2) {
+                            let neg = self.value(format_args!("icmp slt i32 {c}, 0"));
+                            self.fault_if(
+                                &neg,
+                                "System.ArgumentOutOfRangeException",
+                                "remove count cannot be negative",
+                            );
+                            c.as_str()
+                        } else {
+                            "-1"
+                        };
+                        self.value(format_args!(
+                            "call ptr @csxx_string_edit(ptr {}, i32 {}, i32 {count}, ptr null, i32 1)",
+                            values[0], values[1]
+                        ))
+                    }
+                    _ => {
+                        let c1 = self.value(format_args!("zext i16 {} to i32", values[1]));
+                        let c2 = self.value(format_args!("zext i16 {} to i32", values[2]));
+                        self.value(format_args!(
+                            "call ptr @csxx_string_edit(ptr {}, i32 {c1}, i32 {c2}, ptr null, i32 2)",
+                            values[0]
+                        ))
+                    }
+                };
+                self.checked_pointer(&s);
+                self.gc.hold(result, &s);
+                s
+            }
+            StringSplitEx => {
+                self.check_length(&values[0], &Type::String);
+                let arr = self.value(format_args!(
+                    "call ptr @csxx_split_ex(ptr {}, ptr {}, i32 {}, i32 {})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.checked_pointer(&arr);
+                self.gc.hold(result, &arr);
+                arr
+            }
             Abs | Min | Max if *result == Type::Decimal => {
                 if matches!(op, Abs) {
                     self.value(format_args!(
@@ -1803,6 +2813,21 @@ impl Emitter {
                     values[0], values[1]
                 ))
             }
+            MarshalStrToUtf16 { .. }
+            | MarshalUtf16ToStr { .. }
+            | MarshalFreeCoTaskMem
+            | MarshalFreeBstr
+            | InvalidCast
+            | ComCreate { .. }
+            | ComQueryInterface { .. }
+            | ComCall(_)
+            | ComRelease { .. }
+            | ComGetIUnknown
+            | ComWrapIUnknown { .. }
+            | ComRawAddRef
+            | ComRawRelease
+            | ComRawQueryInterface
+            | ComRegisterFactory => self.com_builtin(op, result, args, &values),
         };
         if self.gc.recover
             && matches!(
@@ -1846,6 +2871,23 @@ impl Emitter {
                     | MarshalWrite { .. }
                     | MarshalCopyToPtr
                     | MarshalCopyFromPtr
+                    | NativeMemAlloc
+                    | NativeMemAlignedAlloc
+                    | NativeMemClear
+                    | NativeMemFill
+                    | NativeMemCopy
+                    | NativeBufAlloc
+                    | NativeBufLength
+                    | NativeBufClear
+                    | NativeBufPtr
+                    | NativeBufMove
+                    | MathRound
+                    | StringSearchEx { .. }
+                    | DirDelete
+                    | FileDelete
+                    | FsMove
+                    | FileCopy
+                    | FileWriteLines { .. }
             )
         {
             self.check_exception();

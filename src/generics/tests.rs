@@ -6,7 +6,11 @@ fn expand_source(source: &str) -> Result<File> {
     let mut file = parser::parse(Path::new("Generic.csxx"), source)?;
     let files = std::slice::from_mut(&mut file);
     let mut expansion = expand(files)?;
-    expansion.bind(files, sema::Mode::Validation)?;
+    expansion.bind(
+        files,
+        sema::Mode::Validation,
+        crate::ast::MemoryProfile::Managed,
+    )?;
     expansion.validate(files.to_vec())?;
     Ok(file)
 }

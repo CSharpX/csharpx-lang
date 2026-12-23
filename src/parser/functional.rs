@@ -6,6 +6,7 @@ use anyhow::ensure;
 fn make(loc: &Loc, kind: ExprKind) -> Expr {
     Expr {
         loc: loc.clone(),
+        label: None,
         qualifier: None,
         kind,
     }
@@ -37,6 +38,7 @@ impl Reader<'_> {
             is_async: false,
             dispatch: Dispatch::Normal,
             base_args: None,
+            this_init: false,
             loc: loc.clone(),
             name: "Invoke".into(),
             instance: true,
@@ -47,6 +49,9 @@ impl Reader<'_> {
             rules: vec![],
             ret: self.ty(self.field(node, "type")?, true)?,
             params: self.parameters(self.field(node, "parameters")?)?,
+            param_defaults: vec![],
+            param_in: vec![],
+            is_params: false,
             body: Stmt {
                 loc: loc.clone(),
                 kind: StmtKind::Empty,
@@ -62,6 +67,7 @@ impl Reader<'_> {
         Ok(Class {
             delegate: true,
             record: false,
+            com_import: None,
             loc,
             name: self.ident(id)?,
             rules: self.parameter_rules(node, &type_params)?,

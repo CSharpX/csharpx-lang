@@ -34,6 +34,8 @@ pub(super) fn element(ty: &Type) -> Option<Type> {
                 n.as_str(),
                 stdlib::LIST
                     | stdlib::HASH_SET
+                    | stdlib::GENERIC_QUEUE
+                    | stdlib::STACK
                     | stdlib::ORDERED
                     | stdlib::SEQUENCE
                     | stdlib::ITERATOR
@@ -133,12 +135,39 @@ pub(super) fn unresolved(ty: &Type, params: &[String], map: &HashMap<String, Typ
 #[derive(Clone)]
 pub(super) struct Signature {
     pub params: Vec<Type>,
+    pub param_names: Vec<String>,
+    pub has_default: Vec<bool>,
+    pub in_flags: Vec<bool>,
+    pub is_params: bool,
+    pub expanded: bool,
     pub result: Type,
     pub generics: Vec<String>,
     pub rules: Vec<ParameterRule>,
     pub instance: bool,
     pub depth: usize,
     pub access: Access,
+}
+
+impl Signature {
+    pub fn formal(&self, p: usize) -> &Type {
+        if self.expanded
+            && p + 1 == self.params.len()
+            && let Type::Array(item) = &self.params[p]
+        {
+            return item;
+        }
+        &self.params[p]
+    }
+
+    pub fn value_formal(&self, p: usize) -> &Type {
+        let f = self.formal(p);
+        if self.in_flags.get(p) == Some(&true)
+            && let Type::ByRef(inner, false) = f
+        {
+            return inner;
+        }
+        f
+    }
 }
 
 #[derive(Default)]
@@ -196,11 +225,17 @@ impl Catalog {
             for s in &f.structs {
                 let mut methods: HashMap<_, Vec<_>> = HashMap::new();
                 for member in s.record_members() {
+                    let (params, param_names): (Vec<_>, Vec<_>) = member.params.into_iter().unzip();
                     methods
                         .entry(member.name.to_owned())
                         .or_default()
                         .push(Signature {
-                            params: member.params.into_iter().map(|(ty, _)| ty).collect(),
+                            params,
+                            param_names,
+                            has_default: vec![],
+                            in_flags: vec![],
+                            is_params: false,
+                            expanded: false,
                             result: member.result,
                             generics: vec![],
                             rules: vec![],
@@ -218,14 +253,24 @@ impl Catalog {
                             s.type_params.iter().cloned().map(Type::Struct).collect(),
                         )
                     };
-                    for (name, params, result) in [
-                        ("<ctor>", vec![], Type::Void),
-                        ("Equals", vec![self_ty], Type::Bool),
-                        ("GetHashCode", vec![], Type::Int),
-                        ("ToString", vec![], Type::String),
+                    for (name, params, param_names, result) in [
+                        ("<ctor>", vec![], vec![], Type::Void),
+                        (
+                            "Equals",
+                            vec![self_ty],
+                            vec!["other".to_owned()],
+                            Type::Bool,
+                        ),
+                        ("GetHashCode", vec![], vec![], Type::Int),
+                        ("ToString", vec![], vec![], Type::String),
                     ] {
                         methods.entry(name.to_owned()).or_default().push(Signature {
                             params,
+                            param_names,
+                            has_default: vec![],
+                            in_flags: vec![],
+                            is_params: false,
+                            expanded: false,
                             result,
                             generics: vec![],
                             rules: vec![],
@@ -259,21 +304,37 @@ impl Catalog {
                     immutable_fields: c
                         .fields
                         .iter()
+                        .filter(|f| !f.is_static)
                         .all(|f| matches!(f.setter, Setter::Constructor | Setter::Init)),
                     constructor: c.constructible(&required),
                     params: c.type_params.clone(),
                     delegate: c.delegate,
                     bases: c.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
                     interface: c.interface,
-                    stored_fields: c.fields.iter().map(|f| f.ty.clone()).collect(),
+                    stored_fields: c
+                        .fields
+                        .iter()
+                        .filter(|f| !f.is_static)
+                        .map(|f| f.ty.clone())
+                        .collect(),
                     fields: c
                         .fields
                         .iter()
+                        .filter(|f| !f.is_static)
+                        .map(|f| (f.name.clone(), f.ty.clone()))
+                        .collect(),
+                    static_properties: c
+                        .fields
+                        .iter()
+                        .filter(|f| f.is_static)
                         .map(|f| (f.name.clone(), f.ty.clone()))
                         .collect(),
                     ..Shape::default()
                 };
                 for m in &c.methods {
+                    if m.name == "#init" || m.name == "#cctor" {
+                        continue;
+                    }
                     if let Some(id) = m.computed_property() {
                         if m.instance {
                             shape.fields.insert(id.to_owned(), m.ret.clone());
@@ -296,6 +357,19 @@ impl Catalog {
                         .or_default()
                         .push(Signature {
                             params: m.params.iter().map(|p| p.1.clone()).collect(),
+                            param_names: (0..m.params.len())
+                                .map(|idx| {
+                                    crate::sema::effective_param_name(m, idx)
+                                        .unwrap_or("")
+                                        .to_owned()
+                                })
+                                .collect(),
+                            has_default: (0..m.params.len())
+                                .map(|idx| m.param_default(idx).is_some())
+                                .collect(),
+                            in_flags: m.param_in.clone(),
+                            is_params: m.is_params,
+                            expanded: false,
                             result: m.ret.clone(),
                             generics: m.type_params.clone(),
                             rules: m.rules.clone(),

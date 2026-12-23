@@ -22,6 +22,10 @@ pub(super) fn source(at: &Loc, value: Expr, ty: &Type, item: &Type) -> Result<Ex
         "FromList"
     } else if matches!(parts(ty), Some((stdlib::HASH_SET, _))) {
         "FromSet"
+    } else if matches!(parts(ty), Some((stdlib::GENERIC_QUEUE, _))) {
+        "FromQueue"
+    } else if matches!(parts(ty), Some((stdlib::STACK, _))) {
+        "FromStack"
     } else {
         bail!(
             "{at}: error CSXX2026: expected a vector, List<T>, HashSet<T> or IEnumerable<T> source"
@@ -104,8 +108,13 @@ pub(super) fn extension(ty: &Type, method: &str) -> bool {
     if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
         return false;
     }
-    if matches!(parts(ty), Some((stdlib::LIST | stdlib::HASH_SET, _)))
-        && matches!(method, "ToArray" | "Contains")
+    if matches!(
+        parts(ty),
+        Some((
+            stdlib::LIST | stdlib::HASH_SET | stdlib::GENERIC_QUEUE | stdlib::STACK,
+            _
+        ))
+    ) && matches!(method, "ToArray" | "Contains")
     {
         return false;
     }
@@ -231,8 +240,31 @@ impl Context<'_> {
                 explicit.len() <= 1,
                 "{at}: error CSXX2026: {method} takes at most one type argument"
             );
-            let actual = self.expr(&mut args[0], explicit.first())?;
-            self.expr(&mut args[1], Some(&Type::Int))?;
+            let first_name = if method == "Range" {
+                "start"
+            } else {
+                "element"
+            };
+            let second_is_first = matches!(
+                (args[0].label.as_deref(), args[1].label.as_deref()),
+                (Some("count"), Some(n)) if n == first_name || (method == "Repeat" && n == "value")
+            );
+            let first_idx = if second_is_first { 1 } else { 0 };
+            if method == "Repeat" && args[first_idx].label.as_deref() == Some("element") {
+                args[first_idx].label = Some("value".into());
+            }
+            let l0 = args[0].label.take();
+            let l1 = args[1].label.take();
+            let actual = if first_idx == 0 {
+                let a = self.expr(&mut args[0], explicit.first())?;
+                self.expr(&mut args[1], Some(&Type::Int))?;
+                a
+            } else {
+                self.expr(&mut args[0], Some(&Type::Int))?;
+                self.expr(&mut args[1], explicit.first())?
+            };
+            args[0].label = l0;
+            args[1].label = l1;
             let (params, item) = if method == "Range" {
                 ensure!(
                     explicit.is_empty(),
@@ -308,7 +340,7 @@ impl Context<'_> {
         match &selector.kind {
             E::Lambda(lambda) => Some(lambda.params.len()),
             E::Group(inner) => self.arity(inner),
-            E::Cast(ty, _) => self.catalog.signature(ty).map(|s| s.0.len()),
+            E::Cast(ty, _) | E::As(_, ty) => self.catalog.signature(ty).map(|s| s.0.len()),
             E::Name(id) if self.vars.contains_key(id) => {
                 let ty = self.vars.get(id)?.ty.as_ref()?;
                 self.catalog.signature(ty).map(|s| s.0.len())

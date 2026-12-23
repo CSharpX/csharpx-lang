@@ -123,8 +123,25 @@ In addition to static `[DllImport("__Internal")]` links, CSharpX supports full C
 - **Target-aware struct-by-value & `ref`/`out` ABI**: Sequential unmanaged `struct` values can be passed and returned directly by value or by `ref`/`out`/`T*`, matching platform C calling conventions across AAPCS64 (including Homogeneous Floating-Point Aggregates), System V x86-64, Win64, and 32-bit WebAssembly.
 - **Dynamic library resolution**: `[DllImport("sqlite3", EntryPoint = "sqlite3_libversion")]` (and `NativeLibrary.Load`, `TryLoad`, `GetExport`, `Free`) resolves `.dylib`, `.so`, and `.dll` shared libraries lazily via `dlopen`/`dlsym` or `LoadLibraryW`/`GetProcAddress` (or static WebAssembly module imports on `wasm32`), raising catchable `DllNotFoundException` and `EntryPointNotFoundException` on failure.
 - **Reverse C-to-CSharpX callbacks**: Static methods marked `[UnmanagedCallersOnly]` (with optional `EntryPoint = "symbol"`) can be passed to C as native function pointers via `&ClassName.Method` or `Marshal.GetFunctionPointer<T>(&ClassName.Method)`, automatically bridging GC root frames across re-entrant native calls.
-- **`System.Runtime.InteropServices.Marshal`**: Provides `AllocHGlobal`, `FreeHGlobal`, `StringToCoTaskMemUTF8`, `PtrToStringUTF8`, `ReadByte`/`ReadInt32`/`ReadInt64`/`ReadIntPtr`, `Write*`, `Copy`, `SizeOf<T>()`, `StructureToPtr<T>`, and `PtrToStructure<T>`.
+- **`System.Runtime.InteropServices.Marshal`**: Provides `AllocHGlobal`, `FreeHGlobal`, `StringToCoTaskMemUTF8`, `PtrToStringUTF8`, `StringToCoTaskMemUni`, `PtrToStringUni`, `FreeCoTaskMem`, `StringToBSTR`, `PtrToStringBSTR`, `FreeBSTR`, `ReadByte`/`ReadInt16`/`ReadInt32`/`ReadInt64`/`ReadIntPtr`, `Write*`, `Copy`, `SizeOf<T>()`, `StructureToPtr<T>`, and `PtrToStructure<T>`.
+
+## Native AOT Windows COM Interop (`[ComImport]` and `new IComInterface()`)
+
+CSharpX compiles classic Windows COM vtable contracts directly to zero-reflection LLVM indirect vtable calls and lightweight Runtime Callable Wrappers (RCWs) across `Managed`, `Hybrid`, and `Freestanding (--no-gc)` memory profiles:
+
+- **Contracts and `new IComInterface()` CoClass activation**:
+  - Decorate COM interfaces with `[ComImport]`, `[Guid("...")]`, optional `[InterfaceType(ComInterfaceType.InterfaceIsIUnknown | InterfaceIsDual | InterfaceIsIInspectable)]` (vtable slot offsets `3`, `7`, and `6` respectively; pure `InterfaceIsIDispatch` late binding is rejected with `CSXX2032`), and optional `[CoClass(typeof(MyCoClass))]`.
+  - Decorate the backing CoClass with `[ComImport]` and `[Guid("...")]`. Both **`new IMyComInterface()`** (including target-typed `new()`) and `new MyCoClass()` lower directly to `CoCreateInstance` (initializing STA/MTA via `CoInitializeEx` on Windows, or dispatching through `Marshal.RegisterComFactory(clsid, fnPtr)` for cross-platform and in-process native COM factories).
+- **`QueryInterface` casts and `as`**:
+  - `(IOtherCom)comObj` calls `IUnknown::QueryInterface` with `IOtherCom`'s static 16-byte IID, throwing `InvalidCastException` on `E_NOINTERFACE` (`0x80004002`) or `COMException` on other failure `HRESULT`s.
+  - `comObj as IOtherCom` returns `null` when `comObj == null` or `QueryInterface` fails, and wraps the new interface pointer in a dedicated RCW otherwise.
+- **ABI signatures, `[PreserveSig]`, and marshaling**:
+  - By default, CSharpX appends a trailing `[out, retval]` pointer when the C# return type is non-`void`, checks the returned `int32_t` `HRESULT`, and raises `COMException(message, hr)` (`ex.HResult` / `ex.ErrorCode`) when `hr < 0`. Add `[PreserveSig]` to pass the raw return value through without `HRESULT` translation.
+  - `[MarshalAs(UnmanagedType.LPWStr | BStr | LPStr | LPUTF8Str | Bool | VariantBool | Interface | IUnknown)]` (on parameters and `[return: MarshalAs(...)]`) marshals UTF-16 `CoTaskMem` strings, length-prefixed `BSTR`s, UTF-8 strings, 32-bit `BOOL`s, 16-bit `VARIANT_BOOL` (`-1` / `0`), and `out IChildCom` interface pointers automatically.
+- **Deterministic lifetime and `Marshal` COM helpers**:
+  - Every `[ComImport]` RCW implicitly implements `IDisposable`, so `using var link = new IShellLinkW();` deterministically releases its owned COM reference at scope exit. Accessing a released RCW deterministically throws `COMException` (`0x80131527`, `COR_E_INVALIDCOMOBJECT`).
+  - `Marshal` also provides `IsComObject`, `ReleaseComObject`, `FinalReleaseComObject`, `GetIUnknownForObject`, `GetObjectForIUnknown<T>`, `AddRef`, `Release`, and `QueryInterface`.
 
 ## Scope and verification
 
-Run `cargo test --locked --test native_abi --test ffi2` in a source checkout to verify C header generation, host struct layout probes, dynamic `dlopen` loading, struct-by-value coercion, and re-entrant C callbacks under `CSXX_GC_STRESS=1`.
+Run `cargo test --locked --test native_abi --test ffi2 --test com_interop` in a source checkout to verify C header generation, host struct layout probes, dynamic `dlopen` loading, struct-by-value coercion, re-entrant C callbacks, and Native AOT COM Interop under both `CSXX_GC_STRESS=1` and `Freestanding (--no-gc)`.

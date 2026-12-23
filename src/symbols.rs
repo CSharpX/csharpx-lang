@@ -165,26 +165,41 @@ pub fn print(project: &Project) -> Result<()> {
                 if owner.is_none() && !class.name.is_empty() && !is_top_class {
                     entries.push(item);
                 }
+                let field_owner = if is_top_class {
+                    ""
+                } else {
+                    owner.as_deref().unwrap_or(&class.name)
+                };
                 for field in &class.fields {
                     let kind = if field.property { "property" } else { "field" };
-                    let mut item = symbol(&field.name, kind, &class.name, &field.loc);
+                    let mut item = symbol(&field.name, kind, field_owner, &field.loc);
                     item["type"] = Value::String(field.ty.to_string());
-                    item["instance"] = Value::Bool(true);
+                    item["instance"] = Value::Bool(!field.is_static);
+                    if field.is_const {
+                        item["const"] = Value::Bool(true);
+                    }
                     if field.required {
                         item["required"] = Value::Bool(true);
                     }
                     item["public"] = Value::Bool(field.access.visible());
                     item["access"] = json!(format!("{:?}", field.access).to_ascii_lowercase());
-                    item["setter"] = json!(match field.setter {
-                        crate::ast::Setter::Constructor => "constructor",
-                        crate::ast::Setter::Init => "init",
-                        crate::ast::Setter::Private => "private",
-                        crate::ast::Setter::Protected => "protected",
-                        crate::ast::Setter::Public => "public",
+                    item["setter"] = json!(if field.is_const {
+                        "readonly"
+                    } else {
+                        match field.setter {
+                            crate::ast::Setter::Constructor => "constructor",
+                            crate::ast::Setter::Init => "init",
+                            crate::ast::Setter::Private => "private",
+                            crate::ast::Setter::Protected => "protected",
+                            crate::ast::Setter::Public => "public",
+                        }
                     });
                     entries.push(item);
                 }
                 for method in class.methods {
+                    if matches!(method.name.as_str(), "#init" | "#cctor") {
+                        continue;
+                    }
                     // Positional struct constructors are already listed with
                     // the source declaration, before user-defined overloads.
                     if owner.is_some() && method.name == "<ctor>" && method.base_args.is_none() {
@@ -218,6 +233,11 @@ pub fn print(project: &Project) -> Result<()> {
                     item["type"] = Value::String(method.ret.to_string());
                     item["public"] = Value::Bool(method.access.visible());
                     item["typeParams"] = json!(method.type_params);
+                    let param_len = method.params.len();
+                    let is_params = method.is_params;
+                    let param_in = method.param_in.clone();
+                    let has_defaults: Vec<bool> =
+                        method.param_defaults.iter().map(Option::is_some).collect();
                     item["params"] = Value::Array(
                         method
                             .params
@@ -227,13 +247,31 @@ pub fn print(project: &Project) -> Result<()> {
                                 // Deconstruct uses private output names internally.
                                 // Show the original positional property names.
                                 let name = if class.record && method.name == "Deconstruct" {
-                                    &class.fields[index].name
+                                    class
+                                        .fields
+                                        .iter()
+                                        .filter(|f| !f.is_static)
+                                        .nth(index)
+                                        .map_or(name.as_str(), |f| f.name.as_str())
                                 } else if name == "#other" {
                                     "other"
                                 } else {
                                     &name
                                 };
-                                json!({"name":name, "type":ty.to_string()})
+                                let ty_str = if param_in.get(index).copied().unwrap_or(false)
+                                    && let crate::ast::Type::ByRef(inner, false) = &ty
+                                {
+                                    format!("in {inner}")
+                                } else if is_params && index + 1 == param_len {
+                                    format!("params {ty}")
+                                } else {
+                                    ty.to_string()
+                                };
+                                let mut obj = json!({"name":name, "type":ty_str});
+                                if has_defaults.get(index).copied().unwrap_or(false) {
+                                    obj["optional"] = Value::Bool(true);
+                                }
+                                obj
                             })
                             .collect(),
                     );

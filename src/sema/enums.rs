@@ -346,6 +346,13 @@ impl Checker<'_> {
                 kind: E::Builtin(Builtin::ScalarText, vec![receiver]),
             }),
             ("HasFlag", [arg]) => {
+                if let Some(lbl) = arg.label.as_deref() {
+                    ensure!(
+                        matches!(lbl, "flag" | "mask"),
+                        "{}: error CSXX2008: 'Enum.HasFlag' has no parameter named '{lbl}'",
+                        arg.loc
+                    );
+                }
                 let mask = self.value_as(arg, receiver.ty.clone())?;
                 Ok(Expr {
                     ty: Bool,

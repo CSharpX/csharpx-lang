@@ -77,7 +77,7 @@ impl Emitter {
         )
     }
 
-    fn byte_view(&mut self, owner: &str, count: &str, data: &str) -> String {
+    pub(super) fn byte_view(&mut self, owner: &str, count: &str, data: &str) -> String {
         let bits = self.value(format_args!("ptrtoint ptr {data} to i64"));
         let view = self.value(format_args!(
             "insertvalue %csxx.span zeroinitializer, ptr {owner}, 0"

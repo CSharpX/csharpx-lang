@@ -80,12 +80,23 @@ pub(crate) struct Expansion {
     pending: VecDeque<(usize, Vec<Type>, String)>,
 }
 
-pub fn check(mut files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> {
+#[allow(dead_code)]
+pub fn check(files: Vec<File>, mode: sema::Mode) -> Result<crate::hir::Program> {
+    check_with_profile(files, mode, crate::ast::MemoryProfile::Managed)
+}
+
+pub fn check_with_profile(
+    mut files: Vec<File>,
+    mode: sema::Mode,
+    memory_profile: crate::ast::MemoryProfile,
+) -> Result<crate::hir::Program> {
     let mut expansion = crate::cache::measured("generics", || expand(&mut files))?;
     if expansion.templates.is_empty() {
-        return crate::cache::measured("check", || sema::check(files, mode, &expansion));
+        return crate::cache::measured("check", || {
+            sema::check_with_profile(files, mode, &expansion, memory_profile)
+        });
     }
-    let program = expansion.bind(&mut files, mode)?;
+    let program = expansion.bind(&mut files, mode, memory_profile)?;
     expansion.validate(files)?;
     Ok(program)
 }
@@ -111,11 +122,13 @@ fn expand(files: &mut [File]) -> Result<Expansion> {
             global.stmt(stmt)?;
         }
         for class in &mut file.classes {
-            Rewrite::new(&mut expansion, &class.name, &[], &[]).members(
-                &mut class.interfaces,
-                &mut class.fields,
-                &mut class.methods,
-            )?;
+            let mut rw = Rewrite::new(&mut expansion, &class.name, &[], &[]);
+            if let Some(com) = &mut class.com_import
+                && let Some(cc) = &mut com.coclass
+            {
+                rw.ty(&class.loc, cc)?;
+            }
+            rw.members(&mut class.interfaces, &mut class.fields, &mut class.methods)?;
         }
     }
     expansion.emit(files)?;
@@ -140,6 +153,46 @@ impl Expansion {
             .ok()?;
         instances.sort_unstable();
         postcard::to_allocvec(&(&self.templates, instances)).ok()
+    }
+
+    pub(crate) fn static_class_exists(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Class(name) | Type::Struct(name) if self.static_classes.contains(name))
+    }
+
+    pub(crate) fn has_open_member(&self, owner: &str, member: &str) -> bool {
+        let getter = crate::ast::getter_name(member);
+        if self.methods(owner, member).next().is_some()
+            || self.methods(owner, &getter).next().is_some()
+        {
+            return true;
+        }
+        if let Some(&id) = self.type_templates.get(owner) {
+            match &self.templates[id].declaration {
+                Declaration::Class(c) => {
+                    return c.fields.iter().any(|f| f.name == member)
+                        || c.methods
+                            .iter()
+                            .any(|m| m.name == member || m.name == getter);
+                }
+                Declaration::Struct(s) => {
+                    if s.fields.iter().any(|(_, _, f)| f == member)
+                        || s.record_members().iter().any(|m| m.name == member)
+                    {
+                        return true;
+                    }
+                    if let Some(&peer) = self.record_peers.get(&id)
+                        && let Declaration::Class(c) = &self.templates[peer].declaration
+                    {
+                        return c.fields.iter().any(|f| f.name == member)
+                            || c.methods
+                                .iter()
+                                .any(|m| m.name == member || m.name == getter);
+                    }
+                }
+                Declaration::Method { .. } => {}
+            }
+        }
+        false
     }
 
     fn shadows(&self, loc: &Loc, class: &str, name: &str) -> Result<bool> {
@@ -212,7 +265,7 @@ impl Expansion {
                     continue;
                 };
                 if !cur.record
-                    || cur.fields.iter().any(|f| {
+                    || cur.fields.iter().filter(|f| !f.is_static).any(|f| {
                         !matches!(
                             f.setter,
                             crate::ast::Setter::Constructor | crate::ast::Setter::Init
@@ -222,7 +275,12 @@ impl Expansion {
                     ok = false;
                     break;
                 }
-                all_fields.extend(cur.fields.iter().map(|f| f.ty.clone()));
+                all_fields.extend(
+                    cur.fields
+                        .iter()
+                        .filter(|f| !f.is_static)
+                        .map(|f| f.ty.clone()),
+                );
                 if let Some(subs) = derived_map.get(cur_name) {
                     stack.extend(subs.iter().copied());
                 }
@@ -243,7 +301,7 @@ impl Expansion {
                     break;
                 }
                 if !ac.record
-                    || ac.fields.iter().any(|f| {
+                    || ac.fields.iter().filter(|f| !f.is_static).any(|f| {
                         !matches!(
                             f.setter,
                             crate::ast::Setter::Constructor | crate::ast::Setter::Init
@@ -253,7 +311,12 @@ impl Expansion {
                     ok = false;
                     break;
                 }
-                all_fields.extend(ac.fields.iter().map(|f| f.ty.clone()));
+                all_fields.extend(
+                    ac.fields
+                        .iter()
+                        .filter(|f| !f.is_static)
+                        .map(|f| f.ty.clone()),
+                );
                 anc = ac
                     .interfaces
                     .first()
@@ -509,6 +572,13 @@ impl Expansion {
                 "{loc}: error CSXX2028: unsupported span element '{item}'. Use byte, bool, int, uint, long, ulong, float or double"
             );
         }
+        if base == crate::stdlib::NATIVE_BUFFER {
+            let item = &key.1[0];
+            ensure!(
+                item.span_scalar(),
+                "{loc}: error CSXX2028: unsupported NativeBuffer element '{item}'. Use bool, char, sbyte, byte, short, ushort, int, uint, long, ulong, float, double or decimal"
+            );
+        }
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }
@@ -708,7 +778,7 @@ impl Expansion {
         };
         for file in files {
             for c in file.classes.iter().filter(|c| c.record) {
-                for f in c.fields.iter().filter(|f| f.property) {
+                for f in c.fields.iter().filter(|f| f.property && !f.is_static) {
                     check(&c.name, &f.loc, &f.name, &f.ty)?;
                 }
             }
@@ -744,7 +814,11 @@ impl Expansion {
             }
             self.emit(&mut files)?;
             crate::cache::trace("generics", "measured", start);
-            self.bind(&mut files, sema::Mode::Validation)?;
+            self.bind(
+                &mut files,
+                sema::Mode::Validation,
+                crate::ast::MemoryProfile::Managed,
+            )?;
             checked = end;
         }
         Ok(())

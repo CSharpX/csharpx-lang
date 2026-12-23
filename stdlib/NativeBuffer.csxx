@@ -1,0 +1,69 @@
+namespace System.Buffers;
+
+public readonly struct NativeBuffer<T> where T : struct
+{
+    private readonly long handle;
+    private readonly long generation;
+
+    private NativeBuffer(long handle, long generation)
+    {
+        this.handle = handle;
+        this.generation = generation;
+    }
+
+    public static NativeBuffer<T> Allocate(int length)
+    {
+        long gen = 0L;
+        long id = Intrinsic.Alloc(length, default(T), true, out gen);
+        return new NativeBuffer<T>(id, gen);
+    }
+
+    public static NativeBuffer<T> AllocateUninitialized(int length)
+    {
+        long gen = 0L;
+        long id = Intrinsic.Alloc(length, default(T), false, out gen);
+        return new NativeBuffer<T>(id, gen);
+    }
+
+    public int Length
+    {
+        get { return Intrinsic.Length(this.handle, this.generation); }
+    }
+
+    public bool IsDisposed
+    {
+        get { return Intrinsic.IsDisposed(this.handle, this.generation); }
+    }
+
+    public void Clear() => Intrinsic.Clear(this.handle, this.generation);
+
+    public void Fill(T value) => this.AsSpan().Fill(value);
+
+    public System.Span<T> AsSpan() => Intrinsic.BorrowSpan(this.handle, this.generation, 0, -1);
+
+    public System.Span<T> AsSpan(int start) => Intrinsic.BorrowSpan(this.handle, this.generation, start, -2);
+
+    public System.Span<T> AsSpan(int start, int length) => Intrinsic.BorrowSpan(this.handle, this.generation, start, length);
+
+    public System.ReadOnlySpan<T> AsReadOnlySpan() => Intrinsic.BorrowReadOnlySpan(this.handle, this.generation, 0, -1);
+
+    public System.ReadOnlySpan<T> AsReadOnlySpan(int start) => Intrinsic.BorrowReadOnlySpan(this.handle, this.generation, start, -2);
+
+    public System.ReadOnlySpan<T> AsReadOnlySpan(int start, int length) => Intrinsic.BorrowReadOnlySpan(this.handle, this.generation, start, length);
+
+    public unsafe void* AsPointer() => Intrinsic.AsPointer(this.handle, this.generation);
+
+    public NativeBuffer<T> Move()
+    {
+        long next = Intrinsic.Move(this.handle, this.generation);
+        return new NativeBuffer<T>(this.handle, next);
+    }
+
+    public void Dispose()
+    {
+        if (this.handle != 0L && this.generation != 0L)
+        {
+            Intrinsic.Dispose(this.handle, this.generation);
+        }
+    }
+}

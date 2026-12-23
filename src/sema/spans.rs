@@ -153,7 +153,8 @@ pub(super) fn validate_signature(def: &Definition) -> Result<()> {
     if matches!(
         def.class.as_str(),
         stdlib::BYTE_VIEW_OPS | stdlib::MEMORY_OPS
-    ) {
+    ) || ast::struct_owner(&def.class).is_some_and(|n| stdlib::is_native_buffer(&n))
+    {
         return Ok(());
     }
     let method = &def.method;
@@ -199,19 +200,42 @@ impl Checker<'_> {
         args: &[ast::Expr],
     ) -> Result<Expr> {
         let element = ty.view_element().expect("span constructor");
-        match args {
-            [] => Ok(Expr {
+        let array_ty = Type::Array(Box::new(element.clone()));
+        match args.len() {
+            0 => Ok(Expr {
                 ty,
                 kind: E::Struct(None, Vec::new()),
             }),
-            [source] | [source, _, _] => {
-                let owner = self.value_as(source, Type::Array(Box::new(element)))?;
-                let view = array_view(owner, ty);
-                if args.len() == 1 {
-                    Ok(view)
-                } else {
-                    self.slice_view(loc, view, "Slice", &args[1..])
-                }
+            1 => {
+                let (mut vals, prefix) =
+                    self.evaluate_fixed_args(&display_view(&ty), args, &[("array", array_ty)])?;
+                Ok(Self::with_prefix(prefix, array_view(vals.remove(0), ty)))
+            }
+            3 => {
+                let (mut vals, prefix) = self.evaluate_fixed_args(
+                    &display_view(&ty),
+                    args,
+                    &[("array", array_ty), ("start", Int), ("length", Int)],
+                )?;
+                let view = array_view(vals.remove(0), ty.clone());
+                let Some([(id, _)]) = self
+                    .symbols
+                    .get(&(stdlib::BYTE_VIEW_OPS, "Range"))
+                    .map(Vec::as_slice)
+                else {
+                    bail!("{loc}: missing span operation 'Range'");
+                };
+                let read = Type::Struct(stdlib::BYTE_VIEW.into());
+                let mut operands = vec![cast_view(view, read.clone())];
+                operands.extend(vals);
+                let sliced = cast_view(
+                    Expr {
+                        ty: read,
+                        kind: E::Call(*id, operands),
+                    },
+                    ty,
+                );
+                Ok(Self::with_prefix(prefix, sliced))
             }
             _ => bail!(
                 "{loc}: error CSXX2028: expected {}({element}[]) or {}({element}[], int, int)",
@@ -230,46 +254,68 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let ty = view.ty.clone();
         let element = ty.view_element().expect("span method");
-        let method = match (name, args) {
-            ("IndexOfAnyInRange", [lo, hi]) if element == Byte => {
-                let lo = self.value_as(lo, Byte)?;
-                let hi = self.value_as(hi, Byte)?;
-                return Ok(Expr {
-                    ty: Int,
-                    kind: E::Builtin(Builtin::ByteRange, vec![view, lo, hi]),
-                });
-            }
-            ("IndexOf", [needle]) if element == Byte => {
-                let needle = self.value_as(needle, Byte)?;
-                return Ok(Expr {
-                    ty: Int,
-                    kind: E::Builtin(Builtin::ByteIndexOf, vec![view, needle]),
-                });
-            }
-            ("SequenceEqual", [other]) if element == Byte => {
-                let rhs = self.value_as(other, Type::Struct(stdlib::BYTE_VIEW.into()))?;
-                return Ok(Expr {
-                    ty: Bool,
-                    kind: E::Builtin(Builtin::ByteSequenceEqual, vec![view, rhs]),
-                });
-            }
-            ("Slice", [_]) => "Tail",
-            ("Slice", [_, _]) => "Range",
-            ("CopyTo" | "TryCopyTo", [dest]) => {
-                let target = self.value_as(dest, self.expansion.writable_span(loc, &element)?)?;
-                return Ok(Expr {
-                    ty: if name == "TryCopyTo" { Bool } else { Void },
-                    kind: E::Builtin(Builtin::ViewCopy, vec![view, target]),
-                });
-            }
-            ("Fill", [_]) | ("Clear", []) if ty.writable_view() => {
-                let fill = if let Some(value) = args.first() {
-                    self.value_as(value, element)?
+        let callee = format!("{}.{name}", display_view(&ty));
+        let wrap_builtin =
+            |this: &mut Self, view: Expr, params: &[(&str, Type)], op: Builtin, ret: Type| {
+                let (vals, arg_prefix) = this.evaluate_fixed_args(&callee, args, params)?;
+                let mut steps = Vec::new();
+                let view = if arg_prefix.is_some() {
+                    this.hoist_value(loc, view, &mut steps)
                 } else {
-                    Expr {
-                        ty: element,
-                        kind: E::Builtin(Builtin::DefaultValue, vec![]),
-                    }
+                    view
+                };
+                if let Some(p) = arg_prefix {
+                    steps.push(p);
+                }
+                let mut operands = vec![view];
+                operands.extend(vals);
+                let call = Expr {
+                    ty: ret,
+                    kind: E::Builtin(op, operands),
+                };
+                Ok(Self::with_prefix(Self::chain_steps(steps), call))
+            };
+        let method = match (name, args.len()) {
+            ("IndexOfAnyInRange", 2) if element == Byte => {
+                return wrap_builtin(
+                    self,
+                    view,
+                    &[("lowInclusive", Byte), ("highInclusive", Byte)],
+                    Builtin::ByteRange,
+                    Int,
+                );
+            }
+            ("IndexOf", 1) if element == Byte => {
+                return wrap_builtin(self, view, &[("value", Byte)], Builtin::ByteIndexOf, Int);
+            }
+            ("SequenceEqual", 1) if element == Byte => {
+                return wrap_builtin(
+                    self,
+                    view,
+                    &[("other", Type::Struct(stdlib::BYTE_VIEW.into()))],
+                    Builtin::ByteSequenceEqual,
+                    Bool,
+                );
+            }
+            ("Slice", 1) => "Tail",
+            ("Slice", 2) => "Range",
+            ("CopyTo" | "TryCopyTo", 1) => {
+                let dst = self.expansion.writable_span(loc, &element)?;
+                return wrap_builtin(
+                    self,
+                    view,
+                    &[("destination", dst)],
+                    Builtin::ViewCopy,
+                    if name == "TryCopyTo" { Bool } else { Void },
+                );
+            }
+            ("Fill", 1) if ty.writable_view() => {
+                return wrap_builtin(self, view, &[("value", element)], Builtin::ViewFill, Void);
+            }
+            ("Clear", 0) if ty.writable_view() => {
+                let fill = Expr {
+                    ty: element,
+                    kind: E::Builtin(Builtin::DefaultValue, vec![]),
                 };
                 return Ok(Expr {
                     ty: Void,
@@ -296,13 +342,26 @@ impl Checker<'_> {
         else {
             bail!("{loc}: missing span operation '{method}'");
         };
+        let slice_params: &[(&str, Type)] = if args.len() == 1 {
+            &[("start", Int)]
+        } else {
+            &[("start", Int), ("length", Int)]
+        };
+        let (vals, arg_prefix) = self.evaluate_fixed_args(&callee, args, slice_params)?;
+        let mut steps = Vec::new();
+        let view = if arg_prefix.is_some() {
+            self.hoist_value(loc, view, &mut steps)
+        } else {
+            view
+        };
+        if let Some(p) = arg_prefix {
+            steps.push(p);
+        }
         // Share the range check. Restoring write permission is legal only
         // when the receiver was writable and the result aliases it exactly.
         let read = Type::Struct(stdlib::BYTE_VIEW.into());
         let mut operands = vec![cast_view(view, read.clone())];
-        for arg in args {
-            operands.push(self.value_as(arg, Int)?);
-        }
+        operands.extend(vals);
         ensure!(
             signature.ret == read
                 && signature
@@ -312,13 +371,14 @@ impl Checker<'_> {
                     .eq(operands.iter().map(|v| &v.ty)),
             "{loc}: incompatible span operation '{method}'"
         );
-        Ok(cast_view(
+        let sliced = cast_view(
             Expr {
                 ty: read,
                 kind: E::Call(*id, operands),
             },
             ty,
-        ))
+        );
+        Ok(Self::with_prefix(Self::chain_steps(steps), sliced))
     }
 
     pub(super) fn stack_bytes(&mut self, node: &ast::Expr, ty: Type) -> Result<Expr> {
@@ -386,11 +446,34 @@ pub(super) struct StackBudget {
     sites: u32,
     // A local's escape scope is fixed at its initializer, even through
     // branches. This is a lifetime bound, not a prediction of its contents.
-    origins: HashMap<usize, Loc>,
+    origins: HashMap<usize, (Loc, bool)>,
 }
 
 impl StackBudget {
-    fn origin(&self, value: &Expr) -> Option<&Loc> {
+    fn is_native_view_source(value: &Expr) -> bool {
+        if !value.ty.span_view() {
+            return false;
+        }
+        match &value.kind {
+            E::Call(_, args) => {
+                args.first().is_some_and(|first| match &first.ty {
+                    Type::ByRef(inner, _) => inner.native_buffer(),
+                    other => other.native_buffer(),
+                }) || args.first().is_some_and(Self::is_native_view_source)
+            }
+            E::Builtin(Builtin::ViewCast, args) => {
+                args.first().is_some_and(Self::is_native_view_source)
+            }
+            E::Choice(_, yes, no) => {
+                Self::is_native_view_source(yes)
+                    || no.as_deref().is_some_and(Self::is_native_view_source)
+            }
+            E::Sequence(_, result) => Self::is_native_view_source(result),
+            _ => false,
+        }
+    }
+
+    fn origin(&self, value: &Expr) -> Option<&(Loc, bool)> {
         if !value.ty.span_view() {
             return None;
         }
@@ -412,27 +495,43 @@ impl StackBudget {
 
     pub(super) fn initialize(&mut self, slot: usize, loc: &Loc, value: &Expr) {
         let origin = match &value.kind {
-            E::Builtin(Builtin::StackBytes(_), _) => Some(loc),
-            _ => self.origin(value),
+            E::Builtin(Builtin::StackBytes(_), _) => Some((loc.clone(), false)),
+            _ if Self::is_native_view_source(value) => Some((loc.clone(), true)),
+            _ => self.origin(value).cloned(),
         };
         if let Some(at) = origin {
-            self.origins.insert(slot, at.clone());
+            self.origins.insert(slot, at);
         }
     }
 
     pub(super) fn check_store(&self, loc: &Loc, target: &Expr, value: &Expr) -> Result<()> {
-        if let Some(origin) = self.origin(value)
+        if let Some((origin, native)) = self.origin(value)
             && self.origin(target).is_none()
         {
+            if *native {
+                bail!(
+                    "{loc}: error CSXX2028: a native-backed span cannot be assigned to a wider scope\n  origin: NativeBuffer view at {origin}\n  help: initialize a new local with the view or copy its contents into the destination"
+                );
+            }
             bail!(
                 "{loc}: error CSXX2028: a stack-backed span cannot be assigned to a wider scope\n  origin: stackalloc at {origin}\n  help: initialize a new local with the view or copy its contents into the destination"
+            );
+        }
+        if Self::is_native_view_source(value) && self.origin(target).is_none() {
+            bail!(
+                "{loc}: error CSXX2028: a native-backed span cannot be assigned to a wider scope\n  help: initialize a new local with the view or copy its contents into the destination"
             );
         }
         Ok(())
     }
 
     pub(super) fn return_error(&self, loc: &Loc, value: &Expr) -> anyhow::Error {
-        if let Some(origin) = self.origin(value) {
+        if let Some((origin, native)) = self.origin(value) {
+            if *native {
+                return anyhow!(
+                    "{loc}: error CSXX2028: returning a native-backed span would escape the method\n  origin: NativeBuffer view at {origin}\n  help: pass a destination buffer from the caller"
+                );
+            }
             return anyhow!(
                 "{loc}: error CSXX2028: returning a stack-backed span would escape the method\n  origin: stackalloc at {origin}\n  help: pass a destination buffer from the caller"
             );

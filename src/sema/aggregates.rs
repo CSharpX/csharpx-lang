@@ -5,6 +5,10 @@ use ast::Struct;
 
 pub(super) type Layouts<'a> = HashMap<&'a str, &'a Struct>;
 
+pub(super) fn validate_field_type(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
+    validate(loc, ty, layouts)
+}
+
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
         ty.span_view() || !ty.contains_span_view(),
@@ -241,6 +245,24 @@ impl Checker<'_> {
             }
         }
         if let Type::Class(class) = &base.ty {
+            if !self
+                .objects
+                .get(class)
+                .is_some_and(|fs| fs.iter().any(|f| f.name == name))
+                && self.contracts.chain(class).any(|cand| {
+                    self.statics
+                        .get(cand)
+                        .is_some_and(|es| es.iter().any(|e| e.name == name))
+                        || self
+                            .symbols
+                            .get(&(cand, ast::getter_name(name).as_str()))
+                            .is_some_and(|g| g.iter().any(|(_, m)| !m.instance))
+                })
+            {
+                bail!(
+                    "{loc}: error CSXX2017: static member '{class}.{name}' cannot be accessed with an instance reference; qualify it with a type name"
+                );
+            }
             let (index, field) = self.object_field(loc, class, name, matches!(&base.kind, E::AsInterface(inner) if matches!(inner.kind,E::Load(0)) && self.definition.method.instance))?;
             return Ok(Expr {
                 ty: field.ty.clone(),
@@ -258,6 +280,27 @@ impl Checker<'_> {
                 ty: Int,
                 kind: E::Length(Box::new(base)),
             });
+        }
+        if let Type::Struct(s) = &base.ty
+            && !self
+                .layouts
+                .get(s.as_str())
+                .is_some_and(|l| l.fields.iter().any(|(_, _, f)| f == name))
+        {
+            let table = ast::struct_members(s);
+            if self
+                .statics
+                .get(&table)
+                .is_some_and(|es| es.iter().any(|e| e.name == name))
+                || self
+                    .symbols
+                    .get(&(table.as_str(), ast::getter_name(name).as_str()))
+                    .is_some_and(|g| g.iter().any(|(_, m)| !m.instance))
+            {
+                bail!(
+                    "{loc}: error CSXX2017: static member '{s}.{name}' cannot be accessed with an instance reference; qualify it with a type name"
+                );
+            }
         }
         let (i, ty) = self.field(loc, &base.ty, name)?;
         Ok(Expr {
@@ -297,14 +340,18 @@ impl Checker<'_> {
         if let Some(group) = self.symbols.get(&key)
             && (!args.is_empty() || group.iter().any(|(_, m)| m.params.is_empty()))
         {
-            let (id, method, arguments) = self.resolve_call(loc, key, Receiver::Instance, args)?;
+            let (id, method, arguments, prefix) =
+                self.resolve_call_ordered(loc, key, Receiver::Instance, args)?;
             let slot = self.locals.len();
             self.locals.push(ty.clone());
             let init = Expr {
                 ty: ty.clone(),
                 kind: E::Struct(None, vec![]),
             };
-            let call = self.instance_call(local(slot, ty.clone()), id, method, arguments);
+            let call = Self::with_prefix(
+                prefix,
+                self.instance_call(local(slot, ty.clone()), id, method, arguments),
+            );
             let result = Expr {
                 ty: ty.clone(),
                 kind: E::Struct(
@@ -326,17 +373,35 @@ impl Checker<'_> {
                 layout.record.is_some() || fields.is_empty(),
                 "{loc}: error CSXX2017: KeyValuePair members are read-only"
             );
+            let pos_fields = layout.positional_fields();
             ensure!(
-                args.is_empty() || args.len() == layout.positional_fields().len(),
+                args.is_empty() || args.len() == pos_fields.len(),
                 "{loc}: error CSXX2008: '{name}' expects zero or {} positional arguments",
-                layout.positional_fields().len()
+                pos_fields.len()
             );
-            let mut values: Vec<_> = args
-                .iter()
-                .zip(layout.positional_fields())
-                .enumerate()
-                .map(|(i, (arg, (_, field, _)))| Ok((i, self.value_as(arg, field.clone())?)))
-                .collect::<Result<_>>()?;
+            overloads::validate_named_call_site(args)?;
+            let is_pair = stdlib::is_pair(name);
+            let mut values = if args.is_empty() {
+                Vec::new()
+            } else {
+                let order = overloads::match_names(
+                    name,
+                    args,
+                    |p| {
+                        if is_pair {
+                            Some(if p == 0 { "key" } else { "value" })
+                        } else {
+                            Some(pos_fields[p].2.as_str())
+                        }
+                    },
+                    pos_fields.len(),
+                )
+                .map_err(|msg| anyhow!("{msg}"))?;
+                args.iter()
+                    .zip(&order)
+                    .map(|(arg, &p)| Ok((p, self.value_as(arg, pos_fields[p].1.clone())?)))
+                    .collect::<Result<Vec<_>>>()?
+            };
             // Positional arguments run before initializer expressions, even
             // if an initializer then replaces the corresponding property.
             values.extend(self.struct_fields(&ty, fields)?);
@@ -639,6 +704,13 @@ impl Checker<'_> {
                 })),
             });
         }
+        if let Some(elem) = base.ty.native_buffer_element() {
+            let ix = self.value_as(index, Int)?;
+            return Ok(Expr {
+                ty: elem,
+                kind: E::Index(Box::new(base), Box::new(ix)),
+            });
+        }
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
             if let Type::Class(class) = &base.ty
@@ -779,16 +851,37 @@ impl Checker<'_> {
             )?;
             return Ok(target);
         }
-        match base.kind {
-            E::Load(slot) if self.readonly.contains_key(&slot) => bail!(
+        match &base.kind {
+            E::Load(slot) if self.readonly.contains_key(slot) => bail!(
                 "{}: error CSXX2010: {} is read-only",
                 expr.loc,
-                self.readonly[&slot]
+                self.readonly[slot]
             ),
+            E::Deref(ptr)
+                if matches!(
+                    ptr.kind,
+                    E::Load(slot)
+                        if (!self.definition.method.instance || slot > 0)
+                            && self.readonly.contains_key(&slot)
+                ) =>
+            {
+                let E::Load(slot) = ptr.kind else {
+                    unreachable!()
+                };
+                bail!(
+                    "{}: error CSXX2010: {} is read-only",
+                    expr.loc,
+                    self.readonly[&slot]
+                )
+            }
             E::Load(_) if matches!(target.ty, Type::Pointer(_)) => bail!(
                 "{}: error CSXX2015: pointer locals cannot be reassigned",
                 expr.loc
             ),
+            E::Static(id) => {
+                self.check_static_write(&expr.loc, *id)?;
+                Ok(target)
+            }
             E::Load(_) | E::Index(..) | E::Cell(..) | E::Deref(_) => Ok(target),
             _ => bail!(
                 "{}: error CSXX2010: expression cannot be assigned to",

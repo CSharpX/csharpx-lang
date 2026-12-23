@@ -60,6 +60,7 @@ impl Emitter {
                 (self.shared_arrays && e.ty.shareable_element())
                     || (self.gc.stream_leases && e.ty == Type::Byte)
             }
+            ExprKind::Static(_) => self.task_layout && e.ty.shareable_element(),
             ExprKind::Deref(_) => self.shared_references && e.ty.shareable_element(),
             _ => false,
         }

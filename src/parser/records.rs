@@ -7,6 +7,7 @@ use std::collections::HashSet;
 fn expr(loc: &Loc, kind: E) -> Expr {
     Expr {
         loc: loc.clone(),
+        label: None,
         kind,
         qualifier: None,
     }
@@ -28,10 +29,14 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
         access: Access::Public,
         dispatch: Dispatch::Normal,
         base_args: None,
+        this_init: false,
         type_params: vec![],
         rules: vec![],
         ret,
         params,
+        param_defaults: vec![],
+        param_in: vec![],
+        is_params: false,
         body: Stmt {
             loc: loc.clone(),
             kind: body,
@@ -43,6 +48,8 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
 pub(super) struct Body {
     pub fields: Vec<ClassField>,
     pub initializers: Vec<(String, Expr)>,
+    pub static_initializers: Vec<(String, Expr)>,
+    pub static_ctor: Option<Stmt>,
     pub methods: Vec<Method>,
 }
 
@@ -306,7 +313,7 @@ fn printer(
         .chain(
             fields
                 .iter()
-                .filter(|f| f.access == Access::Public)
+                .filter(|f| !f.is_static && f.access == Access::Public)
                 .map(|f| (&f.loc, f.name.as_str())),
         )
         .collect();
@@ -382,7 +389,7 @@ pub(super) fn struct_table(
             std::mem::take(&mut body.initializers),
         ));
     }
-    if (!body.fields.is_empty() || public_getters(&methods).next().is_some())
+    if (body.fields.iter().any(|f| !f.is_static) || public_getters(&methods).next().is_some())
         && !methods.iter().any(|m| m.name == "ToString")
     {
         methods.push(printer(loc, name, params, &methods, &body.fields));
@@ -392,6 +399,7 @@ pub(super) fn struct_table(
         name: struct_members(name),
         delegate: false,
         record: false,
+        com_import: None,
         type_params: type_params.to_owned(),
         rules: rules.to_owned(),
         static_class: false,
@@ -415,6 +423,8 @@ pub(super) fn lower(
     let Body {
         fields: storage,
         initializers,
+        static_initializers,
+        static_ctor,
         methods: mut custom,
     } = body;
     let mut fields = vec![];
@@ -431,6 +441,9 @@ pub(super) fn lower(
             access: Access::Public,
             property: true,
             required: false,
+            is_static: false,
+            is_const: false,
+            const_value: None,
             setter: Setter::Init,
         });
     }
@@ -496,11 +509,19 @@ pub(super) fn lower(
         methods.retain(|m| !matches!(m.name.as_str(), "Equals" | "GetHashCode"));
     }
     methods.extend(custom);
+    if !static_initializers.is_empty() || static_ctor.is_some() {
+        methods.push(super::Reader::static_init_method(
+            &loc,
+            static_initializers,
+            static_ctor,
+        ));
+    }
     Ok(Class {
         loc,
         name,
         delegate: false,
         record: true,
+        com_import: None,
         type_params,
         rules,
         static_class: false,

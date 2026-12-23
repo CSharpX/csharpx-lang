@@ -6,6 +6,8 @@ public class List<T>
     private int version;
     public int Count { get; private set; }
 
+    public int Capacity => items.Length;
+
     public List()
     {
         items = new T[0];
@@ -15,6 +17,36 @@ public class List<T>
     {
         Intrinsic.RequireRange(capacity >= 0, "negative list capacity");
         items = new T[capacity];
+    }
+
+    public List(T[] collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null list source");
+        int n = collection.Length;
+        items = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            items[i] = collection[i];
+        }
+        Count = n;
+    }
+
+    public int EnsureCapacity(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative list capacity");
+        if (items.Length < capacity)
+        {
+            int next = items.Length == 0 ? 4 : items.Length * 2;
+            if (next < capacity) next = capacity;
+            var expanded = new T[next];
+            for (int i = 0; i < Count; i++)
+            {
+                expanded[i] = items[i];
+            }
+            items = expanded;
+            version++;
+        }
+        return items.Length;
     }
 
     private void Grow()
@@ -80,6 +112,43 @@ public class List<T>
         version++;
     }
 
+    public void AddRange(T[] collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null collection");
+        int n = collection.Length;
+        if (n == 0) return;
+        EnsureCapacity(checked(Count + n));
+        for (int i = 0; i < n; i++)
+        {
+            items[Count++] = collection[i];
+        }
+        version++;
+    }
+
+    public void AddRange(List<T> collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null collection");
+        int n = collection.Count;
+        if (n == 0) return;
+        if (collection == this)
+        {
+            EnsureCapacity(checked(Count * 2));
+            for (int i = 0; i < n; i++)
+            {
+                items[Count + i] = items[i];
+            }
+            Count += n;
+            version++;
+            return;
+        }
+        EnsureCapacity(checked(Count + n));
+        for (int i = 0; i < n; i++)
+        {
+            items[Count++] = collection.items[i];
+        }
+        version++;
+    }
+
     public void Insert(int index, T item)
     {
         Intrinsic.RequireRange(index >= 0 && index <= Count, "list index out of range");
@@ -96,9 +165,40 @@ public class List<T>
         version++;
     }
 
+    public void InsertRange(int index, T[] collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null collection");
+        Intrinsic.RequireRange(index >= 0 && index <= Count, "list index out of range");
+        int n = collection.Length;
+        if (n == 0) return;
+        EnsureCapacity(checked(Count + n));
+        for (int i = Count - 1; i >= index; i--)
+        {
+            items[i + n] = items[i];
+        }
+        for (int i = 0; i < n; i++)
+        {
+            items[index + i] = collection[i];
+        }
+        Count += n;
+        version++;
+    }
+
     public int IndexOf(T item)
     {
         for (int i = 0; i < Count; i++)
+        {
+            if (Intrinsic.Equal(items[i], item))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public int LastIndexOf(T item)
+    {
+        for (int i = Count - 1; i >= 0; i--)
         {
             if (Intrinsic.Equal(items[i], item))
             {
@@ -122,6 +222,23 @@ public class List<T>
         version++;
     }
 
+    public void RemoveRange(int index, int count)
+    {
+        Intrinsic.RequireRange(index >= 0 && count >= 0 && index <= Count - count, "list range out of bounds");
+        if (count == 0) return;
+        int newCount = Count - count;
+        for (int i = index; i < newCount; i++)
+        {
+            items[i] = items[i + count];
+        }
+        for (int i = newCount; i < Count; i++)
+        {
+            items[i] = Intrinsic.DefaultValue(items[i]);
+        }
+        Count = newCount;
+        version++;
+    }
+
     public bool Remove(T item)
     {
         int index = IndexOf(item);
@@ -131,6 +248,264 @@ public class List<T>
         }
         RemoveAt(index);
         return true;
+    }
+
+    public int RemoveAll(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        int freeIdx = 0;
+        while (freeIdx < Count && !match.Invoke(items[freeIdx])) freeIdx++;
+        if (freeIdx >= Count) return 0;
+        int cur = freeIdx + 1;
+        while (cur < Count)
+        {
+            while (cur < Count && match.Invoke(items[cur])) cur++;
+            if (cur < Count) items[freeIdx++] = items[cur++];
+        }
+        int removed = Count - freeIdx;
+        for (int i = freeIdx; i < Count; i++)
+        {
+            items[i] = Intrinsic.DefaultValue(items[i]);
+        }
+        Count = freeIdx;
+        version++;
+        return removed;
+    }
+
+    public void Reverse() => Reverse(0, Count);
+
+    public void Reverse(int index, int count)
+    {
+        Intrinsic.RequireRange(index >= 0 && count >= 0 && index <= Count - count, "list range out of bounds");
+        int lo = index;
+        int hi = index + count - 1;
+        while (lo < hi)
+        {
+            T tmp = items[lo];
+            items[lo] = items[hi];
+            items[hi] = tmp;
+            lo++;
+            hi--;
+        }
+        version++;
+    }
+
+    public void Sort()
+    {
+        if (Count > 1)
+        {
+            QuickSortDefault(0, Count - 1);
+        }
+        version++;
+    }
+
+    public void Sort(System.Comparison<T> comparison)
+    {
+        Intrinsic.RequireArgument(comparison != null, "null comparison delegate");
+        if (Count > 1)
+        {
+            QuickSortCustom(0, Count - 1, comparison);
+        }
+        version++;
+    }
+
+    private void QuickSortDefault(int left, int right)
+    {
+        while (left < right)
+        {
+            if (right - left <= 16)
+            {
+                for (int i = left + 1; i <= right; i++)
+                {
+                    T val = items[i];
+                    int j = i - 1;
+                    while (j >= left && Intrinsic.Compare(items[j], val) > 0)
+                    {
+                        items[j + 1] = items[j];
+                        j--;
+                    }
+                    items[j + 1] = val;
+                }
+                return;
+            }
+            int mid = left + ((right - left) >> 1);
+            T pivot = items[mid];
+            int i0 = left;
+            int j0 = right;
+            while (i0 <= j0)
+            {
+                while (Intrinsic.Compare(items[i0], pivot) < 0) i0++;
+                while (Intrinsic.Compare(items[j0], pivot) > 0) j0--;
+                if (i0 <= j0)
+                {
+                    T tmp = items[i0];
+                    items[i0] = items[j0];
+                    items[j0] = tmp;
+                    i0++;
+                    j0--;
+                }
+            }
+            if (j0 - left < right - i0)
+            {
+                if (left < j0) QuickSortDefault(left, j0);
+                left = i0;
+            }
+            else
+            {
+                if (i0 < right) QuickSortDefault(i0, right);
+                right = j0;
+            }
+        }
+    }
+
+    private void QuickSortCustom(int left, int right, System.Comparison<T> cmp)
+    {
+        while (left < right)
+        {
+            if (right - left <= 16)
+            {
+                for (int i = left + 1; i <= right; i++)
+                {
+                    T val = items[i];
+                    int j = i - 1;
+                    while (j >= left && cmp.Invoke(items[j], val) > 0)
+                    {
+                        items[j + 1] = items[j];
+                        j--;
+                    }
+                    items[j + 1] = val;
+                }
+                return;
+            }
+            int mid = left + ((right - left) >> 1);
+            T pivot = items[mid];
+            int i0 = left;
+            int j0 = right;
+            while (i0 <= j0)
+            {
+                while (cmp.Invoke(items[i0], pivot) < 0) i0++;
+                while (cmp.Invoke(items[j0], pivot) > 0) j0--;
+                if (i0 <= j0)
+                {
+                    T tmp = items[i0];
+                    items[i0] = items[j0];
+                    items[j0] = tmp;
+                    i0++;
+                    j0--;
+                }
+            }
+            if (j0 - left < right - i0)
+            {
+                if (left < j0) QuickSortCustom(left, j0, cmp);
+                left = i0;
+            }
+            else
+            {
+                if (i0 < right) QuickSortCustom(i0, right, cmp);
+                right = j0;
+            }
+        }
+    }
+
+    public int BinarySearch(T item)
+    {
+        int lo = 0;
+        int hi = Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            int c = Intrinsic.Compare(items[mid], item);
+            if (c == 0) return mid;
+            if (c < 0) lo = mid + 1;
+            else hi = mid - 1;
+        }
+        return ~lo;
+    }
+
+    public bool Exists(System.Predicate<T> match) => FindIndex(match) >= 0;
+
+    public T? Find(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        for (int i = 0; i < Count; i++)
+        {
+            if (match.Invoke(items[i])) return items[i];
+        }
+        return default(T);
+    }
+
+    public T? FindLast(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        for (int i = Count - 1; i >= 0; i--)
+        {
+            if (match.Invoke(items[i])) return items[i];
+        }
+        return default(T);
+    }
+
+    public int FindIndex(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        for (int i = 0; i < Count; i++)
+        {
+            if (match.Invoke(items[i])) return i;
+        }
+        return -1;
+    }
+
+    public int FindLastIndex(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        for (int i = Count - 1; i >= 0; i--)
+        {
+            if (match.Invoke(items[i])) return i;
+        }
+        return -1;
+    }
+
+    public List<T> FindAll(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        var list = new List<T>();
+        for (int i = 0; i < Count; i++)
+        {
+            if (match.Invoke(items[i])) list.Add(items[i]);
+        }
+        return list;
+    }
+
+    public bool TrueForAll(System.Predicate<T> match)
+    {
+        Intrinsic.RequireArgument(match != null, "null match predicate");
+        for (int i = 0; i < Count; i++)
+        {
+            if (!match.Invoke(items[i])) return false;
+        }
+        return true;
+    }
+
+    public void ForEach(System.Action<T> action)
+    {
+        Intrinsic.RequireArgument(action != null, "null action delegate");
+        int expected = version;
+        for (int i = 0; i < Count; i++)
+        {
+            Intrinsic.Require(version == expected, "list modified during ForEach");
+            action.Invoke(items[i]);
+        }
+    }
+
+    public List<T> Slice(int start, int length)
+    {
+        Intrinsic.RequireRange(start >= 0 && length >= 0 && start <= Count - length, "list slice out of bounds");
+        var res = new List<T>(length);
+        for (int i = 0; i < length; i++)
+        {
+            res.items[i] = items[start + i];
+        }
+        res.Count = length;
+        return res;
     }
 
     public void Clear()

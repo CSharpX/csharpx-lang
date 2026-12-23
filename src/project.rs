@@ -1,3 +1,4 @@
+use crate::ast::MemoryProfile;
 use crate::packages::{DeclaredPackage, Dependency, PackageMode};
 use anyhow::{Context, Result, bail, ensure};
 use roxmltree::{Document, Node};
@@ -32,6 +33,7 @@ pub struct Project {
     pub name: String,
     pub directory: PathBuf,
     pub is_library: bool,
+    pub memory_profile: MemoryProfile,
     pub has_references: bool,
     pub packages: Vec<Dependency>,
     /// Sources of the requested project only, for edits such as formatting.
@@ -50,6 +52,7 @@ pub struct Project {
 struct Manifest {
     name: String,
     is_library: bool,
+    memory_profile: MemoryProfile,
     implicit_usings: bool,
     registry: Option<String>,
     items: Vec<Item>,
@@ -146,6 +149,7 @@ impl Project {
             Some("csxx") => Manifest {
                 name: default_name(&input)?,
                 is_library: false,
+                memory_profile: MemoryProfile::Managed,
                 implicit_usings: false,
                 registry: None,
                 items: vec![],
@@ -236,6 +240,7 @@ impl Project {
         Ok(Self {
             name: manifest.name,
             is_library: manifest.is_library,
+            memory_profile: manifest.memory_profile,
             has_references,
             packages,
             directory,
@@ -844,6 +849,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     let mut seen = HashSet::new();
     let mut name = None;
     let mut is_library = false;
+    let mut memory_profile = MemoryProfile::Managed;
     let mut implicit_usings = false;
     let mut registry = None;
     let mut items = vec![];
@@ -867,6 +873,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                                 | "Nullable"
                                 | "RootNamespace"
                                 | "InvariantGlobalization"
+                                | "MemoryProfile"
                         )
                     ),
                 "{at}: unexpected text"
@@ -946,7 +953,8 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 | "ImplicitUsings"
                 | "Nullable"
                 | "RootNamespace"
-                | "InvariantGlobalization",
+                | "InvariantGlobalization"
+                | "MemoryProfile",
             ) => {
                 let text = node
                     .children()
@@ -1000,6 +1008,13 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                             "{at}: invalid InvariantGlobalization '{value}'"
                         );
                     }
+                    "MemoryProfile" => {
+                        memory_profile = MemoryProfile::parse(value).with_context(|| {
+                            format!(
+                                "{at}: invalid MemoryProfile '{value}' (expected Managed, Hybrid, or Freestanding)"
+                            )
+                        })?;
+                    }
                     "PackageRegistry" => {
                         ensure!(
                             !value.is_empty() && !value.chars().any(char::is_control),
@@ -1024,6 +1039,7 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     Ok(Manifest {
         name: name.map_or_else(|| default_name(path), Ok)?,
         is_library,
+        memory_profile,
         implicit_usings,
         registry,
         items,
@@ -1366,5 +1382,27 @@ mod tests {
                 .to_string();
             assert!(error.starts_with("App.csxxproj:2:"), "{item}: {error}");
         }
+    }
+
+    #[test]
+    fn parses_and_validates_memory_profile_property() -> Result<()> {
+        for (raw, expected) in [
+            ("Managed", MemoryProfile::Managed),
+            ("Hybrid", MemoryProfile::Hybrid),
+            ("Freestanding", MemoryProfile::Freestanding),
+            ("freestanding", MemoryProfile::Freestanding),
+        ] {
+            let xml = format!(
+                r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><OutputType>Exe</OutputType><MemoryProfile>{raw}</MemoryProfile></PropertyGroup></Project>"#
+            );
+            let parsed = parse_project(Path::new("App.csxxproj"), &xml, Some("Exe"))?;
+            assert_eq!(parsed.memory_profile, expected);
+        }
+        let invalid = r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup><OutputType>Exe</OutputType><MemoryProfile>Manual</MemoryProfile></PropertyGroup></Project>"#;
+        let err = parse_project(Path::new("App.csxxproj"), invalid, Some("Exe"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid MemoryProfile 'Manual'"), "{err}");
+        Ok(())
     }
 }

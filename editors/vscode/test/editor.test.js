@@ -19,16 +19,20 @@ function labels(text) {
     return complete(text, text.length).map(item => item.label);
 }
 
-const stringMembers = ['Length', 'Trim', 'Split', 'Contains', 'IndexOf', 'StartsWith', 'EndsWith', 'Replace', 'Substring'];
+const stringMembers = [
+    'Length', 'Trim', 'TrimStart', 'TrimEnd', 'ToUpper', 'ToUpperInvariant', 'ToLower', 'ToLowerInvariant',
+    'PadLeft', 'PadRight', 'Split', 'Contains', 'IndexOf', 'LastIndexOf', 'StartsWith', 'EndsWith',
+    'Replace', 'Insert', 'Remove', 'Substring', 'Equals'
+];
 const arrayMembers = ['Length', 'Rank', 'GetLength'];
 
 test('qualified standard library members and lexical symbols', () => {
     assert.deepEqual(labels('System.Console.Error.W'), ['Write', 'WriteLine']);
     assert.deepEqual(labels('System.IO.File.Re'),
-        ['ReadAllText', 'ReadAllBytes', 'ReadAllTextAsync', 'ReadAllLinesAsync', 'ReadAllBytesAsync']);
+        ['ReadAllText', 'ReadAllLines', 'ReadAllBytes', 'ReadAllTextAsync', 'ReadAllLinesAsync', 'ReadAllBytesAsync']);
     assert.deepEqual(labels('Math.Sq'), ['Sqrt']);
     assert.deepEqual(labels('args.L'), ['Length']);
-    assert.deepEqual(labels('double.P'), ['Parse']);
+    assert.deepEqual(labels('double.P'), ['Parse', 'PositiveInfinity']);
     assert.deepEqual(labels('int[] data = new int[2]; data.'), arrayMembers);
     assert.deepEqual(labels('var data = new int[] {1,2}; data.'), arrayMembers);
     assert.deepEqual(labels('var name = Console.ReadLine(); name.'), stringMembers);
@@ -524,8 +528,8 @@ test('string receivers preserve types through calls, arrays and iteration', () =
         'class A { public void Run(string text) { text.Substring(0).'
     ]) assert.deepEqual(labels(text), stringMembers, text);
     assert.deepEqual(labels('var words = "a, b".Trim().Split(","); words.'), arrayMembers);
-    assert.deepEqual(labels('string.'), ['Join']);
-    assert.deepEqual(labels('System.String.'), ['Join']);
+    assert.deepEqual(labels('string.'), ['Empty', 'IsNullOrEmpty', 'IsNullOrWhiteSpace', 'Concat', 'Join', 'Compare', 'Equals']);
+    assert.deepEqual(labels('System.String.'), ['Empty', 'IsNullOrEmpty', 'IsNullOrWhiteSpace', 'Concat', 'Join', 'Compare', 'Equals']);
     assert.deepEqual(labels('int value = 0; value.'), ['ToString']);
     assert.deepEqual(labels('string text = ""; text.Contains("x").'), []);
     assert.deepEqual(labels('var sample = "foo.Trim().'), []);
@@ -1403,7 +1407,10 @@ test('specialized properties and instance methods across files', () => {
     ]);
     assert.deepEqual(suggestions('Box<Widget>.'), []);
     assert.deepEqual(suggestions('new Box'), [{ label: 'Box', kind: 'Constructor', detail: 'Box<T>(T value)' }]);
-    assert.deepEqual(suggestions('new Box<string>("x").Read().L'), [{ label: 'Length', kind: 'Property', detail: 'int' }]);
+    assert.deepEqual(suggestions('new Box<string>("x").Read().L'), [
+        { label: 'Length', kind: 'Property', detail: 'int' },
+        { label: 'LastIndexOf', kind: 'Method', detail: 'int LastIndexOf(char value)' }
+    ]);
     for (const suffix of ['box.Value.', 'box.Read().', 'var w = box.Read(); w.', 'var w = box.Value; w.']) {
         assert.deepEqual(suggestions(suffix), [{ label: 'Name', kind: 'Field', detail: 'string' }]);
     }
@@ -1456,10 +1463,14 @@ test('collection members, element types and built-in declaration locations', asy
     ].join('\n');
     const entries = suffix => complete(prefix + suffix, prefix.length + suffix.length);
     assert.deepEqual(labels('System.Collections.Generic.'),
-        ['List', 'Dictionary', 'KeyValuePair', 'KeyNotFoundException', 'IEnumerable', 'IEnumerator']);
+        ['List', 'Queue', 'Stack', 'PriorityQueue', 'Dictionary', 'KeyValuePair', 'KeyNotFoundException', 'IEnumerable', 'IEnumerator']);
     assert.deepEqual(labels('Lis'), []);
-    assert.deepEqual(entries('books.').map(e => e.label),
-        ['Count', 'Add', 'Insert', 'Remove', 'RemoveAt', 'IndexOf', 'Contains', 'Clear', 'ToArray']);
+    assert.deepEqual(entries('books.').map(e => e.label), [
+        'Count', 'Capacity', 'EnsureCapacity', 'Add', 'AddRange', 'Insert', 'InsertRange',
+        'Remove', 'RemoveAt', 'RemoveRange', 'RemoveAll', 'IndexOf', 'LastIndexOf', 'Contains',
+        'Reverse', 'Sort', 'BinarySearch', 'Exists', 'Find', 'FindLast', 'FindIndex', 'FindLastIndex',
+        'FindAll', 'TrueForAll', 'ForEach', 'Slice', 'Clear', 'ToArray'
+    ]);
     assert.deepEqual(entries('catalog.').map(e => e.label),
         ['Count', 'Add', 'TryAdd', 'TryGetValue', 'ContainsKey', 'Remove', 'Clear']);
     assert.equal(entries('books.To')[0].detail, 'Book[] ToArray()');
@@ -1686,8 +1697,10 @@ test('namespace and exception completions distinguish File, fault types and cust
     assert.deepEqual(labels('using System; IO.'), []);
     assert.deepEqual(labels('using System; FileNot'), []);
     assert.deepEqual(labels('namespace A { using System.IO; } namespace B { FileNot'), []);
-    assert.deepEqual(labels('System.IO.'),
-        ['Hashing', 'File', 'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException']);
+    assert.deepEqual(labels('System.IO.'), [
+        'Hashing', 'File', 'Path', 'DirectoryInfo', 'Directory',
+        'FileMode', 'Stream', 'FileStream', 'MemoryStream', 'IOException', 'FileNotFoundException'
+    ]);
     assert.deepEqual(labels('try {} catch (System.IO.'), ['IOException', 'FileNotFoundException']);
     assert.deepEqual(labels('throw new System.Collections.Generic.'), ['KeyNotFoundException']);
     const prefix = 'using System.IO; class MyFault : IOException {} class MyData {} ';
@@ -2536,7 +2549,7 @@ test('stdio LSP handles UTF-8 frames, diagnostics, completions, save and shutdow
         frame(undefined, 'textDocument/didChange', { textDocument: { uri, version: 13 }, contentChanges: [{ text: queue }] }),
         frame(36, 'textDocument/completion', at(queue.length))
     ]));
-    assert.deepEqual((await receive()).result.map(item => item.label), ['Trim']);
+    assert.deepEqual((await receive()).result.map(item => item.label), ['Trim', 'TrimStart', 'TrimEnd']);
     server.stdin.write(frame(37, 'textDocument/definition', at(queue.indexOf('TryTake'))));
     assert.equal((await receive()).result.uri, pathToFileURL(path.resolve(__dirname, '../Concurrent.txt')).href);
 
@@ -2920,7 +2933,7 @@ test('pool completion distinguishes rentals and disposable owners', () => {
     const source = 'using System.Buffers; var arrays = ArrayPool<byte>.Shared; var pool = MemoryPool<byte>.Shared; ';
     assert.deepEqual(labels('using System; ArrayP'), []);
     assert.deepEqual(labels('using System.Bu'), ['Buffers']);
-    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'Text', 'Binary']);
+    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'NativeBuffer', 'Text', 'Binary']);
     assert.deepEqual(labels(source + 'using IMe'), ['IMemoryOwner']);
     assert.deepEqual(labels(source + 'new MemoryP'), []);
     assert.deepEqual(labels(source + 'new ArrayP'), []);
@@ -3183,9 +3196,13 @@ test('the shared type index never leaks imports or private declarations between 
     }
 });
 
-test('Stopwatch exposes a read-only frequency and a static timestamp counter', () => {
-    assert.deepEqual(labels('using System.Diagnostics; Stopwatch.'), ['Frequency', 'GetTimestamp']);
-    assert.deepEqual(labels('System.Diagnostics.Stopwatch.'), ['Frequency', 'GetTimestamp']);
+test('Stopwatch exposes static timestamp helpers and full instance timing members', () => {
+    const statics = ['Frequency', 'IsHighResolution', 'GetTimestamp', 'StartNew', 'GetElapsedTime'];
+    const instances = ['IsRunning', 'ElapsedTicks', 'ElapsedMilliseconds', 'Elapsed', 'Start', 'Stop', 'Reset', 'Restart'];
+    assert.deepEqual(labels('using System.Diagnostics; Stopwatch.'), statics);
+    assert.deepEqual(labels('System.Diagnostics.Stopwatch.'), statics);
+    assert.deepEqual(labels('using System.Diagnostics; Stopwatch.StartNew().'), instances);
+    assert.deepEqual(labels('using System.Diagnostics; var sw = new Stopwatch(); sw.'), instances);
 });
 
 function applyTextEdits(text, edits) {
@@ -3786,4 +3803,168 @@ test('implicit usings, global using and top-level helper functions resolve in ed
 
     const completions = await editor.lookup(doc, source.indexOf('Console.') + 'Console.'.length, 'completion', project);
     assert.ok(completions.some(item => item.label === 'WriteLine'));
+});
+
+test('static fields, class field initializers, constructor chaining and named arguments work in editor', async t => {
+    const source = [
+        'class Widget {',
+        '    public static int Total = 10, Extra = 20;',
+        '    public int Seed = Total + 1, Step = 2;',
+        '    public Widget() : this(second: 2, first: 1) {}',
+        '    public Widget(int first, int second) { Seed += first + second; }',
+        '    public static int Pack(int alpha, string beta, long gamma) => alpha;',
+        '    public static int Pack(int alpha, int beta, long gamma) => alpha + beta;',
+        '    public static bool TryRead(string key, out int result) { result = 7; return true; }',
+        '}',
+        'var w = new Widget();',
+        'int alpha = 5;',
+        'int r = Widget.Pack(gamma: 9L, beta: "ok", alpha: alpha);',
+        'Widget.TryRead(result: out var parsed, key: "k");',
+        'parsed'
+    ].join('\n');
+
+    // Static vs instance member completion filtering.
+    const typeDot = source + '\nWidget.';
+    const typeCompletions = complete(typeDot, typeDot.length).map(i => i.label);
+    assert.ok(typeCompletions.includes('Total'));
+    assert.ok(typeCompletions.includes('Extra'));
+    assert.ok(!typeCompletions.includes('Seed'));
+    assert.ok(!typeCompletions.includes('Step'));
+
+    const instDot = source + '\nw.';
+    const instCompletions = complete(instDot, instDot.length).map(i => i.label);
+    assert.ok(instCompletions.includes('Seed'));
+    assert.ok(instCompletions.includes('Step'));
+    assert.ok(!instCompletions.includes('Total'));
+
+    // : this(...) constructor delegation on ordinary classes resolves to the 2-arg overload.
+    const thisInitOffset = source.indexOf('this(second:');
+    const thisDef = definition(source, thisInitOffset);
+    assert.equal(thisDef?.kind, 'constructor');
+    assert.equal(thisDef?.params.length, 2);
+
+    // Signature help highlights the named parameter by label and picks the matching overload.
+    const betaCallOffset = source.indexOf('beta: "ok"') + 'beta: '.length;
+    const sig = signatureHelp(source, betaCallOffset);
+    assert.equal(sig.signatures[sig.activeSignature].label, 'int Pack(int alpha, string beta, long gamma)');
+    assert.equal(sig.activeParameter, 1);
+
+    // Named out var infers the type of the matching parameter even when out of order.
+    assert.equal(hover(source, source.lastIndexOf('parsed') + 2), 'int parsed');
+
+    // Renaming local `alpha` updates its declaration and value use without touching named-arg label `alpha:`.
+    const file = path.join(await workspace(t), 'Program.csxx');
+    await fs.writeFile(file, source);
+    const editor = new Editor(assert.fail);
+    t.after(() => editor.dispose());
+    const doc = new Snapshot(file, source, 1);
+    editor.update(doc);
+    const localAlphaOffset = source.indexOf('int alpha') + 'int '.length + 1;
+    const refs = await editor.lookup(doc, localAlphaOffset, 'references', null, undefined, { includeDeclaration: true });
+    assert.equal(refs.length, 2);
+    const changes = await editor.lookup(doc, localAlphaOffset, 'rename', null, undefined, { newName: 'count' });
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0].edits.length, 2);
+    const line12 = source.split('\n')[12];
+    const labelChar = line12.indexOf('alpha: alpha');
+    assert.ok(changes[0].edits.every(e => !(e.range.start.line === 12 && e.range.start.character === labelChar)));
+});
+
+test('C# 14 subset const/in/params/optional/raw-string and Hybrid NativeBuffer/NativeMemory completion', () => {
+    const source = [
+        'using System;',
+        'using System.Buffers;',
+        'using System.Runtime.InteropServices;',
+        'class Spec {',
+        '    public const int Magic = 42;',
+        '    public static string Banner = $"""',
+        '        hello {"world"} {{not_hole}}',
+        '        """;',
+        '    public static int Mix(in int seed, int scale = 2, params int[] extra) => seed * scale;',
+        '}',
+        'using var buf = NativeBuffer<int>.Allocate(16);',
+        'var moved = buf.Move();',
+        'int v = Spec.Mix(7, 3, 4, 5);'
+    ].join('\n');
+
+    // const field appears on type completion and not on instance completion.
+    const specDot = source + '\nSpec.';
+    const specItems = complete(specDot, specDot.length).map(i => i.label);
+    assert.ok(specItems.includes('Magic'));
+    assert.ok(specItems.includes('Banner'));
+    assert.ok(specItems.includes('Mix'));
+
+    // Raw interpolated string does not corrupt brace depth or subsequent declarations.
+    const movedDot = source + '\nmoved.';
+    const bufMembers = complete(movedDot, movedDot.length).map(i => i.label);
+    for (const m of ['Length', 'IsDisposed', 'AsSpan', 'AsReadOnlySpan', 'AsPointer', 'Move', 'Clear', 'Fill', 'Dispose']) {
+        assert.ok(bufMembers.includes(m), m);
+    }
+
+    // NativeMemory static methods are discoverable under System.Runtime.InteropServices.
+    const nmDot = source + '\nNativeMemory.';
+    const nmMembers = complete(nmDot, nmDot.length).map(i => i.label);
+    for (const m of ['Alloc', 'AllocZeroed', 'AlignedAlloc', 'Free', 'AlignedFree', 'Clear', 'Fill', 'Copy']) {
+        assert.ok(nmMembers.includes(m), m);
+    }
+
+    // Signature help handles optional + expanded params arguments.
+    const mixCallOffset = source.indexOf('Spec.Mix(7, 3, 4, ') + 'Spec.Mix(7, 3, 4, '.length;
+    const mixHelp = signatureHelp(source, mixCallOffset);
+    assert.equal(mixHelp.signatures[mixHelp.activeSignature].label, 'int Mix(in int seed, int scale, params int[] extra)');
+});
+
+test('BCL mega-pack and Native AOT COM Interop completions, as-casts, null-forgiving !, and new IComInterface()', () => {
+    assert.ok(labels('as').includes('as'));
+    assert.ok(labels('typeof').includes('typeof'));
+    assert.deepEqual(labels('using System; Random.Shared.Ne'), ['Next', 'NextInt64', 'NextDouble', 'NextSingle', 'NextBytes']);
+    assert.deepEqual(labels('using System.Numerics; BitOperations.Po'), ['PopCount']);
+    assert.deepEqual(labels('using System; Convert.ToHex'), ['ToHexString', 'ToHexStringLower']);
+    assert.deepEqual(labels('using System; BitConverter.DoubleTo'), ['DoubleToInt64Bits', 'DoubleToUInt64Bits']);
+    assert.deepEqual(labels('using System; MathF.At'), ['Atan', 'Atan2']);
+    assert.deepEqual(labels('char.IsLetter'), ['IsLetter', 'IsLetterOrDigit']);
+    assert.deepEqual(labels('float.IsInf'), ['IsInfinity']);
+    assert.deepEqual(labels('using System.Buffers.Binary; BinaryPrimitives.WriteInt32'), [
+        'WriteInt32LittleEndian', 'WriteInt32BigEndian'
+    ]);
+    assert.deepEqual(labels('using System.IO; Path.GetFileName'), ['GetFileName', 'GetFileNameWithoutExtension']);
+    assert.deepEqual(labels('using System.IO; Directory.CreateDirectory("tmp").'), ['FullName', 'Name', 'Exists', 'ToString']);
+    assert.deepEqual(labels('using System.Collections.Generic; var q = new Queue<string>(); q.Dequeue().'), stringMembers);
+    assert.deepEqual(labels('using System.Collections.Generic; var s = new Stack<string>(); s.Pop().'), stringMembers);
+    assert.deepEqual(labels('using System.Collections.Generic; var pq = new PriorityQueue<string, int>(); pq.Peek().'), stringMembers);
+
+    const comSource = [
+        'using System;',
+        'using System.Runtime.InteropServices;',
+        '[ComImport, Guid("00021401-0000-0000-C000-000000000046")]',
+        'public class ShellLinkCoClass {}',
+        '[ComImport, Guid("000214F9-0000-0000-C000-000000000046"), CoClass(typeof(ShellLinkCoClass))]',
+        'public interface IShellLinkW {',
+        '    string GetPath();',
+        '    void SetPort(int port);',
+        '}',
+        '[ComImport, Guid("0000010B-0000-0000-C000-000000000046")]',
+        'public interface IPersistFile {',
+        '    void Save(string path, bool remember);',
+        '}',
+        'using var link = new IShellLinkW();',
+        'var persist = link as IPersistFile;',
+        'var wrapped = Marshal.GetObjectForIUnknown<IShellLinkW>(IntPtr.Zero);',
+        ''
+    ].join('\n');
+
+    // Only [ComImport] interfaces with [CoClass(typeof(...))] are offered after 'new '.
+    assert.deepEqual(labels(comSource + 'new IShell'), ['IShellLinkW']);
+    assert.deepEqual(labels(comSource + 'new IPersist'), []);
+    assert.deepEqual(labels(comSource + 'using IShell'), ['IShellLinkW']);
+    assert.deepEqual(labels(comSource + 'using IPersist'), ['IPersistFile']);
+    assert.deepEqual(labels(comSource + 'link.'), ['GetPath', 'SetPort']);
+    assert.deepEqual(labels(comSource + 'link.GetPath().'), stringMembers);
+    assert.deepEqual(labels(comSource + 'wrapped.'), ['GetPath', 'SetPort']);
+    assert.deepEqual(labels(comSource + 'persist!.'), ['Save']);
+    assert.deepEqual(labels(comSource + '(link as IPersistFile)!.'), ['Save']);
+    assert.deepEqual(labels(comSource + 'try {} catch (COMException ex) { ex.'), ['HResult', 'ErrorCode', 'Message']);
+
+    const saveCall = comSource + 'persist!.Save("a.lnk", ';
+    assert.equal(signatureHelp(saveCall, saveCall.length).signatures[0].label, 'void Save(string path, bool remember)');
 });

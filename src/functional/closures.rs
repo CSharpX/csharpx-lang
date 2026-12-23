@@ -39,7 +39,10 @@ impl Context<'_> {
                 E::Call(id.clone(), args)
             }
             E::Member(base, id) => {
-                if matches!(base.kind, E::TypeName(_)) {
+                if let E::TypeName(ty) = &base.kind {
+                    if self.catalog.methods(ty, id).is_empty() {
+                        return Ok(None);
+                    }
                     E::Invoke(base.clone(), id.clone(), args)
                 } else if let Some(s) = dotted(base)
                     && !self.vars.contains_key(s.split('.').next().unwrap())

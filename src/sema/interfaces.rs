@@ -17,6 +17,11 @@ pub(super) struct Contracts {
     pub(super) parents: HashMap<String, String>,
     pub(super) bases: HashMap<String, HashSet<String>>,
     pub(super) abstracts: HashSet<String>,
+    pub(super) sealed_classes: HashSet<String>,
+    pub(super) com_interfaces: HashMap<String, super::com::ComInterfaceInfo>,
+    pub(super) com_coclasses: HashMap<String, [u8; 16]>,
+    pub(super) com_method_specs: HashMap<usize, u32>,
+    pub(super) com_calls: Vec<crate::hir::ComCallSpec>,
     pub(super) field_owners: HashMap<String, Vec<String>>,
     pub(super) virtuals: HashMap<usize, usize>,
 }
@@ -156,6 +161,50 @@ impl Checker<'_> {
                 kind: E::Struct(None, vec![(0, wrapped), (1, constant(Bool, 1))]),
             });
         }
+        if value.ty != ty && ty.is_native_int() {
+            let is_uint = matches!(&ty, Type::Struct(n) if n == stdlib::UINT_PTR);
+            if !is_uint && matches!(value.ty, SByte | Byte | Short | UShort | Int) {
+                let raw = convert(loc, value, Long)?;
+                return Ok(Expr {
+                    ty,
+                    kind: E::Struct(None, vec![(0, raw)]),
+                });
+            }
+            if is_uint {
+                if matches!(value.ty, Byte | UShort | UInt | Char) {
+                    let raw = convert(loc, value, ULong)?;
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Struct(None, vec![(0, raw)]),
+                    });
+                }
+                if value.ty == Int
+                    && let E::Const(n) = value.kind
+                    && n >= 0
+                {
+                    return Ok(Expr {
+                        ty,
+                        kind: E::Struct(None, vec![(0, constant(ULong, n))]),
+                    });
+                }
+            }
+        }
+        if value.ty != ty
+            && self.unsafe_depth > 0
+            && let Type::Pointer(target_elem) = &ty
+        {
+            if value.ty == Null {
+                let mut null_ptr = value;
+                null_ptr.ty = ty;
+                return Ok(null_ptr);
+            }
+            if matches!(value.ty, Type::Pointer(_)) && **target_elem == Void {
+                return Ok(Expr {
+                    ty,
+                    kind: E::Builtin(crate::hir::Builtin::PtrCast, vec![value]),
+                });
+            }
+        }
         convert(loc, value, ty)
     }
 
@@ -200,6 +249,21 @@ impl Checker<'_> {
                     }
                 });
             }
+        }
+        if matches!(op, "==" | "!=")
+            && ((matches!(lhs.ty, Type::Pointer(_)) && rhs.ty == Null)
+                || (lhs.ty == Null && matches!(rhs.ty, Type::Pointer(_))))
+        {
+            ensure!(
+                self.unsafe_depth > 0,
+                "{loc}: error CSXX2015: pointer comparisons require an unsafe block"
+            );
+            let ptr_val = if lhs.ty == Null { rhs } else { lhs };
+            let addr = Expr {
+                ty: ULong,
+                kind: E::Builtin(crate::hir::Builtin::PtrCast, vec![ptr_val]),
+            };
+            return binary_with(loc, op, addr, constant(ULong, 0), self.overflow);
         }
         if matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=")
             && lhs.ty == rhs.ty

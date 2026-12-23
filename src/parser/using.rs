@@ -45,6 +45,7 @@ impl Reader<'_> {
 fn cleanup(loc: &Loc, name: &str, mode: Disposal, rest: Vec<Stmt>) -> Stmt {
     let expr = |kind| Expr {
         loc: loc.clone(),
+        label: None,
         kind,
         qualifier: None,
     };
@@ -53,7 +54,8 @@ fn cleanup(loc: &Loc, name: &str, mode: Disposal, rest: Vec<Stmt>) -> Stmt {
         kind,
     };
     let target = || Box::new(expr(E::Name(name.into())));
-    let test = expr(E::Binary("!=".into(), target(), Box::new(expr(E::Null))));
+    let mut test = expr(E::Binary("!=".into(), target(), Box::new(expr(E::Null))));
+    test.qualifier = Some(crate::ast::Qualifier::UsingGuard);
     let invoke = |method: &str| expr(E::Invoke(target(), method.into(), vec![]));
     let call = match mode {
         Disposal::Sync => invoke("Dispose"),

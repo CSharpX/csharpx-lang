@@ -5,11 +5,15 @@ use super::*;
 // A body belongs to a single source file. Keep the name as part of the
 // declaration key because generated query parameters can share a location.
 #[derive(Clone, Eq, Hash, PartialEq)]
-struct Local(usize, usize, String);
+struct Local(usize, usize, String, bool);
 
 impl Local {
     fn new(at: &Loc, id: &str) -> Self {
-        Self(at.line, at.column, id.into())
+        Self(at.line, at.column, id.into(), false)
+    }
+
+    fn constant(at: &Loc, id: &str) -> Self {
+        Self(at.line, at.column, id.into(), true)
     }
 }
 
@@ -70,6 +74,12 @@ impl Uses {
         }
     }
 
+    fn declare_const(&mut self, at: &Loc, id: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(id.to_owned(), Local::constant(at, id));
+        }
+    }
+
     fn resolve(&self, id: &str) -> Option<(usize, &Local)> {
         self.scopes
             .iter()
@@ -85,6 +95,9 @@ impl Uses {
             self.names.insert(first.to_owned());
             return;
         };
+        if local.3 {
+            return;
+        }
         if self.boundary.is_some_and(|start| scope < start) {
             let usage = self.captures.0.entry(local.clone()).or_default();
             usage.captured = true;
@@ -122,7 +135,14 @@ impl Uses {
             S::For(init, cond, step, body) => {
                 self.scopes.push(HashMap::new());
                 if let Some(s) = init {
-                    self.stmt(s);
+                    match &s.kind {
+                        S::Block(items) => {
+                            for item in items {
+                                self.stmt(item);
+                            }
+                        }
+                        _ => self.stmt(s),
+                    }
                 }
                 if let Some(e) = cond {
                     self.expr(e);
@@ -169,6 +189,10 @@ impl Uses {
                 self.workers -= worker;
             }
             S::Uninitialized(_, id) => self.declare(&stmt.loc, id),
+            S::Const(_, id, e) => {
+                self.expr(e);
+                self.declare_const(&stmt.loc, id);
+            }
             S::Expr(e) | S::Return(Some(e)) | S::Throw(Some(e)) => self.expr(e),
             _ => {}
         }
@@ -218,7 +242,10 @@ impl Uses {
             | E::Position(v, ..)
             | E::Group(v)
             | E::ByRef(v, _)
+            | E::InRef(v)
+            | E::Throw(v)
             | E::Cast(_, v)
+            | E::As(v, _)
             | E::StackAlloc(_, v)
             | E::Unary(_, v)
             | E::Member(v, _)
@@ -275,6 +302,19 @@ impl Uses {
                     self.expr(e);
                 }
             }
+            E::TargetNew(args, fields, inits) => {
+                for e in args {
+                    self.expr(e);
+                }
+                for (_, e) in fields {
+                    self.expr(e);
+                }
+                if let Some(items) = inits {
+                    for e in items.entries.iter().flatten() {
+                        self.expr(e);
+                    }
+                }
+            }
             E::With(base, fields) => {
                 self.expr(base);
                 for (_, value) in fields {
@@ -287,6 +327,12 @@ impl Uses {
                     self.expr(e);
                 }
             }
+            E::Sequence(items) => {
+                for e in items {
+                    self.expr(e);
+                }
+            }
+            E::NameOf(..) | E::SizeOf(..) => {}
             E::Call(n, args)
                 if n == "System.Threading.Tasks.Task.Run"
                     && matches!(expr.qualifier, Some(Qualifier::Type(_))) =>

@@ -55,7 +55,7 @@ fn expr(e: &mut Expr, statement: bool, visit: &mut impl FnMut(&mut Expr, bool)) 
     let mut child = |e: &mut Expr| expr(e, false, visit);
     use E::*;
     match &mut e.kind {
-        Load(_) | Address(_) | Const(_) | Float(_) | Decimal(_) | String(_) | Null => {}
+        Load(_) | Static(_) | Address(_) | Const(_) | Float(_) | Decimal(_) | String(_) | Null => {}
         Borrow(x)
         | Deref(x)
         | Widen(x)

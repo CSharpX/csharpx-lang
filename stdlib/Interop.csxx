@@ -59,6 +59,67 @@ namespace System
 
 namespace System.Runtime.InteropServices
 {
+    public enum LayoutKind
+    {
+        Sequential = 0,
+        Explicit = 2,
+        Auto = 3
+    }
+
+    public enum ComInterfaceType
+    {
+        InterfaceIsDual = 0,
+        InterfaceIsIUnknown = 1,
+        InterfaceIsIDispatch = 2,
+        InterfaceIsIInspectable = 3
+    }
+
+    public enum UnmanagedType
+    {
+        Bool = 2,
+        I1 = 3,
+        U1 = 4,
+        I2 = 5,
+        U2 = 6,
+        I4 = 7,
+        U4 = 8,
+        I8 = 9,
+        U8 = 10,
+        R4 = 11,
+        R8 = 12,
+        BStr = 19,
+        LPStr = 20,
+        LPWStr = 21,
+        IUnknown = 25,
+        Interface = 28,
+        SysInt = 31,
+        SysUInt = 32,
+        VariantBool = 37,
+        LPUTF8Str = 48
+    }
+
+    public class COMException : System.SystemException
+    {
+        public int HResult { get; }
+        public int ErrorCode => HResult;
+
+        public COMException()
+            : base("Error HRESULT E_FAIL has been returned from a call to a COM component.")
+        {
+            HResult = unchecked((int)0x80004005);
+        }
+
+        public COMException(string message) : base(message)
+        {
+            HResult = unchecked((int)0x80004005);
+        }
+
+        public COMException(string message, int errorCode) : base(message)
+        {
+            HResult = errorCode;
+        }
+    }
+
     public static class NativeLibrary
     {
         public static System.IntPtr Load(string libraryPath)
@@ -226,5 +287,77 @@ namespace System.Runtime.InteropServices
 
         public static T PtrToStructure<T>(System.IntPtr ptr) where T : struct
             => Intrinsic.PtrToStructure(ptr.ToInt64(), default(T));
+
+        public static System.IntPtr StringToCoTaskMemUni(string? s)
+        {
+            if (s == null) return System.IntPtr.Zero;
+            return new System.IntPtr(Intrinsic.StrToUtf16(s, false));
+        }
+
+        public static System.IntPtr StringToHGlobalUni(string? s) => StringToCoTaskMemUni(s);
+
+        public static string? PtrToStringUni(System.IntPtr ptr)
+        {
+            if (ptr.ToInt64() == 0L) return null;
+            return Intrinsic.Utf16ToStr(ptr.ToInt64(), -1, false);
+        }
+
+        public static string? PtrToStringUni(System.IntPtr ptr, int len)
+        {
+            if (len < 0) throw new System.ArgumentOutOfRangeException("negative UTF-16 length");
+            if (ptr.ToInt64() == 0L)
+            {
+                if (len == 0) return "";
+                throw new System.ArgumentNullException("null native UTF-16 pointer");
+            }
+            return Intrinsic.Utf16ToStr(ptr.ToInt64(), len, false);
+        }
+
+        public static void FreeCoTaskMem(System.IntPtr ptr) => Intrinsic.FreeCoTaskMem(ptr.ToInt64());
+
+        public static System.IntPtr StringToBSTR(string? s)
+        {
+            if (s == null) return System.IntPtr.Zero;
+            return new System.IntPtr(Intrinsic.StrToUtf16(s, true));
+        }
+
+        public static string PtrToStringBSTR(System.IntPtr ptr)
+        {
+            if (ptr.ToInt64() == 0L) throw new System.ArgumentNullException("ptr");
+            return Intrinsic.Utf16ToStr(ptr.ToInt64(), -1, true);
+        }
+
+        public static void FreeBSTR(System.IntPtr ptr) => Intrinsic.FreeBstr(ptr.ToInt64());
+
+        public static int AddRef(System.IntPtr pUnk)
+        {
+            if (pUnk.ToInt64() == 0L) throw new System.ArgumentNullException("pUnk");
+            return Intrinsic.RawComAddRef(pUnk.ToInt64());
+        }
+
+        public static int Release(System.IntPtr pUnk)
+        {
+            if (pUnk.ToInt64() == 0L) throw new System.ArgumentNullException("pUnk");
+            return Intrinsic.RawComRelease(pUnk.ToInt64());
+        }
+
+        public static int QueryInterface(System.IntPtr pUnk, ref System.Guid iid, out System.IntPtr ppv)
+        {
+            if (pUnk.ToInt64() == 0L) throw new System.ArgumentNullException("pUnk");
+            long rawOut = Intrinsic.RawComQueryInterface(pUnk.ToInt64(), ref iid, out int hr);
+            ppv = new System.IntPtr(rawOut);
+            return hr;
+        }
+
+        public static void RegisterComFactory(System.Guid clsid, System.IntPtr createFn)
+        {
+            if (createFn.ToInt64() == 0L) throw new System.ArgumentNullException("createFn");
+            Intrinsic.RegisterComFactory(clsid, createFn.ToInt64());
+        }
+
+        public static void UnregisterComFactory(System.Guid clsid)
+        {
+            Intrinsic.RegisterComFactory(clsid, 0L);
+        }
     }
 }

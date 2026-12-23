@@ -1,0 +1,168 @@
+// CSharpX native memory, C FFI, and Windows COM interop declarations for editor navigation.
+namespace System
+{
+    public readonly struct IntPtr
+    {
+        public static IntPtr Zero { get; }
+        public static int Size { get; }
+        public IntPtr(int value);
+        public IntPtr(long value);
+        public int ToInt32();
+        public long ToInt64();
+        public static IntPtr Add(IntPtr pointer, int offset);
+        public static IntPtr Subtract(IntPtr pointer, int offset);
+        public bool Equals(IntPtr other);
+        public int GetHashCode();
+        public string ToString();
+    }
+
+    public readonly struct UIntPtr
+    {
+        public static UIntPtr Zero { get; }
+        public static int Size { get; }
+        public UIntPtr(uint value);
+        public UIntPtr(ulong value);
+        public uint ToUInt32();
+        public ulong ToUInt64();
+        public static UIntPtr Add(UIntPtr pointer, int offset);
+        public static UIntPtr Subtract(UIntPtr pointer, int offset);
+        public bool Equals(UIntPtr other);
+        public int GetHashCode();
+        public string ToString();
+    }
+}
+
+namespace System.Runtime.InteropServices
+{
+    public enum LayoutKind
+    {
+        Sequential = 0,
+        Explicit = 2,
+        Auto = 3
+    }
+
+    public enum ComInterfaceType
+    {
+        InterfaceIsDual = 0,
+        InterfaceIsIUnknown = 1,
+        InterfaceIsIDispatch = 2,
+        InterfaceIsIInspectable = 3
+    }
+
+    public enum UnmanagedType
+    {
+        Bool = 2,
+        I1 = 3,
+        U1 = 4,
+        I2 = 5,
+        U2 = 6,
+        I4 = 7,
+        U4 = 8,
+        I8 = 9,
+        U8 = 10,
+        R4 = 11,
+        R8 = 12,
+        BStr = 19,
+        LPStr = 20,
+        LPWStr = 21,
+        IUnknown = 25,
+        Interface = 28,
+        SysInt = 31,
+        SysUInt = 32,
+        VariantBool = 37,
+        LPUTF8Str = 48
+    }
+
+    public class COMException : System.SystemException
+    {
+        public COMException();
+        public COMException(string message);
+        public COMException(string message, int errorCode);
+        public int HResult { get; }
+        public int ErrorCode { get; }
+    }
+
+    public static class NativeMemory
+    {
+        public static unsafe void* Alloc(System.UIntPtr byteCount);
+        public static unsafe void* Alloc(System.UIntPtr elementCount, System.UIntPtr elementSize);
+        public static unsafe void* AllocZeroed(System.UIntPtr byteCount);
+        public static unsafe void* AllocZeroed(System.UIntPtr elementCount, System.UIntPtr elementSize);
+        public static unsafe void* AlignedAlloc(System.UIntPtr byteCount, System.UIntPtr alignment);
+        public static unsafe void Free(void* ptr);
+        public static unsafe void AlignedFree(void* ptr);
+        public static unsafe void Clear(void* ptr, System.UIntPtr byteCount);
+        public static unsafe void Fill(void* ptr, System.UIntPtr byteCount, byte value);
+        public static unsafe void Copy(void* source, void* destination, System.UIntPtr byteCount);
+    }
+
+    public static class NativeLibrary
+    {
+        public static System.IntPtr Load(string libraryPath);
+        public static bool TryLoad(string libraryPath, out System.IntPtr handle);
+        public static System.IntPtr GetExport(System.IntPtr handle, string name);
+        public static bool TryGetExport(System.IntPtr handle, string name, out System.IntPtr address);
+        public static void Free(System.IntPtr handle);
+    }
+
+    public static class Marshal
+    {
+        public static System.IntPtr AllocHGlobal(int cb);
+        public static System.IntPtr AllocHGlobal(System.IntPtr cb);
+        public static void FreeHGlobal(System.IntPtr hglobal);
+        public static System.IntPtr StringToCoTaskMemUTF8(string? s);
+        public static System.IntPtr StringToHGlobalUTF8(string? s);
+        public static string? PtrToStringUTF8(System.IntPtr ptr);
+        public static string? PtrToStringUTF8(System.IntPtr ptr, int byteLen);
+        public static System.IntPtr StringToCoTaskMemUni(string? s);
+        public static System.IntPtr StringToHGlobalUni(string? s);
+        public static string? PtrToStringUni(System.IntPtr ptr);
+        public static string? PtrToStringUni(System.IntPtr ptr, int len);
+        public static void FreeCoTaskMem(System.IntPtr ptr);
+        public static System.IntPtr StringToBSTR(string? s);
+        public static string PtrToStringBSTR(System.IntPtr ptr);
+        public static void FreeBSTR(System.IntPtr ptr);
+        public static byte ReadByte(System.IntPtr ptr);
+        public static byte ReadByte(System.IntPtr ptr, int ofs);
+        public static void WriteByte(System.IntPtr ptr, byte val);
+        public static void WriteByte(System.IntPtr ptr, int ofs, byte val);
+        public static short ReadInt16(System.IntPtr ptr);
+        public static short ReadInt16(System.IntPtr ptr, int ofs);
+        public static void WriteInt16(System.IntPtr ptr, short val);
+        public static void WriteInt16(System.IntPtr ptr, int ofs, short val);
+        public static int ReadInt32(System.IntPtr ptr);
+        public static int ReadInt32(System.IntPtr ptr, int ofs);
+        public static void WriteInt32(System.IntPtr ptr, int val);
+        public static void WriteInt32(System.IntPtr ptr, int ofs, int val);
+        public static long ReadInt64(System.IntPtr ptr);
+        public static long ReadInt64(System.IntPtr ptr, int ofs);
+        public static void WriteInt64(System.IntPtr ptr, long val);
+        public static void WriteInt64(System.IntPtr ptr, int ofs, long val);
+        public static System.IntPtr ReadIntPtr(System.IntPtr ptr);
+        public static System.IntPtr ReadIntPtr(System.IntPtr ptr, int ofs);
+        public static void WriteIntPtr(System.IntPtr ptr, System.IntPtr val);
+        public static void WriteIntPtr(System.IntPtr ptr, int ofs, System.IntPtr val);
+        public static void Copy(byte[] source, int startIndex, System.IntPtr destination, int length);
+        public static void Copy(int[] source, int startIndex, System.IntPtr destination, int length);
+        public static void Copy(long[] source, int startIndex, System.IntPtr destination, int length);
+        public static void Copy(double[] source, int startIndex, System.IntPtr destination, int length);
+        public static void Copy(System.IntPtr source, byte[] destination, int startIndex, int length);
+        public static void Copy(System.IntPtr source, int[] destination, int startIndex, int length);
+        public static void Copy(System.IntPtr source, long[] destination, int startIndex, int length);
+        public static void Copy(System.IntPtr source, double[] destination, int startIndex, int length);
+        public static int SizeOf<T>();
+        public static void StructureToPtr<T>(T structure, System.IntPtr ptr);
+        public static void StructureToPtr<T>(T structure, System.IntPtr ptr, bool fDeleteOld);
+        public static T PtrToStructure<T>(System.IntPtr ptr);
+        public static bool IsComObject<T>(T obj);
+        public static int ReleaseComObject<T>(T o);
+        public static int FinalReleaseComObject<T>(T o);
+        public static System.IntPtr GetIUnknownForObject<T>(T o);
+        public static T GetObjectForIUnknown<T>(System.IntPtr pUnk);
+        public static int AddRef(System.IntPtr pUnk);
+        public static int Release(System.IntPtr pUnk);
+        public static int QueryInterface(System.IntPtr pUnk, ref System.Guid iid, out System.IntPtr ppv);
+        public static void RegisterComFactory(System.Guid clsid, System.IntPtr createFn);
+        public static void UnregisterComFactory(System.Guid clsid);
+    }
+}

@@ -14,6 +14,7 @@ enum Destination {
 fn value(at: &Loc, name: String) -> Expr {
     Expr {
         loc: at.clone(),
+        label: None,
         kind: E::Name(name),
         qualifier: None,
     }
@@ -23,9 +24,26 @@ impl Reader<'_> {
     // Expand into the surrounding scope so declarations remain in scope
     // after this statement, including at top level and in switch sections.
     pub(super) fn push_statement(&self, node: Node, output: &mut Vec<Stmt>) -> Result<()> {
-        if !self.try_unpack(node, output)? {
-            output.push(self.stmt(node)?);
+        if self.try_unpack(node, output)? {
+            return Ok(());
         }
+        if node.kind() == "local_declaration_statement" {
+            match parts(node).as_slice() {
+                [decl, semi] if decl.kind() == "variable_declaration" && semi.kind() == ";" => {
+                    return self.locals(*decl, output);
+                }
+                [mod_node, decl, semi]
+                    if mod_node.kind() == "modifier"
+                        && self.text(*mod_node) == "const"
+                        && decl.kind() == "variable_declaration"
+                        && semi.kind() == ";" =>
+                {
+                    return self.const_locals(*decl, output);
+                }
+                _ => {}
+            }
+        }
+        output.push(self.stmt(node)?);
         Ok(())
     }
 
@@ -129,6 +147,7 @@ impl Reader<'_> {
             let slot = format!("#unpack{}", item.start_byte());
             args.push(Expr {
                 loc: loc.clone(),
+                label: None,
                 kind: E::OutVar(None, slot.clone()),
                 qualifier: None,
             });
@@ -143,6 +162,7 @@ impl Reader<'_> {
                 ),
                 Destination::Assign(name, ambiguous) => S::Expr(Expr {
                     loc: loc.clone(),
+                    label: None,
                     kind: E::Assign(Box::new(value(&loc, name)), "=".into(), Box::new(rhs)),
                     qualifier: ambiguous.then_some(if iteration {
                         Qualifier::IterationDiscard
@@ -160,6 +180,7 @@ impl Reader<'_> {
         );
         let call = Expr {
             loc: at.clone(),
+            label: None,
             kind: E::Invoke(Box::new(source), "Deconstruct".into(), args),
             qualifier: Some(Qualifier::Deconstruction),
         };

@@ -98,7 +98,7 @@ impl Contracts {
                     fields: c
                         .fields
                         .iter()
-                        .filter(|f| f.property)
+                        .filter(|f| f.property && !f.is_static)
                         .map(|f| (f.name.as_str(), &f.ty))
                         .collect(),
                     getters: getters.remove(&c.name).unwrap_or_default(),
@@ -210,6 +210,7 @@ fn adapters(
     let element = Type::Class(JSON_ELEMENT.into());
     let expr = |kind| Expr {
         loc: loc.clone(),
+        label: None,
         kind,
         qualifier: None,
     };
@@ -244,10 +245,14 @@ fn adapters(
         access: Access::Public,
         dispatch: Dispatch::Normal,
         base_args: None,
+        this_init: false,
         type_params: vec![],
         rules: vec![],
         ret: result,
         params: vec![(loc.clone(), param, "#value".into())],
+        param_defaults: vec![],
+        param_in: vec![],
+        is_params: false,
         body: stmt(S::Block(body)),
     };
     let mut parts = Vec::new();

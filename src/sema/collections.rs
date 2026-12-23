@@ -118,6 +118,153 @@ impl<'a> Checker<'a> {
             }
             ("Hash", [_]) => (Builtin::Hash, Int),
             ("Equal", [left, right]) if left.ty == right.ty => (Builtin::Equal, Bool),
+            ("Compare", [left, right]) if left.ty == right.ty => {
+                if left.ty.validation_witness() {
+                    return Ok(constant(Int, 0));
+                }
+                if left.ty.numeric()
+                    || matches!(left.ty, Bool | Char | Type::String | Type::Enum(_))
+                {
+                    (Builtin::Compare, Int)
+                } else if matches!(
+                    &left.ty,
+                    Type::Struct(s)
+                        if self
+                            .symbols
+                            .get(&(ast::struct_members(s).as_str(), "CompareTo"))
+                            .is_some_and(|g| {
+                                g.iter().any(|(_, m)| {
+                                    m.instance
+                                        && m.access == ast::Access::Public
+                                        && m.ret == Int
+                                        && m.params.len() == 1
+                                        && m.params[0].1 == left.ty
+                                })
+                            })
+                ) {
+                    let [_, rhs_ast] = args else { unreachable!() };
+                    let mut vals = values;
+                    let lhs = vals.remove(0);
+                    return self.invoke(
+                        loc,
+                        lhs,
+                        "CompareTo",
+                        std::slice::from_ref(rhs_ast),
+                        false,
+                        None,
+                    );
+                } else if matches!(
+                    &left.ty,
+                    Type::Class(c)
+                        if !self.contracts.is_com_type(c)
+                            && self.contracts.chain(c).any(|owner| {
+                                self.symbols.get(&(owner, "CompareTo")).is_some_and(|g| {
+                                    g.iter().any(|(_, m)| {
+                                        m.instance
+                                            && m.access == ast::Access::Public
+                                            && m.ret == Int
+                                            && m.params.len() == 1
+                                            && m.params[0].1 == left.ty
+                                    })
+                                })
+                            })
+                ) {
+                    let elem_ty = left.ty.clone();
+                    let Type::Class(c) = &elem_ty else {
+                        unreachable!()
+                    };
+                    let (cmp_id, cmp_m) = self
+                        .contracts
+                        .chain(c)
+                        .find_map(|owner| {
+                            self.symbols.get(&(owner, "CompareTo")).and_then(|g| {
+                                g.iter()
+                                    .find(|(_, m)| {
+                                        m.instance
+                                            && m.access == ast::Access::Public
+                                            && m.ret == Int
+                                            && m.params.len() == 1
+                                            && m.params[0].1 == elem_ty
+                                    })
+                                    .copied()
+                            })
+                        })
+                        .unwrap();
+                    let mut vals = values;
+                    let lhs_val = vals.remove(0);
+                    let rhs_val = vals.remove(0);
+                    let l_slot = self.locals.len();
+                    self.locals.push(elem_ty.clone());
+                    let r_slot = self.locals.len();
+                    self.locals.push(elem_ty.clone());
+                    let l_null = null_test(local(l_slot, elem_ty.clone()), true);
+                    let r_null = null_test(local(r_slot, elem_ty.clone()), true);
+                    let call_cmp = self.instance_call(
+                        local(l_slot, elem_ty.clone()),
+                        cmp_id,
+                        cmp_m,
+                        vec![local(r_slot, elem_ty)],
+                    );
+                    let when_l_not_null = Expr {
+                        ty: Int,
+                        kind: E::Choice(
+                            Box::new(r_null.clone()),
+                            Box::new(constant(Int, 1)),
+                            Some(Box::new(call_cmp)),
+                        ),
+                    };
+                    let when_l_null = Expr {
+                        ty: Int,
+                        kind: E::Choice(
+                            Box::new(r_null),
+                            Box::new(constant(Int, 0)),
+                            Some(Box::new(constant(Int, -1))),
+                        ),
+                    };
+                    let full = Expr {
+                        ty: Int,
+                        kind: E::Choice(
+                            Box::new(l_null),
+                            Box::new(when_l_null),
+                            Some(Box::new(when_l_not_null)),
+                        ),
+                    };
+                    return Ok(choices::sequence(
+                        l_slot,
+                        lhs_val,
+                        choices::sequence(r_slot, rhs_val, full),
+                    ));
+                } else {
+                    let mut steps = values;
+                    steps.push(Expr {
+                        ty: Void,
+                        kind: E::Builtin(
+                            Builtin::Require(crate::hir::Requirement::Operation),
+                            vec![
+                                constant(Bool, 0),
+                                Expr {
+                                    ty: Type::String,
+                                    kind: E::String(
+                                        "Failed to compare two elements in the collection.".into(),
+                                    ),
+                                },
+                            ],
+                        ),
+                    });
+                    let mut iter = steps.into_iter();
+                    let mut acc = iter.next().unwrap();
+                    for s in iter {
+                        acc = Expr {
+                            ty: s.ty.clone(),
+                            kind: E::Sequence(Box::new(acc), Box::new(s)),
+                        };
+                    }
+                    return Ok(Expr {
+                        ty: Int,
+                        kind: E::Sequence(Box::new(acc), Box::new(constant(Int, 0))),
+                    });
+                }
+            }
             ("DefaultValue", [value]) => (Builtin::DefaultValue, value.ty.clone()),
             (check, [condition, message])
                 if condition.ty == Bool && matches!(message.kind, E::String(_)) =>

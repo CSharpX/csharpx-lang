@@ -1,8 +1,88 @@
 namespace System.Diagnostics;
 
-// The clock is process independent on a single host. Use differences
-// only. Frequency is a read-only long supplied by the compiler.
-public static class Stopwatch
+// The clock is process independent on a single host. Frequency is a
+// read-only long (1_000_000_000 ticks/sec) supplied by the compiler.
+public sealed class Stopwatch
 {
+    private long elapsedNs;
+    private long startTimestamp;
+    private bool running;
+
+    public Stopwatch()
+    {
+    }
+
     public static long GetTimestamp() => Intrinsic.GetTimestamp();
+
+    public static Stopwatch StartNew()
+    {
+        var sw = new Stopwatch();
+        sw.Start();
+        return sw;
+    }
+
+    public static System.TimeSpan GetElapsedTime(long startingTimestamp)
+        => GetElapsedTime(startingTimestamp, GetTimestamp());
+
+    public static System.TimeSpan GetElapsedTime(long startingTimestamp, long endingTimestamp)
+        => System.TimeSpan.FromTicks((endingTimestamp - startingTimestamp) / 100L);
+
+    public bool IsRunning => running;
+
+    public void Start()
+    {
+        if (!running)
+        {
+            startTimestamp = GetTimestamp();
+            running = true;
+        }
+    }
+
+    public void Stop()
+    {
+        if (running)
+        {
+            long delta = GetTimestamp() - startTimestamp;
+            if (delta > 0L)
+            {
+                elapsedNs += delta;
+            }
+            running = false;
+        }
+    }
+
+    public void Reset()
+    {
+        elapsedNs = 0L;
+        startTimestamp = 0L;
+        running = false;
+    }
+
+    public void Restart()
+    {
+        elapsedNs = 0L;
+        startTimestamp = GetTimestamp();
+        running = true;
+    }
+
+    public long ElapsedTicks
+    {
+        get
+        {
+            long total = elapsedNs;
+            if (running)
+            {
+                long delta = GetTimestamp() - startTimestamp;
+                if (delta > 0L)
+                {
+                    total += delta;
+                }
+            }
+            return total;
+        }
+    }
+
+    public long ElapsedMilliseconds => ElapsedTicks / 1000000L;
+
+    public System.TimeSpan Elapsed => System.TimeSpan.FromTicks(ElapsedTicks / 100L);
 }

@@ -1,0 +1,147 @@
+namespace System.Collections.Generic;
+
+public class Stack<T>
+{
+    private T[] items;
+    private int version;
+    public int Count { get; private set; }
+
+    public Stack()
+    {
+        items = new T[0];
+    }
+
+    public Stack(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative stack capacity");
+        items = new T[capacity];
+    }
+
+    public Stack(T[] collection)
+    {
+        Intrinsic.RequireArgument(collection != null, "null stack source");
+        int n = collection.Length;
+        items = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            items[i] = collection[i];
+        }
+        Count = n;
+    }
+
+    public int EnsureCapacity(int capacity)
+    {
+        Intrinsic.RequireRange(capacity >= 0, "negative stack capacity");
+        if (items.Length < capacity)
+        {
+            int next = items.Length == 0 ? 4 : items.Length * 2;
+            if (next < capacity) next = capacity;
+            var expanded = new T[next];
+            for (int i = 0; i < Count; i++)
+            {
+                expanded[i] = items[i];
+            }
+            items = expanded;
+            version++;
+        }
+        return items.Length;
+    }
+
+    private void Grow()
+    {
+        int capacity = items.Length;
+        Intrinsic.Require(capacity <= 1073741823, "stack capacity exceeded");
+        EnsureCapacity(capacity == 0 ? 4 : capacity * 2);
+    }
+
+    private int GetVersion() => version;
+
+    private int NextIndex(int previous, int expected)
+    {
+        Intrinsic.Require(version == expected, "stack modified during enumeration");
+        int next = previous + 1;
+        return next < Count ? next : -1;
+    }
+
+    // Stack<T> enumerates in LIFO order from top to bottom.
+    private T GetEntry(int index) => items[Count - 1 - index];
+
+    private void Add(T item) => Push(item);
+
+    public void Push(T item)
+    {
+        if (Count == items.Length)
+        {
+            Grow();
+        }
+        items[Count++] = item;
+        version++;
+    }
+
+    public T Pop()
+    {
+        Intrinsic.Require(Count > 0, "stack is empty");
+        Count--;
+        T item = items[Count];
+        items[Count] = Intrinsic.DefaultValue(items[Count]);
+        version++;
+        return item;
+    }
+
+    public bool TryPop(out T result)
+    {
+        if (Count == 0)
+        {
+            result = default(T);
+            return false;
+        }
+        result = Pop();
+        return true;
+    }
+
+    public T Peek()
+    {
+        Intrinsic.Require(Count > 0, "stack is empty");
+        return items[Count - 1];
+    }
+
+    public bool TryPeek(out T result)
+    {
+        if (Count == 0)
+        {
+            result = default(T);
+            return false;
+        }
+        result = items[Count - 1];
+        return true;
+    }
+
+    public bool Contains(T item)
+    {
+        for (int i = Count - 1; i >= 0; i--)
+        {
+            if (Intrinsic.Equal(items[i], item)) return true;
+        }
+        return false;
+    }
+
+    public void Clear()
+    {
+        for (int i = 0; i < Count; i++)
+        {
+            items[i] = Intrinsic.DefaultValue(items[i]);
+        }
+        Count = 0;
+        version++;
+    }
+
+    public T[] ToArray()
+    {
+        var result = new T[Count];
+        for (int i = 0; i < Count; i++)
+        {
+            result[i] = items[Count - 1 - i];
+        }
+        return result;
+    }
+}

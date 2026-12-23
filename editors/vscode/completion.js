@@ -2,7 +2,7 @@
 
 const { scan, maskSource } = require('./lexical');
 const { qualify, parameters, splitType, specialize, hierarchy } = require('./types');
-const { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType } = require('./calls');
+const { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType, splitNamedArgument } = require('./calls');
 const { invokeMember, parametersAt } = require('./functional');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
@@ -10,7 +10,7 @@ const path = require('node:path');
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
 const declarationsByFile = [
-    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Utf8Parser.txt', 'BinaryPrimitives.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
+    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Interop.txt', 'Utf8Parser.txt', 'BinaryPrimitives.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
     'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt'
 ].flatMap(filename => {
     const file = path.join(__dirname, filename);
@@ -75,10 +75,10 @@ function method(s, type) {
 }
 const methods = (...signatures) => signatures.map(s => method(s));
 const property = (label, detail) => item(label, 'Property', detail);
-const keywords = 'global using namespace unsafe stackalloc public protected private internal static extern abstract virtual override sealed readonly ' +
-    'class interface struct record with get set init required void ref out try catch throw finally return if else for foreach in while break ' +
-    'continue new var byte int uint long ulong float double bool string true false null async await checked unchecked ' +
-    'switch case default when do is and or not enum delegate from where select group by orderby ascending descending let join on equals into';
+const keywords = 'global using namespace unsafe stackalloc public protected private internal static const extern abstract virtual override sealed readonly ' +
+    'class interface struct record with get set init required void params ref out try catch throw finally return if else for foreach in while break ' +
+    'continue new var sbyte byte short ushort int uint long ulong nint nuint float double decimal char bool string nameof sizeof typeof true false null async await checked unchecked ' +
+    'switch case default when do is as and or not enum delegate from where select group by orderby ascending descending let join on equals into';
 const arrayMembers = [
     ...['Length', 'Rank'].map(name => ({ ...property(name, 'int'), type: 'int' })),
     { ...item('GetLength', 'Method', 'int GetLength(int dimension)'), type: 'int',
@@ -87,7 +87,7 @@ const arrayMembers = [
 const typeKinds = new Map([['class', 'Class'], ['interface', 'Interface'], ['struct', 'Struct'],
     ['enum', 'Enum'], ['delegate', 'Function']]);
 const aliases = new Map([
-    ['string', 'System.String'], ['string?', 'System.String'], ['byte', 'System.Byte'], ['int', 'System.Int32'],
+    ['string', 'System.String'], ['string?', 'System.String'], ['char', 'System.Char'], ['byte', 'System.Byte'], ['int', 'System.Int32'],
     ['uint', 'System.UInt32'], ['long', 'System.Int64'], ['ulong', 'System.UInt64']
 ]);
 const primitiveTypes = new Set(aliases.values());
@@ -97,10 +97,11 @@ const widenings = new Map([
     ['long', ['float', 'double']], ['ulong', ['float', 'double']], ['float', ['double']], ['double', []]
 ]);
 const bufferTypes = new Set(['System.Span', 'System.ReadOnlySpan', 'System.Memory', 'System.ReadOnlyMemory',
-    'System.Buffers.ArrayPool', 'System.Buffers.MemoryPool', 'System.Buffers.IMemoryOwner']);
+    'System.Buffers.ArrayPool', 'System.Buffers.MemoryPool', 'System.Buffers.IMemoryOwner', 'System.Buffers.NativeBuffer']);
 const isSpan = row => row.namespace === 'System' && ['Span', 'ReadOnlySpan'].includes(row.name);
+const isNativeBuffer = row => row.namespace === 'System.Buffers' && row.name === 'NativeBuffer';
 const isBufferType = row => row && bufferTypes.has(qualify(row.namespace, row.name));
-const isByteOnly = row => isBufferType(row) && !isSpan(row);
+const isByteOnly = row => isBufferType(row) && !isSpan(row) && !isNativeBuffer(row);
 const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
 const globals = [
@@ -110,8 +111,39 @@ const globals = [
 const members = new Map([
     ['Console', [method('ReadLine()', 'string'), ...methods('Write(value)', 'WriteLine(value)'), property('Error', 'Standard error')]],
     ['Console.Error', methods('Write(value)', 'WriteLine(value)')],
-    ['Math', methods('Sqrt(value)', 'Abs(value)', 'Min(x, y)', 'Max(x, y)')],
-    ...['double', 'float', 'Double', 'Single'].map(type => [type, methods('Parse(text)')])
+    ['Math', [
+        ...methods(
+            'Sqrt(value)', 'Abs(value)', 'Min(x, y)', 'Max(x, y)',
+            'Clamp(value, min, max)', 'Sign(value)', 'DivRem(left, right, out result)', 'BigMul(a, b)',
+            'Pow(x, y)', 'Exp(d)', 'Log(d)', 'Log2(d)', 'Log10(d)', 'Cbrt(d)',
+            'Sin(a)', 'Cos(a)', 'Tan(a)', 'Asin(d)', 'Acos(d)', 'Atan(d)', 'Atan2(y, x)',
+            'Sinh(value)', 'Cosh(value)', 'Tanh(value)',
+            'Floor(d)', 'Ceiling(a)', 'Truncate(d)', 'Round(a)',
+            'IEEERemainder(x, y)', 'CopySign(x, y)', 'FusedMultiplyAdd(x, y, z)',
+            'MaxMagnitude(x, y)', 'MinMagnitude(x, y)', 'ScaleB(x, n)', 'ILogB(x)',
+            'BitIncrement(x)', 'BitDecrement(x)'
+        ),
+        { ...property('PI', 'double'), type: 'double' },
+        { ...property('E', 'double'), type: 'double' },
+        { ...property('Tau', 'double'), type: 'double' }
+    ]],
+    ...[['double', 'double'], ['Double', 'double'], ['float', 'float'], ['Single', 'float']].map(([type, scalar]) => [type, [
+        method('Parse(text)', scalar),
+        method('TryParse(text, out result)', 'bool'),
+        method('IsNaN(value)', 'bool'),
+        method('IsInfinity(value)', 'bool'),
+        method('IsPositiveInfinity(value)', 'bool'),
+        method('IsNegativeInfinity(value)', 'bool'),
+        method('IsFinite(value)', 'bool'),
+        method('IsNormal(value)', 'bool'),
+        method('IsSubnormal(value)', 'bool'),
+        { ...property('NaN', scalar), type: scalar },
+        { ...property('PositiveInfinity', scalar), type: scalar },
+        { ...property('NegativeInfinity', scalar), type: scalar },
+        { ...property('Epsilon', scalar), type: scalar },
+        { ...property('MinValue', scalar), type: scalar },
+        { ...property('MaxValue', scalar), type: scalar }
+    ]])
 ]);
 
 function member(row, parametersOfOwner, args) {
@@ -189,10 +221,11 @@ function chain(text, depth = 0) {
         return '';
     }
     while (end > 0) {
+        if (text[end - 1] === '!') end--;
         let indexed = 0;
         while (group('[', ']')) {
             indexed++;
-            if (text[end - 1] === '?') end--;
+            if (text[end - 1] === '?' || text[end - 1] === '!') end--;
         }
         const call = group('(', ')');
         const generic = group('<', '>');
@@ -208,13 +241,18 @@ function chain(text, depth = 0) {
             inner.at(-1).indicesAfterAwait = indexed;
             return inner.concat(parts.reverse());
         }
+        const asCast = !name && /^\([\s\S]+\bas\s+(@?[\p{L}_][\p{L}\p{N}_.]*(?:\s*<[^;{}()]+>)?)\s*\??\s*\)$/u.exec(call);
+        if (asCast) {
+            parts.push({ cast: asCast[1].replace(/\s/g, ''), indexed, start: end });
+            break;
+        }
         if (!name) break;
         end -= name.length;
         parts.push({ name, indexed, called: Boolean(call), argument: call.slice(1, -1), generic, start: end });
         skipSpace();
         if (text[end - 1] !== '.') break;
         end--;
-        if (text[end - 1] === '?') end--;
+        if (text[end - 1] === '?' || text[end - 1] === '!') end--;
     }
     return parts.reverse();
 }
@@ -324,13 +362,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         return jsonWriter(label, target.row, type, full);
     }
     const isByte = (type, namespace) => type === 'byte' || resolve(type, namespace) === types.get('System.Byte');
+    const extraScalars = new Set(['bool', 'char', 'sbyte', 'short', 'ushort', 'decimal']);
     function isScalar(type, namespace) {
-        if (type === 'bool' || widenings.has(type)) return true;
+        if (extraScalars.has(type) || widenings.has(type)) return true;
         const row = resolve(type, namespace)?.row;
         return row?.namespace === 'System' && primitiveTypes.has('System.' + row.name) && row.name !== 'String';
     }
     const validBuffer = (row, args, namespace) => args.length === 1 &&
-        (isSpan(row) ? isScalar : isByte)(args[0], namespace);
+        ((isSpan(row) || isNativeBuffer(row)) ? isScalar : isByte)(args[0], namespace);
 
     const sequence = types.get('System.Collections.Generic.IEnumerable');
     const grouping = types.get('System.Linq.IGrouping');
@@ -580,6 +619,15 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         let type, path = '';
         const missing = { entries: new Map() };
         for (const part of parts) {
+            if (part.cast) {
+                if (!resolve(splitType(part.cast)[0], buffer.namespace)) return missing;
+                type = indexedType(part.cast, part.indexed, buffer.namespace);
+                if (!type) return missing;
+                const items = entriesFor(type, buffer.namespace, true, index && parts.at(-1) === part);
+                entries = new Map();
+                for (const entry of items) insert(entries, entry);
+                continue;
+            }
             const { name, indexed, called, generic } = part;
             path = qualify(path, name);
             const builtin = members.get(path.replace(/^System\./, ''));
@@ -701,7 +749,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         if (buffer.instance) {
             const current = types.get(type);
             const self = { ...item('this', 'Keyword', type), type, symbol: current?.row };
-            if (current?.row.record && buffer.activeMethod?.kind === 'constructor') {
+            if ((current?.row.record || current?.row.kind === 'class') && buffer.activeMethod?.kind === 'constructor') {
                 const choices = current.constructors.filter(row => row !== buffer.activeMethod &&
                     !(current.row.kind === 'struct' && !row.params.length && row.offset === current.row.offset
                         && current.members.some(m => m.name === 'Deconstruct')));
@@ -774,7 +822,11 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                     const values = argumentsAt(buffer.source, buffer.code, call.open);
                     const options = overloads(method, call.generic);
                     const selected = options[bestOverload(options, values, buffer.locals)];
-                    const index = argumentsAt(buffer.source, buffer.code, call.open, row.offset).length - 1;
+                    const argsUpTo = argumentsAt(buffer.source, buffer.code, call.open, row.offset);
+                    const label = splitNamedArgument(argsUpTo.at(-1) || '').name;
+                    const index = label
+                        ? selected.params.findIndex(p => (p.name?.startsWith('@') ? p.name.slice(1) : p.name) === label)
+                        : argsUpTo.length - 1;
                     const param = selected.params[index]?.type;
                     if (param?.startsWith('out ')) {
                         const value = specialize(param.slice(4), selected.symbol.typeParams, splitType(call.generic)[1]);
@@ -785,16 +837,23 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         } else if (row.initializer?.startsWith('from ')) {
             type = groupedQuery(row.initializer) || type;
         } else if (row.initializer) {
-            const literal = literalType(row.initializer);
-            if (literal && row.initializer !== 'null') type = literal;
-            const parts = chain(row.initializer);
-            const prefix = row.initializer.slice(0, parts[0]?.start).trim();
-            const awaited = /^await\b/.test(prefix);
-            const rest = awaited ? prefix.slice('await'.length).trim() : prefix;
-            if (parts.length && (!rest || (rest === 'new' && parts.some(part => part.called)))) {
-                if (awaited) parts.at(-1).indicesAfterAwait = 0;
-                const result = follow(parts).type;
-                if (result) type = row.iteration ? elementType(result, buffer.namespace, true) || type : result;
+            const asMatch = /\bas\s+(@?[\p{L}_][\p{L}\p{N}_.]*(?:\s*<[^;{}()]+>)?)\s*\??\s*!?\s*$/u.exec(row.initializer);
+            const castMatch = !asMatch && /^\(\s*(@?[\p{L}_][\p{L}\p{N}_.]*(?:\s*<[^;{}()]+>)?)\s*\)\s*[\p{L}_@("]/u.exec(row.initializer);
+            const explicitCast = (asMatch || castMatch)?.[1]?.replace(/\s/g, '');
+            if (explicitCast && resolve(splitType(explicitCast)[0], buffer.namespace)) {
+                type = explicitCast;
+            } else {
+                const literal = literalType(row.initializer);
+                if (literal && row.initializer !== 'null') type = literal;
+                const parts = chain(row.initializer);
+                const prefix = row.initializer.slice(0, parts[0]?.start).trim();
+                const awaited = /^await\b/.test(prefix);
+                const rest = awaited ? prefix.slice('await'.length).trim() : prefix;
+                if (parts.length && (!rest || (rest === 'new' && parts.some(part => part.called)))) {
+                    if (awaited) parts.at(-1).indicesAfterAwait = 0;
+                    const result = follow(parts).type;
+                    if (result) type = row.iteration ? elementType(result, buffer.namespace, true) || type : result;
+                }
             }
         }
         // The same inferred local type participates in overload ranking.
@@ -814,9 +873,14 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const method = follow(parts).entries.get(name);
         const entry = method?.callable || method;
         if (!entry) return;
-        const argument = argumentsAt(buffer.source, buffer.code, call.open, at + 1).length - 1;
+        const argsUpTo = argumentsAt(buffer.source, buffer.code, call.open, at + 1);
+        const label = splitNamedArgument(argsUpTo.at(-1) || '').name;
+        const argument = argsUpTo.length - 1;
         for (const option of [entry, ...(entry.overloads || [])]) {
-            const type = option.params?.[argument]?.type;
+            const pIdx = label
+                ? (option.params?.findIndex(p => (p.name?.startsWith('@') ? p.name.slice(1) : p.name) === label) ?? -1)
+                : argument;
+            const type = option.params?.[pIdx]?.type;
             if (!type) continue;
             const invoke = delegate(type, option.element ? 'System' : option.symbol?.namespace);
             if (invoke) return invoke.params.map(p => p.type);
@@ -852,7 +916,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const contract = using.awaited ? 'IAsyncDisposable' : 'IDisposable';
         const matches = type => type === contract || type === 'System.' + contract;
         const disposable = type => lineage(type, buffer.namespace).some(({ type, owner }) =>
-            matches(type) || owner.row.interfaces?.some(matches));
+            matches(type) || owner.row.interfaces?.some(matches) || (!using.awaited && owner.row.comImport));
         return result.filter(entry => {
             if (entry.kind === 'Module') return !using.awaited || containsType(entry, disposable);
             if (receiver && !using.awaited) return false;
@@ -886,9 +950,11 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
     }
     return result.flatMap(entry => {
         if (entry.kind === 'Module') return entry;
-        if (entry.kind === 'Keyword' && /^(byte|int|uint|long|ulong|float|double|string|bool)$/.test(entry.label)) return entry;
-        if (!['Class', 'Struct', 'Enum'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract) return [];
+        if (entry.kind === 'Keyword' && /^(byte|char|int|uint|long|ulong|float|double|string|bool)$/.test(entry.label)) return entry;
+        const comInterface = entry.kind === 'Interface' && entry.symbol?.comImport && entry.symbol?.coClass;
+        if (!comInterface && (!['Class', 'Struct', 'Enum'].includes(entry.kind) || !entry.symbol || entry.symbol.static || entry.symbol.abstract)) return [];
         if (primitiveTypes.has(entry.type)) return [];
+        if (comInterface) return { ...item(entry.label, 'Constructor', entry.label + '()'), symbol: entry.symbol, params: [] };
         const owner = types.get(entry.type);
         return owner.constructors.length ? constructor(owner, isByteOnly(owner.row) ? ['byte'] : []) || [] : entry;
     });
@@ -971,7 +1037,7 @@ function lookup(buffer, offset, project, exact) {
     const prefix = buffer.code.slice(0, offset);
     const word = /(?<![@\p{L}\p{N}_])[@\p{L}\p{N}_]*$/u.exec(prefix)[0];
     const left = prefix.slice(0, offset - word.length).trimEnd();
-    const receiver = left.endsWith('.') ? left.replace(/\??\.$/, '').trimEnd() : undefined;
+    const receiver = left.endsWith('.') ? left.replace(/[?!]?\.$/, '').trimEnd() : undefined;
     const target = !exact && /\.\s*Deserialize\s*<\s*(?:[@\p{L}\p{N}_]+\s*\.\s*)*$/u.exec(left);
     const deserialize = target && left.slice(0, target.index).trimEnd();
     const constructing = /\bnew(?:\s+[\p{L}\p{N}_@.]+)?$/u.test(left);
@@ -1025,7 +1091,8 @@ function callOverload(options, args, buffer, project) {
     const matching = options.filter(entry => entry.params?.length === args.length);
     if (matching.length < 2) return bestOverload(options, args, buffer.locals);
     const locals = [...buffer.locals];
-    for (const value of args) {
+    for (const rawValue of args) {
+        const value = splitNamedArgument(rawValue).expr;
         const member = /^([@\p{L}_][\p{L}\p{N}_@]*)\s*\.\s*([@\p{L}_][\p{L}\p{N}_@]*)$/u.exec(value);
         if (!member) continue;
         const property = candidates(buffer, project, member[1]).find(entry => entry.label === member[2]);
@@ -1109,8 +1176,13 @@ function signatureHelp(source, offset, project = []) {
     });
     const activeSignature = callOverload(options, values, buffer, project);
     const params = options[activeSignature].params;
-    const activeParameter = params.at(-1)?.type.startsWith('params ')
-        ? params.length - 1 : Math.max(0, values.length - 1);
+    const activeLabel = splitNamedArgument(values.at(-1) || '').name;
+    const namedIndex = activeLabel
+        ? params.findIndex(p => (p.name?.startsWith('@') ? p.name.slice(1) : p.name) === activeLabel)
+        : -1;
+    const activeParameter = namedIndex >= 0 ? namedIndex
+        : params.at(-1)?.type.startsWith('params ')
+            ? params.length - 1 : Math.max(0, values.length - 1);
     return { signatures, activeSignature, activeParameter };
 }
 

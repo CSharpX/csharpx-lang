@@ -82,6 +82,7 @@ impl Reader<'_> {
         let dim = |n: i32| {
             Box::new(Expr {
                 loc: self.loc(init),
+                label: None,
                 qualifier: None,
                 kind: ExprKind::Integer(n.to_string()),
             })
@@ -209,26 +210,49 @@ impl Reader<'_> {
             Access, Class, ClassField, ExprKind as E, Method, Setter, Stmt, StmtKind as S,
             struct_members,
         };
-        let header = self.type_decl(node)?;
+        let header = self.type_decl(node, using_interop)?;
         let loc = self.loc(self.field(node, "name")?);
         let rules = self.parameter_rules(node, &header.type_params)?;
         let mut member_fields: Vec<ClassField> = vec![];
         let mut initializers: Vec<(String, Expr)> = vec![];
+        let mut static_initializers: Vec<(String, Expr)> = vec![];
+        let mut static_ctor: Option<Stmt> = None;
         let mut methods: Vec<Method> = vec![];
         for member in named(header.body) {
             match member.kind() {
                 "field_declaration" => {
-                    self.class_fields(member, &mut member_fields, Some(&mut initializers))?;
+                    self.class_fields(
+                        member,
+                        &mut member_fields,
+                        Some(&mut initializers),
+                        &mut static_initializers,
+                    )?;
                 }
                 "property_declaration" => {
                     if self.is_computed_property(member) {
                         self.computed_property(member, &mut methods, !header.readonly)?;
                     } else {
-                        member_fields.push(self.property(member)?);
+                        member_fields.push(self.property(
+                            member,
+                            Some(&mut initializers),
+                            &mut static_initializers,
+                        )?);
                     }
                 }
                 "method_declaration" | "constructor_declaration" => {
-                    methods.push(self.method(member, &header.name, using_interop, false, true)?);
+                    let parsed = self.method(member, &header.name, using_interop, false, true)?;
+                    if parsed.name == "#cctor" {
+                        if static_ctor.is_some() {
+                            bail!(
+                                "{}: error CSXX2002: duplicate static constructor on '{}'",
+                                parsed.loc,
+                                header.name
+                            );
+                        }
+                        static_ctor = Some(parsed.body);
+                    } else {
+                        methods.push(parsed);
+                    }
                 }
                 _ => return Err(self.unsupported(member)),
             }
@@ -246,7 +270,10 @@ impl Reader<'_> {
                     field.loc
                 );
             }
-            if header.readonly && !matches!(field.setter, Setter::Constructor | Setter::Init) {
+            if header.readonly
+                && !field.is_static
+                && !matches!(field.setter, Setter::Constructor | Setter::Init)
+            {
                 bail!(
                     "{}: error CSXX2017: fields and properties in a readonly struct must be readonly or init-only",
                     field.loc
@@ -266,14 +293,17 @@ impl Reader<'_> {
                 loc: value.loc.clone(),
                 kind: S::Expr(Expr {
                     loc: value.loc.clone(),
+                    label: None,
                     qualifier: None,
                     kind: E::Assign(
                         Box::new(Expr {
                             loc: value.loc.clone(),
+                            label: None,
                             qualifier: None,
                             kind: E::Member(
                                 Box::new(Expr {
                                     loc: value.loc.clone(),
+                                    label: None,
                                     qualifier: None,
                                     kind: E::This,
                                 }),
@@ -292,6 +322,7 @@ impl Reader<'_> {
                     is_async: false,
                     dispatch: crate::ast::Dispatch::Normal,
                     base_args: None,
+                    this_init: false,
                     loc: loc.clone(),
                     name: "<ctor>".into(),
                     type_params: vec![],
@@ -302,6 +333,9 @@ impl Reader<'_> {
                     access: Access::Public,
                     ret: Type::Void,
                     params: vec![],
+                    param_defaults: vec![],
+                    param_in: vec![],
+                    is_params: false,
                     body: Stmt {
                         loc: loc.clone(),
                         kind: S::Block(stmts),
@@ -322,24 +356,45 @@ impl Reader<'_> {
             }
         }
         super::contracts::check(&methods, !header.type_params.is_empty())?;
+        if !static_initializers.is_empty() || static_ctor.is_some() {
+            methods.push(Self::static_init_method(
+                &loc,
+                static_initializers,
+                static_ctor,
+            ));
+        }
+        let mut static_fields = vec![];
+        let mut instance_fields = vec![];
+        for f in member_fields {
+            if f.is_static {
+                static_fields.push(f);
+            } else {
+                instance_fields.push(f);
+            }
+        }
         let plain_public = !header.readonly
             && methods.is_empty()
-            && member_fields
+            && static_fields.is_empty()
+            && instance_fields
                 .iter()
                 .all(|f| !f.property && f.access == Access::Public && f.setter == Setter::Public);
         let stored_fields = if plain_public {
             vec![]
         } else {
-            member_fields.iter().map(|f| (f.access, f.setter)).collect()
+            instance_fields
+                .iter()
+                .map(|f| (f.access, f.setter))
+                .collect()
         };
-        let fields = member_fields
+        let fields = instance_fields
             .into_iter()
             .map(|f| (f.loc, f.ty, f.name))
             .collect();
-        if !methods.is_empty() {
+        if !methods.is_empty() || !static_fields.is_empty() {
             file.classes.push(Class {
                 delegate: false,
                 record: false,
+                com_import: None,
                 loc: loc.clone(),
                 name: struct_members(&header.name),
                 type_params: header.type_params.clone(),
@@ -349,7 +404,7 @@ impl Reader<'_> {
                 sealed: true,
                 interface: false,
                 interfaces: vec![],
-                fields: vec![],
+                fields: static_fields,
                 methods,
             });
         }
@@ -369,13 +424,43 @@ impl Reader<'_> {
     pub(super) fn new_struct(&self, node: Node) -> Result<ExprKind> {
         let node_type = self.field(node, "type")?;
         let ty = self.ty(node_type, false)?;
-        if !matches!(ty, Type::Struct(_) | Type::Generic(..)) {
+        if !matches!(ty, Type::Struct(_) | Type::Generic(..) | Type::String) {
             return Err(self.unsupported(node_type));
         }
         self.new_typed(node, ty)
     }
 
+    pub(super) fn new_implicit(&self, node: Node) -> Result<ExprKind> {
+        let (args, fields, elements) = self.parse_creation_parts(node)?;
+        Ok(ExprKind::TargetNew(
+            args,
+            fields,
+            (!elements.entries.is_empty()).then_some(elements),
+        ))
+    }
+
     pub(super) fn new_typed(&self, node: Node, ty: Type) -> Result<ExprKind> {
+        let (args, fields, elements) = self.parse_creation_parts(node)?;
+        let creation = ExprKind::NewInstance(ty, args, fields);
+        if elements.entries.is_empty() {
+            return Ok(creation);
+        }
+        Ok(ExprKind::CollectionInit(
+            Box::new(Expr {
+                loc: self.loc(node),
+                label: None,
+                qualifier: None,
+                kind: creation,
+            }),
+            elements,
+        ))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn parse_creation_parts(
+        &self,
+        node: Node,
+    ) -> Result<(Vec<Expr>, Vec<(String, Expr)>, Initializers)> {
         let initializer = named(node).find(|n| n.kind() == "initializer_expression");
         let args = match named(node).find(|n| n.kind() == "argument_list") {
             Some(args) => self.arguments(args)?,
@@ -428,17 +513,6 @@ impl Reader<'_> {
                 elements.entries.push(values);
             }
         }
-        let creation = ExprKind::NewInstance(ty, args, fields);
-        if elements.entries.is_empty() {
-            return Ok(creation);
-        }
-        Ok(ExprKind::CollectionInit(
-            Box::new(Expr {
-                loc: self.loc(node),
-                qualifier: None,
-                kind: creation,
-            }),
-            elements,
-        ))
+        Ok((args, fields, elements))
     }
 }

@@ -110,6 +110,8 @@ fn build_args(path: &Option<PathBuf>, release: bool) -> BuildArgs {
         target: None,
         runtime: None,
         emit_obj: false,
+        memory_profile: None,
+        no_gc: false,
         output: None,
     }
 }

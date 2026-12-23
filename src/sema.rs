@@ -15,9 +15,12 @@ use std::collections::{HashMap, HashSet};
 mod aggregates;
 mod choices;
 mod collections;
+mod com;
+mod consts;
 pub(crate) mod enums;
 mod exceptions;
 mod flow;
+mod freestanding;
 mod hierarchy;
 mod incremental;
 mod interfaces;
@@ -28,6 +31,7 @@ pub(crate) mod numbers;
 use numbers::Overflow;
 mod objects;
 mod overloads;
+pub(crate) use overloads::effective_param_name;
 mod record_equality;
 mod references;
 mod spans;
@@ -118,20 +122,37 @@ pub enum Mode<'a> {
     Tests(&'a [std::path::PathBuf]),
 }
 
+#[allow(dead_code)]
 pub fn check(
-    mut files: Vec<ast::File>,
+    files: Vec<ast::File>,
     mode: Mode,
     expansion: &crate::generics::Expansion,
 ) -> Result<Program> {
-    let mut bodies = incremental::Bodies::open(&mut files, mode, expansion);
+    check_with_profile(files, mode, expansion, ast::MemoryProfile::Managed)
+}
+
+pub fn check_with_profile(
+    mut files: Vec<ast::File>,
+    mode: Mode,
+    expansion: &crate::generics::Expansion,
+    memory_profile: ast::MemoryProfile,
+) -> Result<Program> {
+    let mut bodies = incremental::Bodies::open(&mut files, mode, expansion, memory_profile);
     let mut definitions = Vec::new();
     let mut classes = HashSet::new();
     let mut objects = objects::Members::new();
+    let mut statics = objects::StaticTable::new();
+    let mut static_entries = Vec::new();
+    let mut const_table = consts::ConstTable::new();
+    let mut const_entries = Vec::new();
     let mut contracts = interfaces::Contracts::collect(&mut files)?;
     contracts.variance(expansion)?;
     let mut structs = vec![];
     let mut entry = None;
     let mut top_level = false;
+    if memory_profile == ast::MemoryProfile::Freestanding && !matches!(mode, Mode::Validation) {
+        freestanding::validate_classes(&files)?;
+    }
     for file in files {
         for decl in file.structs {
             ensure!(
@@ -172,6 +193,7 @@ pub fn check(
                     name: "<entry>".into(),
                     dispatch: ast::Dispatch::Normal,
                     base_args: None,
+                    this_init: false,
                     type_params: vec![],
                     rules: vec![],
                     instance: false,
@@ -179,11 +201,18 @@ pub fn check(
                     ffi: None,
                     access: ast::Access::Private,
                     ret,
-                    params: vec![(
-                        file.loc.clone(),
-                        Type::Array(Box::new(Type::String)),
-                        "args".into(),
-                    )],
+                    params: if memory_profile == ast::MemoryProfile::Freestanding {
+                        vec![]
+                    } else {
+                        vec![(
+                            file.loc.clone(),
+                            Type::Array(Box::new(Type::String)),
+                            "args".into(),
+                        )]
+                    },
+                    param_defaults: vec![],
+                    param_in: vec![],
+                    is_params: false,
                     body: ast::Stmt {
                         loc: file.loc,
                         kind: S::Block(file.top_level),
@@ -193,7 +222,14 @@ pub fn check(
         }
         for class in file.classes {
             tasks::validate_cell(&class)?;
-            objects::register(&class, &mut objects, &mut structs)?;
+            objects::register(
+                &class,
+                &mut objects,
+                &mut statics,
+                &mut static_entries,
+                &mut structs,
+            )?;
+            consts::register_class_consts(&class, &mut const_table, &mut const_entries);
             if class.record {
                 contracts.records.insert(class.name.clone());
             }
@@ -228,6 +264,31 @@ pub fn check(
         "error CSXX2002: 'Program' conflicts with the top-level entry point"
     );
     let layouts = aggregates::validate_layouts(&structs)?;
+    for entry in &static_entries {
+        ensure!(
+            !entry.ty.span_view() && !entry.ty.contains_span_view(),
+            "{}: error CSXX2028: a field cannot store or capture '{}'",
+            entry.loc,
+            entry.ty
+        );
+        ensure!(
+            !matches!(entry.ty, Type::ByRef(..)),
+            "{}: error CSXX2003: invalid value type '{}'",
+            entry.loc,
+            entry.ty
+        );
+        aggregates::validate_field_type(&entry.loc, &entry.ty, &layouts)?;
+        ensure!(
+            is_gc_free_static_type(&entry.ty, &layouts, &mut HashSet::new()),
+            "{}: error CSXX2027: static field '{}.{}' of type '{}' cannot store managed heap references across thread-isolated heaps",
+            entry.loc,
+            ast::struct_owner(&entry.owner)
+                .as_deref()
+                .unwrap_or(&entry.owner),
+            entry.name,
+            entry.ty
+        );
+    }
     let mut symbols = Symbols::new();
     let mut signatures = HashSet::new();
     let mut externals = HashSet::new();
@@ -294,13 +355,21 @@ pub fn check(
                     }
                     ensure!(
                         crate::native_abi::is_ffi_type(&m.ret, true, false, &layouts)
-                            && m.params.iter().all(|(_, ty, _)| {
+                            && m.params.iter().enumerate().all(|(i, (_, ty, _))| {
                                 crate::native_abi::is_ffi_type(ty, false, true, &layouts)
                                     && !matches!(ty, Type::ByRef(_, true))
+                                    && !m.is_in_param(i)
                             }),
                         "{}: error CSXX2011: [UnmanagedCallersOnly] method '{}' requires unmanaged C-compatible types",
                         m.loc,
                         m.name
+                    );
+                }
+                ast::FfiAttr::ComMethod(_) => {
+                    ensure!(
+                        contracts.is_com_interface(&def.class),
+                        "{}: error CSXX2032: COM method attributes require a [ComImport] interface",
+                        m.loc
                     );
                 }
             }
@@ -314,7 +383,72 @@ pub fn check(
             entry = Some(index);
         }
     }
+    contracts.bind_com_methods(&definitions, &layouts)?;
     let wrappers = contracts.bind(&definitions, &symbols)?;
+    let const_values = consts::validate_and_evaluate_all(
+        &const_entries,
+        &const_table,
+        &contracts,
+        &layouts,
+        &objects,
+        &statics,
+        &symbols,
+        expansion,
+    )?;
+    for def in &definitions {
+        for (p_idx, def_opt) in def.method.param_defaults.iter().enumerate() {
+            let Some(def_expr) = def_opt else {
+                continue;
+            };
+            let formal = &def.method.params[p_idx].1;
+            let value_ty = if def.method.is_in_param(p_idx)
+                && let Type::ByRef(inner, false) = formal
+            {
+                inner.as_ref()
+            } else {
+                formal
+            };
+            if matches!(def_expr.kind, A::Default(None))
+                || matches!(&def_expr.kind, A::Default(Some(t)) if t == value_ty)
+            {
+                continue;
+            }
+            let mut env = consts::ConstEnv {
+                current_class: &def.class,
+                entries: &const_entries,
+                table: &const_table,
+                evaluated: Some(&const_values),
+                cache: None,
+                visiting: None,
+                local_consts: None,
+                contracts: &contracts,
+                layouts: &layouts,
+                objects: &objects,
+                statics: &statics,
+                symbols: &symbols,
+                expansion,
+            };
+            env.eval_as(def_expr, value_ty, 0, Overflow::Default)?;
+        }
+    }
+    let mut cctors = Vec::new();
+    for (index, def) in definitions.iter().enumerate() {
+        if def.method.name == "#cctor" && !def.class.contains('<') {
+            cctors.push(index);
+        } else if def.method.name == "#cctor" {
+            // Concrete closed generic types also have specialized #cctors.
+            cctors.push(index);
+        }
+    }
+    let hir_statics: Vec<crate::hir::StaticField> = static_entries
+        .iter()
+        .map(|entry| crate::hir::StaticField {
+            ty: entry.ty.clone(),
+            cctor: symbols
+                .get(&(entry.owner.as_str(), "#cctor"))
+                .and_then(|g| g.first().map(|&(id, _)| id)),
+        })
+        .collect();
     let task_env = tasks::TaskEnv {
         layouts: &layouts,
         objects: &objects,
@@ -334,7 +468,19 @@ pub fn check(
             functions.push(function);
             continue;
         }
-        match Checker::check_function(def, &symbols, &layouts, &objects, &contracts, expansion) {
+        match Checker::check_function(
+            def,
+            &symbols,
+            &layouts,
+            &objects,
+            &statics,
+            &static_entries,
+            &const_table,
+            &const_entries,
+            &const_values,
+            &contracts,
+            expansion,
+        ) {
             Ok(f) => functions.push(f),
             Err(error) => match error.downcast::<crate::generics::Required>() {
                 Ok(needed) => pending.0.extend(needed.0),
@@ -375,19 +521,102 @@ pub fn check(
         ),
     }
     record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
+    if memory_profile == ast::MemoryProfile::Freestanding && !matches!(mode, Mode::Validation) {
+        freestanding::validate(
+            &structs,
+            &definitions,
+            &functions,
+            entry,
+            &cctors,
+            &contracts,
+        )?;
+    }
+    if let Some(entry_id) = entry
+        && !cctors.is_empty()
+        && !matches!(mode, Mode::Validation)
+    {
+        let entry_line = functions[entry_id]
+            .source
+            .as_ref()
+            .map_or(1, |(_, loc)| loc.line.max(1));
+        let mut init_stmts: Vec<Stmt> = cctors
+            .iter()
+            .map(|&id| {
+                Stmt::Located(
+                    entry_line,
+                    Box::new(Stmt::Expr(Expr {
+                        ty: Void,
+                        kind: E::Call(id, vec![]),
+                    })),
+                )
+            })
+            .collect();
+        let prev_body = std::mem::replace(&mut functions[entry_id].body, Stmt::Block(vec![]));
+        init_stmts.push(prev_body);
+        functions[entry_id].body = Stmt::Block(init_stmts);
+    }
     Ok(Program {
+        memory_profile,
         array_bounds: Vec::new(),
         stream_classes: classes
             .iter()
             .filter(|name| contracts.derives(name, crate::stdlib::STREAM))
             .cloned()
             .collect(),
+        com_calls: contracts.com_calls,
         records: contracts.records,
         tasks: classes.contains(crate::stdlib::TASK),
         entry,
+        cctors,
+        statics: hir_statics,
         functions,
         structs,
     })
+}
+
+fn is_gc_free_static_type(
+    ty: &Type,
+    layouts: &aggregates::Layouts,
+    visited: &mut HashSet<String>,
+) -> bool {
+    match ty {
+        Bool
+        | Char
+        | SByte
+        | Byte
+        | Short
+        | UShort
+        | Int
+        | UInt
+        | Long
+        | ULong
+        | Float
+        | Double
+        | Decimal
+        | Type::Enum(_) => true,
+        Type::Pointer(inner) => **inner == Void || is_gc_free_static_type(inner, layouts, visited),
+        Type::Struct(name) => {
+            if Type::span_layout(name) || ty.byte_memory() {
+                return false;
+            }
+            if ty.validation_witness() {
+                return true;
+            }
+            let Some(s) = layouts.get(name.as_str()) else {
+                return false;
+            };
+            if !visited.insert(name.clone()) {
+                return true;
+            }
+            let ok = s
+                .fields
+                .iter()
+                .all(|(_, ft, _)| is_gc_free_static_type(ft, layouts, visited));
+            visited.remove(name);
+            ok
+        }
+        _ => false,
+    }
 }
 
 fn returns_value(stmt: &ast::Stmt) -> bool {
@@ -414,6 +643,7 @@ type Symbols<'a> = HashMap<(&'a str, &'a str), Vec<Candidate<'a>>>;
 #[derive(Default)]
 struct Scope {
     slots: HashMap<String, usize>,
+    consts: HashMap<String, Expr>,
     // C# name lookup sees a local throughout its block, even before it is assigned.
     declared: HashSet<String>,
 }
@@ -424,6 +654,11 @@ struct Checker<'a> {
     symbols: &'a Symbols<'a>,
     layouts: &'a aggregates::Layouts<'a>,
     objects: &'a objects::Members,
+    statics: &'a objects::StaticTable,
+    static_entries: &'a [objects::StaticEntry],
+    consts: &'a consts::ConstTable,
+    const_entries: &'a [consts::ConstEntry],
+    const_values: &'a [Expr],
     contracts: &'a interfaces::Contracts,
     readonly: HashMap<usize, &'static str>,
     locals: Vec<Type>,
@@ -440,11 +675,17 @@ struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn check_function(
         def: &'a Definition,
         symbols: &'a Symbols<'a>,
         layouts: &'a aggregates::Layouts<'a>,
         objects: &'a objects::Members,
+        statics: &'a objects::StaticTable,
+        static_entries: &'a [objects::StaticEntry],
+        consts: &'a consts::ConstTable,
+        const_entries: &'a [consts::ConstEntry],
+        const_values: &'a [Expr],
         contracts: &'a interfaces::Contracts,
         expansion: &'a crate::generics::Expansion,
     ) -> Result<Function> {
@@ -454,6 +695,11 @@ impl<'a> Checker<'a> {
             symbols,
             layouts,
             objects,
+            statics,
+            static_entries,
+            consts,
+            const_entries,
+            const_values,
             contracts,
             readonly: HashMap::new(),
             locals: vec![],
@@ -485,9 +731,11 @@ impl<'a> Checker<'a> {
         if method.ret != Void {
             checker.validate_type(&method.loc, &method.ret)?;
         }
-        for (loc, ty, name) in &method.params {
+        for (idx, (loc, ty, name)) in method.params.iter().enumerate() {
             let slot = checker.declare(loc, name, ty.clone())?;
-            if matches!(ty, Type::ByRef(_, true)) {
+            if method.is_in_param(idx) {
+                checker.readonly.insert(slot, "in parameter");
+            } else if matches!(ty, Type::ByRef(_, true)) {
                 checker.tracked.push((slot, loc.clone(), name.clone()));
             }
         }
@@ -545,6 +793,7 @@ impl<'a> Checker<'a> {
         self.validate_type(loc, &ty)?;
         ensure!(
             self.find(name).is_none()
+                && self.find_const(name).is_none()
                 && !self
                     .scopes
                     .iter()
@@ -564,12 +813,34 @@ impl<'a> Checker<'a> {
         Ok(id)
     }
 
+    fn declare_const(&mut self, loc: &Loc, name: &str, ty: &Type, value: Expr) -> Result<()> {
+        self.validate_type(loc, ty)?;
+        ensure!(
+            self.find(name).is_none()
+                && self.find_const(name).is_none()
+                && !self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .any(|s| s.declared.contains(name)),
+            "{loc}: error CSXX2002: duplicate or shadowed local '{name}'"
+        );
+        self.scopes
+            .last_mut()
+            .unwrap()
+            .consts
+            .insert(name.to_owned(), value);
+        Ok(())
+    }
+
     fn enter_scope<'s>(&mut self, statements: impl Iterator<Item = &'s ast::Stmt>) {
         let declared = statements
             .filter_map(|s| match &s.kind {
-                S::Local(_, name, _) | S::Using(_, name, _, _) | S::Uninitialized(_, name) => {
-                    Some(name.clone())
-                }
+                S::Local(_, name, _)
+                | S::Const(_, name, _)
+                | S::Using(_, name, _, _)
+                | S::Uninitialized(_, name) => Some(name.clone()),
                 _ => None,
             })
             .collect();
@@ -586,11 +857,18 @@ impl<'a> Checker<'a> {
             .find_map(|s| s.slots.get(name).copied())
     }
 
+    fn find_const(&self, name: &str) -> Option<Expr> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|s| s.consts.get(name).cloned())
+    }
+
     fn embedded(&mut self, stmt: &ast::Stmt) -> Result<(Stmt, bool)> {
         ensure!(
             !matches!(
                 stmt.kind,
-                S::Local(..) | S::Using(..) | S::Uninitialized(..)
+                S::Local(..) | S::Const(..) | S::Using(..) | S::Uninitialized(..)
             ),
             "{}: error CSXX2006: local declarations require a block here",
             stmt.loc
@@ -644,6 +922,27 @@ impl<'a> Checker<'a> {
                 self.uninitialized(loc, name, ty.clone())?;
                 Stmt::Block(vec![])
             }
+            S::Const(ty, name, init) => {
+                self.validate_nameofs_in_expr(init)?;
+                let mut env = consts::ConstEnv {
+                    current_class: &self.definition.class,
+                    entries: self.const_entries,
+                    table: self.consts,
+                    evaluated: Some(self.const_values),
+                    cache: None,
+                    visiting: None,
+                    local_consts: Some(&self.scopes),
+                    contracts: self.contracts,
+                    layouts: self.layouts,
+                    objects: self.objects,
+                    statics: self.statics,
+                    symbols: self.symbols,
+                    expansion: self.expansion,
+                };
+                let folded = env.eval_as(init, ty, 0, self.overflow)?;
+                self.declare_const(loc, name, ty, folded)?;
+                Stmt::Block(vec![])
+            }
             S::Throw(value) => {
                 terminated = true;
                 self.throw_statement(loc, value.as_ref())?
@@ -664,7 +963,12 @@ impl<'a> Checker<'a> {
                     Some(ty) if ty.span_view() && matches!(value.kind, A::StackAlloc(..)) => {
                         self.stack_bytes(value, ty.clone())?
                     }
-                    Some(ty) if matches!(value.kind, A::Default(None)) => {
+                    Some(ty)
+                        if matches!(value.kind, A::Default(None) | A::TargetNew(..))
+                            || matches!(value.qualifier, Some(ast::Qualifier::Collection))
+                            || matches!(&value.kind, A::Choice(_, y, n) if matches!(y.kind, A::Throw(_)) && matches!(n.kind, A::Throw(_)))
+                            || matches!(&value.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && matches!(o.kind, A::Throw(_))) =>
+                    {
                         self.value_as(value, ty.clone())?
                     }
                     _ => self.expr(value)?,
@@ -696,9 +1000,17 @@ impl<'a> Checker<'a> {
                             ("await using", crate::stdlib::ASYNC_DISPOSABLE)
                         }
                     };
+                    let valid_using = matches!(
+                        &ty,
+                        Type::Class(class)
+                            if self.contracts.derives(class, contract)
+                                || (matches!(mode, ast::Disposal::Sync)
+                                    && self.contracts.is_com_type(class))
+                    ) || (matches!(mode, ast::Disposal::Sync)
+                        && ty.native_buffer());
                     ensure!(
-                        matches!(&ty, Type::Class(class) if self.contracts.derives(class, contract)),
-                        "{loc}: error CSXX2003: {syntax} requires a reference type implementing {contract}, got '{ty}'"
+                        valid_using,
+                        "{loc}: error CSXX2003: {syntax} requires a reference type implementing {contract} or NativeBuffer<T>, got '{ty}'"
                     );
                     self.readonly.insert(id, "using resource");
                 }
@@ -734,11 +1046,29 @@ impl<'a> Checker<'a> {
             }
             S::While(cond, body) => Stmt::While(self.condition(cond)?, self.loop_body(body)?),
             S::For(init, cond, update, body) => {
-                self.enter_scope(init.as_deref().into_iter());
-                let init = init
-                    .as_ref()
-                    .map(|s| self.stmt(s).map(|(v, _)| Box::new(v)))
-                    .transpose()?;
+                let init_slice: &[ast::Stmt] = match init.as_deref() {
+                    Some(ast::Stmt {
+                        kind: S::Block(items),
+                        ..
+                    }) => items,
+                    Some(s) => std::slice::from_ref(s),
+                    None => &[],
+                };
+                self.enter_scope(init_slice.iter());
+                let init = match init.as_deref() {
+                    None => None,
+                    Some(ast::Stmt {
+                        kind: S::Block(items),
+                        ..
+                    }) => {
+                        let mut checked = Vec::with_capacity(items.len());
+                        for item in items {
+                            checked.push(self.stmt(item)?.0);
+                        }
+                        Some(Box::new(Stmt::Block(checked)))
+                    }
+                    Some(s) => Some(Box::new(self.stmt(s)?.0)),
+                };
                 let cond = cond.as_ref().map(|v| self.condition(v)).transpose()?;
                 let update = update
                     .as_ref()
@@ -767,6 +1097,8 @@ impl<'a> Checker<'a> {
                         self.definition.class.as_str(),
                         crate::stdlib::BYTE_VIEW_OPS | crate::stdlib::MEMORY_OPS
                     )
+                    && !ast::struct_owner(&self.definition.class)
+                        .is_some_and(|n| crate::stdlib::is_native_buffer(&n))
                     && let Some(v) = value
                 {
                     if matches!(v.kind, A::StackAlloc(..)) {
@@ -815,6 +1147,21 @@ impl<'a> Checker<'a> {
     }
 
     fn statement_expr(&mut self, expr: &ast::Expr) -> Result<Expr> {
+        if let A::Sequence(items) = &expr.kind {
+            let mut iter = items.iter();
+            let first = iter
+                .next()
+                .ok_or_else(|| anyhow!("{}: error CSXX2006: empty statement sequence", expr.loc))?;
+            let mut acc = self.statement_expr(first)?;
+            for next in iter {
+                let step = self.statement_expr(next)?;
+                acc = Expr {
+                    ty: step.ty.clone(),
+                    kind: E::Sequence(Box::new(acc), Box::new(step)),
+                };
+            }
+            return Ok(acc);
+        }
         if let A::Guard(name, source, access) = &expr.kind {
             ensure!(
                 matches!(
@@ -855,7 +1202,26 @@ impl<'a> Checker<'a> {
             A::StackAlloc(..) => bail!(
                 "{loc}: error CSXX2029: stackalloc requires an explicitly typed Span<T> or ReadOnlySpan<T> local initializer"
             ),
-            A::ScalarConstant(ty, n) => Ok(constant(ty.clone(), *n)),
+            A::ScalarConstant(ty, n) => {
+                if ty.floating() {
+                    Ok(Expr {
+                        ty: ty.clone(),
+                        kind: E::Float(f64::from_bits(*n as u64)),
+                    })
+                } else {
+                    Ok(constant(ty.clone(), *n))
+                }
+            }
+            A::As(value, ty) => {
+                self.validate_type(loc, ty)?;
+                let v = self.expr(value)?;
+                self.reference_cast_or_as(loc, v, ty, true)?.ok_or_else(|| {
+                    anyhow!(
+                        "{loc}: error CSXX2003: cannot convert '{}' to '{ty}' via 'as'",
+                        value.loc
+                    )
+                })
+            }
             A::Cast(ty, value) if ty.span_view() || ty.byte_memory() => {
                 self.value_as(value, ty.clone())
             }
@@ -864,6 +1230,9 @@ impl<'a> Checker<'a> {
                 let v = self.expr(value)?;
                 if v.ty == *ty {
                     return Ok(v);
+                }
+                if let Some(casted) = self.reference_cast_or_as(loc, v.clone(), ty, false)? {
+                    return Ok(casted);
                 }
                 if matches!(ty, Type::Pointer(_)) || matches!(v.ty, Type::Pointer(_)) {
                     ensure!(
@@ -1037,11 +1406,6 @@ impl<'a> Checker<'a> {
             A::Switch(arms, other) => self.switch_value(loc, arms, other),
             A::Pattern(op, input, literal) => {
                 let input = self.expr(input)?;
-                if matches!(literal.kind, A::Member(..)) {
-                    bail!(
-                        "{loc}: error CSXX1002: patterns require a literal constant or enum member"
-                    );
-                }
                 if let Some(inner) = self.nullable_inner(&input.ty) {
                     if matches!(literal.kind, A::Null) {
                         ensure!(
@@ -1114,17 +1478,80 @@ impl<'a> Checker<'a> {
             }
             A::Choice(test, yes, no) => {
                 let test = self.condition(test)?;
-                let yes = self.expr(yes)?;
-                let no = self.expr(no)?;
-                self.choice(loc, test, yes, no)
+                match (&yes.kind, &no.kind) {
+                    (A::Throw(_), A::Throw(_)) => {
+                        bail!(
+                            "{loc}: error CSXX2003: cannot determine the type of conditional expression when both branches throw"
+                        )
+                    }
+                    (A::Throw(ye), _) => {
+                        let no_expr = self.expr(no)?;
+                        ensure!(
+                            !matches!(no_expr.ty, Void | Null | Type::ByRef(..) | Type::Pointer(_)),
+                            "{loc}: error CSXX2003: conditional expression needs a concrete non-null partner type for throw"
+                        );
+                        let yes_expr = self.throw_expr_as(&yes.loc, ye, no_expr.ty.clone())?;
+                        self.choice(loc, test, yes_expr, no_expr)
+                    }
+                    (_, A::Throw(ne)) => {
+                        let yes_expr = self.expr(yes)?;
+                        ensure!(
+                            !matches!(
+                                yes_expr.ty,
+                                Void | Null | Type::ByRef(..) | Type::Pointer(_)
+                            ),
+                            "{loc}: error CSXX2003: conditional expression needs a concrete non-null partner type for throw"
+                        );
+                        let no_expr = self.throw_expr_as(&no.loc, ne, yes_expr.ty.clone())?;
+                        self.choice(loc, test, yes_expr, no_expr)
+                    }
+                    (A::TargetNew(..) | A::Default(None), _)
+                        if !matches!(no.kind, A::TargetNew(..) | A::Default(None)) =>
+                    {
+                        let no_expr = self.expr(no)?;
+                        let yes_expr = self.value_as(yes, no_expr.ty.clone())?;
+                        self.choice(loc, test, yes_expr, no_expr)
+                    }
+                    (_, A::TargetNew(..) | A::Default(None))
+                        if !matches!(yes.kind, A::TargetNew(..) | A::Default(None)) =>
+                    {
+                        let yes_expr = self.expr(yes)?;
+                        let no_expr = self.value_as(no, yes_expr.ty.clone())?;
+                        self.choice(loc, test, yes_expr, no_expr)
+                    }
+                    _ => {
+                        let yes = self.expr(yes)?;
+                        let no = self.expr(no)?;
+                        self.choice(loc, test, yes, no)
+                    }
+                }
             }
             A::Guard(name, source, access) => self.guard(loc, name, source, access, None, false),
             A::Binary(op, lhs, rhs) if op == "??" => {
                 if let A::Guard(name, source, access) = &lhs.kind {
                     return self.guard(loc, name, source, access, Some(rhs), false);
                 }
+                ensure!(
+                    !matches!(lhs.kind, A::Throw(_)),
+                    "{loc}: error CSXX2007: throw expression is not valid on the left-hand side of '??'"
+                );
                 let lhs = self.expr(lhs)?;
-                let rhs = self.expr(rhs)?;
+                let target_ty = self
+                    .nullable_inner(&lhs.ty)
+                    .unwrap_or_else(|| lhs.ty.clone());
+                let rhs = match &rhs.kind {
+                    A::Throw(exc) => {
+                        ensure!(
+                            lhs.ty.reference() || self.nullable_inner(&lhs.ty).is_some(),
+                            "{loc}: error CSXX2007: ?? requires a nullable or reference left operand"
+                        );
+                        self.throw_expr_as(&rhs.loc, exc, target_ty)?
+                    }
+                    A::TargetNew(..) | A::Default(None) if target_ty != Null => {
+                        self.value_as(rhs, target_ty)?
+                    }
+                    _ => self.expr(rhs)?,
+                };
                 self.coalesce(loc, lhs, rhs)
             }
             A::Integer(text) => numbers::literal(loc, text, false),
@@ -1156,15 +1583,19 @@ impl<'a> Checker<'a> {
                     let owner = match ty {
                         Type::Class(owner) => Some(owner.as_str()),
                         Type::Task(inner) if **inner == Void => Some(crate::stdlib::TASK),
-                        Type::Struct(owner)
-                            if self.objects.contains_key(&ast::struct_members(owner)) =>
-                        {
+                        Type::Struct(owner) => {
                             table = ast::struct_members(owner);
-                            Some(table.as_str())
+                            (self.objects.contains_key(&table)
+                                || self.statics.contains_key(&table)
+                                || self.consts.contains_key(&table))
+                            .then_some(table.as_str())
                         }
                         _ => None,
                     };
                     if let Some(owner) = owner {
+                        if let Some(val) = self.const_field(loc, owner, name)? {
+                            return Ok(val);
+                        }
                         match self.method_call(
                             loc,
                             (owner, &ast::getter_name(name)),
@@ -1178,8 +1609,37 @@ impl<'a> Checker<'a> {
                             }
                             Err(_) => {}
                         }
+                        if let Some(entry) = self.static_field(loc, owner, name)? {
+                            return Ok(Expr {
+                                ty: entry.ty.clone(),
+                                kind: E::Static(entry.id),
+                            });
+                        }
+                        let is_instance_member = self
+                            .objects
+                            .get(owner)
+                            .is_some_and(|fs| fs.iter().any(|f| f.name == *name))
+                            || self
+                                .symbols
+                                .get(&(owner, ast::getter_name(name).as_str()))
+                                .is_some_and(|g| g.iter().any(|(_, m)| m.instance))
+                            || matches!(ty, Type::Struct(s) if self.layouts.get(s.as_str()).is_some_and(|l| l.fields.iter().any(|(_, _, f)| f == name)));
+                        if is_instance_member {
+                            bail!(
+                                "{loc}: error CSXX2017: an instance member '{ty}.{name}' requires an object"
+                            );
+                        }
+                    } else if let Type::Struct(s) = ty
+                        && self
+                            .layouts
+                            .get(s.as_str())
+                            .is_some_and(|l| l.fields.iter().any(|(_, _, f)| f == name))
+                    {
+                        bail!(
+                            "{loc}: error CSXX2017: an instance member '{ty}.{name}' requires an object"
+                        );
                     }
-                    bail!("{loc}: error CSXX2003: '{ty}' has no static property '{name}'");
+                    bail!("{loc}: error CSXX2003: '{ty}' has no static field or property '{name}'");
                 }
                 let receiver = self.expr(base)?;
                 self.member(loc, receiver, name)
@@ -1239,6 +1699,9 @@ impl<'a> Checker<'a> {
                 })
             }
             A::NewInstance(Type::Class(name), args, fields) => {
+                if self.contracts.is_com_type(name) {
+                    return self.new_com_instance(loc, name, args, fields);
+                }
                 ensure!(
                     name != crate::stdlib::BYTE_MEMORY_OWNER
                         || self.definition.class == crate::stdlib::BYTE_MEMORY_POOL,
@@ -1251,6 +1714,13 @@ impl<'a> Checker<'a> {
             {
                 Ok(constant(ty.clone(), 0))
             }
+            A::NewInstance(Type::String, args, fields) => {
+                ensure!(
+                    fields.is_empty(),
+                    "{loc}: error CSXX1002: 'string' has no writable members for an object initializer"
+                );
+                self.new_string(loc, args)
+            }
             A::NewInstance(ty, ..) => bail!("{loc}: error CSXX2014: cannot construct '{ty}'"),
             A::CollectionInit(base, elements) => self.collection_init(loc, base, elements),
             A::With(base, fields) => self.copy_with(loc, base, fields),
@@ -1259,9 +1729,28 @@ impl<'a> Checker<'a> {
             A::ByRef(..) | A::OutVar(..) => {
                 bail!("{loc}: error CSXX2021: ref and out require a matching parameter")
             }
+            A::InRef(..) => {
+                bail!("{loc}: error CSXX2021: 'in' requires a matching parameter")
+            }
+            A::Throw(exc) => {
+                if let Some(target_ty) = self.in_throw_context() {
+                    return self.throw_expr_as(loc, exc, target_ty);
+                }
+                bail!(
+                    "{loc}: error CSXX1002: throw expressions are only valid in '??', '?:', switch expressions, and '=>' bodies"
+                )
+            }
+            A::TargetNew(..) => {
+                bail!("{loc}: error CSXX1002: target-typed 'new' requires a known target type here")
+            }
             A::Lambda(_) => bail!("{loc}: error CSXX2025: a lambda needs a delegate target"),
             A::Name(name) => self.variable(loc, name),
             A::TypeName(_) => bail!("{loc}: error CSXX2003: expected a value"),
+            A::Sequence(_) => {
+                bail!("{loc}: error CSXX2003: comma sequence is only valid in a for update")
+            }
+            A::NameOf(target, simple) => self.check_nameof(loc, target, simple),
+            A::SizeOf(ty) => self.check_sizeof(loc, ty),
             A::Invoke(base, name, args) | A::GenericInvoke(base, name, _, args) => {
                 let explicit = if let A::GenericInvoke(_, _, types, _) = &node.kind {
                     Some(types.as_slice())
@@ -1269,6 +1758,11 @@ impl<'a> Checker<'a> {
                     None
                 };
                 if let A::TypeName(ty) = &base.kind {
+                    if matches!(ty, Type::Class(owner) if owner == crate::stdlib::MARSHAL)
+                        && let Some(res) = self.marshal_com_helper(loc, name, explicit, args)?
+                    {
+                        return Ok(res);
+                    }
                     let table;
                     let owner = match ty {
                         Type::Class(owner) => owner,
@@ -1411,6 +1905,17 @@ impl<'a> Checker<'a> {
                 })
             }
             A::Binary(op, lhs, rhs) => {
+                if matches!(node.qualifier, Some(ast::Qualifier::UsingGuard))
+                    && op == "!="
+                    && matches!(rhs.kind, A::Null)
+                {
+                    let left = self.expr(lhs)?;
+                    if left.ty.native_buffer() {
+                        return Ok(constant(Bool, 1));
+                    }
+                    let right = self.expr(rhs)?;
+                    return self.binary(loc, op, left, right);
+                }
                 if matches!(op.as_str(), "==" | "!=") && matches!(lhs.kind, A::Default(None)) {
                     let rhs = self.expr(rhs)?;
                     if self.record_struct(&rhs.ty).is_some()
@@ -1567,10 +2072,23 @@ impl<'a> Checker<'a> {
                     // A field initializer can use primary constructor parameters,
                     // but never an implicit or explicit instance receiver.
                     let previous = self.in_initializer;
-                    self.in_initializer |=
-                        self.record_ctor() && self.definition.method.base_args.is_none();
+                    self.in_initializer |= self.definition.method.name == "#init"
+                        || (self.record_ctor() && self.definition.method.base_args.is_none());
                     let raw_rhs = if op == "??=" && target_nullable.is_some() {
-                        Some(self.expr(rhs)?)
+                        if let A::Throw(exc) = &rhs.kind {
+                            let inner = target_nullable.clone().unwrap();
+                            Some(self.throw_expr_as(&rhs.loc, exc, inner)?)
+                        } else if matches!(rhs.kind, A::TargetNew(..) | A::Default(None)) {
+                            let inner = target_nullable.clone().unwrap();
+                            Some(self.value_as(rhs, inner)?)
+                        } else {
+                            Some(self.expr(rhs)?)
+                        }
+                    } else if op == "??=" && matches!(rhs.kind, A::Throw(_)) {
+                        let A::Throw(exc) = &rhs.kind else {
+                            unreachable!()
+                        };
+                        Some(self.throw_expr_as(&rhs.loc, exc, target.ty.clone())?)
                     } else {
                         None
                     };
@@ -1748,6 +2266,11 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        if let Some(marshal_method) = name.strip_prefix("System.Runtime.InteropServices.Marshal.")
+            && let Some(res) = self.marshal_com_helper(loc, marshal_method, type_args, args)?
+        {
+            return Ok(res);
+        }
         if name == "System.Runtime.InteropServices.Marshal.GetFunctionPointer" {
             ensure!(
                 type_args.is_none() && args.len() == 1,
@@ -1804,13 +2327,13 @@ impl<'a> Checker<'a> {
         args: &[ast::Expr],
         type_args: Option<&[Type]>,
     ) -> Result<Expr> {
-        let (index, method, mut args) =
-            self.resolve_generic_call(loc, key, receiver, args, type_args)?;
+        let (index, method, mut args, prefix) =
+            self.resolve_generic_call_ordered(loc, key, receiver, args, type_args)?;
         if method.is_async {
             if method.instance {
                 args.insert(0, self.this(loc)?);
             }
-            return tasks::spawn(
+            let call = tasks::spawn(
                 &self.task_env(),
                 loc,
                 index,
@@ -1818,15 +2341,479 @@ impl<'a> Checker<'a> {
                 method.result().clone(),
                 args,
                 (key.0, &method.name),
-            );
+            )?;
+            return Ok(Self::with_prefix(prefix, call));
         }
-        if method.instance {
-            return Ok(self.instance_call(self.this(loc)?, index, method, args));
-        }
-        Ok(Expr {
-            ty: method.ret.clone(),
-            kind: E::Call(index, args),
+        let call = if method.instance {
+            self.instance_call(self.this(loc)?, index, method, args)
+        } else {
+            Expr {
+                ty: method.ret.clone(),
+                kind: E::Call(index, args),
+            }
+        };
+        Ok(Self::with_prefix(prefix, call))
+    }
+
+    pub(crate) fn predefined_sizeof(ty: &Type) -> Option<i64> {
+        Some(match ty {
+            Bool | Byte | SByte => 1,
+            Char | Short | UShort => 2,
+            Int | UInt | Float => 4,
+            Long | ULong | Double => 8,
+            Decimal => 16,
+            _ => return None,
         })
+    }
+
+    fn check_sizeof(&mut self, loc: &Loc, ty: &Type) -> Result<Expr> {
+        if let Some(bytes) = Self::predefined_sizeof(ty) {
+            return Ok(constant(Int, bytes));
+        }
+        self.validate_type(loc, ty)?;
+        let unmanaged = matches!(ty, Type::Pointer(_))
+            || ty.validation_witness()
+            || crate::native_abi::is_unmanaged_value(ty, self.layouts, &mut HashSet::new());
+        ensure!(
+            unmanaged,
+            "{loc}: error CSXX2015: cannot take the size of managed type '{ty}'"
+        );
+        ensure!(
+            self.unsafe_depth > 0,
+            "{loc}: error CSXX2015: sizeof('{ty}') requires an unsafe context"
+        );
+        if matches!(ty, Type::Pointer(_)) || ty.is_native_int() {
+            return Ok(Expr {
+                ty: Int,
+                kind: E::Builtin(crate::hir::Builtin::PointerSize, vec![]),
+            });
+        }
+        if let Type::Enum(def) = ty {
+            return Ok(constant(Int, if def.wide { 8 } else { 4 }));
+        }
+        let sample = Expr {
+            ty: ty.clone(),
+            kind: E::Builtin(crate::hir::Builtin::DefaultValue, vec![]),
+        };
+        Ok(Expr {
+            ty: Int,
+            kind: E::Builtin(crate::hir::Builtin::SizeOf, vec![sample]),
+        })
+    }
+
+    fn check_nameof(&mut self, loc: &Loc, target: &ast::Expr, simple: &str) -> Result<Expr> {
+        if self.find("nameof").is_some() || self.has_field("nameof") || self.has_method("nameof") {
+            return self.call(loc, "nameof", std::slice::from_ref(target), None, None);
+        }
+        self.validate_nameof_entity(loc, target)?;
+        Ok(Expr {
+            ty: Type::String,
+            kind: E::String(simple.to_owned()),
+        })
+    }
+
+    fn type_has_named_member(&self, ty: &Type, member: &str) -> bool {
+        match ty {
+            Bool | Byte | SByte | Short | UShort | Char | Int | UInt | Long | ULong => {
+                matches!(
+                    member,
+                    "MinValue"
+                        | "MaxValue"
+                        | "Parse"
+                        | "TryParse"
+                        | "ToString"
+                        | "Equals"
+                        | "GetHashCode"
+                ) || (*ty == Char
+                    && matches!(
+                        member,
+                        "IsDigit"
+                            | "IsLetter"
+                            | "IsLetterOrDigit"
+                            | "IsWhiteSpace"
+                            | "IsUpper"
+                            | "IsLower"
+                            | "ToUpper"
+                            | "ToLower"
+                            | "ToUpperInvariant"
+                            | "ToLowerInvariant"
+                    ))
+            }
+            Float | Double => matches!(
+                member,
+                "Parse"
+                    | "TryParse"
+                    | "ToString"
+                    | "Equals"
+                    | "GetHashCode"
+                    | "NaN"
+                    | "PositiveInfinity"
+                    | "NegativeInfinity"
+                    | "Epsilon"
+                    | "MinValue"
+                    | "MaxValue"
+                    | "IsNaN"
+                    | "IsInfinity"
+                    | "IsPositiveInfinity"
+                    | "IsNegativeInfinity"
+                    | "IsFinite"
+                    | "IsNormal"
+                    | "IsSubnormal"
+            ),
+            Decimal => matches!(
+                member,
+                "Zero"
+                    | "One"
+                    | "MinusOne"
+                    | "MinValue"
+                    | "MaxValue"
+                    | "Parse"
+                    | "TryParse"
+                    | "ToString"
+                    | "Equals"
+                    | "GetHashCode"
+            ),
+            Type::String => matches!(
+                member,
+                "Length"
+                    | "Empty"
+                    | "StartsWith"
+                    | "EndsWith"
+                    | "Contains"
+                    | "IndexOf"
+                    | "LastIndexOf"
+                    | "Substring"
+                    | "Replace"
+                    | "Insert"
+                    | "Remove"
+                    | "PadLeft"
+                    | "PadRight"
+                    | "Trim"
+                    | "TrimStart"
+                    | "TrimEnd"
+                    | "ToUpper"
+                    | "ToUpperInvariant"
+                    | "ToLower"
+                    | "ToLowerInvariant"
+                    | "Split"
+                    | "ToCharArray"
+                    | "IsNullOrEmpty"
+                    | "IsNullOrWhiteSpace"
+                    | "Join"
+                    | "Concat"
+                    | "Compare"
+                    | "CompareOrdinal"
+                    | "Equals"
+                    | "GetHashCode"
+                    | "ToString"
+            ),
+            Type::Array(_) => matches!(member, "Length" | "AsSpan" | "AsMemory"),
+            Type::Matrix(_) => matches!(member, "Length" | "Rank" | "GetLength"),
+            Type::Task(_) => matches!(
+                member,
+                "IsCompleted"
+                    | "Run"
+                    | "Delay"
+                    | "WhenAll"
+                    | "WhenAny"
+                    | "CompletedTask"
+                    | "FromResult"
+            ),
+            Type::Enum(def) => {
+                def.members.iter().any(|(m, _)| m == member)
+                    || matches!(member, "HasFlag" | "ToString" | "Equals" | "GetHashCode")
+            }
+            Type::Generic(name, _)
+                if matches!(
+                    name.as_str(),
+                    crate::stdlib::SPAN | crate::stdlib::READONLY_SPAN
+                ) =>
+            {
+                matches!(
+                    member,
+                    "Length"
+                        | "IsEmpty"
+                        | "Empty"
+                        | "Slice"
+                        | "CopyTo"
+                        | "TryCopyTo"
+                        | "Fill"
+                        | "Clear"
+                        | "IndexOf"
+                        | "SequenceEqual"
+                )
+            }
+            Type::Struct(name) => {
+                if ty.span_view() {
+                    return matches!(
+                        member,
+                        "Length"
+                            | "IsEmpty"
+                            | "Empty"
+                            | "Slice"
+                            | "CopyTo"
+                            | "TryCopyTo"
+                            | "Fill"
+                            | "Clear"
+                            | "IndexOf"
+                            | "SequenceEqual"
+                    );
+                }
+                if ty.byte_memory() {
+                    return matches!(
+                        member,
+                        "Length"
+                            | "IsEmpty"
+                            | "Empty"
+                            | "Span"
+                            | "Slice"
+                            | "CopyTo"
+                            | "TryCopyTo"
+                            | "ToArray"
+                    );
+                }
+                if name == "System.Console" || name == "Console" {
+                    return matches!(member, "Write" | "WriteLine" | "ReadLine" | "Error");
+                }
+                if name == "System.Math" || name == "Math" {
+                    return true;
+                }
+                if self
+                    .layouts
+                    .get(name.as_str())
+                    .is_some_and(|s| s.fields.iter().any(|(_, _, f)| f == member))
+                {
+                    return true;
+                }
+                let table = ast::struct_members(name);
+                self.class_has_named_member(&table, member)
+                    || self.class_has_named_member(name, member)
+            }
+            Type::Class(name) => self.class_has_named_member(name, member),
+            _ => false,
+        }
+    }
+
+    fn class_has_named_member(&self, owner: &str, member: &str) -> bool {
+        if owner.is_empty() {
+            return false;
+        }
+        if matches!(member, "ToString" | "Equals" | "GetHashCode")
+            && !self.contracts.is_interface(owner)
+        {
+            return true;
+        }
+        let getter = ast::getter_name(member);
+        if self
+            .objects
+            .get(owner)
+            .is_some_and(|fs| fs.iter().any(|f| f.name == member))
+            || self
+                .statics
+                .get(owner)
+                .is_some_and(|fs| fs.iter().any(|f| f.name == member))
+            || self
+                .consts
+                .get(owner)
+                .is_some_and(|ids| ids.iter().any(|&id| self.const_entries[id].name == member))
+            || self.symbols.contains_key(&(owner, member))
+            || self.symbols.contains_key(&(owner, getter.as_str()))
+        {
+            return true;
+        }
+        let base = owner.split('<').next().unwrap_or(owner);
+        if self.expansion.has_open_member(base, member) {
+            return true;
+        }
+        if let Some(parent) = self.contracts.parents.get(owner) {
+            return self.class_has_named_member(parent, member);
+        }
+        false
+    }
+
+    fn resolve_nameof_type(&self, loc: &Loc, target: &ast::Expr) -> Result<Option<Type>> {
+        if matches!(target.qualifier, Some(ast::Qualifier::Predefined)) {
+            return Ok(None);
+        }
+        match &target.kind {
+            A::TypeName(Type::Generic(_, args)) if args.iter().all(|a| *a == Void) => Ok(None),
+            A::TypeName(ty) => {
+                self.validate_type(loc, ty)?;
+                Ok(Some(ty.clone()))
+            }
+            A::This => {
+                let owner = ast::struct_owner(&self.definition.class)
+                    .map(Type::Struct)
+                    .unwrap_or_else(|| Type::Class(self.definition.class.clone()));
+                ensure!(
+                    !self.definition.class.is_empty()
+                        && self.definition.class != ast::TOP_LEVEL_CLASS,
+                    "{loc}: error CSXX2005: 'this' is not available here"
+                );
+                Ok(Some(owner))
+            }
+            A::Base => {
+                let Some(parent) = self.contracts.parents.get(&self.definition.class) else {
+                    bail!("{loc}: error CSXX2005: 'base' is not available here");
+                };
+                Ok(Some(Type::Class(parent.to_owned())))
+            }
+            A::Name(name) => {
+                if let Some(val) = self.find_const(name) {
+                    return Ok(Some(val.ty));
+                }
+                if let Some(slot) = self.find(name) {
+                    let ty = match &self.locals[slot] {
+                        Type::ByRef(inner, _) => (**inner).clone(),
+                        other => other.clone(),
+                    };
+                    return Ok(Some(ty));
+                }
+                if self
+                    .definition
+                    .method
+                    .type_params
+                    .iter()
+                    .any(|tp| tp == name)
+                {
+                    return Ok(None);
+                }
+                let class = self.definition.class.as_str();
+                if let Some(struct_name) = ast::struct_owner(class)
+                    && let Some(s) = self.layouts.get(struct_name.as_str())
+                    && let Some((_, ft, _)) = s.fields.iter().find(|(_, _, f)| f == name)
+                {
+                    return Ok(Some(ft.clone()));
+                }
+                if let Some(fs) = self.objects.get(class)
+                    && let Some(f) = fs.iter().find(|f| f.name == *name)
+                {
+                    return Ok(Some(f.ty.clone()));
+                }
+                if let Some(fs) = self.statics.get(class)
+                    && let Some(f) = fs.iter().find(|f| f.name == *name)
+                {
+                    return Ok(Some(f.ty.clone()));
+                }
+                if let Some(ids) = self.consts.get(class)
+                    && let Some(&id) = ids.iter().find(|&&i| self.const_entries[i].name == *name)
+                {
+                    return Ok(Some(self.const_entries[id].ty.clone()));
+                }
+                let getter = ast::getter_name(name);
+                if let Some(group) = self.symbols.get(&(class, getter.as_str()))
+                    && let Some((_, m)) = group.first()
+                {
+                    return Ok(Some(m.ret.clone()));
+                }
+                if self.class_has_named_member(class, name)
+                    || self
+                        .symbols
+                        .contains_key(&(ast::TOP_LEVEL_CLASS, name.as_str()))
+                {
+                    return Ok(None);
+                }
+                if matches!(
+                    name.as_str(),
+                    "Console" | "Math" | "File" | "Directory" | "Path" | "Environment"
+                ) {
+                    return Ok(Some(Type::Struct(format!("System.{name}"))));
+                }
+                bail!("{loc}: error CSXX2005: unknown symbol '{name}' in nameof");
+            }
+            A::Member(base, member) => {
+                if matches!(base.qualifier, Some(ast::Qualifier::Predefined)) {
+                    bail!("{loc}: error CSXX2005: unknown symbol '{member}' in nameof");
+                }
+                let Some(owner_ty) = self.resolve_nameof_type(loc, base)? else {
+                    if let A::TypeName(Type::Generic(open, _)) = &base.kind
+                        && self.expansion.has_open_member(open, member)
+                    {
+                        return Ok(None);
+                    }
+                    bail!(
+                        "{loc}: error CSXX2005: '{member}' cannot be accessed on a method group or namespace in nameof"
+                    );
+                };
+                if let Type::Class(c) = &owner_ty {
+                    if let Some(fs) = self.objects.get(c.as_str())
+                        && let Some(f) = fs.iter().find(|f| f.name == *member)
+                    {
+                        return Ok(Some(f.ty.clone()));
+                    }
+                    if let Some(fs) = self.statics.get(c.as_str())
+                        && let Some(f) = fs.iter().find(|f| f.name == *member)
+                    {
+                        return Ok(Some(f.ty.clone()));
+                    }
+                    if let Some(ids) = self.consts.get(c.as_str())
+                        && let Some(&id) =
+                            ids.iter().find(|&&i| self.const_entries[i].name == *member)
+                    {
+                        return Ok(Some(self.const_entries[id].ty.clone()));
+                    }
+                    let getter = ast::getter_name(member);
+                    if let Some(group) = self.symbols.get(&(c.as_str(), getter.as_str()))
+                        && let Some((_, m)) = group.first()
+                    {
+                        return Ok(Some(m.ret.clone()));
+                    }
+                } else if let Type::Struct(s) = &owner_ty
+                    && let Some(layout) = self.layouts.get(s.as_str())
+                    && let Some((_, ft, _)) = layout.fields.iter().find(|(_, _, f)| f == member)
+                {
+                    return Ok(Some(ft.clone()));
+                }
+                ensure!(
+                    self.type_has_named_member(&owner_ty, member),
+                    "{loc}: error CSXX2005: '{owner_ty}' has no member '{member}' in nameof"
+                );
+                Ok(None)
+            }
+            _ => bail!("{loc}: error CSXX1003: invalid nameof operand"),
+        }
+    }
+
+    fn validate_nameof_entity(&self, loc: &Loc, target: &ast::Expr) -> Result<()> {
+        if matches!(target.qualifier, Some(ast::Qualifier::Predefined)) {
+            return Ok(());
+        }
+        if let A::TypeName(ty) = &target.kind
+            && !matches!(ty, Type::Generic(_, args) if args.iter().all(|a| *a == Void))
+        {
+            if self.expansion.static_class_exists(ty) {
+                return Ok(());
+            }
+            self.validate_type(loc, ty)?;
+            return Ok(());
+        }
+        self.resolve_nameof_type(loc, target).map(|_| ())
+    }
+
+    fn validate_nameofs_in_expr(&mut self, expr: &ast::Expr) -> Result<()> {
+        match &expr.kind {
+            A::NameOf(target, simple) => {
+                let _ = self.check_nameof(&expr.loc, target, simple)?;
+            }
+            A::Group(inner) | A::Cast(_, inner) | A::As(inner, _) | A::Unary(_, inner) => {
+                self.validate_nameofs_in_expr(inner)?;
+            }
+            A::Binary(_, a, b) => {
+                self.validate_nameofs_in_expr(a)?;
+                self.validate_nameofs_in_expr(b)?;
+            }
+            A::Choice(a, b, c) => {
+                self.validate_nameofs_in_expr(a)?;
+                self.validate_nameofs_in_expr(b)?;
+                self.validate_nameofs_in_expr(c)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn in_throw_context(&self) -> Option<Type> {
+        None
     }
 }
 

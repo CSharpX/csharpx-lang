@@ -27,6 +27,7 @@ const RECEIVER: &str = "#this";
 fn expr(at: &Loc, kind: E) -> Expr {
     Expr {
         loc: at.clone(),
+        label: None,
         qualifier: None,
         kind,
     }
@@ -45,6 +46,7 @@ fn class(at: &Loc, name: String) -> Class {
         rules: vec![],
         delegate: false,
         record: false,
+        com_import: None,
         interface: false,
         sealed: true,
         abstract_class: false,
@@ -62,6 +64,9 @@ fn field(at: &Loc, name: String, ty: Type) -> ClassField {
         access: Access::Public,
         property: false,
         required: false,
+        is_static: false,
+        is_const: false,
+        const_value: None,
         setter: Setter::Public,
     }
 }
@@ -71,6 +76,9 @@ fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> 
         loc: at.clone(),
         name: "Invoke".into(),
         params,
+        param_defaults: vec![],
+        param_in: vec![],
+        is_params: false,
         ret,
         body,
         type_params: vec![],
@@ -81,6 +89,7 @@ fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> 
         external: false,
         ffi: None,
         base_args: None,
+        this_init: false,
         dispatch: Dispatch::Normal,
     }
 }
@@ -95,12 +104,23 @@ fn template(at: &Loc, tag: String, count: usize) -> Class {
     c.delegate = true;
     c.interface = true;
     c.sealed = false;
+    let arity = params.len();
+    let family = c.name.split_once('#').map_or(c.name.as_str(), |(f, _)| f);
     c.methods.push(invoke(
         at,
         params
             .into_iter()
             .enumerate()
-            .map(|(i, t)| (at.clone(), t, format!("arg{i}")))
+            .map(|(i, t)| {
+                let name = match (family, arity, i) {
+                    ("System.Predicate", _, _) => "obj".to_owned(),
+                    ("System.Comparison", _, 0) => "x".to_owned(),
+                    ("System.Comparison", _, _) => "y".to_owned(),
+                    (_, 1, _) => "arg".to_owned(),
+                    _ => format!("arg{}", i + 1),
+                };
+                (at.clone(), t, name)
+            })
             .collect(),
         ret,
         Stmt {
@@ -131,6 +151,7 @@ pub fn builtin_types(files: &mut [File], required: &HashSet<String>) {
 struct Binding {
     ty: Option<Type>,
     storage: Expr,
+    const_expr: Option<Expr>,
     cell: bool,
     shared: bool,
     launch: Option<Box<(Expr, Type)>>,
@@ -143,6 +164,7 @@ impl Binding {
         Self {
             ty,
             storage: name(at, id),
+            const_expr: None,
             cell: false,
             shared: false,
             launch: None,
@@ -296,7 +318,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     }
                     context.vars.clear();
                 }
-                if method.instance {
+                if method.instance && method.name != "#init" {
                     let owner = crate::ast::struct_owner(&class.name);
                     let ty = named(
                         owner.as_deref().unwrap_or(&class.name),
@@ -475,10 +497,30 @@ impl Context<'_> {
                 b.uninitialized = true;
                 self.vars.insert(id.clone(), b);
             }
+            S::Const(ty, id, rhs) => {
+                self.expr(rhs, Some(ty))?;
+                let mut b = Binding::plain(loc, id, Some(ty.clone()));
+                b.readonly = true;
+                let inline =
+                    if matches!(ty, Type::String | Type::Bool) || matches!(rhs.kind, E::Null) {
+                        rhs.clone()
+                    } else {
+                        expr(loc, E::Cast(ty.clone(), Box::new(rhs.clone())))
+                    };
+                b.const_expr = Some(inline);
+                self.vars.insert(id.clone(), b);
+            }
             S::For(init, test, step, body) => {
                 let saved = self.vars.clone();
                 if let Some(s) = init {
-                    self.stmt(s)?;
+                    match &mut s.kind {
+                        S::Block(items) => {
+                            for item in items {
+                                self.stmt(item)?;
+                            }
+                        }
+                        _ => self.stmt(s)?,
+                    }
                 }
                 if let Some(e) = test {
                     self.expr(e, None)?;

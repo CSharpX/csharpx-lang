@@ -5,10 +5,9 @@ use ast::{Access, Class, Dispatch};
 use interfaces::Contracts;
 
 fn same_params(a: &Method, b: &Method) -> bool {
-    a.params
-        .iter()
-        .map(|p| &p.1)
-        .eq(b.params.iter().map(|p| &p.1))
+    a.params.len() == b.params.len()
+        && (0..a.params.len())
+            .all(|i| a.params[i].1 == b.params[i].1 && a.is_in_param(i) == b.is_in_param(i))
 }
 
 fn implicit_ctor(class: &Class) -> Method {
@@ -24,6 +23,7 @@ fn implicit_ctor(class: &Class) -> Method {
         ffi: None,
         dispatch: Dispatch::Normal,
         base_args: None,
+        this_init: false,
         access: if class.abstract_class {
             Access::Protected
         } else {
@@ -31,6 +31,9 @@ fn implicit_ctor(class: &Class) -> Method {
         },
         ret: Void,
         params: vec![],
+        param_defaults: vec![],
+        param_in: vec![],
+        is_params: false,
         body: ast::Stmt {
             loc: class.loc.clone(),
             kind: S::Empty,
@@ -47,14 +50,76 @@ impl Contracts {
             .map(|c| (c.name.as_str(), c))
             .collect();
         for c in files.iter().flat_map(|f| &f.classes) {
+            if let Some(com) = &c.com_import {
+                let Some(guid) = com.guid else {
+                    bail!(
+                        "{}: error CSXX2032: [ComImport] type '{}' requires a valid [Guid(\"...\")] attribute",
+                        c.loc,
+                        c.name
+                    );
+                };
+                if c.interface {
+                    ensure!(
+                        com.interface_kind != ast::ComInterfaceKind::IDispatch,
+                        "{}: error CSXX2032: pure dispinterface (ComInterfaceType.InterfaceIsIDispatch) on '{}' is unsupported in Native AOT mode; use InterfaceIsIUnknown or InterfaceIsDual",
+                        c.loc,
+                        c.name
+                    );
+                    let coclass = if let Some(co_ty) = &com.coclass {
+                        let Type::Class(co_name) = co_ty else {
+                            bail!(
+                                "{}: error CSXX2032: [CoClass(typeof({co_ty}))] on '{}' must reference a [ComImport] class",
+                                c.loc,
+                                c.name
+                            );
+                        };
+                        let Some(co_decl) = classes.get(co_name.as_str()) else {
+                            bail!(
+                                "{}: error CSXX2032: unknown CoClass '{co_name}' on '{}'",
+                                c.loc,
+                                c.name
+                            );
+                        };
+                        ensure!(
+                            !co_decl.interface
+                                && co_decl
+                                    .com_import
+                                    .as_ref()
+                                    .is_some_and(|a| a.guid.is_some()),
+                            "{}: error CSXX2032: CoClass '{co_name}' on '{}' must be a [ComImport] class with a [Guid]",
+                            c.loc,
+                            c.name
+                        );
+                        Some(co_name.clone())
+                    } else {
+                        None
+                    };
+                    contracts.com_interfaces.insert(
+                        c.name.clone(),
+                        super::com::ComInterfaceInfo {
+                            guid,
+                            kind: com.interface_kind,
+                            coclass,
+                        },
+                    );
+                } else {
+                    ensure!(
+                        com.coclass.is_none(),
+                        "{}: error CSXX2032: [CoClass] attribute is only valid on a [ComImport] interface",
+                        c.loc
+                    );
+                    contracts.com_coclasses.insert(c.name.clone(), guid);
+                }
+            }
             if c.interface {
                 contracts.implementors.insert(c.name.clone(), vec![]);
             } else if c.abstract_class {
                 contracts.abstracts.insert(c.name.clone());
-            } else if !c.static_class {
+            } else if !c.static_class && c.com_import.is_none() {
                 contracts.concrete.push((c.loc.clone(), c.name.clone()));
             }
             if c.sealed {
+                contracts.sealed_classes.insert(c.name.clone());
                 for method in &c.methods {
                     ensure!(
                         method.dispatch != Dispatch::Virtual,
@@ -71,6 +136,11 @@ impl Contracts {
                 let Some(parent) = classes.get(name.as_str()) else {
                     bail!("{loc}: error CSXX2018: unknown base type '{name}'");
                 };
+                ensure!(
+                    parent.com_import.is_none(),
+                    "{loc}: error CSXX2032: managed type '{}' cannot inherit from or implement [ComImport] type '{name}'",
+                    c.name
+                );
                 ensure!(
                     seen.insert(name),
                     "{loc}: error CSXX2018: duplicate base type '{name}'"
@@ -112,11 +182,17 @@ impl Contracts {
                     };
                     bases.insert(name.clone());
                 }
-                fields.extend_from_slice(&current.fields);
+                let instance_fields = current
+                    .fields
+                    .iter()
+                    .filter(|f| !f.is_static)
+                    .cloned()
+                    .collect::<Vec<_>>();
                 owners.extend(std::iter::repeat_n(
                     current.name.clone(),
-                    current.fields.len(),
+                    instance_fields.len(),
                 ));
+                fields.extend(instance_fields);
             }
             if class.name.starts_with('<') {
                 let mut interfaces: Vec<_> = bases
@@ -139,9 +215,21 @@ impl Contracts {
             layouts.insert(class.name.clone(), fields);
         }
         for class in files.iter_mut().flat_map(|f| &mut f.classes) {
-            class.fields = layouts.remove(&class.name).unwrap_or_default();
+            let own_statics: Vec<_> = class
+                .fields
+                .iter()
+                .filter(|f| f.is_static)
+                .cloned()
+                .collect();
+            let mut merged = layouts.remove(&class.name).unwrap_or_default();
+            merged.extend(own_statics);
+            class.fields = merged;
             if !class.name.starts_with('<')
-                && contracts.parents.contains_key(&class.name)
+                && !class.interface
+                && !class.static_class
+                && class.com_import.is_none()
+                && (contracts.parents.contains_key(&class.name)
+                    || class.methods.iter().any(|m| m.name == "#init"))
                 && !class.methods.iter().any(|m| m.name == "<ctor>")
             {
                 class.methods.push(implicit_ctor(class));
@@ -194,7 +282,9 @@ impl Contracts {
         let mut wrappers = vec![];
         for (id, def) in definitions.iter().enumerate() {
             let m = &def.method;
-            if self.is_interface(&def.class) || m.name == "<ctor>" {
+            if self.is_interface(&def.class)
+                || matches!(m.name.as_str(), "<ctor>" | "#init" | "#cctor")
+            {
                 continue;
             }
             let parent = self
@@ -288,40 +378,58 @@ impl Checker<'_> {
         }
         let args = method.base_args.as_deref().unwrap_or_default();
         let loc = &method.loc;
-        if self.record_ctor() && method.base_args.is_some() {
+        if method.this_init || (self.record_ctor() && method.base_args.is_some()) {
             let receiver = self.this(loc)?;
             let key = (self.definition.class.as_str(), "<ctor>");
             self.in_initializer = true;
-            let (index, target, arguments) =
-                self.resolve_call(loc, key, Receiver::Instance, args)?;
+            let (index, target, arguments, prefix) =
+                self.resolve_call_ordered(loc, key, Receiver::Instance, args)?;
             self.in_initializer = false;
-            return Ok(Some(Stmt::Expr(
-                self.instance_call(receiver, index, target, arguments),
+            let call = self.instance_call(receiver, index, target, arguments);
+            return Ok(Some(Stmt::Expr(Self::with_prefix(prefix, call))));
+        }
+        let mut steps = vec![];
+        if let Some(group) = self.symbols.get(&(self.definition.class.as_str(), "#init"))
+            && let Some(&(init_id, init_method)) = group.first()
+        {
+            let receiver = self.this(loc)?;
+            steps.push(Stmt::Expr(self.instance_call(
+                receiver,
+                init_id,
+                init_method,
+                vec![],
             )));
         }
-        let Some(parent) = self.contracts.parents.get(&self.definition.class) else {
+        if let Some(parent) = self.contracts.parents.get(&self.definition.class) {
+            let key = (parent.as_str(), "<ctor>");
+            if self.symbols.contains_key(&key) {
+                let receiver = self.base(loc)?;
+                self.in_initializer = true;
+                let (index, _, arguments, prefix) =
+                    self.resolve_call_ordered(loc, key, Receiver::Base, args)?;
+                self.in_initializer = false;
+                let call = Expr {
+                    ty: Void,
+                    kind: E::InstanceCall(index, Box::new(receiver), arguments),
+                };
+                steps.push(Stmt::Expr(Self::with_prefix(prefix, call)));
+            } else {
+                ensure!(
+                    args.is_empty(),
+                    "{loc}: error CSXX2008: '{parent}' has only a parameterless constructor"
+                );
+            }
+        } else {
             ensure!(
                 args.is_empty(),
                 "{loc}: error CSXX2020: no base constructor accepting arguments"
             );
-            return Ok(None);
-        };
-        let key = (parent.as_str(), "<ctor>");
-        if !self.symbols.contains_key(&key) {
-            ensure!(
-                args.is_empty(),
-                "{loc}: error CSXX2008: '{parent}' has only a parameterless constructor"
-            );
-            return Ok(None);
         }
-        let receiver = self.base(loc)?;
-        self.in_initializer = true;
-        let (index, _, arguments) = self.resolve_call(loc, key, Receiver::Base, args)?;
-        self.in_initializer = false;
-        Ok(Some(Stmt::Expr(Expr {
-            ty: Void,
-            kind: E::InstanceCall(index, Box::new(receiver), arguments),
-        })))
+        Ok(match steps.len() {
+            0 => None,
+            1 => steps.pop(),
+            _ => Some(Stmt::Block(steps)),
+        })
     }
 }
 
@@ -351,11 +459,19 @@ pub(super) fn check_delegations(definitions: &[Definition], functions: &[Functio
             let Stmt::Expr(prefix) = first.as_ref() else {
                 break;
             };
-            match prefix.kind {
+            match &prefix.kind {
+                E::Sequence(_, inner) => match &inner.kind {
+                    E::Call(id, _) | E::InstanceCall(id, _, _)
+                        if definitions[*id].class == def.class =>
+                    {
+                        index = *id
+                    }
+                    _ => break,
+                },
                 E::Call(id, _) | E::InstanceCall(id, _, _)
-                    if definitions[id].class == def.class =>
+                    if definitions[*id].class == def.class =>
                 {
-                    index = id
+                    index = *id
                 }
                 _ => break,
             }

@@ -10,13 +10,88 @@ impl Checker<'_> {
     }
 
     pub(super) fn value_as(&mut self, node: &ast::Expr, ty: Type) -> Result<Expr> {
-        // A known vector parameter supplies a collection expression's element
-        // type, even for [] or [null]. An inferred new[] keeps its own type.
+        if let A::Choice(test, yes, no) = &node.kind
+            && (matches!(yes.kind, A::Throw(_)) && matches!(no.kind, A::Throw(_)))
+        {
+            self.validate_type(&node.loc, &ty)?;
+            ensure!(
+                !matches!(ty, Void | Type::ByRef(..)),
+                "{}: error CSXX2003: invalid target type '{ty}' for conditional throw expression",
+                node.loc
+            );
+            let test = self.condition(test)?;
+            let A::Throw(ye) = &yes.kind else {
+                unreachable!()
+            };
+            let A::Throw(ne) = &no.kind else {
+                unreachable!()
+            };
+            let yes_expr = self.throw_expr_as(&yes.loc, ye, ty.clone())?;
+            let no_expr = self.throw_expr_as(&no.loc, ne, ty.clone())?;
+            return Ok(Expr {
+                ty,
+                kind: E::Choice(Box::new(test), Box::new(yes_expr), Some(Box::new(no_expr))),
+            });
+        }
+        if let A::Switch(arms, other) = &node.kind
+            && arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_)))
+            && matches!(other.kind, A::Throw(_))
+        {
+            self.validate_type(&node.loc, &ty)?;
+            return self.switch_value_as(&node.loc, arms, other, Some(ty));
+        }
+        if let A::TargetNew(args, fields, inits) = &node.kind {
+            return self.target_new_as(&node.loc, args, fields, inits.as_ref(), ty);
+        }
+        // A known vector, span or list target supplies a collection expression's
+        // element type, even for [] or [null]. An inferred new[] keeps its own type.
         if matches!(node.qualifier, Some(ast::Qualifier::Collection))
-            && let Type::Array(item) = &ty
             && let A::NewArray(None, None, values) = &node.kind
         {
-            return self.array(&node.loc, Some(item), None, values);
+            if let Type::Array(item) = &ty {
+                return self.array(&node.loc, Some(item), None, values);
+            }
+            if ty.span_view()
+                && let Some(item) = ty.view_element()
+            {
+                let arr = self.array(&node.loc, Some(&item), None, values)?;
+                return self.convert(&node.loc, arr, ty);
+            }
+            if let Type::Class(name) = &ty
+                && let Some((base, _)) = name.split_once('<')
+                && matches!(
+                    base,
+                    crate::stdlib::LIST
+                        | crate::stdlib::HASH_SET
+                        | crate::stdlib::GENERIC_QUEUE
+                        | crate::stdlib::STACK
+                )
+            {
+                let count = ast::Expr {
+                    loc: node.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind: A::Integer(values.len().to_string()),
+                };
+                let base_expr = ast::Expr {
+                    loc: node.loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind: A::NewInstance(ty.clone(), vec![count], vec![]),
+                };
+                if values.is_empty() {
+                    return self.expr(&base_expr);
+                }
+                let entries = values.iter().cloned().map(|v| vec![v]).collect();
+                return self.collection_init(
+                    &node.loc,
+                    &base_expr,
+                    &ast::Initializers {
+                        by_index: false,
+                        entries,
+                    },
+                );
+            }
         }
         if matches!(node.kind, A::Default(None))
             && !matches!(ty, Void | Type::Pointer(_) | Type::ByRef(..))
@@ -30,11 +105,103 @@ impl Checker<'_> {
         self.convert(&node.loc, value, ty)
     }
 
+    pub(super) fn throw_expr_as(&mut self, loc: &Loc, exc: &ast::Expr, ty: Type) -> Result<Expr> {
+        ensure!(
+            !matches!(ty, Void | Type::ByRef(..)),
+            "{loc}: error CSXX2003: invalid result type '{ty}' for throw expression"
+        );
+        let value = self.value_as(exc, Type::Class(crate::stdlib::EXCEPTION.into()))?;
+        Ok(Expr {
+            ty,
+            kind: E::Builtin(crate::hir::Builtin::ThrowValue, vec![value]),
+        })
+    }
+
+    pub(super) fn target_new_as(
+        &mut self,
+        loc: &Loc,
+        args: &[ast::Expr],
+        fields: &[(String, ast::Expr)],
+        inits: Option<&ast::Initializers>,
+        ty: Type,
+    ) -> Result<Expr> {
+        self.validate_type(loc, &ty)?;
+        let construct_ty = self.nullable_inner(&ty).unwrap_or_else(|| ty.clone());
+        ensure!(
+            matches!(
+                construct_ty,
+                Type::Struct(_) | Type::Class(_) | Type::Enum(_) | Type::String
+            ),
+            "{loc}: error CSXX2014: target-typed 'new' cannot construct '{ty}'"
+        );
+        let new_node = ast::Expr {
+            loc: loc.clone(),
+            label: None,
+            qualifier: None,
+            kind: A::NewInstance(construct_ty, args.to_vec(), fields.to_vec()),
+        };
+        let created = if let Some(elements) = inits {
+            self.collection_init(loc, &new_node, elements)?
+        } else {
+            self.expr(&new_node)?
+        };
+        self.convert(loc, created, ty)
+    }
+
+    pub(super) fn is_addressable_for_in(&self, target: &Expr) -> bool {
+        if target.ty.span_view()
+            || matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer())
+            || matches!(target.kind, E::Item { .. })
+        {
+            return false;
+        }
+        let mut cur = target;
+        while let E::Field(parent, idx) = &cur.kind {
+            if let Type::Struct(name) = &parent.ty
+                && let Some(layout) = self.layouts.get(name.as_str())
+                && layout.record.is_some()
+                && layout.stored_field(*idx).is_none()
+            {
+                return false;
+            }
+            cur = parent;
+        }
+        match &cur.kind {
+            E::Load(_) | E::Static(_) | E::Index(..) | E::Cell(..) | E::Deref(_) => true,
+            E::ObjectField(owner, index) => {
+                if owner.ty.shared_cell() && target.ty == Type::String {
+                    return false;
+                }
+                matches!(
+                    &owner.ty,
+                    Type::Class(class) if !self.objects[class][*index].property
+                )
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn borrow_in(&self, loc: &Loc, target: Expr) -> Result<Expr> {
+        ensure!(
+            !target.ty.span_view()
+                && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer()),
+            "{loc}: error CSXX2028: pass spans and native buffer elements by value, without in, ref or out"
+        );
+        ensure!(
+            self.is_addressable_for_in(&target),
+            "{loc}: error CSXX2021: an explicit 'in' argument requires a readable variable, field or array element"
+        );
+        Ok(Expr {
+            ty: Type::ByRef(Box::new(target.ty.clone()), false),
+            kind: E::Borrow(Box::new(target)),
+        })
+    }
+
     fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
         ensure!(
             !target.ty.span_view()
-                && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view()),
-            "{loc}: error CSXX2028: pass spans and their elements by value, without ref or out"
+                && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer()),
+            "{loc}: error CSXX2028: pass spans and native buffer elements by value, without ref or out"
         );
         ensure!(
             !matches!(target.kind, E::Item { .. }),
@@ -63,6 +230,13 @@ impl Checker<'_> {
                 "{loc}: error CSXX2021: a property or read-only field cannot be passed by reference"
             );
         }
+        let mut root = &target;
+        while let E::Field(parent, _) = &root.kind {
+            root = parent;
+        }
+        if let E::Static(id) = root.kind {
+            self.check_static_write(loc, id)?;
+        }
         Ok(Expr {
             ty: Type::ByRef(Box::new(target.ty.clone()), out),
             kind: E::Borrow(Box::new(target)),
@@ -87,7 +261,11 @@ impl Checker<'_> {
                     .insert(name.clone());
                 Ok(None)
             }
-            A::OutVar(..) | A::Default(None) => Ok(None),
+            A::OutVar(..) | A::Default(None) | A::TargetNew(..) => Ok(None),
+            A::InRef(value) => {
+                let target = self.expr(value)?;
+                self.borrow_in(&node.loc, target).map(Some)
+            }
             A::ByRef(value, true)
                 if matches!(node.qualifier, Some(ast::Qualifier::OutDiscard))
                     && matches!(&value.kind, A::Name(name) if name == "_")
@@ -116,7 +294,7 @@ impl Checker<'_> {
         if let Some(value) = value {
             return self.convert(loc, value, ty.clone());
         }
-        if matches!(node.kind, A::Default(None)) {
+        if matches!(node.kind, A::Default(None) | A::TargetNew(..)) {
             return self.value_as(node, ty.clone());
         }
         let Type::ByRef(element, true) = ty else {

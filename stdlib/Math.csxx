@@ -1,0 +1,199 @@
+namespace System;
+
+public enum StringComparison
+{
+    CurrentCulture = 0,
+    CurrentCultureIgnoreCase = 1,
+    InvariantCulture = 2,
+    InvariantCultureIgnoreCase = 3,
+    Ordinal = 4,
+    OrdinalIgnoreCase = 5
+}
+
+[Flags]
+public enum StringSplitOptions
+{
+    None = 0,
+    RemoveEmptyEntries = 1,
+    TrimEntries = 2
+}
+
+public enum MidpointRounding
+{
+    ToEven = 0,
+    AwayFromZero = 1,
+    ToZero = 2,
+    ToNegativeInfinity = 3,
+    ToPositiveInfinity = 4
+}
+
+public static class MathF
+{
+    public const float PI = 3.14159265f;
+    public const float E = 2.71828183f;
+    public const float Tau = 6.28318531f;
+
+    public static float Abs(float x) => System.Math.Abs(x);
+    public static float Min(float x, float y) => System.Math.Min(x, y);
+    public static float Max(float x, float y) => System.Math.Max(x, y);
+    public static float Sqrt(float x) => (float)System.Math.Sqrt((double)x);
+    public static float Cbrt(float x) => (float)System.Math.Cbrt((double)x);
+    public static float Pow(float x, float y) => (float)System.Math.Pow((double)x, (double)y);
+    public static float Exp(float x) => (float)System.Math.Exp((double)x);
+    public static float Log(float x) => (float)System.Math.Log((double)x);
+    public static float Log(float x, float y) => (float)System.Math.Log((double)x, (double)y);
+    public static float Log2(float x) => (float)System.Math.Log2((double)x);
+    public static float Log10(float x) => (float)System.Math.Log10((double)x);
+    public static float Sin(float x) => (float)System.Math.Sin((double)x);
+    public static float Cos(float x) => (float)System.Math.Cos((double)x);
+    public static float Tan(float x) => (float)System.Math.Tan((double)x);
+    public static float Asin(float x) => (float)System.Math.Asin((double)x);
+    public static float Acos(float x) => (float)System.Math.Acos((double)x);
+    public static float Atan(float x) => (float)System.Math.Atan((double)x);
+    public static float Atan2(float y, float x) => (float)System.Math.Atan2((double)y, (double)x);
+    public static float Sinh(float x) => (float)System.Math.Sinh((double)x);
+    public static float Cosh(float x) => (float)System.Math.Cosh((double)x);
+    public static float Tanh(float x) => (float)System.Math.Tanh((double)x);
+    public static float Floor(float x) => (float)System.Math.Floor((double)x);
+    public static float Ceiling(float x) => (float)System.Math.Ceiling((double)x);
+    public static float Truncate(float x) => (float)System.Math.Truncate((double)x);
+    public static float IEEERemainder(float x, float y) => (float)System.Math.IEEERemainder((double)x, (double)y);
+    public static float CopySign(float x, float y) => (float)System.Math.CopySign((double)x, (double)y);
+    public static float MaxMagnitude(float x, float y) => (float)System.Math.MaxMagnitude((double)x, (double)y);
+    public static float MinMagnitude(float x, float y) => (float)System.Math.MinMagnitude((double)x, (double)y);
+    public static float FusedMultiplyAdd(float x, float y, float z)
+        => (float)System.Math.FusedMultiplyAdd((double)x, (double)y, (double)z);
+
+    public static float Clamp(float value, float min, float max) => System.Math.Clamp(value, min, max);
+    public static int Sign(float value) => System.Math.Sign(value);
+
+    public static float Round(float x) => Round(x, 0, MidpointRounding.ToEven);
+    public static float Round(float x, int digits) => Round(x, digits, MidpointRounding.ToEven);
+    public static float Round(float x, MidpointRounding mode) => Round(x, 0, mode);
+    public static float Round(float x, int digits, MidpointRounding mode)
+    {
+        if (digits < 0 || digits > 6)
+        {
+            throw new ArgumentOutOfRangeException("digits must be between 0 and 6");
+        }
+        return (float)System.Math.Round((double)x, digits, mode);
+    }
+}
+
+public static class BitConverter
+{
+    public static bool IsLittleEndian => true;
+
+    public static long DoubleToInt64Bits(double value) => Intrinsic.F64ToBits(value);
+    public static ulong DoubleToUInt64Bits(double value) => (ulong)Intrinsic.F64ToBits(value);
+    public static double Int64BitsToDouble(long value) => Intrinsic.BitsToF64(value);
+    public static double UInt64BitsToDouble(ulong value) => Intrinsic.BitsToF64((long)value);
+    public static int SingleToInt32Bits(float value) => Intrinsic.F32ToBits(value);
+    public static uint SingleToUInt32Bits(float value) => (uint)Intrinsic.F32ToBits(value);
+    public static float Int32BitsToSingle(int value) => Intrinsic.BitsToF32(value);
+    public static float UInt32BitsToSingle(uint value) => Intrinsic.BitsToF32((int)value);
+
+    public static byte[] GetBytes(bool value) => new byte[] { value ? (byte)1 : (byte)0 };
+    public static byte[] GetBytes(char value) => GetBytes((ushort)value);
+    public static byte[] GetBytes(short value) => GetBytes((ushort)value);
+    public static byte[] GetBytes(ushort value)
+        => new byte[] { (byte)value, (byte)(value >> 8) };
+    public static byte[] GetBytes(int value) => GetBytes((uint)value);
+    public static byte[] GetBytes(uint value)
+        => new byte[] { (byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24) };
+    public static byte[] GetBytes(long value) => GetBytes((ulong)value);
+    public static byte[] GetBytes(ulong value)
+        => new byte[]
+        {
+            (byte)value, (byte)(value >> 8), (byte)(value >> 16), (byte)(value >> 24),
+            (byte)(value >> 32), (byte)(value >> 40), (byte)(value >> 48), (byte)(value >> 56)
+        };
+    public static byte[] GetBytes(float value) => GetBytes(SingleToUInt32Bits(value));
+    public static byte[] GetBytes(double value) => GetBytes(DoubleToUInt64Bits(value));
+
+    private static void CheckRange(byte[] value, int startIndex, int needed)
+    {
+        if (value == null) throw new ArgumentNullException("value");
+        if (startIndex < 0 || startIndex > value.Length - needed)
+        {
+            throw new ArgumentOutOfRangeException("startIndex");
+        }
+    }
+
+    public static bool ToBoolean(byte[] value, int startIndex)
+    {
+        CheckRange(value, startIndex, 1);
+        return value[startIndex] != 0;
+    }
+    public static bool ToBoolean(ReadOnlySpan<byte> value)
+    {
+        if (value.Length < 1) throw new ArgumentOutOfRangeException("value");
+        return value[0] != 0;
+    }
+
+    public static ushort ToUInt16(byte[] value, int startIndex)
+    {
+        CheckRange(value, startIndex, 2);
+        return (ushort)((uint)value[startIndex] | ((uint)value[startIndex + 1] << 8));
+    }
+    public static ushort ToUInt16(ReadOnlySpan<byte> value)
+    {
+        if (value.Length < 2) throw new ArgumentOutOfRangeException("value");
+        return (ushort)((uint)value[0] | ((uint)value[1] << 8));
+    }
+    public static short ToInt16(byte[] value, int startIndex) => (short)ToUInt16(value, startIndex);
+    public static short ToInt16(ReadOnlySpan<byte> value) => (short)ToUInt16(value);
+    public static char ToChar(byte[] value, int startIndex) => (char)ToUInt16(value, startIndex);
+    public static char ToChar(ReadOnlySpan<byte> value) => (char)ToUInt16(value);
+
+    public static uint ToUInt32(byte[] value, int startIndex)
+    {
+        CheckRange(value, startIndex, 4);
+        return (uint)value[startIndex]
+            | ((uint)value[startIndex + 1] << 8)
+            | ((uint)value[startIndex + 2] << 16)
+            | ((uint)value[startIndex + 3] << 24);
+    }
+    public static uint ToUInt32(ReadOnlySpan<byte> value)
+    {
+        if (value.Length < 4) throw new ArgumentOutOfRangeException("value");
+        return (uint)value[0]
+            | ((uint)value[1] << 8)
+            | ((uint)value[2] << 16)
+            | ((uint)value[3] << 24);
+    }
+    public static int ToInt32(byte[] value, int startIndex) => (int)ToUInt32(value, startIndex);
+    public static int ToInt32(ReadOnlySpan<byte> value) => (int)ToUInt32(value);
+
+    public static ulong ToUInt64(byte[] value, int startIndex)
+    {
+        CheckRange(value, startIndex, 8);
+        return (ulong)value[startIndex]
+            | ((ulong)value[startIndex + 1] << 8)
+            | ((ulong)value[startIndex + 2] << 16)
+            | ((ulong)value[startIndex + 3] << 24)
+            | ((ulong)value[startIndex + 4] << 32)
+            | ((ulong)value[startIndex + 5] << 40)
+            | ((ulong)value[startIndex + 6] << 48)
+            | ((ulong)value[startIndex + 7] << 56);
+    }
+    public static ulong ToUInt64(ReadOnlySpan<byte> value)
+    {
+        if (value.Length < 8) throw new ArgumentOutOfRangeException("value");
+        return (ulong)value[0]
+            | ((ulong)value[1] << 8)
+            | ((ulong)value[2] << 16)
+            | ((ulong)value[3] << 24)
+            | ((ulong)value[4] << 32)
+            | ((ulong)value[5] << 40)
+            | ((ulong)value[6] << 48)
+            | ((ulong)value[7] << 56);
+    }
+    public static long ToInt64(byte[] value, int startIndex) => (long)ToUInt64(value, startIndex);
+    public static long ToInt64(ReadOnlySpan<byte> value) => (long)ToUInt64(value);
+
+    public static float ToSingle(byte[] value, int startIndex) => UInt32BitsToSingle(ToUInt32(value, startIndex));
+    public static float ToSingle(ReadOnlySpan<byte> value) => UInt32BitsToSingle(ToUInt32(value));
+    public static double ToDouble(byte[] value, int startIndex) => UInt64BitsToDouble(ToUInt64(value, startIndex));
+    public static double ToDouble(ReadOnlySpan<byte> value) => UInt64BitsToDouble(ToUInt64(value));
+}

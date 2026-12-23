@@ -293,11 +293,11 @@ impl Flow<'_> {
     fn destination(&self, target: &Expr, state: &mut State) -> Result<Option<usize>> {
         match &target.kind {
             E::Load(slot) => return Ok(Some(*slot)),
-            E::Deref(ptr) if matches!(ptr.ty, Type::ByRef(..)) => {
-                if let E::Load(slot) = ptr.kind {
-                    return Ok(Some(slot));
-                }
-            }
+            E::Deref(ptr) if matches!(ptr.ty, Type::ByRef(..)) => match &ptr.kind {
+                E::Load(slot) => return Ok(Some(*slot)),
+                E::Borrow(inner) => return self.destination(inner, state),
+                _ => {}
+            },
             _ => {}
         }
         self.value(target, state)?;
@@ -327,7 +327,7 @@ impl Flow<'_> {
 
     fn value(&self, expr: &Expr, state: &mut State) -> Result<()> {
         match &expr.kind {
-            E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_) => {}
+            E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_) | E::Static(_) => {}
             E::Load(slot) | E::Address(slot) => self.read(*slot, state)?,
             E::Assign {
                 target, op, value, ..

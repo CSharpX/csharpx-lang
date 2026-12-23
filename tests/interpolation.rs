@@ -222,7 +222,14 @@ fn reject_invalid_escapes_unsupported_clauses_and_nonprintable_operands() {
         (r#"$"{1,2147483647 + 1}""#, "CSXX2009"),
         (r#"$"{new int[] { 1 },5}""#, "CSXX2007"),
         (r#"$"{true ? 1 : 2}""#, "parenthesize a conditional"),
-        (r#"$"""raw {1}""""#, "raw interpolated"),
+        (
+            "$\"\"\"raw\n{1}\n\"\"\"",
+            "multi-line raw string opening line cannot contain non-whitespace text",
+        ),
+        (
+            "$\"\"\"\nraw {1}\n  \"\"\"",
+            "less indentation than the closing delimiter",
+        ),
         (r#"$$"plain""#, "invalid interpolation prefix"),
         (r#"$"{new int[] { 1 }}""#, "CSXX2007"),
     ] {

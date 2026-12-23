@@ -1,0 +1,34 @@
+namespace System.Runtime.InteropServices;
+
+public static class NativeMemory
+{
+    public static unsafe void* Alloc(System.UIntPtr byteCount)
+        => Intrinsic.Alloc(byteCount.ToUInt64(), 1UL, false);
+
+    public static unsafe void* Alloc(System.UIntPtr elementCount, System.UIntPtr elementSize)
+        => Intrinsic.Alloc(elementCount.ToUInt64(), elementSize.ToUInt64(), false);
+
+    public static unsafe void* AllocZeroed(System.UIntPtr byteCount)
+        => Intrinsic.Alloc(byteCount.ToUInt64(), 1UL, true);
+
+    public static unsafe void* AllocZeroed(System.UIntPtr elementCount, System.UIntPtr elementSize)
+        => Intrinsic.Alloc(elementCount.ToUInt64(), elementSize.ToUInt64(), true);
+
+    public static unsafe void* AlignedAlloc(System.UIntPtr byteCount, System.UIntPtr alignment)
+        => Intrinsic.AlignedAlloc(byteCount.ToUInt64(), alignment.ToUInt64());
+
+    public static unsafe void Free(void* ptr)
+        => Intrinsic.Free(ptr);
+
+    public static unsafe void AlignedFree(void* ptr)
+        => Intrinsic.AlignedFree(ptr);
+
+    public static unsafe void Clear(void* ptr, System.UIntPtr byteCount)
+        => Intrinsic.Clear(ptr, byteCount.ToUInt64());
+
+    public static unsafe void Fill(void* ptr, System.UIntPtr byteCount, byte value)
+        => Intrinsic.Fill(ptr, byteCount.ToUInt64(), value);
+
+    public static unsafe void Copy(void* source, void* destination, System.UIntPtr byteCount)
+        => Intrinsic.Copy(source, destination, byteCount.ToUInt64());
+}

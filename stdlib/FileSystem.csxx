@@ -1,0 +1,342 @@
+namespace System.IO;
+
+public static class Path
+{
+    public static char DirectorySeparatorChar => Intrinsic.IsWindows() ? '\\' : '/';
+    public static char AltDirectorySeparatorChar => '/';
+    public static char PathSeparator => Intrinsic.IsWindows() ? ';' : ':';
+    public static char VolumeSeparatorChar => Intrinsic.IsWindows() ? ':' : '/';
+
+    private static bool IsSep(char c, bool win)
+        => c == '/' || (win && c == '\\');
+
+    public static bool IsPathRooted(string? path)
+    {
+        if (path == null || path.Length == 0) return false;
+        bool win = Intrinsic.IsWindows();
+        if (IsSep(path[0], win)) return true;
+        if (win && path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+        {
+            return true;
+        }
+        return false;
+    }
+
+    public static string Combine(string path1, string path2)
+    {
+        if (path1 == null) throw new System.ArgumentNullException("path1");
+        if (path2 == null) throw new System.ArgumentNullException("path2");
+        if (path2.Length == 0) return path1;
+        if (path1.Length == 0 || IsPathRooted(path2)) return path2;
+        bool win = Intrinsic.IsWindows();
+        char last = path1[path1.Length - 1];
+        if (IsSep(last, win) || (win && last == ':'))
+        {
+            return path1 + path2;
+        }
+        return path1 + (win ? "\\" : "/") + path2;
+    }
+
+    public static string Combine(string path1, string path2, string path3)
+        => Combine(Combine(path1, path2), path3);
+
+    public static string Combine(string path1, string path2, string path3, string path4)
+        => Combine(Combine(Combine(path1, path2), path3), path4);
+
+    public static string Combine(params string[] paths)
+    {
+        if (paths == null) throw new System.ArgumentNullException("paths");
+        string acc = "";
+        for (int i = 0; i < paths.Length; i++)
+        {
+            if (paths[i] == null) throw new System.ArgumentNullException("paths");
+            acc = i == 0 ? paths[i] : Combine(acc, paths[i]);
+        }
+        return acc;
+    }
+
+    public static string Join(string? path1, string? path2)
+    {
+        if (string.IsNullOrEmpty(path1)) return path2 ?? "";
+        if (string.IsNullOrEmpty(path2)) return path1 ?? "";
+        bool win = Intrinsic.IsWindows();
+        string a = path1 ?? "";
+        string b = path2 ?? "";
+        if (IsSep(a[a.Length - 1], win) || IsSep(b[0], win))
+        {
+            return a + b;
+        }
+        return a + (win ? "\\" : "/") + b;
+    }
+
+    public static string Join(string? path1, string? path2, string? path3)
+        => Join(Join(path1, path2), path3);
+
+    private static int RootLength(string path, bool win)
+    {
+        int len = path.Length;
+        if (len == 0) return 0;
+        if (win)
+        {
+            if (len >= 2 && IsSep(path[0], true) && IsSep(path[1], true))
+            {
+                int i = 2;
+                int slashes = 0;
+                while (i < len)
+                {
+                    if (IsSep(path[i], true))
+                    {
+                        slashes++;
+                        if (slashes == 2) return i + 1;
+                    }
+                    i++;
+                }
+                return len;
+            }
+            if (len >= 2 && char.IsLetter(path[0]) && path[1] == ':')
+            {
+                return (len >= 3 && IsSep(path[2], true)) ? 3 : 2;
+            }
+        }
+        return IsSep(path[0], win) ? 1 : 0;
+    }
+
+    public static string? GetFileName(string? path)
+    {
+        if (path == null) return null;
+        bool win = Intrinsic.IsWindows();
+        int root = RootLength(path, win);
+        for (int i = path.Length - 1; i >= root; i--)
+        {
+            if (IsSep(path[i], win))
+            {
+                return path.Substring(i + 1);
+            }
+        }
+        return root > 0 && root == path.Length ? "" : path.Substring(root);
+    }
+
+    public static string? GetExtension(string? path)
+    {
+        if (path == null) return null;
+        bool win = Intrinsic.IsWindows();
+        int root = RootLength(path, win);
+        for (int i = path.Length - 1; i >= root; i--)
+        {
+            char c = path[i];
+            if (c == '.')
+            {
+                return i == path.Length - 1 ? "" : path.Substring(i);
+            }
+            if (IsSep(c, win))
+            {
+                break;
+            }
+        }
+        return "";
+    }
+
+    public static bool HasExtension(string? path)
+    {
+        string? ext = GetExtension(path);
+        return ext != null && ext.Length > 0;
+    }
+
+    public static string? GetFileNameWithoutExtension(string? path)
+    {
+        string? name = GetFileName(path);
+        if (name == null) return null;
+        int dot = name.LastIndexOf('.');
+        return dot < 0 ? name : name.Substring(0, dot);
+    }
+
+    public static string? ChangeExtension(string? path, string? extension)
+    {
+        if (path == null) return null;
+        if (path.Length == 0) return "";
+        bool win = Intrinsic.IsWindows();
+        int root = RootLength(path, win);
+        int dotIdx = -1;
+        for (int i = path.Length - 1; i >= root; i--)
+        {
+            char c = path[i];
+            if (c == '.') { dotIdx = i; break; }
+            if (IsSep(c, win)) break;
+        }
+        string stem = dotIdx >= 0 ? path.Substring(0, dotIdx) : path;
+        if (extension == null) return stem;
+        if (extension.Length == 0) return stem + ".";
+        return extension[0] == '.' ? (stem + extension) : (stem + "." + extension);
+    }
+
+    public static string? GetDirectoryName(string? path)
+    {
+        if (path == null || path.Length == 0) return null;
+        bool win = Intrinsic.IsWindows();
+        int root = RootLength(path, win);
+        if (path.Length <= root) return null;
+        int end = path.Length;
+        while (end > root && IsSep(path[end - 1], win)) end--;
+        while (end > root && !IsSep(path[end - 1], win)) end--;
+        while (end > root && IsSep(path[end - 1], win)) end--;
+        return path.Substring(0, end);
+    }
+
+    public static string GetFullPath(string path)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Length == 0) throw new System.ArgumentException("path cannot be empty");
+        return Intrinsic.FullPath(path);
+    }
+
+    public static string GetTempPath() => Intrinsic.TempPath();
+
+    public static string GetRandomFileName()
+    {
+        const string chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+        var buf = new char[12];
+        var rng = System.Random.Shared;
+        for (int i = 0; i < 12; i++)
+        {
+            buf[i] = i == 8 ? '.' : chars[rng.Next(36)];
+        }
+        return new string(buf);
+    }
+
+    public static string GetTempFileName() => Intrinsic.TempFile();
+}
+
+public sealed class DirectoryInfo
+{
+    public string FullName { get; }
+    public string Name { get; }
+    public bool Exists => Directory.Exists(FullName);
+
+    internal DirectoryInfo(string fullPath)
+    {
+        FullName = fullPath;
+        string trimmed = fullPath.TrimEnd('/', '\\');
+        Name = Path.GetFileName(trimmed) ?? trimmed;
+    }
+
+    public string ToString() => FullName;
+}
+
+public static class Directory
+{
+    public static bool Exists(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        return Intrinsic.DirExists(path ?? "");
+    }
+
+    public static DirectoryInfo CreateDirectory(string path)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Trim().Length == 0) throw new System.ArgumentException("path cannot be empty");
+        string full = Intrinsic.DirCreate(path);
+        return new DirectoryInfo(full);
+    }
+
+    public static void Delete(string path) => Delete(path, false);
+
+    public static void Delete(string path, bool recursive)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Trim().Length == 0) throw new System.ArgumentException("path cannot be empty");
+        Intrinsic.DirDelete(path, recursive);
+    }
+
+    public static string GetCurrentDirectory() => Intrinsic.GetCwd();
+
+    public static void SetCurrentDirectory(string path)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (path.Length == 0) throw new System.ArgumentException("path cannot be empty");
+        Intrinsic.SetCwd(path);
+    }
+
+    public static void Move(string sourceDirName, string destDirName)
+    {
+        if (sourceDirName == null) throw new System.ArgumentNullException("sourceDirName");
+        if (destDirName == null) throw new System.ArgumentNullException("destDirName");
+        if (sourceDirName.Length == 0 || destDirName.Length == 0)
+        {
+            throw new System.ArgumentException("directory path cannot be empty");
+        }
+        Intrinsic.FsMove(sourceDirName, destDirName, false);
+    }
+
+    public static string[] GetFiles(string path) => GetFiles(path, "*");
+
+    public static string[] GetFiles(string path, string searchPattern)
+        => ListFiltered(path, searchPattern, 1);
+
+    public static string[] GetDirectories(string path) => GetDirectories(path, "*");
+
+    public static string[] GetDirectories(string path, string searchPattern)
+        => ListFiltered(path, searchPattern, 2);
+
+    public static string[] GetFileSystemEntries(string path) => GetFileSystemEntries(path, "*");
+
+    public static string[] GetFileSystemEntries(string path, string searchPattern)
+        => ListFiltered(path, searchPattern, 0);
+
+    private static string[] ListFiltered(string path, string searchPattern, int mode)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (searchPattern == null) throw new System.ArgumentNullException("searchPattern");
+        if (path.Trim().Length == 0) throw new System.ArgumentException("path cannot be empty");
+        string[] raw = Intrinsic.DirList(path, mode);
+        if (searchPattern == "*" || searchPattern == "*.*")
+        {
+            System.Array.Sort<string>(raw);
+            return raw;
+        }
+        bool ignoreCase = Intrinsic.IsWindows();
+        var matched = new System.Collections.Generic.List<string>();
+        for (int i = 0; i < raw.Length; i++)
+        {
+            string name = Path.GetFileName(raw[i]) ?? "";
+            if (GlobMatch(name, searchPattern, ignoreCase))
+            {
+                matched.Add(raw[i]);
+            }
+        }
+        var arr = matched.ToArray();
+        System.Array.Sort<string>(arr);
+        return arr;
+    }
+
+    private static bool GlobMatch(string text, string pattern, bool ignoreCase)
+    {
+        int ti = 0, pi = 0, starIdx = -1, matchIdx = 0;
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && (pattern[pi] == '?' || CharEq(text[ti], pattern[pi], ignoreCase)))
+            {
+                ti++;
+                pi++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starIdx = pi++;
+                matchIdx = ti;
+            }
+            else if (starIdx != -1)
+            {
+                pi = starIdx + 1;
+                ti = ++matchIdx;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (pi < pattern.Length && pattern[pi] == '*') pi++;
+        return pi == pattern.Length;
+    }
+
+    private static bool CharEq(char a, char b, bool ignoreCase)
+        => a == b || (ignoreCase && char.ToUpperInvariant(a) == char.ToUpperInvariant(b));
+}

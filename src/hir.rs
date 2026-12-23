@@ -3,14 +3,33 @@ pub use crate::ast::Type;
 pub(crate) mod bounds;
 pub(crate) mod walk;
 
+#[derive(Debug, Clone)]
+pub struct StaticField {
+    pub ty: Type,
+    pub cctor: Option<usize>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct ComCallSpec {
+    pub slot: usize,
+    pub preserve_sig: bool,
+    pub ret: Type,
+    pub ret_marshal: Option<crate::ast::ComMarshalAs>,
+    pub params: Vec<(Type, Option<crate::ast::ComMarshalAs>)>,
+}
+
 #[derive(Debug)]
 pub struct Program {
+    pub memory_profile: crate::ast::MemoryProfile,
     // Derived from the final typed bodies, never cached with individual functions.
     pub array_bounds: Vec<bounds::Facts>,
     pub records: std::collections::HashSet<String>,
     pub stream_classes: std::collections::HashSet<String>,
+    pub com_calls: Vec<ComCallSpec>,
     pub tasks: bool,
     pub entry: Option<usize>,
+    pub cctors: Vec<usize>,
+    pub statics: Vec<StaticField>,
     pub functions: Vec<Function>,
     pub structs: Vec<crate::ast::Struct>,
 }
@@ -60,13 +79,13 @@ pub enum Stmt {
     Unreachable,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Expr {
     pub ty: Type,
     pub kind: ExprKind,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum ExprKind {
     Const(i64),
     Float(f64),
@@ -74,6 +93,7 @@ pub enum ExprKind {
     String(String),
     Null,
     Load(usize),
+    Static(usize),
     Address(usize),
     Borrow(Box<Expr>),
     Deref(Box<Expr>),
@@ -208,7 +228,21 @@ pub enum Builtin {
     Sleep,
     Hash,
     Equal,
+    Compare,
     DefaultValue,
+    PathFull,
+    PathTemp,
+    PathTempFile,
+    DirExists,
+    DirCreate,
+    DirDelete,
+    DirList,
+    FileDelete,
+    FileCopy,
+    FsMove,
+    FileReadLines,
+    FileWriteLines { append: bool },
+    ThrowValue,
     ExceptionStackTrace,
     ExceptionToString,
     StringChar,
@@ -245,6 +279,36 @@ pub enum Builtin {
     MarshalWrite { width: u8 },
     MarshalCopyToPtr,
     MarshalCopyFromPtr,
+    MarshalStrToUtf16 { bstr: bool },
+    MarshalUtf16ToStr { bstr: bool },
+    MarshalFreeCoTaskMem,
+    MarshalFreeBstr,
+    InvalidCast,
+    ComCreate { clsid: [u8; 16], iid: [u8; 16] },
+    ComQueryInterface { iid: [u8; 16], throw_on_fail: bool },
+    ComCall(u32),
+    ComRelease { final_release: bool },
+    ComGetIUnknown,
+    ComWrapIUnknown { iid: [u8; 16] },
+    ComRawAddRef,
+    ComRawRelease,
+    ComRawQueryInterface,
+    ComRegisterFactory,
+    NativeMemAlloc,
+    NativeMemAlignedAlloc,
+    NativeMemFree,
+    NativeMemAlignedFree,
+    NativeMemClear,
+    NativeMemFill,
+    NativeMemCopy,
+    NativeBufAlloc,
+    NativeBufLength,
+    NativeBufIsDisposed,
+    NativeBufClear,
+    NativeBufSpan,
+    NativeBufPtr,
+    NativeBufMove,
+    NativeBufDispose,
     Require(Requirement),
     Print { newline: bool, stderr: bool },
     ReadLine,
@@ -327,6 +391,27 @@ pub enum Builtin {
     Abs,
     Min,
     Max,
+    Math1(u8),
+    Math2(u8),
+    MathFma,
+    MathRound,
+    MathSign,
+    MathClamp,
+    BigMul128,
+    FloatPred(u8),
+    BitCast,
+    ThreadRandomU64,
+    BitOp { op: u8, wide: bool },
+    StringIsNullOrEmpty,
+    StringIsNullOrWhiteSpace,
+    StringCase { upper: bool },
+    StringTrimEx { mode: u8 },
+    StringPad { right: bool },
+    StringRepeatChar,
+    StringFromCharSlice,
+    StringSearchEx { op: u8 },
+    StringEdit { op: u8 },
+    StringSplitEx,
     Align(i32),
 }
 

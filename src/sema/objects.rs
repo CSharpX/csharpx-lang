@@ -2,36 +2,101 @@
 use super::*;
 use ast::{Class, ClassField, Setter, Struct};
 
+#[derive(Clone, Debug)]
+pub(super) struct StaticEntry {
+    pub id: usize,
+    pub owner: String,
+    pub name: String,
+    pub ty: Type,
+    pub access: ast::Access,
+    pub readonly: bool,
+    pub loc: Loc,
+}
+
 pub(super) type Members = HashMap<String, Vec<ClassField>>;
+pub(super) type StaticTable = HashMap<String, Vec<StaticEntry>>;
 
 pub(super) fn register(
     class: &Class,
     members: &mut Members,
+    statics: &mut StaticTable,
+    static_entries: &mut Vec<StaticEntry>,
     layouts: &mut Vec<Struct>,
 ) -> Result<()> {
     let name = &class.name;
+    let struct_owner = ast::struct_owner(name);
+    let display_name = struct_owner.as_deref().unwrap_or(name);
     if class.static_class {
         ensure!(
-            class.fields.is_empty() && class.methods.iter().all(|m| !m.instance),
+            class.fields.iter().all(|f| f.is_static) && class.methods.iter().all(|m| !m.instance),
             "{}: error CSXX2017: static class '{name}' cannot contain instance members",
             class.loc
         );
-        return Ok(());
     }
+    let base_simple = display_name
+        .split('<')
+        .next()
+        .unwrap()
+        .rsplit('.')
+        .next()
+        .unwrap();
     let methods: HashSet<_> = class
         .methods
         .iter()
-        .filter_map(|m| m.name.split('<').next())
+        .filter(|m| m.name != "<ctor>" && m.name != "#init" && m.name != "#cctor")
+        .filter_map(|m| {
+            m.computed_property()
+                .or_else(|| m.computed_setter())
+                .or_else(|| m.name.split('<').next())
+        })
         .collect();
+    let mut own_static_names = HashSet::new();
     for field in &class.fields {
         ensure!(
             !methods.contains(field.name.as_str()),
             "{}: error CSXX2002: conflicting member '{}.{}'",
             field.loc,
-            name,
+            display_name,
             field.name
         );
+        if field.is_static {
+            ensure!(
+                (display_name.is_empty() || field.name != base_simple)
+                    && own_static_names.insert(field.name.as_str())
+                    && !class
+                        .fields
+                        .iter()
+                        .any(|other| !other.is_static && other.name == field.name),
+                "{}: error CSXX2002: conflicting field '{}'",
+                field.loc,
+                field.name
+            );
+            if field.is_const {
+                continue;
+            }
+            let id = static_entries.len();
+            let entry = StaticEntry {
+                id,
+                owner: name.clone(),
+                name: field.name.clone(),
+                ty: field.ty.clone(),
+                access: field.access,
+                readonly: field.setter == Setter::Constructor,
+                loc: field.loc.clone(),
+            };
+            static_entries.push(entry.clone());
+            statics.entry(name.clone()).or_default().push(entry);
+        }
     }
+    if class.static_class {
+        return Ok(());
+    }
+    let instance_fields: Vec<ClassField> = class
+        .fields
+        .iter()
+        .filter(|f| !f.is_static)
+        .cloned()
+        .collect();
     // The LLVM payload and the corresponding GC map follow field order.
     // Source references to this class always use Type::Class, even recursively.
     layouts.push(Struct {
@@ -42,13 +107,12 @@ pub(super) fn register(
         stored_fields: vec![],
         type_params: vec![],
         rules: vec![],
-        fields: class
-            .fields
+        fields: instance_fields
             .iter()
             .map(|f| (f.loc.clone(), f.ty.clone(), f.name.clone()))
             .collect(),
     });
-    members.insert(name.clone(), class.fields.clone());
+    members.insert(name.clone(), instance_fields);
     Ok(())
 }
 
@@ -103,6 +167,9 @@ impl Checker<'_> {
     // Only accessible inherited members can shadow a type qualifier.
     pub(super) fn has_field(&self, name: &str) -> bool {
         let class = &self.definition.class;
+        if self.has_static_field(name) {
+            return true;
+        }
         if let Some(owner) = ast::struct_owner(class) {
             return self
                 .layouts
@@ -126,6 +193,77 @@ impl Checker<'_> {
         })
     }
 
+    pub(super) fn has_static_field(&self, name: &str) -> bool {
+        let class = &self.definition.class;
+        self.contracts.chain(class).any(|owner| {
+            self.statics.get(owner).is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|e| e.name == name && self.accessible(e.access, &e.owner, class, false))
+            }) || self.consts.get(owner).is_some_and(|ids| {
+                ids.iter().any(|&id| {
+                    let e = &self.const_entries[id];
+                    e.name == name && self.accessible(e.access, &e.owner, class, false)
+                })
+            })
+        })
+    }
+
+    pub(super) fn const_field(&self, loc: &Loc, owner: &str, name: &str) -> Result<Option<Expr>> {
+        for decl in self.contracts.chain(owner) {
+            if let Some(ids) = self.consts.get(decl)
+                && let Some(&id) = ids.iter().find(|&&i| self.const_entries[i].name == name)
+            {
+                let entry = &self.const_entries[id];
+                let shown = ast::struct_owner(owner);
+                let shown = shown.as_deref().unwrap_or(owner);
+                ensure!(
+                    self.accessible(entry.access, &entry.owner, owner, false),
+                    "{loc}: error CSXX2017: '{shown}.{name}' is private or protected"
+                );
+                return Ok(Some(self.const_values[id].clone()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn static_field(
+        &self,
+        loc: &Loc,
+        owner: &str,
+        name: &str,
+    ) -> Result<Option<&StaticEntry>> {
+        for decl in self.contracts.chain(owner) {
+            if let Some(entries) = self.statics.get(decl)
+                && let Some(entry) = entries.iter().find(|e| e.name == name)
+            {
+                let shown = ast::struct_owner(owner);
+                let shown = shown.as_deref().unwrap_or(owner);
+                ensure!(
+                    self.accessible(entry.access, &entry.owner, owner, false),
+                    "{loc}: error CSXX2017: '{shown}.{name}' is private or protected"
+                );
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn check_static_write(&self, loc: &Loc, id: usize) -> Result<()> {
+        let entry = &self.static_entries[id];
+        if entry.readonly
+            && !(self.definition.method.name == "#cctor" && self.definition.class == entry.owner)
+        {
+            let shown = ast::struct_owner(&entry.owner);
+            let shown = shown.as_deref().unwrap_or(&entry.owner);
+            bail!(
+                "{loc}: error CSXX2017: '{shown}.{}' is a static readonly field",
+                entry.name
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn has_method(&self, name: &str) -> bool {
         let class = &self.definition.class;
         self.contracts.chain(class).any(|owner| {
@@ -138,6 +276,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn variable(&mut self, loc: &Loc, name: &str) -> Result<Expr> {
+        if let Some(val) = self.find_const(name) {
+            return Ok(val);
+        }
         if let Some(slot) = self.find(name) {
             let value = local(slot, self.locals[slot].clone());
             if let Type::ByRef(inner, _) = &value.ty {
@@ -148,13 +289,7 @@ impl Checker<'_> {
             }
             return Ok(value);
         }
-        if (self.has_field(name)
-            || self
-                .objects
-                .get(&self.definition.class)
-                .is_some_and(|fields| fields.iter().any(|f| f.name == name)))
-            && !self.scopes.iter().any(|s| s.declared.contains(name))
-        {
+        if !self.scopes.iter().any(|s| s.declared.contains(name)) {
             let getter = ast::getter_name(name);
             let static_owner = self.contracts.chain(&self.definition.class).find(|owner| {
                 self.symbols
@@ -164,7 +299,25 @@ impl Checker<'_> {
             if let Some(owner) = static_owner {
                 return self.method_call(loc, (owner, &getter), super::Receiver::Static, &[], None);
             }
-            return self.member(loc, self.this(loc)?, name);
+            if !self.definition.class.is_empty() {
+                if let Some(val) = self.const_field(loc, &self.definition.class, name)? {
+                    return Ok(val);
+                }
+                if let Some(entry) = self.static_field(loc, &self.definition.class, name)? {
+                    return Ok(Expr {
+                        ty: entry.ty.clone(),
+                        kind: E::Static(entry.id),
+                    });
+                }
+            }
+            if self.has_field(name)
+                || self
+                    .objects
+                    .get(&self.definition.class)
+                    .is_some_and(|fields| fields.iter().any(|f| f.name == name))
+            {
+                return self.member(loc, self.this(loc)?, name);
+            }
         }
         bail!("{loc}: error CSXX2005: unknown local '{name}'")
     }
@@ -209,11 +362,14 @@ impl Checker<'_> {
             Setter::Public => true,
             Setter::Private => self.same_declaration(owner),
             Setter::Protected => self.accessible(ast::Access::Protected, owner, class, base),
-            Setter::Init => (own_receiver || base) && self.definition.method.name == "<ctor>",
+            Setter::Init => {
+                (own_receiver || base)
+                    && matches!(self.definition.method.name.as_str(), "<ctor>" | "#init")
+            }
             Setter::Constructor => {
                 own_receiver
                     && &self.definition.class == owner
-                    && self.definition.method.name == "<ctor>"
+                    && matches!(self.definition.method.name.as_str(), "<ctor>" | "#init")
             }
         };
         ensure!(
@@ -277,12 +433,34 @@ impl Checker<'_> {
             }
             root = parent;
         }
+        let is_readonly_val = matches!(
+            &value.ty,
+            Type::Struct(s)
+                if self.layouts.get(s.as_str()).is_some_and(|l| {
+                    l.readonly || l.record == Some(ast::RecordStruct::ReadOnly)
+                })
+        );
         let addressable = match &root.kind {
-            E::Load(index) => !self.readonly.contains_key(index),
-            E::Deref(_) | E::Index(..) | E::Cell(..) => true,
+            E::Load(index) => !self.readonly.contains_key(index) || is_readonly_val,
+            E::Static(id) => {
+                is_readonly_val
+                    || !self.static_entries[*id].readonly
+                    || (self.definition.method.name == "#cctor"
+                        && self.definition.class == self.static_entries[*id].owner)
+            }
+            E::Deref(ptr) => match ptr.kind {
+                E::Load(slot)
+                    if (!self.definition.method.instance || slot > 0)
+                        && self.readonly.contains_key(&slot) =>
+                {
+                    is_readonly_val
+                }
+                _ => true,
+            },
+            E::Index(..) | E::Cell(..) => true,
             E::ObjectField(owner, index) => matches!(
                 &owner.ty, Type::Class(class) if !self.objects[class][*index].property
-                    && self.objects[class][*index].setter != Setter::Constructor
+                    && (is_readonly_val || self.objects[class][*index].setter != Setter::Constructor)
             ),
             _ => false,
         };
@@ -294,6 +472,57 @@ impl Checker<'_> {
         } else {
             value
         }
+    }
+
+    pub(super) fn instance_call_ordered(
+        &mut self,
+        loc: &Loc,
+        receiver: Expr,
+        index: usize,
+        method: &Method,
+        mut args: Vec<Expr>,
+        prefix: Option<Expr>,
+    ) -> Expr {
+        let Some(arg_steps) = prefix else {
+            return self.instance_call(receiver, index, method, args);
+        };
+        let mut steps = Vec::new();
+        if !matches!(receiver.ty, Type::Struct(_)) {
+            let receiver = if matches!(receiver.kind, E::Load(0)) {
+                receiver
+            } else {
+                self.hoist_value(loc, receiver, &mut steps)
+            };
+            steps.push(arg_steps);
+            let call = Expr {
+                ty: method.ret.clone(),
+                kind: E::InstanceCall(index, Box::new(receiver), args),
+            };
+            return Self::with_prefix(Self::chain_steps(steps), call);
+        }
+        let value = self.record_receiver(receiver);
+        if matches!(value.ty, Type::ByRef(..)) {
+            let address = self.hoist_value(loc, value, &mut steps);
+            steps.push(arg_steps);
+            args.insert(0, address);
+            let call = Expr {
+                ty: method.ret.clone(),
+                kind: E::Call(index, args),
+            };
+            return Self::with_prefix(Self::chain_steps(steps), call);
+        }
+        let slot = self.locals.len();
+        let val_ty = value.ty.clone();
+        self.locals.push(val_ty.clone());
+        steps.push(store(slot, value));
+        steps.push(arg_steps);
+        let address = self.record_receiver(local(slot, val_ty));
+        args.insert(0, address);
+        let call = Expr {
+            ty: method.ret.clone(),
+            kind: E::Call(index, args),
+        };
+        Self::with_prefix(Self::chain_steps(steps), call)
     }
 
     pub(super) fn instance_call(
@@ -356,7 +585,7 @@ impl Checker<'_> {
                 && (!matches!(name, "Equals" | "GetHashCode" | "ToString" | "Deconstruct")
                     || self.symbols.contains_key(&(table.as_str(), name)))
             {
-                let (index, method, mut args) = self.resolve_generic_call(
+                let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(
                     loc,
                     (&table, name),
                     Receiver::Instance,
@@ -364,8 +593,17 @@ impl Checker<'_> {
                     explicit,
                 )?;
                 if method.is_async {
+                    let mut steps = Vec::new();
+                    let receiver = if prefix.is_some() {
+                        self.hoist_value(loc, receiver, &mut steps)
+                    } else {
+                        receiver
+                    };
+                    if let Some(arg_steps) = prefix {
+                        steps.push(arg_steps);
+                    }
                     args.insert(0, receiver);
-                    return tasks::spawn(
+                    let call = tasks::spawn(
                         &self.task_env(),
                         loc,
                         index,
@@ -373,17 +611,26 @@ impl Checker<'_> {
                         method.result().clone(),
                         args,
                         (&table, &method.name),
-                    );
+                    )?;
+                    return Ok(Self::with_prefix(Self::chain_steps(steps), call));
                 }
-                return Ok(self.instance_call(receiver, index, method, args));
+                return Ok(self.instance_call_ordered(loc, receiver, index, method, args, prefix));
             }
             if name != "Deconstruct" {
                 ensure!(
                     explicit.is_none(),
                     "{loc}: error CSXX2008: '{owner}' has no generic method '{name}'"
                 );
+                overloads::validate_named_call_site(args)?;
                 match (name, args) {
                     ("Equals", [other]) => {
+                        if let Some(lbl) = other.label.as_deref() {
+                            ensure!(
+                                matches!(lbl, "other" | "obj"),
+                                "{}: error CSXX2008: '{owner}.Equals' has no parameter named '{lbl}'",
+                                other.loc
+                            );
+                        }
                         let other = self.value_as(other, receiver.ty.clone())?;
                         return Ok(Expr {
                             ty: Bool,
@@ -449,12 +696,25 @@ impl Checker<'_> {
                 "{loc}: error CSXX2008: '{owner}.Deconstruct' expects {} out arguments",
                 fields.len()
             );
-            let mut values = vec![if layout.record.is_some() {
-                self.record_receiver(receiver)
-            } else {
-                receiver
-            }];
-            for (arg, (_, ty, _)) in args.iter().zip(fields) {
+            overloads::validate_named_call_site(args)?;
+            let is_pair = crate::stdlib::is_pair(owner);
+            let callee = format!("{owner}.Deconstruct");
+            let order = overloads::match_names(
+                &callee,
+                args,
+                |p| {
+                    if is_pair {
+                        Some(if p == 0 { "key" } else { "value" })
+                    } else {
+                        Some(fields[p].2.as_str())
+                    }
+                },
+                fields.len(),
+            )
+            .map_err(|msg| anyhow!("{msg}"))?;
+            let mut evaluated = Vec::with_capacity(args.len());
+            for (arg, &p) in args.iter().zip(&order) {
+                let (_, ty, _) = &fields[p];
                 ensure!(
                     matches!(arg.kind, A::OutVar(..) | A::ByRef(_, true)),
                     "{}: error CSXX2021: expected an out argument of type '{ty}'",
@@ -462,12 +722,32 @@ impl Checker<'_> {
                 );
                 let value = self.argument(arg)?;
                 let parameter = Type::ByRef(Box::new(ty.clone()), true);
-                values.push(self.finish_argument(arg, value, &parameter)?);
+                evaluated.push((&arg.loc, p, self.finish_argument(arg, value, &parameter)?));
             }
-            return Ok(Expr {
+            let (ordered_outs, arg_prefix) =
+                self.order_evaluated_arguments(fields.len(), evaluated);
+            let mut steps = Vec::new();
+            let recv_val = if layout.record.is_some() {
+                self.record_receiver(receiver)
+            } else {
+                receiver
+            };
+            let recv_val = if arg_prefix.is_some() {
+                self.hoist_value(loc, recv_val, &mut steps)
+            } else {
+                recv_val
+            };
+            if let Some(p) = arg_prefix {
+                steps.push(p);
+            }
+            let mut values = Vec::with_capacity(1 + ordered_outs.len());
+            values.push(recv_val);
+            values.extend(ordered_outs);
+            let call = Expr {
                 ty: Void,
                 kind: E::Builtin(crate::hir::Builtin::DeconstructValue, values),
-            });
+            };
+            return Ok(Self::with_prefix(Self::chain_steps(steps), call));
         }
         if name == "AsMemory" && matches!(&receiver.ty, Type::Array(t) if **t == Byte) {
             let value = self.convert_memory(
@@ -506,6 +786,13 @@ impl Checker<'_> {
             && name == "GetLength"
             && let [axis] = args
         {
+            if let Some(lbl) = axis.label.as_deref() {
+                ensure!(
+                    lbl == "dimension",
+                    "{}: error CSXX2008: 'Array.GetLength' has no parameter named '{lbl}'",
+                    axis.loc
+                );
+            }
             return Ok(Expr {
                 ty: Int,
                 kind: E::Builtin(
@@ -520,6 +807,13 @@ impl Checker<'_> {
         {
             let mut values = vec![receiver];
             if let [format] = args {
+                if let Some(lbl) = format.label.as_deref() {
+                    ensure!(
+                        lbl == "format",
+                        "{}: error CSXX2008: 'ToString' has no parameter named '{lbl}'",
+                        format.loc
+                    );
+                }
                 values.push(self.value_as(format, Type::String)?);
             }
             return Ok(Expr {
@@ -540,6 +834,13 @@ impl Checker<'_> {
             && name == "Equals"
             && let [other] = args
         {
+            if let Some(lbl) = other.label.as_deref() {
+                ensure!(
+                    matches!(lbl, "obj" | "other" | "value"),
+                    "{}: error CSXX2008: 'Equals' has no parameter named '{lbl}'",
+                    other.loc
+                );
+            }
             let other = self.value_as(other, receiver.ty.clone())?;
             return Ok(Expr {
                 ty: Bool,
@@ -558,7 +859,10 @@ impl Checker<'_> {
                 receiver.ty
             )
         };
-        let (index, method, mut args) = self.resolve_generic_call(
+        if self.contracts.is_com_type(&class) {
+            return self.invoke_com(loc, receiver, &class, name, args, explicit);
+        }
+        let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(
             loc,
             (&class, name),
             if base {
@@ -570,8 +874,17 @@ impl Checker<'_> {
             explicit,
         )?;
         if method.is_async {
+            let mut steps = Vec::new();
+            let receiver = if prefix.is_some() && !matches!(receiver.kind, E::Load(0)) {
+                self.hoist_value(loc, receiver, &mut steps)
+            } else {
+                receiver
+            };
+            if let Some(arg_steps) = prefix {
+                steps.push(arg_steps);
+            }
             args.insert(0, receiver);
-            return tasks::spawn(
+            let call = tasks::spawn(
                 &self.task_env(),
                 loc,
                 index,
@@ -579,12 +892,10 @@ impl Checker<'_> {
                 method.result().clone(),
                 args,
                 (&class, &method.name),
-            );
+            )?;
+            return Ok(Self::with_prefix(Self::chain_steps(steps), call));
         }
-        Ok(Expr {
-            ty: method.ret.clone(),
-            kind: E::InstanceCall(index, Box::new(receiver), args),
-        })
+        Ok(self.instance_call_ordered(loc, receiver, index, method, args, prefix))
     }
 
     pub(super) fn new_object(
@@ -612,15 +923,16 @@ impl Checker<'_> {
             "{loc}: error CSXX2017: use Channel.CreateBounded<T>(capacity) or Channel.CreateUnbounded<T>()"
         );
         let key = (class, "<ctor>");
-        let (constructor, args) = if self.symbols.contains_key(&key) {
-            let (id, _, args) = self.resolve_call(loc, key, Receiver::Instance, args)?;
-            (Some(id), args)
+        let (constructor, args, prefix) = if self.symbols.contains_key(&key) {
+            let (id, _, args, prefix) =
+                self.resolve_call_ordered(loc, key, Receiver::Instance, args)?;
+            (Some(id), args, prefix)
         } else {
             ensure!(
                 args.is_empty(),
                 "{loc}: error CSXX2017: '{class}' has only a parameterless constructor"
             );
-            (None, vec![])
+            (None, vec![], None)
         };
         let fields = self.initializers(class, fields)?;
         for (index, field) in self.objects[class].iter().enumerate() {
@@ -632,14 +944,15 @@ impl Checker<'_> {
                 );
             }
         }
-        Ok(Expr {
+        let created = Expr {
             ty: Type::Class(class.into()),
             kind: E::NewObject {
                 constructor,
                 args,
                 fields,
             },
-        })
+        };
+        Ok(Self::with_prefix(prefix, created))
     }
 
     pub(super) fn copy_with(

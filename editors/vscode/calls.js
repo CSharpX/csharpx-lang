@@ -72,6 +72,7 @@ function integerLiteral(value) {
 
 function literalType(value) {
     if (value === '"' || value === 'null') return 'string';
+    if (/^'(?:\\.|[^'\\\r\n])'$/.test(value)) return 'char';
     if (/^(true|false)$/.test(value)) return 'bool';
     const context = /^(?:un)?checked\s*\((.*)\)$/.exec(value);
     if (context) value = context[1].trim();
@@ -85,13 +86,23 @@ function literalType(value) {
     }
 }
 
+function splitNamedArgument(value) {
+    const m = /^(@?[\p{L}_][\p{L}\p{N}_]*)\s*:\s*(?![:])([\s\S]*)$/u.exec(value);
+    if (!m) return { name: null, expr: value };
+    const name = m[1].startsWith('@') ? m[1].slice(1) : m[1];
+    return { name, expr: m[2].trim() };
+}
+
 function argumentType(value, locals) {
-    const argument = /^(ref|out)\s+([^\s]+)(?:\s+\S+)?$/u.exec(value);
+    value = splitNamedArgument(value).expr;
+    const argument = /^(in|ref|out)\s+([^\s]+)(?:\s+\S+)?$/u.exec(value);
     if (argument) {
         const type = locals.find(row => row.name === argument[2])?.type || argument[2];
         return argument[1] + ' ' + type;
     }
-    if (/^(?:@|\$@?|@\$)?"/.test(value)) return 'string';
+    if (/^(?:@|\$+|@\$|\$@)?"/.test(value)) return 'string';
+    if (/^nameof\s*\(/.test(value)) return 'string';
+    if (/^sizeof\s*\(/.test(value)) return 'int';
     const literal = literalType(value);
     if (literal && value !== 'null') return literal;
     const created = /^new\s+([\w.]+(?:<[^(){}]+>)?)\s*(\[)?/.exec(value);
@@ -106,20 +117,42 @@ function normalized(type) {
 // Prefer the right arity, then exact types when the arguments are simple.
 // Leave conversions and ambiguous overloads to the compiler.
 function bestOverload(options, args, locals) {
-    const types = args.map(value => argumentType(value, locals));
+    const parsed = args.map(value => splitNamedArgument(value));
+    const types = parsed.map(({ expr }) => argumentType(expr, locals));
     let best = 0, score = Infinity;
     for (const [i, entry] of options.entries()) {
         const params = entry.params || [];
-        let distance = Math.abs(params.length - args.length) * (args.length + 1);
+        const lastParam = params.at(-1);
+        const isParams = lastParam?.type?.startsWith('params ');
+        const minArgs = params.filter((p, idx) => !p.optional && !(isParams && idx === params.length - 1)).length;
+        const arityGap = args.length < minArgs
+            ? minArgs - args.length
+            : (!isParams && args.length > params.length ? args.length - params.length : 0);
+        let distance = arityGap * (args.length + 2) + (args.length !== params.length ? 0.25 : 0);
         types.forEach((type, index) => {
-            if (!type || !params[index]) return;
-            const actual = params[index].type;
+            const label = parsed[index].name;
+            let paramIndex = index;
+            if (label) {
+                paramIndex = params.findIndex(p => (p.name?.startsWith('@') ? p.name.slice(1) : p.name) === label);
+                if (paramIndex < 0) {
+                    distance += args.length + 1;
+                    return;
+                }
+            } else if (isParams && index >= params.length) {
+                paramIndex = params.length - 1;
+            }
+            if (!type || !params[paramIndex]) return;
+            let actual = params[paramIndex].type;
+            if (actual.startsWith('in ') && !type.startsWith('in ')) actual = actual.slice(3);
+            if (actual.startsWith('params ') && !(index === params.length - 1 && type.endsWith('[]'))) {
+                actual = actual.slice(7).replace(/\[\]$/, '');
+            }
             if (type === 'out var' && actual.startsWith('out ')) return;
-            if (params[index].full !== type && normalized(actual) !== normalized(type)) distance++;
+            if (params[paramIndex].full !== type && normalized(actual) !== normalized(type)) distance++;
         });
         if (distance < score) { best = i; score = distance; }
     }
     return best;
 }
 
-module.exports = { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType };
+module.exports = { activeCall, argumentsAt, argumentType, bestOverload, integerLiteral, literalType, splitNamedArgument };

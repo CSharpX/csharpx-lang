@@ -18,6 +18,7 @@ FILES = (
     "Concurrent.txt",
     "System.txt",
     "Buffers.txt",
+    "Interop.txt",
     "Utf8Parser.txt",
     "BinaryPrimitives.txt",
     "XxHash32.txt",

@@ -16,6 +16,39 @@ impl fmt::Display for Loc {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MemoryProfile {
+    #[default]
+    Managed,
+    Hybrid,
+    Freestanding,
+}
+
+impl MemoryProfile {
+    pub fn parse(value: &str) -> Option<Self> {
+        if value.eq_ignore_ascii_case("managed") {
+            Some(Self::Managed)
+        } else if value.eq_ignore_ascii_case("hybrid") {
+            Some(Self::Hybrid)
+        } else if value.eq_ignore_ascii_case("freestanding")
+            || value.eq_ignore_ascii_case("no-gc")
+            || value.eq_ignore_ascii_case("nogc")
+        {
+            Some(Self::Freestanding)
+        } else {
+            None
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "Managed",
+            Self::Hybrid => "Hybrid",
+            Self::Freestanding => "Freestanding",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
@@ -207,10 +240,99 @@ impl Struct {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComInterfaceKind {
+    Dual,
+    IUnknown,
+    IDispatch,
+    IInspectable,
+}
+
+impl ComInterfaceKind {
+    pub fn vtable_offset(self) -> usize {
+        match self {
+            Self::Dual | Self::IDispatch => 7,
+            Self::IUnknown => 3,
+            Self::IInspectable => 6,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComMarshalAs {
+    Bool,
+    VariantBool,
+    LPStr,
+    LPWStr,
+    LPUTF8Str,
+    BStr,
+    IUnknown,
+    Interface,
+    Scalar,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ComImportAttr {
+    pub guid: Option<[u8; 16]>,
+    pub interface_kind: ComInterfaceKind,
+    pub coclass: Option<Type>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComMethodAttr {
+    pub preserve_sig: bool,
+    pub ret_marshal: Option<ComMarshalAs>,
+    pub param_marshals: Vec<Option<ComMarshalAs>>,
+}
+
+pub fn parse_guid_bytes(input: &str) -> Option<[u8; 16]> {
+    let s = input.trim();
+    let s = if s.len() == 38
+        && ((s.starts_with('{') && s.ends_with('}')) || (s.starts_with('(') && s.ends_with(')')))
+    {
+        &s[1..37]
+    } else {
+        s
+    };
+    let mut hex = String::with_capacity(32);
+    if s.len() == 36 {
+        let bytes = s.as_bytes();
+        if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
+            return None;
+        }
+        hex.push_str(&s[0..8]);
+        hex.push_str(&s[9..13]);
+        hex.push_str(&s[14..18]);
+        hex.push_str(&s[19..23]);
+        hex.push_str(&s[24..36]);
+    } else if s.len() == 32 {
+        hex.push_str(s);
+    } else {
+        return None;
+    }
+    let mut raw = [0u8; 16];
+    for (i, slot) in raw.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    let mut out = [0u8; 16];
+    out[0] = raw[3];
+    out[1] = raw[2];
+    out[2] = raw[1];
+    out[3] = raw[0];
+    out[4] = raw[5];
+    out[5] = raw[4];
+    out[6] = raw[7];
+    out[7] = raw[6];
+    out[8..16].copy_from_slice(&raw[8..16]);
+    Some(out)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Class {
     pub delegate: bool,
     pub record: bool,
+    #[serde(default)]
+    pub com_import: Option<ComImportAttr>,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -257,6 +379,12 @@ pub struct ClassField {
     pub access: Access,
     pub property: bool,
     pub required: bool,
+    #[serde(default)]
+    pub is_static: bool,
+    #[serde(default)]
+    pub is_const: bool,
+    #[serde(default)]
+    pub const_value: Option<Expr>,
     pub setter: Setter,
 }
 
@@ -294,6 +422,7 @@ pub enum FfiAttr {
     Export {
         entry_point: Option<String>,
     },
+    ComMethod(ComMethodAttr),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -302,6 +431,8 @@ pub struct Method {
     pub is_async: bool,
     pub dispatch: Dispatch,
     pub base_args: Option<Vec<Expr>>,
+    #[serde(default)]
+    pub this_init: bool,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -313,6 +444,12 @@ pub struct Method {
     pub access: Access,
     pub ret: Type,
     pub params: Vec<(Loc, Type, String)>,
+    #[serde(default)]
+    pub param_defaults: Vec<Option<Expr>>,
+    #[serde(default)]
+    pub param_in: Vec<bool>,
+    #[serde(default)]
+    pub is_params: bool,
     pub body: Stmt,
 }
 
@@ -355,9 +492,28 @@ impl Method {
             && !self.instance
             && !self.external
             && (self.params.is_empty()
-                || matches!(self.params.as_slice(),
-                [(_, Type::Array(inner), _)] if **inner == Type::String))
+                || (!self.is_in_param(0)
+                    && matches!(self.params.as_slice(),
+                    [(_, Type::Array(inner), _)] if **inner == Type::String)))
             && matches!(self.result(), Type::Int | Type::Void)
+    }
+
+    pub fn is_in_param(&self, index: usize) -> bool {
+        self.param_in.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn param_default(&self, index: usize) -> Option<&Expr> {
+        self.param_defaults.get(index).and_then(Option::as_ref)
+    }
+
+    pub fn min_arity(&self) -> usize {
+        self.params
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| {
+                self.param_default(i).is_none() && !(self.is_params && i + 1 == self.params.len())
+            })
+            .count()
     }
 }
 
@@ -393,6 +549,7 @@ pub enum StmtKind {
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
     Overflow(bool, Box<Stmt>),
+    Const(Type, String, Expr),
     Local(Option<Type>, String, Expr),
     Using(Option<Type>, String, Expr, Disposal),
     Expr(Expr),
@@ -415,6 +572,7 @@ pub enum Qualifier {
     IterationDiscard, // A bare '_' in a foreach pattern must be a discard.
     CaseGuard,        // Pattern names belong to this switch section and its guard.
     IterationElement, // Read-only local extracted from a foreach item.
+    UsingGuard,       // Compiler-synthesized null check in using cleanup.
     TaskLambda,       // Parser marker until the enclosing Task.Run has been resolved.
     Collection,       // A target-typed collection argument, not an inferred new[].
     Value,
@@ -427,6 +585,8 @@ pub enum Qualifier {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Expr {
     pub loc: Loc,
+    #[serde(default)]
+    pub label: Option<Box<str>>,
     pub qualifier: Option<Qualifier>,
     pub kind: ExprKind,
 }
@@ -450,6 +610,7 @@ pub enum ExprKind {
     Lambda(Box<Lambda>),
     ScalarConstant(Type, i64),
     Cast(Type, Box<Expr>),
+    As(Box<Expr>, Type),
     Default(Option<Type>),
     Integer(String),
     Float(String),
@@ -461,7 +622,10 @@ pub enum ExprKind {
     This,
     Base,
     ByRef(Box<Expr>, bool),
+    InRef(Box<Expr>),
     OutVar(Option<Type>, String),
+    Throw(Box<Expr>),
+    TargetNew(Vec<Expr>, Vec<(String, Expr)>, Option<Initializers>),
     Group(Box<Expr>), // grouping matters for the signed minimum literal rule
     // Pattern input, its initializer, test and per-evaluation cache flags.
     Bind(String, Box<Expr>, Box<Expr>, Vec<String>),
@@ -491,6 +655,9 @@ pub enum ExprKind {
     Invoke(Box<Expr>, String, Vec<Expr>),
     GenericInvoke(Box<Expr>, String, Vec<Type>, Vec<Expr>),
     TypeName(Type), // Constructed static receiver, e.g. Box<int>.Create().
+    Sequence(Vec<Expr>),
+    NameOf(Box<Expr>, String),
+    SizeOf(Type),
     Assign(Box<Expr>, String, Box<Expr>),
     Increment(Box<Expr>, bool, bool),
     Call(String, Vec<Expr>), // possibly qualified
@@ -537,6 +704,43 @@ impl ExprKind {
             }
             .to_owned(),
         ))
+    }
+
+    pub fn float_bound(single: bool, name: &str) -> Option<Self> {
+        let (ty, val) = if single {
+            let v: f32 = match name {
+                "NaN" => f32::NAN,
+                "PositiveInfinity" => f32::INFINITY,
+                "NegativeInfinity" => f32::NEG_INFINITY,
+                "Epsilon" => f32::from_bits(1),
+                "MinValue" => f32::MIN,
+                "MaxValue" => f32::MAX,
+                _ => return None,
+            };
+            (Type::Float, f64::from(v))
+        } else {
+            let v: f64 = match name {
+                "NaN" => f64::NAN,
+                "PositiveInfinity" => f64::INFINITY,
+                "NegativeInfinity" => f64::NEG_INFINITY,
+                "Epsilon" => f64::from_bits(1),
+                "MinValue" => f64::MIN,
+                "MaxValue" => f64::MAX,
+                _ => return None,
+            };
+            (Type::Double, v)
+        };
+        Some(Self::ScalarConstant(ty, val.to_bits() as i64))
+    }
+
+    pub fn math_constant(name: &str) -> Option<Self> {
+        let v = match name {
+            "PI" => std::f64::consts::PI,
+            "E" => std::f64::consts::E,
+            "Tau" => std::f64::consts::TAU,
+            _ => return None,
+        };
+        Some(Self::ScalarConstant(Type::Double, v.to_bits() as i64))
     }
 }
 
@@ -635,6 +839,41 @@ impl Type {
                     crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR
                 )
         )
+    }
+
+    pub fn native_buffer(&self) -> bool {
+        match self {
+            Type::Struct(name) => crate::stdlib::is_native_buffer(name),
+            Type::Generic(name, _) => name == crate::stdlib::NATIVE_BUFFER,
+            _ => false,
+        }
+    }
+
+    pub fn native_buffer_element(&self) -> Option<Type> {
+        if !self.native_buffer() {
+            return None;
+        }
+        match self {
+            Type::Generic(_, args) => args.first().cloned(),
+            Type::Struct(name) => Some(match name.split_once('<')?.1.strip_suffix('>')? {
+                "char" => Type::Char,
+                "sbyte" => Type::SByte,
+                "byte" => Type::Byte,
+                "short" => Type::Short,
+                "ushort" => Type::UShort,
+                "bool" => Type::Bool,
+                "int" => Type::Int,
+                "uint" => Type::UInt,
+                "long" => Type::Long,
+                "ulong" => Type::ULong,
+                "float" => Type::Float,
+                "double" => Type::Double,
+                "decimal" => Type::Decimal,
+                witness if witness.starts_with('<') => Type::Struct(witness.into()),
+                _ => return None,
+            }),
+            _ => None,
+        }
     }
     pub fn shareable_element(&self) -> bool {
         matches!(

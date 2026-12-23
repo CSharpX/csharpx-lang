@@ -4,11 +4,11 @@ All CSharpX 0.35 public beta applications use the hosted native runtime. LLVM co
 
 | Profile | Audience | 0.35 beta status |
 | --- | --- | --- |
-| Managed | C# application developers | Default and only runtime profile. The collector owns strings, arrays, objects and other managed allocations. |
-| Hybrid | Applications that need explicit control of native buffers | Design target. Scoped pointers and linked C code work today. A general native allocator, lifetime rules and cross-task transfer of native buffers remain open. |
-| Freestanding | Embedded and low-level systems | Design target. There is no GC-free mode, bare-metal startup or freestanding library yet. |
+| Managed | C# application developers | Default profile (`<MemoryProfile>Managed</MemoryProfile>`). Per-task non-moving tracing collector owns strings, arrays, objects and async continuations. |
+| Hybrid | Applications combining managed code with deterministic off-GC native buffers | Supported (`<MemoryProfile>Hybrid</MemoryProfile>` or `--memory-profile hybrid`). Provides `NativeMemory` and 64-byte-aligned generational `NativeBuffer<T>` with `using` RAII cleanup, scoped `Span<T>` escape diagnostics and O(1) zero-copy cross-task `Move()`. |
+| Freestanding | Embedded, bare-metal and zero-GC native tools | Supported (`<MemoryProfile>Freestanding</MemoryProfile>`, `--memory-profile freestanding`, or `--no-gc`). Rejects GC-dependent operations at compile time (`CSXX2031`) and links a standalone GC-free runtime (`runtime/freestanding.c`) with zero hosted collector symbols. |
 
-These names describe a roadmap. There is no project switch to select a different collector or disable GC. A Release build still includes the runtime.
+Select a profile in `.csxxproj` via `<MemoryProfile>Managed|Hybrid|Freestanding</MemoryProfile>`, or override per invocation with `--memory-profile <managed|hybrid|freestanding>` or `--no-gc` on `csxx check`, `build`, `run`, `publish`, `test` and `emit-ir`.
 
 See [managed heap profiles](gc-profile.md) for per-heap reuse limits,
 trimming before a wait and the bounded summary format. Check [process
@@ -35,6 +35,18 @@ Each active task has an isolated heap. Its roots follow its continuation, and th
 
 Run `CSXX_GC_STATS=1 csxx run examples/Async --release` on Unix to print collection counts and peak managed bytes for the initial heap. Worker peaks, native allocations and process RSS are separate measurements. Use `CSXX_GC_STRESS=1` for correctness testing. It requests collection at the next safepoint after each allocation. See [performance](performance.md) for the task workload and [soak testing](soak.md) for long-running checks.
 
-## Conditions for new profiles
+## Hybrid native buffers and zero-copy cross-task ownership
 
-Hybrid needs checked allocation sizes, a defined ownership and release protocol across exceptions and suspension, and diagnostics for unsafe escapes. Freestanding needs a target ABI, startup and allocation contracts, a restricted library and diagnostics for operations that require the collector. A test must inspect and run a linked program without hosted GC dependencies before such a profile is advertised.
+Use `System.Buffers.NativeBuffer<T>` for deterministic off-GC scalar buffers (`bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`) with 64-byte alignment:
+
+- Allocate with `using var buf = NativeBuffer<int>.Allocate(length);` (zero-initialized) or `AllocateUninitialized(length)`.
+- Borrow zero-copy views with `buf.AsSpan()` or `buf.AsReadOnlySpan()`. The compiler enforces the same scoped escape and `await`-boundary diagnostics (`CSXX2028`) as `stackalloc` views.
+- Transfer exclusive ownership across `Task.Run`, `async` methods, or `Channel<NativeBuffer<T>>` in O(1) without copying bytes or creating GC roots via `var moved = buf.Move();`. Moving atomically advances the slot generation so stale handles immediately report `IsDisposed == true`, trap with `ObjectDisposedException` on access, and safely no-op when an outer `using` scope exits.
+- For low-level unmanaged pointers in `unsafe` code, use `System.Runtime.InteropServices.NativeMemory` (`Alloc`, `AllocZeroed`, `AlignedAlloc`, `Free`, `AlignedFree`, `Clear`, `Fill`, `Copy`).
+
+## Freestanding (`--no-gc`) profile
+
+In `Freestanding` mode, the compiler enforces a strict GC-free subset (`CSXX2031`) and links only `runtime/freestanding.c` + `runtime/native_mem.c` with zero `csxx_gc_*` collector symbols:
+
+- Supported: all scalar primitives, `decimal`, `enum`, `T?` (`Nullable<T>`), `struct` / `readonly struct` / `record struct` (including value-type generics, `with`, equality and deconstruction), `const` and `static` value fields with static constructors, `Span<T>` / `ReadOnlySpan<T>` over `stackalloc` and `NativeBuffer<T>`, `using var buf = NativeBuffer<T>.Allocate(...)` deterministic cleanup, `NativeMemory`, `unsafe` pointers, C FFI (`[DllImport]` and `[UnmanagedCallersOnly]`), `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, `Console.Write`/`WriteLine` of string literals and scalars, and `[Requires]`/`[Ensures]` formal contracts.
+- Rejected (`CSXX2031`): instantiable `class` / `record` class / `interface` declarations, managed `T[]` / `T[,]` arrays (including `Main(string[] args)`), `async` / `Task`, `throw` / `try-catch` of managed exceptions, closures/delegates, and runtime heap string concatenation or managed I/O collections.

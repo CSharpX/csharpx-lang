@@ -50,7 +50,7 @@ def main():
         root = Path(folder)
         program = root / "Deadlines.csxx"
         for invalid in ("Stopwatch.Frequency = 1000L;", "Stopwatch.GetTimestamp(1);",
-                        "var bad = new Stopwatch();"):
+                        "var bad = new Stopwatch(1);"):
             program.write_text("using System.Diagnostics;\n" + invalid, encoding="utf-8")
             result = subprocess.run([compiler, "check", program], cwd=root, capture_output=True,
                                     timeout=30)

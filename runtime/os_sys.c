@@ -1318,14 +1318,10 @@ void csxx_pipe_write_arr(int64_t h, void *arr_obj, int32_t offset, int32_t count
 }
 
 void csxx_pipe_flush(int64_t h) {
-    if (h <= 0 || h >= CSXX_MAX_PIPES) return;
-#ifdef _WIN32
-    csxx_os_lock();
-    CsxxPipeSlot *slot = csxx_pipes[h];
-    HANDLE hp = (slot && slot->used && slot->connected) ? slot->handle : INVALID_HANDLE_VALUE;
-    csxx_os_unlock();
-    if (hp != INVALID_HANDLE_VALUE) (void)FlushFileBuffers(hp);
-#endif
+    // Match .NET PipeStream.Flush(): WriteFile/send already delivers bytes into
+    // the kernel pipe buffer, whereas Win32 FlushFileBuffers on a named pipe
+    // blocks until the peer drains every byte and deadlocks single-thread callers.
+    (void)h;
 }
 
 void csxx_pipe_close(int64_t h) {

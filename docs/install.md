@@ -1,6 +1,6 @@
 # Install the CSharpX public beta
 
-The scripts target [v0.35.1-beta.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.35.1-beta.1).
+The scripts target [v0.36.0-beta.1](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.36.0-beta.1).
 They install a prebuilt
 compiler, examples and documentation for your user account. You can build
 and run projects without Rust, Cargo or .NET.
@@ -17,7 +17,7 @@ In a fresh directory, download and review the script, then run it as your
 own user.
 
 ```sh
-curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/install.sh
+curl -fsSLO https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/install.sh
 sh install.sh
 export PATH="$HOME/.csharpx/bin:$PATH"
 ```
@@ -42,7 +42,7 @@ Use 64-bit PowerShell on Windows 10 or 11 with the system `tar.exe`.
 Download and review the script in a fresh directory before running it.
 
 ```powershell
-Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/install.ps1 -OutFile install.ps1
+Invoke-WebRequest -UseBasicParsing https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/install.ps1 -OutFile install.ps1
 .\install.ps1 -WithLLVM
 ```
 
@@ -57,14 +57,14 @@ The script adds the version's `bin` directory to this PowerShell process
 and your user PATH for future sign-ins. Existing terminal applications may
 retain their old environment. Use `-NoModifyPath` to skip both changes.
 If local policy prevents running scripts, use the manual ZIP installation
-below, WinGet (`csharpx-winget-0.35.1-beta.1.zip`), or a Python `.whl` wheel
+below, WinGet (`csharpx-winget-0.36.0-beta.1.zip`), or a Python `.whl` wheel
 with your system toolchain.
 
 ## Package managers (Homebrew, Python `pip` / `uv`, WinGet)
 
 - **Homebrew (macOS & Linux x64):** `brew install csharpx/tap/csharpx`
-- **Python `pip` / `uv`:** Install the platform `.whl` from the release with `pip install <wheel-url>` or `uv tool install --from <wheel-url> csharpx` (for example [macOS ARM64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/csharpx-0.35.1b1-py3-none-macosx_11_0_arm64.whl), [macOS Intel](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/csharpx-0.35.1b1-py3-none-macosx_10_15_x86_64.whl), [Linux x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/csharpx-0.35.1b1-py3-none-manylinux_2_35_x86_64.whl), or [Windows x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/csharpx-0.35.1b1-py3-none-win_amd64.whl)).
-- **WinGet (Windows x64):** Download and extract [csharpx-winget-0.35.1-beta.1.zip](https://github.com/CSharpX/csharpx-lang/releases/download/v0.35.1-beta.1/csharpx-winget-0.35.1-beta.1.zip), then run `winget install --manifest .\csharpx-manifest --dependency-source winget` (see [packaging/README.md](../packaging/README.md)).
+- **Python `pip` / `uv`:** Install the platform `.whl` from the release with `pip install <wheel-url>` or `uv tool install --from <wheel-url> csharpx` (for example [macOS ARM64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/csharpx-0.36.0b1-py3-none-macosx_11_0_arm64.whl), [macOS Intel](https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/csharpx-0.36.0b1-py3-none-macosx_10_15_x86_64.whl), [Linux x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/csharpx-0.36.0b1-py3-none-manylinux_2_35_x86_64.whl), or [Windows x64](https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/csharpx-0.36.0b1-py3-none-win_amd64.whl)).
+- **WinGet (Windows x64):** Download and extract [csharpx-winget-0.36.0-beta.1.zip](https://github.com/CSharpX/csharpx-lang/releases/download/v0.36.0-beta.1/csharpx-winget-0.36.0-beta.1.zip), then run `winget install --manifest .\csharpx-manifest --dependency-source winget` (see [packaging/README.md](../packaging/README.md)).
 
 ## First run
 
@@ -103,10 +103,10 @@ Reinstalling the same compiler preserves edits to the bundled examples.
 The installers stop if a different compiler already occupies the same
 version directory. Back up your projects before removing an SDK.
 
-- On Unix, the SDK lives in `~/.csharpx/0.35.1-beta.1`. Remove that
+- On Unix, the SDK lives in `~/.csharpx/0.36.0-beta.1`. Remove that
   directory and the `~/.csharpx/bin/csxx` symlink if it points there.
   To stop using CSharpX entirely, remove the `# CSharpX SDK` block from
   the shell profile named by the installer.
-- On Windows, remove `%LOCALAPPDATA%\CSharpX\0.35.1-beta.1\bin` from
+- On Windows, remove `%LOCALAPPDATA%\CSharpX\0.36.0-beta.1\bin` from
   your user PATH, then delete the version directory. It includes any
   private toolchain installed with `-WithLLVM`.

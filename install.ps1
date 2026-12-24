@@ -8,7 +8,7 @@ param(
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $version = '0.35.1-beta.1'
+    $version = '0.36.0-beta.1'
     $release = "https://github.com/CSharpX/csharpx-lang/releases/download/v$version"
     $stem = "csharpx-sdk-$version-x86_64-pc-windows-msvc"
     $archive = "$stem.zip"

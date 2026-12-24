@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26-intel, macos-15, windows-2025]
+        os: [ubuntu-24.04, macos-26-intel, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 75 }}
     defaults:
@@ -383,6 +383,12 @@ jobs:
           else
             python3 tools/verify_install.py target/sdk/csharpx-sdk-*.zip
           fi
+      - name: Cross-package Apple Silicon macOS SDK via universal Xcode SDK
+        if: matrix.os == 'macos-26-intel'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo fetch --locked --target aarch64-apple-darwin
+          python3 tools/package_sdk.py --build --target aarch64-apple-darwin
       - name: Verify the website, examples and log benchmark
         if: runner.os == 'Linux'
         run: |

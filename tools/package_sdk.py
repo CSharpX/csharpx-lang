@@ -35,7 +35,7 @@ def capture(*args):
     return subprocess.check_output(args, cwd=ROOT, encoding="utf-8").strip()
 
 
-def build():
+def build(target=None):
     # Rust panic messages otherwise include paths to registry and toolchain sources.
     env = os.environ.copy()
     flags = env.get("CARGO_ENCODED_RUSTFLAGS")
@@ -50,8 +50,10 @@ def build():
         # The compiler itself must run on machines without the VS redistributable.
         flags.extend(["-C", "target-feature=+crt-static"])
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
-    subprocess.run(["cargo", "build", "--release", "--locked", "--offline"],
-                   cwd=ROOT, env=env, check=True)
+    cmd = ["cargo", "build", "--release", "--locked", "--offline"]
+    if target:
+        cmd.extend(["--target", target])
+    subprocess.run(cmd, cwd=ROOT, env=env, check=True)
 
 
 def dependencies(metadata):
@@ -430,17 +432,20 @@ def main():
     parser.add_argument("output_dir", nargs="?", type=Path, default=ROOT / "target/sdk")
     parser.add_argument("--build", action="store_true",
                         help="rebuild offline with local source paths remapped")
+    parser.add_argument("--target", help="optional Rust target triple to package (e.g. aarch64-apple-darwin)")
     args = parser.parse_args()
+    native_host = next(line[6:] for line in capture("rustc", "-vV").splitlines()
+                       if line.startswith("host: "))
+    host = args.target or native_host
     if args.build:
-        build()
-    host = next(line[6:] for line in capture("rustc", "-vV").splitlines()
-                if line.startswith("host: "))
+        build(args.target)
     metadata = json.loads(capture("cargo", "metadata", "--offline", "--locked",
                                   "--format-version", "1", "--filter-platform", host))
     root = next(p for p in metadata["packages"] if p["id"] == metadata["resolve"]["root"])
     version = root["version"]
-    binary = ROOT / "target/release" / BINARY
-    if not binary.is_file() or capture(binary, "--version") != f"csxx {version}":
+    binary = (ROOT / "target" / args.target / "release" / BINARY if args.target
+              else ROOT / "target/release" / BINARY)
+    if not binary.is_file() or (host == native_host and capture(binary, "--version") != f"csxx {version}"):
         parser.error("Missing or outdated release compiler. Build with --build first.")
     files, notices = dependencies(metadata)
     rust_license = ROOT / "runtime/third_party/rust/LICENSE-MIT"

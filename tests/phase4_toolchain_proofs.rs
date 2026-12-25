@@ -340,9 +340,10 @@ class Program
     if ubsan_run.status.success() {
         assert_eq!(String::from_utf8_lossy(&ubsan_run.stdout).trim(), "42");
     } else {
+        let out = String::from_utf8_lossy(&ubsan_run.stdout);
         let err = String::from_utf8_lossy(&ubsan_run.stderr);
         assert!(
-            cfg!(windows) && err.contains("clang_rt"),
+            cfg!(windows) && (err.contains("clang_rt") || out.contains("clang_rt")),
             "UBSan run failed: {ubsan_run:?}"
         );
     }

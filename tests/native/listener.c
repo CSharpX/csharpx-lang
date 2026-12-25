@@ -99,7 +99,7 @@ static void ownership(void) {
     int server[2], client[2];
     pair(server);
     pair(client);
-    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT, 2 * PAYLOAD_LIMIT);
+    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT, PAYLOAD_LIMIT, 2 * PAYLOAD_LIMIT);
     Listener *first = listener_attach(owner, 0, client[0], 5000);
     Text *type = listener_text("text/plain");
     assert(csxx_listener_reply(owner, owner, 200, type, NULL, 0));
@@ -133,7 +133,7 @@ static void pending_responses(void) {
     pair(discarded);
     pair(blocked);
     pair(healthy);
-    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT, 2 * PAYLOAD_LIMIT);
+    Listener *owner = listener_new(server[0], 1, 42, 16, 0, 1, PAYLOAD_LIMIT, PAYLOAD_LIMIT, 2 * PAYLOAD_LIMIT);
     listener_attach(owner, 0, discarded[0], 5000);
     Listener *slow = listener_attach(owner, 1, blocked[0], 10);
     Listener *ready = listener_attach(owner, 2, healthy[0], 5000);

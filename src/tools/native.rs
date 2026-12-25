@@ -199,6 +199,12 @@ impl Flags {
             compile.push(format!("-fsanitize={joined}"));
             compile.push("-fno-omit-frame-pointer".into());
             compile.push("-fno-sanitize-recover=all".into());
+            // On Windows MSVC, Visual Studio's LIB path exposes MSVC's incompatible
+            // clang_rt.ubsan_standalone-x86_64.lib (__coe_win symbols). Using trap mode
+            // keeps full LLVM UBSan checks active without conflicting runtime archives.
+            if is_windows && options.sanitizers.iter().any(|s| s == "undefined") {
+                compile.push("-fsanitize-trap=undefined".into());
+            }
         }
         let mut ir_extra = Vec::new();
         if options.fuzz_coverage {

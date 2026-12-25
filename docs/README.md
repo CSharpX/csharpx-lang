@@ -14,7 +14,7 @@ Browse interactively with live search and category filtering on the [CSharpX Doc
 
 ## 2. Language reference & C# 14/15 compatibility
 
-- [CSharpX language guide](language.md) — Complete tour of the supported C# 14/15 subset: top-level programs, `struct : IInterface` & `static abstract`, `Option<T>` & `Result<T, TError>` with exhaustive `switch` (`CSXX2036`), `T?`, `decimal`, `yield return` iterators, `<SourceGenerator>` & pure `const` functions, positional `record` classes and `record struct`s, generics, collections, exceptions, delegates, LINQ, 16-target cross-compilation (`--target`), and native tests.
+- [CSharpX language guide](language.md) — Complete tour of the supported C# 14/15 subset: top-level programs, `struct : IInterface` & `static abstract`, `Option<T>` & `Result<T, TError>` with exhaustive `switch` (`CSXX2036`), `T?`, `decimal`, `yield return` iterators, `<SourceGenerator>` & pure `const` functions, positional `record` classes and `record struct`s, generics, collections, exceptions, delegates, LINQ, 14-target cross-compilation (`--target`), and native tests.
 - [C# source compatibility](compatibility.md) — Detailed feature, memory-profile, and standard-library boundary matrix plus differential testing against Roslyn.
 - [Native enums](enums.md) — `int` and `long` backed enumerations, explicit casts, bitwise flags, `HasFlag`, and string formatting.
 - [Generic methods and type inference](generic-inference.md) — Type argument deduction from expressions, lambdas, method groups, spans, value-type interface & `static abstract` constraints, variance, and generic virtual dispatch.

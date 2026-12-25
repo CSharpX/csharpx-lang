@@ -134,7 +134,7 @@ Console.WriteLine(total);</code></pre>
             <div class="bento-apple">
                 <article class="tile-wide">
                     <div class="wide-copy">
-                        <h3>Direct LLVM, <code>.csxxlib</code> ThinLTO &amp; 16-target AOT</h3>
+                        <h3>Direct LLVM, <code>.csxxlib</code> ThinLTO &amp; 14-target AOT</h3>
                         <p>Every build emits inspectable <code>.ll</code> SSA modules, caches order-independent AST and HIR bodies by SHA-256, links precompiled <code>.csxxlib</code> bitcode with <code>--lto=thin|full</code> and PGO into 50–150 KiB binaries, cross-compiles across x64, ARM64, iOS, Android, <code>wasm32</code>/WASI, bare-metal, and UEFI, and ships DWARF/PDB symbols plus coverage-guided <code>csxx fuzz</code>.</p>
                         <a class="chevron-link" href="$source/docs/design.md">Compiler architecture <span aria-hidden="true">›</span></a>
                     </div>
@@ -142,7 +142,7 @@ Console.WriteLine(total);</code></pre>
                         <li><span>01</span><strong>.csxx Source</strong><small>C# 14/15 &amp; WASI Gen</small></li>
                         <li><span>02</span><strong>Typed HIR</strong><small>RAII &amp; Z3 proofs</small></li>
                         <li><span>03</span><strong>LLVM IR / .bc</strong><small>SIMD, LTO &amp; PGO</small></li>
-                        <li><span>04</span><strong>Native / Bare-metal</strong><small>16 AOT targets</small></li>
+                        <li><span>04</span><strong>Native / Bare-metal</strong><small>14 AOT targets</small></li>
                     </ol>
                 </article>
 

@@ -205,6 +205,10 @@ impl TargetSpec {
     pub fn llvm_triple(self) -> &'static str {
         match self.triple {
             "riscv64gc-unknown-none-elf" => "riscv64-unknown-none-elf",
+            // Clang < 19 maps unknown-uefi to ELF mangling in the frontend while
+            // the x86 backend expects COFF (m:w); x86_64-unknown-windows emits
+            // identical Win64 PE/COFF objects across LLVM 15 through 21+.
+            "x86_64-unknown-uefi" => "x86_64-unknown-windows",
             other => other,
         }
     }

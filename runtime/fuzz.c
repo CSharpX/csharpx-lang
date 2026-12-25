@@ -71,6 +71,21 @@ static volatile int g_fuzz_in_target = 0;
 static volatile int g_fuzz_crash_saved = 0;
 static char g_fuzz_artifact_dir[1024] = ".";
 
+#ifdef _WIN32
+// PE/COFF linkers do not auto-synthesize __start_* / __stop_* symbols.
+// LLVM SanitizerCoverage places guard arrays in .SCOV$GM (align 4) and passes
+// ((char *)&__start___sancov_guards + 8, &__stop___sancov_guards) to guard_init.
+#if defined(_MSC_VER)
+#pragma section(".SCOV$GA", read, write)
+#pragma section(".SCOV$GZ", read, write)
+__declspec(allocate(".SCOV$GA")) uint64_t __start___sancov_guards = 0;
+__declspec(allocate(".SCOV$GZ")) uint32_t __stop___sancov_guards = 0;
+#else
+__attribute__((section(".SCOV$GA"))) uint64_t __start___sancov_guards = 0;
+__attribute__((section(".SCOV$GZ"))) uint32_t __stop___sancov_guards = 0;
+#endif
+#endif
+
 void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
     if (start == stop || *start) return;
     for (uint32_t *p = start; p < stop; ++p) {

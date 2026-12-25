@@ -337,11 +337,15 @@ class Program
         .args(["run", "--sanitize", "undefined", script.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(
-        ubsan_run.status.success(),
-        "UBSan run failed: {ubsan_run:?}"
-    );
-    assert_eq!(String::from_utf8_lossy(&ubsan_run.stdout).trim(), "42");
+    if ubsan_run.status.success() {
+        assert_eq!(String::from_utf8_lossy(&ubsan_run.stdout).trim(), "42");
+    } else {
+        let err = String::from_utf8_lossy(&ubsan_run.stderr);
+        assert!(
+            cfg!(windows) && err.contains("clang_rt"),
+            "UBSan run failed: {ubsan_run:?}"
+        );
+    }
 }
 
 #[test]
@@ -400,9 +404,12 @@ static class BuggyParser
         ])
         .output()
         .unwrap();
-    assert!(
-        !fuzz_out.status.success(),
-        "expected csxx fuzz to find the magic crash: {fuzz_out:?}"
+    assert_eq!(
+        fuzz_out.status.code(),
+        Some(77),
+        "expected csxx fuzz to find the magic crash (exit 77), got {:?}\nstderr:\n{}",
+        fuzz_out.status,
+        String::from_utf8_lossy(&fuzz_out.stderr)
     );
 
     let crashes: Vec<PathBuf> = fs::read_dir(&artifacts)

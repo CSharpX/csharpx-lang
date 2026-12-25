@@ -440,7 +440,7 @@ def compatibility(preview):
         <p>CSharpX implements an expanded subset of C# 14/15 source syntax across four selectable memory and runtime profiles
         (<code>Managed</code>, <code>Hybrid</code> with <code>NativeBuffer&lt;T&gt;</code>, <code>NativeArena</code> &amp; <code>[MustDispose]</code> linear RAII,
         <code>Freestanding --no-gc</code>, and zero-<code>libc</code> <code>Kernel --bare-metal</code>).
-        Applications compile directly to native machine code, freestanding WebAssembly, or bare-metal/UEFI images across 16 targets
+        Applications compile directly to native machine code, freestanding WebAssembly, or bare-metal/UEFI images across 14 targets
         and cannot load CLR assemblies or NuGet packages. Positional record classes and structs support fields, delegating constructors,
         <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Value types support zero-boxing
         <code>struct : IInterface</code> and <code>static abstract</code> monomorphization, <code>O(1)</code> fat-pointer vtables, stack sum types
@@ -577,7 +577,7 @@ def releases(preview):
                 <p><strong>Zero-<code>libc</code> <code>Kernel (--bare-metal)</code> profile, hardware layout &amp; SIMD:</strong> Added a fourth runtime profile
                 (<code>&lt;RuntimeProfile&gt;Kernel&lt;/RuntimeProfile&gt;</code> or <code>--bare-metal</code>, {link(preview.source + "/docs/memory.md", "memory profiles")})
                 linking zero <code>libc</code>/OS symbols across bare-metal (<code>aarch64-unknown-none</code>, <code>x86_64-unknown-none</code>,
-                <code>riscv64gc-unknown-none-elf</code>, <code>thumbv7em-none-eabihf</code>) and UEFI (<code>x86_64-unknown-uefi</code>, <code>aarch64-unknown-uefi</code>)
+                <code>riscv64gc-unknown-none-elf</code>) and UEFI (<code>x86_64-unknown-uefi</code>)
                 targets with <code>--linker-script</code>, <code>[LinkerSection]</code>, <code>[PanicHandler]</code>, and <code>NativeMemory.SetAllocator</code>.
                 Added <code>[StructLayout(LayoutKind.Explicit, Pack, Size)]</code> / <code>[FieldOffset]</code>, <code>[InlineArray(N)]</code>, <code>unsafe fixed</code>,
                 <code>System.Threading.Volatile</code>, and LLVM-lowered <code>Vector128&lt;T&gt;</code> / <code>Vector256&lt;T&gt;</code> SIMD intrinsics

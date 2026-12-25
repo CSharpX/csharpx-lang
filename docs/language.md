@@ -1,6 +1,6 @@
 # CSharpX language guide
 
-CSharpX uses an expanded subset of C# 14/15 syntax. This document describes behavior implemented and tested in the `0.37` public beta. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host or any of 16 cross-compilation targets.
+CSharpX uses an expanded subset of C# 14/15 syntax. This document describes behavior implemented and tested in the `0.37` public beta. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host or any of 14 cross-compilation targets.
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 

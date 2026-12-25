@@ -24,6 +24,11 @@ fn clang() -> Command {
     tool("CSXX_CLANG", "clang")
 }
 
+fn has_tool_on_path(name: &str) -> bool {
+    env::var_os("PATH")
+        .is_some_and(|paths| env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
+
 fn find_wasm_ld() -> Option<Command> {
     if let Some(custom) = env::var_os("CSXX_WASM_LD")
         && !custom.is_empty()
@@ -202,6 +207,9 @@ impl Flags {
         let mut link = compile.clone();
         if let Some(linker) = env::var("CSXX_LINKER").ok().filter(|s| !s.is_empty()) {
             link.push(format!("-fuse-ld={linker}"));
+        } else if options.lto.is_some() && (is_windows || (is_linux && has_tool_on_path("ld.lld")))
+        {
+            link.push("-fuse-ld=lld".into());
         }
         if is_bare_metal {
             link.push("-nostdlib".into());
@@ -229,14 +237,18 @@ impl Flags {
                 compile.push("-g".into());
             }
         }
-        // User-supplied C may have entry points outside our static call graph.
-        if release && !native && !is_wasm {
+        // User-supplied C may have entry points outside our static call graph,
+        // and SanitizerCoverage relies on linker guard sections staying intact.
+        if release && !native && !is_wasm && !options.fuzz_coverage {
             if is_macos || is_ios {
                 link.push("-Wl,-dead_strip".into());
             } else if is_linux {
                 compile.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
                 link.push("-Wl,--gc-sections".into());
             }
+        }
+        if options.fuzz_coverage && is_windows && !mingw {
+            link.extend(["-Xlinker".into(), "/OPT:NOREF".into()]);
         }
         if (features.listener || features.postgres || features.os_sys) && is_windows {
             if mingw {

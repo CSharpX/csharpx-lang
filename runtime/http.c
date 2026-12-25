@@ -9,6 +9,7 @@
 
 enum { HTTP_BODY_LIMIT = 8 * 1024 * 1024, HTTP_TOKEN_INTERVAL_MS = 10, HTTP_JWT_LIMIT = 8192 };
 static const char http_too_large[] = "HTTP response exceeds the 8 MiB limit.";
+static const char http_too_large_custom[] = "HTTP response exceeds MaxResponseContentBufferSize.";
 static const char http_timeout[] = "HTTP request timed out.";
 static const char http_bad_url[] = "Expected an absolute HTTP or HTTPS URL without credentials.";
 
@@ -17,6 +18,10 @@ struct HttpTransfer {
     HttpTransfer *next;
     Job *job;
     Text *url, *payload, *type, *bearer;
+    uint8_t *binary_data;
+    int32_t binary_size;
+    int32_t max_body;
+    int has_binary, allow_binary;
     CancelToken *token;
     int64_t deadline;
     Buffer body;
@@ -50,9 +55,14 @@ static struct {
 #endif
 } http_loop;
 
+static const char *http_limit_error(const HttpTransfer *t) {
+    return t->max_body == HTTP_BODY_LIMIT ? http_too_large : http_too_large_custom;
+}
+
 static int http_append(HttpTransfer *transfer, const char *data, size_t size) {
-    if (size > HTTP_BODY_LIMIT - transfer->body.size) {
-        transfer->error = http_too_large;
+    size_t limit = (size_t)transfer->max_body;
+    if (size > limit - transfer->body.size) {
+        transfer->error = http_limit_error(transfer);
         return 0;
     }
     if (size) append_bytes(&transfer->body, data, size);
@@ -128,14 +138,14 @@ static const char *http_validate(HttpTransfer *t) {
     t->put = !strcmp(method->data, "PUT");
     t->delete_request = !strcmp(method->data, "DELETE");
     if (t->put || !strcmp(method->data, "POST")) {
-        if (!t->payload) return "Expected HTTP request content.";
+        if (!t->payload && !t->has_binary) return "Expected HTTP request content.";
         if (!c_string(type) || !type->bytes || type->bytes > INT32_MAX - 14)
             return "Invalid HTTP content type.";
         for (int32_t i = 0; i < type->bytes; ++i) {
             unsigned char byte = (unsigned char)type->data[i];
             if (byte < ' ' || byte > 126) return "Invalid HTTP content type.";
         }
-    } else if ((!t->delete_request && strcmp(method->data, "GET")) || t->payload || type) {
+    } else if ((!t->delete_request && strcmp(method->data, "GET")) || t->payload || t->has_binary || type) {
         return "Invalid HTTP method.";
     }
     return NULL;
@@ -161,10 +171,11 @@ static void http_publish(HttpTransfer *t) {
 
 // The regular worker restores the private job heap before decoding the body.
 // An empty array means cancellation. Other replies carry status, body, error.
-void *csxx_http_receive(void) {
+void *csxx_http_receive(void **raw_out) {
     HttpTransfer *t = running_job ? running_job->external_result : NULL;
     if (!t) FAIL("missing HTTP completion");
     running_job->external_result = NULL;
+    if (raw_out) *raw_out = NULL;
     Array *result = text_array(t->canceled ? 0 : 3);
     Text **fields = (Text **)result->data;
     if (!t->canceled) {
@@ -172,11 +183,23 @@ void *csxx_http_receive(void) {
             Buffer body = t->body;
             size_t bom = body.size >= 3 && !memcmp(body.data, "\xef\xbb\xbf", 3) ? 3 : 0;
             fields[1] = decode_utf8(bom ? body.data + bom : body.data, (int64_t)(body.size - bom), 0);
-            if (!fields[1]) t->error = "HTTP response is not valid UTF-8.";
-            else fields[0] = csxx_from_i64(t->status);
+            if (!fields[1] && t->allow_binary) {
+                fields[1] = csxx_string("", 0);
+            }
+            if (!fields[1]) {
+                t->error = "HTTP response is not valid UTF-8.";
+            } else {
+                fields[0] = csxx_from_i64(t->status);
+                if (raw_out) {
+                    Array *raw = csxx_array((int32_t)body.size, 1, NULL);
+                    if (raw && body.size > 0) memcpy(raw->data, body.data, body.size);
+                    *raw_out = raw;
+                }
+            }
         }
         if (t->error) fields[2] = csxx_string(t->error, (int64_t)strlen(t->error));
     }
+    free(t->binary_data);
     free(t->body.data);
     free(t);
     return result;
@@ -247,7 +270,7 @@ static void http_begin(HttpTransfer *t, int timeout) {
     if (!t->connection) goto failed;
     DWORD flags = parts.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0;
     const wchar_t *method = t->put ? L"PUT" : t->delete_request ? L"DELETE" :
-                            t->payload ? L"POST" : L"GET";
+                            (t->payload || t->has_binary) ? L"POST" : L"GET";
     t->request = WinHttpOpenRequest(t->connection, method, path, NULL,
                                     WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, flags);
     if (!t->request || !WinHttpSetTimeouts(t->request, timeout, timeout, timeout, timeout))
@@ -269,7 +292,9 @@ static void http_begin(HttpTransfer *t, int timeout) {
     if (WinHttpSetStatusCallback(t->request, http_notify, notifications, 0) ==
         WINHTTP_INVALID_STATUS_CALLBACK) goto failed;
     t->registered = 1;
-    DWORD size = t->payload ? (DWORD)t->payload->bytes : 0;
+    DWORD size = t->has_binary ? (DWORD)t->binary_size : (t->payload ? (DWORD)t->payload->bytes : 0);
+    void *body_ptr = t->has_binary ? (size ? (void *)t->binary_data : NULL)
+                                   : (size ? (void *)t->payload->data : NULL);
     DWORD header_length = t->type ? (DWORD)t->type->bytes + 14 : 0;
     if (t->bearer) header_length += (t->type ? 2 : 0) + 22 + (DWORD)t->bearer->bytes;
     if (header_length) {
@@ -290,7 +315,7 @@ static void http_begin(HttpTransfer *t, int timeout) {
         *p = 0;
     }
     if (!WinHttpSendRequest(t->request, t->header, header_length,
-                            size ? t->payload->data : NULL, size, size, context))
+                            body_ptr, size, size, context))
         goto failed;
     goto done;
 failed:
@@ -321,8 +346,8 @@ static void http_progress(HttpTransfer *t, DWORD event, DWORD detail) {
             t->known = status != 204 && status != 304 &&
                        WinHttpQueryHeaders(request, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
                                            NULL, &t->expected, &len, NULL);
-            if (t->known && t->expected > HTTP_BODY_LIMIT) {
-                t->error = http_too_large;
+            if (t->known && t->expected > (DWORD)t->max_body) {
+                t->error = http_limit_error(t);
                 return;
             }
             t->chunk = malloc(16384);
@@ -393,7 +418,7 @@ static void http_curl_result(HttpTransfer *t, CURLcode code) {
         code = curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &t->status);
     switch (code) {
         case CURLE_OK: t->done = 1; break;
-        case CURLE_FILESIZE_EXCEEDED: t->error = http_too_large; break;
+        case CURLE_FILESIZE_EXCEEDED: t->error = http_limit_error(t); break;
         case CURLE_OPERATION_TIMEDOUT: t->error = http_timeout; break;
         case CURLE_PEER_FAILED_VERIFICATION: t->error = "HTTPS certificate verification failed."; break;
         default: t->error = curl_easy_strerror(code); break;
@@ -429,11 +454,11 @@ static void http_begin(HttpTransfer *t, int timeout) {
 #else
     HTTP_SET(CURLOPT_PROTOCOLS, (long)(CURLPROTO_HTTP | CURLPROTO_HTTPS));
 #endif
-    HTTP_SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)HTTP_BODY_LIMIT);
+    HTTP_SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)t->max_body);
     HTTP_SET(CURLOPT_WRITEFUNCTION, http_write);
     HTTP_SET(CURLOPT_WRITEDATA, t);
     HTTP_SET(CURLOPT_PRIVATE, t);
-    if (t->payload) {
+    if (t->payload || t->has_binary) {
         size_t n = (size_t)t->type->bytes;
         char *header = malloc(n + 15);
         if (!header) FAIL("out of memory preparing HTTP request");
@@ -445,8 +470,13 @@ static void http_begin(HttpTransfer *t, int timeout) {
             t->error = "Out of memory preparing HTTP request.";
             return;
         }
-        HTTP_SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->payload->bytes);
-        HTTP_SET(CURLOPT_POSTFIELDS, t->payload->data);
+        if (t->has_binary) {
+            HTTP_SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->binary_size);
+            HTTP_SET(CURLOPT_POSTFIELDS, t->binary_size ? (const char *)t->binary_data : "");
+        } else {
+            HTTP_SET(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)t->payload->bytes);
+            HTTP_SET(CURLOPT_POSTFIELDS, t->payload->data);
+        }
     }
     if (t->bearer) {
         if (http_literal_loopback(t->url->data)) HTTP_SET(CURLOPT_NOPROXY, "127.0.0.1");
@@ -606,20 +636,48 @@ static void http_stop(void) {
 // native job even when its final managed handle is collected before the reply.
 void *csxx_task_start_http(TaskEntry entry, int32_t argc, const uint64_t *args,
                            uint64_t text_mask, int32_t result_ref) {
-    if (argc != 7 || text_mask != 31 || !result_ref || !args || (int32_t)args[5] <= 0)
+    if (argc != 10 || text_mask != 55 || !result_ref || !args ||
+        (int32_t)args[6] <= 0 || (int32_t)args[7] <= 0)
         FAIL("invalid HTTP task arguments");
-    int64_t deadline = task_now() + (int32_t)args[5];
-    Task *task = start_job(entry, argc, args, text_mask, UINT64_C(64), 0, result_ref, 1);
-    if (!task) return NULL;
+    Array *bin_arg = (Array *)(uintptr_t)args[3];
+    uint8_t *bin_copy = NULL;
+    int32_t bin_len = 0;
+    int has_bin = 0;
+    if (bin_arg) {
+        if (bin_arg->object.kind != GC_ARRAY || bin_arg->stride != 1)
+            FAIL("invalid HTTP binary request body");
+        Array *storage = array_storage(bin_arg);
+        bin_len = bin_arg->length;
+        has_bin = 1;
+        if (bin_len > 0) {
+            bin_copy = malloc((size_t)bin_len);
+            if (!bin_copy) FAIL("out of memory copying HTTP request body");
+            memcpy(bin_copy, storage->data, (size_t)bin_len);
+        }
+    }
+    uint64_t clean_args[10];
+    memcpy(clean_args, args, sizeof clean_args);
+    clean_args[3] = 0;
+    int64_t deadline = task_now() + (int32_t)args[6];
+    Task *task = start_job(entry, argc, clean_args, text_mask, UINT64_C(512), 0, result_ref, 1);
+    if (!task) {
+        free(bin_copy);
+        return NULL;
+    }
     Job *job = task->job;
     HttpTransfer *t = calloc(1, sizeof *t);
     if (!t) FAIL("cannot allocate HTTP request");
     t->job = job;
     t->url = (Text *)(uintptr_t)job->args[1];
     t->payload = (Text *)(uintptr_t)job->args[2];
-    t->type = (Text *)(uintptr_t)job->args[3];
-    t->bearer = (Text *)(uintptr_t)job->args[4];
-    t->token = (CancelToken *)(uintptr_t)job->args[6];
+    t->binary_data = bin_copy;
+    t->binary_size = bin_len;
+    t->has_binary = has_bin;
+    t->type = (Text *)(uintptr_t)job->args[4];
+    t->bearer = (Text *)(uintptr_t)job->args[5];
+    t->max_body = (int32_t)job->args[7];
+    t->allow_binary = (int32_t)job->args[8] != 0;
+    t->token = (CancelToken *)(uintptr_t)job->args[9];
     t->deadline = deadline;
     lock_pool();
     if (!pool.stop_external) {

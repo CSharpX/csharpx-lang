@@ -1,0 +1,50 @@
+namespace System;
+
+public readonly struct Option<T>
+{
+    private readonly T value;
+    public readonly bool IsSome;
+
+    private Option(T value, bool isSome)
+    {
+        this.value = value;
+        this.IsSome = isSome;
+    }
+
+    public bool IsNone => !this.IsSome;
+
+    public static Option<T> None => default(Option<T>);
+
+    public static Option<T> Some(T value) => new Option<T>(value, true);
+
+    public T Value
+    {
+        get
+        {
+            if (!this.IsSome)
+            {
+                throw new InvalidOperationException("Option<T> does not contain a value.");
+            }
+            return this.value;
+        }
+    }
+
+    public bool TryGetValue(out T value)
+    {
+        value = this.value;
+        return this.IsSome;
+    }
+
+    public T UnwrapOr(T defaultValue) => this.IsSome ? this.value : defaultValue;
+
+    public T GetValueOrDefault() => this.value;
+
+    public T GetValueOrDefault(T defaultValue) => this.IsSome ? this.value : defaultValue;
+}
+
+public static class Option
+{
+    public static Option<T> Some<T>(T value) => Option<T>.Some(value);
+
+    public static Option<T> None<T>() => default(Option<T>);
+}

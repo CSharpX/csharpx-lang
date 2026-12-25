@@ -17,11 +17,13 @@ typedef struct {
 } QueueText;
 
 typedef struct QueueGraph {
-    uint8_t kind; // 1 = string, 2 = instance
+    uint8_t kind; // 1 = string, 2 = instance, 3 = array
     int32_t bytes, units;
+    int32_t arr_len, arr_stride;
     uint32_t identity;
     uint64_t class_tag;
     const int64_t *layout;
+    Array *shared_array;
     int32_t child_count;
     struct QueueGraph **children;
     unsigned char data[];
@@ -29,6 +31,13 @@ typedef struct QueueGraph {
 
 static void free_queue_graph(QueueGraph *g) {
     if (!g) return;
+#ifdef CSXX_TASKS
+    if (g->shared_array) {
+        if (atomic_fetch_sub_explicit(&g->shared_array->owners, 1, memory_order_acq_rel) == 1) {
+            release_array(g->shared_array);
+        }
+    }
+#endif
     for (int32_t i = 0; i < g->child_count; ++i) free_queue_graph(g->children[i]);
     free(g->children);
     free(g);
@@ -46,6 +55,53 @@ static QueueGraph *encode_queue_graph(const void *obj_ptr) {
         g->units = t->units;
         if (t->bytes) memcpy(g->data, t->data, (size_t)t->bytes);
         return g;
+    }
+    if (obj->kind == GC_ARRAY) {
+        const Array *arr = obj_ptr;
+        if (arr->rank != 1) FAIL("unsupported multi-dimensional array in queue payload");
+        const Array *storage = array_storage((Array *)arr);
+        if (arr->layout) {
+            QueueGraph *g = calloc(1, sizeof *g);
+            if (!g) FAIL("out of memory");
+            g->kind = 3;
+            g->identity = obj->identity;
+            g->arr_len = arr->length;
+            g->arr_stride = arr->stride;
+            g->layout = arr->layout;
+            g->child_count = arr->length;
+            if (arr->length > 0) {
+                g->children = calloc((size_t)arr->length, sizeof(QueueGraph *));
+                if (!g->children) FAIL("out of memory");
+                for (int32_t k = 0; k < arr->length; ++k) {
+                    void *elem = NULL;
+                    memcpy(&elem, storage->data + (size_t)k * sizeof(void *), sizeof elem);
+                    g->children[k] = encode_queue_graph(elem);
+                }
+            }
+            return g;
+        }
+#ifdef CSXX_TASKS
+        QueueGraph *g = calloc(1, sizeof *g);
+        if (!g) FAIL("out of memory");
+        g->kind = 3;
+        g->identity = obj->identity;
+        g->arr_len = arr->length;
+        g->arr_stride = arr->stride;
+        atomic_fetch_add_explicit(&((Array *)storage)->owners, 1, memory_order_relaxed);
+        g->shared_array = (Array *)storage;
+        return g;
+#else
+        size_t payload = (size_t)(uint32_t)arr->length * (size_t)(uint32_t)arr->stride;
+        QueueGraph *g = calloc(1, sizeof *g + payload);
+        if (!g) FAIL("out of memory");
+        g->kind = 3;
+        g->identity = obj->identity;
+        g->arr_len = arr->length;
+        g->arr_stride = arr->stride;
+        g->bytes = (int32_t)payload;
+        if (payload) memcpy(g->data, storage->data, payload);
+        return g;
+#endif
     }
     if (obj->kind != GC_INSTANCE) FAIL("unsupported queue graph payload");
     const Instance *inst = obj_ptr;
@@ -77,6 +133,32 @@ static QueueGraph *encode_queue_graph(const void *obj_ptr) {
 static void *decode_queue_graph(const QueueGraph *g) {
     if (!g) return NULL;
     if (g->kind == 1) return copy_text((const char *)g->data, g->bytes, g->units);
+    if (g->kind == 3) {
+#ifdef CSXX_TASKS
+        if (g->shared_array) {
+            Array *copy = allocate(sizeof(Array), GC_ARRAY);
+            copy->object.identity = g->identity;
+            copy->length = g->arr_len;
+            copy->stride = g->arr_stride;
+            copy->columns = g->arr_len;
+            copy->rank = 1;
+            atomic_fetch_add_explicit(&g->shared_array->owners, 1, memory_order_relaxed);
+            copy->storage = g->shared_array;
+            return copy;
+        }
+#endif
+        Array *copy = new_array(g->arr_len, g->arr_stride, g->layout, 0);
+        copy->object.identity = g->identity;
+        if (g->layout) {
+            for (int32_t k = 0; k < g->child_count; ++k) {
+                void *elem = decode_queue_graph(g->children[k]);
+                memcpy(copy->data + (size_t)k * sizeof(void *), &elem, sizeof elem);
+            }
+        } else if (g->bytes) {
+            memcpy(copy->data, g->data, (size_t)g->bytes);
+        }
+        return copy;
+    }
     Instance *inst = csxx_object(g->bytes ? g->bytes : 1, g->layout, g->class_tag);
     inst->object.identity = g->identity;
     if (g->bytes) memcpy(inst->data, g->data, (size_t)g->bytes);

@@ -169,7 +169,7 @@ fn stack_cost_is_in_bytes_and_rejected_shapes_never_lower() {
         ("ReadOnlySpan<int> x = new int[1]; x[0] = 4;", "CSXX2028"),
         ("Span<string> x = default;", "CSXX2028"),
         (
-            "Span<Item> x = default; struct Item { public int Id; }",
+            "Span<Item> x = default; ref struct Item { public int Id; }",
             "CSXX2028",
         ),
         (
@@ -181,7 +181,7 @@ fn stack_cost_is_in_bytes_and_rejected_shapes_never_lower() {
             "CSXX2028",
         ),
         (
-            "Console.WriteLine(1); static class Bad { public static Span<T> Leak<T>(Span<T> x) => x; }",
+            "Console.WriteLine(1); static class Bad { public static Span<T> Leak<T>(scoped Span<T> x) => x; }",
             "CSXX2028",
         ),
         (

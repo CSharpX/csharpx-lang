@@ -48,7 +48,22 @@ impl Checker<'_> {
         body: &ast::Expr,
         flags: &[String],
     ) -> Result<Expr> {
+        self.bind_pattern_as(loc, name, init, body, flags, None)
+    }
+
+    pub(super) fn bind_pattern_as(
+        &mut self,
+        loc: &Loc,
+        name: &str,
+        init: &ast::Expr,
+        body: &ast::Expr,
+        flags: &[String],
+        expected: Option<Type>,
+    ) -> Result<Expr> {
         let (slot, value) = self.bind_temp(loc, name, init)?;
+        let prev_subject = self
+            .switch_subject
+            .replace((name.to_owned(), slot, value.ty.clone()));
         let mut setup = store(slot, value);
         if !flags.is_empty() {
             let mut resets = Vec::with_capacity(flags.len());
@@ -58,7 +73,15 @@ impl Checker<'_> {
             }
             setup = then(setup, balanced(resets, then));
         }
-        Ok(then(setup, self.expr(body)?))
+        let body_res = match (&body.kind, expected) {
+            (A::Switch(arms, other), Some(target)) => {
+                self.switch_value_as(&body.loc, arms, other.as_deref(), Some(target))
+            }
+            (_, Some(target)) => self.value_as(body, target),
+            _ => self.expr(body),
+        };
+        self.switch_subject = prev_subject;
+        Ok(then(setup, body_res?))
     }
 
     pub(super) fn pattern_position(
@@ -224,10 +247,10 @@ impl Checker<'_> {
 
     // Unlike ??, a conditional can convert its selected array to a view.
     fn branch_type(&self, loc: &Loc, a: &Type, b: &Type) -> Result<Type> {
-        if a.view_of(b) || a.memory_of(b) {
+        if self.view_of(a, b) || a.memory_of(b) {
             return Ok(a.clone());
         }
-        if b.view_of(a) || b.memory_of(a) {
+        if self.view_of(b, a) || b.memory_of(a) {
             return Ok(b.clone());
         }
         self.result_type(loc, a, b)
@@ -264,7 +287,7 @@ impl Checker<'_> {
         &mut self,
         loc: &Loc,
         arms: &[(ast::Expr, ast::Expr)],
-        other: &ast::Expr,
+        other: Option<&ast::Expr>,
     ) -> Result<Expr> {
         self.switch_value_as(loc, arms, other, None)
     }
@@ -273,7 +296,7 @@ impl Checker<'_> {
         &mut self,
         loc: &Loc,
         arms: &[(ast::Expr, ast::Expr)],
-        other: &ast::Expr,
+        other: Option<&ast::Expr>,
         expected: Option<Type>,
     ) -> Result<Expr> {
         enum ArmVal<'e> {
@@ -293,10 +316,17 @@ impl Checker<'_> {
             self.scopes.pop();
             evaluated.push((g, v));
         }
-        let fallback_val = match &other.kind {
-            A::Throw(exc) => ArmVal::Throw(exc, other.loc.clone()),
-            A::TargetNew(..) | A::Default(None) => ArmVal::Deferred(other),
-            _ => ArmVal::Ready(self.expr(other)?),
+        if other.is_none() {
+            let hir_guards: Vec<&Expr> = evaluated.iter().map(|(g, _)| g).collect();
+            self.check_switch_exhaustiveness(loc, arms, &hir_guards)?;
+        }
+        let fallback_val = match other {
+            Some(other) => Some(match &other.kind {
+                A::Throw(exc) => ArmVal::Throw(exc, other.loc.clone()),
+                A::TargetNew(..) | A::Default(None) => ArmVal::Deferred(other),
+                _ => ArmVal::Ready(self.expr(other)?),
+            }),
+            None => None,
         };
         let ready_exprs: Vec<&Expr> = evaluated
             .iter()
@@ -305,7 +335,7 @@ impl Checker<'_> {
                 _ => None,
             })
             .chain(match &fallback_val {
-                ArmVal::Ready(e) => Some(e),
+                Some(ArmVal::Ready(e)) => Some(e),
                 _ => None,
             })
             .collect();
@@ -331,7 +361,13 @@ impl Checker<'_> {
                 ArmVal::Deferred(node) => self.value_as(node, ty.clone()),
             }
         };
-        let mut result = finish_arm(fallback_val)?;
+        let mut result = match fallback_val {
+            Some(fb) => finish_arm(fb)?,
+            None => Expr {
+                ty: ty.clone(),
+                kind: E::Builtin(crate::hir::Builtin::UnreachableValue, vec![]),
+            },
+        };
         for (guard, arm) in evaluated.into_iter().rev() {
             let yes = finish_arm(arm)?;
             result = Expr {
@@ -340,6 +376,694 @@ impl Checker<'_> {
             };
         }
         Ok(result)
+    }
+
+    fn check_switch_exhaustiveness(
+        &self,
+        loc: &Loc,
+        arms: &[(ast::Expr, ast::Expr)],
+        hir_guards: &[&Expr],
+    ) -> Result<()> {
+        let Some((ref subject_name, subject_slot, ref subject_ty)) = self.switch_subject else {
+            bail!(
+                "{loc}: error CSXX2036: non-exhaustive switch expression (add a discard arm '_ => ...')"
+            );
+        };
+        let is_subj = |e: &ast::Expr| matches!(&e.kind, A::Name(n) if n == subject_name);
+        let is_non_null_val =
+            |t: &Type| !t.reference() && self.nullable_inner(t).is_none() && *t != Null;
+
+        fn is_total_subpattern(e: &ast::Expr) -> bool {
+            match &e.kind {
+                A::Bool(true) | A::Capture(None, ..) => true,
+                A::Binary(op, a, b) if op == "&&" => {
+                    is_total_subpattern(a) && is_total_subpattern(b)
+                }
+                A::Binary(op, a, b) if op == "||" => {
+                    is_total_subpattern(a) || is_total_subpattern(b)
+                }
+                _ => false,
+            }
+        }
+
+        let is_total_on_subject = |guard: &ast::Expr| -> bool {
+            fn check(
+                e: &ast::Expr,
+                subject_name: &str,
+                subject_ty: &Type,
+                non_null_val: bool,
+            ) -> bool {
+                match &e.kind {
+                    A::Bool(true) => true,
+                    A::Capture(expected, _, _) => {
+                        expected.is_none() || expected.as_ref() == Some(subject_ty)
+                    }
+                    A::Present(expected, subj) if matches!(&subj.kind, A::Name(n) if n == subject_name) => {
+                        non_null_val
+                            && (expected.is_none() || expected.as_ref() == Some(subject_ty))
+                    }
+                    A::Property(path, inner, _) if non_null_val && path.len() == 1 => {
+                        let (_, access) = &path[0];
+                        let direct = match &access.kind {
+                            A::Member(b, _) | A::Position(b, ..) => {
+                                matches!(&b.kind, A::Name(n) if n == subject_name)
+                            }
+                            _ => false,
+                        };
+                        direct && is_total_subpattern(inner)
+                    }
+                    A::Binary(op, a, b) if op == "&&" => {
+                        check(a, subject_name, subject_ty, non_null_val)
+                            && check(b, subject_name, subject_ty, non_null_val)
+                    }
+                    A::Binary(op, a, b) if op == "||" => {
+                        check(a, subject_name, subject_ty, non_null_val)
+                            || check(b, subject_name, subject_ty, non_null_val)
+                    }
+                    _ => false,
+                }
+            }
+            check(guard, subject_name, subject_ty, is_non_null_val(subject_ty))
+        };
+
+        let unguarded: Vec<(&ast::Expr, &Expr)> = arms
+            .iter()
+            .zip(hir_guards.iter().copied())
+            .filter(|((g, _), _)| !matches!(g.qualifier, Some(ast::Qualifier::CaseGuard)))
+            .map(|((g, _), hg)| (g, hg))
+            .collect();
+
+        if unguarded.iter().any(|(g, _)| is_total_on_subject(g)) {
+            return Ok(());
+        }
+
+        fn is_trivial_capture_hir(e: &Expr) -> bool {
+            match &e.kind {
+                E::Const(1) => true,
+                E::Sequence(init, rest) => {
+                    matches!(init.kind, E::Assign { .. }) && is_trivial_capture_hir(rest)
+                }
+                E::Binary(op, a, b) if op == "&&" => {
+                    is_trivial_capture_hir(a) && is_trivial_capture_hir(b)
+                }
+                _ => false,
+            }
+        }
+
+        fn collect_hir_eq_consts(e: &Expr, slot: usize, out: &mut HashSet<i64>) {
+            match &e.kind {
+                E::Sequence(_, rest) => collect_hir_eq_consts(rest, slot, out),
+                E::Binary(op, a, b) if op == "||" => {
+                    collect_hir_eq_consts(a, slot, out);
+                    collect_hir_eq_consts(b, slot, out);
+                }
+                E::Binary(op, a, b) if op == "&&" => {
+                    if is_trivial_capture_hir(b) {
+                        collect_hir_eq_consts(a, slot, out);
+                    } else if is_trivial_capture_hir(a) {
+                        collect_hir_eq_consts(b, slot, out);
+                    }
+                }
+                E::Binary(op, a, b) if op == "==" => match (&a.kind, &b.kind) {
+                    (E::Load(s), E::Const(n)) | (E::Const(n), E::Load(s)) if *s == slot => {
+                        out.insert(*n);
+                    }
+                    _ => {}
+                },
+                E::Binary(op, a, b) if op == "!=" => match (&a.kind, &b.kind) {
+                    (E::Load(s), E::Const(n)) | (E::Const(n), E::Load(s))
+                        if *s == slot && (a.ty == Bool || b.ty == Bool) =>
+                    {
+                        out.insert(i64::from(*n == 0));
+                    }
+                    _ => {}
+                },
+                E::Unary(op, inner) if op == "!" => match &inner.kind {
+                    E::Load(s) if *s == slot => {
+                        out.insert(0);
+                    }
+                    E::Binary(bop, a, b) if bop == "==" => match (&a.kind, &b.kind) {
+                        (E::Load(s), E::Const(n)) | (E::Const(n), E::Load(s))
+                            if *s == slot && (a.ty == Bool || b.ty == Bool) =>
+                        {
+                            out.insert(i64::from(*n == 0));
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                },
+                E::Load(s) if *s == slot && e.ty == Bool => {
+                    out.insert(1);
+                }
+                _ => {}
+            }
+        }
+
+        fn flatten_ast_or<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+            if let A::Binary(op, a, b) = &e.kind
+                && op == "||"
+            {
+                flatten_ast_or(a, out);
+                flatten_ast_or(b, out);
+            } else {
+                out.push(e);
+            }
+        }
+
+        fn flatten_ast_and<'a>(e: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+            if let A::Binary(op, a, b) = &e.kind
+                && op == "&&"
+            {
+                flatten_ast_and(a, out);
+                flatten_ast_and(b, out);
+            } else {
+                out.push(e);
+            }
+        }
+
+        fn match_bool_pat(e: &ast::Expr) -> Option<bool> {
+            match &e.kind {
+                A::Pattern(op, _, lit) if op == "==" => match &lit.kind {
+                    A::Bool(v) => Some(*v),
+                    A::ScalarConstant(Type::Bool, n) => Some(*n != 0),
+                    _ => None,
+                },
+                A::Unary(op, inner) if op == "!" => match_bool_pat(inner).map(|v| !v),
+                _ => None,
+            }
+        }
+
+        fn match_enum_pat(e: &ast::Expr, edef: &ast::EnumType) -> Option<i64> {
+            let A::Pattern(op, _, lit) = &e.kind else {
+                return None;
+            };
+            if op != "==" {
+                return None;
+            }
+            match &lit.kind {
+                A::ScalarConstant(Type::Enum(d), val) if d.name == edef.name => Some(*val),
+                A::Member(_, mname) => edef
+                    .members
+                    .iter()
+                    .find(|(m, _)| m == mname)
+                    .map(|(_, v)| *v),
+                _ => None,
+            }
+        }
+
+        let fail_missing = |missing: &[String]| -> Result<()> {
+            bail!(
+                "{loc}: error CSXX2036: non-exhaustive switch expression on '{subject_ty}' (missing {}; add the remaining cases or a discard arm '_ => ...')",
+                missing.join(", ")
+            )
+        };
+
+        if *subject_ty == Bool {
+            let mut vals = HashSet::new();
+            for (_, hg) in &unguarded {
+                collect_hir_eq_consts(hg, subject_slot, &mut vals);
+            }
+            let mut missing = Vec::new();
+            if !vals.contains(&1) {
+                missing.push("true".to_owned());
+            }
+            if !vals.contains(&0) {
+                missing.push("false".to_owned());
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return fail_missing(&missing);
+        }
+
+        if let Type::Enum(def) = subject_ty
+            && !def.flags
+            && !def.members.is_empty()
+        {
+            let mut vals = HashSet::new();
+            for (_, hg) in &unguarded {
+                collect_hir_eq_consts(hg, subject_slot, &mut vals);
+            }
+            let missing: Vec<String> = def
+                .members
+                .iter()
+                .filter(|(_, v)| !vals.contains(v))
+                .map(|(m, _)| format!("{}.{m}", def.name))
+                .collect();
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return fail_missing(&missing);
+        }
+
+        if let Some(inner_ty) = self.expansion.option_inner(subject_ty) {
+            let mut has_some = false;
+            let mut has_none = false;
+            let mut some_bools = HashSet::new();
+            let mut some_enums = HashSet::new();
+            for (g, _) in &unguarded {
+                let mut disjuncts = Vec::new();
+                flatten_ast_or(g, &mut disjuncts);
+                for d in disjuncts {
+                    let mut conjuncts = Vec::new();
+                    flatten_ast_and(d, &mut conjuncts);
+                    let mut tag: Option<bool> = None; // Some(true) = Some, Some(false) = None
+                    let mut unconstrained_val = true;
+                    let mut sub_bool = None;
+                    let mut sub_enum = None;
+                    let mut valid = true;
+                    for c in conjuncts {
+                        match &c.kind {
+                            A::Bool(true) | A::Capture(..) => {}
+                            A::Present(expected, subj) if is_subj(subj) => {
+                                if expected.as_ref().is_some_and(|t| t != subject_ty) {
+                                    valid = false;
+                                }
+                            }
+                            A::Property(path, child, _) if path.len() == 1 => {
+                                let A::Member(base, prop) = &path[0].1.kind else {
+                                    valid = false;
+                                    continue;
+                                };
+                                if !is_subj(base) {
+                                    valid = false;
+                                    continue;
+                                }
+                                match prop.as_str() {
+                                    "IsSome" => match match_bool_pat(child) {
+                                        Some(v) if tag.is_none() || tag == Some(v) => tag = Some(v),
+                                        _ => valid = false,
+                                    },
+                                    "IsNone" => match match_bool_pat(child) {
+                                        Some(v) if tag.is_none() || tag == Some(!v) => {
+                                            tag = Some(!v);
+                                        }
+                                        _ => valid = false,
+                                    },
+                                    "Value" => {
+                                        let total_typed = matches!(
+                                            &child.kind,
+                                            A::Present(Some(t), _) if *t == inner_ty && is_non_null_val(&inner_ty)
+                                        );
+                                        if is_total_subpattern(child) || total_typed {
+                                            // Remains unconstrained.
+                                        } else if inner_ty == Bool
+                                            && let Some(bv) = match_bool_pat(child)
+                                        {
+                                            unconstrained_val = false;
+                                            sub_bool = Some(bv);
+                                        } else if let Type::Enum(edef) = &inner_ty
+                                            && !edef.flags
+                                            && let Some(ev) = match_enum_pat(child, edef)
+                                        {
+                                            unconstrained_val = false;
+                                            sub_enum = Some(ev);
+                                        } else {
+                                            unconstrained_val = false;
+                                        }
+                                    }
+                                    _ => valid = false,
+                                }
+                            }
+                            _ => valid = false,
+                        }
+                    }
+                    if !valid {
+                        continue;
+                    }
+                    match tag {
+                        Some(false) if unconstrained_val => has_none = true,
+                        Some(true) if unconstrained_val => has_some = true,
+                        Some(true) => {
+                            if let Some(bv) = sub_bool {
+                                some_bools.insert(bv);
+                            }
+                            if let Some(ev) = sub_enum {
+                                some_enums.insert(ev);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !has_some {
+                if inner_ty == Bool && some_bools.contains(&true) && some_bools.contains(&false) {
+                    has_some = true;
+                } else if let Type::Enum(edef) = &inner_ty
+                    && !edef.flags
+                    && !edef.members.is_empty()
+                    && edef.members.iter().all(|(_, v)| some_enums.contains(v))
+                {
+                    has_some = true;
+                }
+            }
+            let mut missing = Vec::new();
+            if !has_some {
+                missing.push("Option.Some".to_owned());
+            }
+            if !has_none {
+                missing.push("Option.None".to_owned());
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return fail_missing(&missing);
+        }
+
+        if let Some((ok_ty, err_ty)) = self.expansion.result_args(subject_ty) {
+            let mut has_ok = false;
+            let mut has_err = false;
+            let mut ok_enums = HashSet::new();
+            let mut err_enums = HashSet::new();
+            let mut ok_bools = HashSet::new();
+            let mut err_bools = HashSet::new();
+            for (g, _) in &unguarded {
+                let mut disjuncts = Vec::new();
+                flatten_ast_or(g, &mut disjuncts);
+                for d in disjuncts {
+                    let mut conjuncts = Vec::new();
+                    flatten_ast_and(d, &mut conjuncts);
+                    let mut tag: Option<bool> = None; // Some(true) = Ok, Some(false) = Error
+                    let mut unconstrained_ok = true;
+                    let mut unconstrained_err = true;
+                    let mut sub_ok_enum = None;
+                    let mut sub_err_enum = None;
+                    let mut sub_ok_bool = None;
+                    let mut sub_err_bool = None;
+                    let mut valid = true;
+                    for c in conjuncts {
+                        match &c.kind {
+                            A::Bool(true) | A::Capture(..) => {}
+                            A::Present(expected, subj) if is_subj(subj) => {
+                                if expected.as_ref().is_some_and(|t| t != subject_ty) {
+                                    valid = false;
+                                }
+                            }
+                            A::Property(path, child, _) if path.len() == 1 => {
+                                let A::Member(base, prop) = &path[0].1.kind else {
+                                    valid = false;
+                                    continue;
+                                };
+                                if !is_subj(base) {
+                                    valid = false;
+                                    continue;
+                                }
+                                match prop.as_str() {
+                                    "IsOk" => match match_bool_pat(child) {
+                                        Some(v) if tag.is_none() || tag == Some(v) => tag = Some(v),
+                                        _ => valid = false,
+                                    },
+                                    "IsError" => match match_bool_pat(child) {
+                                        Some(v) if tag.is_none() || tag == Some(!v) => {
+                                            tag = Some(!v);
+                                        }
+                                        _ => valid = false,
+                                    },
+                                    "Value" => {
+                                        let total_typed = matches!(
+                                            &child.kind,
+                                            A::Present(Some(t), _) if *t == ok_ty && is_non_null_val(&ok_ty)
+                                        );
+                                        if is_total_subpattern(child) || total_typed {
+                                        } else if ok_ty == Bool
+                                            && let Some(bv) = match_bool_pat(child)
+                                        {
+                                            unconstrained_ok = false;
+                                            sub_ok_bool = Some(bv);
+                                        } else if let Type::Enum(edef) = &ok_ty
+                                            && !edef.flags
+                                            && let Some(ev) = match_enum_pat(child, edef)
+                                        {
+                                            unconstrained_ok = false;
+                                            sub_ok_enum = Some(ev);
+                                        } else {
+                                            unconstrained_ok = false;
+                                        }
+                                    }
+                                    "Error" => {
+                                        let total_typed = matches!(
+                                            &child.kind,
+                                            A::Present(Some(t), _) if *t == err_ty && is_non_null_val(&err_ty)
+                                        );
+                                        if is_total_subpattern(child) || total_typed {
+                                        } else if err_ty == Bool
+                                            && let Some(bv) = match_bool_pat(child)
+                                        {
+                                            unconstrained_err = false;
+                                            sub_err_bool = Some(bv);
+                                        } else if let Type::Enum(edef) = &err_ty
+                                            && !edef.flags
+                                            && let Some(ev) = match_enum_pat(child, edef)
+                                        {
+                                            unconstrained_err = false;
+                                            sub_err_enum = Some(ev);
+                                        } else {
+                                            unconstrained_err = false;
+                                        }
+                                    }
+                                    _ => valid = false,
+                                }
+                            }
+                            _ => valid = false,
+                        }
+                    }
+                    if !valid {
+                        continue;
+                    }
+                    match tag {
+                        Some(true) if unconstrained_err => {
+                            if unconstrained_ok {
+                                has_ok = true;
+                            } else {
+                                if let Some(bv) = sub_ok_bool {
+                                    ok_bools.insert(bv);
+                                }
+                                if let Some(ev) = sub_ok_enum {
+                                    ok_enums.insert(ev);
+                                }
+                            }
+                        }
+                        Some(false) if unconstrained_ok => {
+                            if unconstrained_err {
+                                has_err = true;
+                            } else {
+                                if let Some(bv) = sub_err_bool {
+                                    err_bools.insert(bv);
+                                }
+                                if let Some(ev) = sub_err_enum {
+                                    err_enums.insert(ev);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !has_ok {
+                if ok_ty == Bool && ok_bools.contains(&true) && ok_bools.contains(&false) {
+                    has_ok = true;
+                } else if let Type::Enum(edef) = &ok_ty
+                    && !edef.flags
+                    && !edef.members.is_empty()
+                    && edef.members.iter().all(|(_, v)| ok_enums.contains(v))
+                {
+                    has_ok = true;
+                }
+            }
+            if !has_err {
+                if err_ty == Bool && err_bools.contains(&true) && err_bools.contains(&false) {
+                    has_err = true;
+                } else if let Type::Enum(edef) = &err_ty
+                    && !edef.flags
+                    && !edef.members.is_empty()
+                    && edef.members.iter().all(|(_, v)| err_enums.contains(v))
+                {
+                    has_err = true;
+                }
+            }
+            let mut missing = Vec::new();
+            if !has_ok {
+                missing.push("Result.Ok".to_owned());
+            }
+            if !has_err {
+                missing.push("Result.Error".to_owned());
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return fail_missing(&missing);
+        }
+
+        if let Some(inner_ty) = self.nullable_inner(subject_ty) {
+            let mut has_null = false;
+            let mut has_val = false;
+            let mut val_bools = HashSet::new();
+            let mut val_enums = HashSet::new();
+            for (g, _) in &unguarded {
+                let mut disjuncts = Vec::new();
+                flatten_ast_or(g, &mut disjuncts);
+                for d in disjuncts {
+                    let mut conjuncts = Vec::new();
+                    flatten_ast_and(d, &mut conjuncts);
+                    let mut present = false;
+                    let mut null_pat = false;
+                    let mut has_val_prop: Option<bool> = None;
+                    let mut constrained = false;
+                    let mut valid = true;
+                    for c in conjuncts {
+                        match &c.kind {
+                            A::Bool(true) | A::Capture(..) => {}
+                            A::Pattern(op, subj, lit)
+                                if op == "==" && is_subj(subj) && matches!(lit.kind, A::Null) =>
+                            {
+                                null_pat = true;
+                            }
+                            A::Unary(op, inner) if op == "!" => {
+                                if let A::Pattern(pop, subj, lit) = &inner.kind
+                                    && pop == "=="
+                                    && is_subj(subj)
+                                    && matches!(lit.kind, A::Null)
+                                {
+                                    present = true;
+                                } else {
+                                    valid = false;
+                                }
+                            }
+                            A::Present(expected, subj) if is_subj(subj) => {
+                                if expected.is_none() || expected.as_ref() == Some(&inner_ty) {
+                                    present = true;
+                                } else {
+                                    valid = false;
+                                }
+                            }
+                            A::Pattern(op, subj, lit) if op == "==" && is_subj(subj) => {
+                                constrained = true;
+                                if inner_ty == Bool
+                                    && let A::Bool(bv) = &lit.kind
+                                {
+                                    val_bools.insert(*bv);
+                                } else if let Type::Enum(edef) = &inner_ty
+                                    && !edef.flags
+                                    && let Some(ev) = match_enum_pat(c, edef)
+                                {
+                                    val_enums.insert(ev);
+                                }
+                            }
+                            A::Property(path, child, _) if path.len() == 1 => {
+                                if let A::Member(base, prop) = &path[0].1.kind
+                                    && is_subj(base)
+                                {
+                                    match prop.as_str() {
+                                        "HasValue" => has_val_prop = match_bool_pat(child),
+                                        "Value" if is_total_subpattern(child) => {}
+                                        _ => constrained = true,
+                                    }
+                                } else {
+                                    constrained = true;
+                                }
+                            }
+                            _ => valid = false,
+                        }
+                    }
+                    if !valid {
+                        continue;
+                    }
+                    if (null_pat || has_val_prop == Some(false)) && !constrained {
+                        has_null = true;
+                    }
+                    if (present || has_val_prop == Some(true)) && !constrained {
+                        has_val = true;
+                    }
+                }
+            }
+            if !has_val {
+                if inner_ty == Bool && val_bools.contains(&true) && val_bools.contains(&false) {
+                    has_val = true;
+                } else if let Type::Enum(edef) = &inner_ty
+                    && !edef.flags
+                    && !edef.members.is_empty()
+                    && edef.members.iter().all(|(_, v)| val_enums.contains(v))
+                {
+                    has_val = true;
+                }
+            }
+            let mut missing = Vec::new();
+            if !has_val {
+                missing.push(format!("{inner_ty}"));
+            }
+            if !has_null {
+                missing.push("null".to_owned());
+            }
+            if missing.is_empty() {
+                return Ok(());
+            }
+            return fail_missing(&missing);
+        }
+
+        if subject_ty.reference() {
+            let mut has_null = false;
+            let mut has_non_null = false;
+            for (g, _) in &unguarded {
+                let mut disjuncts = Vec::new();
+                flatten_ast_or(g, &mut disjuncts);
+                for d in disjuncts {
+                    let mut conjuncts = Vec::new();
+                    flatten_ast_and(d, &mut conjuncts);
+                    let mut null_pat = false;
+                    let mut present = false;
+                    let mut constrained = false;
+                    for c in conjuncts {
+                        match &c.kind {
+                            A::Bool(true) | A::Capture(..) => {}
+                            A::Pattern(op, subj, lit)
+                                if op == "==" && is_subj(subj) && matches!(lit.kind, A::Null) =>
+                            {
+                                null_pat = true;
+                            }
+                            A::Unary(op, inner)
+                                if op == "!"
+                                    && matches!(
+                                        &inner.kind,
+                                        A::Pattern(pop, subj, lit)
+                                            if pop == "==" && is_subj(subj) && matches!(lit.kind, A::Null)
+                                    ) =>
+                            {
+                                present = true;
+                            }
+                            A::Present(expected, subj)
+                                if is_subj(subj)
+                                    && (expected.is_none()
+                                        || expected.as_ref() == Some(subject_ty)) =>
+                            {
+                                present = true;
+                            }
+                            _ => constrained = true,
+                        }
+                    }
+                    if null_pat && !constrained {
+                        has_null = true;
+                    }
+                    if present && !constrained {
+                        has_non_null = true;
+                    }
+                }
+            }
+            if has_null && has_non_null {
+                return Ok(());
+            }
+            let mut missing = Vec::new();
+            if !has_non_null {
+                missing.push("non-null".to_owned());
+            }
+            if !has_null {
+                missing.push("null".to_owned());
+            }
+            return fail_missing(&missing);
+        }
+
+        bail!(
+            "{loc}: error CSXX2036: non-exhaustive switch expression on '{subject_ty}' (add a discard arm '_ => ...')"
+        )
     }
 
     pub(super) fn coalesce(&self, loc: &Loc, lhs: Expr, rhs: Expr) -> Result<Expr> {

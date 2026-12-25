@@ -40,6 +40,7 @@ struct Shape<'a> {
     name: &'a str,
     fields: Vec<(&'a str, &'a Type)>,
     getters: Vec<(&'a str, &'a Type)>,
+    object_init: bool,
 }
 
 fn split_array(ty: &Type) -> (&Type, bool) {
@@ -88,6 +89,33 @@ impl Contracts {
                 }
             }
         }
+        let mut opted_in_structs = HashSet::new();
+        for (_, j_ty) in files
+            .iter()
+            .flat_map(|f| &f.classes)
+            .flat_map(|c| &c.json_serializable)
+        {
+            let (inner, _) = split_array(j_ty);
+            if let Type::Struct(name) = inner {
+                opted_in_structs.insert(name.clone());
+            }
+        }
+        let mut changed = !opted_in_structs.is_empty();
+        while changed {
+            changed = false;
+            for s in files.iter().flat_map(|f| &f.structs) {
+                if opted_in_structs.contains(&s.name) {
+                    for (_, fty, _) in &s.fields {
+                        let (inner, _) = split_array(fty);
+                        if let Type::Struct(child) = inner
+                            && opted_in_structs.insert(child.clone())
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
         let mut shapes = Vec::new();
         for f in files.iter() {
             for c in f.classes.iter().filter(|c| c.record) {
@@ -102,20 +130,50 @@ impl Contracts {
                         .map(|f| (f.name.as_str(), &f.ty))
                         .collect(),
                     getters: getters.remove(&c.name).unwrap_or_default(),
+                    object_init: false,
                 });
             }
-            for s in f.structs.iter().filter(|s| s.record.is_some()) {
-                shapes.push(Shape {
-                    loc: &s.loc,
-                    name: &s.name,
-                    item: Type::Struct(s.name.clone()),
-                    fields: s
-                        .positional_fields()
-                        .iter()
-                        .map(|(_, ty, id)| (id.as_str(), ty))
-                        .collect(),
-                    getters: getters.remove(&s.name).unwrap_or_default(),
-                });
+            for s in &f.structs {
+                if s.record.is_some() {
+                    shapes.push(Shape {
+                        loc: &s.loc,
+                        name: &s.name,
+                        item: Type::Struct(s.name.clone()),
+                        fields: s
+                            .positional_fields()
+                            .iter()
+                            .map(|(_, ty, id)| (id.as_str(), ty))
+                            .collect(),
+                        getters: getters.remove(&s.name).unwrap_or_default(),
+                        object_init: false,
+                    });
+                } else if opted_in_structs.contains(&s.name)
+                    && !s.is_ref
+                    && s.inline_array.is_none()
+                    && s.fixed_buffer.is_none()
+                    && s.type_params.is_empty()
+                    && !s.name.starts_with("System.")
+                    && !s.name.starts_with('#')
+                    && !s.fields.is_empty()
+                    && (s.stored_fields.is_empty()
+                        || (s.stored_fields.len() == s.fields.len()
+                            && s.stored_fields.iter().all(|(acc, set)| {
+                                *acc == Access::Public && *set == crate::ast::Setter::Public
+                            })))
+                {
+                    shapes.push(Shape {
+                        loc: &s.loc,
+                        name: &s.name,
+                        item: Type::Struct(s.name.clone()),
+                        fields: s
+                            .fields
+                            .iter()
+                            .map(|(_, ty, id)| (id.as_str(), ty))
+                            .collect(),
+                        getters: getters.remove(&s.name).unwrap_or_default(),
+                        object_init: true,
+                    });
+                }
             }
         }
 
@@ -171,6 +229,7 @@ impl Contracts {
                     &shape.fields,
                     &shape.getters,
                     &suffix(shape.name),
+                    shape.object_init,
                 ));
             }
         }
@@ -204,6 +263,7 @@ fn adapters(
     fields: &[(&str, &Type)],
     getters: &[(&str, &Type)],
     suffix: &str,
+    object_init: bool,
 ) -> [Method; 10] {
     let reference = matches!(item, Type::Class(_));
     let array = Type::Array(Box::new(item.clone()));
@@ -254,6 +314,7 @@ fn adapters(
         param_in: vec![],
         is_params: false,
         body: stmt(S::Block(body)),
+        ..Default::default()
     };
     let mut parts = Vec::new();
     let mut arguments = Vec::new();
@@ -365,7 +426,17 @@ fn adapters(
         pairs,
         Box::new(stmt(S::Block(matches))),
     )));
-    read.push(ret(expr(E::NewInstance(item.clone(), arguments, vec![]))));
+    let construct_expr = if object_init {
+        let inits: Vec<(String, Expr)> = fields
+            .iter()
+            .zip(arguments)
+            .map(|(&(prop, _), val)| (prop.to_owned(), val))
+            .collect();
+        expr(E::NewInstance(item.clone(), vec![], inits))
+    } else {
+        expr(E::NewInstance(item.clone(), arguments, vec![]))
+    };
+    read.push(ret(construct_expr));
     // The scalar and array readers share a single JsonElement decoder.
     // Parse the input once, preserving the root's depth and size limits.
     let read_name = format!("#read{suffix}");

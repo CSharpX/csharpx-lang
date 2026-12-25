@@ -106,6 +106,14 @@ inside the loop are unsupported. Expansion stops after 32 frames or 8,192
 visits per root. Heap operations, floating point, exceptions, tasks, native
 calls, pointers and IO are outside this proof language.
 
+## Value structs, struct `[Invariant]`, `Span<T>` bounds, and `--bare-metal` proofs (`0.37+`)
+
+Starting in `0.37`, `csxx prove` and `csxx build --prove` extend Z3 bit-vector verification beyond scalar parameters to stack value types, borrowed spans, and bare-metal kernel code:
+
+- **Flattened value `struct`s & struct-level `[Invariant]`**: Verified methods and predicates can accept, construct, mutate, and return non-recursive value `struct`s (including `Option<T>` and `Result<T, TError>`) composed of supported scalar and nested `struct` fields. Annotating a `struct` declaration with `[Invariant(nameof(IsValid))]` (pointing to a static `bool IsValid(MyStruct s)` predicate) automatically adds entry assumptions on `MyStruct` parameters and proves invariant preservation on every `MyStruct` return path.
+- **Ackermannized `Span<T>` and `ReadOnlySpan<T>` verification**: Verified methods can accept `Span<T>` and `ReadOnlySpan<T>` parameters over scalar and value `struct` elements, query `.Length` / `.IsEmpty`, slice via `.Slice(start)` / `.Slice(start, length)`, and read or write `span[index]`. Z3 proves `0 <= index < Length` and `Slice` bounds safety across all valid inputs while tracking element updates accurately across overlapping slices of the same root buffer.
+- **Freestanding & bare-metal `Kernel` proofs**: Pass `--no-gc` or `--bare-metal` (`<RuntimeProfile>Kernel</RuntimeProfile>`) to `csxx prove` or `csxx build --prove` to verify zero-`libc` hardware routines before emitting bare-metal object code.
+
 ## What a passing check means
 
 | Invocation | Checked claim |

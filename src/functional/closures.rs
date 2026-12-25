@@ -281,6 +281,8 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: true,
+            in_iterator: false,
+            iterator_item: None,
             forwarding: forwarding && self.probe_budget == PROBE_BUDGET,
             overflow: self.overflow,
             probe_budget: self.probe_budget,

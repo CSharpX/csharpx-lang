@@ -66,9 +66,27 @@ impl Emitter {
         }
     }
 
+    fn custom_field_align(&self, e: &Expr) -> Option<usize> {
+        let mut cur = e;
+        let mut align: Option<usize> = None;
+        while let ExprKind::Field(base, idx) = &cur.kind {
+            if let Type::Struct(name) = &base.ty
+                && let Some(info) = self.custom_layouts.get(name)
+            {
+                let a = info.field_aligns[*idx];
+                align = Some(align.map_or(a, |prev| prev.min(a)));
+            }
+            cur = base;
+        }
+        align
+    }
+
     pub(super) fn load_at(&mut self, e: &Expr, address: &str) -> String {
         let t = ty(&e.ty);
         if !self.atomic_access(e) {
+            if let Some(align) = self.custom_field_align(e) {
+                return self.value(format_args!("load {t}, ptr {address}, align {align}"));
+            }
             return self.value(format_args!("load {t}, ptr {address}"));
         }
         if e.ty == Type::Bool {
@@ -86,6 +104,11 @@ impl Emitter {
     pub(super) fn store_at(&mut self, e: &Expr, value: &str, address: &str) {
         if self.atomic_access(e) {
             self.atomic_store(&e.ty, value, address);
+        } else if let Some(align) = self.custom_field_align(e) {
+            self.line(format_args!(
+                "store {} {value}, ptr {address}, align {align}",
+                ty(&e.ty)
+            ));
         } else {
             self.line(format_args!("store {} {value}, ptr {address}", ty(&e.ty)));
         }

@@ -41,6 +41,7 @@ fn method(loc: &Loc, name: &str, ret: Type, params: Vec<(Loc, Type, String)>, bo
             loc: loc.clone(),
             kind: body,
         },
+        ..Default::default()
     }
 }
 
@@ -409,6 +410,7 @@ pub(super) fn struct_table(
         interfaces: vec![],
         fields: vec![],
         methods,
+        ..Default::default()
     }
 }
 
@@ -445,6 +447,7 @@ pub(super) fn lower(
             is_const: false,
             const_value: None,
             setter: Setter::Init,
+            ..Default::default()
         });
     }
     let other = expr(&loc, E::Name("#other".into()));
@@ -531,5 +534,6 @@ pub(super) fn lower(
         interfaces: vec![],
         fields,
         methods,
+        ..Default::default()
     })
 }

@@ -18,8 +18,18 @@ mod library;
 mod numbers;
 mod objects;
 mod shared;
+mod simd;
 mod spans;
 mod tasks;
+
+pub(crate) fn has_custom_layout(s: &crate::ast::Struct) -> bool {
+    s.inline_array.is_some()
+        || s.layout.is_some_and(|l| {
+            l.kind == crate::ast::StructLayoutKind::Explicit
+                || l.pack.is_some_and(|p| p > 0)
+                || l.size.is_some_and(|sz| sz > 0)
+        })
+}
 
 fn reachable_freestanding(program: &Program) -> std::collections::HashSet<usize> {
     use crate::hir::Builtin;
@@ -30,13 +40,20 @@ fn reachable_freestanding(program: &Program) -> std::collections::HashSet<usize>
     {
         queue.push_back(entry);
     }
+    if let Some((panic_id, _)) = program.panic_handler
+        && seen.insert(panic_id)
+    {
+        queue.push_back(panic_id);
+    }
     for &cctor in &program.cctors {
         if seen.insert(cctor) {
             queue.push_back(cctor);
         }
     }
     for (id, f) in program.functions.iter().enumerate() {
-        if matches!(f.ffi, Some(crate::ast::FfiAttr::Export { .. })) && seen.insert(id) {
+        if (matches!(f.ffi, Some(crate::ast::FfiAttr::Export { .. })) || f.linker_section.is_some())
+            && seen.insert(id)
+        {
             queue.push_back(id);
         }
     }
@@ -152,6 +169,12 @@ fn reachable_freestanding(program: &Program) -> std::collections::HashSet<usize>
                     visit_stmt(fin, program, seen, queue);
                 }
             }
+            Stmt::TypeSwitch { receiver, cases } => {
+                visit_expr(receiver, program, seen, queue);
+                for (_, body) in cases {
+                    visit_stmt(body, program, seen, queue);
+                }
+            }
             _ => {}
         }
     }
@@ -168,7 +191,9 @@ fn lower(
     target: Option<crate::target::TargetSpec>,
 ) -> Emitter {
     let mut ir = Emitter {
-        freestanding: program.memory_profile == crate::ast::MemoryProfile::Freestanding,
+        debug_enabled: debug,
+        freestanding: program.memory_profile.is_no_gc(),
+        kernel: program.memory_profile == crate::ast::MemoryProfile::Kernel,
         target_spec: target,
         ..Default::default()
     };
@@ -290,12 +315,23 @@ fn lower(
             s.name.clone(),
             s.fields.iter().map(|(_, t, _)| t.clone()).collect(),
         );
+        if has_custom_layout(s) {
+            let computed = ffi::compute_struct_layout(s, &ir.structs_map, ir.target_arch);
+            ir.custom_layouts.insert(s.name.clone(), computed);
+        }
         if Type::span_layout(&s.name) {
             // All scalar views lower to %csxx.span. Their different
             // write permissions are enforced before code generation.
             spans::validate_layout(s);
+        } else if crate::stdlib::is_simd_vector(&s.name) {
+            // SIMD vectors lower directly to first-class LLVM `<N x T>` types.
         } else {
-            writeln!(ir.globals, "{}", struct_declaration(s)).unwrap();
+            writeln!(
+                ir.globals,
+                "{}",
+                struct_declaration_with_map(s, &ir.structs_map, ir.target_arch)
+            )
+            .unwrap();
         }
     }
     for &cctor in &program.cctors {
@@ -306,12 +342,23 @@ fn lower(
         .unwrap();
     }
     for (id, item) in program.statics.iter().enumerate() {
-        writeln!(
-            ir.globals,
-            "@csxx.static.{id} = internal global {} zeroinitializer, align 16",
-            ty(&item.ty)
-        )
-        .unwrap();
+        if let Some(sec) = &item.linker_section {
+            ir.used_symbols.push(format!("@csxx.static.{id}"));
+            writeln!(
+                ir.globals,
+                "@csxx.static.{id} = global {} zeroinitializer, section \"{}\", align 16",
+                ty(&item.ty),
+                escape(sec.as_bytes())
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                ir.globals,
+                "@csxx.static.{id} = internal global {} zeroinitializer, align 16",
+                ty(&item.ty)
+            )
+            .unwrap();
+        }
     }
     ir.register_ffi(program);
     for (id, f) in program.functions.iter().enumerate() {
@@ -332,7 +379,8 @@ fn lower(
                 .push_str("declare i64 @csxx_read_u64le(ptr nocapture readonly, ptr nocapture readonly) readonly nounwind willreturn\n");
         }
     }
-    let reachable_fs = ir.freestanding.then(|| reachable_freestanding(program));
+    let reachable_fs =
+        (ir.freestanding && program.entry.is_some()).then(|| reachable_freestanding(program));
     for (id, f) in program.functions.iter().enumerate() {
         if let Some(ref keep) = reachable_fs
             && !keep.contains(&id)
@@ -348,6 +396,31 @@ fn lower(
         }
     }
     ir.emit_ffi_exports(program);
+    if let Some((panic_id, takes_span)) = program.panic_handler {
+        if takes_span {
+            writeln!(
+                ir.code,
+                "\ndefine void @csxx_user_panic_handler(ptr %msg, i32 %len) nounwind {{\nentry:\n  %bits = ptrtoint ptr %msg to i64\n  %s0 = insertvalue %csxx.span zeroinitializer, i32 %len, 2\n  %s1 = insertvalue %csxx.span %s0, i64 %bits, 3\n  call void @csxx.{panic_id}(%csxx.span %s1)\n  ret void\n}}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                ir.code,
+                "\ndefine void @csxx_user_panic_handler(ptr %msg, i32 %len) nounwind {{\nentry:\n  call void @csxx.{panic_id}()\n  ret void\n}}"
+            )
+            .unwrap();
+        }
+    }
+    if !ir.used_symbols.is_empty() {
+        let items: Vec<String> = ir.used_symbols.iter().map(|s| format!("ptr {s}")).collect();
+        writeln!(
+            ir.globals,
+            "@llvm.used = appending global [{} x ptr] [{}], section \"llvm.metadata\"",
+            items.len(),
+            items.join(", ")
+        )
+        .unwrap();
+    }
     ir
 }
 
@@ -361,6 +434,7 @@ pub fn emit_functions(program: &Program) -> String {
 // Clang still lowers and optimizes the same CSharpX function bodies.
 pub fn emit_exit(program: &Program, entry: usize) -> String {
     let ir = lower(program, false, false, None);
+    let prof_meta = ir.cold_prof_metadata();
     format!(
         r#"target triple = "x86_64-unknown-linux-gnu"
 {}
@@ -371,10 +445,143 @@ entry:
   call void asm sideeffect "syscall", "{{rax}},{{rdi}},~{{rcx}},~{{r11}},~{{memory}}"(i64 231, i32 %answer)
   unreachable
 }}
-"#,
+{prof_meta}"#,
         library::DECLARATIONS,
         ir.globals,
         ir.code
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FuzzParamKind {
+    SpanByte,
+    ByteArray,
+}
+
+pub fn emit_library_for_target(
+    program: &Program,
+    debug: bool,
+    target: Option<crate::target::TargetSpec>,
+) -> String {
+    let mut ir = lower(program, debug, true, target);
+    ir.emit_workers(program);
+    let is_wasm = target.is_some_and(|t| t.is_wasm());
+    let windows_codeview = target.map_or(cfg!(windows), |t| t.is_windows());
+    let mut target_header = String::new();
+    if let Some(spec) = target {
+        if spec.is_wasm() {
+            writeln!(
+                target_header,
+                "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\""
+            )
+            .unwrap();
+        }
+        writeln!(target_header, "target triple = \"{}\"", spec.llvm_triple()).unwrap();
+    }
+    let raw_decls = if ir.kernel {
+        library::KERNEL_DECLARATIONS
+    } else if ir.freestanding {
+        library::FREESTANDING_DECLARATIONS
+    } else {
+        library::DECLARATIONS
+    };
+    let declarations = if is_wasm {
+        std::borrow::Cow::Owned(raw_decls.replace("thread_local ", ""))
+    } else {
+        std::borrow::Cow::Borrowed(raw_decls)
+    };
+    let prof_meta = ir.cold_prof_metadata();
+    format!(
+        "; CSharpX\nsource_filename = \"CSharpX\"\n{target_header}\n{declarations}\n{}{}\n{}{prof_meta}",
+        ir.globals,
+        ir.code,
+        ir.debug.finish(windows_codeview)
+    )
+}
+
+pub fn emit_fuzz_for_target(
+    program: &Program,
+    target_fn_id: usize,
+    param_kind: FuzzParamKind,
+    target: Option<crate::target::TargetSpec>,
+) -> String {
+    let mut ir = lower(program, false, true, target);
+    ir.emit_workers(program);
+    let mut faults = ir.fault_setup();
+    faults.push_str(&ir.class_setup(program));
+    let mut target_header = String::new();
+    if let Some(spec) = target {
+        writeln!(target_header, "target triple = \"{}\"", spec.llvm_triple()).unwrap();
+    }
+    let raw_decls = if ir.kernel {
+        library::KERNEL_DECLARATIONS
+    } else if ir.freestanding {
+        library::FREESTANDING_DECLARATIONS
+    } else {
+        library::DECLARATIONS
+    };
+    let f = &program.functions[target_fn_id];
+    let mut call_args = Vec::new();
+    let prep = match param_kind {
+        FuzzParamKind::SpanByte => {
+            call_args.push("%csxx.span %s1".to_owned());
+            "  %bits = ptrtoint ptr %data to i64\n  %s0 = insertvalue %csxx.span zeroinitializer, i32 %len, 2\n  %s1 = insertvalue %csxx.span %s0, i64 %bits, 3"
+        }
+        FuzzParamKind::ByteArray => {
+            call_args.push("ptr %arr".to_owned());
+            "  %arr = call ptr @csxx_fuzz_make_byte_array(ptr %data, i32 %len)"
+        }
+    };
+    if ir.gc.polls(target_fn_id) {
+        call_args.push("ptr null".to_owned());
+    }
+    let joined_args = call_args.join(", ");
+    let (invoke, ret_val) = match f.ret {
+        Type::Void => (
+            format!("  call void @csxx.{target_fn_id}({joined_args})"),
+            "0",
+        ),
+        Type::Int => (
+            format!("  %fres = call i32 @csxx.{target_fn_id}({joined_args})"),
+            "%fres",
+        ),
+        _ => unreachable!("validated fuzz target return type"),
+    };
+    let check_exc = if !ir.freestanding && ir.gc.throws(target_fn_id) {
+        "\n  %err = load ptr, ptr @csxx_pending\n  %has_err = icmp ne ptr %err, null\n  br i1 %has_err, label %unhandled, label %after_exc\nunhandled:\n  call void @csxx_unhandled(ptr %err)\n  unreachable\nafter_exc:"
+    } else {
+        ""
+    };
+    let gc_sweep = if !ir.freestanding {
+        "\n  %due = load i32, ptr @csxx_gc_due\n  %need_gc = icmp ne i32 %due, 0\n  br i1 %need_gc, label %do_gc, label %done\ndo_gc:\n  call void @csxx_gc_collect(ptr null)\n  br label %done\ndone:"
+    } else {
+        ""
+    };
+    let extra_decl = if matches!(param_kind, FuzzParamKind::ByteArray) {
+        "declare ptr @csxx_fuzz_make_byte_array(ptr, i32)\n"
+    } else {
+        ""
+    };
+    let prof_meta = ir.cold_prof_metadata();
+    format!(
+        r#"; CSharpX Fuzz Harness
+source_filename = "CSharpX"
+{target_header}
+{raw_decls}
+{extra_decl}{}{}
+define void @csxx_fuzz_setup() {{
+entry:{faults}
+  ret void
+}}
+
+define i32 @csxx_fuzz_one_input(ptr %data, i32 %len) {{
+entry:
+{prep}
+{invoke}{check_exc}{gc_sweep}
+  ret i32 {ret_val}
+}}
+{prof_meta}"#,
+        ir.globals, ir.code
     )
 }
 
@@ -430,6 +637,8 @@ done:"
         ""
     };
     let is_wasm = target.is_some_and(|t| t.is_wasm());
+    let is_bare_metal = target.is_some_and(|t| t.is_bare_metal());
+    let is_uefi = target.is_some_and(|t| t.is_uefi());
     let windows_codeview = target.map_or(cfg!(windows), |t| t.is_windows());
     let mut target_header = String::new();
     if let Some(spec) = target {
@@ -440,9 +649,11 @@ done:"
             )
             .unwrap();
         }
-        writeln!(target_header, "target triple = \"{}\"", spec.triple).unwrap();
+        writeln!(target_header, "target triple = \"{}\"", spec.llvm_triple()).unwrap();
     }
-    let raw_decls = if ir.freestanding {
+    let raw_decls = if ir.kernel {
+        library::KERNEL_DECLARATIONS
+    } else if ir.freestanding {
         library::FREESTANDING_DECLARATIONS
     } else {
         library::DECLARATIONS
@@ -452,6 +663,54 @@ done:"
     } else {
         std::borrow::Cow::Borrowed(raw_decls)
     };
+    let prof_meta = ir.cold_prof_metadata();
+    if is_uefi {
+        let status64 = if f.ret == Type::Int {
+            "\n  %efi_status = sext i32 %result to i64"
+        } else {
+            ""
+        };
+        let efi_ret = if f.ret == Type::Int {
+            "%efi_status"
+        } else {
+            "0"
+        };
+        return format!(
+            r#"; CSharpX
+source_filename = "CSharpX"
+{target_header}
+{declarations}
+{}{}
+define i64 @efi_main(ptr %image_handle, ptr %system_table) {{
+entry:{faults}
+  {main}{status64}
+  ret i64 {efi_ret}
+}}
+{}{prof_meta}"#,
+            ir.globals,
+            ir.code,
+            ir.debug.finish(windows_codeview)
+        );
+    }
+    if is_bare_metal {
+        return format!(
+            r#"; CSharpX
+source_filename = "CSharpX"
+{target_header}
+{declarations}
+{}{}
+define void @_start() noreturn nounwind {{
+entry:{faults}
+  {main}
+  call void @csxx_kernel_halt()
+  unreachable
+}}
+{}{prof_meta}"#,
+            ir.globals,
+            ir.code,
+            ir.debug.finish(windows_codeview)
+        );
+    }
     let main_attr = if is_wasm {
         " \"wasm-export-name\"=\"main\""
     } else {
@@ -473,7 +732,7 @@ entry:{faults}{args_setup}
   {main}{check}
   ret i32 {status}
 }}
-{}"#,
+{}{prof_meta}"#,
         ir.globals,
         ir.code,
         ir.debug.finish(windows_codeview)
@@ -481,19 +740,52 @@ entry:{faults}{args_setup}
 }
 
 // The standalone C ABI probe must use exactly the same LLVM record type.
+#[allow(dead_code)]
 pub(super) fn struct_declaration(s: &crate::ast::Struct) -> String {
+    let mut map = HashMap::new();
+    map.insert(s.name.clone(), s.clone());
+    struct_declaration_with_map(s, &map, ffi::TargetArch::host())
+}
+
+pub(crate) fn struct_declaration_with_map(
+    s: &crate::ast::Struct,
+    structs_map: &HashMap<String, crate::ast::Struct>,
+    arch: ffi::TargetArch,
+) -> String {
+    let ir_name = ty(&Type::Struct(s.name.clone()));
+    if let Some(count) = s.inline_array {
+        let elem_ir = ty(&s.fields[0].1);
+        return format!("{ir_name} = type {{ [{} x {elem_ir}] }}", count.max(1));
+    }
+    if has_custom_layout(s) {
+        let info = ffi::compute_struct_layout(s, structs_map, arch);
+        let (word_ty, word_bytes, packed) = match info.align {
+            32.. if info.size.is_multiple_of(32) => ("<4 x i64>", 32, false),
+            16.. if info.size.is_multiple_of(16) => ("<2 x i64>", 16, false),
+            8 if info.size.is_multiple_of(8) => ("i64", 8, false),
+            4 if info.size.is_multiple_of(4) => ("i32", 4, false),
+            2 if info.size.is_multiple_of(2) => ("i16", 2, false),
+            1 => ("i8", 1, true),
+            _ => ("i8", 1, true),
+        };
+        let words = (info.size / word_bytes).max(1);
+        return if packed {
+            format!("{ir_name} = type <{{ [{words} x {word_ty}] }}>")
+        } else {
+            format!("{ir_name} = type {{ [{words} x {word_ty}] }}")
+        };
+    }
     let mut fields = s.fields.iter().map(|(_, t, _)| ty(t)).collect::<Vec<_>>();
     if fields.is_empty() {
         fields.push("i8".to_owned());
     }
-    format!(
-        "{} = type {{ {} }}",
-        ty(&Type::Struct(s.name.clone())),
-        fields.join(", ")
-    )
+    format!("{ir_name} = type {{ {} }}", fields.join(", "))
 }
 
 pub(super) fn ty(t: &Type) -> String {
+    if let Some((_, lane_ty, lanes)) = crate::sema::simd::parse_simd_vector(t) {
+        return format!("<{lanes} x {}>", ty(&lane_ty));
+    }
     match t {
         Type::Void => "void",
         Type::Bool => "i1",
@@ -560,7 +852,10 @@ impl Display for Label {
 #[derive(Default)]
 struct Emitter {
     bounds: crate::hir::bounds::Facts,
+    debug_enabled: bool,
+    has_cold_prof: bool,
     freestanding: bool,
+    kernel: bool,
     local_vectors: bool,
     task_layout: bool,
     has_pool: bool,
@@ -593,6 +888,9 @@ struct Emitter {
     target_spec: Option<crate::target::TargetSpec>,
     com_calls: Vec<crate::hir::ComCallSpec>,
     structs_map: HashMap<String, crate::ast::Struct>,
+    custom_layouts: HashMap<String, ffi::ComputedStructLayout>,
+    simd_decls: std::collections::HashSet<String>,
+    used_symbols: Vec<String>,
     guid_globals: HashMap<[u8; 16], String>,
     ffi_imports: HashMap<usize, ffi::FfiImport>,
     ffi_exports: HashMap<usize, ffi::FfiExport>,
@@ -675,9 +973,27 @@ impl Emitter {
         } else {
             ""
         };
+        let nounwind_attr = if !debug && !self.gc.throws(id) && !self.gc.suspends(id) {
+            " nounwind"
+        } else {
+            ""
+        };
+        let section_attr = if let Some(sec) = &function.linker_section {
+            if function.ffi.is_none() {
+                self.used_symbols.push(format!("@csxx.{id}"));
+            }
+            format!(" section \"{}\"", escape(sec.as_bytes()))
+        } else {
+            String::new()
+        };
+        let fn_linkage = if function.linker_section.is_some() && function.ffi.is_none() {
+            ""
+        } else {
+            "internal "
+        };
         writeln!(
             self.code,
-            "\ndefine internal {} @csxx.{id}({}){attr}{metadata} {{",
+            "\ndefine {fn_linkage}{} @csxx.{id}({}){attr}{nounwind_attr}{section_attr}{metadata} {{",
             ty(&function.ret),
             params.join(", ")
         )
@@ -825,6 +1141,25 @@ impl Emitter {
         self.end(format_args!("br i1 {cond}, label %{yes}, label %{no}"));
     }
 
+    pub(super) fn branch_cold_yes(&mut self, cond: &str, cold_yes: Label, hot_no: Label) {
+        if !self.debug_enabled {
+            self.has_cold_prof = true;
+            self.end(format_args!(
+                "br i1 {cond}, label %{cold_yes}, label %{hot_no}, !prof !0"
+            ));
+        } else {
+            self.branch(cond, cold_yes, hot_no);
+        }
+    }
+
+    fn cold_prof_metadata(&self) -> &'static str {
+        if self.has_cold_prof {
+            "\n!0 = !{!\"branch_weights\", i32 1, i32 2000}\n"
+        } else {
+            ""
+        }
+    }
+
     fn stmt(&mut self, stmt: &Stmt) {
         match stmt {
             Stmt::Try {
@@ -913,6 +1248,48 @@ impl Emitter {
             }
             Stmt::Return(e) => self.return_value(e.as_ref()),
             Stmt::Unreachable => self.fail("CSharpX runtime error: invalid interface dispatch\n"),
+            Stmt::TypeSwitch { receiver, cases } => {
+                let obj = self.full_expr(receiver);
+                self.check_receiver(&obj);
+                let miss = self.label("typeswitch.miss");
+                let mut valid_cases: Vec<(usize, &Stmt)> = Vec::with_capacity(cases.len());
+                for (class, body) in cases {
+                    if let Some(&id) = self.class_tags.get(class.as_str()) {
+                        valid_cases.push((id, body));
+                    }
+                }
+                if valid_cases.is_empty() {
+                    self.jump(miss);
+                    self.start(miss);
+                    self.fail("CSharpX runtime error: invalid interface dispatch\n");
+                } else {
+                    let tag64 = self.instance_tag(&obj);
+                    let tag = self.value(format_args!("trunc i64 {tag64} to i32"));
+                    let join = self.label("typeswitch.end");
+                    let mut targets = Vec::with_capacity(valid_cases.len());
+                    let mut table = String::new();
+                    for &(id, _) in &valid_cases {
+                        let lbl = self.label("typeswitch.case");
+                        write!(table, " i32 {id}, label %{lbl}").unwrap();
+                        targets.push(lbl);
+                    }
+                    self.end(format_args!("switch i32 {tag}, label %{miss} [{table} ]"));
+                    let mut any_falls_through = false;
+                    for (lbl, (_, body)) in targets.into_iter().zip(valid_cases) {
+                        self.start(lbl);
+                        self.stmt(body);
+                        if self.open.is_some() {
+                            any_falls_through = true;
+                            self.jump(join);
+                        }
+                    }
+                    self.start(miss);
+                    self.fail("CSharpX runtime error: invalid interface dispatch\n");
+                    if any_falls_through {
+                        self.start(join);
+                    }
+                }
+            }
             Stmt::Break | Stmt::Continue => {
                 let (exit, next, depth) = *self.loops.last().unwrap();
                 self.transfer(
@@ -984,6 +1361,15 @@ impl Emitter {
                 self.expr(init);
                 self.expr(value)
             }
+            ExprKind::Choice(test, yes, Some(no))
+                if matches!(
+                    no.kind,
+                    ExprKind::Builtin(crate::hir::Builtin::UnreachableValue, _)
+                ) =>
+            {
+                let _ = self.expr(test);
+                self.expr(yes)
+            }
             ExprKind::Choice(test, yes, no) => {
                 let flag = self.expr(test);
                 self.select_branch(
@@ -1034,10 +1420,70 @@ impl Emitter {
                 self.load_at(expr, &address)
             }
             ExprKind::Field(base, field) => {
+                if let Type::Struct(name) = &base.ty
+                    && self.custom_layouts.contains_key(name)
+                {
+                    if Self::is_addressable_expr(base) {
+                        let address = self.address(expr);
+                        return self.load_at(expr, &address);
+                    }
+                    let obj = self.expr(base);
+                    let info = self.custom_layouts[name].clone();
+                    let base_ir = ty(&base.ty);
+                    let slot = self.entry_alloca(&base_ir, info.align);
+                    self.line(format_args!(
+                        "store {base_ir} {obj}, ptr {slot}, align {}",
+                        info.align
+                    ));
+                    let off = info.field_offsets[*field];
+                    let al = info.field_aligns[*field];
+                    let faddr = if off == 0 {
+                        slot
+                    } else {
+                        self.value(format_args!("getelementptr i8, ptr {slot}, i64 {off}"))
+                    };
+                    return self.value(format_args!("load {t}, ptr {faddr}, align {al}"));
+                }
                 let obj = self.expr(base);
                 self.value(format_args!("extractvalue {} {obj}, {field}", ty(&base.ty)))
             }
             ExprKind::Struct(base, fields) => {
+                if let Type::Struct(name) = &expr.ty
+                    && self.custom_layouts.contains_key(name)
+                {
+                    let info = self.custom_layouts[name].clone();
+                    let slot = self.entry_alloca(&t, info.align);
+                    match base {
+                        Some(value) => {
+                            let snap = self.expr(value);
+                            self.line(format_args!(
+                                "store {t} {snap}, ptr {slot}, align {}",
+                                info.align
+                            ));
+                        }
+                        None => {
+                            self.line(format_args!(
+                                "store {t} zeroinitializer, ptr {slot}, align {}",
+                                info.align
+                            ));
+                        }
+                    }
+                    for (index, e) in fields {
+                        let v = self.expr(e);
+                        let off = info.field_offsets[*index];
+                        let al = info.field_aligns[*index];
+                        let faddr = if off == 0 {
+                            slot.clone()
+                        } else {
+                            self.value(format_args!("getelementptr i8, ptr {slot}, i64 {off}"))
+                        };
+                        self.line(format_args!(
+                            "store {} {v}, ptr {faddr}, align {al}",
+                            ty(&e.ty)
+                        ));
+                    }
+                    return self.value(format_args!("load {t}, ptr {slot}, align {}", info.align));
+                }
                 // Capture the whole value before evaluating the first update.
                 // self.expr also roots nested references through later calls.
                 let mut object = match base {
@@ -1188,8 +1634,9 @@ impl Emitter {
                 }
                 if op.is_none()
                     && let ExprKind::Index(array, index) = &target.kind
-                    // A span indexer acquires the checked address before the RHS.
+                    // A span or inline-array indexer acquires the checked address directly.
                     && !array.ty.span_view()
+                    && self.inline_array_count(&array.ty).is_none()
                 {
                     let base = self.expr(array);
                     let ix = self.expr(index);
@@ -1333,6 +1780,28 @@ impl Emitter {
         address
     }
 
+    fn is_addressable_expr(target: &Expr) -> bool {
+        match &target.kind {
+            ExprKind::Load(_)
+            | ExprKind::Static(_)
+            | ExprKind::Deref(_)
+            | ExprKind::ObjectField(..)
+            | ExprKind::Cell(..) => true,
+            ExprKind::Field(obj, _) => Self::is_addressable_expr(obj),
+            ExprKind::Index(arr, _) => {
+                arr.ty.reference() || arr.ty.span_view() || Self::is_addressable_expr(arr)
+            }
+            _ => false,
+        }
+    }
+
+    fn inline_array_count(&self, t: &Type) -> Option<u32> {
+        let Type::Struct(name) = t else {
+            return None;
+        };
+        self.structs_map.get(name)?.inline_array
+    }
+
     fn address(&mut self, target: &Expr) -> String {
         match &target.kind {
             ExprKind::Load(i) => format!("%slot{i}"),
@@ -1372,6 +1841,37 @@ impl Emitter {
                 self.cell_slot(&base, &r, &c, &target.ty)
             }
             ExprKind::Index(array, index) => {
+                if let Some(count) = self.inline_array_count(&array.ty) {
+                    let base_ptr = if Self::is_addressable_expr(array) {
+                        self.address(array)
+                    } else {
+                        let val = self.expr(array);
+                        let arr_ir = ty(&array.ty);
+                        let align = if let Type::Struct(name) = &array.ty
+                            && let Some(info) = self.custom_layouts.get(name)
+                        {
+                            info.align
+                        } else {
+                            8
+                        };
+                        let slot = self.entry_alloca(&arr_ir, align);
+                        self.line(format_args!(
+                            "store {arr_ir} {val}, ptr {slot}, align {align}"
+                        ));
+                        slot
+                    };
+                    let ix = self.expr(index);
+                    let bad = self.value(format_args!("icmp uge i32 {ix}, {count}"));
+                    self.fault_if(
+                        &bad,
+                        "System.IndexOutOfRangeException",
+                        "inline array index out of bounds",
+                    );
+                    let elem_ir = ty(&target.ty);
+                    return self.value(format_args!(
+                        "getelementptr {elem_ir}, ptr {base_ptr}, i32 {ix}"
+                    ));
+                }
                 let base = self.expr(array);
                 let ix = self.expr(index);
                 if array.ty.span_view() {

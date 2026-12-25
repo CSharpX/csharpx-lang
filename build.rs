@@ -16,6 +16,7 @@ fn hash(path: &Path, state: &mut Sha256) {
             }
         }
     } else {
+        println!("cargo:rerun-if-changed={}", path.display());
         state.update(path.as_os_str().as_encoded_bytes());
         state.update([0]);
         state.update(Sha256::digest(fs::read(path).unwrap()));

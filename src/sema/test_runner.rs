@@ -62,6 +62,7 @@ pub(super) fn harness(defs: &[Definition], root_files: &[PathBuf]) -> Result<Fun
         source: None,
         external: None,
         ffi: None,
+        linker_section: None,
         separate_frame: false,
         ret: Int,
         param_count: 0,

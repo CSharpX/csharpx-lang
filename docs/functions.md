@@ -251,11 +251,10 @@ individual `ascending` or `descending` directions.
 * A list source is copied when its cursor opens. Later enumerations see later
   mutations. An active cursor does not perform .NET list version checks.
   Vectors are read directly.
-* `IEnumerable<out T>` and `IEnumerator<out T>` support reference covariance.
-  The cursor exposes `Current()` as a method. `IGrouping<K, T>`,
+* `IEnumerable<out T>` and `IEnumerator<out T>` support reference covariance, and iterator methods returning `IEnumerable<T>` or `IEnumerator<T>` support lazy `yield return` and `yield break` sequences (for async streams, use `async IAsyncEnumerable<T>` and `await foreach`; see [native tasks](tasks.md)).
+  The LINQ cursor exposes `Current()` as a method. `IGrouping<K, T>`,
   `IOrderedEnumerable<T>` and `ILookup<K, T>` are concrete native classes.
-  There is no disposal protocol, `yield return`, `IQueryable`, async stream
-  or expression-tree provider.
+  `IQueryable` and expression-tree providers remain outside the subset.
 * Ordering accepts signed numbers, enums, booleans and strings. String
   comparison uses ordinal UTF-16 code units. NaNs precede numbers when
   sorting in ascending order. Equality and hashing use native dictionary

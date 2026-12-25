@@ -1,8 +1,8 @@
 # Asynchronous HTTP
 
-`HttpClient.GetAsync(url)`, `PostAsync(url, content)`, `PutAsync(url, content)`,
+`HttpClient.GetAsync(url)`, `GetBytesAsync(url)`, `PostAsync(url, content)`, `PostBytesAsync(url, binaryContent)`, `PutAsync(url, content)`, `PutBytesAsync(url, binaryContent)`,
 `DeleteAsync(url)` and `SendAsync(request)`
-return `Task<HttpResponseMessage>`. Each also accepts a trailing
+return `Task<HttpResponseMessage>` (or `Task<byte[]>` for `GetBytesAsync`). Each also accepts a trailing
 `CancellationToken`. Start several requests before awaiting them to let
 them overlap. This example starts two GETs and cancels the second if it
 is still pending when the first finishes.
@@ -75,6 +75,12 @@ The Windows backend targets native WinHTTP. In a macOS test using Wine
 headers despite asynchronous mode. The blocked-server cancellation tests
 failed under that emulator. Run them on Windows to check native behavior.
 
+## Large payloads (>8 MiB) and binary transfers
+
+- **Configurable response buffer limit (`MaxResponseContentBufferSize`)**: `client.MaxResponseContentBufferSize` defaults to `8,388,608` bytes (8 MiB) and can be raised up to `int.MaxValue` (`2,147,483,647` bytes, ~2 GiB) to receive large JSON documents, archives, or model artifacts without hitting a fixed ceiling.
+- **Binary request bodies (`ByteArrayContent`)**: Construct `new ByteArrayContent(bytes)` (defaulting to `application/octet-stream`) or `new ByteArrayContent(bytes, "application/protobuf")` and send arbitrary multi-megabyte binary uploads via `await client.PostBytesAsync(url, content)`, `await client.PutBytesAsync(url, content)`, or `request.BinaryContent = content`.
+- **Binary response bodies (`RawBody` & `GetBytesAsync`)**: Call `await client.GetBytesAsync(url)` (or synchronous `client.GetBytes(url)`) to download raw `byte[]` payloads directly, or set `client.AllowBinaryResponse = true` (or `request.AllowBinaryResponse = true`) so `SendAsync` populates `response.RawBody` without rejecting non-UTF-8 bytes.
+
 ## Cancellation and limits
 
 - A token canceled before submission prevents a valid request from being
@@ -85,7 +91,7 @@ failed under that emulator. Run them on Windows to check native behavior.
   effect on the published outcome.
 - `TimeoutMilliseconds` defaults to 30,000. The deadline starts at submission
   and covers the transport through reading the body. Native transport
-  errors, timeouts, invalid UTF-8 and bodies over 8 MiB produce
+  errors, timeouts, invalid UTF-8 (when binary responses are not enabled), and bodies exceeding `MaxResponseContentBufferSize` produce
   `HttpRequestException`. Cleanup, worker scheduling and decoding can add
   time before the task completes. HTTP status codes remain readable until
   `EnsureSuccessStatusCode()` is called.
@@ -93,16 +99,16 @@ failed under that emulator. Run them on Windows to check native behavior.
   for detached transfers too. Bound concurrency when processing a large
   collection of URLs. Each request needs memory for its snapshot, response
   and native transport state, and OS connection limits still apply.
-- `Get`, `Post`, `Send`, `.Result` and `.Wait()` wait synchronously.
-  The [local listener](http-server.md) also has asynchronous entry points.
+- `Get`, `GetBytes`, `Post`, `Send`, `.Result` and `.Wait()` wait synchronously.
+  The [local listener](http-server.md) also has asynchronous entry points and zero-buffering `HttpResponseStream` / `SendFileAsync` downloads.
   [Send](language.md#http-client) accepts `HttpMethod.Get`, `Post`, `Put`
-  and `Delete`. Supply a text body for POST and PUT. GET and DELETE
-  require no content. The client has no streaming or automatic redirects.
+  and `Delete`. Supply `StringContent` or `ByteArrayContent` for POST and PUT. GET and DELETE
+  require no content. Automatic redirects are not followed.
   The [notes client](../examples/NotesClient/README.md) uses all four verbs.
 
 ## Regression checks
 
-Run `cargo test --locked --test http --test listener`. The loopback tests
+Run `cargo test --locked --test http --test listener --test http_large_streaming`. The loopback tests
 use Debug and Release binaries under GC stress with one compute worker.
 A server waits for all 24 POST bodies before replying in reverse arrival
 order. A second barrier confirms that 32 POSTs are waiting for replies

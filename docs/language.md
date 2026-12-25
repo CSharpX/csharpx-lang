@@ -1,11 +1,11 @@
 # CSharpX language guide
 
-CSharpX uses a subset of C# 14 syntax. This document describes behavior implemented and tested in the current public beta. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host.
+CSharpX uses an expanded subset of C# 14/15 syntax. This document describes behavior implemented and tested in the `0.37` public beta. Valid C# outside this subset can produce a compiler diagnostic. The compiler reads UTF-8 source files and produces native code for the host or any of 16 cross-compilation targets.
 
 See the [compatibility matrix](compatibility.md) for supported semantics, library differences and Roslyn checks.
 
-For the 0.36 public beta compiler, see [method contracts](proofs.md)
-for `Requires`, `Ensures`, `Invariant` and `Decreases`. Verification is
+For the 0.37 public beta compiler, see [method contracts](proofs.md)
+for `Requires`, `Ensures`, `Invariant` and `Decreases` across scalars, value `struct`s, `Span<T>`, and `--bare-metal`. Verification is
 opt-in. These attributes do not add checks to a running program.
 
 ## Programs
@@ -57,14 +57,36 @@ string group = value switch
 Console.WriteLine($"{group} {value}");
 ```
 
-Switch expressions require a final `_` arm. Statement sections can share
-ordinary case labels and end in `break`, `continue`, `return` or `throw`. The preview
+Switch expressions over open domains (such as `int` or `string`) require a final `_` arm. Over closed domains — `bool`, `enum`, nullable `T?`, `Option<T>`, and `Result<T, TError>` — the compiler verifies full variant coverage (such as `{ IsSome: true }` and `{ IsSome: false }`, or `{ IsOk: true }` and `{ IsOk: false }`) without requiring a redundant `_` discard, and reports `CSXX2036` when any case is uncovered. Statement sections can share
+ordinary case labels and end in `break`, `continue`, `return` or `throw`. The compiler
 accepts up to 64 arms or labels, up to 64 terms per pattern group and a separate default section. It rejects fallthrough, `goto case`,
 nonterminal breaks targeting the switch and list patterns. The compiler
 checks duplicate literals and repeated pattern tokens, ignoring comments,
-spacing and binding names. It recognizes some unreachable arms after
+spacing and binding names. It recognizes unreachable arms after
 a catch-all for null, non-null values or both. A guarded arm never proves
-coverage. Full exhaustiveness and subsumption analysis remain unsupported.
+coverage.
+
+### Stack sum types (`Option<T>` and `Result<T, TError>`)
+
+`System.Option<T>` and `System.Result<T, TError>` are zero-allocation `readonly struct` sum types available in all four memory profiles (`Managed`, `Hybrid`, `Freestanding --no-gc`, and `Kernel --bare-metal`). Construct values with `Option.Some(value)`, `Option.None<T>()` (or `Option<T>.None`), `Result<T, TError>.Ok(value)`, and `Result<T, TError>.Err(error)` (or `Fail(error)`), and match them exhaustively with standard C# property patterns:
+
+```csharp
+using System;
+
+Result<int, int> ParsePort(int raw) =>
+    raw > 0 && raw <= 65535
+        ? Result<int, int>.Ok(raw)
+        : Result<int, int>.Err(-1);
+
+string label = ParsePort(8080) switch
+{
+    { IsOk: true, Value: var port } => $"port:{port}",
+    { IsOk: false, Error: var code } => $"err:{code}"
+};
+Console.WriteLine(label);
+```
+
+Omitting either branch above produces compile-time diagnostic `CSXX2036` (with an automatic VS Code / LSP quick-fix to insert the missing arms). Both types also provide `TryGetValue(out T value)` (`TryGetError(out TError error)` on `Result`) and `UnwrapOr(defaultValue)`.
 
 ### Property patterns
 
@@ -267,7 +289,12 @@ This prints `5` and `True`. Both variables refer to one object. Inside an instan
 - A struct-valued property returns a copy. To change one of its fields, copy the value to a local, update that local and assign it back through a writable property.
 - An interface declares public instance method signatures. A class lists the interfaces it implements and supplies a public instance method with matching parameter and return types for each signature. Calls through an interface select the implementation at runtime. The [Objects example](../examples/Objects) shows two implementations in one array.
 
-Interfaces can have type parameters. For example, `class Box<T> : IReader<T>` can implement `interface IReader<T> { T Read(); }`. Each closed interface has its own identity. A class implementing `IReader<int>` cannot implicitly convert to `IReader<long>`. The compiler checks unused generic declarations too.
+Interfaces can have type parameters, and **`struct`, `readonly struct`, and `record struct` types can implement interfaces without heap boxing**:
+
+- **Zero-cost generic monomorphization (`where T : struct, IInterface`)**: Constrained generic methods specialize per concrete value type and lower interface calls (including C# 11 `static abstract` and `static virtual` interface methods) to direct static LLVM `call` instructions with zero allocation or vtable indirection.
+- **`O(1)` fat-pointer existential dispatch**: Converting a struct or class to an interface value lowers to a two-word `{ ptr data, ptr vtable }` fat pointer backed by caller stack storage for value types, dispatching every interface method in `O(1)` without managed heap boxing.
+
+For example, `struct Metric : IReader<int>` or `class Box<T> : IReader<T>` can implement `interface IReader<T> { T Read(); static abstract T Zero(); }`. Each closed interface has its own identity. The compiler checks unused generic declarations too.
 
 ## Positional record classes
 
@@ -506,16 +533,44 @@ Bare `out _` follows ordinary name lookup first. A declared discard such as `out
 
 An `out` local declared in a loop header is scoped to the loop. A declaration in a single statement after `if` or `else` stays in that branch. An untyped discard contributes no type argument to [generic inference](generic-inference.md). An explicit type must match exactly and can select an overload.
 
-## Resource lifetimes
+## Resource lifetimes and `[MustDispose]` linear RAII
 
 Use `using var input = File.OpenRead(path);` to close a resource at the end of
 its block, or `using (var input = File.OpenRead(path)) { ... }` for a shorter
-lifetime. A [using resource](streams.md#using-resources) must be a reference
-implementing `System.IDisposable`. Cleanup runs in reverse order, including
-after exceptions and early returns. A resource binding is read-only. Cleanup
-is synchronous even in an async method. Use [`await using`](async-disposal.md)
-with a reference implementing `System.IAsyncDisposable` to await its
-`Task DisposeAsync()` before leaving the scope.
+lifetime. Both reference types and value `struct`s implementing `System.IDisposable`
+work with `using` without boxing. Cleanup runs in reverse order, including
+after exceptions and early returns. Use [`await using`](async-disposal.md)
+with a resource implementing `System.IAsyncDisposable` to await its
+`DisposeAsync()` before leaving the scope.
+
+Decorate native handle structs (such as `System.Buffers.NativeArena` or custom wrappers) with `[System.MustDispose]` to enforce **compile-time linear RAII**:
+
+- Every `[MustDispose]` local must be bound with `using`, explicitly disposed via `.Dispose()` on all reachable control-flow paths, returned to the caller, or moved via `.Move()`; leaking a handle reports `CSXX2034`.
+- Reading, mutating, or disposing a handle after calling `.Move()` reports `CSXX2035` at compile time.
+
+## Iterators (`yield return`) and async streams (`IAsyncEnumerable<T>`)
+
+Methods returning `IEnumerable<T>` or `IEnumerator<T>` can use `yield return` and `yield break` to produce elements lazily, and `async` methods returning `IAsyncEnumerable<T>` combine `await` suspensions with `yield return` for consumption via `await foreach`:
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+
+static async IAsyncEnumerable<int> FetchPagesAsync(int count)
+{
+    for (int i = 1; i <= count; i++)
+    {
+        await Task.Delay(1);
+        yield return i * 10;
+    }
+}
+
+await foreach (int value in FetchPagesAsync(3))
+{
+    Console.WriteLine(value);
+}
+```
 
 ## Exceptions
 
@@ -795,9 +850,9 @@ catch (HttpRequestException error)
 
 - `Send(request)` follows the synchronous [HttpClient.Send](https://learn.microsoft.com/en-us/dotnet/api/system.net.http.httpclient.send?view=net-10.0) calling style. CSharpX adds `client.Get(url)` and `client.Post(url, content)` as shortcuts. The supported methods are `HttpMethod.Get`, `HttpMethod.Post`, `HttpMethod.Put` and `HttpMethod.Delete`.
 - `HttpRequestMessage.BearerToken` sets a credential for that request. A null value omits the Authorization header. Authenticated requests require HTTPS except for literal IPv4 loopback tests. See [bearer authentication](http-async.md#bearer-authentication).
-- `StringContent` accepts a string, an optional UTF-8 encoding and an optional media type. The default is `text/plain`. The runtime sends UTF-8 and adds `charset=utf-8`. Supply serialized JSON as text. GET and DELETE take no body. POST and PUT require a non-null string.
-- `HttpResponseMessage` exposes integer `StatusCode`, text `Body` and `IsSuccessStatusCode` (200 through 299). Statuses such as 404 preserve the response body. Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
-- Transport errors, invalid URLs, timeouts, invalid UTF-8 and responses larger than 8 MiB throw `HttpRequestException`. A leading UTF-8 BOM is stripped. Only absolute HTTP and HTTPS URLs without credentials are accepted. HTTPS uses platform certificate verification. Redirects are returned to the caller.
+- `StringContent` accepts a UTF-8 string and an optional media type; `ByteArrayContent` accepts a `byte[]` payload (defaulting to `application/octet-stream`) for arbitrary binary uploads (`PostBytesAsync`, `PutBytesAsync`, or `request.BinaryContent`).
+- `HttpResponseMessage` exposes integer `StatusCode`, text `Body`, raw `byte[] RawBody` (set `client.AllowBinaryResponse = true` or call `GetBytes` / `GetBytesAsync` for non-UTF-8 responses), and `IsSuccessStatusCode` (200 through 299). Call `EnsureSuccessStatusCode()` to return the same response on success or throw `HttpRequestException` otherwise.
+- `client.MaxResponseContentBufferSize` defaults to `8,388,608` (8 MiB) and is configurable up to `int.MaxValue` (`2,147,483,647` bytes, ~2 GiB) for large artifact downloads. Transport errors, invalid URLs, timeouts, invalid UTF-8 (when binary responses are not enabled), and responses exceeding `MaxResponseContentBufferSize` throw `HttpRequestException`.
 - `TimeoutMilliseconds` must be positive and defaults to 30000. The request deadline starts at submission and covers reading the response. The preview has no streaming, custom headers or automatic retries by CSharpX.
 - `GetAsync(url)`, `PostAsync(url, content)`, `PutAsync(url, content)`, `DeleteAsync(url)` and `SendAsync(request)` return `Task<HttpResponseMessage>`. Each also accepts a trailing `CancellationToken`. One completion loop drives libcurl multi or asynchronous WinHTTP. Outstanding transfers require no compute worker. A synchronous system resolver can still block a libcurl loop. See the [concurrent HTTP example](tasks.md#http-and-json).
 
@@ -813,22 +868,11 @@ a lease. Synchronous calls remain available.
 
 ## HTTP server
 
-`System.Net.HttpListener` handles HTTP/1.1 GET, POST, PUT and DELETE on `127.0.0.1`.
-Use [StartHttps](http-server.md#https) for TLS and the [routing middleware](middleware.md)
-for bearer checks and JSON access logs. An [explicit IPv4 HTTPS bind](service-operations.md)
-can select other interfaces.
-Use `Start(0)` to select a free port and `Stop()` to release it. Set
-`MaxConnections` (1–1,024 active slots, default 16) and `KeepAlive`
-(default false) before starting. Idle reusable sockets have a separate
-pool with the same capacity. Set `MaxBufferedBytes` to bound native
-HTTP buffers and `ListenBacklog` to request an OS queue length.
-See [listener budgets](http-server.md#buffer-budgets) and
-[CapacityApi](../examples/CapacityApi/README.md) for admission and recovery.
-`await server.GetContextAsync()` returns a complete request.
-`await context.Response.CloseAsync(body)` sends a response. Both also
-accept a final cancellation token. Use multiple pending accepts to handle
-slow clients independently. `GetContext()` and `Close(body)` are synchronous. The [API guide](http-server.md) describes framing, timeouts,
-error handling and differences from the .NET surface.
+`System.Net.HttpListener` handles HTTP/1.1 GET, POST, PUT, PATCH, DELETE, HEAD, and OPTIONS on `127.0.0.1` (`Start(port)`) or explicit IPv4/IPv6 interfaces (`Start("0.0.0.0", port)` / `Start("::", port)`).
+Use [StartHttps](http-server.md#https) for OpenSSL 3 TLS and the [routing middleware](middleware.md)
+for bearer checks and JSON access logs.
+Set `MaxConnections` (1–65,536 active slots, default 16), `KeepAlive` (default `false`), `MaxRequestBodyBytes` / `MaxResponseBodyBytes` (default 8 MiB, configurable up to `int.MaxValue` ~2 GiB), and `MaxBufferedBytes` before starting.
+Incoming `Transfer-Encoding: chunked` request bodies are reassembled automatically, and `HttpResponseStream` (`StartChunkedAsync`, `StartStreamAsync`, `SendStreamAsync`, `SendFileAsync`) streams arbitrary gigabyte downloads in 64 KiB chunks without buffering in memory. See the [HTTP server guide](http-server.md) for framing, SSE, WebSockets, timeouts, and error handling.
 
 The [routing library](routing.md) binds path templates and query parameters to
 delegates. The [notes service](../examples/StoreApi/README.md) stores revisions using
@@ -861,15 +905,19 @@ The [Native example](../examples/Native) binds `[DllImport("__Internal")] public
     <OutputType>Exe</OutputType>
     <AssemblyName>App</AssemblyName>
     <LangVersion>14.0</LangVersion>
+    <MemoryProfile>Managed</MemoryProfile>
+    <TargetCpu>native</TargetCpu>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../MathKit/MathKit.csxxproj" />
+    <CsxxLibReference Include="../Prebuilt/Core.csxxlib" />
+    <SourceGenerator Include="../Generators/SchemaGen.csxx" />
     <NativeCompile Include="scale.c" />
   </ItemGroup>
 </Project>
 ```
 
-The property and item groups are optional. A project defaults to an executable named after the manifest. The compiler discovers `.csxx` files recursively, excluding hidden directories, symlinks, `bin`, `obj` and nested project directories. Local item paths are relative to the declaring manifest. The loader does not run MSBuild. [Source packages](packages.md) use an exact version and SHA-256. Only explicit `add` and `restore` operations can fetch remote content.
+The property and item groups are optional (`<RuntimeProfile>` is an alias for `<MemoryProfile>Managed|Hybrid|Freestanding|Kernel</MemoryProfile>`, and bare-metal projects may also set `<LinkerScript>kernel.ld</LinkerScript>`). A project defaults to an executable named after the manifest. The compiler discovers `.csxx` files recursively, excluding hidden directories, symlinks, `bin`, `obj` and nested project directories. `<SourceGenerator>` items run deterministically during compilation (from `.csxx` source or sandboxed `wasm32-wasip1` `.wasm` modules) and emit SHA-256-cached `obj/generated/*.g.csxx` files, while `<CsxxLibReference>` links precompiled `.csxxlib` LLVM bitcode bundles produced via `csxx build --emit-csxxlib`. Local item paths are relative to the declaring manifest. The loader does not run MSBuild. [Source packages](packages.md) use an exact version and SHA-256. Only explicit `add` and `restore` operations can fetch remote content.
 
 `csxx new classlib -o MathKit` (or `csxx new --lib MathKit`) creates a source library, while `csxx new console` creates a console application (`--use-program-main` generates an explicit `Program.Main` class instead of top-level statements). Projects created with `csxx new` enable `<ImplicitUsings>enable</ImplicitUsings>` and `<Nullable>enable</Nullable>`, and source files also support `global using` directives and top-level helper functions. Use `csxx add App reference MathKit/MathKit.csxxproj` (or `csxx add MathKit/MathKit.csxxproj --project App`) to insert a reference, `csxx publish` to stage a release binary, and `csxx watch` to rebuild on file changes. The CLI resolves arguments from the working directory. Referenced projects require `OutputType` set to `Library`. Transitive references are compiled together. Namespaces distinguish their types. Shared dependencies are loaded once. Cycles and duplicate direct references are errors. Libraries can be checked and tested independently.
 

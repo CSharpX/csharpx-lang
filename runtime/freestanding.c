@@ -80,7 +80,14 @@ static const char *csxx_fault_name(int kind) {
     }
 }
 
+#ifdef CSXX_FUZZ
+void csxx_fuzz_report_crash(const char *reason);
+#endif
+
 static _Noreturn void csxx_freestanding_abort(int code) {
+#ifdef CSXX_FUZZ
+    csxx_fuzz_report_crash("freestanding runtime fault");
+#endif
     fflush(stderr);
     fflush(stdout);
 #ifdef CSXX_WASM_FREESTANDING

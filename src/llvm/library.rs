@@ -157,6 +157,7 @@ declare void @csxx_native_mem_aligned_free(ptr) nounwind
 declare void @csxx_native_mem_clear(ptr, i64)
 declare void @csxx_native_mem_fill(ptr, i64, i8)
 declare void @csxx_native_mem_copy(ptr, ptr, i64)
+declare void @csxx_native_mem_set_allocator(ptr, ptr) nounwind
 declare i64 @csxx_native_buf_alloc(i32, i32, i32, ptr)
 declare i32 @csxx_native_buf_is_disposed(i64, i64) nounwind
 declare i32 @csxx_native_buf_length(i64, i64)
@@ -166,6 +167,15 @@ declare void @csxx_native_buf_clear(i64, i64)
 declare ptr @csxx_native_buf_view(i64, i64, i32, i32, ptr)
 declare i64 @csxx_native_buf_move(i64, i64)
 declare void @csxx_native_buf_dispose(i64, i64) nounwind
+declare i64 @csxx_native_arena_create(i32, ptr)
+declare i32 @csxx_native_arena_is_disposed(i64, i64) nounwind
+declare i64 @csxx_native_arena_bytes_used(i64, i64)
+declare i64 @csxx_native_arena_capacity_bytes(i64, i64)
+declare ptr @csxx_native_arena_alloc_span(i64, i64, i32, i64, i32, ptr)
+declare ptr @csxx_native_arena_alloc_aligned(i64, i64, i32, i32, i32)
+declare void @csxx_native_arena_reset(i64, i64)
+declare i64 @csxx_native_arena_move(i64, i64)
+declare void @csxx_native_arena_dispose(i64, i64) nounwind
 declare i32 @csxx_parse_bool(ptr)
 declare i32 @csxx_try_parse_bool(ptr, ptr)
 declare i32 @csxx_parse_char(ptr)
@@ -234,7 +244,7 @@ declare void @csxx_postgres_close(ptr)
 declare i32 @csxx_postgres_clear_pool()
 declare ptr @csxx_postgres_run(ptr, ptr, ptr, i32, ptr, ptr)
 declare ptr @csxx_listen(i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr, i64)
-declare ptr @csxx_listen_v2(i32, i32, i32, i32, i32, i32, i32, i32, ptr, ptr, ptr, i64)
+declare ptr @csxx_listen_v2(i32, i32, i32, i32, i32, i32, i64, i32, i32, ptr, ptr, ptr, i64)
 declare i32 @csxx_listener_signal(i32)
 declare void @csxx_listener_drain(ptr)
 declare i32 @csxx_listener_buffered(ptr)
@@ -262,10 +272,11 @@ declare ptr @csxx_listener_reply_async(ptr, ptr, i32, ptr, ptr, i32, ptr, i64, i
 declare ptr @csxx_listener_reply_v2_async(ptr, ptr, i32, ptr, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_listener_stream_chunk_async(ptr, ptr, ptr, i32, ptr, i64, i64)
 declare ptr @csxx_listener_stream_start_async(ptr, ptr, ptr, ptr, i64, i64)
+declare ptr @csxx_listener_send_file_async(ptr, ptr, ptr, ptr, i64, ptr, i64, i64)
 declare ptr @csxx_listener_ws_recv_async(ptr, ptr, ptr, i64, i64, i64)
 declare ptr @csxx_task_completed()
 declare ptr @csxx_encode_utf8(ptr)
-declare ptr @csxx_http_receive()
+declare ptr @csxx_http_receive(ptr)
 declare i64 @csxx_parse_i64(ptr, i32)
 declare i64 @csxx_parse_slice(ptr, i32, i32, i32, i32)
 declare i32 @csxx_string_search(ptr, ptr, i32)
@@ -333,6 +344,7 @@ declare ptr @csxx_at(ptr, i32, i64)
 declare ptr @csxx_index_data(ptr, i64, ptr nocapture writeonly)
 declare ptr @csxx_span_data(ptr)
 declare ptr @csxx_span_words(ptr, i32)
+declare ptr @csxx_span_elements(ptr, i64)
 declare void @csxx_span_move(ptr, ptr, ptr, ptr, i32)
 declare void @csxx_span_fill(ptr, ptr, i32, i32)
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
@@ -476,6 +488,7 @@ declare void @csxx_native_mem_aligned_free(ptr) nounwind
 declare void @csxx_native_mem_clear(ptr, i64)
 declare void @csxx_native_mem_fill(ptr, i64, i8)
 declare void @csxx_native_mem_copy(ptr, ptr, i64)
+declare void @csxx_native_mem_set_allocator(ptr, ptr) nounwind
 declare i64 @csxx_native_buf_alloc(i32, i32, i32, ptr)
 declare i32 @csxx_native_buf_is_disposed(i64, i64) nounwind
 declare i32 @csxx_native_buf_length(i64, i64)
@@ -485,6 +498,15 @@ declare void @csxx_native_buf_clear(i64, i64)
 declare ptr @csxx_native_buf_view(i64, i64, i32, i32, ptr)
 declare i64 @csxx_native_buf_move(i64, i64)
 declare void @csxx_native_buf_dispose(i64, i64) nounwind
+declare i64 @csxx_native_arena_create(i32, ptr)
+declare i32 @csxx_native_arena_is_disposed(i64, i64) nounwind
+declare i64 @csxx_native_arena_bytes_used(i64, i64)
+declare i64 @csxx_native_arena_capacity_bytes(i64, i64)
+declare ptr @csxx_native_arena_alloc_span(i64, i64, i32, i64, i32, ptr)
+declare ptr @csxx_native_arena_alloc_aligned(i64, i64, i32, i32, i32)
+declare void @csxx_native_arena_reset(i64, i64)
+declare i64 @csxx_native_arena_move(i64, i64)
+declare void @csxx_native_arena_dispose(i64, i64) nounwind
 declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
 declare { i8, i1 } @llvm.sadd.with.overflow.i8(i8, i8)
@@ -546,6 +568,103 @@ declare double @cbrt(double) nounwind
 declare double @remainder(double, double) nounwind
 declare double @csxx_round_f64(double, i32, i32)
 declare void @csxx_decimal_round(i64, i64, i32, i32, ptr)
+declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.cttz.i32(i32, i1 immarg) nounwind willreturn
+declare i64 @llvm.cttz.i64(i64, i1 immarg) nounwind willreturn
+declare i32 @llvm.ctpop.i32(i32) nounwind willreturn
+declare i64 @llvm.ctpop.i64(i64) nounwind willreturn
+"#;
+
+pub(super) const KERNEL_DECLARATIONS: &str = r#"
+%csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
+%csxx.text = type { %csxx.object, i32, i32, [0 x i8] }
+%csxx.span = type { ptr, i32, i32, i64 }
+declare void @csxx_fail(ptr) noreturn
+declare void @csxx_kernel_halt() noreturn nounwind
+declare i32 @csxx_equal(ptr, ptr)
+declare i32 @csxx_strlen(ptr)
+declare i32 @csxx_string_char(ptr, i32)
+declare i32 @csxx_char_op(i32, i32) nounwind willreturn
+declare i32 @csxx_byte_range(ptr nocapture readonly, ptr nocapture readonly, i32, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_xxh32(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_index(ptr nocapture readonly, ptr nocapture readonly, i32, i32) readonly nounwind willreturn
+declare i32 @csxx_byte_equal(ptr nocapture readonly, ptr nocapture readonly, i32, ptr nocapture readonly, ptr nocapture readonly, i32) readonly nounwind willreturn
+declare i64 @csxx_parse_utf8(ptr, ptr, i32, i32)
+declare i32 @csxx_try_utf8(ptr, ptr, i32, i32, ptr, ptr)
+declare ptr @csxx_ffi_enter(ptr) nounwind
+declare void @csxx_ffi_leave(ptr) nounwind
+declare ptr @csxx_ffi_current() nounwind
+declare i64 @csxx_marshal_read(i64, i32, i32)
+declare void @csxx_marshal_write(i64, i32, i32, i64)
+declare ptr @csxx_native_mem_alloc(i64, i64, i32)
+declare ptr @csxx_native_mem_aligned_alloc(i64, i64)
+declare void @csxx_native_mem_free(ptr) nounwind
+declare void @csxx_native_mem_aligned_free(ptr) nounwind
+declare void @csxx_native_mem_clear(ptr, i64)
+declare void @csxx_native_mem_fill(ptr, i64, i8)
+declare void @csxx_native_mem_copy(ptr, ptr, i64)
+declare void @csxx_native_mem_set_allocator(ptr, ptr) nounwind
+declare i64 @csxx_native_buf_alloc(i32, i32, i32, ptr)
+declare i32 @csxx_native_buf_is_disposed(i64, i64) nounwind
+declare i32 @csxx_native_buf_length(i64, i64)
+declare ptr @csxx_native_buf_slot(i64, i64, i32)
+declare ptr @csxx_native_buf_ptr(i64, i64)
+declare void @csxx_native_buf_clear(i64, i64)
+declare ptr @csxx_native_buf_view(i64, i64, i32, i32, ptr)
+declare i64 @csxx_native_buf_move(i64, i64)
+declare void @csxx_native_buf_dispose(i64, i64) nounwind
+declare i64 @csxx_native_arena_create(i32, ptr)
+declare i32 @csxx_native_arena_is_disposed(i64, i64) nounwind
+declare i64 @csxx_native_arena_bytes_used(i64, i64)
+declare i64 @csxx_native_arena_capacity_bytes(i64, i64)
+declare ptr @csxx_native_arena_alloc_span(i64, i64, i32, i64, i32, ptr)
+declare ptr @csxx_native_arena_alloc_aligned(i64, i64, i32, i32, i32)
+declare void @csxx_native_arena_reset(i64, i64)
+declare i64 @csxx_native_arena_move(i64, i64)
+declare void @csxx_native_arena_dispose(i64, i64) nounwind
+declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
+declare { i8, i1 } @llvm.sadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.ssub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.smul.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.uadd.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.usub.with.overflow.i8(i8, i8)
+declare { i8, i1 } @llvm.umul.with.overflow.i8(i8, i8)
+declare { i16, i1 } @llvm.sadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.ssub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.smul.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.uadd.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.usub.with.overflow.i16(i16, i16)
+declare { i16, i1 } @llvm.umul.with.overflow.i16(i16, i16)
+declare { i32, i1 } @llvm.sadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.ssub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.smul.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.uadd.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.usub.with.overflow.i32(i32, i32)
+declare { i32, i1 } @llvm.umul.with.overflow.i32(i32, i32)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.uadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.usub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
+declare double @llvm.trunc.f64(double)
+declare i32 @llvm.fptosi.sat.i32.f64(double)
+declare i32 @llvm.fptoui.sat.i32.f64(double)
+declare i64 @llvm.fptosi.sat.i64.f64(double)
+declare i64 @llvm.fptoui.sat.i64.f64(double)
+declare double @llvm.sqrt.f64(double)
+declare double @llvm.fabs.f64(double)
+declare float @llvm.fabs.f32(float)
+declare double @llvm.minimum.f64(double, double)
+declare float @llvm.minimum.f32(float, float)
+declare double @llvm.maximum.f64(double, double)
+declare float @llvm.maximum.f32(float, float)
+declare double @llvm.floor.f64(double)
+declare double @llvm.ceil.f64(double)
+declare double @llvm.copysign.f64(double, double)
+declare double @llvm.fma.f64(double, double, double)
 declare i32 @llvm.ctlz.i32(i32, i1 immarg) nounwind willreturn
 declare i64 @llvm.ctlz.i64(i64, i1 immarg) nounwind willreturn
 declare i32 @llvm.cttz.i32(i32, i1 immarg) nounwind willreturn
@@ -695,6 +814,47 @@ impl Emitter {
 
     pub(super) fn builtin(&mut self, op: Builtin, result: &Type, args: &[Expr]) -> String {
         use Builtin::*;
+        match op {
+            VolatileRead => return self.emit_volatile_read(result, args),
+            VolatileWrite => return self.emit_volatile_write(args),
+            Simd(simd_op) => return self.emit_simd(simd_op, result, args),
+            InlineArraySpan { count } => {
+                let data_ptr = if matches!(args[0].kind, ExprKind::Borrow(_)) {
+                    self.expr(&args[0])
+                } else {
+                    let val = self.expr(&args[0]);
+                    let ir_t = ty(&args[0].ty);
+                    let align = if let Type::Struct(name) = &args[0].ty
+                        && let Some(info) = self.custom_layouts.get(name)
+                    {
+                        info.align
+                    } else {
+                        16
+                    };
+                    let slot = self.entry_alloca(&ir_t, align);
+                    self.line(format_args!(
+                        "store {ir_t} {val}, ptr {slot}, align {align}"
+                    ));
+                    slot
+                };
+                let count_str = count.to_string();
+                return self.byte_view("null", &count_str, &data_ptr);
+            }
+            InlineArrayIndex { count } => {
+                let ptr = self.expr(&args[0]);
+                let ix = self.expr(&args[1]);
+                let bad = self.value(format_args!("icmp uge i32 {ix}, {count}"));
+                self.fault_if(
+                    &bad,
+                    "System.IndexOutOfRangeException",
+                    "inline array index out of bounds",
+                );
+                let elem_ir = ty(result);
+                let addr = self.value(format_args!("getelementptr {elem_ir}, ptr {ptr}, i32 {ix}"));
+                return self.value(format_args!("load {elem_ir}, ptr {addr}"));
+            }
+            _ => {}
+        }
         let mut values: Vec<_> = args.iter().map(|a| self.expr(a)).collect();
         // Borrow keeps an interior address and its owner live through all
         // argument evaluations. Load once before comparing or writing outs.
@@ -1660,6 +1820,13 @@ impl Emitter {
                 ));
                 String::new()
             }
+            NativeMemSetAllocator => {
+                self.line(format_args!(
+                    "call void @csxx_native_mem_set_allocator(ptr {}, ptr {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
             NativeBufAlloc => {
                 let stride = args[1].ty.span_width();
                 let zeroed = self.value(format_args!("zext i1 {} to i32", values[2]));
@@ -1714,6 +1881,67 @@ impl Emitter {
                 ));
                 String::new()
             }
+            NativeArenaCreate => self.value(format_args!(
+                "call i64 @csxx_native_arena_create(i32 {}, ptr {})",
+                values[0], values[1]
+            )),
+            NativeArenaIsDisposed => {
+                let flag = self.value(format_args!(
+                    "call i32 @csxx_native_arena_is_disposed(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                self.value(format_args!("icmp ne i32 {flag}, 0"))
+            }
+            NativeArenaBytesUsed => self.value(format_args!(
+                "call i64 @csxx_native_arena_bytes_used(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeArenaCapacityBytes => self.value(format_args!(
+                "call i64 @csxx_native_arena_capacity_bytes(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeArenaAllocSpan => {
+                self.next += 1;
+                let count_slot = format!("%narena.cnt.{}", self.next);
+                self.stack_slots
+                    .push_str(&format!("  {count_slot} = alloca i32, align 4\n"));
+                let stride = super::stride(&args[3].ty);
+                let zeroed = self.value(format_args!("zext i1 {} to i32", values[4]));
+                let data = self.value(format_args!(
+                    "call ptr @csxx_native_arena_alloc_span(i64 {}, i64 {}, i32 {}, i64 {stride}, i32 {zeroed}, ptr {count_slot})",
+                    values[0], values[1], values[2]
+                ));
+                self.checked_pointer(&data);
+                let count = self.value(format_args!("load i32, ptr {count_slot}, align 4"));
+                self.byte_view("null", &count, &data)
+            }
+            NativeArenaAllocAligned => {
+                let zeroed = self.value(format_args!("zext i1 {} to i32", values[4]));
+                let ptr = self.value(format_args!(
+                    "call ptr @csxx_native_arena_alloc_aligned(i64 {}, i64 {}, i32 {}, i32 {}, i32 {zeroed})",
+                    values[0], values[1], values[2], values[3]
+                ));
+                self.checked_pointer(&ptr);
+                ptr
+            }
+            NativeArenaReset => {
+                self.line(format_args!(
+                    "call void @csxx_native_arena_reset(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
+            NativeArenaMove => self.value(format_args!(
+                "call i64 @csxx_native_arena_move(i64 {}, i64 {})",
+                values[0], values[1]
+            )),
+            NativeArenaDispose => {
+                self.line(format_args!(
+                    "call void @csxx_native_arena_dispose(i64 {}, i64 {})",
+                    values[0], values[1]
+                ));
+                String::new()
+            }
             DecodeUtf8 => self.value(format_args!(
                 "call ptr @csxx_decode_utf8(ptr {}, i32 {}, i32 {})",
                 values[0], values[1], values[2]
@@ -1755,9 +1983,9 @@ impl Emitter {
             ListenV2 => {
                 let tag = self.class_tags[crate::stdlib::LISTENER_HANDLE];
                 self.value(format_args!(
-                    "call ptr @csxx_listen_v2(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {}, i64 {tag})",
+                    "call ptr @csxx_listen_v2(i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i32 {}, i64 {}, i32 {}, i32 {}, ptr {}, ptr {}, ptr {}, i64 {tag})",
                     values[0], values[1], values[2], values[3], values[4], values[5], values[6],
-                    values[7], values[8], values[9], values[10]
+                    values[7], values[8], values[9], values[10], values[11]
                 ))
             }
             ListenSignal => {
@@ -2397,6 +2625,20 @@ impl Emitter {
                 );
                 task
             }
+            ListenSendFileAsync => {
+                let fault = self.class_tags["System.Net.HttpListenerException"];
+                let canceled = self.class_tags[crate::stdlib::CANCELED];
+                let task = self.value(format_args!(
+                    "call ptr @csxx_listener_send_file_async(ptr {}, ptr {}, ptr {}, ptr {}, i64 {}, ptr {}, i64 {fault}, i64 {canceled})",
+                    values[0], values[1], values[2], values[3], values[4], values[5]
+                ));
+                self.check_null(
+                    &task,
+                    "System.InvalidOperationException",
+                    "Task scheduler capacity exhausted.",
+                );
+                task
+            }
             ListenCloseConn => {
                 self.line(format_args!(
                     "call void @csxx_listener_close_conn(ptr {}, ptr {})",
@@ -2434,7 +2676,7 @@ impl Emitter {
                 );
                 task
             }
-            HttpReceive => self.value("call ptr @csxx_http_receive()"),
+            HttpReceive => self.value(format_args!("call ptr @csxx_http_receive(ptr {})", values[0])),
             ByteRange => {
                 let range = self.utf8_range(&values[0]);
                 let lo = self.value(format_args!("zext i8 {} to i32", values[1]));
@@ -3236,6 +3478,12 @@ impl Emitter {
             | ComRawRelease
             | ComRawQueryInterface
             | ComRegisterFactory => self.com_builtin(op, result, args, &values),
+            UnreachableValue
+            | VolatileRead
+            | VolatileWrite
+            | InlineArraySpan { .. }
+            | InlineArrayIndex { .. }
+            | Simd(_) => unreachable!("handled directly before generic builtin dispatch"),
         };
         if self.gc.recover
             && matches!(
@@ -3289,6 +3537,13 @@ impl Emitter {
                     | NativeBufClear
                     | NativeBufPtr
                     | NativeBufMove
+                    | NativeArenaCreate
+                    | NativeArenaBytesUsed
+                    | NativeArenaCapacityBytes
+                    | NativeArenaAllocSpan
+                    | NativeArenaAllocAligned
+                    | NativeArenaReset
+                    | NativeArenaMove
                     | MathRound
                     | StringSearchEx { .. }
                     | DirDelete

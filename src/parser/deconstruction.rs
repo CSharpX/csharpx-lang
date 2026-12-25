@@ -132,6 +132,85 @@ impl Reader<'_> {
         ))
     }
 
+    pub(super) fn await_foreach_unpack(
+        &self,
+        node: Node,
+        pattern: Node,
+        source: Node,
+        body: Node,
+    ) -> Result<S> {
+        let at = self.loc(pattern);
+        let item = format!("#item{}", pattern.start_byte());
+        let mut block = vec![];
+        self.unpack(pattern, value(&at, item.clone()), true, &mut block)?;
+        block.push(*self.embedded(body)?);
+        self.await_foreach_stmt(
+            node,
+            None,
+            item,
+            self.expr(source)?,
+            Stmt {
+                loc: at,
+                kind: S::Block(block),
+            },
+        )
+    }
+
+    pub(super) fn await_foreach_stmt(
+        &self,
+        node: Node,
+        ty: Option<crate::ast::Type>,
+        name: String,
+        source: Expr,
+        body: Stmt,
+    ) -> Result<S> {
+        let at = self.loc(node);
+        let enum_id = format!("#ae{}", node.start_byte());
+        let mk_expr = |kind| Expr {
+            loc: at.clone(),
+            label: None,
+            qualifier: None,
+            kind,
+        };
+        let get_enum = mk_expr(E::Invoke(
+            Box::new(source),
+            "GetAsyncEnumerator".into(),
+            vec![],
+        ));
+        let move_next = mk_expr(E::Unary(
+            "await".into(),
+            Box::new(mk_expr(E::Invoke(
+                Box::new(mk_expr(E::Name(enum_id.clone()))),
+                "MoveNextAsync".into(),
+                vec![],
+            ))),
+        ));
+        let mut current = mk_expr(E::Member(
+            Box::new(mk_expr(E::Name(enum_id.clone()))),
+            "Current".into(),
+        ));
+        current.qualifier = Some(crate::ast::Qualifier::IterationElement);
+        let loop_body = Stmt {
+            loc: at.clone(),
+            kind: S::Block(vec![
+                Stmt {
+                    loc: at.clone(),
+                    kind: S::Local(ty, name, current),
+                },
+                body,
+            ]),
+        };
+        let while_stmt = Stmt {
+            loc: at.clone(),
+            kind: S::While(move_next, Box::new(loop_body)),
+        };
+        let using_decl = Stmt {
+            loc: at,
+            kind: S::Using(None, enum_id, get_enum, crate::ast::Disposal::Async),
+        };
+        Ok(S::Block(super::using::scope(vec![using_decl, while_stmt])?))
+    }
+
     fn unpack(
         &self,
         pattern: Node,

@@ -1,0 +1,12 @@
+namespace System.Collections.Generic;
+
+public interface IAsyncEnumerator<T> : System.IAsyncDisposable
+{
+    T Current { get; }
+    System.Threading.Tasks.ValueTask<bool> MoveNextAsync();
+}
+
+public interface IAsyncEnumerable<T>
+{
+    IAsyncEnumerator<T> GetAsyncEnumerator();
+}

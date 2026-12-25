@@ -43,3 +43,21 @@ public readonly struct NativeBuffer<T> : System.IDisposable
     public NativeBuffer<T> Move();
     public void Dispose();
 }
+
+public sealed class NativeArena : System.IDisposable
+{
+    public NativeArena();
+    public NativeArena(int initialCapacity);
+    public static NativeArena Create(int initialCapacity);
+    public int Capacity { get; }
+    public int BytesUsed { get; }
+    public int BytesAllocated { get; }
+    public bool IsDisposed { get; }
+    public System.Span<T> Allocate<T>(int count);
+    public System.Span<byte> AllocateBytes(int byteCount);
+    public System.Span<byte> AllocateAligned(int byteCount, int alignment);
+    public unsafe void* Alloc(int byteCount);
+    public unsafe void* AlignedAlloc(int byteCount, int alignment);
+    public void Reset();
+    public void Dispose();
+}

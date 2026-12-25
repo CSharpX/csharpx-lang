@@ -60,6 +60,8 @@ pub struct Runtime {
     pub ffi: bool,
     #[serde(default)]
     pub os_sys: bool,
+    #[serde(default)]
+    pub fuzz: bool,
 }
 
 #[allow(dead_code)]
@@ -74,7 +76,19 @@ fn runtime_for_target(
 ) -> Vec<u8> {
     // Embed the runtime so a copied csxx executable remains self-contained.
     let mut runtime = Vec::new();
+    if features.memory_profile == crate::ast::MemoryProfile::Kernel {
+        if target.is_some_and(|t| t.is_bare_metal()) {
+            runtime.extend_from_slice(b"#define CSXX_BARE_METAL_TARGET 1\n");
+        }
+        runtime.extend_from_slice(include_bytes!("../runtime/kernel.c"));
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/native_mem.c"));
+        return runtime;
+    }
     if features.memory_profile == crate::ast::MemoryProfile::Freestanding {
+        if features.fuzz {
+            runtime.extend_from_slice(b"#define CSXX_FUZZ 1\n");
+        }
         if target.is_some_and(|t| t.is_wasm()) {
             runtime.extend_from_slice(include_bytes!("../runtime/wasm.c"));
             runtime.extend_from_slice(b"\n");
@@ -84,7 +98,14 @@ fn runtime_for_target(
         runtime.extend_from_slice(include_bytes!("../runtime/native_mem.c"));
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/com.c"));
+        if features.fuzz {
+            runtime.extend_from_slice(b"\n");
+            runtime.extend_from_slice(include_bytes!("../runtime/fuzz.c"));
+        }
         return runtime;
+    }
+    if features.fuzz {
+        runtime.extend_from_slice(b"#define CSXX_FUZZ 1\n");
     }
     if native {
         // Linked C code may interleave its own stdio reads with Console.
@@ -195,15 +216,148 @@ fn runtime_for_target(
         runtime.extend_from_slice(b"\n");
         runtime.extend_from_slice(include_bytes!("../runtime/os_sys.c"));
     }
+    if features.fuzz {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/fuzz.c"));
+    }
     runtime
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LtoMode {
+    Thin,
+    Full,
+}
+
+impl LtoMode {
+    pub fn parse(raw: &str) -> Result<Self> {
+        if raw.eq_ignore_ascii_case("thin") {
+            Ok(Self::Thin)
+        } else if raw.eq_ignore_ascii_case("full") || raw.eq_ignore_ascii_case("fat") {
+            Ok(Self::Full)
+        } else {
+            bail!("unsupported --lto mode '{raw}' (expected thin or full)")
+        }
+    }
+
+    pub fn clang_flag(self) -> &'static str {
+        match self {
+            Self::Thin => "-flto=thin",
+            Self::Full => "-flto=full",
+        }
+    }
+}
+
+pub fn parse_sanitizers(raw: Option<&str>) -> Result<Vec<String>> {
+    let Some(raw) = raw else {
+        return Ok(vec![]);
+    };
+    let mut out = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let norm = if item.eq_ignore_ascii_case("address") || item.eq_ignore_ascii_case("asan") {
+            "address"
+        } else if item.eq_ignore_ascii_case("thread") || item.eq_ignore_ascii_case("tsan") {
+            "thread"
+        } else if item.eq_ignore_ascii_case("undefined") || item.eq_ignore_ascii_case("ubsan") {
+            "undefined"
+        } else {
+            bail!("unsupported sanitizer '{item}' (expected address, thread, or undefined)");
+        };
+        if !out.iter().any(|s| s == norm) {
+            out.push(norm.to_owned());
+        }
+    }
+    ensure!(
+        !(out.iter().any(|s| s == "address") && out.iter().any(|s| s == "thread")),
+        "cannot combine address and thread sanitizers in the same build"
+    );
+    Ok(out)
+}
+
+#[derive(Clone, Default)]
 pub struct BuildOptions {
     pub release: bool,
     pub reserve_stdout: bool,
     pub target: Option<crate::target::TargetSpec>,
     pub emit_obj: bool,
+    pub linker_script: Option<PathBuf>,
+    pub target_cpu: Option<String>,
+    pub lto: Option<LtoMode>,
+    pub pgo_generate: Option<String>,
+    pub pgo_use: Option<PathBuf>,
+    pub sanitizers: Vec<String>,
+    pub fuzz_coverage: bool,
+}
+
+pub fn compile_ir_to_bitcode(
+    ir: &str,
+    release: bool,
+    target: Option<crate::target::TargetSpec>,
+    memory_profile: crate::ast::MemoryProfile,
+    target_cpu: Option<&str>,
+    reserve_stdout: bool,
+) -> Result<Vec<u8>> {
+    native::compile_bitcode(
+        ir,
+        release,
+        target,
+        memory_profile,
+        target_cpu,
+        reserve_stdout,
+    )
+}
+
+pub fn build_fuzz(
+    project: &Project,
+    fuzz_name: &str,
+    ir: &str,
+    mut features: Runtime,
+    header: Option<&str>,
+    sanitizers: &[String],
+) -> Result<PathBuf> {
+    features.fuzz = true;
+    let obj = project.directory.join("obj").join("fuzz");
+    let bin = project.directory.join("obj").join("fuzz").join("bin");
+    for dir in [&obj, &bin] {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    let exe_name = format!("{fuzz_name}{}", env::consts::EXE_SUFFIX);
+    let executable = bin.join(&exe_name);
+    let work = tempdir_in(&bin)?;
+    let staged = work.path().join(&exe_name);
+    let include = if let Some(text) = header {
+        let dir = tempdir_in(&obj)?;
+        fs::write(dir.path().join("csxx.h"), text)?;
+        Some(dir)
+    } else {
+        None
+    };
+    let options = BuildOptions {
+        release: true,
+        reserve_stdout: false,
+        target: None,
+        emit_obj: false,
+        linker_script: project.linker_script.clone(),
+        target_cpu: project.target_cpu.clone(),
+        lto: None,
+        pgo_generate: None,
+        pgo_use: None,
+        sanitizers: sanitizers.to_vec(),
+        fuzz_coverage: true,
+    };
+    let linked = native::build(
+        ir,
+        &staged,
+        &executable,
+        &options,
+        &project.native_sources,
+        features,
+        include.as_ref().map(|d| d.path()),
+    )?;
+    if linked {
+        fs::rename(&staged, &executable)?;
+    }
+    Ok(executable)
 }
 
 pub fn profile(release: bool) -> &'static str {
@@ -272,7 +426,7 @@ pub fn build(
         ir,
         &staged,
         &executable,
-        options,
+        &options,
         &project.native_sources,
         features,
         include.as_ref().map(|dir| dir.path()),

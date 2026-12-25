@@ -86,12 +86,12 @@ pub fn gate(
         !options.llvm || release,
         "error CSXX4001: --llvm requires --release for a non-debug build"
     );
-    let (program, targets) = prepare(snapshot, mode, options, native)?;
+    let (program, targets, invariants) = prepare(snapshot, mode, options, native)?;
     // Feed exactly the IR that passed translation checking to the native build.
     // No second lowering, source read or cache lookup between the two.
     let product = frontend::lower_product_for_target(&program, release, native, target)?;
     let ir = options.llvm.then_some(product.ir.as_str());
-    verify(snapshot, &program, &targets, options, ir)?;
+    verify(snapshot, &program, &targets, &invariants, options, ir)?;
     Ok(product)
 }
 
@@ -102,26 +102,40 @@ pub fn build_elf(
     release: bool,
 ) -> Result<PathBuf> {
     ensure!(release, "error CSXX4001: --elf requires --release");
-    let (program, targets) = prepare(
+    let (program, targets, invariants) = prepare(
         snapshot,
         sema::Mode::Application,
         options,
         !project.native_sources.is_empty(),
     )?;
     let ir = elf::ir(&program)?;
-    let verified = verify(snapshot, &program, &targets, options, Some(&ir))?;
+    let verified = verify(
+        snapshot,
+        &program,
+        &targets,
+        &invariants,
+        options,
+        Some(&ir),
+    )?;
     elf::install(
         project,
         verified.image.as_deref().context("missing verified ELF")?,
     )
 }
 
-pub fn run(path: Option<&Path>, mut options: Options, json: bool) -> Result<()> {
+pub fn run_with_profile(
+    path: Option<&Path>,
+    explicit_profile: Option<crate::ast::MemoryProfile>,
+    target: Option<crate::target::TargetSpec>,
+    mut options: Options,
+    json: bool,
+) -> Result<()> {
     options.normalize();
     let run = || {
-        let project = Project::load_for_check(path)?;
-        let snapshot = Snapshot::load(&project)?;
-        let (program, targets) = prepare(
+        let mut project = Project::load_for_check(path)?;
+        crate::apply_target_profile(&mut project, explicit_profile, target)?;
+        let snapshot = Snapshot::load_for_target(&project, target)?;
+        let (program, targets, invariants) = prepare(
             &snapshot,
             sema::Mode::Validation,
             &options,
@@ -132,7 +146,14 @@ pub fn run(path: Option<&Path>, mut options: Options, json: bool) -> Result<()> 
         } else {
             options.llvm.then(|| llvm::emit_functions(&program))
         };
-        verify(&snapshot, &program, &targets, &options, ir.as_deref())
+        verify(
+            &snapshot,
+            &program,
+            &targets,
+            &invariants,
+            &options,
+            ir.as_deref(),
+        )
     };
     match run() {
         Ok(Verified { report, .. }) => {
@@ -182,7 +203,7 @@ fn prepare(
     mode: sema::Mode,
     opts: &Options,
     native: bool,
-) -> Result<(Program, Vec<engine::Target>)> {
+) -> Result<(Program, Vec<engine::Target>, Vec<engine::StructInvariant>)> {
     let files = snapshot.resolve()?;
     ensure!(
         !opts.whole || !native,
@@ -196,8 +217,9 @@ fn prepare(
     } else {
         None
     };
-    let targets = engine::targets(&files).context("error CSXX4001: unsupported proof input")?;
-    let program = crate::check_files(files, mode)?;
+    let (targets, invariants) = engine::targets_and_invariants(&files)
+        .context("error CSXX4001: unsupported proof input")?;
+    let program = crate::check_files_with_profile(files, mode, snapshot.memory_profile)?;
     if let Some(declarations) = declarations {
         let ids = declarations
             .iter()
@@ -212,7 +234,7 @@ fn prepare(
             "error CSXX4001: whole-program checking requires an explicit Main and a one-to-one method mapping"
         );
     }
-    Ok((program, targets))
+    Ok((program, targets, invariants))
 }
 
 struct Verified {
@@ -224,11 +246,12 @@ fn verify(
     snapshot: &Snapshot<'_>,
     program: &Program,
     targets: &[engine::Target],
+    invariants: &[engine::StructInvariant],
     opts: &Options,
     ir: Option<&str>,
 ) -> Result<Verified> {
-    let plan =
-        engine::Plan::bind(program, targets).context("error CSXX4001: unresolved contract")?;
+    let plan = engine::Plan::bind(program, targets, invariants)
+        .context("error CSXX4001: unresolved contract")?;
     let entry = plan.entry_covered(program);
     ensure!(
         !opts.entry || entry,

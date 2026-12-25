@@ -1,7 +1,10 @@
 mod ast;
 mod cache;
+mod csxxlib;
 mod frontend;
 mod functional;
+mod fuzz;
+mod generators;
 mod generics;
 mod hir;
 mod llvm;
@@ -110,22 +113,72 @@ enum Action {
         /// Target architecture triple or RID for conditional compilation (#if).
         #[arg(short = 'r', long, visible_alias = "runtime")]
         target: Option<String>,
-        /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+        /// Memory management profile (`managed`, `hybrid`, `freestanding`, or `kernel`).
         #[arg(long)]
         memory_profile: Option<String>,
         /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
         #[arg(long)]
         no_gc: bool,
+        /// Compile for the zero-libc Kernel runtime (shorthand for `--memory-profile kernel`).
+        #[arg(long)]
+        bare_metal: bool,
     },
-    /// Prove all annotated scalar methods in a source file or project.
+    /// Prove all annotated methods in a source file or project.
     Prove {
         #[command(flatten)]
         input: Input,
         #[command(flatten)]
         options: proof::Options,
+        /// Target architecture triple or RID for conditional compilation (#if).
+        #[arg(short = 'r', long, visible_alias = "runtime")]
+        target: Option<String>,
+        /// Memory management profile (`managed`, `hybrid`, `freestanding`, or `kernel`).
+        #[arg(long)]
+        memory_profile: Option<String>,
+        /// Verify under the Freestanding (--no-gc) profile.
+        #[arg(long)]
+        no_gc: bool,
+        /// Verify under the zero-libc Kernel (--bare-metal) profile.
+        #[arg(long)]
+        bare_metal: bool,
         /// Print a machine-readable success or failure report.
         #[arg(long)]
         json: bool,
+    },
+    /// Run coverage-guided evolutionary fuzzing against a [FuzzTarget] static method.
+    Fuzz {
+        #[command(flatten)]
+        input: Input,
+        /// Select a specific [FuzzTarget] method (`Method` or `Class.Method`).
+        #[arg(long)]
+        target: Option<String>,
+        /// Maximum number of mutated executions (default: 10000).
+        #[arg(long, default_value_t = 10000)]
+        runs: u64,
+        /// Maximum input byte length (default: 4096).
+        #[arg(long, default_value_t = 4096)]
+        max_len: u32,
+        /// Deterministic PRNG seed.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Directory for initial and newly discovered corpus inputs.
+        #[arg(long)]
+        corpus: Option<PathBuf>,
+        /// Directory where crash-* reproducer inputs are written.
+        #[arg(long)]
+        artifacts: Option<PathBuf>,
+        /// Replay a single saved crash/corpus file instead of mutating.
+        #[arg(long)]
+        repro: Option<PathBuf>,
+        /// Optional Clang sanitizers (`address`, `thread`, `undefined`, comma-separated).
+        #[arg(long)]
+        sanitize: Option<String>,
+        /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+        #[arg(long)]
+        memory_profile: Option<String>,
+        /// Fuzz without the managed GC runtime (shorthand for `--memory-profile freestanding`).
+        #[arg(long)]
+        no_gc: bool,
     },
     /// Print source declarations and locations as JSON for editor tools.
     Symbols(Input),
@@ -136,12 +189,15 @@ enum Action {
         /// Target architecture triple or RID (e.g. linux-arm64, wasm32-unknown-unknown).
         #[arg(short = 'r', long, visible_alias = "runtime")]
         target: Option<String>,
-        /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+        /// Memory management profile (`managed`, `hybrid`, `freestanding`, or `kernel`).
         #[arg(long)]
         memory_profile: Option<String>,
         /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
         #[arg(long)]
         no_gc: bool,
+        /// Compile for the zero-libc Kernel runtime (shorthand for `--memory-profile kernel`).
+        #[arg(long)]
+        bare_metal: bool,
     },
     /// Print a C header for the project's scalar native imports.
     EmitHeader(Input),
@@ -293,12 +349,42 @@ pub(crate) struct BuildArgs {
     /// Emit a relocatable target object file (.o/.obj) without running the target OS linker.
     #[arg(long)]
     pub(crate) emit_obj: bool,
-    /// Memory management profile (`managed`, `hybrid`, or `freestanding`).
+    /// Emit a precompiled CSharpX library bundle (.csxxlib) containing checked declarations and LLVM bitcode.
+    #[arg(long, conflicts_with = "emit_obj")]
+    pub(crate) emit_csxxlib: bool,
+    /// Memory management profile (`managed`, `hybrid`, `freestanding`, or `kernel`).
     #[arg(long)]
     pub(crate) memory_profile: Option<String>,
     /// Compile without the managed GC runtime (shorthand for `--memory-profile freestanding`).
     #[arg(long)]
     pub(crate) no_gc: bool,
+    /// Compile with the zero-libc Kernel runtime (shorthand for `--memory-profile kernel`).
+    #[arg(long)]
+    pub(crate) bare_metal: bool,
+    /// Custom linker script (-Wl,-T,<PATH>) for bare-metal targets.
+    #[arg(long)]
+    pub(crate) linker_script: Option<PathBuf>,
+    /// Target CPU model or microarchitecture level (e.g. `native`, `x86-64-v3`, `apple-m1`).
+    #[arg(long)]
+    pub(crate) cpu: Option<String>,
+    /// Link-Time Optimization mode (`thin` or `full`).
+    #[arg(long)]
+    pub(crate) lto: Option<String>,
+    /// Emit LLVM instrumentation for Profile-Guided Optimization (optional output path/pattern).
+    #[arg(
+        long,
+        value_name = "PATH",
+        num_args = 0..=1,
+        default_missing_value = "",
+        conflicts_with = "pgo_use"
+    )]
+    pub(crate) pgo_generate: Option<String>,
+    /// Optimize using merged LLVM PGO profile data (`.profdata`).
+    #[arg(long, value_name = "PATH")]
+    pub(crate) pgo_use: Option<PathBuf>,
+    /// Enable Clang runtime sanitizers (`address`, `thread`, `undefined`, comma-separated).
+    #[arg(long, value_name = "LIST")]
+    pub(crate) sanitize: Option<String>,
     /// Copy the compiled output artifact(s) into a custom directory.
     #[arg(short = 'o', long)]
     pub(crate) output: Option<PathBuf>,
@@ -347,28 +433,65 @@ impl BuildArgs {
     }
 
     fn effective_memory_profile(&self) -> Result<Option<ast::MemoryProfile>> {
-        parse_memory_profile(self.memory_profile.as_deref(), self.no_gc)
+        parse_memory_profile(self.memory_profile.as_deref(), self.no_gc, self.bare_metal)
     }
 }
 
-fn parse_memory_profile(profile: Option<&str>, no_gc: bool) -> Result<Option<ast::MemoryProfile>> {
-    match (profile, no_gc) {
-        (None, false) => Ok(None),
-        (None, true) => Ok(Some(ast::MemoryProfile::Freestanding)),
-        (Some(raw), flag) => {
+fn parse_memory_profile(
+    profile: Option<&str>,
+    no_gc: bool,
+    bare_metal: bool,
+) -> Result<Option<ast::MemoryProfile>> {
+    ensure!(
+        !(no_gc && bare_metal),
+        "--no-gc conflicts with --bare-metal (choose freestanding or kernel)"
+    );
+    match (profile, no_gc, bare_metal) {
+        (None, false, false) => Ok(None),
+        (None, true, false) => Ok(Some(ast::MemoryProfile::Freestanding)),
+        (None, false, true) => Ok(Some(ast::MemoryProfile::Kernel)),
+        (None, true, true) => unreachable!(),
+        (Some(raw), no_gc_flag, bare_flag) => {
             let parsed = ast::MemoryProfile::parse(raw).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "unsupported memory profile '{raw}' (expected managed, hybrid, or freestanding)"
+                    "unsupported memory profile '{raw}' (expected managed, hybrid, freestanding, or kernel)"
                 )
             })?;
             ensure!(
-                !flag || parsed == ast::MemoryProfile::Freestanding,
+                !no_gc_flag || parsed == ast::MemoryProfile::Freestanding,
                 "--no-gc conflicts with --memory-profile {}",
+                parsed.as_str()
+            );
+            ensure!(
+                !bare_flag || parsed == ast::MemoryProfile::Kernel,
+                "--bare-metal conflicts with --memory-profile {}",
                 parsed.as_str()
             );
             Ok(Some(parsed))
         }
     }
+}
+
+fn apply_target_profile(
+    project: &mut Project,
+    explicit_cli: Option<ast::MemoryProfile>,
+    target: Option<target::TargetSpec>,
+) -> Result<()> {
+    if let Some(mem) = explicit_cli {
+        project.memory_profile = mem;
+    } else if target.is_some_and(|t| t.is_bare_metal()) && !project.memory_profile.is_no_gc() {
+        project.memory_profile = ast::MemoryProfile::Kernel;
+    }
+    if let Some(spec) = target
+        && spec.is_bare_metal()
+        && project.memory_profile != ast::MemoryProfile::Kernel
+    {
+        bail!(
+            "error CSXX4010: bare-metal target '{}' requires Kernel runtime profile (--bare-metal or --memory-profile kernel)",
+            spec.triple
+        );
+    }
+    Ok(())
 }
 
 fn parse_configuration(release_flag: bool, configuration: Option<&str>) -> Result<bool> {
@@ -498,27 +621,61 @@ fn compile_with_default_profile(
     let release = options.effective_release(default_release)?;
     let parsed_target = options.effective_target()?;
     let input_path = options.effective_path()?.map(Path::to_path_buf);
-    let native = tools::BuildOptions {
-        release,
-        reserve_stdout: matches!(mode, BuildMode::Report),
-        target: parsed_target,
-        emit_obj: options.emit_obj,
-    };
     let tests = matches!(mode, BuildMode::Tests);
+    let reserve_stdout = matches!(mode, BuildMode::Report);
     if tests {
         ensure!(
-            !options.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
-            "`csxx test` executes on the host and cannot be combined with --emit-obj or a non-host --target"
+            !options.emit_obj && !options.emit_csxxlib && parsed_target.is_none_or(|t| t.is_host()),
+            "`csxx test` executes on the host and cannot be combined with --emit-obj, --emit-csxxlib, or a non-host --target"
         );
     }
-    let mut project = if tests {
+    let mut project = if tests || options.emit_csxxlib {
         Project::load_for_check(input_path.as_deref())?
     } else {
         Project::load(input_path.as_deref())?
     };
-    if let Some(mem) = options.effective_memory_profile()? {
-        project.memory_profile = mem;
+    apply_target_profile(
+        &mut project,
+        options.effective_memory_profile()?,
+        parsed_target,
+    )?;
+    if options.emit_csxxlib {
+        ensure!(
+            proof.is_none(),
+            "--emit-csxxlib cannot be combined with --prove (run `csxx prove` separately)"
+        );
+        let snapshot = Snapshot::load_for_target(&project, parsed_target)?;
+        return csxxlib::emit(
+            &project,
+            &snapshot,
+            release,
+            parsed_target,
+            options.output.as_deref(),
+            reserve_stdout,
+        );
     }
+    let lto = options
+        .lto
+        .as_deref()
+        .map(tools::LtoMode::parse)
+        .transpose()?;
+    let sanitizers = tools::parse_sanitizers(options.sanitize.as_deref())?;
+    let native = tools::BuildOptions {
+        release,
+        reserve_stdout,
+        target: parsed_target,
+        emit_obj: options.emit_obj,
+        linker_script: options
+            .linker_script
+            .clone()
+            .or_else(|| project.linker_script.clone()),
+        target_cpu: options.cpu.clone().or_else(|| project.target_cpu.clone()),
+        lto,
+        pgo_generate: options.pgo_generate.clone(),
+        pgo_use: options.pgo_use.clone(),
+        sanitizers,
+        fuzz_coverage: false,
+    };
     let mode = if tests {
         project.name.push_str(".tests");
         sema::Mode::Tests(&project.own_files)
@@ -916,15 +1073,18 @@ fn execute() -> Result<ExitCode> {
             target,
             memory_profile,
             no_gc,
+            bare_metal,
         } => {
             let parsed_target = target
                 .as_deref()
                 .map(target::TargetSpec::parse)
                 .transpose()?;
             let mut project = Project::load_for_check(input.path.as_deref())?;
-            if let Some(mem) = parse_memory_profile(memory_profile.as_deref(), no_gc)? {
-                project.memory_profile = mem;
-            }
+            apply_target_profile(
+                &mut project,
+                parse_memory_profile(memory_profile.as_deref(), no_gc, bare_metal)?,
+                parsed_target,
+            )?;
             Snapshot::load_for_target(&project, parsed_target)?.check(project.is_library)?;
             eprintln!(
                 "Checked {} ({} source files)",
@@ -937,15 +1097,18 @@ fn execute() -> Result<ExitCode> {
             target,
             memory_profile,
             no_gc,
+            bare_metal,
         } => {
             let parsed_target = target
                 .as_deref()
                 .map(target::TargetSpec::parse)
                 .transpose()?;
             let mut project = input.load()?;
-            if let Some(mem) = parse_memory_profile(memory_profile.as_deref(), no_gc)? {
-                project.memory_profile = mem;
-            }
+            apply_target_profile(
+                &mut project,
+                parse_memory_profile(memory_profile.as_deref(), no_gc, bare_metal)?,
+                parsed_target,
+            )?;
             print!(
                 "{}",
                 Snapshot::load_for_target(&project, parsed_target)?
@@ -981,10 +1144,53 @@ fn execute() -> Result<ExitCode> {
         Action::Prove {
             input,
             options,
+            target,
+            memory_profile,
+            no_gc,
+            bare_metal,
             json,
         } => {
             cache::disable();
-            proof::run(input.path.as_deref(), options, json)?;
+            let parsed_target = target
+                .as_deref()
+                .map(target::TargetSpec::parse)
+                .transpose()?;
+            let explicit_profile =
+                parse_memory_profile(memory_profile.as_deref(), no_gc, bare_metal)?;
+            proof::run_with_profile(
+                input.path.as_deref(),
+                explicit_profile,
+                parsed_target,
+                options,
+                json,
+            )?;
+        }
+        Action::Fuzz {
+            input,
+            target,
+            runs,
+            max_len,
+            seed,
+            corpus,
+            artifacts,
+            repro,
+            sanitize,
+            memory_profile,
+            no_gc,
+        } => {
+            let explicit_profile = parse_memory_profile(memory_profile.as_deref(), no_gc, false)?;
+            return fuzz::run(fuzz::FuzzOptions {
+                path: input.path,
+                target_name: target,
+                runs,
+                max_len,
+                seed,
+                corpus,
+                artifacts,
+                repro,
+                sanitize,
+                memory_profile: explicit_profile,
+            });
         }
         Action::Build {
             build,
@@ -1042,8 +1248,8 @@ fn execute() -> Result<ExitCode> {
                 "proof options on publish require --prove"
             );
             ensure!(
-                !build.emit_obj,
-                "`csxx publish` produces a deployable binary and cannot be combined with --emit-obj"
+                !build.emit_obj && !build.emit_csxxlib,
+                "`csxx publish` produces a deployable binary and cannot be combined with --emit-obj or --emit-csxxlib"
             );
             checks.normalize();
             let gate = prove.then_some(&checks);
@@ -1114,8 +1320,8 @@ fn execute() -> Result<ExitCode> {
         Action::Run { build, args } => {
             let parsed_target = build.effective_target()?;
             ensure!(
-                !build.emit_obj && parsed_target.is_none_or(|t| t.is_host()),
-                "`csxx run` executes on the host and cannot be combined with --emit-obj or a non-host --target"
+                !build.emit_obj && !build.emit_csxxlib && parsed_target.is_none_or(|t| t.is_host()),
+                "`csxx run` executes on the host and cannot be combined with --emit-obj, --emit-csxxlib, or a non-host --target"
             );
             let status = Command::new(compile(build, BuildMode::Application, None)?)
                 .args(args)

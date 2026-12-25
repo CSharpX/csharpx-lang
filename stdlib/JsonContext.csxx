@@ -1,0 +1,21 @@
+namespace System.Text.Json.Serialization;
+
+public sealed class JsonTypeInfo<T>
+{
+    private readonly System.Func<T, string> serialize;
+    private readonly System.Func<string, T> deserialize;
+
+    public JsonTypeInfo(System.Func<T, string> serialize, System.Func<string, T> deserialize)
+    {
+        this.serialize = serialize;
+        this.deserialize = deserialize;
+    }
+
+    public string Serialize(T value) => this.serialize.Invoke(value);
+
+    public T Deserialize(string json) => this.deserialize.Invoke(json);
+}
+
+public abstract class JsonSerializerContext
+{
+}

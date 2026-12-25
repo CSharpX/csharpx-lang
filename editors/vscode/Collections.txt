@@ -1,6 +1,7 @@
 // CSharpX built-in collection declarations for editor navigation.
 // These signatures describe the compiler's API. They contain no implementation.
-namespace System.Collections.Generic;
+namespace System.Collections.Generic
+{
 
 public class List<T>
 {
@@ -116,4 +117,45 @@ public class KeyNotFoundException : System.SystemException
 {
     public KeyNotFoundException();
     public KeyNotFoundException(string message);
+}
+
+public interface IAsyncEnumerable<T>
+{
+    IAsyncEnumerator<T> GetAsyncEnumerator();
+    IAsyncEnumerator<T> GetAsyncEnumerator(System.Threading.CancellationToken cancellationToken);
+}
+
+public interface IAsyncEnumerator<T> : System.IAsyncDisposable
+{
+    T Current { get; }
+    System.Threading.Tasks.ValueTask<bool> MoveNextAsync();
+}
+}
+
+namespace System.Collections.Immutable
+{
+    public readonly struct ImmutableArray<T>
+    {
+        public static ImmutableArray<T> Empty { get; }
+        public static ImmutableArray<TItem> Create<TItem>();
+        public static ImmutableArray<TItem> Create<TItem>(params TItem[] items);
+        public static ImmutableArray<TItem> Create<TItem>(System.ReadOnlySpan<TItem> items);
+        public int Length { get; }
+        public bool IsEmpty { get; }
+        public bool IsDefault { get; }
+        public bool IsDefaultOrEmpty { get; }
+        public T this[int index] { get; }
+        public System.ReadOnlySpan<T> AsSpan();
+        public System.ReadOnlySpan<T> AsSpan(int start, int length);
+        public ImmutableArray<T> Slice(int start, int length);
+        public ImmutableArray<T> Add(T item);
+        public ImmutableArray<T> AddRange(ImmutableArray<T> items);
+        public ImmutableArray<T> Insert(int index, T item);
+        public ImmutableArray<T> RemoveAt(int index);
+        public ImmutableArray<T> SetItem(int index, T item);
+        public ImmutableArray<T> Clear();
+        public bool Contains(T item);
+        public int IndexOf(T item);
+        public T[] ToArray();
+    }
 }

@@ -244,7 +244,10 @@ fn parameters<'a>(
 ) -> Result<Values<'a>> {
     let (head, params) = header
         .strip_prefix("define internal ")
-        .and_then(|s| s.strip_suffix(") {"))
+        .and_then(|s| {
+            s.strip_suffix(") {")
+                .or_else(|| s.strip_suffix(") nounwind {"))
+        })
         .and_then(|s| s.split_once(name))
         .context("unexpected LLVM function header")?;
     ensure!(
@@ -360,10 +363,11 @@ fn body(
                 });
                 current = None;
             }
-            ["br", "i1", cond, "label", yes, "label", no] => {
+            ["br", "i1", cond, "label", yes, "label", no]
+            | ["br", "i1", cond, "label", yes, "label", no, "!prof", _] => {
                 let cond = read(graph, &vals, Sort::Bool, comma(cond)?)?;
                 let yes = label(comma(yes)?)?;
-                let no = label(no)?;
+                let no = label(no.strip_suffix(',').unwrap_or(no))?;
                 ensure!(yes != no, "unsupported same-label LLVM branch");
                 let neg = graph.not(cond);
                 incoming.entry(yes).or_default().push(Edge {

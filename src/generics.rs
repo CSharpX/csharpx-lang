@@ -70,7 +70,9 @@ pub(crate) struct Expansion {
     record_peers: HashMap<usize, usize>,
     classes: HashSet<String>,
     static_classes: HashSet<String>,
+    pub(crate) ref_structs: HashSet<String>,
     record_types: HashSet<String>,
+    pub(super) json_struct_types: HashSet<String>,
     immutable_shapes: HashMap<String, (Vec<String>, Vec<Type>)>,
     json_records: json_records::Contracts,
     // Concrete type names and their type argument nesting depth.
@@ -220,6 +222,39 @@ impl Expansion {
     fn collect(files: &mut [File]) -> Result<Self> {
         let mut this = Self::default();
         this.index_bounds(files)?;
+        let mut opted_in_json_structs = HashSet::new();
+        for (_, j_ty) in files
+            .iter()
+            .flat_map(|f| &f.classes)
+            .flat_map(|c| &c.json_serializable)
+        {
+            let mut inner = j_ty;
+            while let Type::Array(elem) = inner {
+                inner = elem;
+            }
+            if let Type::Struct(name) = inner {
+                opted_in_json_structs.insert(name.clone());
+            }
+        }
+        let mut changed = !opted_in_json_structs.is_empty();
+        while changed {
+            changed = false;
+            for s in files.iter().flat_map(|f| &f.structs) {
+                if opted_in_json_structs.contains(&s.name) {
+                    for (_, fty, _) in &s.fields {
+                        let mut inner = fty;
+                        while let Type::Array(elem) = inner {
+                            inner = elem;
+                        }
+                        if let Type::Struct(child) = inner
+                            && opted_in_json_structs.insert(child.clone())
+                        {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
         let mut declared = HashSet::new();
         for file in files.iter() {
             this.record_types.extend(
@@ -232,6 +267,28 @@ impl Expansion {
                 file.structs
                     .iter()
                     .filter(|s| s.record.is_some())
+                    .map(|s| s.name.clone()),
+            );
+            this.json_struct_types.extend(
+                file.structs
+                    .iter()
+                    .filter(|s| {
+                        s.record.is_none()
+                            && opted_in_json_structs.contains(&s.name)
+                            && !s.is_ref
+                            && s.inline_array.is_none()
+                            && s.fixed_buffer.is_none()
+                            && s.type_params.is_empty()
+                            && !s.name.starts_with("System.")
+                            && !s.name.starts_with('#')
+                            && !s.fields.is_empty()
+                            && (s.stored_fields.is_empty()
+                                || (s.stored_fields.len() == s.fields.len()
+                                    && s.stored_fields.iter().all(|(acc, set)| {
+                                        *acc == crate::ast::Access::Public
+                                            && *set == crate::ast::Setter::Public
+                                    })))
+                    })
                     .map(|s| s.name.clone()),
             );
         }
@@ -328,9 +385,15 @@ impl Expansion {
             }
         }
         for s in files.iter().flat_map(|f| &f.structs) {
+            if s.is_ref {
+                this.ref_structs.insert(s.name.clone());
+                continue;
+            }
             let builtin_immutable = matches!(
                 s.name.as_str(),
                 crate::stdlib::NULLABLE
+                    | crate::stdlib::OPTION
+                    | crate::stdlib::RESULT
                     | crate::stdlib::PAIR
                     | crate::stdlib::TIME_SPAN
                     | crate::stdlib::DATE_TIME
@@ -562,14 +625,34 @@ impl Expansion {
             params.len()
         );
         ensure!(
-            !key.1.iter().any(Type::contains_span_view),
-            "{loc}: error CSXX2028: a span cannot be used as a generic type argument"
+            !key.1.iter().any(|t| self.contains_ref_like(t)),
+            "{loc}: error CSXX2028: a span or ref struct cannot be used as a generic type argument"
         );
         if matches!(base, crate::stdlib::SPAN | crate::stdlib::READONLY_SPAN) {
             let item = &key.1[0];
             ensure!(
-                item.span_scalar(),
-                "{loc}: error CSXX2028: unsupported span element '{item}'. Use byte, bool, int, uint, long, ulong, float or double"
+                self.is_valid_span_element(item),
+                "{loc}: error CSXX2028: unsupported span element '{item}'; Span<T> requires a non-ref value type (struct, enum, or scalar)"
+            );
+        }
+        if matches!(base, crate::stdlib::VECTOR128 | crate::stdlib::VECTOR256) {
+            let item = &key.1[0];
+            let valid_lane = matches!(
+                item,
+                Type::Byte
+                    | Type::SByte
+                    | Type::Short
+                    | Type::UShort
+                    | Type::Int
+                    | Type::UInt
+                    | Type::Long
+                    | Type::ULong
+                    | Type::Float
+                    | Type::Double
+            ) || item.validation_witness();
+            ensure!(
+                valid_lane,
+                "{loc}: error CSXX2014: unsupported SIMD lane type '{item}' for '{base}<T>'; supported lane types are byte, sbyte, short, ushort, int, uint, long, ulong, float, and double"
             );
         }
         if base == crate::stdlib::NATIVE_BUFFER {
@@ -617,6 +700,11 @@ impl Expansion {
         } else {
             self.depths.insert(name.clone(), depth);
             self.closed.insert(name.clone(), key.clone());
+        }
+        if let Declaration::Struct(s) = &template.declaration
+            && s.is_ref
+        {
+            self.ref_structs.insert(name.clone());
         }
         if let Declaration::Class(class) = &template.declaration {
             if class.static_class {
@@ -824,7 +912,61 @@ impl Expansion {
         Ok(())
     }
 
+    pub(crate) fn is_ref_like(&self, ty: &Type) -> bool {
+        ty.span_view()
+            || match ty {
+                Type::Struct(n) | Type::Generic(n, _) => {
+                    self.ref_structs.contains(n)
+                        || n.split('<')
+                            .next()
+                            .is_some_and(|b| self.ref_structs.contains(b))
+                }
+                _ => false,
+            }
+    }
+
+    pub(crate) fn contains_ref_like(&self, ty: &Type) -> bool {
+        match ty {
+            Type::ByRef(t, _)
+            | Type::Pointer(t)
+            | Type::Annotated(t)
+            | Type::Task(t)
+            | Type::Matrix(t)
+            | Type::Array(t) => self.contains_ref_like(t),
+            Type::Generic(_, args) => {
+                self.is_ref_like(ty) || args.iter().any(|a| self.contains_ref_like(a))
+            }
+            Type::Struct(name) => {
+                self.is_ref_like(ty)
+                    || self
+                        .closed_args(name)
+                        .iter()
+                        .any(|a| self.contains_ref_like(a))
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_valid_span_element(&self, item: &Type) -> bool {
+        if item.reference() || self.contains_ref_like(item) {
+            return false;
+        }
+        if item.numeric() || matches!(item, Type::Bool | Type::Char | Type::Enum(_)) {
+            return true;
+        }
+        if let Type::Struct(name) = item {
+            if item.validation_witness() {
+                return true;
+            }
+            return !self.classes.contains(name) && !self.static_classes.contains(name);
+        }
+        false
+    }
+
     pub(crate) fn is_immutable_payload(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
+        if self.contains_ref_like(ty) {
+            return false;
+        }
         if ty.shareable_element()
             || matches!(ty, Type::Char | Type::Decimal | Type::String)
             || ty.validation_witness()
@@ -836,6 +978,9 @@ impl Expansion {
         }
         match ty {
             Type::Generic(base, args) => {
+                if base == crate::stdlib::IMMUTABLE_ARRAY {
+                    return args.len() == 1 && self.is_immutable_payload(&args[0], visited);
+                }
                 let Some((params, fields)) = self.immutable_shapes.get(base) else {
                     return false;
                 };
@@ -852,6 +997,9 @@ impl Expansion {
             Type::Struct(name) | Type::Class(name) => {
                 if let Some(&(tid, ref args)) = self.closed.get(name) {
                     let (_, base_name, _) = self.templates[tid].signature();
+                    if base_name == crate::stdlib::IMMUTABLE_ARRAY {
+                        return args.len() == 1 && self.is_immutable_payload(&args[0], visited);
+                    }
                     let Some((params, fields)) = self.immutable_shapes.get(base_name) else {
                         return false;
                     };

@@ -497,6 +497,9 @@ fn program_uses_os_sys(program: &hir::Program) -> bool {
                     || catches.iter().any(|c| stmt_uses(&c.body))
                     || finally.as_deref().is_some_and(stmt_uses)
             }
+            S::TypeSwitch { receiver, cases } => {
+                expr_uses(receiver) || cases.iter().any(|(_, b)| stmt_uses(b))
+            }
             _ => false,
         }
     }
@@ -529,6 +532,7 @@ pub fn lower_product_for_target(
             || used(stdlib::UINT_PTR)
             || program.functions.iter().any(|f| f.ffi.is_some()),
         os_sys,
+        fuzz: false,
     };
     if let Some(spec) = target
         && spec.is_wasm()
@@ -555,6 +559,42 @@ pub fn lower_product_for_target(
         header,
     };
     Ok(product)
+}
+
+pub fn lower_product_for_fuzz(
+    program: &hir::Program,
+    target_fn_id: usize,
+    param_kind: llvm::FuzzParamKind,
+) -> Result<Product> {
+    let used = |name: &str| program.structs.iter().any(|s| s.name == name);
+    let os_sys = used(stdlib::SOCKET)
+        || used(stdlib::NAMED_PIPE_SERVER)
+        || used(stdlib::NAMED_PIPE_CLIENT)
+        || program_uses_os_sys(program);
+    let features = tools::Runtime {
+        memory_profile: program.memory_profile,
+        sqlite: used(stdlib::SQLITE_HANDLE),
+        postgres: used(stdlib::POSTGRES_HANDLE),
+        streams: used(stdlib::STREAM_HANDLE),
+        listener: used(stdlib::LISTENER),
+        http: used(stdlib::HTTP_CLIENT),
+        json: used(stdlib::JSON_ELEMENT),
+        tasks: program.tasks,
+        queue: program.structs.iter().any(|s| stdlib::is_queue(&s.name)),
+        channels: program.structs.iter().any(|s| stdlib::is_channel(&s.name)),
+        ffi: used(stdlib::INT_PTR)
+            || used(stdlib::UINT_PTR)
+            || program.functions.iter().any(|f| f.ffi.is_some()),
+        os_sys,
+        fuzz: true,
+    };
+    let ir = llvm::emit_fuzz_for_target(program, target_fn_id, param_kind, None);
+    let header = native_abi::header(program).ok();
+    Ok(Product {
+        ir,
+        features,
+        header,
+    })
 }
 
 pub fn optimize(program: &mut hir::Program) {

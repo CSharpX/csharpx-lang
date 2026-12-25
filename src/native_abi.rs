@@ -71,10 +71,14 @@ pub(crate) fn is_unmanaged_value(
             if Type::span_layout(name) || ty.byte_memory() || name.starts_with("System.Nullable<") {
                 return false;
             }
+            if crate::stdlib::is_simd_vector(name) {
+                return true;
+            }
             let Some(s) = layouts.get(name.as_str()) else {
                 return false;
             };
-            if s.fields.is_empty() {
+            if s.is_ref || (s.fields.is_empty() && s.layout.and_then(|l| l.size).unwrap_or(0) == 0)
+            {
                 return false;
             }
             if !visited.insert(name.clone()) {
@@ -177,6 +181,8 @@ fn record_ir(record: &Struct) -> String {
     // in generated C and LLVM are private constants or numeric ordinals.
     let mut probe = record.clone();
     probe.name = "Probe".to_owned();
+    let mut structs_map = HashMap::new();
+    structs_map.insert(probe.name.clone(), probe.clone());
     let name = llvm::ty(&Type::Struct(probe.name.clone()));
     let element = |ty: &str, indices: &str| {
         format!("i64 ptrtoint (ptr getelementptr ({ty}, ptr null, {indices}) to i64)")
@@ -185,12 +191,20 @@ fn record_ir(record: &Struct) -> String {
         element(&name, "i32 1"),
         element(&format!("{{ i8, {name} }}"), "i32 0, i32 1"),
     ];
-    for i in 0..probe.fields.len() {
-        values.push(element(&name, &format!("i32 0, i32 {i}")));
+    if llvm::has_custom_layout(&probe) {
+        let computed =
+            llvm::ffi::compute_struct_layout(&probe, &structs_map, llvm::ffi::TargetArch::host());
+        for off in &computed.field_offsets {
+            values.push(format!("i64 {off}"));
+        }
+    } else {
+        for i in 0..probe.fields.len() {
+            values.push(element(&name, &format!("i32 0, i32 {i}")));
+        }
     }
     format!(
         "{}\n@csxx_layout = constant [{} x i64] [\n  {}\n]\n",
-        llvm::struct_declaration(&probe),
+        llvm::struct_declaration_with_map(&probe, &structs_map, llvm::ffi::TargetArch::host()),
         values.len(),
         values.join(",\n  ")
     )
@@ -202,21 +216,73 @@ fn record_c(record: &Struct) -> Result<String> {
         "{}: error CSXX2011: the C ABI probe requires at least one numeric field",
         record.loc
     );
+    let is_explicit = record
+        .layout
+        .is_some_and(|l| l.kind == crate::ast::StructLayoutKind::Explicit);
+    let pack = record.layout.and_then(|l| l.pack).filter(|&p| p > 0);
+    let min_size = record.layout.and_then(|l| l.size).unwrap_or(0);
     let mut c = String::from(
         "#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n\
-         extern const uint64_t csxx_layout[];\nstruct Probe {\n",
+         extern const uint64_t csxx_layout[];\n",
     );
-    let mut expressions = String::from("sizeof(struct Probe), _Alignof(struct Probe)");
-    for (i, (loc, ty, field)) in record.fields.iter().enumerate() {
-        let scalar = scalar(ty).with_context(|| format!(
-            "{loc}: error CSXX2011: unsupported C layout of field '{field}' ({ty}). Use a flat struct with numeric fields"
-        ))?;
-        writeln!(c, "    {scalar} f{i};").unwrap();
+    if let Some(p) = pack {
+        writeln!(c, "#pragma pack(push, {p})").unwrap();
+    }
+    if is_explicit {
+        c.push_str("struct Probe {\n    union {\n");
+        if min_size > 0 {
+            writeln!(c, "        uint8_t _min_size[{min_size}];").unwrap();
+        }
+        for (i, (loc, ty, field)) in record.fields.iter().enumerate() {
+            let scalar = scalar(ty).with_context(|| format!(
+                "{loc}: error CSXX2011: unsupported C layout of field '{field}' ({ty}). Use a flat struct with numeric fields"
+            ))?;
+            let off = record.field_offsets.get(i).and_then(|o| *o).unwrap_or(0);
+            if off == 0 {
+                writeln!(c, "        struct {{ {scalar} f{i}; }};").unwrap();
+            } else {
+                writeln!(
+                    c,
+                    "        struct {{ uint8_t _pad{i}[{off}]; {scalar} f{i}; }};"
+                )
+                .unwrap();
+            }
+        }
+        c.push_str("    };\n};\n");
+    } else {
+        c.push_str("struct Probe {\n");
+        if let Some(count) = record.inline_array {
+            let (loc, ty, field) = &record.fields[0];
+            let scalar = scalar(ty).with_context(|| format!(
+                "{loc}: error CSXX2011: unsupported C layout of field '{field}' ({ty}). Use a flat struct with numeric fields"
+            ))?;
+            writeln!(c, "    {scalar} f0[{}];", count.max(1)).unwrap();
+        } else {
+            for (i, (loc, ty, field)) in record.fields.iter().enumerate() {
+                let scalar = scalar(ty).with_context(|| format!(
+                    "{loc}: error CSXX2011: unsupported C layout of field '{field}' ({ty}). Use a flat struct with numeric fields"
+                ))?;
+                writeln!(c, "    {scalar} f{i};").unwrap();
+            }
+        }
+        c.push_str("};\n");
+    }
+    if pack.is_some() {
+        c.push_str("#pragma pack(pop)\n");
+    }
+    let mut expressions = if !is_explicit && min_size > 0 {
+        format!(
+            "(sizeof(struct Probe) < {min_size} ? (({min_size} + _Alignof(struct Probe) - 1) & ~(_Alignof(struct Probe) - 1)) : sizeof(struct Probe)), _Alignof(struct Probe)"
+        )
+    } else {
+        "sizeof(struct Probe), _Alignof(struct Probe)".to_owned()
+    };
+    for i in 0..record.fields.len() {
         write!(expressions, ",\n    offsetof(struct Probe, f{i})").unwrap();
     }
     writeln!(
         c,
-        "}};\nstatic const size_t c_layout[] = {{\n    {expressions}\n}};"
+        "static const size_t c_layout[] = {{\n    {expressions}\n}};"
     )
     .unwrap();
     c.push_str(
@@ -285,6 +351,7 @@ mod tests {
             type_params: vec![],
             rules: vec![],
             fields: vec![(loc, Type::Int, "Id".into())],
+            ..Default::default()
         };
         for (report, key) in [
             ("4 8\n4 4\n0 0", "sizeof"),

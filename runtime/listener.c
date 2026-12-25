@@ -48,9 +48,9 @@ typedef struct {
     Tls **sessions;
     int references, stopped, readers, draining, remote;
     int plain_host, ipv6, allow_binary;
-    int capacity, cursor, idle_ms, max_requests, max_body;
-    int body_budget;
-    atomic_int buffered, peak_buffered;
+    int capacity, cursor, idle_ms, max_requests, max_body, max_response_body;
+    long long body_budget;
+    atomic_llong buffered, peak_buffered;
     unsigned char *reserved;
 #ifdef CSXX_TASKS
     int parked, parking;
@@ -72,7 +72,8 @@ typedef struct {
     uint64_t submitted, accepted, read_end, decoding, decoded, delivered;
     uint64_t reply, writing, finished;
     int capacity, active, slot, request_number, status, sent, parked;
-    int budget, peak, read_buffer_bytes, write_buffer_bytes;
+    long long budget, peak;
+    int read_buffer_bytes, write_buffer_bytes;
     const char *delivery, *outcome;
 } ListenerTrace;
 
@@ -116,7 +117,7 @@ static void listener_trace_finish(ListenerTrace *trace) {
     fprintf(profile_log,
             "\"delivery\":\"%s\",\"outcome\":\"%s\",\"capacity\":%d,\"active_slots\":%d,"
             "\"slot\":%d,\"request_number\":%d,\"parked\":%s,\"status\":%d,"
-            "\"response_bytes\":%d,\"body_budget\":%d,\"peak_buffered\":%d,"
+            "\"response_bytes\":%d,\"body_budget\":%lld,\"peak_buffered\":%lld,"
             "\"read_buffer_bytes\":%d,\"write_buffer_bytes\":%d}",
             trace->delivery ? trace->delivery : "none", trace->outcome,
             trace->capacity, trace->active, trace->slot, trace->request_number,
@@ -160,15 +161,15 @@ static Listener *live_listener(void *handle) {
 static const char listener_budget_error[] = "HTTP body exceeds available MaxBufferedBytes.";
 static const char listener_timeout_error[] = "HTTP listener timed out.";
 
-static int listener_charge(ListenerSockets *s, int size) {
+static int listener_charge(ListenerSockets *s, long long size) {
     if (!size) return 1;
-    int used = atomic_load_explicit(&s->buffered, memory_order_relaxed);
+    long long used = atomic_load_explicit(&s->buffered, memory_order_relaxed);
     do {
         if (size > s->body_budget - used) return 0;
     } while (!atomic_compare_exchange_weak_explicit(&s->buffered, &used, used + size,
                                                        memory_order_relaxed, memory_order_relaxed));
     if (profile_log) {
-        int peak = atomic_load_explicit(&s->peak_buffered, memory_order_relaxed);
+        long long peak = atomic_load_explicit(&s->peak_buffered, memory_order_relaxed);
         while (peak < used + size &&
                !atomic_compare_exchange_weak_explicit(&s->peak_buffered, &peak, used + size,
                                                        memory_order_relaxed, memory_order_relaxed)) {}
@@ -176,14 +177,14 @@ static int listener_charge(ListenerSockets *s, int size) {
     return 1;
 }
 
-static void listener_refund(ListenerSockets *s, int size) {
+static void listener_refund(ListenerSockets *s, long long size) {
     if (size && atomic_fetch_sub_explicit(&s->buffered, size, memory_order_relaxed) < size)
         FAIL("unbalanced HTTP buffer reservation");
 }
 
 static Listener *listener_new(ListenerSocket server, int32_t port, uint64_t tag,
                               int capacity, int idle_ms, int max_requests, int max_body,
-                              int max_buffered) {
+                              int max_response_body, long long max_buffered) {
     Listener *owner = allocate(sizeof(Listener), GC_LISTENER);
     owner->class_tag = tag;
     owner->port = port;
@@ -195,7 +196,8 @@ static Listener *listener_new(ListenerSocket server, int32_t port, uint64_t tag,
     owner->sockets->references = 1;
     owner->sockets->capacity = capacity;
     owner->sockets->max_body = max_body;
-    owner->sockets->body_budget = max_buffered - capacity * HEADER_LIMIT;
+    owner->sockets->max_response_body = max_response_body;
+    owner->sockets->body_budget = max_buffered - (long long)capacity * HEADER_LIMIT;
     atomic_init(&owner->sockets->buffered, 0);
     atomic_init(&owner->sockets->peak_buffered, 0);
     owner->sockets->idle_ms = idle_ms;
@@ -291,12 +293,14 @@ static TlsContext *listener_context(Text *chain, Text *key) {
     return loaded ? tls_context(chain, key) : NULL;
 }
 
-void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
-                  int32_t max_body, int32_t max_buffered, int32_t backlog,
-                  void *host, void *chain, void *key, int64_t handle_class_tag) {
+static void *listener_open_v1(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
+                              int32_t max_body, int32_t max_response_body, int64_t max_buffered,
+                              int32_t backlog, void *host, void *chain, void *key,
+                              int64_t handle_class_tag) {
     if (port < 0 || port > 65535 || capacity < 1 || capacity > LISTENER_CAPACITY ||
-        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_body > PAYLOAD_LIMIT ||
-        max_buffered < capacity * HEADER_LIMIT || backlog < 0 || backlog > 65535) return NULL;
+        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_response_body < 0 ||
+        max_buffered < (int64_t)capacity * HEADER_LIMIT || backlog < 0 || backlog > 65535)
+        return NULL;
     if ((host && !chain) || (!chain && key)) return NULL;
     TlsContext *ctx = chain ? listener_context(chain, key) : NULL;
     if (chain && !ctx) return NULL;
@@ -323,7 +327,8 @@ void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_r
     if (bind(fd, (struct sockaddr *)&address, sizeof address) || listen(fd, backlog) ||
         getsockname(fd, (struct sockaddr *)&address, &length)) goto fail;
     Listener *owner = listener_new(fd, ntohs(address.sin_port), (uint64_t)handle_class_tag,
-                                   capacity, idle_ms, max_requests, max_body, max_buffered);
+                                   capacity, idle_ms, max_requests, max_body,
+                                   max_response_body, (long long)max_buffered);
     ListenerSockets *s = owner->sockets;
     s->remote = address.sin_addr.s_addr != htonl(listener_address);
     if (ctx) {
@@ -342,20 +347,28 @@ fail:
     return NULL;
 }
 
+void *csxx_listen(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
+                  int32_t max_body, int32_t max_buffered, int32_t backlog,
+                  void *host, void *chain, void *key, int64_t handle_class_tag) {
+    return listener_open_v1(port, capacity, idle_ms, max_requests, max_body, PAYLOAD_LIMIT,
+                            (int64_t)max_buffered, backlog, host, chain, key, handle_class_tag);
+}
+
 void *csxx_listen_v2(int32_t port, int32_t capacity, int32_t idle_ms, int32_t max_requests,
-                     int32_t max_body, int32_t max_buffered, int32_t backlog, int32_t flags,
+                     int32_t max_body, int32_t max_response_body, int64_t max_buffered,
+                     int32_t backlog, int32_t flags,
                      void *host_obj, void *chain, void *key, int64_t handle_class_tag) {
     Text *host = host_obj;
     int allow_binary = (flags & 1) != 0;
     int plain_host = (flags & 2) != 0;
     int allow_ipv6 = plain_host || ((flags & 4) != 0);
     if (!plain_host && !allow_ipv6 && !allow_binary) {
-        return csxx_listen(port, capacity, idle_ms, max_requests, max_body, max_buffered,
-                           backlog, host_obj, chain, key, handle_class_tag);
+        return listener_open_v1(port, capacity, idle_ms, max_requests, max_body, max_response_body,
+                                max_buffered, backlog, host_obj, chain, key, handle_class_tag);
     }
     if (port < 0 || port > 65535 || capacity < 1 || capacity > LISTENER_CAPACITY ||
-        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_body > PAYLOAD_LIMIT ||
-        (int64_t)max_buffered < (int64_t)capacity * HEADER_LIMIT ||
+        idle_ms < 0 || max_requests < 1 || max_body < 0 || max_response_body < 0 ||
+        max_buffered < (int64_t)capacity * HEADER_LIMIT ||
         backlog < 0 || backlog > 65535) return NULL;
     if (!chain && key) return NULL;
     if (host && (!host->bytes || host->bytes > 63 || !c_string(host))) return NULL;
@@ -439,7 +452,8 @@ void *csxx_listen_v2(int32_t port, int32_t capacity, int32_t idle_ms, int32_t ma
         ? ntohs(((struct sockaddr_in *)&storage)->sin_port)
         : ntohs(((struct sockaddr_in6 *)&storage)->sin6_port);
     Listener *owner = listener_new(fd, bound_port, (uint64_t)handle_class_tag,
-                                   capacity, idle_ms, max_requests, max_body, max_buffered);
+                                   capacity, idle_ms, max_requests, max_body,
+                                   max_response_body, (long long)max_buffered);
     ListenerSockets *s = owner->sockets;
     s->remote = is_remote;
     s->plain_host = plain_host;
@@ -642,7 +656,8 @@ int32_t csxx_listener_signal(int32_t install) {
 int32_t csxx_listener_buffered(void *handle) {
     Listener *owner = live_listener(handle);
     if (!owner) return 0;
-    return atomic_load_explicit(&owner->sockets->buffered, memory_order_relaxed);
+    long long val = atomic_load_explicit(&owner->sockets->buffered, memory_order_relaxed);
+    return val > INT32_MAX ? INT32_MAX : (int32_t)val;
 }
 
 static int listener_slot(ListenerSockets *sockets) {
@@ -735,8 +750,182 @@ static const char *listener_write(ListenerSocket fd, const char *src, int size, 
 // range so an embedded NUL there is valid and survives UTF-8 conversion.
 typedef struct {
     const char *method, *target, *media, *authorization;
-    int length, expect_continue, close, ws_upgrade;
+    int length, expect_continue, close, ws_upgrade, chunked;
 } ListenerRequest;
+
+typedef enum {
+    CHUNK_SIZE = 0,
+    CHUNK_EXT,
+    CHUNK_SIZE_LF,
+    CHUNK_DATA,
+    CHUNK_DATA_CR,
+    CHUNK_DATA_LF,
+    CHUNK_TRAILER_LINE,
+    CHUNK_TRAILER_LF,
+    CHUNK_FINAL_LF,
+    CHUNK_DONE
+} ChunkState;
+
+typedef struct {
+    ChunkState state;
+    int64_t chunk_rem;
+    int hex_digits;
+    int ext_len;
+    int trailer_line_len;
+    int trailer_total;
+    uint8_t *out;
+    int32_t out_len, out_cap;
+    long long charged;
+} ChunkDecoder;
+
+static void listener_chunk_reset(ChunkDecoder *d, ListenerSockets *sockets) {
+    if (d->out) {
+        free(d->out);
+        d->out = NULL;
+    }
+    if (d->charged && sockets) {
+        listener_refund(sockets, d->charged);
+        d->charged = 0;
+    }
+    d->out_len = 0;
+    d->out_cap = 0;
+}
+
+static int listener_chunk_reserve(ChunkDecoder *d, int32_t need, int32_t max_body) {
+    if (d->out_cap >= need) return 1;
+    int64_t next = d->out_cap ? (int64_t)d->out_cap * 2 : 16384;
+    while (next < need) next *= 2;
+    if (next > max_body) next = max_body;
+    if (next < need) next = need;
+    uint8_t *grown = realloc(d->out, (size_t)next);
+    if (!grown) return 0;
+    d->out = grown;
+    d->out_cap = (int32_t)next;
+    return 1;
+}
+
+static const char *listener_body_limit_error(int32_t limit, int is_response) {
+    if (is_response) {
+        return limit == PAYLOAD_LIMIT
+            ? "HTTP response body exceeds 8 MiB."
+            : "HTTP response body exceeds MaxResponseBodyBytes.";
+    }
+    return limit == PAYLOAD_LIMIT
+        ? "HTTP request body exceeds 8 MiB."
+        : "HTTP body exceeds MaxRequestBodyBytes.";
+}
+
+static const char *listener_chunk_feed(ChunkDecoder *d, ListenerSockets *sockets,
+                                       const char *src, int src_len, int *budget_denied) {
+    const char *bad_chunk = "Invalid HTTP chunked encoding.";
+    int pos = 0;
+    while (pos < src_len) {
+        unsigned char c = (unsigned char)src[pos];
+        switch (d->state) {
+            case CHUNK_SIZE: {
+                int val = -1;
+                if (c >= '0' && c <= '9') val = c - '0';
+                else if (c >= 'a' && c <= 'f') val = 10 + (c - 'a');
+                else if (c >= 'A' && c <= 'F') val = 10 + (c - 'A');
+                if (val >= 0) {
+                    if (++d->hex_digits > 8 || d->chunk_rem > ((int64_t)sockets->max_body - val) / 16)
+                        return listener_body_limit_error(sockets->max_body, 0);
+                    d->chunk_rem = d->chunk_rem * 16 + val;
+                    ++pos;
+                } else if (c == ';') {
+                    if (!d->hex_digits) return bad_chunk;
+                    d->ext_len = 0;
+                    d->state = CHUNK_EXT;
+                    ++pos;
+                } else if (c == '\r') {
+                    if (!d->hex_digits) return bad_chunk;
+                    d->state = CHUNK_SIZE_LF;
+                    ++pos;
+                } else {
+                    return bad_chunk;
+                }
+                break;
+            }
+            case CHUNK_EXT:
+                if (c == '\r') {
+                    d->state = CHUNK_SIZE_LF;
+                } else if (c == '\t' || (c >= 32 && c <= 126)) {
+                    if (++d->ext_len > 1024) return bad_chunk;
+                } else {
+                    return bad_chunk;
+                }
+                ++pos;
+                break;
+            case CHUNK_SIZE_LF:
+                if (c != '\n') return bad_chunk;
+                ++pos;
+                if (d->chunk_rem == 0) {
+                    d->trailer_line_len = 0;
+                    d->trailer_total = 0;
+                    d->state = CHUNK_TRAILER_LINE;
+                } else {
+                    if ((int64_t)d->out_len + d->chunk_rem > (int64_t)sockets->max_body)
+                        return listener_body_limit_error(sockets->max_body, 0);
+                    if (!listener_charge(sockets, (long long)d->chunk_rem)) {
+                        if (budget_denied) *budget_denied = 1;
+                        return listener_budget_error;
+                    }
+                    d->charged += (long long)d->chunk_rem;
+                    if (!listener_chunk_reserve(d, d->out_len + (int32_t)d->chunk_rem, sockets->max_body))
+                        return "Cannot allocate HTTP request body.";
+                    d->state = CHUNK_DATA;
+                }
+                break;
+            case CHUNK_DATA: {
+                int avail = src_len - pos;
+                int take = (int64_t)avail < d->chunk_rem ? avail : (int)d->chunk_rem;
+                memcpy(d->out + d->out_len, src + pos, (size_t)take);
+                d->out_len += take;
+                d->chunk_rem -= take;
+                pos += take;
+                if (d->chunk_rem == 0) d->state = CHUNK_DATA_CR;
+                break;
+            }
+            case CHUNK_DATA_CR:
+                if (c != '\r') return bad_chunk;
+                d->state = CHUNK_DATA_LF;
+                ++pos;
+                break;
+            case CHUNK_DATA_LF:
+                if (c != '\n') return bad_chunk;
+                d->hex_digits = 0;
+                d->chunk_rem = 0;
+                d->state = CHUNK_SIZE;
+                ++pos;
+                break;
+            case CHUNK_TRAILER_LINE:
+                if (c == '\r') {
+                    d->state = d->trailer_line_len == 0 ? CHUNK_FINAL_LF : CHUNK_TRAILER_LF;
+                } else if (c == '\t' || (c >= 32 && c <= 126)) {
+                    ++d->trailer_line_len;
+                    if (++d->trailer_total > HEADER_LIMIT) return "HTTP trailers exceed 16 KiB.";
+                } else {
+                    return bad_chunk;
+                }
+                ++pos;
+                break;
+            case CHUNK_TRAILER_LF:
+                if (c != '\n') return bad_chunk;
+                d->trailer_line_len = 0;
+                d->state = CHUNK_TRAILER_LINE;
+                ++pos;
+                break;
+            case CHUNK_FINAL_LF:
+                if (c != '\n') return bad_chunk;
+                d->state = CHUNK_DONE;
+                ++pos;
+                break;
+            case CHUNK_DONE:
+                return "Unexpected bytes after HTTP request.";
+        }
+    }
+    return NULL;
+}
 
 typedef struct {
     char *data;
@@ -883,13 +1072,13 @@ static const char *listener_headers_ex(char *buffer, int end, ListenerRequest *r
             if (host || !*value || strpbrk(value, " ,/\\@#")) return invalid;
             host = 1;
         } else if (!strcmp(line, "content-length")) {
-            if (has_length || !*value) return invalid;
+            if (has_length || request->chunked || !*value) return invalid;
             has_length = 1;
             for (const char *p = value; *p; ++p) {
                 int digit = *p - '0';
                 if (digit < 0 || digit > 9) return invalid;
-                if (request->length > (PAYLOAD_LIMIT - digit) / 10)
-                    return "HTTP request body exceeds 8 MiB.";
+                if (request->length > (INT32_MAX - digit) / 10)
+                    return "HTTP request body exceeds maximum supported size.";
                 request->length = request->length * 10 + digit;
             }
         } else if (!strcmp(line, "content-type")) {
@@ -899,6 +1088,20 @@ static const char *listener_headers_ex(char *buffer, int end, ListenerRequest *r
             if (request->authorization) return invalid;
             request->authorization = value;
         } else if (!strcmp(line, "transfer-encoding")) {
+            if (has_length || request->chunked) return invalid;
+            if (strlen(value) == 7) {
+                int is_chunked = 1;
+                for (int i = 0; i < 7; ++i) {
+                    char c = value[i];
+                    if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                    if (c != "chunked"[i]) is_chunked = 0;
+                }
+                if (is_chunked) {
+                    request->chunked = 1;
+                    line = next + 2;
+                    continue;
+                }
+            }
             return "Unsupported HTTP transfer encoding.";
         } else if (!strcmp(line, "expect")) {
             for (char *p = value; *p; ++p)
@@ -910,7 +1113,7 @@ static const char *listener_headers_ex(char *buffer, int end, ListenerRequest *r
         line = next + 2;
     }
     if (!host) return "HTTP Host header required.";
-    if (upload && !has_length) return "HTTP POST and PUT require Content-Length.";
+    if (upload && !has_length && !request->chunked) return "HTTP POST and PUT require Content-Length.";
     if (!request->media) request->media = "";
     return NULL;
 }
@@ -956,26 +1159,55 @@ static const char *listener_request_ex(ListenerSocket fd, Text **parts, int64_t 
     ListenerRequest request = {0};
     const char *error = listener_headers_ex(buffer, end, &request, hdr_out);
     if (error) return error;
-    if (request.length > sockets->max_body) return "HTTP body exceeds MaxRequestBodyBytes.";
-    int received = used - end;
-    if (received > request.length) return "Unexpected bytes after HTTP request.";
-    if (!listener_charge(sockets, request.length)) return listener_budget_error;
     char *body = NULL;
-    if (received < request.length) {
+    long long charged_bytes = 0;
+    ChunkDecoder chunk = {0};
+    int received = used - end;
+    if (request.chunked) {
         if (!received && request.expect_continue) {
             static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
             error = listener_write(fd, interim, sizeof interim - 1, deadline);
             if (error) goto finish;
         }
-        body = malloc((size_t)request.length);
-        if (!body) {
-            error = "Cannot allocate HTTP request body.";
-            goto finish;
-        }
-        memcpy(body, buffer + end, (size_t)received);
-        while (received < request.length) {
-            error = listener_read(fd, body + received, request.length - received, &received, deadline);
+        if (received > 0) {
+            error = listener_chunk_feed(&chunk, sockets, buffer + end, received, NULL);
             if (error) goto finish;
+        }
+        char scratch[16384];
+        while (chunk.state != CHUNK_DONE) {
+            int got = 0;
+            error = listener_read(fd, scratch, (int)sizeof scratch, &got, deadline);
+            if (error) goto finish;
+            error = listener_chunk_feed(&chunk, sockets, scratch, got, NULL);
+            if (error) goto finish;
+        }
+        body = (char *)chunk.out;
+        chunk.out = NULL;
+        request.length = chunk.out_len;
+        charged_bytes = chunk.charged;
+        chunk.charged = 0;
+    } else {
+        if (request.length > sockets->max_body)
+            return listener_body_limit_error(sockets->max_body, 0);
+        if (received > request.length) return "Unexpected bytes after HTTP request.";
+        if (!listener_charge(sockets, request.length)) return listener_budget_error;
+        charged_bytes = request.length;
+        if (received < request.length) {
+            if (!received && request.expect_continue) {
+                static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
+                error = listener_write(fd, interim, sizeof interim - 1, deadline);
+                if (error) goto finish;
+            }
+            body = malloc((size_t)request.length);
+            if (!body) {
+                error = "Cannot allocate HTTP request body.";
+                goto finish;
+            }
+            memcpy(body, buffer + end, (size_t)received);
+            while (received < request.length) {
+                error = listener_read(fd, body + received, request.length - received, &received, deadline);
+                if (error) goto finish;
+            }
         }
     }
     const char *raw_src = body ? body : buffer + end;
@@ -994,8 +1226,9 @@ static const char *listener_request_ex(ListenerSocket fd, Text **parts, int64_t 
         *raw_len_out = request.length;
     }
 finish:
+    listener_chunk_reset(&chunk, sockets);
     free(body);
-    listener_refund(sockets, request.length);
+    listener_refund(sockets, charged_bytes);
     if (error) return error;
     if (!parts[2]) return "Invalid UTF-8 HTTP request body.";
     parts[0] = listener_text(request.method);
@@ -1091,14 +1324,14 @@ static const char *listener_reason(int status) {
 }
 
 static const char *response_headers(int32_t status, Text *media, Text *body, int allow,
-                                    char *headers,
+                                    int32_t max_response_body, char *headers,
                                     size_t size, int *length_out) {
     if (status < 200 || status > 599) return "Invalid HTTP response status.";
     if (!media || !media->bytes || media->bytes > MEDIA_LIMIT || !c_string(media) ||
         !listener_visible(media->data, 1) || media->data[0] == ' ')
         return "Invalid HTTP response content type.";
     int bytes = body ? body->bytes : 0;
-    if (bytes > PAYLOAD_LIMIT) return "HTTP response body exceeds 8 MiB.";
+    if (bytes > max_response_body) return listener_body_limit_error(max_response_body, 1);
     if (bytes && (status == 204 || status == 205 || status == 304))
         return "This HTTP status does not allow a response body.";
     char length[48] = {0};
@@ -1128,7 +1361,9 @@ static const char *response_headers(int32_t status, Text *media, Text *body, int
 static const char *listener_reply(Listener *client, int32_t status, Text *media, Text *body, int allow) {
     char headers[MEDIA_LIMIT + 256];
     int n = 0, bytes = body ? body->bytes : 0;
-    const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &n);
+    const char *error = response_headers(status, media, body, allow,
+                                         client->sockets->max_response_body,
+                                         headers, sizeof headers, &n);
     if (error) return error;
     listener_lock();
     ListenerSocket fd = client->sockets->sessions ? NO_SOCKET : client->sockets->clients[client->slot];
@@ -1219,13 +1454,14 @@ void *csxx_listener_take_headers(void *conn) {
 }
 
 static const char *response_headers_v2(int32_t status, Text *media, int32_t body_bytes,
-                                       Text *extra, int allow, char *headers,
-                                       size_t size, int *length_out) {
+                                       Text *extra, int allow, int32_t max_response_body,
+                                       char *headers, size_t size, int *length_out) {
     if (status < 200 || status > 599) return "Invalid HTTP response status.";
     if (!media || !media->bytes || media->bytes > MEDIA_LIMIT || !c_string(media) ||
         !listener_visible(media->data, 1) || media->data[0] == ' ')
         return "Invalid HTTP response content type.";
-    if (body_bytes < 0 || body_bytes > PAYLOAD_LIMIT) return "HTTP response body exceeds 8 MiB.";
+    if (body_bytes < 0 || body_bytes > max_response_body)
+        return listener_body_limit_error(max_response_body, 1);
     if (body_bytes && (status == 204 || status == 205 || status == 304))
         return "This HTTP status does not allow a response body.";
     const char *extra_str = (extra && extra->bytes > 0) ? extra->data : "";
@@ -1267,6 +1503,7 @@ void *csxx_listener_reply_v2(void *handle, void *connection, int32_t status, voi
     char headers[HEADER_LIMIT];
     int n = 0;
     const char *error = response_headers_v2(status, media, bytes, extra_hdrs, allow,
+                                            client->sockets->max_response_body,
                                             headers, sizeof headers, &n);
     if (!error) {
         if (!listener_charge(client->sockets, bytes)) {

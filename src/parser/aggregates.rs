@@ -205,12 +205,13 @@ impl Reader<'_> {
         node: Node,
         file: &mut crate::ast::File,
         using_interop: bool,
+        using_compiler_services: bool,
     ) -> Result<()> {
         use crate::ast::{
             Access, Class, ClassField, ExprKind as E, Method, Setter, Stmt, StmtKind as S,
-            struct_members,
+            StructLayoutKind, struct_members,
         };
-        let header = self.type_decl(node, using_interop)?;
+        let header = self.type_decl_ex(node, using_interop, using_compiler_services)?;
         let loc = self.loc(self.field(node, "name")?);
         let rules = self.parameter_rules(node, &header.type_params)?;
         let mut member_fields: Vec<ClassField> = vec![];
@@ -226,6 +227,9 @@ impl Reader<'_> {
                         &mut member_fields,
                         Some(&mut initializers),
                         &mut static_initializers,
+                        using_interop,
+                        true,
+                        header.is_unsafe,
                     )?;
                 }
                 "property_declaration" => {
@@ -340,6 +344,7 @@ impl Reader<'_> {
                         loc: loc.clone(),
                         kind: S::Block(stmts),
                     },
+                    ..Default::default()
                 });
             } else {
                 for ctor in methods
@@ -356,6 +361,12 @@ impl Reader<'_> {
             }
         }
         super::contracts::check(&methods, !header.type_params.is_empty())?;
+        super::contracts::check_struct_invariants(
+            &header.name,
+            &header.contracts,
+            &methods,
+            !header.type_params.is_empty(),
+        )?;
         if !static_initializers.is_empty() || static_ctor.is_some() {
             methods.push(Self::static_init_method(
                 &loc,
@@ -365,13 +376,61 @@ impl Reader<'_> {
         }
         let mut static_fields = vec![];
         let mut instance_fields = vec![];
-        for f in member_fields {
+        for mut f in member_fields {
             if f.is_static {
                 static_fields.push(f);
             } else {
+                if let Some((elem_ty, count)) = f.fixed_buffer.clone() {
+                    if !header.type_params.is_empty() {
+                        bail!(
+                            "{}: error CSXX2015: fixed size buffers cannot be declared inside generic structs",
+                            f.loc
+                        );
+                    }
+                    let synth_name = format!("#Fixed${}${}", header.name, f.name);
+                    file.structs.push(Struct {
+                        loc: f.loc.clone(),
+                        name: synth_name.clone(),
+                        inline_array: Some(count),
+                        fixed_buffer: Some((elem_ty.clone(), count)),
+                        fields: vec![(f.loc.clone(), elem_ty, "_element0".into())],
+                        ..Default::default()
+                    });
+                    f.ty = Type::Struct(synth_name);
+                }
                 instance_fields.push(f);
             }
         }
+        let is_explicit_layout = header
+            .layout
+            .is_some_and(|l| l.kind == StructLayoutKind::Explicit);
+        if header.inline_array.is_some()
+            && (header.is_ref || header.layout.is_some() || instance_fields.len() != 1)
+        {
+            bail!(
+                "{loc}: error CSXX2038: [InlineArray] struct '{}' must not be a ref struct or [StructLayout] and must declare exactly one instance field",
+                header.name
+            );
+        }
+        for f in &instance_fields {
+            if is_explicit_layout && f.field_offset.is_none() {
+                bail!(
+                    "{}: error CSXX1003: every instance field in a [StructLayout(LayoutKind.Explicit)] struct must carry [FieldOffset(...)]",
+                    f.loc
+                );
+            }
+            if !is_explicit_layout && f.field_offset.is_some() {
+                bail!(
+                    "{}: error CSXX1003: [FieldOffset] requires [StructLayout(LayoutKind.Explicit)] on the enclosing struct",
+                    f.loc
+                );
+            }
+        }
+        let field_offsets: Vec<Option<u32>> = if is_explicit_layout {
+            instance_fields.iter().map(|f| f.field_offset).collect()
+        } else {
+            vec![]
+        };
         let plain_public = !header.readonly
             && methods.is_empty()
             && static_fields.is_empty()
@@ -390,11 +449,13 @@ impl Reader<'_> {
             .into_iter()
             .map(|f| (f.loc, f.ty, f.name))
             .collect();
-        if !methods.is_empty() || !static_fields.is_empty() {
+        if !methods.is_empty() || !static_fields.is_empty() || !header.interfaces.is_empty() {
             file.classes.push(Class {
                 delegate: false,
                 record: false,
+                is_partial: header.is_partial,
                 com_import: None,
+                json_serializable: vec![],
                 loc: loc.clone(),
                 name: struct_members(&header.name),
                 type_params: header.type_params.clone(),
@@ -412,6 +473,15 @@ impl Reader<'_> {
             loc,
             name: header.name,
             readonly: header.readonly,
+            is_ref: header.is_ref,
+            is_partial: header.is_partial,
+            must_dispose: header.must_dispose,
+            interfaces: header.interfaces,
+            layout: header.layout,
+            field_offsets,
+            inline_array: header.inline_array,
+            fixed_buffer: None,
+            contracts: header.contracts,
             record: None,
             stored_fields,
             rules,

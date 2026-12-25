@@ -39,6 +39,7 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
     let builtin_values = stdlib::value_types();
     let mut types = builtin_types.clone();
     let mut value_types = builtin_values.clone();
+    let mut ref_structs = HashSet::new();
     let mut namespaces = HashSet::from([
         "System.Buffers".to_owned(),
         "System.Buffers.Binary".to_owned(),
@@ -59,12 +60,18 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         "System.Net.Sockets".to_owned(),
         "System.Text".to_owned(),
         "System.Text.Json".to_owned(),
+        "System.Text.Json.Serialization".to_owned(),
         "System.Text.RegularExpressions".to_owned(),
         "System.Collections".to_owned(),
         "System.Collections.Generic".to_owned(),
         "System.Collections.Concurrent".to_owned(),
+        "System.Collections.Immutable".to_owned(),
         "System.Runtime".to_owned(),
+        "System.Runtime.CompilerServices".to_owned(),
         "System.Runtime.InteropServices".to_owned(),
+        "System.Runtime.Intrinsics".to_owned(),
+        "System.Runtime.Intrinsics.X86".to_owned(),
+        "System.Runtime.Intrinsics.Arm".to_owned(),
         "System.Numerics".to_owned(),
         "Microsoft".to_owned(),
         "Microsoft.Win32".to_owned(),
@@ -89,6 +96,39 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             s.name = qualify(&file.namespace, &s.name);
             types.insert(s.name.clone());
             value_types.insert(s.name.clone());
+            if s.is_ref {
+                ref_structs.insert(s.name.clone());
+            }
+        }
+    }
+    let mut partial_members: HashMap<String, Vec<String>> = HashMap::new();
+    for file in units.iter() {
+        for s in &file.structs {
+            let entry = partial_members.entry(s.name.clone()).or_default();
+            for (_, _, f_name) in &s.fields {
+                if !entry.contains(f_name) {
+                    entry.push(f_name.clone());
+                }
+            }
+        }
+        for c in &file.classes {
+            if c.name.is_empty() {
+                continue;
+            }
+            let entry = partial_members.entry(c.name.clone()).or_default();
+            for f in &c.fields {
+                if !entry.contains(&f.name) {
+                    entry.push(f.name.clone());
+                }
+            }
+            for m in &c.methods {
+                if let Some(p) = m.computed_property() {
+                    let ps = p.to_owned();
+                    if !entry.contains(&ps) {
+                        entry.push(ps);
+                    }
+                }
+            }
         }
     }
     let mut enums = HashMap::new();
@@ -122,7 +162,14 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
         for import in &mut file.imports {
             if matches!(
                 import.path.as_str(),
-                "System" | "System.IO" | "System.Buffers" | "System.Runtime.InteropServices"
+                "System"
+                    | "System.IO"
+                    | "System.Buffers"
+                    | "System.Runtime.CompilerServices"
+                    | "System.Runtime.InteropServices"
+                    | "System.Runtime.Intrinsics"
+                    | "System.Runtime.Intrinsics.X86"
+                    | "System.Runtime.Intrinsics.Arm"
             ) {
                 continue;
             }
@@ -146,12 +193,18 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &mut required,
             &types,
             &value_types,
+            &ref_structs,
             &enums,
             &namespaces,
+            &partial_members,
         )?;
     }
+    merge_partials(units)?;
+    synthesize_json_contexts(units, &mut required)?;
     let first_builtin = units.len();
     stdlib::append(units, &required)?;
+    let empty_refs = HashSet::new();
+    let empty_partials = HashMap::new();
     // Resolve the library in isolation. User declarations must never
     // intercept references between types in the System namespace.
     for file in &mut units[first_builtin..] {
@@ -160,8 +213,10 @@ pub fn resolve(units: &mut Vec<File>) -> Result<()> {
             &mut required,
             &builtin_types,
             &builtin_values,
+            &empty_refs,
             &HashMap::new(),
             &namespaces,
+            &empty_partials,
         )?;
     }
     crate::functional::builtin_types(units, &required);
@@ -213,7 +268,9 @@ fn collect_top_locals_expr(expr: &Expr, out: &mut HashSet<String>) {
                 collect_top_locals_expr(t, out);
                 collect_top_locals_expr(v, out);
             }
-            collect_top_locals_expr(other, out);
+            if let Some(other) = other {
+                collect_top_locals_expr(other, out);
+            }
         }
         E::StackAlloc(_, count) => collect_top_locals_expr(count, out),
         E::NewArray(_, size, values) => {
@@ -339,10 +396,10 @@ fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
                     collect_top_locals(std::slice::from_ref(f), out);
                 }
             }
-            S::Unsafe(body) | S::Overflow(_, body) => {
+            S::Unsafe(body) | S::Scoped(body) | S::Overflow(_, body) => {
                 collect_top_locals(std::slice::from_ref(body), out);
             }
-            S::Expr(e) | S::Return(Some(e)) | S::Throw(Some(e)) => {
+            S::Expr(e) | S::Return(Some(e)) | S::YieldReturn(e) | S::Throw(Some(e)) => {
                 collect_top_locals_expr(e, out);
             }
             _ => {}
@@ -350,13 +407,16 @@ fn collect_top_locals(stmts: &[Stmt], out: &mut HashSet<String>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_file(
     file: &mut File,
     required: &mut HashSet<String>,
     types: &HashSet<String>,
     value_types: &HashSet<String>,
+    ref_structs: &HashSet<String>,
     enums: &HashMap<String, Type>,
     namespaces: &HashSet<String>,
+    partial_members: &HashMap<String, Vec<String>>,
 ) -> Result<()> {
     let mut top_locals = HashSet::from(["args".to_owned()]);
     if !file.top_level.is_empty() {
@@ -376,6 +436,7 @@ fn resolve_file(
                     is_const: true,
                     const_value: Some(val.clone()),
                     setter: ast::Setter::Constructor,
+                    ..Default::default()
                 }),
                 _ => None,
             })
@@ -399,6 +460,7 @@ fn resolve_file(
         required,
         types,
         value_types,
+        ref_structs,
         enums,
         namespaces,
         namespace: &file.namespace,
@@ -424,6 +486,9 @@ fn resolve_file(
             for ty in &mut rule.bounds {
                 resolver.ty(&s.loc, ty)?;
             }
+        }
+        for (loc, ty) in &mut s.interfaces {
+            resolver.ty(loc, ty)?;
         }
         for (loc, ty, _) in &mut s.fields {
             resolver.ty(loc, ty)?;
@@ -455,7 +520,16 @@ fn resolve_file(
             resolver.ty(&field.loc, &mut field.ty)?;
         }
         let inherited_struct_fields = ast::struct_owner(&class.name)
-            .and_then(|owner| struct_fields_by_owner.get(&owner))
+            .and_then(|owner| {
+                struct_fields_by_owner
+                    .get(&owner)
+                    .or_else(|| partial_members.get(&owner))
+            })
+            .into_iter()
+            .flatten()
+            .cloned();
+        let sibling_partial_fields = partial_members
+            .get(&class.name)
             .into_iter()
             .flatten()
             .cloned();
@@ -470,7 +544,8 @@ fn resolve_file(
                         .iter()
                         .filter_map(|m| m.computed_property().map(str::to_owned)),
                 )
-                .chain(inherited_struct_fields),
+                .chain(inherited_struct_fields)
+                .chain(sibling_partial_fields),
         ));
         for field in &mut class.fields {
             if let Some(val) = &mut field.const_value {
@@ -485,6 +560,9 @@ fn resolve_file(
             if let Some(cc) = &mut com.coclass {
                 resolver.ty(&class.loc, cc)?;
             }
+        }
+        for (j_loc, j_ty) in &mut class.json_serializable {
+            resolver.ty(j_loc, j_ty)?;
         }
         for method in &mut class.methods {
             resolver.method_params = &method.type_params;
@@ -552,6 +630,7 @@ struct Resolver<'a> {
     required: &'a mut HashSet<String>,
     types: &'a HashSet<String>,
     value_types: &'a HashSet<String>,
+    ref_structs: &'a HashSet<String>,
     enums: &'a HashMap<String, Type>,
     namespaces: &'a HashSet<String>,
     namespace: &'a str,
@@ -733,6 +812,7 @@ impl Resolver<'_> {
                     self.required.insert(name.clone());
                 }
                 let task = matches!(ty,Type::Generic(n,_)|Type::Struct(n) if n==stdlib::TASK);
+                let void_vt = matches!(ty, Type::Struct(n) if n == stdlib::VALUE_TASK);
                 if let Type::Generic(_, args) = ty {
                     for arg in args.iter_mut() {
                         self.ty(loc, arg)?;
@@ -746,6 +826,9 @@ impl Resolver<'_> {
                     }
                 } else if task {
                     *ty = Type::Task(Box::new(Type::Void));
+                } else if void_vt {
+                    self.required.insert(stdlib::VALUE_TASK.into());
+                    *ty = Type::Struct(stdlib::VALUE_TASK_VOID.into());
                 }
             }
             Type::Annotated(item) => {
@@ -764,7 +847,12 @@ impl Resolver<'_> {
                 }
                 self.ty(loc, item)?;
                 ensure!(
-                    !item.span_view() && !item.byte_memory(),
+                    !item.span_view()
+                        && !item.byte_memory()
+                        && !matches!(
+                            item.as_ref(),
+                            Type::Struct(n) | Type::Generic(n, _) if self.ref_structs.contains(n)
+                        ),
                     "{loc}: error CSXX2028: '{item}' cannot be made nullable"
                 );
                 let is_value = item.numeric()
@@ -800,12 +888,17 @@ impl Resolver<'_> {
 
     fn local(stmt: &Stmt) -> Option<String> {
         match &stmt.kind {
+            S::Scoped(inner) => Self::local(inner),
             S::Local(_, name, _)
             | S::Const(_, name, _)
             | S::Using(_, name, _, _)
             | S::Uninitialized(_, name) => Some(name.clone()),
             _ => None,
         }
+    }
+
+    fn is_type_param(&self, name: &str) -> bool {
+        self.parameters.iter().any(|p| p == name) || self.method_params.iter().any(|p| p == name)
     }
 
     fn stmt(&mut self, stmt: &mut Stmt) -> Result<()> {
@@ -860,7 +953,11 @@ impl Resolver<'_> {
                 }
             }
             S::Expr(value) | S::Return(Some(value)) => self.expr(value)?,
-            S::Unsafe(body) | S::Overflow(_, body) => self.stmt(body)?,
+            S::YieldReturn(value) => {
+                self.required.insert(stdlib::DISPOSABLE.into());
+                self.expr(value)?;
+            }
+            S::Unsafe(body) | S::Scoped(body) | S::Overflow(_, body) => self.stmt(body)?,
             S::Do(test, yes) | S::While(test, yes) | S::If(test, yes, _) => {
                 let section = matches!(test.qualifier, Some(Qualifier::CaseGuard));
                 if section {
@@ -902,6 +999,9 @@ impl Resolver<'_> {
                 self.values.pop();
             }
             S::Return(None) | S::Empty | S::Break | S::Continue => {}
+            S::YieldBreak => {
+                self.required.insert(stdlib::DISPOSABLE.into());
+            }
         }
         Ok(())
     }
@@ -1227,9 +1327,24 @@ impl Resolver<'_> {
                                 | "decimal"
                                 | "string"
                         ) && !self.values.iter().any(|scope| scope.names.contains(first))
-                            && let Some(resolved) = self.lookup(&owner.loc, &cand)?
                         {
-                            owner.kind = E::TypeName(Type::Struct(resolved));
+                            if !cand.contains('.') && self.is_type_param(&cand) {
+                                owner.kind = E::TypeName(Type::Struct(cand));
+                            } else if let Some(resolved) = self.lookup(&owner.loc, &cand)? {
+                                if is_builtin_type_prefix(&resolved) {
+                                    self.required.insert(resolved.clone());
+                                }
+                                let mapped = match resolved.as_str() {
+                                    stdlib::VECTOR128 => stdlib::VECTOR128_FACTORY.to_owned(),
+                                    stdlib::VECTOR256 => stdlib::VECTOR256_FACTORY.to_owned(),
+                                    stdlib::VALUE_TASK => stdlib::VALUE_TASK_VOID.to_owned(),
+                                    stdlib::IMMUTABLE_ARRAY => {
+                                        stdlib::IMMUTABLE_ARRAY_FACTORY.to_owned()
+                                    }
+                                    _ => resolved,
+                                };
+                                owner.kind = E::TypeName(Type::Struct(mapped));
+                            }
                         }
                     }
                     self.expr(owner)?;
@@ -1254,7 +1369,9 @@ impl Resolver<'_> {
                     self.expr(value)?;
                     self.values.pop();
                 }
-                self.expr(other)?;
+                if let Some(other) = other {
+                    self.expr(other)?;
+                }
             }
             E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Assign(a, _, b) | E::Index(a, b) => {
                 self.expr(a)?;
@@ -1437,16 +1554,55 @@ impl Resolver<'_> {
                         e.qualifier = Some(Qualifier::Predefined);
                     } else if self.values.iter().any(|scope| scope.names.contains(first)) {
                         e.qualifier = self.span_extension(method).or(Some(Qualifier::Value));
+                    } else if self.is_type_param(first) {
+                        let mut receiver = Expr {
+                            loc: loc.clone(),
+                            label: None,
+                            qualifier: None,
+                            kind: E::TypeName(Type::Struct(first.to_owned())),
+                        };
+                        if let Some((_, rest)) = owner.split_once('.') {
+                            for prop in rest.split('.') {
+                                receiver = Expr {
+                                    loc: loc.clone(),
+                                    label: None,
+                                    qualifier: None,
+                                    kind: E::Member(Box::new(receiver), prop.into()),
+                                };
+                            }
+                        }
+                        self.expr(&mut receiver)?;
+                        for arg in args.iter_mut() {
+                            self.expr(arg)?;
+                        }
+                        let taken_args = std::mem::take(args);
+                        let method = method.to_owned();
+                        if let E::GenericCall(_, types, _) = &mut e.kind {
+                            for ty in types.iter_mut() {
+                                self.ty(loc, ty)?;
+                            }
+                            let types = std::mem::take(types);
+                            e.kind =
+                                E::GenericInvoke(Box::new(receiver), method, types, taken_args);
+                        } else {
+                            e.kind = E::Invoke(Box::new(receiver), method, taken_args);
+                        }
+                        return Ok(());
                     } else if let Some(resolved) = self.lookup(loc, owner)? {
                         if is_builtin_type_prefix(&resolved) {
                             self.required.insert(resolved.clone());
                         }
                         e.qualifier = Some(Qualifier::Type(owner.into()));
-                        // The static factory and Channel<T> have distinct arities.
-                        let owner = if resolved == stdlib::CHANNEL {
-                            stdlib::CHANNEL_FACTORY
-                        } else {
-                            resolved.as_str()
+                        // Static factories and generic types of the same name have distinct arities.
+                        let owner = match resolved.as_str() {
+                            stdlib::CHANNEL => stdlib::CHANNEL_FACTORY,
+                            stdlib::OPTION => stdlib::OPTION_FACTORY,
+                            stdlib::RESULT => stdlib::RESULT_FACTORY,
+                            stdlib::VECTOR128 => stdlib::VECTOR128_FACTORY,
+                            stdlib::VECTOR256 => stdlib::VECTOR256_FACTORY,
+                            stdlib::VALUE_TASK => stdlib::VALUE_TASK_VOID,
+                            stdlib::IMMUTABLE_ARRAY => stdlib::IMMUTABLE_ARRAY_FACTORY,
+                            other => other,
                         };
                         *name = format!("{owner}.{method}");
                     } else if let Some((resolved, rest)) = {
@@ -1685,4 +1841,381 @@ impl Resolver<'_> {
         }
         Ok(())
     }
+}
+
+fn rename_type_params_in_type(ty: &mut Type, map: &HashMap<String, String>) {
+    match ty {
+        Type::Struct(n) | Type::Class(n) => {
+            if let Some(new_name) = map.get(n) {
+                *n = new_name.clone();
+            }
+        }
+        Type::Generic(n, args) => {
+            if let Some(new_name) = map.get(n) {
+                *n = new_name.clone();
+            }
+            for a in args {
+                rename_type_params_in_type(a, map);
+            }
+        }
+        Type::Task(inner)
+        | Type::Annotated(inner)
+        | Type::Matrix(inner)
+        | Type::Array(inner)
+        | Type::Pointer(inner)
+        | Type::ByRef(inner, _) => rename_type_params_in_type(inner, map),
+        _ => {}
+    }
+}
+
+fn merge_partial_methods(methods: &mut Vec<ast::Method>) -> Result<()> {
+    let mut indices_to_remove = HashSet::new();
+    let len = methods.len();
+    for i in 0..len {
+        if !methods[i].is_partial || indices_to_remove.contains(&i) {
+            continue;
+        }
+        let i_empty = matches!(methods[i].body.kind, S::Empty);
+        let mut partner = None;
+        for j in (i + 1)..len {
+            if !methods[j].is_partial || indices_to_remove.contains(&j) {
+                continue;
+            }
+            if methods[i].name == methods[j].name
+                && methods[i].instance == methods[j].instance
+                && methods[i].type_params.len() == methods[j].type_params.len()
+                && methods[i].params.len() == methods[j].params.len()
+                && methods[i]
+                    .params
+                    .iter()
+                    .zip(&methods[j].params)
+                    .all(|((_, t1, _), (_, t2, _))| t1 == t2)
+            {
+                ensure!(
+                    partner.is_none(),
+                    "{}: error CSXX2002: multiple partial declarations for method '{}'",
+                    methods[j].loc,
+                    methods[j].name
+                );
+                partner = Some(j);
+            }
+        }
+        if let Some(j) = partner {
+            let j_empty = matches!(methods[j].body.kind, S::Empty);
+            ensure!(
+                i_empty != j_empty,
+                "{}: error CSXX2002: partial method '{}' must have one defining declaration and one implementing declaration",
+                methods[j].loc,
+                methods[j].name
+            );
+            if i_empty {
+                let impl_method = methods[j].clone();
+                methods[i].body = impl_method.body;
+                methods[i].params = impl_method.params;
+                methods[i].is_async = impl_method.is_async;
+                indices_to_remove.insert(j);
+            } else {
+                indices_to_remove.insert(j);
+            }
+        } else if i_empty {
+            // Unimplemented partial void method becomes a no-op empty body.
+            methods[i].body.kind = S::Block(vec![]);
+        }
+    }
+    if !indices_to_remove.is_empty() {
+        let mut idx = 0;
+        methods.retain(|_| {
+            let keep = !indices_to_remove.contains(&idx);
+            idx += 1;
+            keep
+        });
+    }
+    Ok(())
+}
+
+fn merge_partials(units: &mut [File]) -> Result<()> {
+    // 1. Merge partial structs across files into the first declaration.
+    let mut primary_structs: HashMap<(String, usize), (usize, usize)> = HashMap::new();
+    for fi in 0..units.len() {
+        let mut si = 0;
+        while si < units[fi].structs.len() {
+            let key = (
+                units[fi].structs[si].name.clone(),
+                units[fi].structs[si].type_params.len(),
+            );
+            if let Some(&(p_fi, p_si)) = primary_structs.get(&key) {
+                let other = units[fi].structs.remove(si);
+                let primary = &mut units[p_fi].structs[p_si];
+                ensure!(
+                    primary.is_partial && other.is_partial,
+                    "{}: error CSXX2002: missing 'partial' modifier on another declaration of type '{}'",
+                    other.loc,
+                    other.name
+                );
+                ensure!(
+                    primary.is_ref == other.is_ref && primary.record == other.record,
+                    "{}: error CSXX2002: partial declarations of '{}' must agree on ref/record modifiers",
+                    other.loc,
+                    other.name
+                );
+                primary.readonly |= other.readonly;
+                primary.must_dispose |= other.must_dispose;
+                if primary.layout.is_none() {
+                    primary.layout = other.layout;
+                }
+                if primary.inline_array.is_none() {
+                    primary.inline_array = other.inline_array;
+                }
+                primary.contracts.extend(other.contracts);
+                for iface in other.interfaces {
+                    if !primary.interfaces.iter().any(|(_, t)| *t == iface.1) {
+                        primary.interfaces.push(iface);
+                    }
+                }
+                if primary.record.is_none()
+                    && (!primary.stored_fields.is_empty() || !other.stored_fields.is_empty())
+                {
+                    if primary.stored_fields.is_empty() {
+                        primary.stored_fields =
+                            vec![(ast::Access::Public, ast::Setter::Public); primary.fields.len()];
+                    }
+                    let other_stored = if other.stored_fields.is_empty() {
+                        vec![(ast::Access::Public, ast::Setter::Public); other.fields.len()]
+                    } else {
+                        other.stored_fields
+                    };
+                    primary.stored_fields.extend(other_stored);
+                } else {
+                    primary.stored_fields.extend(other.stored_fields);
+                }
+                primary.fields.extend(other.fields);
+                primary.field_offsets.extend(other.field_offsets);
+            } else {
+                primary_structs.insert(key, (fi, si));
+                si += 1;
+            }
+        }
+    }
+
+    // 2. Merge partial classes, interfaces, records, and `#members` struct method tables!
+    let mut primary_classes: HashMap<(String, usize), (usize, usize)> = HashMap::new();
+    for fi in 0..units.len() {
+        let mut ci = 0;
+        while ci < units[fi].classes.len() {
+            let name = units[fi].classes[ci].name.clone();
+            if name.is_empty() || name == ast::TOP_LEVEL_CLASS {
+                ci += 1;
+                continue;
+            }
+            let is_struct_table = ast::struct_owner(&name).is_some();
+            let key = (name.clone(), units[fi].classes[ci].type_params.len());
+            if let Some(&(p_fi, p_ci)) = primary_classes.get(&key) {
+                let mut other = units[fi].classes.remove(ci);
+                let primary = &mut units[p_fi].classes[p_ci];
+                ensure!(
+                    is_struct_table || (primary.is_partial && other.is_partial),
+                    "{}: error CSXX2002: missing 'partial' modifier on another declaration of type '{}'",
+                    other.loc,
+                    other.name
+                );
+                ensure!(
+                    primary.interface == other.interface && primary.record == other.record,
+                    "{}: error CSXX2002: partial declarations of '{}' have conflicting type kinds",
+                    other.loc,
+                    other.name
+                );
+                if primary.type_params != other.type_params {
+                    let map: HashMap<String, String> = other
+                        .type_params
+                        .iter()
+                        .cloned()
+                        .zip(primary.type_params.iter().cloned())
+                        .collect();
+                    for (_, ty) in &mut other.interfaces {
+                        rename_type_params_in_type(ty, &map);
+                    }
+                    for f in &mut other.fields {
+                        rename_type_params_in_type(&mut f.ty, &map);
+                    }
+                }
+                primary.static_class |= other.static_class;
+                primary.abstract_class |= other.abstract_class;
+                primary.sealed |= other.sealed;
+                if primary.com_import.is_none() {
+                    primary.com_import = other.com_import;
+                }
+                primary.json_serializable.extend(other.json_serializable);
+                for iface in other.interfaces {
+                    if !primary.interfaces.iter().any(|(_, t)| *t == iface.1) {
+                        primary.interfaces.push(iface);
+                    }
+                }
+                primary.fields.extend(other.fields);
+                // Combine `#init` and `#cctor` methods if both parts had field initializers.
+                for m in other.methods {
+                    if (m.name == "#init" || m.name == "#cctor")
+                        && let Some(existing) =
+                            primary.methods.iter_mut().find(|pm| pm.name == m.name)
+                    {
+                        let old_body = std::mem::replace(&mut existing.body.kind, S::Empty);
+                        existing.body.kind = S::Block(vec![
+                            Stmt {
+                                loc: existing.loc.clone(),
+                                kind: old_body,
+                            },
+                            m.body,
+                        ]);
+                    } else {
+                        primary.methods.push(m);
+                    }
+                }
+            } else {
+                primary_classes.insert(key, (fi, ci));
+                ci += 1;
+            }
+        }
+    }
+
+    // 3. Finalize partial methods inside all classes & struct method tables.
+    for file in units.iter_mut() {
+        for class in &mut file.classes {
+            merge_partial_methods(&mut class.methods)?;
+        }
+    }
+    Ok(())
+}
+
+fn json_type_property_name(ty: &Type) -> String {
+    match ty {
+        Type::Array(inner) => format!("{}Array", json_type_property_name(inner)),
+        Type::Generic(base, args) => {
+            let short = base.rsplit('.').next().unwrap_or(base);
+            let mut out = short.to_owned();
+            for a in args {
+                out.push_str(&json_type_property_name(a));
+            }
+            out
+        }
+        Type::Struct(n) | Type::Class(n) => n.rsplit('.').next().unwrap_or(n).to_owned(),
+        Type::String => "String".into(),
+        Type::Int => "Int32".into(),
+        Type::Long => "Int64".into(),
+        Type::Double => "Double".into(),
+        Type::Bool => "Boolean".into(),
+        other => other.to_string(),
+    }
+}
+
+fn synthesize_json_contexts(units: &mut [File], required: &mut HashSet<String>) -> Result<()> {
+    for file in units.iter_mut() {
+        for class in &mut file.classes {
+            if class.json_serializable.is_empty() {
+                continue;
+            }
+            let derives_ctx = class.interfaces.iter().any(|(_, ty)| {
+                matches!(ty, Type::Class(n) | Type::Struct(n) if n == stdlib::JSON_SERIALIZER_CONTEXT)
+            });
+            ensure!(
+                derives_ctx && class.is_partial,
+                "{}: error CSXX2023: [JsonSerializable] requires a 'partial class' inheriting JsonSerializerContext",
+                class.loc
+            );
+            required.insert(stdlib::JSON_SERIALIZER.into());
+            required.insert(stdlib::JSON_TYPE_INFO.into());
+            required.insert(stdlib::JSON_SERIALIZER_CONTEXT.into());
+            required.insert("System.Func#2".into());
+
+            let at = class.loc.clone();
+            let self_ty = Type::Class(class.name.clone());
+            // Synthesize `public static <Context> Default => new <Context>();` if not user-defined.
+            let default_getter = ast::getter_name("Default");
+            if !class.fields.iter().any(|f| f.name == "Default")
+                && !class.methods.iter().any(|m| m.name == default_getter)
+            {
+                let mut m = ast::Method {
+                    loc: at.clone(),
+                    name: default_getter,
+                    instance: false,
+                    access: ast::Access::Public,
+                    ret: self_ty.clone(),
+                    body: Stmt {
+                        loc: at.clone(),
+                        kind: S::Return(Some(Expr {
+                            loc: at.clone(),
+                            label: None,
+                            qualifier: None,
+                            kind: E::NewInstance(self_ty, vec![], vec![]),
+                        })),
+                    },
+                    ..Default::default()
+                };
+                m.dispatch = ast::Dispatch::Normal;
+                class.methods.push(m);
+            }
+
+            let mut seen_props = HashSet::new();
+            for (j_loc, target_ty) in class.json_serializable.clone() {
+                let prop_name = json_type_property_name(&target_ty);
+                if !seen_props.insert(prop_name.clone()) {
+                    continue;
+                }
+                let info_ty = Type::Generic(stdlib::JSON_TYPE_INFO.into(), vec![target_ty.clone()]);
+                let mk_expr = |kind| Expr {
+                    loc: j_loc.clone(),
+                    label: None,
+                    qualifier: None,
+                    kind,
+                };
+                let mut ser_call = mk_expr(E::Call(
+                    format!("{}.Serialize", stdlib::JSON_SERIALIZER),
+                    vec![mk_expr(E::Name("#v".into()))],
+                ));
+                ser_call.qualifier = Some(Qualifier::Type("JsonSerializer".into()));
+                let ser_lambda = mk_expr(E::Lambda(Box::new(ast::Lambda {
+                    is_static: true,
+                    expression: true,
+                    params: vec![(j_loc.clone(), Some(target_ty.clone()), "#v".into())],
+                    body: Stmt {
+                        loc: j_loc.clone(),
+                        kind: S::Return(Some(ser_call)),
+                    },
+                })));
+
+                let mut deser_call = mk_expr(E::GenericCall(
+                    format!("{}.Deserialize", stdlib::JSON_SERIALIZER),
+                    vec![target_ty.clone()],
+                    vec![mk_expr(E::Name("#s".into()))],
+                ));
+                deser_call.qualifier = Some(Qualifier::Type("JsonSerializer".into()));
+                let deser_lambda = mk_expr(E::Lambda(Box::new(ast::Lambda {
+                    is_static: true,
+                    expression: true,
+                    params: vec![(j_loc.clone(), Some(Type::String), "#s".into())],
+                    body: Stmt {
+                        loc: j_loc.clone(),
+                        kind: S::Return(Some(deser_call)),
+                    },
+                })));
+
+                let new_info = mk_expr(E::NewInstance(
+                    info_ty.clone(),
+                    vec![ser_lambda, deser_lambda],
+                    vec![],
+                ));
+                class.methods.push(ast::Method {
+                    loc: j_loc.clone(),
+                    name: ast::getter_name(&prop_name),
+                    instance: true,
+                    access: ast::Access::Public,
+                    ret: info_ty,
+                    body: Stmt {
+                        loc: j_loc.clone(),
+                        kind: S::Return(Some(new_info)),
+                    },
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    Ok(())
 }

@@ -1,0 +1,145 @@
+// CSharpX hardware SIMD intrinsics declarations for editor navigation.
+namespace System.Runtime.Intrinsics
+{
+    public readonly struct Vector128<T>
+    {
+        public static int Count { get; }
+        public static Vector128<T> Zero { get; }
+        public static Vector128<T> AllBitsSet { get; }
+        public static bool IsHardwareAccelerated { get; }
+        public static Vector128<byte> Create(byte value);
+        public static Vector128<int> Create(int value);
+        public static Vector128<int> Create(int e0, int e1, int e2, int e3);
+        public static Vector128<long> Create(long value);
+        public static Vector128<long> Create(long e0, long e1);
+        public static Vector128<float> Create(float value);
+        public static Vector128<float> Create(float e0, float e1, float e2, float e3);
+        public static Vector128<double> Create(double value);
+        public static Vector128<double> Create(double e0, double e1);
+        public static Vector128<TElem> Create<TElem>(System.ReadOnlySpan<TElem> values);
+        public static Vector128<TElem> LoadUnsafe<TElem>(ref TElem source);
+        public static unsafe Vector128<TElem> Load<TElem>(TElem* source);
+        public static unsafe void Store<TElem>(Vector128<TElem> source, TElem* destination);
+        public static Vector128<TElem> Add<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static Vector128<TElem> Subtract<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static Vector128<TElem> Multiply<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static Vector128<TElem> BitwiseAnd<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static Vector128<TElem> BitwiseOr<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static Vector128<TElem> Xor<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public static TElem Sum<TElem>(Vector128<TElem> vector);
+        public static TElem Dot<TElem>(Vector128<TElem> left, Vector128<TElem> right);
+        public T this[int index] { get; }
+        public T GetElement(int index);
+        public Vector128<T> WithElement(int index, T value);
+        public T ToScalar();
+        public bool Equals(Vector128<T> other);
+        public int GetHashCode();
+        public string ToString();
+    }
+
+    public readonly struct Vector256<T>
+    {
+        public static int Count { get; }
+        public static Vector256<T> Zero { get; }
+        public static Vector256<T> AllBitsSet { get; }
+        public static bool IsHardwareAccelerated { get; }
+        public static Vector256<byte> Create(byte value);
+        public static Vector256<int> Create(int value);
+        public static Vector256<int> Create(int e0, int e1, int e2, int e3, int e4, int e5, int e6, int e7);
+        public static Vector256<long> Create(long value);
+        public static Vector256<long> Create(long e0, long e1, long e2, long e3);
+        public static Vector256<float> Create(float value);
+        public static Vector256<float> Create(float e0, float e1, float e2, float e3, float e4, float e5, float e6, float e7);
+        public static Vector256<double> Create(double value);
+        public static Vector256<double> Create(double e0, double e1, double e2, double e3);
+        public static Vector256<TElem> Create<TElem>(System.ReadOnlySpan<TElem> values);
+        public static Vector256<TElem> LoadUnsafe<TElem>(ref TElem source);
+        public static unsafe Vector256<TElem> Load<TElem>(TElem* source);
+        public static unsafe void Store<TElem>(Vector256<TElem> source, TElem* destination);
+        public static Vector256<TElem> Add<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static Vector256<TElem> Subtract<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static Vector256<TElem> Multiply<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static Vector256<TElem> BitwiseAnd<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static Vector256<TElem> BitwiseOr<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static Vector256<TElem> Xor<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public static TElem Sum<TElem>(Vector256<TElem> vector);
+        public static TElem Dot<TElem>(Vector256<TElem> left, Vector256<TElem> right);
+        public Vector128<T> GetLower();
+        public Vector128<T> GetUpper();
+        public T this[int index] { get; }
+        public T GetElement(int index);
+        public Vector256<T> WithElement(int index, T value);
+        public T ToScalar();
+        public bool Equals(Vector256<T> other);
+        public int GetHashCode();
+        public string ToString();
+    }
+
+    public static class Sse2
+    {
+        public static bool IsSupported { get; }
+        public static Vector128<int> Add(Vector128<int> left, Vector128<int> right);
+        public static Vector128<long> Add(Vector128<long> left, Vector128<long> right);
+        public static Vector128<double> Add(Vector128<double> left, Vector128<double> right);
+        public static Vector128<byte> Add(Vector128<byte> left, Vector128<byte> right);
+        public static Vector128<int> Subtract(Vector128<int> left, Vector128<int> right);
+        public static Vector128<double> Subtract(Vector128<double> left, Vector128<double> right);
+        public static Vector128<double> Multiply(Vector128<double> left, Vector128<double> right);
+        public static Vector128<int> And(Vector128<int> left, Vector128<int> right);
+        public static Vector128<int> Or(Vector128<int> left, Vector128<int> right);
+        public static Vector128<int> Xor(Vector128<int> left, Vector128<int> right);
+        public static Vector128<int> CompareEqual(Vector128<int> left, Vector128<int> right);
+        public static Vector128<byte> CompareEqual(Vector128<byte> left, Vector128<byte> right);
+        public static int MoveMask(Vector128<byte> value);
+        public static Vector128<int> ShiftLeftLogical(Vector128<int> value, byte count);
+        public static Vector128<int> ShiftRightLogical(Vector128<int> value, byte count);
+        public static unsafe Vector128<int> LoadVector128(int* address);
+        public static unsafe Vector128<byte> LoadVector128(byte* address);
+        public static unsafe void Store(int* address, Vector128<int> source);
+        public static unsafe void Store(byte* address, Vector128<byte> source);
+    }
+
+    public static class Avx2
+    {
+        public static bool IsSupported { get; }
+        public static Vector256<int> Add(Vector256<int> left, Vector256<int> right);
+        public static Vector256<long> Add(Vector256<long> left, Vector256<long> right);
+        public static Vector256<byte> Add(Vector256<byte> left, Vector256<byte> right);
+        public static Vector256<int> Subtract(Vector256<int> left, Vector256<int> right);
+        public static Vector256<int> MultiplyLow(Vector256<int> left, Vector256<int> right);
+        public static Vector256<int> And(Vector256<int> left, Vector256<int> right);
+        public static Vector256<int> Or(Vector256<int> left, Vector256<int> right);
+        public static Vector256<int> Xor(Vector256<int> left, Vector256<int> right);
+        public static Vector256<int> CompareEqual(Vector256<int> left, Vector256<int> right);
+        public static Vector256<byte> CompareEqual(Vector256<byte> left, Vector256<byte> right);
+        public static int MoveMask(Vector256<byte> value);
+        public static Vector256<int> ShiftLeftLogical(Vector256<int> value, byte count);
+        public static Vector256<int> ShiftRightLogical(Vector256<int> value, byte count);
+        public static unsafe Vector256<int> LoadVector256(int* address);
+        public static unsafe Vector256<byte> LoadVector256(byte* address);
+        public static unsafe void Store(int* address, Vector256<int> source);
+        public static unsafe void Store(byte* address, Vector256<byte> source);
+    }
+
+    public static class AdvSimd
+    {
+        public static bool IsSupported { get; }
+        public static Vector128<int> Add(Vector128<int> left, Vector128<int> right);
+        public static Vector128<long> Add(Vector128<long> left, Vector128<long> right);
+        public static Vector128<float> Add(Vector128<float> left, Vector128<float> right);
+        public static Vector128<byte> Add(Vector128<byte> left, Vector128<byte> right);
+        public static Vector128<int> Subtract(Vector128<int> left, Vector128<int> right);
+        public static Vector128<float> Subtract(Vector128<float> left, Vector128<float> right);
+        public static Vector128<int> Multiply(Vector128<int> left, Vector128<int> right);
+        public static Vector128<float> Multiply(Vector128<float> left, Vector128<float> right);
+        public static Vector128<int> And(Vector128<int> left, Vector128<int> right);
+        public static Vector128<int> Or(Vector128<int> left, Vector128<int> right);
+        public static Vector128<int> Xor(Vector128<int> left, Vector128<int> right);
+        public static Vector128<uint> CompareEqual(Vector128<int> left, Vector128<int> right);
+        public static Vector128<byte> CompareEqual(Vector128<byte> left, Vector128<byte> right);
+        public static unsafe Vector128<int> LoadVector128(int* address);
+        public static unsafe Vector128<byte> LoadVector128(byte* address);
+        public static unsafe void Store(int* address, Vector128<int> source);
+        public static unsafe void Store(byte* address, Vector128<byte> source);
+    }
+}

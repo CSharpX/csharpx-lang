@@ -143,7 +143,13 @@ impl Emitter {
                 name.strip_prefix(crate::stdlib::HTTP_CLIENT) == Some(".SendCoreAsync")
             });
             let (start, extra) = if io {
-                debug_assert!(!self.gc.suspends(id) && tokens == 64 && mask == 31 && count == 7);
+                debug_assert!(
+                    !self.gc.suspends(id)
+                        && tokens == 512
+                        && mask == 55
+                        && shared == 8
+                        && count == 10
+                );
                 ("csxx_task_start_http", String::new())
             } else if f.source.as_ref().is_some_and(|(name, _)| {
                 name.strip_prefix(crate::stdlib::LISTENER) == Some(".AcceptCoreAsync")

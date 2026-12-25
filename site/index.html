@@ -2,7 +2,7 @@
             <div class="wrap hero-center">
                 <p class="hero-version">$version</p>
                 <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
-                <p class="hero-lead">CSharpX compiles an expanded C# 14 subset straight through LLVM IR to standalone native executables and WebAssembly, with Managed, Hybrid, and Freestanding (<code>--no-gc</code>) memory profiles, zero-copy spans, C FFI 2.0 &amp; Native AOT COM Interop, cross-platform OS sockets/pipes/processes/mmap, cloud-native HTTP/SSE/WebSockets, and optional Z3 &amp; Lean 4 proofs.</p>
+                <p class="hero-lead">CSharpX compiles an expanded C# 14/15 subset straight through LLVM IR to standalone native executables, WebAssembly, and zero-<code>libc</code> bare-metal images — with Managed, Hybrid, Freestanding (<code>--no-gc</code>), and Kernel (<code>--bare-metal</code>) profiles, zero-boxing <code>struct : IInterface</code> &amp; <code>Option</code>/<code>Result</code>, generalized <code>Span&lt;T&gt;</code>/<code>ref struct</code> &amp; hardware SIMD, &gt;8 MiB chunked HTTP streaming, ThinLTO &amp; <code>csxx fuzz</code>, and Z3 &amp; Lean 4 proofs.</p>
                 <div class="actions">
                     <a href="download/" class="cta">Download SDK</a>
                     <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
@@ -120,7 +120,7 @@ Console.WriteLine(total);</code></pre>
                     <a href="download/">All downloads and checksums <span aria-hidden="true">›</span></a>
                     <a href="start/">First-run guide <span aria-hidden="true">›</span></a>
                     <a href="examples/">Browse 21 runnable projects <span aria-hidden="true">›</span></a>
-                    <a href="contribute/">Build 0.36 from source <span aria-hidden="true">›</span></a>
+                    <a href="contribute/">Build 0.37 from source <span aria-hidden="true">›</span></a>
                 </div>
             </div>
         </section>
@@ -134,51 +134,51 @@ Console.WriteLine(total);</code></pre>
             <div class="bento-apple">
                 <article class="tile-wide">
                     <div class="wide-copy">
-                        <h3>Ahead-of-time LLVM &amp; 10-target cross-compilation</h3>
-                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches AST and HIR trees by SHA-256 digest, dead-strips unused runtime code into 50–150 KiB binaries, cross-compiles with <code>--target</code> across x64, ARM64, iOS, Android, and freestanding <code>wasm32</code>, and ships managed stack traces with DWARF and PDB local-variable symbols.</p>
+                        <h3>Direct LLVM, <code>.csxxlib</code> ThinLTO &amp; 16-target AOT</h3>
+                        <p>Every build emits inspectable <code>.ll</code> SSA modules, caches order-independent AST and HIR bodies by SHA-256, links precompiled <code>.csxxlib</code> bitcode with <code>--lto=thin|full</code> and PGO into 50–150 KiB binaries, cross-compiles across x64, ARM64, iOS, Android, <code>wasm32</code>/WASI, bare-metal, and UEFI, and ships DWARF/PDB symbols plus coverage-guided <code>csxx fuzz</code>.</p>
                         <a class="chevron-link" href="$source/docs/design.md">Compiler architecture <span aria-hidden="true">›</span></a>
                     </div>
                     <ol class="flow-steps" aria-label="Compilation stages">
-                        <li><span>01</span><strong>.csxx Source</strong><small>Tree-sitter &amp; generics</small></li>
-                        <li><span>02</span><strong>Typed HIR</strong><small>Bounds &amp; Z3 proofs</small></li>
-                        <li><span>03</span><strong>LLVM IR</strong><small>Coroutines &amp; SSA</small></li>
-                        <li><span>04</span><strong>Native / Wasm</strong><small>10 AOT targets</small></li>
+                        <li><span>01</span><strong>.csxx Source</strong><small>C# 14/15 &amp; WASI Gen</small></li>
+                        <li><span>02</span><strong>Typed HIR</strong><small>RAII &amp; Z3 proofs</small></li>
+                        <li><span>03</span><strong>LLVM IR / .bc</strong><small>SIMD, LTO &amp; PGO</small></li>
+                        <li><span>04</span><strong>Native / Bare-metal</strong><small>16 AOT targets</small></li>
                     </ol>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Managed, Hybrid &amp; Freestanding (<code>--no-gc</code>)</h3>
-                    <p>Choose per-thread nonmoving GC heaps with zero stop-the-world pauses, <code>Hybrid</code> RAII <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeMemory</code> with zero-copy <code>Move()</code>, or compile-time verified <code>Freestanding (--no-gc)</code> binaries with zero GC runtime.</p>
+                    <h3>4 profiles: Managed, Hybrid, <code>--no-gc</code> &amp; <code>--bare-metal</code></h3>
+                    <p>Choose per-thread nonmoving GC heaps with zero stop-the-world pauses, <code>Hybrid</code> <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeArena</code> with <code>[MustDispose]</code> linear RAII and <code>O(1)</code> <code>Move()</code>, <code>Freestanding (--no-gc)</code>, or zero-<code>libc</code> <code>Kernel (--bare-metal)</code>.</p>
                     <a class="chevron-link" href="$source/docs/memory.md">Memory profiles <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Expanded C# 14 &amp; BCL mega-pack</h3>
-                    <p>Target-aware <code>#if</code> conditional compilation, <code>const</code>, <code>static T()</code>, <code>in</code>/<code>params</code>/optional args, raw strings, <code>as</code> casts, <code>T?</code>, 128-bit <code>decimal</code>, generic positional records, <code>Random.Shared</code>, <code>BitOperations</code>, <code>Convert</code>, <code>Queue</code>/<code>Stack</code>/<code>PriorityQueue</code>, and fused LINQ.</p>
+                    <h3>Zero-cost value traits, <code>Option</code>/<code>Result</code> &amp; async streams</h3>
+                    <p>Zero-boxing <code>struct : IInterface</code> &amp; <code>static abstract</code> monomorphization, <code>O(1)</code> fat-pointer vtables, stack <code>Option&lt;T&gt;</code> &amp; <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code>, <code>ValueTask&lt;T&gt;</code>, <code>yield</code> &amp; <code>IAsyncEnumerable&lt;T&gt;</code>, <code>&lt;SourceGenerator&gt;</code>, and <code>JsonSerializerContext</code>.</p>
                     <a class="chevron-link" href="$source/docs/language.md">Language guide <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Zero-copy spans and UTF-8</h3>
-                    <p>Twelve scalar <code>Span&lt;T&gt;</code> types slice arrays, bounded <code>stackalloc</code> frames, <code>NativeBuffer&lt;T&gt;</code>, and <code>MemoryMappedFile</code> views, paired with inline UTF-8 decoders, full 16/32/64-bit LE/BE <code>BinaryPrimitives</code>, <code>IndexOfAnyInRange</code>, and <code>XxHash32</code>.</p>
-                    <a class="chevron-link" href="$source/docs/byte-views.md">Scalar spans <span aria-hidden="true">›</span></a>
+                    <h3>Generalized <code>Span&lt;T&gt;</code>, <code>ref struct</code> &amp; hardware SIMD</h3>
+                    <p>Generalized <code>Span&lt;T&gt;</code> over scalars and structs, user <code>ref struct</code> views with two-level <code>scoped</code> escape checks, <code>[InlineArray(N)]</code>, explicit <code>StructLayout</code>, <code>Volatile</code>, and LLVM <code>Vector128&lt;T&gt;</code> / <code>Vector256&lt;T&gt;</code> (<code>Sse2</code>, <code>Avx2</code>, <code>AdvSimd</code>).</p>
+                    <a class="chevron-link" href="$source/docs/byte-views.md">Spans &amp; SIMD <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Cloud-native web, SSE &amp; WebSockets</h3>
-                    <p>Bind <code>0.0.0.0</code> or IPv6 over a <code>kqueue</code>/<code>epoll</code> HTTP/1.1 and OpenSSL 3 HTTPS reactor scaling to 65,536 slots, with binary bodies, Multipart uploads, SSE streams, RFC 6455 WebSockets, SQLite WAL, and async <code>libpq</code> PostgreSQL.</p>
-                    <a class="chevron-link" href="$source/docs/http-server.md">HTTP &amp; WebSockets <span aria-hidden="true">›</span></a>
+                    <h3>&gt;8 MiB chunked HTTP streaming, SSE &amp; WebSockets</h3>
+                    <p>Bind <code>0.0.0.0</code> or IPv6 over a <code>kqueue</code>/<code>epoll</code> HTTP/1.1 and OpenSSL 3 HTTPS reactor up to 65,536 slots, with up to 2 GiB body budgets, incoming chunked uploads, zero-buffering <code>HttpResponseStream</code> &amp; <code>SendFileAsync</code>, SSE, WebSockets, SQLite WAL, and async PostgreSQL.</p>
+                    <a class="chevron-link" href="$source/docs/http-server.md">HTTP &amp; streaming <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
                     <h3>Native OS systems, COM &amp; C FFI 2.0</h3>
-                    <p>Call C and Win32 with <code>[DllImport(..., SetLastError = true)]</code>, <code>[UnmanagedCallersOnly]</code>, and Native AOT <code>[ComImport]</code> (<code>new IComInterface()</code>), plus raw TCP/UDP/Unix <code>Socket</code>s, cross-platform <code>NamedPipe*Stream</code>, streaming <code>Process.Start</code>, <code>MemoryMappedFile</code>, symlinks/<code>UnixFileMode</code>, and Win32 <code>Registry</code>.</p>
+                    <p>Call C and Win32 with <code>[DllImport(..., SetLastError = true)]</code>, <code>[UnmanagedCallersOnly]</code>, and Native AOT <code>[ComImport]</code> (<code>new IComInterface()</code>), plus raw TCP/UDP/Unix <code>Socket</code>s, cross-platform <code>NamedPipe*Stream</code>, streaming <code>Process.Start</code>, <code>MemoryMappedFile</code>, and Win32 <code>Registry</code>.</p>
                     <a class="chevron-link" href="$source/docs/native-abi.md">Native ABI, COM &amp; OS <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Z3, Lean 4 &amp; reproducible packages</h3>
-                    <p>Prove <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code> contracts with Z3, replay certificates in Lean 4.24, verify closed Linux ELF binaries, lock SemVer dependencies in <code>csxx.lock</code>, and refactor via LSP Find References and Rename.</p>
+                    <h3>Z3 struct/span proofs, Lean 4 &amp; full LSP</h3>
+                    <p>Prove <code>[Requires]</code>, <code>[Ensures]</code>, <code>[Invariant]</code>, and <code>[Decreases]</code> over scalars, value <code>struct</code>s, <code>Span&lt;T&gt;</code> bounds, and <code>--bare-metal</code>, replay Lean 4.24 certificates, verify closed ELF binaries, and code with LSP Semantic Tokens, Inlay Hints, and Code Actions.</p>
                     <a class="chevron-link" href="$source/docs/proofs.md">Formal contracts <span aria-hidden="true">›</span></a>
                 </article>
             </div>
@@ -199,10 +199,10 @@ Console.WriteLine(total);</code></pre>
                 <p>Review the <a href="compatibility/">337-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
             </div>
             <div class="guides">
-                <a href="docs/"><span>Browse all 53 guides and CLI commands</span><span aria-hidden="true">›</span></a>
+                <a href="docs/"><span>Browse all 54 guides and CLI commands</span><span aria-hidden="true">›</span></a>
                 <a class="external" href="$source/docs/language.md"><span>CSharpX language guide</span></a>
                 <a class="external" href="$source/docs/proofs.md"><span>Proving contracts with Z3 and Lean 4</span></a>
                 <a class="external" href="$source/editors/vscode/README.md"><span>VS Code extension and LSP server</span></a>
-                <a href="releases/"><span>0.36 public beta and release history</span><span aria-hidden="true">›</span></a>
+                <a href="releases/"><span>0.37 public beta and release history</span><span aria-hidden="true">›</span></a>
             </div>
         </section>

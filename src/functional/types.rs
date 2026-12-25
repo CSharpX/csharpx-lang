@@ -39,6 +39,9 @@ pub(super) fn element(ty: &Type) -> Option<Type> {
                     | stdlib::ORDERED
                     | stdlib::SEQUENCE
                     | stdlib::ITERATOR
+                    | stdlib::ASYNC_SEQUENCE
+                    | stdlib::ASYNC_ITERATOR
+                    | stdlib::IMMUTABLE_ARRAY
             ) =>
         {
             p.first().cloned()
@@ -174,6 +177,7 @@ impl Signature {
 struct Shape {
     variance: Vec<Variance>,
     reference: bool,
+    ref_like: bool,
     record: bool,
     immutable_fields: bool,
     constructor: bool,
@@ -283,8 +287,10 @@ impl Catalog {
                 catalog.classes.insert(
                     s.name.clone(),
                     Shape {
+                        ref_like: s.is_ref,
                         immutable_fields: true,
                         params: s.type_params.clone(),
+                        bases: s.interfaces.iter().map(|(_, ty)| ty.clone()).collect(),
                         methods,
                         stored_fields: s.fields.iter().map(|(_, ty, _)| ty.clone()).collect(),
                         fields: s
@@ -422,10 +428,13 @@ impl Catalog {
         ) {
             return true;
         }
+        if name == stdlib::IMMUTABLE_ARRAY {
+            return args.len() == 1 && self.transferable_inner(&args[0], visited);
+        }
         let Some(shape) = self.classes.get(name) else {
             return false;
         };
-        if shape.interface || shape.delegate {
+        if shape.interface || shape.delegate || shape.ref_like {
             return false;
         }
         if shape.reference {
@@ -608,7 +617,11 @@ impl Catalog {
                         return true;
                     }
                     let target = substitute(bound, map);
-                    target == *actual || reference && self.implicit(actual, &target, 0)
+                    let target_is_iface = parts(&target)
+                        .and_then(|(tn, _)| self.classes.get(tn))
+                        .is_some_and(|s| s.interface);
+                    target == *actual
+                        || (reference || target_is_iface) && self.implicit(actual, &target, 0)
                 })
         })
     }
@@ -775,8 +788,26 @@ impl Catalog {
     }
 
     pub fn static_property(&self, owner: &Type, id: &str) -> Option<Type> {
-        self.hierarchy(owner)
-            .find_map(|(_, shape, map)| Some(substitute(shape.static_properties.get(id)?, &map)))
+        self.hierarchy(owner).find_map(|(_, shape, map)| {
+            if let Some(prop) = shape.static_properties.get(id) {
+                return Some(substitute(prop, &map));
+            }
+            shape.bases.iter().find_map(|base| {
+                let iface = substitute(base, &map);
+                let (iname, iargs) = parts(&iface)?;
+                let ishape = self.classes.get(iname)?;
+                if !ishape.interface {
+                    return None;
+                }
+                let imap: HashMap<String, Type> = ishape
+                    .params
+                    .iter()
+                    .cloned()
+                    .zip(iargs.iter().cloned())
+                    .collect();
+                Some(substitute(ishape.static_properties.get(id)?, &imap))
+            })
+        })
     }
 
     pub fn base(&self, owner: &Type) -> Option<Type> {

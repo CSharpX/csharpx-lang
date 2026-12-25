@@ -88,6 +88,20 @@ impl Expansion {
 
     pub(super) fn index_bounds(&mut self, files: &[File]) -> Result<()> {
         let required = Class::required_types(files);
+        for s in files.iter().flat_map(|f| &f.structs) {
+            self.facts.insert(
+                s.name.clone(),
+                Facts {
+                    params: s.type_params.clone(),
+                    bases: s.interfaces.iter().map(|(_, t)| t.clone()).collect(),
+                    interface: false,
+                    sealed: true,
+                    constructor: !s.is_ref,
+                    variance: vec![],
+                    reference: Some(false),
+                },
+            );
+        }
         for c in files.iter().flat_map(|f| &f.classes) {
             self.facts.insert(
                 c.name.clone(),
@@ -123,10 +137,6 @@ impl Expansion {
 
     fn check_rules(&self, loc: &Loc, params: &[String], rules: &[ParameterRule]) -> Result<()> {
         for rule in rules {
-            ensure!(
-                rule.reference != Some(false) || rule.bounds.is_empty(),
-                "{loc}: error CSXX2014: additional type bounds on struct parameters are unsupported"
-            );
             for (i, bound) in rule.bounds.iter().enumerate() {
                 let Some((n, args)) = parts(bound) else {
                     bail!("{loc}: error CSXX2014: '{bound}' is not a class or interface constraint")
@@ -293,9 +303,11 @@ impl Expansion {
         let mut types = vec![];
         for p in params {
             let name = format!("<{file}:{}:{}:{p}{owner}>", loc.line, loc.column);
-            let reference = rules
-                .iter()
-                .any(|r| &r.name == p && (r.reference == Some(true) || !r.bounds.is_empty()));
+            let reference = rules.iter().any(|r| {
+                &r.name == p
+                    && (r.reference == Some(true)
+                        || (r.reference != Some(false) && !r.bounds.is_empty()))
+            });
             types.push(if reference {
                 Type::Class(name)
             } else {
@@ -370,17 +382,35 @@ impl Expansion {
                     interfaces,
                     fields: vec![],
                     methods: vec![],
+                    ..Default::default()
                 });
             } else {
+                let mut interfaces = vec![];
+                if let Some(r) = rule {
+                    for bound in &r.bounds {
+                        let mut b = bound.clone();
+                        Rewrite::new(self, "", &names, &types).ty(&loc, &mut b)?;
+                        if matches!(b, Type::Class(_)) {
+                            interfaces.push((loc.clone(), b));
+                        } else {
+                            self.witness_bounds
+                                .entry(name.clone())
+                                .or_default()
+                                .insert(b);
+                        }
+                    }
+                }
                 files[file].structs.push(Struct {
                     loc: loc.clone(),
                     name: name.clone(),
                     readonly: false,
+                    interfaces,
                     record: None,
                     stored_fields: vec![],
                     type_params: vec![],
                     rules: vec![],
                     fields: vec![],
+                    ..Default::default()
                 });
             }
         }

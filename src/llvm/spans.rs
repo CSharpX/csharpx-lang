@@ -6,14 +6,23 @@ use std::fmt::Write;
 pub(super) fn validate_layout(s: &crate::ast::Struct) {
     assert!(
         matches!(&s.fields[..],
-            [(_, Type::Array(item), owner), (_, Type::Int, start), (_, Type::Int, count), (_, Type::Long, data)]
-            if Type::Struct(s.name.clone()).view_element().as_ref() == Some(item.as_ref()) && owner == "Owner" && start == "Start" && count == "Count" && data == "Data"
+            [(_, Type::Array(_), owner), (_, Type::Int, start), (_, Type::Int, count), (_, Type::Long, data)]
+            if owner == "Owner" && start == "Start" && count == "Count" && data == "Data"
         ),
-        "invalid scalar span layout"
+        "invalid span layout"
     );
 }
 
 impl Emitter {
+    pub(super) fn span_element(&self, span_ty: &Type) -> Type {
+        if let Type::Struct(name) = span_ty
+            && let Some(fields) = self.field_types.get(name.as_str())
+            && let Some(Type::Array(elem)) = fields.first()
+        {
+            return (**elem).clone();
+        }
+        span_ty.view_element().expect("span element")
+    }
     // Evaluate the view once. Retain the ordinary throwing implementation
     // for short inputs, including default spans with no backing storage.
     pub(super) fn read_little_endian(&mut self, id: usize, arg: &Expr) -> String {
@@ -89,16 +98,16 @@ impl Emitter {
     }
 
     pub(super) fn array_view(&mut self, result: &Type, owner: &str) -> String {
-        let width = result.view_element().unwrap().span_width();
+        let element = self.span_element(result);
+        let is_byte = element == Type::Byte;
         let present = self.value(format_args!("icmp ne ptr {owner}, null"));
         self.select_branch(
             &present,
             result,
             |ir| {
-                // This conversion is only defined on scalar vectors.
                 // A byte rental still needs the runtime's current lease
                 // check. The view always keeps the local owner alive.
-                if ir.local_vectors && (width != 1 || !ir.has_pool) {
+                if ir.local_vectors && (!is_byte || !ir.has_pool) {
                     let count = ir.raw_length(owner);
                     let storage = ir.array_storage(owner);
                     let data = ir.payload(&storage);
@@ -107,11 +116,12 @@ impl Emitter {
                 let count = ir.value(format_args!("call i32 @csxx_length(ptr {owner})"));
                 // The nonmoving array may be a proxy for data in a different
                 // worker heap. Resolve that indirection once at construction.
-                let data = if width == 1 {
+                let data = if is_byte {
                     ir.value(format_args!("call ptr @csxx_span_data(ptr {owner})"))
                 } else {
+                    let elem_stride = super::stride(&element);
                     ir.value(format_args!(
-                        "call ptr @csxx_span_words(ptr {owner}, i32 {width})"
+                        "call ptr @csxx_span_elements(ptr {owner}, i64 {elem_stride})"
                     ))
                 };
                 ir.checked_pointer(&data);
@@ -121,25 +131,28 @@ impl Emitter {
         )
     }
 
-    pub(super) fn stack_bytes(&mut self, bytes: u32, result: &Type) -> String {
+    pub(super) fn stack_bytes(&mut self, count: u32, result: &Type) -> String {
         debug_assert!(self.coroutine.is_none());
-        if bytes == 0 {
+        if count == 0 {
             return "zeroinitializer".into();
         }
+        let element = self.span_element(result);
+        let elem_ty = ty(&element);
         // Allocate each bounded site once in the entry block, even when
         // emitted inside a conditional or a shared exception cleanup.
         self.next += 1;
         let data = format!("%stack.{}", self.next);
         writeln!(
             self.stack_slots,
-            "  {data} = alloca [{bytes} x i8], align 16"
+            "  {data} = alloca [{count} x {elem_ty}], align 16"
         )
         .unwrap();
+        let count_str = count.to_string();
+        let total_bytes = self.span_size(&count_str, &element);
         self.line(format_args!(
-            "call void @llvm.memset.p0.i64(ptr {data}, i8 0, i64 {bytes}, i1 false)"
+            "call void @llvm.memset.p0.i64(ptr {data}, i8 0, i64 {total_bytes}, i1 false)"
         ));
-        let count = bytes / result.view_element().unwrap().span_width();
-        self.byte_view("null", &count.to_string(), &data)
+        self.byte_view("null", &count_str, &data)
     }
 
     pub(super) fn span_address(
@@ -175,12 +188,13 @@ impl Emitter {
         self.span_address(view, Some(index), element)
     }
 
-    fn span_size(&mut self, count: &str, width: u32) -> String {
+    fn span_size(&mut self, count: &str, element: &Type) -> String {
         let n = self.value(format_args!("zext i32 {count} to i64"));
-        if width == 1 {
+        if matches!(element, Type::Byte | Type::SByte | Type::Bool) {
             n
         } else {
-            self.value(format_args!("mul i64 {n}, {width}"))
+            let elem_stride = super::stride(element);
+            self.value(format_args!("mul i64 {n}, {elem_stride}"))
         }
     }
 
@@ -208,8 +222,18 @@ impl Emitter {
         source: &str,
         dest: &str,
     ) -> String {
-        let element = kind.view_element().unwrap();
-        let width = element.span_width();
+        let element = self.span_element(kind);
+        let is_one_byte = matches!(element, Type::Byte | Type::SByte | Type::Bool);
+        let shared_word_width = if self.shared_arrays && element.shareable_element() {
+            match element {
+                Type::Int | Type::UInt | Type::Float => Some(4u32),
+                Type::Long | Type::ULong | Type::Double => Some(8u32),
+                Type::Enum(ref def) => Some(if def.wide { 8 } else { 4 }),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let count = self.value(format_args!("extractvalue %csxx.span {source}, 2"));
         let space = self.value(format_args!("extractvalue %csxx.span {dest}, 2"));
         let nonempty = self.value(format_args!("icmp ne i32 {count}, 0"));
@@ -231,13 +255,13 @@ impl Emitter {
         self.start(run);
         let from = self.span_address(source, None, &element);
         let to = self.span_address(dest, None, &element);
-        if width == 1 && (self.shared_arrays || self.gc.stream_leases) {
+        if is_one_byte && (self.shared_arrays || self.gc.stream_leases) {
             let src = self.value(format_args!("extractvalue %csxx.span {source}, 0"));
             let dst = self.value(format_args!("extractvalue %csxx.span {dest}, 0"));
             self.line(format_args!(
                 "call void @csxx_span_move(ptr {src}, ptr {from}, ptr {dst}, ptr {to}, i32 {count})"
             ));
-        } else if self.shared_arrays {
+        } else if let Some(width) = shared_word_width {
             // Copy whole words atomically, including floating-point bit
             // patterns. Direction matters only when the ranges overlap.
             let word = if width == 4 { "i32" } else { "i64" };
@@ -256,7 +280,7 @@ impl Emitter {
                 ));
             });
         } else {
-            let size = self.span_size(&count, width);
+            let size = self.span_size(&count, &element);
             self.line(format_args!(
                 "call void @llvm.memmove.p0.p0.i64(ptr {to}, ptr {from}, i64 {size}, i1 false)"
             ));
@@ -267,7 +291,7 @@ impl Emitter {
     }
 
     pub(super) fn fill_view(&mut self, element: &Type, dest: &str, value: &str) -> String {
-        let width = element.span_width();
+        let is_one_byte = matches!(element, Type::Byte | Type::SByte | Type::Bool);
         let count = self.value(format_args!("extractvalue %csxx.span {dest}, 2"));
         let nonempty = self.value(format_args!("icmp ne i32 {count}, 0"));
         let run = self.label("span.fill");
@@ -280,26 +304,27 @@ impl Emitter {
         } else {
             value.to_owned()
         };
-        if width == 1 && (self.shared_arrays || self.gc.stream_leases) {
+        if is_one_byte && (self.shared_arrays || self.gc.stream_leases) {
             let dst = self.value(format_args!("extractvalue %csxx.span {dest}, 0"));
             let value = self.value(format_args!("zext i8 {byte} to i32"));
             self.line(format_args!(
                 "call void @csxx_span_fill(ptr {dst}, ptr {to}, i32 {count}, i32 {value})"
             ));
-        } else if width == 1 || !self.shared_arrays && value == "zeroinitializer" {
-            let size = self.span_size(&count, width);
-            let byte = if width == 1 { &byte } else { "0" };
+        } else if is_one_byte || (!self.shared_arrays && value == "zeroinitializer") {
+            let size = self.span_size(&count, element);
+            let byte = if is_one_byte { &byte } else { "0" };
             self.line(format_args!(
                 "call void @llvm.memset.p0.i64(ptr {to}, i8 {byte}, i64 {size}, i1 false)"
             ));
         } else {
             let t = ty(element);
+            let atomic = self.shared_arrays && element.shareable_element();
             self.span_loop(&count, |ir, i| {
                 let ptr = ir.value(format_args!("getelementptr {t}, ptr {to}, i32 {i}"));
-                if ir.shared_arrays {
+                if atomic {
                     ir.atomic_store(element, value, &ptr);
                 } else {
-                    ir.line(format_args!("store {t} {value}, ptr {ptr}, align {width}"));
+                    ir.line(format_args!("store {t} {value}, ptr {ptr}"));
                 }
             });
         }

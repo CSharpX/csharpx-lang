@@ -409,6 +409,7 @@ function scan(source, offset, allowLiteral = false) {
                 : undefined;
             rows.push({ ...symbol, kind: type, static: /\bstatic\b/.test(modifiers),
                 abstract: /\babstract\b/.test(modifiers), sealed: /\bsealed\b/.test(modifiers),
+                ...(type === 'struct' && /\breadonly\b/.test(modifiers) ? { readonly: true } : {}),
                 ...(comImport ? { comImport: true } : {}), ...(coClass ? { coClass } : {}) });
         } else if (!owner && depth === 0 && !scope.namespace && !method && !constructor && code[next] === '(') {
             symbol.owner = '';

@@ -34,6 +34,7 @@ mod overloads;
 pub(crate) use overloads::effective_param_name;
 mod record_equality;
 mod references;
+pub(crate) mod simd;
 mod spans;
 mod tasks;
 mod test_runner;
@@ -84,6 +85,9 @@ impl std::fmt::Display for Type {
             Double => "double",
             Decimal => "decimal",
             Null => "null",
+            Type::Struct(name) if name == crate::stdlib::VALUE_TASK_VOID => {
+                crate::stdlib::VALUE_TASK
+            }
             Type::Struct(name) | Type::Class(name) => name,
             Type::Enum(def) => &def.name,
             Type::Generic(name, args) => {
@@ -149,9 +153,10 @@ pub fn check_with_profile(
     contracts.variance(expansion)?;
     let mut structs = vec![];
     let mut entry = None;
+    let mut panic_handler = None;
     let mut top_level = false;
-    if memory_profile == ast::MemoryProfile::Freestanding && !matches!(mode, Mode::Validation) {
-        freestanding::validate_classes(&files)?;
+    if memory_profile.is_no_gc() && !matches!(mode, Mode::Validation) {
+        freestanding::validate_classes(&files, memory_profile)?;
     }
     for file in files {
         for decl in file.structs {
@@ -201,7 +206,7 @@ pub fn check_with_profile(
                     ffi: None,
                     access: ast::Access::Private,
                     ret,
-                    params: if memory_profile == ast::MemoryProfile::Freestanding {
+                    params: if memory_profile.is_no_gc() {
                         vec![]
                     } else {
                         vec![(
@@ -217,6 +222,7 @@ pub fn check_with_profile(
                         loc: file.loc,
                         kind: S::Block(file.top_level),
                     },
+                    ..Default::default()
                 },
             });
         }
@@ -266,7 +272,8 @@ pub fn check_with_profile(
     let layouts = aggregates::validate_layouts(&structs)?;
     for entry in &static_entries {
         ensure!(
-            !entry.ty.span_view() && !entry.ty.contains_span_view(),
+            !spans::is_ref_like_type(&entry.ty, &layouts)
+                && !spans::contains_ref_like_type(&entry.ty, &layouts),
             "{}: error CSXX2028: a field cannot store or capture '{}'",
             entry.loc,
             entry.ty
@@ -294,7 +301,7 @@ pub fn check_with_profile(
     let mut externals = HashSet::new();
     for (index, def) in definitions.iter().enumerate() {
         let m = &def.method;
-        spans::validate_signature(def)?;
+        spans::validate_signature(def, &layouts, contracts.is_interface(&def.class))?;
         let key = (def.class.as_str(), m.name.as_str());
         let params = m
             .params
@@ -375,6 +382,39 @@ pub fn check_with_profile(
                 }
             }
         }
+        if m.linker_section.is_some() && def.class.contains('<') {
+            bail!(
+                "{}: error CSXX1003: [LinkerSection] cannot be placed on members of a generic type",
+                m.loc
+            );
+        }
+        if m.is_panic_handler {
+            ensure!(
+                !def.class.contains('<')
+                    && m.type_params.is_empty()
+                    && !m.instance
+                    && !m.is_async
+                    && m.ret == Void,
+                "{}: error CSXX1003: [PanicHandler] method '{}' must be a non-generic static void method",
+                m.loc,
+                m.name
+            );
+            let takes_span = match m.params.as_slice() {
+                [] => false,
+                [(_, Type::Struct(s), _)] if s == crate::stdlib::BYTE_VIEW => true,
+                _ => bail!(
+                    "{}: error CSXX1003: [PanicHandler] method '{}' must take either () or (ReadOnlySpan<byte>)",
+                    m.loc,
+                    m.name
+                ),
+            };
+            ensure!(
+                panic_handler.is_none(),
+                "{}: error CSXX2001: multiple [PanicHandler] methods declared",
+                m.loc
+            );
+            panic_handler = Some((index, takes_span));
+        }
         if m.entry_point() && !def.class.contains('<') {
             ensure!(
                 entry.is_none(),
@@ -385,7 +425,16 @@ pub fn check_with_profile(
         }
     }
     contracts.bind_com_methods(&definitions, &layouts)?;
-    let wrappers = contracts.bind(&definitions, &symbols)?;
+    let wrappers = contracts.bind(
+        &definitions,
+        &symbols,
+        &statics,
+        &const_table,
+        &const_entries,
+    )?;
+    if let Some(b) = bodies.as_mut() {
+        b.prepare(&definitions, &contracts.virtuals);
+    }
     let const_values = consts::validate_and_evaluate_all(
         &const_entries,
         &const_table,
@@ -415,13 +464,15 @@ pub fn check_with_profile(
                 continue;
             }
             let mut env = consts::ConstEnv {
-                current_class: &def.class,
+                current_class: def.class.clone(),
                 entries: &const_entries,
                 table: &const_table,
                 evaluated: Some(&const_values),
                 cache: None,
                 visiting: None,
                 local_consts: None,
+                fn_locals: Vec::new(),
+                fuel: 10_000,
                 contracts: &contracts,
                 layouts: &layouts,
                 objects: &objects,
@@ -448,6 +499,7 @@ pub fn check_with_profile(
             cctor: symbols
                 .get(&(entry.owner.as_str(), "#cctor"))
                 .and_then(|g| g.first().map(|&(id, _)| id)),
+            linker_section: entry.linker_section.clone(),
         })
         .collect();
     let task_env = tasks::TaskEnv {
@@ -471,6 +523,7 @@ pub fn check_with_profile(
         }
         match Checker::check_function(
             def,
+            &definitions,
             &symbols,
             &layouts,
             &objects,
@@ -498,10 +551,13 @@ pub fn check_with_profile(
         bodies.save(&functions);
     }
     functions.extend(wrappers);
-    if layouts.keys().any(|name| Type::span_layout(name)) {
+    if layouts
+        .values()
+        .any(|s| Type::span_layout(&s.name) || s.is_ref)
+    {
         for (i, def) in definitions.iter().enumerate() {
             let id = functions.len();
-            if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id)? {
+            if let Some(helper) = spans::prefix::outline(def, &mut functions[i], id, &layouts)? {
                 functions.push(helper);
             }
         }
@@ -522,12 +578,14 @@ pub fn check_with_profile(
         ),
     }
     record_equality::lower(&mut functions, &symbols, &layouts, &contracts.records)?;
-    if memory_profile == ast::MemoryProfile::Freestanding && !matches!(mode, Mode::Validation) {
+    if memory_profile.is_no_gc() && !matches!(mode, Mode::Validation) {
         freestanding::validate(
+            memory_profile,
             &structs,
             &definitions,
             &functions,
             entry,
+            panic_handler.map(|(id, _)| id),
             &cctors,
             &contracts,
         )?;
@@ -568,6 +626,7 @@ pub fn check_with_profile(
         records: contracts.records,
         tasks: classes.contains(crate::stdlib::TASK),
         entry,
+        panic_handler,
         cctors,
         statics: hir_statics,
         functions,
@@ -597,7 +656,10 @@ fn is_gc_free_static_type(
         | Type::Enum(_) => true,
         Type::Pointer(inner) => **inner == Void || is_gc_free_static_type(inner, layouts, visited),
         Type::Struct(name) => {
-            if Type::span_layout(name) || ty.byte_memory() {
+            if Type::span_layout(name)
+                || ty.byte_memory()
+                || layouts.get(name.as_str()).is_some_and(|s| s.is_ref)
+            {
                 return false;
             }
             if ty.validation_witness() {
@@ -630,6 +692,7 @@ fn returns_value(stmt: &ast::Stmt) -> bool {
         S::If(_, yes, no) => returns_value(yes) || no.as_deref().is_some_and(returns_value),
         S::Overflow(_, body)
         | S::Unsafe(body)
+        | S::Scoped(body)
         | S::Do(_, body)
         | S::While(_, body)
         | S::For(_, _, _, body)
@@ -652,6 +715,7 @@ struct Scope {
 struct Checker<'a> {
     expansion: &'a crate::generics::Expansion,
     definition: &'a Definition,
+    definitions: &'a [Definition],
     symbols: &'a Symbols<'a>,
     layouts: &'a aggregates::Layouts<'a>,
     objects: &'a objects::Members,
@@ -670,6 +734,9 @@ struct Checker<'a> {
     unsafe_depth: usize,
     overflow: Overflow,
     tracked: Vec<(usize, Loc, String)>,
+    using_slots: HashSet<usize>,
+    in_scoped_decl: bool,
+    switch_subject: Option<(String, usize, Type)>,
     catch_slot: Option<usize>,
     finally_loop: Option<usize>,
     in_initializer: bool,
@@ -679,6 +746,7 @@ impl<'a> Checker<'a> {
     #[allow(clippy::too_many_arguments)]
     fn check_function(
         def: &'a Definition,
+        definitions: &'a [Definition],
         symbols: &'a Symbols<'a>,
         layouts: &'a aggregates::Layouts<'a>,
         objects: &'a objects::Members,
@@ -693,6 +761,7 @@ impl<'a> Checker<'a> {
         let mut checker = Self {
             expansion,
             definition: def,
+            definitions,
             symbols,
             layouts,
             objects,
@@ -711,6 +780,9 @@ impl<'a> Checker<'a> {
             unsafe_depth: 0,
             overflow: Overflow::Default,
             tracked: vec![],
+            using_slots: HashSet::new(),
+            in_scoped_decl: false,
+            switch_subject: None,
             catch_slot: None,
             finally_loop: None,
             in_initializer: false,
@@ -734,6 +806,13 @@ impl<'a> Checker<'a> {
         }
         for (idx, (loc, ty, name)) in method.params.iter().enumerate() {
             let slot = checker.declare(loc, name, ty.clone())?;
+            if method.is_scoped_param(idx) {
+                ensure!(
+                    spans::is_ref_like_type(ty, layouts),
+                    "{loc}: error CSXX2028: 'scoped' modifier requires a span or ref struct parameter, found '{ty}'"
+                );
+                checker.stack_budget.mark_scoped(slot, loc);
+            }
             if method.is_in_param(idx) {
                 checker.readonly.insert(slot, "in parameter");
             } else if matches!(ty, Type::ByRef(_, true)) {
@@ -741,7 +820,24 @@ impl<'a> Checker<'a> {
             }
         }
         if contracts.is_interface(&def.class) {
-            return checker.dispatcher();
+            if method.instance {
+                return checker.dispatcher();
+            }
+            if method.dispatch == ast::Dispatch::Abstract {
+                let name = format!("{}.{}", def.class, method.name);
+                return Ok(Function {
+                    source: Some((name, method.loc.clone())),
+                    external: None,
+                    ffi: None,
+                    linker_section: None,
+                    separate_frame: false,
+                    ret: method.result().clone(),
+                    param_count: method.params.len(),
+                    locals: checker.locals,
+                    local_names: checker.local_names,
+                    body: Stmt::Unreachable,
+                });
+            }
         }
         let prefix = checker.ctor_prefix()?;
         let (mut body, terminated) = if method.dispatch == ast::Dispatch::Abstract {
@@ -774,6 +870,7 @@ impl<'a> Checker<'a> {
                 _ => None,
             },
             ffi: method.ffi.clone(),
+            linker_section: method.linker_section.clone(),
             separate_frame: false,
             ret: method.result().clone(),
             param_count: method.params.len() + usize::from(method.instance),
@@ -788,6 +885,7 @@ impl<'a> Checker<'a> {
         {
             flow::check(&function, method, &checker.tracked)?;
         }
+        flow::check_linear(&function, def, definitions, layouts, &checker.using_slots)?;
         Ok(function)
     }
 
@@ -837,15 +935,17 @@ impl<'a> Checker<'a> {
     }
 
     fn enter_scope<'s>(&mut self, statements: impl Iterator<Item = &'s ast::Stmt>) {
-        let declared = statements
-            .filter_map(|s| match &s.kind {
+        fn declared_name(s: &ast::Stmt) -> Option<String> {
+            match &s.kind {
                 S::Local(_, name, _)
                 | S::Const(_, name, _)
                 | S::Using(_, name, _, _)
                 | S::Uninitialized(_, name) => Some(name.clone()),
+                S::Scoped(inner) => declared_name(inner),
                 _ => None,
-            })
-            .collect();
+            }
+        }
+        let declared = statements.filter_map(declared_name).collect();
         self.scopes.push(Scope {
             declared,
             ..Scope::default()
@@ -870,7 +970,7 @@ impl<'a> Checker<'a> {
         ensure!(
             !matches!(
                 stmt.kind,
-                S::Local(..) | S::Const(..) | S::Using(..) | S::Uninitialized(..)
+                S::Local(..) | S::Const(..) | S::Using(..) | S::Uninitialized(..) | S::Scoped(..)
             ),
             "{}: error CSXX2006: local declarations require a block here",
             stmt.loc
@@ -903,6 +1003,13 @@ impl<'a> Checker<'a> {
                 self.unsafe_depth -= 1;
                 return result;
             }
+            S::Scoped(body) => {
+                let prev = self.in_scoped_decl;
+                self.in_scoped_decl = true;
+                let result = self.stmt(body);
+                self.in_scoped_decl = prev;
+                return result;
+            }
             S::Block(body) => {
                 self.enter_scope(body.iter());
                 let mut statements = Vec::new();
@@ -927,13 +1034,15 @@ impl<'a> Checker<'a> {
             S::Const(ty, name, init) => {
                 self.validate_nameofs_in_expr(init)?;
                 let mut env = consts::ConstEnv {
-                    current_class: &self.definition.class,
+                    current_class: self.definition.class.clone(),
                     entries: self.const_entries,
                     table: self.consts,
                     evaluated: Some(self.const_values),
                     cache: None,
                     visiting: None,
                     local_consts: Some(&self.scopes),
+                    fn_locals: Vec::new(),
+                    fuel: 10_000,
                     contracts: self.contracts,
                     layouts: self.layouts,
                     objects: self.objects,
@@ -969,11 +1078,22 @@ impl<'a> Checker<'a> {
                         if matches!(value.kind, A::Default(None) | A::TargetNew(..))
                             || matches!(value.qualifier, Some(ast::Qualifier::Collection))
                             || matches!(&value.kind, A::Choice(_, y, n) if matches!(y.kind, A::Throw(_)) && matches!(n.kind, A::Throw(_)))
-                            || matches!(&value.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && matches!(o.kind, A::Throw(_))) =>
+                            || matches!(&value.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))
+                            || matches!(&value.kind, A::Bind(_, _, b, _) if matches!(&b.kind, A::Switch(arms, o) if arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_))) && o.as_deref().is_none_or(|o| matches!(o.kind, A::Throw(_))))) =>
                     {
                         self.value_as(value, ty.clone())?
                     }
                     _ => self.expr(value)?,
+                };
+                let value = match ty {
+                    Some(Type::Pointer(elem_ty))
+                        if self
+                            .inline_array_info(&value.ty)
+                            .is_some_and(|(et, _, is_fixed)| is_fixed && et == **elem_ty) =>
+                    {
+                        self.convert(initializer, value, Type::Pointer(elem_ty.clone()))?
+                    }
+                    _ => value,
                 };
                 // A pointer always designates a scalar with at least the same
                 // lexical lifetime. Rebinding and storing it elsewhere are forbidden.
@@ -1009,16 +1129,48 @@ impl<'a> Checker<'a> {
                                 || (matches!(mode, ast::Disposal::Sync)
                                     && self.contracts.is_com_type(class))
                     ) || (matches!(mode, ast::Disposal::Sync)
-                        && ty.native_buffer());
+                        && (ty.native_buffer()
+                            || ty.native_arena()
+                            || matches!(&ty, Type::Struct(s_name) if {
+                                self.contracts
+                                    .struct_interfaces
+                                    .get(s_name)
+                                    .is_some_and(|ifs| ifs.contains(contract))
+                                    || self
+                                        .symbols
+                                        .get(&(ast::struct_members(s_name).as_str(), "Dispose"))
+                                        .is_some_and(|group| {
+                                            group.iter().any(|(_, m)| {
+                                                m.instance
+                                                    && m.access == ast::Access::Public
+                                                    && m.params.is_empty()
+                                                    && m.ret == Void
+                                            })
+                                        })
+                            })));
                     ensure!(
                         valid_using,
-                        "{loc}: error CSXX2003: {syntax} requires a reference type implementing {contract} or NativeBuffer<T>, got '{ty}'"
+                        "{loc}: error CSXX2003: {syntax} requires a type implementing {contract} or a struct with public void Dispose(), got '{ty}'"
                     );
                     self.readonly.insert(id, "using resource");
+                    self.using_slots.insert(id);
+                }
+                if self.in_scoped_decl {
+                    ensure!(
+                        spans::is_ref_like_type(&ty, self.layouts),
+                        "{loc}: error CSXX2028: 'scoped' modifier requires a span or ref struct local, found '{ty}'"
+                    );
+                    self.stack_budget.mark_scoped(id, loc);
                 }
                 let value = self.convert(loc, value, ty)?;
-                if value.ty.span_view() {
-                    self.stack_budget.initialize(id, initializer, &value);
+                if spans::is_ref_like_type(&value.ty, self.layouts) {
+                    self.stack_budget.initialize(
+                        id,
+                        initializer,
+                        &value,
+                        self.definitions,
+                        self.layouts,
+                    );
                 }
                 Stmt::Expr(store(id, value))
             }
@@ -1080,6 +1232,11 @@ impl<'a> Checker<'a> {
                 self.scopes.pop();
                 Stmt::For(init, cond, update, body)
             }
+            S::YieldReturn(_) | S::YieldBreak => {
+                bail!(
+                    "{loc}: error CSXX2004: yield statements are only valid inside an iterator method"
+                );
+            }
             S::ForEach(ty, name, source, body) => {
                 self.for_each(loc, ty.as_ref(), name, source, body)?
             }
@@ -1094,15 +1251,16 @@ impl<'a> Checker<'a> {
                     value.is_some() == (ret != Void),
                     "{loc}: error CSXX2004: return does not match '{ret}'"
                 );
-                if ret.span_view()
+                if spans::is_ref_like_type(&ret, self.layouts)
                     && !matches!(
                         self.definition.class.as_str(),
                         crate::stdlib::BYTE_VIEW_OPS
                             | crate::stdlib::MEMORY_OPS
                             | crate::stdlib::MMF_VIEW_ACCESSOR
                     )
-                    && !ast::struct_owner(&self.definition.class)
-                        .is_some_and(|n| crate::stdlib::is_native_buffer(&n))
+                    && !ast::struct_owner(&self.definition.class).is_some_and(|n| {
+                        crate::stdlib::is_native_buffer(&n) || n == crate::stdlib::NATIVE_ARENA
+                    })
                     && let Some(v) = value
                 {
                     if matches!(v.kind, A::StackAlloc(..)) {
@@ -1112,7 +1270,20 @@ impl<'a> Checker<'a> {
                         );
                     }
                     let result = self.value_as(v, ret.clone())?;
-                    return Err(self.stack_budget.return_error(&v.loc, &result));
+                    self.stack_budget.can_return(
+                        &v.loc,
+                        &result,
+                        self.definitions,
+                        self.layouts,
+                    )?;
+                    ensure!(
+                        !matches!(result.kind, E::Address(_)),
+                        "{loc}: error CSXX2015: cannot return the address of a local variable"
+                    );
+                    return Ok((
+                        Stmt::Located(loc.line, Box::new(Stmt::Return(Some(result)))),
+                        true,
+                    ));
                 }
                 let ret_expr = value.as_ref().map(|v| self.value_as(v, ret)).transpose()?;
                 if let Some(ref expr) = ret_expr {
@@ -1399,15 +1570,15 @@ impl<'a> Checker<'a> {
                     }
                 }
                 ensure!(
-                    !value.ty.span_view(),
-                    "{loc}: error CSXX2029: a pattern cannot bind a span"
+                    !spans::is_ref_like_type(&value.ty, self.layouts),
+                    "{loc}: error CSXX2029: a pattern cannot bind a span or ref struct"
                 );
                 let slot = self.uninitialized(loc, name, value.ty.clone())?;
                 Ok(choices::sequence(slot, value, constant(Bool, 1)))
             }
             A::Property(path, body, needed) => self.property_test(path, body, *needed),
             A::Bind(name, init, body, flags) => self.bind_pattern(loc, name, init, body, flags),
-            A::Switch(arms, other) => self.switch_value(loc, arms, other),
+            A::Switch(arms, other) => self.switch_value(loc, arms, other.as_deref()),
             A::Pattern(op, input, literal) => {
                 let input = self.expr(input)?;
                 if let Some(inner) = self.nullable_inner(&input.ty) {
@@ -1583,16 +1754,24 @@ impl<'a> Checker<'a> {
             }),
             A::Member(base, name) => {
                 if let A::TypeName(ty) = &base.kind {
+                    if let Some(simd_prop) = self.simd_static_property(loc, ty, name)? {
+                        return Ok(simd_prop);
+                    }
                     let table;
                     let owner = match ty {
                         Type::Class(owner) => Some(owner.as_str()),
                         Type::Task(inner) if **inner == Void => Some(crate::stdlib::TASK),
                         Type::Struct(owner) => {
-                            table = ast::struct_members(owner);
-                            (self.objects.contains_key(&table)
-                                || self.statics.contains_key(&table)
-                                || self.consts.contains_key(&table))
-                            .then_some(table.as_str())
+                            if self.contracts.witness_interfaces.contains_key(owner) {
+                                Some(owner.as_str())
+                            } else {
+                                table = ast::struct_members(owner);
+                                (self.objects.contains_key(&table)
+                                    || self.statics.contains_key(&table)
+                                    || self.consts.contains_key(&table)
+                                    || self.contracts.struct_interfaces.contains_key(owner))
+                                .then_some(table.as_str())
+                            }
                         }
                         _ => None,
                     };
@@ -1767,11 +1946,23 @@ impl<'a> Checker<'a> {
                     {
                         return Ok(res);
                     }
+                    if let Type::Class(owner) | Type::Struct(owner) = ty
+                        && let Some(simd_res) =
+                            self.simd_static_call(loc, owner, name, explicit, args)?
+                    {
+                        return Ok(simd_res);
+                    }
                     let table;
                     let owner = match ty {
                         Type::Class(owner) => owner,
                         Type::Struct(owner)
-                            if self.objects.contains_key(&ast::struct_members(owner)) =>
+                            if self.contracts.witness_interfaces.contains_key(owner) =>
+                        {
+                            owner
+                        }
+                        Type::Struct(owner)
+                            if self.objects.contains_key(&ast::struct_members(owner))
+                                || self.contracts.struct_interfaces.contains_key(owner) =>
                         {
                             table = ast::struct_members(owner);
                             &table
@@ -1804,7 +1995,8 @@ impl<'a> Checker<'a> {
                     self.definition.method.is_async || self.definition.method.name == "<entry>",
                     "{loc}: error CSXX2024: await requires an async method or top-level statements"
                 );
-                tasks::await_task(loc, self.expr(arg)?)
+                let inner = self.expr(arg)?;
+                tasks::await_task(self, loc, inner)
             }
             A::Unary(op, arg) => {
                 if matches!(op.as_str(), "&" | "*") {
@@ -1862,6 +2054,9 @@ impl<'a> Checker<'a> {
                     return numbers::decimal(loc, &format!("-{text}"));
                 }
                 let mut value = promote_narrow(loc, self.expr(arg)?)?;
+                if let Some(simd_val) = self.simd_unary(loc, op, value.clone())? {
+                    return Ok(simd_val);
+                }
                 if matches!(op.as_str(), "+" | "-")
                     && value.ty == Type::Struct(crate::stdlib::TIME_SPAN.into())
                 {
@@ -1914,7 +2109,7 @@ impl<'a> Checker<'a> {
                     && matches!(rhs.kind, A::Null)
                 {
                     let left = self.expr(lhs)?;
-                    if left.ty.native_buffer() {
+                    if !left.ty.reference() && self.nullable_inner(&left.ty).is_none() {
                         return Ok(constant(Bool, 1));
                     }
                     let right = self.expr(rhs)?;
@@ -1924,6 +2119,8 @@ impl<'a> Checker<'a> {
                     let rhs = self.expr(rhs)?;
                     if self.record_struct(&rhs.ty).is_some()
                         || self.nullable_inner(&rhs.ty).is_some()
+                        || self.expansion.option_inner(&rhs.ty).is_some()
+                        || self.expansion.result_args(&rhs.ty).is_some()
                     {
                         let lhs = self.value_as(lhs, rhs.ty.clone())?;
                         return self.binary(loc, op, lhs, rhs);
@@ -1933,6 +2130,9 @@ impl<'a> Checker<'a> {
                 let mut rhs = if matches!(op.as_str(), "==" | "!=")
                     && (self.record_struct(&lhs.ty).is_some()
                         || self.nullable_inner(&lhs.ty).is_some()
+                        || self.expansion.option_inner(&lhs.ty).is_some()
+                        || self.expansion.result_args(&lhs.ty).is_some()
+                        || simd::parse_simd_vector(&lhs.ty).is_some()
                         || matches!(
                             &lhs.ty,
                             Type::Struct(n)
@@ -1950,6 +2150,9 @@ impl<'a> Checker<'a> {
                 } else {
                     self.expr(rhs)?
                 };
+                if let Some(simd_val) = self.simd_binary(loc, op, lhs.clone(), rhs.clone())? {
+                    return Ok(simd_val);
+                }
                 if matches!(op.as_str(), "+" | "-") {
                     if let Type::Pointer(elem) = &lhs.ty {
                         ensure!(
@@ -2104,8 +2307,14 @@ impl<'a> Checker<'a> {
                         None => self.value_as(rhs, target.ty.clone())?,
                     };
                     self.in_initializer = previous;
-                    if target.ty.span_view() {
-                        self.stack_budget.check_store(loc, &target, &value)?;
+                    if spans::is_ref_like_type(&target.ty, self.layouts) {
+                        self.stack_budget.check_store(
+                            loc,
+                            &target,
+                            &value,
+                            self.definitions,
+                            self.layouts,
+                        )?;
                     }
                     let assigned = assign(target, (op == "??=").then(|| "??".into()), value, false);
                     if unwrap_result && let Some(inner) = target_nullable {
@@ -2254,6 +2463,12 @@ impl<'a> Checker<'a> {
             && let Some(result) = self.builtin(loc, name, args)?
         {
             return Ok(result);
+        }
+        if let Some((owner, method)) = explicit
+            && matches!(qualifier, Some(ast::Qualifier::Type(_)))
+            && let Some(simd_res) = self.simd_static_call(loc, owner, method, type_args, args)?
+        {
+            return Ok(simd_res);
         }
         if matches!(qualifier, Some(ast::Qualifier::Type(_)))
             && let Some((crate::stdlib::TASK, method @ ("WhenAll" | "WhenAny"))) = explicit
@@ -2517,6 +2732,7 @@ impl<'a> Checker<'a> {
                 member,
                 "IsCompleted"
                     | "Run"
+                    | "RunScoped"
                     | "Delay"
                     | "WhenAll"
                     | "WhenAny"
@@ -2810,6 +3026,15 @@ impl<'a> Checker<'a> {
                 self.validate_nameofs_in_expr(a)?;
                 self.validate_nameofs_in_expr(b)?;
                 self.validate_nameofs_in_expr(c)?;
+            }
+            A::Switch(arms, other) => {
+                for (g, v) in arms {
+                    self.validate_nameofs_in_expr(g)?;
+                    self.validate_nameofs_in_expr(v)?;
+                }
+                if let Some(o) = other {
+                    self.validate_nameofs_in_expr(o)?;
+                }
             }
             _ => {}
         }

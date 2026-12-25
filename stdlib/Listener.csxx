@@ -42,7 +42,18 @@ public sealed class HttpListener : System.IDisposable
     public int KeepAliveTimeoutMilliseconds { get; set; }
     public int MaxRequestsPerConnection { get; set; }
     public int MaxRequestBodyBytes { get; set; }
-    public int MaxBufferedBytes { get; set; }
+    public int MaxResponseBodyBytes { get; set; }
+    private int maxBufferedBytes;
+    private bool maxBufferedExplicit;
+    public int MaxBufferedBytes
+    {
+        get => maxBufferedBytes;
+        set
+        {
+            maxBufferedBytes = value;
+            maxBufferedExplicit = true;
+        }
+    }
     public int ListenBacklog { get; set; }
     public bool AllowBinaryBody { get; set; }
     public bool EnableIpv6 { get; set; }
@@ -56,7 +67,9 @@ public sealed class HttpListener : System.IDisposable
         KeepAliveTimeoutMilliseconds = 15000;
         MaxRequestsPerConnection = 100;
         MaxRequestBodyBytes = 8388608;
-        MaxBufferedBytes = 16777216;
+        MaxResponseBodyBytes = 8388608;
+        maxBufferedBytes = 16777216;
+        maxBufferedExplicit = false;
         BindAddress = "127.0.0.1";
     }
 
@@ -121,17 +134,29 @@ public sealed class HttpListener : System.IDisposable
             throw new HttpListenerException("MaxConnections must be between 1 and 65536.");
         if (KeepAliveTimeoutMilliseconds < 1 || MaxRequestsPerConnection < 1)
             throw new HttpListenerException("Expected a positive idle timeout and request limit.");
-        if (MaxRequestBodyBytes < 0 || MaxRequestBodyBytes > 8388608)
-            throw new HttpListenerException("MaxRequestBodyBytes must be between 0 and 8388608.");
-        if ((long)MaxBufferedBytes < (long)MaxConnections * 16384L)
+        if (MaxRequestBodyBytes < 0)
+            throw new HttpListenerException("MaxRequestBodyBytes cannot be negative.");
+        if (MaxResponseBodyBytes < 0)
+            throw new HttpListenerException("MaxResponseBodyBytes cannot be negative.");
+        long effectiveBuffered = (long)maxBufferedBytes;
+        if (!maxBufferedExplicit && (MaxRequestBodyBytes > 8388608 || MaxResponseBodyBytes > 8388608))
+        {
+            long largestBody = MaxRequestBodyBytes >= MaxResponseBodyBytes
+                ? (long)MaxRequestBodyBytes
+                : (long)MaxResponseBodyBytes;
+            long autoBudget = (long)MaxConnections * 16384L + largestBody;
+            if (autoBudget > effectiveBuffered) effectiveBuffered = autoBudget;
+        }
+        if (effectiveBuffered < (long)MaxConnections * 16384L)
             throw new HttpListenerException("MaxBufferedBytes must allow 16384 bytes per active slot.");
         if (ListenBacklog < 0 || ListenBacklog > 65535)
             throw new HttpListenerException("ListenBacklog must be between 0 and 65535.");
         reuseConnections = KeepAlive;
         int flags = (AllowBinaryBody ? 1 : 0) | (plainHost ? 2 : 0) | (EnableIpv6 ? 4 : 0);
         handle = Intrinsic.ListenV2(port, MaxConnections,
-            reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection, MaxRequestBodyBytes,
-            MaxBufferedBytes, ListenBacklog, flags, address, certificateChainFile, privateKeyFile);
+            reuseConnections ? KeepAliveTimeoutMilliseconds : 0, MaxRequestsPerConnection,
+            MaxRequestBodyBytes, MaxResponseBodyBytes, effectiveBuffered,
+            ListenBacklog, flags, address, certificateChainFile, privateKeyFile);
         if (handle == null)
         {
             if (certificateChainFile != null)
@@ -755,6 +780,193 @@ public sealed class HttpListenerResponse
         return task;
     }
 
+    private static string StatusReason(int status)
+    {
+        if (status == 200) return "OK";
+        if (status == 201) return "Created";
+        if (status == 202) return "Accepted";
+        if (status == 204) return "No Content";
+        if (status == 206) return "Partial Content";
+        if (status == 304) return "Not Modified";
+        if (status == 400) return "Bad Request";
+        if (status == 401) return "Unauthorized";
+        if (status == 403) return "Forbidden";
+        if (status == 404) return "Not Found";
+        if (status == 405) return "Method Not Allowed";
+        if (status == 409) return "Conflict";
+        if (status == 413) return "Content Too Large";
+        if (status == 429) return "Too Many Requests";
+        if (status == 500) return "Internal Server Error";
+        if (status == 503) return "Service Unavailable";
+        return "Response";
+    }
+
+    private string FormatAllowHeader()
+    {
+        if ((allow & 15) == 0) return "";
+        var sb = new StringBuilder(32);
+        sb.Append("Allow: ");
+        bool first = true;
+        if ((allow & 1) != 0) { sb.Append("GET"); first = false; }
+        if ((allow & 2) != 0) { if (!first) sb.Append(", "); sb.Append("POST"); first = false; }
+        if ((allow & 4) != 0) { if (!first) sb.Append(", "); sb.Append("PUT"); first = false; }
+        if ((allow & 8) != 0) { if (!first) sb.Append(", "); sb.Append("DELETE"); }
+        sb.Append("\r\n");
+        return sb.ToString();
+    }
+
+    private byte[] BuildStreamResponseHeaderBytes(long contentLength, bool defaultBinary)
+    {
+        if (StatusCode < 200 || StatusCode > 599)
+            throw new HttpListenerException("Invalid HTTP response status.");
+        if (StatusCode == 204 || StatusCode == 205 || StatusCode == 304)
+            throw new HttpListenerException("This HTTP status does not allow a response body.");
+        string media = (defaultBinary && !contentTypeExplicit) ? "application/octet-stream" : contentTypeValue;
+        if (media == null || media.Length == 0 || media.Length > 1024 || media[0] == ' ' || !ValidHeaderValue(media))
+            throw new HttpListenerException("Invalid HTTP response content type.");
+        string framing = contentLength < 0L
+            ? "Transfer-Encoding: chunked\r\n"
+            : ("Content-Length: " + contentLength.ToString() + "\r\n");
+        string extra = extraHeaders == null ? "" : extraHeaders.ToString();
+        string auth = challenge ? "WWW-Authenticate: Bearer\r\n" : "";
+        string head = "HTTP/1.1 " + StatusCode.ToString() + " " + StatusReason(StatusCode) + "\r\n"
+            + "Content-Type: " + media + "\r\n"
+            + framing
+            + FormatAllowHeader()
+            + auth
+            + extra
+            + "Connection: close\r\n\r\n";
+        return Encoding.UTF8.GetBytes(head);
+    }
+
+    public HttpResponseStream StartChunked() => StartStream(-1L, false);
+
+    public Task<HttpResponseStream> StartChunkedAsync() => StartStreamAsync(-1L, false);
+
+    public HttpResponseStream StartStream(long contentLength) => StartStream(contentLength, true);
+
+    public Task<HttpResponseStream> StartStreamAsync(long contentLength) => StartStreamAsync(contentLength, true);
+
+    private HttpResponseStream StartStream(long contentLength, bool defaultBinary)
+    {
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        if (secure) return StartStreamAsync(contentLength, defaultBinary).Result;
+        byte[] headers = BuildStreamResponseHeaderBytes(contentLength, defaultBinary);
+        var srv = owner;
+        var conn = connection;
+        owner = null;
+        connection = null;
+        string error = Intrinsic.StreamChunk(srv, conn, headers, false);
+        if (error != null) throw new HttpListenerException(error);
+        return new HttpResponseStream(srv, conn, contentLength < 0L, contentLength, false);
+    }
+
+    private Task<HttpResponseStream> StartStreamAsync(long contentLength, bool defaultBinary)
+    {
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        byte[] headers = BuildStreamResponseHeaderBytes(contentLength, defaultBinary);
+        var srv = owner;
+        var conn = connection;
+        owner = null;
+        connection = null;
+        var stream = new HttpResponseStream(srv, conn, contentLength < 0L, contentLength, secure);
+        return Intrinsic.StartResponseStreamAsync(srv, conn, headers, stream);
+    }
+
+    public void SendStream(System.IO.Stream source) => SendStream(source, -1L);
+
+    public void SendStream(System.IO.Stream source, long contentLength)
+    {
+        if (source == null) throw new System.ArgumentNullException("source");
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        if (secure)
+        {
+            SendStreamAsync(source, contentLength, null).Wait();
+            return;
+        }
+        using var output = StartStream(contentLength, true);
+        byte[] buffer = new byte[65536];
+        while (true)
+        {
+            int read = source.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            output.WriteBytes(buffer, 0, read);
+        }
+        output.Complete();
+    }
+
+    public Task SendStreamAsync(System.IO.Stream source) => SendStreamAsync(source, -1L, null);
+
+    public Task SendStreamAsync(System.IO.Stream source, long contentLength)
+        => SendStreamAsync(source, contentLength, null);
+
+    public Task SendStreamAsync(System.IO.Stream source, long contentLength, CancellationToken cancellationToken)
+    {
+        if (source == null) throw new System.ArgumentNullException("source");
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        var output = StartStream(contentLength, true);
+        try
+        {
+            byte[] buffer = new byte[65536];
+            while (true)
+            {
+                if (cancellationToken != null && cancellationToken.IsCancellationRequested)
+                {
+                    output.Close();
+                    throw new System.OperationCanceledException();
+                }
+                int read = source.Read(buffer, 0, buffer.Length);
+                if (read <= 0) break;
+                if (secure)
+                {
+                    output.WriteBytesAsync(buffer, 0, read, cancellationToken).Wait();
+                }
+                else
+                {
+                    output.WriteBytes(buffer, 0, read);
+                }
+            }
+            return output.CompleteAsync(cancellationToken);
+        }
+        catch
+        {
+            output.Close();
+            throw;
+        }
+    }
+
+    public void SendFile(string path)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        if (secure)
+        {
+            SendFileAsync(path, null).Wait();
+            return;
+        }
+        using var fs = System.IO.File.OpenRead(path);
+        SendStream(fs, fs.Length);
+    }
+
+    public Task SendFileAsync(string path) => SendFileAsync(path, null);
+
+    public Task SendFileAsync(string path, CancellationToken cancellationToken)
+    {
+        if (path == null) throw new System.ArgumentNullException("path");
+        if (connection == null) throw new HttpListenerException("Response already closed.");
+        long fileLength;
+        using (var probe = System.IO.File.OpenRead(path))
+        {
+            fileLength = probe.Length;
+        }
+        byte[] headers = BuildStreamResponseHeaderBytes(fileLength, true);
+        var srv = owner;
+        var conn = connection;
+        owner = null;
+        connection = null;
+        return Intrinsic.SendFileAsync(srv, conn, headers, path, fileLength, cancellationToken);
+    }
+
     private byte[] BuildSseHeaderBytes()
     {
         string extra = extraHeaders == null ? "" : extraHeaders.ToString();
@@ -904,6 +1116,185 @@ public sealed class HttpEventStream : System.IDisposable, System.IAsyncDisposabl
         owner = null;
         connection = null;
         return Intrinsic.StreamChunkAsync(srv, conn, new byte[0], true, null);
+    }
+
+    public void Close()
+    {
+        if (!IsClosed && connection != null)
+        {
+            Intrinsic.CloseConnection(owner, connection);
+            IsClosed = true;
+            connection = null;
+            owner = null;
+        }
+    }
+
+    public void Dispose() => Close();
+
+    public Task DisposeAsync() => CompleteAsync();
+}
+
+public sealed class HttpResponseStream : System.IDisposable, System.IAsyncDisposable
+{
+    private ListenerHandle owner;
+    private ListenerHandle connection;
+    private bool chunked;
+    private long expectedLength;
+    private long writtenBytes;
+    private bool secure;
+    public bool IsClosed { get; private set; }
+    public bool IsChunked => chunked;
+    public long BytesWritten => writtenBytes;
+
+    internal HttpResponseStream(ListenerHandle server, ListenerHandle client, bool isChunked, long contentLength, bool https)
+    {
+        owner = server;
+        connection = client;
+        chunked = isChunked;
+        expectedLength = contentLength;
+        writtenBytes = 0L;
+        secure = https;
+    }
+
+    private byte[] PrepareWireBytes(byte[] data, int offset, int count)
+    {
+        if (IsClosed || connection == null)
+            throw new HttpListenerException("HTTP response stream is closed.");
+        if (data == null)
+            throw new System.ArgumentNullException("data");
+        if (offset < 0 || count < 0 || offset > data.Length - count)
+            throw new System.ArgumentOutOfRangeException("offset");
+        if (count == 0) return null;
+        if (!chunked)
+        {
+            if (writtenBytes + (long)count > expectedLength)
+                throw new HttpListenerException("HTTP response stream exceeded declared Content-Length.");
+            writtenBytes += (long)count;
+            if (offset == 0 && count == data.Length) return data;
+            byte[] slice = new byte[count];
+            for (int i = 0; i < count; i++) slice[i] = data[offset + i];
+            return slice;
+        }
+        writtenBytes += (long)count;
+        string hexDigits = "0123456789abcdef";
+        byte[] hexBuf = new byte[8];
+        int hexPos = 8;
+        int rem = count;
+        while (rem > 0)
+        {
+            hexPos--;
+            hexBuf[hexPos] = (byte)hexDigits[rem & 15];
+            rem = rem >> 4;
+        }
+        int hexLen = 8 - hexPos;
+        byte[] wire = new byte[hexLen + 2 + count + 2];
+        int w = 0;
+        for (int i = hexPos; i < 8; i++) wire[w++] = hexBuf[i];
+        wire[w++] = 13;
+        wire[w++] = 10;
+        for (int i = 0; i < count; i++) wire[w++] = data[offset + i];
+        wire[w++] = 13;
+        wire[w++] = 10;
+        return wire;
+    }
+
+    public void WriteBytes(byte[] data)
+    {
+        if (data == null) throw new System.ArgumentNullException("data");
+        WriteBytes(data, 0, data.Length);
+    }
+
+    public void WriteBytes(byte[] data, int offset, int count)
+    {
+        if (secure)
+        {
+            WriteBytesAsync(data, offset, count, null).Wait();
+            return;
+        }
+        byte[] wire = PrepareWireBytes(data, offset, count);
+        if (wire == null) return;
+        string error = Intrinsic.StreamChunk(owner, connection, wire, false);
+        if (error != null)
+        {
+            IsClosed = true;
+            connection = null;
+            owner = null;
+            throw new HttpListenerException(error);
+        }
+    }
+
+    public Task WriteBytesAsync(byte[] data) => WriteBytesAsync(data, null);
+
+    public Task WriteBytesAsync(byte[] data, CancellationToken cancellationToken)
+    {
+        if (data == null) throw new System.ArgumentNullException("data");
+        return WriteBytesAsync(data, 0, data.Length, cancellationToken);
+    }
+
+    public Task WriteBytesAsync(byte[] data, int offset, int count)
+        => WriteBytesAsync(data, offset, count, null);
+
+    public Task WriteBytesAsync(byte[] data, int offset, int count, CancellationToken cancellationToken)
+    {
+        byte[] wire = PrepareWireBytes(data, offset, count);
+        if (wire == null) return Task.CompletedTask;
+        return Intrinsic.StreamChunkAsync(owner, connection, wire, false, cancellationToken);
+    }
+
+    public void WriteText(string text)
+    {
+        if (text == null || text.Length == 0) return;
+        WriteBytes(Encoding.UTF8.GetBytes(text));
+    }
+
+    public Task WriteTextAsync(string text) => WriteTextAsync(text, null);
+
+    public Task WriteTextAsync(string text, CancellationToken cancellationToken)
+    {
+        if (text == null || text.Length == 0) return Task.CompletedTask;
+        return WriteBytesAsync(Encoding.UTF8.GetBytes(text), cancellationToken);
+    }
+
+    public void Complete()
+    {
+        if (IsClosed || connection == null) return;
+        if (secure)
+        {
+            CompleteAsync(null).Wait();
+            return;
+        }
+        if (!chunked && writtenBytes != expectedLength)
+        {
+            Close();
+            throw new HttpListenerException("Incomplete fixed-length HTTP response stream.");
+        }
+        var srv = owner;
+        var conn = connection;
+        IsClosed = true;
+        owner = null;
+        connection = null;
+        byte[] trailer = chunked ? new byte[] { 48, 13, 10, 13, 10 } : new byte[0];
+        string error = Intrinsic.StreamChunk(srv, conn, trailer, true);
+        if (error != null) throw new HttpListenerException(error);
+    }
+
+    public Task CompleteAsync() => CompleteAsync(null);
+
+    public Task CompleteAsync(CancellationToken cancellationToken)
+    {
+        if (IsClosed || connection == null) return Task.CompletedTask;
+        if (!chunked && writtenBytes != expectedLength)
+        {
+            Close();
+            throw new HttpListenerException("Incomplete fixed-length HTTP response stream.");
+        }
+        var srv = owner;
+        var conn = connection;
+        IsClosed = true;
+        owner = null;
+        connection = null;
+        byte[] trailer = chunked ? new byte[] { 48, 13, 10, 13, 10 } : new byte[0];
+        return Intrinsic.StreamChunkAsync(srv, conn, trailer, true, cancellationToken);
     }
 
     public void Close()

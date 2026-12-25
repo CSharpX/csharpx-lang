@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 mod arguments;
 mod closures;
 mod expressions;
+mod iterators;
 mod linq;
 mod multicast;
 mod types;
@@ -54,6 +55,7 @@ fn class(at: &Loc, name: String) -> Class {
         interfaces: vec![],
         fields: vec![],
         methods: vec![],
+        ..Default::default()
     }
 }
 fn field(at: &Loc, name: String, ty: Type) -> ClassField {
@@ -68,6 +70,7 @@ fn field(at: &Loc, name: String, ty: Type) -> ClassField {
         is_const: false,
         const_value: None,
         setter: Setter::Public,
+        ..Default::default()
     }
 }
 fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> Method {
@@ -91,6 +94,7 @@ fn invoke(at: &Loc, params: Vec<(Loc, Type, String)>, ret: Type, body: Stmt) -> 
         base_args: None,
         this_init: false,
         dispatch: Dispatch::Normal,
+        ..Default::default()
     }
 }
 fn template(at: &Loc, tag: String, count: usize) -> Class {
@@ -137,7 +141,15 @@ pub fn builtin_types(files: &mut [File], required: &HashSet<String>) {
     };
     let mut names: Vec<_> = required
         .iter()
-        .filter(|s| s.starts_with("System.") && s.contains('#'))
+        .filter(|s| {
+            matches!(
+                s.split_once('#'),
+                Some((
+                    "System.Func" | "System.Action" | "System.Predicate" | "System.Comparison",
+                    _
+                ))
+            )
+        })
         .collect();
     names.sort();
     for name in names {
@@ -210,6 +222,8 @@ struct Context<'a> {
     type_params: &'a [String],
     linq: bool,
     in_lambda: bool,
+    in_iterator: bool,
+    iterator_item: Option<Type>,
     forwarding: bool,
     overflow: Option<bool>,
     probe_budget: usize,
@@ -251,6 +265,8 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                 type_params: &[],
                 linq,
                 in_lambda: false,
+                in_iterator: false,
+                iterator_item: None,
                 forwarding: false,
                 overflow: None,
                 probe_budget: PROBE_BUDGET,
@@ -290,6 +306,12 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     .chain(&method.type_params)
                     .cloned()
                     .collect();
+                let is_iter = iterators::stmt_has_yield(&method.body);
+                let iter_elem = if is_iter {
+                    iterators::iterator_element(&method.ret).map(|(elem, _, _)| elem)
+                } else {
+                    None
+                };
                 let mut context = Context {
                     catalog: &catalog,
                     generated: &mut generated,
@@ -298,6 +320,8 @@ pub fn lower(files: &mut [File]) -> Result<()> {
                     type_params: &params,
                     linq,
                     in_lambda: false,
+                    in_iterator: is_iter,
+                    iterator_item: iter_elem,
                     forwarding: false,
                     overflow: None,
                     probe_budget: PROBE_BUDGET,
@@ -353,6 +377,7 @@ pub fn lower(files: &mut [File]) -> Result<()> {
         );
     }
     multicast::finish(files);
+    iterators::lower(files)?;
     Ok(())
 }
 
@@ -444,7 +469,7 @@ impl Context<'_> {
                 }
                 self.vars = saved;
             }
-            S::Unsafe(body) => self.stmt(body)?,
+            S::Unsafe(body) | S::Scoped(body) => self.stmt(body)?,
             S::Overflow(mode, body) => {
                 let saved = self.overflow.replace(*mode);
                 self.stmt(body)?;
@@ -463,7 +488,7 @@ impl Context<'_> {
                 if iteration {
                     rhs.qualifier = Some(Qualifier::IterationElement);
                 }
-                if ty.is_none() && callable {
+                if ty.is_none() && (callable || self.in_iterator) {
                     *ty = inferred.clone();
                 }
                 let actual = ty.clone().or(inferred);
@@ -541,6 +566,9 @@ impl Context<'_> {
                     t if t.span_view() => t.view_element(),
                     t => element(t),
                 });
+                if ty.is_none() && self.in_iterator {
+                    *ty = item.clone();
+                }
                 let saved = self.vars.clone();
                 let mut b = Binding::plain(loc, id, item);
                 b.readonly = true;
@@ -589,6 +617,9 @@ impl Context<'_> {
             S::Return(Some(e)) => {
                 let ty = self.expr(e, self.result.clone().as_ref())?;
                 self.observed = common(self.observed.take(), ty);
+            }
+            S::YieldReturn(e) => {
+                self.expr(e, self.iterator_item.clone().as_ref())?;
             }
             _ => {}
         }

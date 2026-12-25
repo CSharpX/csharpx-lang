@@ -1,0 +1,49 @@
+namespace System.Buffers;
+
+[System.MustDispose]
+public readonly struct NativeArena : System.IDisposable
+{
+    private readonly long handle;
+    private readonly long generation;
+
+    private NativeArena(long handle, long generation)
+    {
+        this.handle = handle;
+        this.generation = generation;
+    }
+
+    public static NativeArena Create(int initialCapacityBytes = 65536)
+    {
+        long gen = 0L;
+        long id = Intrinsic.ArenaCreate(initialCapacityBytes, out gen);
+        return new NativeArena(id, gen);
+    }
+
+    public long BytesUsed => Intrinsic.ArenaBytesUsed(this.handle, this.generation);
+
+    public long CapacityBytes => Intrinsic.ArenaCapacityBytes(this.handle, this.generation);
+
+    public bool IsDisposed => Intrinsic.ArenaIsDisposed(this.handle, this.generation);
+
+    public System.Span<T> AllocSpan<T>(int length, bool zeroed = true) where T : struct =>
+        Intrinsic.ArenaAllocSpan(this.handle, this.generation, length, default(T), zeroed);
+
+    public unsafe void* AllocAligned(int byteCount, int alignment = 16, bool zeroed = true) =>
+        Intrinsic.ArenaAllocAligned(this.handle, this.generation, byteCount, alignment, zeroed);
+
+    public void Reset() => Intrinsic.ArenaReset(this.handle, this.generation);
+
+    public NativeArena Move()
+    {
+        long next = Intrinsic.ArenaMove(this.handle, this.generation);
+        return new NativeArena(this.handle, next);
+    }
+
+    public void Dispose()
+    {
+        if (this.handle != 0L && this.generation != 0L)
+        {
+            Intrinsic.ArenaDispose(this.handle, this.generation);
+        }
+    }
+}

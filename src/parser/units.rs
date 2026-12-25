@@ -179,7 +179,11 @@ impl Reader<'_> {
                         .imports
                         .iter()
                         .any(|i| i.path == "System.Runtime.InteropServices");
-                    self.struct_decl(node, &mut file, interop)?;
+                    let compiler_services = file
+                        .imports
+                        .iter()
+                        .any(|i| i.path == "System.Runtime.CompilerServices");
+                    self.struct_decl(node, &mut file, interop, compiler_services)?;
                     declarations = true;
                 }
                 _ => bail!("{}", self.unsupported(node)),
@@ -207,6 +211,7 @@ impl Reader<'_> {
                 interfaces: vec![],
                 fields: vec![],
                 methods: top_functions,
+                ..Default::default()
             });
         }
         file.top_level = super::using::scope(file.top_level)?;

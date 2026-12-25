@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Loc {
     pub file: PathBuf,
     pub line: usize,
@@ -22,6 +22,7 @@ pub enum MemoryProfile {
     Managed,
     Hybrid,
     Freestanding,
+    Kernel,
 }
 
 impl MemoryProfile {
@@ -35,6 +36,11 @@ impl MemoryProfile {
             || value.eq_ignore_ascii_case("nogc")
         {
             Some(Self::Freestanding)
+        } else if value.eq_ignore_ascii_case("kernel")
+            || value.eq_ignore_ascii_case("bare-metal")
+            || value.eq_ignore_ascii_case("baremetal")
+        {
+            Some(Self::Kernel)
         } else {
             None
         }
@@ -45,12 +51,18 @@ impl MemoryProfile {
             Self::Managed => "Managed",
             Self::Hybrid => "Hybrid",
             Self::Freestanding => "Freestanding",
+            Self::Kernel => "Kernel",
         }
+    }
+
+    pub fn is_no_gc(self) -> bool {
+        matches!(self, Self::Freestanding | Self::Kernel)
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Type {
+    #[default]
     Void,
     Bool,
     Char,
@@ -140,12 +152,43 @@ pub struct ParameterRule {
     pub bounds: Vec<Type>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StructLayoutKind {
+    Sequential,
+    Explicit,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StructLayoutAttr {
+    pub kind: StructLayoutKind,
+    pub pack: Option<u32>,
+    pub size: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Struct {
     pub loc: Loc,
     pub name: String,
     #[serde(default)]
     pub readonly: bool,
+    #[serde(default)]
+    pub is_ref: bool,
+    #[serde(default)]
+    pub is_partial: bool,
+    #[serde(default)]
+    pub must_dispose: bool,
+    #[serde(default)]
+    pub interfaces: Vec<(Loc, Type)>,
+    #[serde(default)]
+    pub layout: Option<StructLayoutAttr>,
+    #[serde(default)]
+    pub field_offsets: Vec<Option<u32>>,
+    #[serde(default)]
+    pub inline_array: Option<u32>,
+    #[serde(default)]
+    pub fixed_buffer: Option<(Type, u32)>,
+    #[serde(default)]
+    pub contracts: Vec<Contract>,
     pub record: Option<RecordStruct>,
     // Explicit fields follow positional properties in the native layout.
     pub stored_fields: Vec<(Access, Setter)>,
@@ -327,12 +370,16 @@ pub fn parse_guid_bytes(input: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Class {
     pub delegate: bool,
     pub record: bool,
     #[serde(default)]
+    pub is_partial: bool,
+    #[serde(default)]
     pub com_import: Option<ComImportAttr>,
+    #[serde(default)]
+    pub json_serializable: Vec<(Loc, Type)>,
     pub loc: Loc,
     pub name: String,
     pub type_params: Vec<String>,
@@ -346,10 +393,11 @@ pub struct Class {
     pub methods: Vec<Method>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Setter {
     Public,
     Protected,
+    #[default]
     Private,
     Constructor,
     Init,
@@ -371,7 +419,7 @@ impl Access {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct ClassField {
     pub loc: Loc,
     pub name: String,
@@ -385,6 +433,12 @@ pub struct ClassField {
     pub is_const: bool,
     #[serde(default)]
     pub const_value: Option<Expr>,
+    #[serde(default)]
+    pub field_offset: Option<u32>,
+    #[serde(default)]
+    pub linker_section: Option<String>,
+    #[serde(default)]
+    pub fixed_buffer: Option<(Type, u32)>,
     pub setter: Setter,
 }
 
@@ -427,10 +481,12 @@ pub enum FfiAttr {
     ComMethod(ComMethodAttr),
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Method {
     pub contracts: Vec<Contract>,
     pub is_async: bool,
+    #[serde(default)]
+    pub is_partial: bool,
     pub dispatch: Dispatch,
     pub base_args: Option<Vec<Expr>>,
     #[serde(default)]
@@ -451,7 +507,15 @@ pub struct Method {
     #[serde(default)]
     pub param_in: Vec<bool>,
     #[serde(default)]
+    pub param_scoped: Vec<bool>,
+    #[serde(default)]
     pub is_params: bool,
+    #[serde(default)]
+    pub linker_section: Option<String>,
+    #[serde(default)]
+    pub is_panic_handler: bool,
+    #[serde(default)]
+    pub is_fuzz_target: bool,
     pub body: Stmt,
 }
 
@@ -477,15 +541,25 @@ impl Method {
         self.name.strip_prefix(SETTER_PREFIX)
     }
 
-    /// Async signatures expose Task<T>, but the worker body itself returns T.
+    /// Async signatures expose Task<T> or ValueTask<T>, while the body returns T.
     pub fn result(&self) -> &Type {
-        if self.is_async
-            && let Type::Task(inner) = &self.ret
-        {
-            inner
-        } else {
-            &self.ret
+        if self.is_async {
+            if let Type::Task(inner) = &self.ret {
+                return inner;
+            }
+            if let Type::Struct(n) = &self.ret
+                && n == crate::stdlib::VALUE_TASK_VOID
+            {
+                return &Type::Void;
+            }
+            if let Type::Generic(n, args) = &self.ret
+                && n == crate::stdlib::VALUE_TASK
+                && let Some(inner) = args.first()
+            {
+                return inner;
+            }
         }
+        &self.ret
     }
 
     pub fn entry_point(&self) -> bool {
@@ -504,6 +578,10 @@ impl Method {
         self.param_in.get(index).copied().unwrap_or(false)
     }
 
+    pub fn is_scoped_param(&self, index: usize) -> bool {
+        self.param_scoped.get(index).copied().unwrap_or(false)
+    }
+
     pub fn param_default(&self, index: usize) -> Option<&Expr> {
         self.param_defaults.get(index).and_then(Option::as_ref)
     }
@@ -519,7 +597,7 @@ impl Method {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Stmt {
     pub loc: Loc,
     pub kind: StmtKind,
@@ -539,7 +617,7 @@ pub enum Disposal {
     Async,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub enum StmtKind {
     Throw(Option<Expr>),
     Try {
@@ -550,6 +628,7 @@ pub enum StmtKind {
     Uninitialized(Type, String),
     Block(Vec<Stmt>),
     Unsafe(Box<Stmt>),
+    Scoped(Box<Stmt>),
     Overflow(bool, Box<Stmt>),
     Const(Type, String, Expr),
     Local(Option<Type>, String, Expr),
@@ -560,9 +639,12 @@ pub enum StmtKind {
     Do(Expr, Box<Stmt>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     ForEach(Option<Type>, String, Expr, Box<Stmt>),
+    YieldReturn(Expr),
+    YieldBreak,
     Return(Option<Expr>),
     Break,
     Continue,
+    #[default]
     Empty,
 }
 
@@ -633,7 +715,7 @@ pub enum ExprKind {
     Bind(String, Box<Expr>, Box<Expr>, Vec<String>),
     Guard(String, Box<Expr>, Box<Expr>),
     Choice(Box<Expr>, Box<Expr>, Box<Expr>),
-    Switch(Vec<(Expr, Expr)>, Box<Expr>),
+    Switch(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Pattern(String, Box<Expr>, Box<Expr>),
     // Property patterns first check the subject without invoking user equality.
     Present(Option<Type>, Box<Expr>),
@@ -849,6 +931,10 @@ impl Type {
             Type::Generic(name, _) => name == crate::stdlib::NATIVE_BUFFER,
             _ => false,
         }
+    }
+
+    pub fn native_arena(&self) -> bool {
+        matches!(self, Type::Struct(name) if name == crate::stdlib::NATIVE_ARENA)
     }
 
     pub fn native_buffer_element(&self) -> Option<Type> {

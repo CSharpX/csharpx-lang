@@ -44,6 +44,13 @@ impl Context<'_> {
 
     pub(super) fn expr(&mut self, e: &mut Expr, expected: Option<&Type>) -> Result<Option<Type>> {
         if let E::Call(id, args) = &e.kind
+            && id == "System.Threading.Tasks.Task.RunScoped"
+            && matches!(e.qualifier, Some(Qualifier::Type(_)))
+            && !args.is_empty()
+        {
+            return self.run_scoped(e).map(Some);
+        }
+        if let E::Call(id, args) = &e.kind
             && id == "System.Threading.Tasks.Task.Run"
             && matches!(e.qualifier, Some(Qualifier::Type(_)))
             && matches!(
@@ -73,7 +80,7 @@ impl Context<'_> {
         use Type::{Bool, Double, Float, Int, Long};
         let result = match &mut e.kind {
             E::Name(id) => {
-                if self.in_lambda
+                if (self.in_lambda || self.in_iterator)
                     && let Some(b) = self.vars.get(id)
                     && let Some(ce) = &b.const_expr
                 {
@@ -83,7 +90,7 @@ impl Context<'_> {
                     return Ok(b.ty.clone());
                 }
                 if let Some((value, ty)) = self.variable(id, &at) {
-                    if self.vars.contains_key(id) || self.in_lambda {
+                    if self.vars.contains_key(id) || self.in_lambda || self.in_iterator {
                         *e = value;
                     }
                     ty
@@ -384,6 +391,14 @@ impl Context<'_> {
                 let inner = self.expr(x, None)?;
                 match (op.as_str(), inner) {
                     ("await", Some(Type::Task(t))) => Some(*t),
+                    ("await", Some(Type::Struct(n))) if n == stdlib::VALUE_TASK_VOID => {
+                        Some(Type::Void)
+                    }
+                    ("await", Some(Type::Generic(n, mut p)))
+                        if n == stdlib::VALUE_TASK && p.len() == 1 =>
+                    {
+                        Some(p.pop().unwrap())
+                    }
                     ("!", _) => Some(Bool),
                     ("-", Some(Type::UInt)) => Some(Long),
                     ("+" | "-" | "~", Some(t)) if t.narrow_promoted() => Some(Int),
@@ -430,7 +445,11 @@ impl Context<'_> {
                     ty = common(ty, self.expr(value, expected)?);
                     self.vars = saved;
                 }
-                common(ty, self.expr(other, expected)?)
+                if let Some(other) = other {
+                    common(ty, self.expr(other, expected)?)
+                } else {
+                    ty
+                }
             }
             E::Pattern(_, a, b) => {
                 self.expr(a, None)?;
@@ -990,7 +1009,7 @@ impl Context<'_> {
             method = "Invoke".into();
             id = method.clone();
             e.qualifier = None;
-        } else if self.in_lambda && !self.owner.is_empty() {
+        } else if (self.in_lambda || self.in_iterator) && !self.owner.is_empty() {
             let methods = self.catalog.methods(&owner, &method);
             if methods.iter().any(|m| m.instance)
                 && let Some(this) = self.vars.get(RECEIVER)
@@ -1183,6 +1202,36 @@ impl Context<'_> {
             (Some((stdlib::JSON_SERIALIZER, _)), "Deserialize", [ty], [input]) if obj.is_none() => {
                 self.expr(input, Some(&Type::String))?;
                 Some(ty.clone())
+            }
+            (Some((stdlib::JSON_SERIALIZER, _)), "Deserialize", [], [input, type_info])
+                if obj.is_none() =>
+            {
+                self.expr(input, Some(&Type::String))?;
+                let info_ty = self.expr(type_info, None)?;
+                match info_ty.as_ref().map(plain) {
+                    Some(Type::Generic(n, args))
+                        if n == stdlib::JSON_TYPE_INFO && args.len() == 1 =>
+                    {
+                        Some(args[0].clone())
+                    }
+                    _ => None,
+                }
+            }
+            (Some((stdlib::IMMUTABLE_ARRAY, args)), "AsSpan", [], slice_args)
+                if obj.is_some() && args.len() == 1 =>
+            {
+                for a in slice_args {
+                    self.expr(a, Some(&Type::Int))?;
+                }
+                Some(named(stdlib::READONLY_SPAN, vec![args[0].clone()]))
+            }
+            (Some((stdlib::IMMUTABLE_ARRAY, args)), "AsMemory", [], slice_args)
+                if obj.is_some() && args.len() == 1 && args[0] == Type::Byte =>
+            {
+                for a in slice_args {
+                    self.expr(a, Some(&Type::Int))?;
+                }
+                Some(Type::Struct(stdlib::BYTE_MEMORY.into()))
             }
             _ => self
                 .arguments(&mut args, methods, &explicit)?

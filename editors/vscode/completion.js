@@ -9,10 +9,12 @@ const path = require('node:path');
 
 // Scan the same declarations that F12 opens. They are bundled with both
 // adapters and require no installed SDK or automatic compiler invocation.
-const declarationsByFile = [
-    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Interop.txt', 'Utf8Parser.txt', 'BinaryPrimitives.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
+const libraryFiles = [
+    'Collections.txt', 'Concurrent.txt', 'System.txt', 'Buffers.txt', 'Interop.txt', 'Intrinsics.txt', 'Utf8Parser.txt', 'BinaryPrimitives.txt', 'XxHash32.txt', 'IO.txt', 'Http.txt',
     'Sqlite.txt', 'Postgres.txt', 'Json.txt', 'Tasks.txt', 'Functional.txt', 'OsSystems.txt'
-].flatMap(filename => {
+];
+const libraryFileSet = new Set(libraryFiles.map(filename => path.join(__dirname, filename)));
+const declarationsByFile = libraryFiles.flatMap(filename => {
     const file = path.join(__dirname, filename);
     const declarations = readFileSync(file, 'utf8');
     return scan(declarations, 0).rows.map(({ offset, ...row }) => {
@@ -104,6 +106,8 @@ const isBufferType = row => row && bufferTypes.has(qualify(row.namespace, row.na
 const isByteOnly = row => isBufferType(row) && !isSpan(row) && !isNativeBuffer(row);
 const taskNamespace = 'System.Threading.Tasks';
 const isTask = row => row?.namespace === taskNamespace && row.name === 'Task';
+const isValueTask = row => row?.namespace === taskNamespace && row.name === 'ValueTask';
+const isAwaitable = row => isTask(row) || isValueTask(row);
 const globals = [
     ...keywords.split(' ').map(word => item(word, 'Keyword', 'CSharpX keyword')),
     item('args', 'Variable', 'string[]')
@@ -372,6 +376,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         ((isSpan(row) || isNativeBuffer(row)) ? isScalar : isByte)(args[0], namespace);
 
     const sequence = types.get('System.Collections.Generic.IEnumerable');
+    const asyncSequence = types.get('System.Collections.Generic.IAsyncEnumerable');
     const grouping = types.get('System.Linq.IGrouping');
     const ordered = types.get('System.Linq.IOrderedEnumerable');
     const lookup = types.get('System.Linq.ILookup');
@@ -381,7 +386,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
         const [name, args] = splitType(type);
         const owner = resolve(name, namespace);
         if (!owner || (isBufferType(owner.row) && !validBuffer(owner.row, args, namespace))) return undefined;
-        if (iteration && (owner === sequence || owner === ordered)) return args[0];
+        if (iteration && (owner === sequence || owner === asyncSequence || owner === ordered)) return args[0];
         if (iteration && owner === grouping) return args[1];
         if (iteration && owner === lookup) return 'System.Linq.IGrouping<' + args.join(', ') + '>';
         if (iteration && owner.row.namespace === 'System.Collections.Generic' && owner.row.name === 'Dictionary') {
@@ -433,9 +438,12 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 if (owner === sequence && row.name !== 'GetEnumerator') continue;
                 if ((row.kind === 'indexer') !== index) continue;
                 if (instance !== undefined && (row.instance ?? row.kind !== 'method') !== instance) continue;
-                if (isTask(owner.row) && row.name === 'Result' && !args.length) continue;
+                if (isAwaitable(owner.row) && row.name === 'Result' && !args.length) continue;
                 if (!accessible(row, owner, family, throughBase)) continue;
                 if (owner.row.kind === 'delegate') row = invokeMember(row, owner.row, args);
+                if (isValueTask(owner.row) && !args.length && (row.name === 'AsTask' || row.name === 'Preserve')) {
+                    row = { ...row, type: row.name === 'AsTask' ? 'Task' : 'ValueTask' };
+                }
                 const entry = member(row, owner.row.typeParams, args);
                 if (row.params?.[0]?.type === 'ReadOnlySpan<byte>' &&
                     primitiveTypes.has(qualify(owner.row.namespace, owner.row.name))) {
@@ -566,7 +574,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (called.at(-1)?.called && /(?:Async|^WhenAll|^WhenAny)$/.test(called.at(-1).name)) {
                 const result = follow(called).type;
                 const [owner, args] = splitType(result || '');
-                if (isTask(resolve(owner, buffer.namespace)?.row)) return args[0] || 'void';
+                if (isAwaitable(resolve(owner, buffer.namespace)?.row)) return args[0] || 'void';
             }
             const call = /^([^()]+)\(([^()]*)\)$/.exec(body);
             if (!call) return;
@@ -656,6 +664,17 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
                 if (!current.validJsonCall(splitType(generic)[1], argumentsAt(text, text, 0).length)) return missing;
             }
             if (generic && current.overloads) current = overloads(current, generic)[0];
+            else if (called && current.overloads?.length && !current.taskGroup && !current.workerType && !current.validJsonCall) {
+                const text = '(' + part.argument + ')';
+                const callArgs = argumentsAt(text, text, 0);
+                const plain = [current, ...current.overloads].filter(o => !o.symbol?.typeParams?.length);
+                if (plain.length > 1 && plain.some(o => o.type !== plain[0].type)) {
+                    current = plain[bestOverload(plain, callArgs, buffer.locals)];
+                } else if (callArgs.length) {
+                    const all = [current, ...current.overloads];
+                    current = all[bestOverload(all, callArgs, buffer.locals)];
+                }
+            }
             if (!alias && !current.type && current.kind !== 'Variable') return missing;
             type = alias || current.type || current.detail;
             if (called && !isType && current.kind !== 'Method') {
@@ -666,6 +685,24 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (generic && current.kind === 'Method') {
                 type = specialize(type, current.symbol?.typeParams, splitType(generic)[1]);
                 if (current.validJsonCall) type = type.replace(/\?$/, '');
+            } else if (called && !generic && current.kind === 'Method' && current.symbol?.typeParams?.length === 1 && !current.element) {
+                const tParam = current.symbol.typeParams[0];
+                const text = '(' + part.argument + ')';
+                const firstArg = splitNamedArgument(argumentsAt(text, text, 0)[0] || '').expr;
+                const cleanArg = firstArg.replace(/^(?:ref|in)\s+/, '').trim();
+                const firstParamType = (current.params?.[0]?.type || '').replace(/^(?:params|ref|in)\s+/, '').replace(/\[\]$/, '');
+                const argType = cleanArg && (literalType(cleanArg) || scope.get(cleanArg)?.type || follow(chain(cleanArg), false, scope).type);
+                if (argType) {
+                    if (firstParamType === tParam) {
+                        type = specialize(type, [tParam], [argType]);
+                    } else {
+                        const [pHead, pArgs] = splitType(firstParamType);
+                        const [aHead, aArgs] = splitType(argType);
+                        if (pArgs.length === 1 && pArgs[0] === tParam && aArgs.length === 1 && pHead.endsWith(aHead.split('.').pop())) {
+                            type = specialize(type, [tParam], [aArgs[0]]);
+                        }
+                    }
+                }
             }
             if (!generic && current.element && ['Select', 'SelectMany', 'GroupBy', 'CountBy', 'ToLookup', 'ToDictionary'].includes(name)) {
                 const text = '(' + part.argument + ')';
@@ -706,7 +743,7 @@ function candidates(buffer, project, receiver, { constructing, indexer, overridi
             if (!type) return missing;
             if (part.indicesAfterAwait !== undefined) {
                 const [task, args] = splitType(type);
-                if (!isTask(resolve(task, current.symbol?.namespace)?.row) || args.length !== 1) return missing;
+                if (!isAwaitable(resolve(task, current.symbol?.namespace)?.row) || args.length !== 1) return missing;
                 type = indexedType(args[0], part.indicesAfterAwait, current.symbol?.namespace);
                 if (!type) return missing;
             }
@@ -1186,4 +1223,29 @@ function signatureHelp(source, offset, project = []) {
     return { signatures, activeSignature, activeParameter };
 }
 
-module.exports = { complete, definition, hover, signatureHelp, entryAt, candidates, declarations };
+function resolveCall(source, openOffset, project = []) {
+    const buffer = scanAt(source, openOffset + 1, true);
+    if (!buffer) return null;
+    const call = activeCall(buffer.code, openOffset + 1);
+    if (!call || call.open !== openOffset || buffer.code[call.open] !== '(') return null;
+    let entry = lookup(buffer, call.end, project, true)[0];
+    entry = entry?.callable || entry;
+    if (!entry?.params) return null;
+    const values = argumentsAt(buffer.source, buffer.code, call.open);
+    const types = splitType(call.generic)[1];
+    if (entry.validTypeArgs && !entry.validTypeArgs(types)) return null;
+    if (entry.validJsonCall && !entry.validJsonCall(types, values.length)) return null;
+    const options = overloads(entry, call.generic, values);
+    const activeSignature = callOverload(options, values, buffer, project);
+    const selected = options[activeSignature];
+    if (!selected?.params) return null;
+    const names = selected.typeParams || selected.symbol?.typeParams;
+    const params = selected.params.map(p => ({
+        name: p.name,
+        type: specialize(p.type, names, types).trim(),
+        optional: Boolean(p.optional)
+    }));
+    return { entry: selected, params, calleeName: selected.label };
+}
+
+module.exports = { complete, definition, hover, signatureHelp, entryAt, candidates, declarations, resolveCall, libraryFileSet };

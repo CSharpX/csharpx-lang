@@ -1,9 +1,10 @@
-//! Definite assignment for uninitialized locals and out parameters in typed HIR.
+//! Definite assignment and linear [MustDispose] RAII ownership checking in typed HIR.
 use crate::{
     ast::{Loc, Method, Type},
-    hir::{Expr, ExprKind as E, Function, Stmt as S},
+    hir::{Builtin, Expr, ExprKind as E, Function, Stmt as S},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
+use std::collections::HashSet;
 
 // One flag per local slot. Each declaration has a unique slot, including
 // declarations nested in loops. None denotes an unreachable control edge.
@@ -113,6 +114,12 @@ impl Flow<'_> {
             S::Break => result.breaks = Some(state),
             S::Continue => result.continues = Some(state),
             S::Unreachable => {}
+            S::TypeSwitch { receiver, cases } => {
+                self.value(receiver, &mut state)?;
+                for (_, body) in cases {
+                    result.merge(self.stmt(body, state.clone())?);
+                }
+            }
             S::If(cond, yes, no) => {
                 let (when_true, when_false) = self.condition(cond, state)?;
                 if let Some(input) = when_true {
@@ -224,12 +231,17 @@ impl Flow<'_> {
             E::Choice(test, yes, Some(no)) => {
                 let (a, b) = self.condition(test, input)?;
                 let mut paths = (None, None);
-                for (edge, value) in [(a, yes), (b, no)] {
-                    if let Some(s) = edge {
-                        let (t, f) = self.condition(value, s)?;
-                        join(&mut paths.0, t);
-                        join(&mut paths.1, f);
-                    }
+                if let Some(s) = a {
+                    let (t, f) = self.condition(yes, s)?;
+                    join(&mut paths.0, t);
+                    join(&mut paths.1, f);
+                }
+                if !matches!(no.kind, E::Builtin(Builtin::UnreachableValue, _))
+                    && let Some(s) = b
+                {
+                    let (t, f) = self.condition(no, s)?;
+                    join(&mut paths.0, t);
+                    join(&mut paths.1, f);
                 }
                 Ok(paths)
             }
@@ -359,7 +371,12 @@ impl Flow<'_> {
                 if let Some(then) = &mut a {
                     self.value(yes, then)?;
                 }
-                if let (Some(otherwise), Some(no)) = (&mut b, no) {
+                if no
+                    .as_deref()
+                    .is_some_and(|n| matches!(n.kind, E::Builtin(Builtin::UnreachableValue, _)))
+                {
+                    b = None;
+                } else if let (Some(otherwise), Some(no)) = (&mut b, no) {
                     self.value(no, otherwise)?;
                 }
                 join(&mut a, b);
@@ -430,6 +447,601 @@ impl Flow<'_> {
                 self.arguments(args, state)?;
             }
             E::Call(_, args) | E::Builtin(_, args) => self.arguments(args, state)?,
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct LinearSlot {
+    may_be_live: bool,
+    may_be_moved: bool,
+}
+
+type LinearState = Vec<LinearSlot>;
+type LinearEdge = Option<LinearState>;
+
+fn join_linear(into: &mut LinearEdge, edge: LinearEdge) {
+    if let Some(other) = edge {
+        match into {
+            None => *into = Some(other),
+            Some(state) => {
+                for (slot, rhs) in state.iter_mut().zip(other) {
+                    slot.may_be_live |= rhs.may_be_live;
+                    slot.may_be_moved |= rhs.may_be_moved;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct LinearExits {
+    next: LinearEdge,
+    returns: LinearEdge,
+    breaks: LinearEdge,
+    continues: LinearEdge,
+}
+
+impl LinearExits {
+    fn merge(&mut self, other: Self) {
+        join_linear(&mut self.next, other.next);
+        join_linear(&mut self.returns, other.returns);
+        join_linear(&mut self.breaks, other.breaks);
+        join_linear(&mut self.continues, other.continues);
+    }
+}
+
+fn is_must_dispose(ty: &Type, layouts: &super::aggregates::Layouts) -> bool {
+    matches!(ty, Type::Struct(name) if layouts.get(name.as_str()).is_some_and(|s| s.must_dispose))
+}
+
+fn is_zero_default_expr(expr: &Expr) -> bool {
+    match &expr.kind {
+        E::Builtin(Builtin::DefaultValue, _) => true,
+        E::Struct(None, fields) => fields.is_empty(),
+        _ => false,
+    }
+}
+
+pub(super) fn check_linear(
+    function: &Function,
+    def: &super::Definition,
+    definitions: &[super::Definition],
+    layouts: &super::aggregates::Layouts,
+    using_slots: &HashSet<usize>,
+) -> Result<()> {
+    let method = &def.method;
+    if method.external || method.dispatch == crate::ast::Dispatch::Abstract {
+        return Ok(());
+    }
+    let has_any_must_dispose = layouts.values().any(|s| s.must_dispose);
+    if !has_any_must_dispose {
+        return Ok(());
+    }
+    let mut tracked = vec![false; function.locals.len()];
+    let mut names = vec![String::new(); function.locals.len()];
+    for (slot, name, _) in &function.local_names {
+        if *slot < function.locals.len()
+            && is_must_dispose(&function.locals[*slot], layouts)
+            && name != "this"
+            && (!name.starts_with('#') || using_slots.contains(slot))
+        {
+            tracked[*slot] = true;
+            names[*slot] = if name.starts_with("#using") {
+                "using resource".to_owned()
+            } else {
+                name.clone()
+            };
+        }
+    }
+    for &slot in using_slots {
+        if slot < function.locals.len() && is_must_dispose(&function.locals[slot], layouts) {
+            tracked[slot] = true;
+            if names[slot].is_empty() {
+                names[slot] = "using resource".to_owned();
+            }
+        }
+    }
+    let mut state = vec![LinearSlot::default(); function.locals.len()];
+    for (slot, &is_tracked) in tracked.iter().enumerate().take(function.param_count) {
+        if is_tracked {
+            state[slot].may_be_live = true;
+        }
+    }
+    let mut checker = LinearFlow {
+        tracked: &tracked,
+        names: &names,
+        locals: &function.locals,
+        definitions,
+        layouts,
+        using_slots,
+        in_finally_depth: 0,
+        loc: method.loc.clone(),
+    };
+    let mut exits = checker.stmt(&function.body, state)?;
+    join_linear(&mut exits.returns, exits.next);
+    if let Some(final_state) = exits.returns {
+        for (slot, s) in final_state.iter().enumerate() {
+            if tracked[slot] && s.may_be_live {
+                bail!(
+                    "{}: error CSXX2034: '[MustDispose]' variable '{}' of type '{}' must be disposed or moved before leaving '{}'",
+                    method.loc,
+                    names[slot],
+                    function.locals[slot],
+                    method.name
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+struct LinearFlow<'a> {
+    tracked: &'a [bool],
+    names: &'a [String],
+    locals: &'a [Type],
+    definitions: &'a [super::Definition],
+    layouts: &'a super::aggregates::Layouts<'a>,
+    using_slots: &'a HashSet<usize>,
+    in_finally_depth: usize,
+    loc: Loc,
+}
+
+impl LinearFlow<'_> {
+    fn borrowed_tracked_slot(&self, expr: &Expr) -> Option<usize> {
+        match &expr.kind {
+            E::Borrow(inner) => match &inner.kind {
+                E::Load(slot) if self.tracked.get(*slot).copied().unwrap_or(false) => Some(*slot),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn require_usable(&self, slot: usize, state: &LinearState) -> Result<()> {
+        if self.tracked[slot] && state[slot].may_be_moved {
+            bail!(
+                "{}: error CSXX2035: use of moved or disposed '[MustDispose]' variable '{}'",
+                self.loc,
+                self.names[slot]
+            );
+        }
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &S, mut state: LinearState) -> Result<LinearExits> {
+        let mut result = LinearExits::default();
+        match stmt {
+            S::Located(line, child) => {
+                let old = (self.loc.line, self.loc.column);
+                self.loc.line = *line;
+                self.loc.column = 1;
+                result = self.stmt(child, state)?;
+                (self.loc.line, self.loc.column) = old;
+            }
+            S::Block(body) => {
+                result.next = Some(state);
+                for child in body {
+                    let Some(next) = result.next.take() else {
+                        break;
+                    };
+                    result.merge(self.stmt(child, next)?);
+                }
+            }
+            S::Expr(value) => {
+                let produces_unassigned_must_dispose = is_must_dispose(&value.ty, self.layouts)
+                    && !matches!(value.kind, E::Assign { .. })
+                    && !is_zero_default_expr(value);
+                self.value(value, &mut state, false)?;
+                if produces_unassigned_must_dispose {
+                    bail!(
+                        "{}: error CSXX2034: unused '[MustDispose]' value of type '{}' must be disposed or assigned",
+                        self.loc,
+                        value.ty
+                    );
+                }
+                result.next = Some(state);
+            }
+            S::Return(value) => {
+                if let Some(value) = value {
+                    self.value(value, &mut state, false)?;
+                }
+                result.returns = Some(state);
+            }
+            S::Throw(value) => {
+                self.value(value, &mut state, false)?;
+            }
+            S::Break => result.breaks = Some(state),
+            S::Continue => result.continues = Some(state),
+            S::Unreachable => {}
+            S::TypeSwitch { receiver, cases } => {
+                self.value(receiver, &mut state, false)?;
+                for (_, body) in cases {
+                    result.merge(self.stmt(body, state.clone())?);
+                }
+            }
+            S::If(cond, yes, no) => {
+                self.value(cond, &mut state, false)?;
+                let yes_state = state.clone();
+                let no_state = state;
+                if !matches!(cond.kind, E::Const(0)) {
+                    result = self.stmt(yes, yes_state)?;
+                }
+                if !matches!(cond.kind, E::Const(n) if n != 0) {
+                    if let Some(no) = no {
+                        result.merge(self.stmt(no, no_state)?);
+                    } else {
+                        join_linear(&mut result.next, Some(no_state));
+                    }
+                }
+            }
+            S::Do(cond, body) => {
+                let mut entry = state;
+                for _ in 0..2 {
+                    let exits = self.stmt(body, entry.clone())?;
+                    let mut test = exits.next;
+                    join_linear(&mut test, exits.continues);
+                    let mut next = exits.breaks;
+                    if let Some(mut input) = test {
+                        self.value(cond, &mut input, false)?;
+                        let mut back = Some(entry);
+                        join_linear(&mut back, Some(input.clone()));
+                        entry = back.unwrap();
+                        join_linear(&mut next, Some(input));
+                    }
+                    result.next = next;
+                    join_linear(&mut result.returns, exits.returns);
+                }
+            }
+            S::While(cond, body) => {
+                result = self.loop_body(state, Some(cond), None, body)?;
+            }
+            S::For(init, cond, update, body) => {
+                if let Some(init) = init {
+                    result = self.stmt(init, state)?;
+                } else {
+                    result.next = Some(state);
+                }
+                if let Some(input) = result.next.take() {
+                    result.merge(self.loop_body(input, cond.as_ref(), update.as_ref(), body)?);
+                }
+            }
+            S::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                result = self.stmt(body, state.clone())?;
+                let mut catch_entry = Some(state.clone());
+                join_linear(&mut catch_entry, result.next.clone());
+                let catch_in = catch_entry.unwrap();
+                for catch in catches {
+                    result.merge(self.stmt(&catch.body, catch_in.clone())?);
+                }
+                if let Some(block) = finally {
+                    self.in_finally_depth += 1;
+                    let apply_finally = |this: &mut Self, edge: LinearEdge| -> Result<LinearEdge> {
+                        let Some(s) = edge else {
+                            return Ok(None);
+                        };
+                        Ok(this.stmt(block, s)?.next)
+                    };
+                    // Validate finally on an untaken/early-fault entry only if catches exist,
+                    // otherwise apply directly to each outgoing edge from try.
+                    if result.next.is_none()
+                        && result.returns.is_none()
+                        && result.breaks.is_none()
+                        && result.continues.is_none()
+                    {
+                        let _ = self.stmt(block, state)?;
+                    } else {
+                        result.next = apply_finally(self, result.next)?;
+                        result.returns = apply_finally(self, result.returns)?;
+                        result.breaks = apply_finally(self, result.breaks)?;
+                        result.continues = apply_finally(self, result.continues)?;
+                    }
+                    self.in_finally_depth -= 1;
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn loop_body(
+        &mut self,
+        mut entry: LinearState,
+        cond: Option<&Expr>,
+        update: Option<&Expr>,
+        body: &S,
+    ) -> Result<LinearExits> {
+        let mut result = LinearExits::default();
+        for _ in 0..2 {
+            let mut after_cond = entry.clone();
+            if let Some(cond) = cond {
+                self.value(cond, &mut after_cond, false)?;
+            }
+            let mut next = if matches!(cond, Some(Expr { kind: E::Const(n), .. }) if *n != 0)
+                || cond.is_none()
+            {
+                None
+            } else {
+                Some(after_cond.clone())
+            };
+            if !matches!(
+                cond,
+                Some(Expr {
+                    kind: E::Const(0),
+                    ..
+                })
+            ) {
+                let mut inner = self.stmt(body, after_cond)?;
+                join_linear(&mut next, inner.breaks);
+                join_linear(&mut result.returns, inner.returns);
+                join_linear(&mut inner.next, inner.continues);
+                if let Some(mut back_state) = inner.next {
+                    if let Some(update) = update {
+                        self.value(update, &mut back_state, false)?;
+                    }
+                    let mut merged_entry = Some(entry);
+                    join_linear(&mut merged_entry, Some(back_state));
+                    entry = merged_entry.unwrap();
+                }
+            }
+            result.next = next;
+        }
+        Ok(result)
+    }
+
+    fn value(&self, expr: &Expr, state: &mut LinearState, non_consuming_read: bool) -> Result<()> {
+        match &expr.kind {
+            E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_) | E::Static(_) => {}
+            E::Load(slot) => {
+                if self.tracked.get(*slot).copied().unwrap_or(false) {
+                    self.require_usable(*slot, state)?;
+                    if !non_consuming_read {
+                        if self.using_slots.contains(slot) {
+                            bail!(
+                                "{}: error CSXX2035: cannot move 'using' variable '{}' by value because it is disposed at scope exit; call '.Move()' or remove 'using'",
+                                self.loc,
+                                self.names[*slot]
+                            );
+                        }
+                        if state[*slot].may_be_live {
+                            state[*slot] = LinearSlot {
+                                may_be_live: false,
+                                may_be_moved: true,
+                            };
+                        }
+                    }
+                }
+            }
+            E::Address(slot) => {
+                if self.tracked.get(*slot).copied().unwrap_or(false) {
+                    self.require_usable(*slot, state)?;
+                }
+            }
+            E::Field(inner, _) => {
+                if let E::Load(slot) = inner.kind
+                    && self.tracked.get(slot).copied().unwrap_or(false)
+                {
+                    self.require_usable(slot, state)?;
+                } else {
+                    self.value(inner, state, true)?;
+                }
+            }
+            E::Borrow(inner) => match &inner.kind {
+                E::Load(slot) if self.tracked.get(*slot).copied().unwrap_or(false) => {
+                    if matches!(expr.ty, Type::ByRef(_, true)) {
+                        if state[*slot].may_be_live {
+                            bail!(
+                                "{}: error CSXX2034: cannot overwrite live '[MustDispose]' variable '{}' via out parameter without disposing it first",
+                                self.loc,
+                                self.names[*slot]
+                            );
+                        }
+                        state[*slot] = LinearSlot {
+                            may_be_live: true,
+                            may_be_moved: false,
+                        };
+                    } else {
+                        self.require_usable(*slot, state)?;
+                    }
+                }
+                _ => self.value(inner, state, true)?,
+            },
+            E::Assign {
+                target, op, value, ..
+            } => {
+                if op.is_none()
+                    && let E::Load(slot) = target.kind
+                    && self.tracked.get(slot).copied().unwrap_or(false)
+                {
+                    self.value(value, state, false)?;
+                    if state[slot].may_be_live {
+                        bail!(
+                            "{}: error CSXX2034: cannot overwrite live '[MustDispose]' variable '{}' without disposing it first",
+                            self.loc,
+                            self.names[slot]
+                        );
+                    }
+                    state[slot] = if is_zero_default_expr(value) {
+                        LinearSlot::default()
+                    } else {
+                        LinearSlot {
+                            may_be_live: true,
+                            may_be_moved: false,
+                        }
+                    };
+                    return Ok(());
+                }
+                self.value(target, state, true)?;
+                self.value(value, state, false)?;
+            }
+            E::Call(fn_id, args) => {
+                let callee = self.definitions.get(*fn_id).map(|d| &d.method);
+                if let Some(m) = callee
+                    && m.instance
+                    && let Some(first) = args.first()
+                    && let Some(slot) = self.borrowed_tracked_slot(first)
+                {
+                    if m.name == "Dispose" && m.params.is_empty() {
+                        for arg in &args[1..] {
+                            self.value(arg, state, false)?;
+                        }
+                        if self.in_finally_depth > 0 && self.using_slots.contains(&slot) {
+                            state[slot] = LinearSlot {
+                                may_be_live: false,
+                                may_be_moved: true,
+                            };
+                        } else {
+                            if state[slot].may_be_moved || !state[slot].may_be_live {
+                                bail!(
+                                    "{}: error CSXX2035: cannot dispose '[MustDispose]' variable '{}' after it was already moved or disposed",
+                                    self.loc,
+                                    self.names[slot]
+                                );
+                            }
+                            state[slot] = LinearSlot {
+                                may_be_live: false,
+                                may_be_moved: true,
+                            };
+                        }
+                        return Ok(());
+                    }
+                    if m.name == "Move" && m.params.is_empty() && m.ret == self.locals[slot] {
+                        for arg in &args[1..] {
+                            self.value(arg, state, false)?;
+                        }
+                        if state[slot].may_be_moved || !state[slot].may_be_live {
+                            bail!(
+                                "{}: error CSXX2035: cannot move '[MustDispose]' variable '{}' after it was already moved or disposed",
+                                self.loc,
+                                self.names[slot]
+                            );
+                        }
+                        state[slot] = LinearSlot {
+                            may_be_live: false,
+                            may_be_moved: true,
+                        };
+                        return Ok(());
+                    }
+                }
+                for arg in args {
+                    self.value(arg, state, false)?;
+                }
+            }
+            E::Builtin(Builtin::Equal | Builtin::Hash | Builtin::SizeOf, args) => {
+                for arg in args {
+                    self.value(arg, state, true)?;
+                }
+            }
+            E::Builtin(_, args) => {
+                for arg in args {
+                    self.value(arg, state, false)?;
+                }
+            }
+            E::Choice(test, yes, no) => {
+                self.value(test, state, false)?;
+                let mut a = state.clone();
+                self.value(yes, &mut a, non_consuming_read)?;
+                let mut merged = Some(a);
+                if let Some(no) = no
+                    && !matches!(no.kind, E::Builtin(Builtin::UnreachableValue, _))
+                {
+                    let mut b = state.clone();
+                    self.value(no, &mut b, non_consuming_read)?;
+                    join_linear(&mut merged, Some(b));
+                } else if no.is_none() {
+                    join_linear(&mut merged, Some(state.clone()));
+                }
+                *state = merged.unwrap();
+            }
+            E::Binary(op, left, right) if op == "&&" || op == "||" || op == "??" => {
+                self.value(left, state, false)?;
+                let mut rhs_state = state.clone();
+                self.value(right, &mut rhs_state, false)?;
+                let mut merged = Some(state.clone());
+                join_linear(&mut merged, Some(rhs_state));
+                *state = merged.unwrap();
+            }
+            E::Sequence(left, right) => {
+                let non_consuming_left =
+                    matches!(right.kind, E::String(_)) && matches!(left.kind, E::Load(_));
+                self.value(left, state, non_consuming_left)?;
+                self.value(right, state, non_consuming_read)?;
+            }
+            E::Binary(_, left, right)
+            | E::Index(left, right)
+            | E::Item {
+                receiver: left,
+                index: right,
+                ..
+            } => {
+                self.value(left, state, false)?;
+                self.value(right, state, false)?;
+            }
+            E::Deref(inner)
+            | E::Length(inner)
+            | E::Unary(_, inner)
+            | E::Widen(inner)
+            | E::ObjectField(inner, _)
+            | E::AsInterface(inner)
+            | E::IsInstance(inner, _) => self.value(inner, state, non_consuming_read)?,
+            E::Cell(base, row, col) => {
+                self.value(base, state, false)?;
+                self.value(row, state, false)?;
+                self.value(col, state, false)?;
+            }
+            E::Matrix(rows, cols, values) => {
+                self.value(rows, state, false)?;
+                self.value(cols, state, false)?;
+                for v in values {
+                    self.value(v, state, false)?;
+                }
+            }
+            E::Array(length, elements) => {
+                self.value(length, state, false)?;
+                for e in elements {
+                    self.value(e, state, false)?;
+                }
+            }
+            E::Struct(base, fields) => {
+                if let Some(base) = base {
+                    self.value(base, state, false)?;
+                }
+                for (_, f) in fields {
+                    self.value(f, state, false)?;
+                }
+            }
+            E::NewObject { args, fields, .. } => {
+                for a in args {
+                    self.value(a, state, false)?;
+                }
+                for (_, f) in fields {
+                    self.value(f, state, false)?;
+                }
+            }
+            E::RecordCopy(base, fields) => {
+                self.value(base, state, false)?;
+                for (_, f) in fields {
+                    self.value(f, state, false)?;
+                }
+            }
+            E::CollectionInit(base, calls) => {
+                self.value(base, state, false)?;
+                for (_, args) in calls {
+                    for a in args {
+                        self.value(a, state, false)?;
+                    }
+                }
+            }
+            E::InstanceCall(_, receiver, args) => {
+                self.value(receiver, state, false)?;
+                for a in args {
+                    self.value(a, state, false)?;
+                }
+            }
         }
         Ok(())
     }

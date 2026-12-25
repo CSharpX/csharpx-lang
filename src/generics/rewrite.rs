@@ -90,6 +90,9 @@ impl<'a> Rewrite<'a> {
     }
 
     pub(super) fn fields(&mut self, s: &mut Struct) -> Result<()> {
+        for (loc, ty) in &mut s.interfaces {
+            self.ty(loc, ty)?;
+        }
         for (loc, ty, _) in &mut s.fields {
             self.ty(loc, ty)?;
         }
@@ -229,8 +232,8 @@ impl<'a> Rewrite<'a> {
                     self.stmt(body)?;
                 }
             }
-            S::Unsafe(block) | S::Overflow(_, block) => self.stmt(block)?,
-            S::Expr(e) | S::Return(Some(e)) => self.expr(e)?,
+            S::Unsafe(block) | S::Scoped(block) | S::Overflow(_, block) => self.stmt(block)?,
+            S::Expr(e) | S::Return(Some(e)) | S::YieldReturn(e) => self.expr(e)?,
             S::Do(cond, body) | S::While(cond, body) => {
                 self.expr(cond)?;
                 self.stmt(body)?;
@@ -254,7 +257,7 @@ impl<'a> Rewrite<'a> {
                 }
                 self.stmt(body)?;
             }
-            S::Return(None) | S::Break | S::Continue | S::Empty => {}
+            S::Return(None) | S::YieldBreak | S::Break | S::Continue | S::Empty => {}
         }
         Ok(())
     }
@@ -328,7 +331,9 @@ impl<'a> Rewrite<'a> {
                     self.expr(test)?;
                     self.expr(value)?;
                 }
-                self.expr(other)?;
+                if let Some(other) = other {
+                    self.expr(other)?;
+                }
             }
             E::Pattern(_, a, b) | E::Binary(_, a, b) | E::Index(a, b) | E::Assign(a, _, b) => {
                 self.expr(a)?;
@@ -431,8 +436,10 @@ impl<'a> Rewrite<'a> {
                 if (crate::stdlib::collection(self.class)
                     || crate::stdlib::is_queue(self.class)
                     || crate::stdlib::is_native_buffer(self.class)
-                    || crate::ast::struct_owner(self.class)
-                        .is_some_and(|n| crate::stdlib::is_native_buffer(&n))
+                    || self.class == crate::stdlib::NATIVE_ARENA
+                    || crate::ast::struct_owner(self.class).is_some_and(|n| {
+                        crate::stdlib::is_native_buffer(&n) || n == crate::stdlib::NATIVE_ARENA
+                    })
                     || matches!(
                         self.class,
                         crate::stdlib::TOKEN_SOURCE
@@ -585,7 +592,7 @@ fn json_target(loc: &Loc, args: &[Type], expansion: &mut Expansion) -> Result<St
                 "{loc}: error CSXX2023: Deserialize requires a concrete JSON type with known type arguments"
             );
         }
-        if expansion.record_name(name) {
+        if expansion.record_name(name) || expansion.json_struct_types.contains(name) {
             return Ok(expansion.json_records.request(loc, name, suffix, ty));
         }
     }

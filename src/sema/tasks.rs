@@ -57,8 +57,17 @@ impl TaskEnv<'_> {
     }
 
     fn allowed_inner(&self, ty: &Type, worker: bool, visited: &mut HashSet<String>) -> bool {
-        if ty.span_view() || ty.byte_memory() {
+        if ty.span_view()
+            || (ty.byte_memory()
+                && !(worker && matches!(ty, Type::Struct(n) if n == crate::stdlib::BYTE_MEMORY)))
+        {
             return false;
+        }
+        if ty.native_arena() || ty.native_buffer() {
+            return true;
+        }
+        if worker && matches!(ty, Type::Struct(n) if n == crate::stdlib::BYTE_MEMORY) {
+            return true;
         }
         if ty.numeric()
             || matches!(ty, Bool | Char | Type::String | Type::Enum(_))
@@ -152,6 +161,7 @@ pub(super) fn validate_method(env: &TaskEnv<'_>, method: &Method, class: &str) -
             total <= 64
                 && (method.entry_point()
                     || (class == crate::stdlib::LISTENER && method.name == "AcceptCoreAsync")
+                    || (class == crate::stdlib::HTTP_CLIENT && method.name == "SendCoreAsync")
                     || method
                         .params
                         .iter()
@@ -176,6 +186,7 @@ pub(super) fn spawn(
     ensure!(
         args.len() <= 64
             && (launch == (crate::stdlib::LISTENER, "AcceptCoreAsync")
+                || launch == (crate::stdlib::HTTP_CLIENT, "SendCoreAsync")
                 || args[check_from..]
                     .iter()
                     .all(|arg| env.allowed(&arg.ty, launch.1 == "#run"))),
@@ -197,7 +208,85 @@ pub(super) fn wait(loc: &Loc, task: Expr, discard: bool) -> Result<Expr> {
     wait_op(loc, task, discard, Builtin::Wait)
 }
 
-pub(super) fn await_task(loc: &Loc, task: Expr) -> Result<Expr> {
+pub(super) fn await_task(checker: &mut Checker<'_>, loc: &Loc, task: Expr) -> Result<Expr> {
+    if let Type::Struct(s_name) = &task.ty {
+        if s_name == crate::stdlib::VALUE_TASK_VOID {
+            let slot = checker.locals.len();
+            let vt_ty = task.ty.clone();
+            checker.locals.push(vt_ty.clone());
+            let save = store(slot, task);
+            let inner_task = Expr {
+                ty: Type::Task(Box::new(Void)),
+                kind: E::Field(Box::new(local(slot, vt_ty)), 0),
+            };
+            let not_null = Expr {
+                ty: Bool,
+                kind: E::Binary(
+                    "!=".into(),
+                    Box::new(inner_task.clone()),
+                    Box::new(Expr {
+                        ty: Null,
+                        kind: E::Null,
+                    }),
+                ),
+            };
+            let waited = wait_op(loc, inner_task, false, Builtin::Await)?;
+            let branch = Expr {
+                ty: Void,
+                kind: E::Choice(Box::new(not_null), Box::new(waited), None),
+            };
+            return Ok(Expr {
+                ty: Void,
+                kind: E::Sequence(Box::new(save), Box::new(branch)),
+            });
+        }
+        if crate::stdlib::is_generic_value_task(s_name)
+            && let Some(layout) = checker.layouts.get(s_name.as_str())
+        {
+            let res_ty = layout
+                .fields
+                .first()
+                .map(|(_, t, _)| t.clone())
+                .unwrap_or(Void);
+            let task_ty = Type::Task(Box::new(res_ty.clone()));
+            let slot = checker.locals.len();
+            let vt_ty = task.ty.clone();
+            checker.locals.push(vt_ty.clone());
+            let save = store(slot, task);
+            let inner_task = Expr {
+                ty: task_ty,
+                kind: E::Field(Box::new(local(slot, vt_ty.clone())), 1),
+            };
+            let is_null = Expr {
+                ty: Bool,
+                kind: E::Binary(
+                    "==".into(),
+                    Box::new(inner_task.clone()),
+                    Box::new(Expr {
+                        ty: Null,
+                        kind: E::Null,
+                    }),
+                ),
+            };
+            let inline_res = Expr {
+                ty: res_ty.clone(),
+                kind: E::Field(Box::new(local(slot, vt_ty)), 0),
+            };
+            let waited = wait_op(loc, inner_task, false, Builtin::Await)?;
+            let branch = Expr {
+                ty: res_ty.clone(),
+                kind: E::Choice(
+                    Box::new(is_null),
+                    Box::new(inline_res),
+                    Some(Box::new(waited)),
+                ),
+            };
+            return Ok(Expr {
+                ty: res_ty,
+                kind: E::Sequence(Box::new(save), Box::new(branch)),
+            });
+        }
+    }
     wait_op(loc, task, false, Builtin::Await)
 }
 

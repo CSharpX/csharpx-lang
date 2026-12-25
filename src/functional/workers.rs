@@ -15,6 +15,7 @@ impl Binding {
 
 fn handle(ty: &Type) -> bool {
     matches!(plain(ty), Type::Array(t) | Type::Matrix(t) if t.shareable_element())
+        || matches!(plain(ty), Type::Struct(n) if n == stdlib::BYTE_MEMORY)
         || matches!(
             parts(ty),
             Some((
@@ -248,6 +249,8 @@ impl Context<'_> {
             type_params: self.type_params,
             linq: self.linq,
             in_lambda: true,
+            in_iterator: false,
+            iterator_item: None,
             forwarding: false,
             overflow: self.overflow,
             probe_budget: self.probe_budget,
@@ -293,5 +296,288 @@ impl Context<'_> {
         );
         self.generated.push(c);
         Ok(task)
+    }
+
+    pub(super) fn run_scoped(&mut self, e: &mut Expr) -> Result<Type> {
+        let at = e.loc.clone();
+        let E::Call(_, mut args) = std::mem::replace(&mut e.kind, E::Null) else {
+            unreachable!()
+        };
+        if args.len() == 2 && matches!(&args[1].kind, E::Lambda(l) if l.params.len() == 1) {
+            let arg1 = args.pop().unwrap();
+            let mut count_expr = args.pop().unwrap();
+            self.expr(&mut count_expr, Some(&Type::Int))?;
+            let is_async = matches!(arg1.qualifier, Some(Qualifier::TaskLambda));
+            let E::Lambda(mut l) = arg1.kind else {
+                unreachable!()
+            };
+            let [(idx_loc, idx_ty_opt, idx_name)] = l.params.as_slice() else {
+                unreachable!()
+            };
+            if let Some(explicit_ty) = idx_ty_opt {
+                ensure!(
+                    *explicit_ty == Type::Int,
+                    "{idx_loc}: error CSXX2027: Task.RunScoped indexed worker parameter must have type 'int', found '{explicit_ty}'"
+                );
+            }
+            let idx_name = idx_name.clone();
+            let idx_loc = idx_loc.clone();
+
+            let mut uses = Uses::default();
+            uses.stmt(&l.body);
+            ensure!(
+                is_async || !uses.awaits,
+                "{at}: error CSXX2027: use an async lambda to await inside Task.RunScoped"
+            );
+            let mut params = vec![(idx_loc.clone(), Type::Int, "#idx".into())];
+            let mut scope_params = vec![(at.clone(), Type::Int, "#count".into())];
+            let mut inputs = vec![count_expr];
+            let mut vars = HashMap::new();
+            let mut idx_binding = Binding::plain(&idx_loc, "#idx", Some(Type::Int));
+            idx_binding.readonly = false;
+            vars.insert(idx_name, idx_binding);
+
+            let owner = Type::Struct(self.owner.to_owned());
+            for id in uses.names {
+                if vars.contains_key(&id) {
+                    continue;
+                }
+                let Some(b) = self.vars.get(&id) else {
+                    ensure!(
+                        self.catalog.field(&owner, &id).is_none()
+                            && !self.catalog.methods(&owner, &id).iter().any(|m| m.instance),
+                        "{at}: error CSXX2027: implicit capture of this for '{id}' is not supported across tasks"
+                    );
+                    continue;
+                };
+                ensure!(
+                    !l.is_static,
+                    "{at}: error CSXX2027: a static worker cannot capture '{id}'"
+                );
+                b.check_capture(&at, &id)?;
+                ensure!(
+                    !b.uninitialized,
+                    "{at}: error CSXX2027: initialize '{id}' at its declaration before capture"
+                );
+                let ty = b.ty.clone().ok_or_else(|| {
+                    anyhow!("{at}: error CSXX2027: cannot infer the type of worker capture '{id}'")
+                })?;
+                ensure!(
+                    b.shared
+                        || (b.readonly
+                            && (ty.shareable_element()
+                                || ty == Type::String
+                                || handle(&ty)
+                                || self.catalog.transferable_value(&ty))),
+                    "{at}: error CSXX2027: cannot capture '{id}' of type '{ty}' across tasks"
+                );
+                let key = format!("#arg{}", params.len());
+                let mut inner = b.clone();
+                inner.storage = name(&at, &key);
+                vars.insert(id, inner);
+                let stored_ty = b.storage_type(ty);
+                params.push((at.clone(), stored_ty.clone(), key.clone()));
+                scope_params.push((at.clone(), stored_ty, key));
+                inputs.push(b.storage.clone());
+            }
+
+            let unique = self.next();
+            let mut c = class(&at, format!("{}#lambda{unique}#worker", self.owner));
+            c.type_params = self.type_params.to_vec();
+            c.sealed = false;
+            c.static_class = true;
+            let mut child = Context {
+                catalog: self.catalog,
+                generated: self.generated,
+                serial: self.serial,
+                owner: self.owner,
+                type_params: self.type_params,
+                linq: self.linq,
+                in_lambda: true,
+                in_iterator: false,
+                iterator_item: None,
+                forwarding: false,
+                overflow: self.overflow,
+                probe_budget: self.probe_budget,
+                result: Some(Type::Void),
+                observed: None,
+                vars,
+                captures: Captures::default(),
+            };
+            child.body(&mut l.body, &[])?;
+            if l.expression
+                && let S::Return(Some(value)) = l.body.kind
+            {
+                l.body.kind = S::Expr(value);
+            }
+            let task_void = Type::Task(Box::new(Type::Void));
+            let mut entry = invoke(
+                &at,
+                params.clone(),
+                task_void.clone(),
+                self.closure_body(l.body),
+            );
+            entry.name = "#run".into();
+            entry.instance = false;
+            entry.is_async = true;
+            c.methods.push(entry);
+
+            let worker_class_ty = if c.type_params.is_empty() {
+                Type::Class(c.name.clone())
+            } else {
+                named(
+                    &c.name,
+                    c.type_params.iter().cloned().map(Type::Struct).collect(),
+                )
+            };
+            let mut run_args = vec![name(&at, "#i")];
+            for (_, _, p_name) in &params[1..] {
+                run_args.push(name(&at, p_name));
+            }
+            let spawn_call = expr(
+                &at,
+                E::Invoke(
+                    Box::new(expr(&at, E::TypeName(worker_class_ty.clone()))),
+                    "#run".into(),
+                    run_args,
+                ),
+            );
+            let mut when_all_call = expr(
+                &at,
+                E::Call(
+                    "System.Threading.Tasks.Task.WhenAll".into(),
+                    vec![name(&at, "#tasks")],
+                ),
+            );
+            when_all_call.qualifier = Some(Qualifier::Type("Task".into()));
+            let wait_when_all = expr(
+                &at,
+                E::Invoke(Box::new(when_all_call), "Wait".into(), vec![]),
+            );
+            let scope_body = Stmt {
+                loc: at.clone(),
+                kind: S::Block(vec![
+                    Stmt {
+                        loc: at.clone(),
+                        kind: S::If(
+                            expr(
+                                &at,
+                                E::Binary(
+                                    "<=".into(),
+                                    Box::new(name(&at, "#count")),
+                                    Box::new(expr(&at, E::Integer("0".into()))),
+                                ),
+                            ),
+                            Box::new(Stmt {
+                                loc: at.clone(),
+                                kind: S::Return(None),
+                            }),
+                            None,
+                        ),
+                    },
+                    Stmt {
+                        loc: at.clone(),
+                        kind: S::Local(
+                            Some(Type::Array(Box::new(task_void.clone()))),
+                            "#tasks".into(),
+                            expr(
+                                &at,
+                                E::NewArray(
+                                    Some(task_void),
+                                    Some(Box::new(name(&at, "#count"))),
+                                    vec![],
+                                ),
+                            ),
+                        ),
+                    },
+                    Stmt {
+                        loc: at.clone(),
+                        kind: S::For(
+                            Some(Box::new(Stmt {
+                                loc: at.clone(),
+                                kind: S::Local(
+                                    Some(Type::Int),
+                                    "#i".into(),
+                                    expr(&at, E::Integer("0".into())),
+                                ),
+                            })),
+                            Some(expr(
+                                &at,
+                                E::Binary(
+                                    "<".into(),
+                                    Box::new(name(&at, "#i")),
+                                    Box::new(name(&at, "#count")),
+                                ),
+                            )),
+                            Some(expr(
+                                &at,
+                                E::Increment(Box::new(name(&at, "#i")), true, false),
+                            )),
+                            Box::new(Stmt {
+                                loc: at.clone(),
+                                kind: S::Expr(expr(
+                                    &at,
+                                    E::Assign(
+                                        Box::new(expr(
+                                            &at,
+                                            E::Index(
+                                                Box::new(name(&at, "#tasks")),
+                                                Box::new(name(&at, "#i")),
+                                            ),
+                                        )),
+                                        "=".into(),
+                                        Box::new(spawn_call),
+                                    ),
+                                )),
+                            }),
+                        ),
+                    },
+                    Stmt {
+                        loc: at.clone(),
+                        kind: S::Expr(wait_when_all),
+                    },
+                ]),
+            };
+            let mut scope_fn = invoke(&at, scope_params, Type::Void, scope_body);
+            scope_fn.name = "#scope".into();
+            scope_fn.instance = false;
+            scope_fn.is_async = false;
+            c.methods.push(scope_fn);
+
+            *e = expr(
+                &at,
+                E::Invoke(
+                    Box::new(expr(&at, E::TypeName(worker_class_ty))),
+                    "#scope".into(),
+                    inputs,
+                ),
+            );
+            self.generated.push(c);
+            return Ok(Type::Void);
+        }
+
+        // Task.RunScoped(action1, action2, ...)
+        let mut tasks = Vec::with_capacity(args.len());
+        for arg in args {
+            ensure!(
+                matches!(arg.kind, E::Lambda(_) | E::Name(_)),
+                "{}: error CSXX2027: Task.RunScoped expects parameterless worker lambdas or (int count, Action<int> body)",
+                arg.loc
+            );
+            let arg_loc = arg.loc.clone();
+            let mut launch = expr(
+                &arg_loc,
+                E::Call("System.Threading.Tasks.Task.Run".into(), vec![arg]),
+            );
+            self.worker(&mut launch, None, Some(Type::Void))?;
+            tasks.push(launch);
+        }
+        let mut when_all = expr(
+            &at,
+            E::Call("System.Threading.Tasks.Task.WhenAll".into(), tasks),
+        );
+        when_all.qualifier = Some(Qualifier::Type("Task".into()));
+        *e = expr(&at, E::Invoke(Box::new(when_all), "Wait".into(), vec![]));
+        Ok(Type::Void)
     }
 }

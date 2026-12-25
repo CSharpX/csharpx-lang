@@ -5,6 +5,9 @@ const { complete, definition, hover, signatureHelp } = require('./completion');
 const { ProjectSymbols, location } = require('./symbols');
 const { ProjectChecks, contains } = require('./checks');
 const { findReferences, prepareRename, renameSymbol } = require('./references');
+const { semanticTokens } = require('./semantic');
+const { inlayHints } = require('./inlay');
+const { codeActions } = require('./actions');
 const local = Object.freeze([]);
 
 // One text revision owns line starts and the most recent lexical scan. All
@@ -148,9 +151,15 @@ class Editor {
             if (current()) return changes;
             return;
         }
+        if (method === 'codeAction') {
+            const cached = this.checks.diagnosticsFor(doc.file);
+            return codeActions(doc, extra?.range, extra?.context, cached);
+        }
         const rows = project
             ? await this.symbols.read(doc.file, project.root, project.compiler, this.documents, token) : local;
         if (!current()) return;
+        if (method === 'semanticTokens') return semanticTokens(doc, rows);
+        if (method === 'inlayHint') return inlayHints(doc, extra?.range, rows);
         if (method === 'completion') return complete(doc, offset, rows);
         if (method === 'hover') return hover(doc, offset, rows);
         if (method === 'signatureHelp') return signatureHelp(doc, offset, rows);

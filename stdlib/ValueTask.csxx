@@ -1,0 +1,43 @@
+namespace System.Threading.Tasks;
+
+public readonly struct ValueTask
+{
+    public readonly Task _task;
+
+    public ValueTask(Task task)
+    {
+        this._task = task;
+    }
+
+    public static ValueTask CompletedTask => default(ValueTask);
+
+    public bool IsCompleted => this._task == null || this._task.IsCompleted;
+
+    public Task AsTask() => this._task == null ? Task.CompletedTask : this._task;
+
+    public static ValueTask<TResult> FromResult<TResult>(TResult result) => new ValueTask<TResult>(result);
+}
+
+public readonly struct ValueTask<TResult>
+{
+    public readonly TResult _result;
+    public readonly Task<TResult> _task;
+
+    public ValueTask(TResult result)
+    {
+        this._result = result;
+        this._task = null;
+    }
+
+    public ValueTask(Task<TResult> task)
+    {
+        this._result = default(TResult);
+        this._task = task;
+    }
+
+    public bool IsCompleted => this._task == null || this._task.IsCompleted;
+
+    public TResult Result => this._task == null ? this._result : this._task.Result;
+
+    public Task<TResult> AsTask() => this._task == null ? Task.FromResult<TResult>(this._result) : this._task;
+}

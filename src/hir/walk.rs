@@ -46,6 +46,12 @@ pub(crate) fn walk(s: &mut Stmt, visit: &mut impl FnMut(&mut Expr, bool)) {
                 walk(cleanup, visit);
             }
         }
+        TypeSwitch { receiver, cases } => {
+            expr(receiver, false, visit);
+            for (_, body) in cases {
+                walk(body, visit);
+            }
+        }
         Break | Continue | Return(None) | Unreachable => {}
     }
 }

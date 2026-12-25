@@ -10,6 +10,7 @@ pub enum TargetArch {
     X86_64Win64,
     AArch64Win64,
     Wasm32,
+    RiscV64,
 }
 
 impl Default for TargetArch {
@@ -37,11 +38,15 @@ impl TargetArch {
     pub fn from_triple(triple: &str) -> Self {
         if triple.starts_with("wasm32") {
             Self::Wasm32
+        } else if triple.starts_with("riscv64") {
+            Self::RiscV64
         } else if triple.starts_with("aarch64") && triple.contains("windows") {
             Self::AArch64Win64
         } else if triple.starts_with("aarch64") || triple.starts_with("arm64") {
             Self::AArch64
-        } else if triple.starts_with("x86_64") && triple.contains("windows") {
+        } else if triple.starts_with("x86_64")
+            && (triple.contains("windows") || triple.contains("uefi"))
+        {
             Self::X86_64Win64
         } else {
             Self::X86_64SysV
@@ -74,8 +79,174 @@ struct CLayout {
     leaves: Vec<LeafField>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ComputedStructLayout {
+    pub size: usize,
+    pub align: usize,
+    pub field_offsets: Vec<usize>,
+    pub field_aligns: Vec<usize>,
+}
+
 fn align_to(offset: usize, align: usize) -> usize {
     (offset + align - 1) & !(align - 1)
+}
+
+fn effective_offset_align(offset: usize, cap_align: usize) -> usize {
+    if offset == 0 {
+        return cap_align.max(1);
+    }
+    let pow2 = 1usize << offset.trailing_zeros();
+    pow2.min(cap_align).max(1)
+}
+
+pub(crate) fn compute_struct_layout(
+    s: &Struct,
+    structs: &HashMap<String, Struct>,
+    arch: TargetArch,
+) -> ComputedStructLayout {
+    let layout = compute_struct_c_layout(s, structs, arch);
+    layout.0
+}
+
+fn compute_struct_c_layout(
+    s: &Struct,
+    structs: &HashMap<String, Struct>,
+    arch: TargetArch,
+) -> (ComputedStructLayout, CLayout) {
+    if crate::stdlib::is_vector128(&s.name) {
+        let info = ComputedStructLayout {
+            size: 16,
+            align: 16,
+            field_offsets: vec![0],
+            field_aligns: vec![16],
+        };
+        return (
+            info,
+            CLayout {
+                size: 16,
+                align: 16,
+                leaves: vec![
+                    LeafField {
+                        offset: 0,
+                        size: 8,
+                        kind: LeafKind::Int,
+                    },
+                    LeafField {
+                        offset: 8,
+                        size: 8,
+                        kind: LeafKind::Int,
+                    },
+                ],
+            },
+        );
+    }
+    if crate::stdlib::is_vector256(&s.name) {
+        let info = ComputedStructLayout {
+            size: 32,
+            align: 32,
+            field_offsets: vec![0],
+            field_aligns: vec![32],
+        };
+        return (
+            info,
+            CLayout {
+                size: 32,
+                align: 32,
+                leaves: (0..4)
+                    .map(|i| LeafField {
+                        offset: i * 8,
+                        size: 8,
+                        kind: LeafKind::Int,
+                    })
+                    .collect(),
+            },
+        );
+    }
+    if let Some(count) = s.inline_array {
+        let n = (count as usize).max(1);
+        let sub = compute_layout(&s.fields[0].1, structs, arch);
+        let stride = align_to(sub.size.max(1), sub.align);
+        let size = stride * n;
+        let mut leaves = Vec::with_capacity(sub.leaves.len() * n.min(8));
+        if n <= 8 {
+            for idx in 0..n {
+                for mut leaf in sub.leaves.clone() {
+                    leaf.offset += idx * stride;
+                    leaves.push(leaf);
+                }
+            }
+        }
+        let info = ComputedStructLayout {
+            size,
+            align: sub.align,
+            field_offsets: vec![0],
+            field_aligns: vec![sub.align],
+        };
+        return (
+            info,
+            CLayout {
+                size,
+                align: sub.align,
+                leaves,
+            },
+        );
+    }
+    let pack = s
+        .layout
+        .and_then(|l| l.pack)
+        .filter(|&p| p > 0)
+        .map(|p| p as usize);
+    let min_size = s.layout.and_then(|l| l.size).unwrap_or(0) as usize;
+    let is_explicit = s
+        .layout
+        .is_some_and(|l| l.kind == crate::ast::StructLayoutKind::Explicit);
+    let mut offset = 0usize;
+    let mut max_end = 0usize;
+    let mut max_align = 1usize;
+    let mut leaves = Vec::new();
+    let mut field_offsets = Vec::with_capacity(s.fields.len());
+    let mut field_aligns = Vec::with_capacity(s.fields.len());
+
+    for (idx, (_, ft, _)) in s.fields.iter().enumerate() {
+        let sub = compute_layout(ft, structs, arch);
+        let capped_align = pack.map_or(sub.align, |p| sub.align.min(p)).max(1);
+        let field_off = if is_explicit {
+            s.field_offsets.get(idx).and_then(|o| *o).unwrap_or(0) as usize
+        } else {
+            align_to(offset, capped_align)
+        };
+        let eff_align = effective_offset_align(field_off, capped_align);
+        field_offsets.push(field_off);
+        field_aligns.push(eff_align);
+        for mut leaf in sub.leaves {
+            leaf.offset += field_off;
+            leaves.push(leaf);
+        }
+        let end = field_off + sub.size;
+        if end > max_end {
+            max_end = end;
+        }
+        if !is_explicit {
+            offset = end;
+        }
+        max_align = max_align.max(capped_align);
+    }
+    let raw_size = if is_explicit { max_end } else { offset };
+    let size = align_to(raw_size.max(min_size).max(1), max_align);
+    let info = ComputedStructLayout {
+        size,
+        align: max_align,
+        field_offsets,
+        field_aligns,
+    };
+    (
+        info,
+        CLayout {
+            size,
+            align: max_align,
+            leaves,
+        },
+    )
 }
 
 fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch) -> CLayout {
@@ -156,27 +327,25 @@ fn compute_layout(t: &Type, structs: &HashMap<String, Struct>, arch: TargetArch)
                 kind: LeafKind::Int,
             }],
         },
+        Type::Struct(name)
+            if matches!(
+                name.as_str(),
+                crate::stdlib::INT_PTR | crate::stdlib::UINT_PTR
+            ) =>
+        {
+            CLayout {
+                size: ptr_size,
+                align: ptr_size,
+                leaves: vec![LeafField {
+                    offset: 0,
+                    size: ptr_size,
+                    kind: LeafKind::Int,
+                }],
+            }
+        }
         Type::Struct(name) => {
             let s = &structs[name];
-            let mut offset = 0usize;
-            let mut max_align = 1usize;
-            let mut leaves = Vec::new();
-            for (_, ft, _) in &s.fields {
-                let sub = compute_layout(ft, structs, arch);
-                offset = align_to(offset, sub.align);
-                for mut leaf in sub.leaves {
-                    leaf.offset += offset;
-                    leaves.push(leaf);
-                }
-                offset += sub.size;
-                max_align = max_align.max(sub.align);
-            }
-            let size = align_to(offset.max(1), max_align);
-            CLayout {
-                size,
-                align: max_align,
-                leaves,
-            }
+            compute_struct_c_layout(s, structs, arch).1
         }
         _ => unreachable!("unexpected non-FFI layout type {t}"),
     }
@@ -438,6 +607,44 @@ pub(super) fn classify_type(
                         byval: false,
                     },
                 },
+                TargetArch::RiscV64 => {
+                    if layout.size <= 8 {
+                        let (abi_ty, abi_size) = if layout.leaves.len() == 1
+                            && layout.leaves[0].kind == LeafKind::Float32
+                            && layout.size == 4
+                        {
+                            ("float", 4)
+                        } else if layout.leaves.len() == 1
+                            && layout.leaves[0].kind == LeafKind::Float64
+                            && layout.size == 8
+                        {
+                            ("double", 8)
+                        } else {
+                            ("i64", 8)
+                        };
+                        AbiLowering::CoercedStruct {
+                            csxx_ty,
+                            abi_ty: abi_ty.into(),
+                            struct_size: layout.size,
+                            abi_size,
+                            align: layout.align.max(abi_size),
+                        }
+                    } else if layout.size <= 16 {
+                        AbiLowering::CoercedStruct {
+                            csxx_ty,
+                            abi_ty: "[2 x i64]".into(),
+                            struct_size: layout.size,
+                            abi_size: 16,
+                            align: layout.align.max(8),
+                        }
+                    } else {
+                        AbiLowering::IndirectStruct {
+                            csxx_ty,
+                            align: layout.align,
+                            byval: false,
+                        }
+                    }
+                }
                 TargetArch::Wasm32 => {
                     if layout.leaves.len() == 1 {
                         let only = &structs[match t {
@@ -875,9 +1082,16 @@ impl Emitter {
             } else {
                 String::new()
             };
+            let section_attr = if let Some(sec) = &f.linker_section {
+                self.used_symbols
+                    .push(format!("@{}", export.wrapper_symbol));
+                format!(" section \"{}\"", escape(sec.as_bytes()))
+            } else {
+                String::new()
+            };
             writeln!(
                 self.code,
-                "\ndefine {linkage}{ret_decl} @{}({}){wasm_export} {{",
+                "\ndefine {linkage}{ret_decl} @{}({}){wasm_export}{section_attr} {{",
                 export.wrapper_symbol,
                 named_params.join(", ")
             )

@@ -5,6 +5,7 @@
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Editor, Snapshot } = require('./documents');
 const { contains } = require('./checks');
+const { SEMANTIC_LEGEND } = require('./semantic');
 
 function send(message) {
     const json = JSON.stringify({ jsonrpc: '2.0', ...message });
@@ -35,13 +36,26 @@ function check(doc) {
 
 async function lookup(file, position, method, token, extra) {
     const doc = editor.documents.get(file);
-    const empty = method === 'completion' || method === 'references' ? [] : null;
-    if (!doc || !file.endsWith('.csxx')) return empty;
-    const offset = doc.offsetAt(position);
+    const empty = method === 'semanticTokens'
+        ? { data: [] }
+        : ['completion', 'references', 'inlayHint', 'codeAction'].includes(method) ? [] : null;
+    if (!doc || !file?.endsWith('.csxx')) return empty;
+    const RangeOrFull = method === 'semanticTokens' || method === 'inlayHint' || method === 'codeAction';
+    const offset = RangeOrFull ? 0 : doc.offsetAt(position);
     if (offset === undefined) return empty;
     const value = await editor.lookup(doc, offset, method, project(file), token, extra);
     if (!value) return empty;
-    if (method === 'signatureHelp' || method === 'prepareRename') return value;
+    if (method === 'signatureHelp' || method === 'prepareRename' || method === 'semanticTokens' || method === 'inlayHint') {
+        return value;
+    }
+    if (method === 'codeAction') {
+        return value.map(({ changes, ...action }) => ({
+            ...action,
+            edit: {
+                changes: Object.fromEntries(changes.map(({ file: target, edits }) => [pathToFileURL(target).href, edits]))
+            }
+        }));
+    }
     if (method === 'hover') return { contents: { kind: 'plaintext', value } };
     if (method === 'definition') return { uri: pathToFileURL(value.file).href, range: value.range };
     if (method === 'references') {
@@ -87,6 +101,9 @@ function dispatch({ id, method, params = {} }) {
                     referencesProvider: true,
                     renameProvider: { prepareProvider: true },
                     hoverProvider: true,
+                    semanticTokensProvider: { legend: SEMANTIC_LEGEND, full: true },
+                    inlayHintProvider: true,
+                    codeActionProvider: { codeActionKinds: ['quickfix'] },
                     positionEncoding: 'utf-16'
                 },
                 serverInfo: { name: 'CSharpX' }
@@ -137,7 +154,10 @@ function dispatch({ id, method, params = {} }) {
         case 'textDocument/definition':
         case 'textDocument/references':
         case 'textDocument/prepareRename':
-        case 'textDocument/rename': {
+        case 'textDocument/rename':
+        case 'textDocument/semanticTokens/full':
+        case 'textDocument/inlayHint':
+        case 'textDocument/codeAction': {
             const token = { isCancellationRequested: false };
             pending.set(id, token);
             const generation = editor.generation;
@@ -147,10 +167,18 @@ function dispatch({ id, method, params = {} }) {
                 if (generation !== editor.generation) return reject(-32801, 'Content modified');
                 respond();
             };
-            const kind = method.slice('textDocument/'.length);
+            const kind = method === 'textDocument/semanticTokens/full'
+                ? 'semanticTokens'
+                : method.slice('textDocument/'.length);
             const extra = kind === 'references'
                 ? { includeDeclaration: params.context?.includeDeclaration !== false }
-                : kind === 'rename' ? { newName: params.newName } : undefined;
+                : kind === 'rename'
+                    ? { newName: params.newName }
+                    : kind === 'inlayHint'
+                        ? { range: params.range }
+                        : kind === 'codeAction'
+                            ? { range: params.range, context: params.context }
+                            : undefined;
             return lookup(file, params.position, kind, token, extra)
                 .then(value => finish(() => result(value)),
                     error => finish(() => reject(error.code || -32603, error.message)));

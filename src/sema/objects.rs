@@ -10,6 +10,7 @@ pub(super) struct StaticEntry {
     pub ty: Type,
     pub access: ast::Access,
     pub readonly: bool,
+    pub linker_section: Option<String>,
     pub loc: Loc,
 }
 
@@ -82,6 +83,7 @@ pub(super) fn register(
                 ty: field.ty.clone(),
                 access: field.access,
                 readonly: field.setter == Setter::Constructor,
+                linker_section: field.linker_section.clone(),
                 loc: field.loc.clone(),
             };
             static_entries.push(entry.clone());
@@ -111,6 +113,7 @@ pub(super) fn register(
             .iter()
             .map(|f| (f.loc.clone(), f.ty.clone(), f.name.clone()))
             .collect(),
+        ..Default::default()
     });
     members.insert(name.clone(), instance_fields);
     Ok(())
@@ -441,7 +444,11 @@ impl Checker<'_> {
                 })
         );
         let addressable = match &root.kind {
-            E::Load(index) => !self.readonly.contains_key(index) || is_readonly_val,
+            E::Load(index) => {
+                !self.readonly.contains_key(index)
+                    || self.readonly.get(index) == Some(&"using resource")
+                    || is_readonly_val
+            }
             E::Static(id) => {
                 is_readonly_val
                     || !self.static_entries[*id].readonly
@@ -566,55 +573,136 @@ impl Checker<'_> {
         base: bool,
         explicit: Option<&[Type]>,
     ) -> Result<Expr> {
+        if let Some(simd_res) =
+            self.simd_instance_call(loc, receiver.clone(), name, explicit, args)?
+        {
+            return Ok(simd_res);
+        }
         ensure!(
             explicit.is_none()
                 || matches!(receiver.ty, Type::Class(_))
-                || matches!(&receiver.ty, Type::Struct(n) if self.objects.contains_key(&ast::struct_members(n))),
+                || matches!(&receiver.ty, Type::Struct(n) if self.objects.contains_key(&ast::struct_members(n)) || self.contracts.witness_interfaces.contains_key(n)),
             "{loc}: error CSXX2008: '{}' has no generic method '{name}'",
             receiver.ty
         );
         if receiver.ty.byte_memory() {
             return self.memory_method(loc, receiver, name, args);
         }
+        if name == "AsMemory"
+            && let Type::Struct(s_name) = &receiver.ty
+            && s_name == "System.Collections.Immutable.ImmutableArray<byte>"
+        {
+            let arr = Expr {
+                ty: Type::Array(Box::new(Byte)),
+                kind: E::Field(Box::new(receiver), 0),
+            };
+            let value =
+                self.convert_memory(loc, arr, Type::Struct(crate::stdlib::BYTE_MEMORY.into()))?;
+            return match args.len() {
+                0 => Ok(value),
+                1 | 2 => self.memory_method(loc, value, "Slice", args),
+                _ => bail!(
+                    "{loc}: error CSXX2030: ImmutableArray<byte>.AsMemory expects zero, one or two arguments"
+                ),
+            };
+        }
+        if name == "AsSpan"
+            && let Type::Struct(s_name) = &receiver.ty
+            && crate::stdlib::is_immutable_array(s_name)
+        {
+            let Some(layout) = self.layouts.get(s_name.as_str()) else {
+                unreachable!()
+            };
+            let Some((_, Type::Array(item), _)) = layout.fields.first() else {
+                unreachable!()
+            };
+            let item = (**item).clone();
+            ensure!(
+                self.expansion.is_valid_span_element(&item),
+                "{loc}: error CSXX2028: ImmutableArray<{item}>.AsSpan requires an unmanaged value type"
+            );
+            let ty = self.expansion.readonly_span(loc, &item)?;
+            let arr = Expr {
+                ty: Type::Array(Box::new(item)),
+                kind: E::Field(Box::new(receiver), 0),
+            };
+            let view = spans::array_view(arr, ty);
+            return match args.len() {
+                0 => Ok(view),
+                1 | 2 => self.slice_view(loc, view, "Slice", args),
+                _ => {
+                    bail!("{loc}: error CSXX2028: AsSpan expects zero, one or two arguments")
+                }
+            };
+        }
         if !receiver.ty.span_view()
             && let Type::Struct(owner) = &receiver.ty
             && let Some(layout) = self.layouts.get(owner.as_str())
         {
-            let table = ast::struct_members(owner);
-            if self.objects.contains_key(&table)
+            let is_witness = self.contracts.witness_interfaces.contains_key(owner);
+            let table = if is_witness {
+                owner.clone()
+            } else {
+                ast::struct_members(owner)
+            };
+            if (is_witness || self.objects.contains_key(&table))
                 && (!matches!(name, "Equals" | "GetHashCode" | "ToString" | "Deconstruct")
-                    || self.symbols.contains_key(&(table.as_str(), name)))
+                    || self.symbols.contains_key(&(table.as_str(), name))
+                    || is_witness)
             {
-                let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(
+                let call_result = self.resolve_generic_call_ordered(
                     loc,
                     (&table, name),
                     Receiver::Instance,
                     args,
                     explicit,
-                )?;
-                if method.is_async {
-                    let mut steps = Vec::new();
-                    let receiver = if prefix.is_some() {
-                        self.hoist_value(loc, receiver, &mut steps)
-                    } else {
-                        receiver
-                    };
-                    if let Some(arg_steps) = prefix {
-                        steps.push(arg_steps);
+                );
+                if !(is_witness
+                    && matches!(name, "Equals" | "GetHashCode" | "ToString")
+                    && call_result.is_err())
+                {
+                    let (index, method, mut args, prefix) = call_result?;
+                    if layout.is_ref {
+                        for (p_idx, arg_expr) in args.iter().enumerate() {
+                            if !method.is_scoped_param(p_idx)
+                                && spans::is_ref_like_type(&arg_expr.ty, self.layouts)
+                            {
+                                self.stack_budget.check_store(
+                                    loc,
+                                    &receiver,
+                                    arg_expr,
+                                    self.definitions,
+                                    self.layouts,
+                                )?;
+                            }
+                        }
                     }
-                    args.insert(0, receiver);
-                    let call = tasks::spawn(
-                        &self.task_env(),
-                        loc,
-                        index,
-                        true,
-                        method.result().clone(),
-                        args,
-                        (&table, &method.name),
-                    )?;
-                    return Ok(Self::with_prefix(Self::chain_steps(steps), call));
+                    if method.is_async {
+                        let mut steps = Vec::new();
+                        let receiver = if prefix.is_some() {
+                            self.hoist_value(loc, receiver, &mut steps)
+                        } else {
+                            receiver
+                        };
+                        if let Some(arg_steps) = prefix {
+                            steps.push(arg_steps);
+                        }
+                        args.insert(0, receiver);
+                        let call = tasks::spawn(
+                            &self.task_env(),
+                            loc,
+                            index,
+                            true,
+                            method.result().clone(),
+                            args,
+                            (&table, &method.name),
+                        )?;
+                        return Ok(Self::with_prefix(Self::chain_steps(steps), call));
+                    }
+                    return Ok(
+                        self.instance_call_ordered(loc, receiver, index, method, args, prefix)
+                    );
                 }
-                return Ok(self.instance_call_ordered(loc, receiver, index, method, args, prefix));
             }
             if name != "Deconstruct" {
                 ensure!(
@@ -853,7 +941,7 @@ impl Checker<'_> {
         if receiver.ty == Type::String {
             return self.string_method(loc, receiver, name, args);
         }
-        let Type::Class(class) = receiver.ty.clone() else {
+        let Type::Class(mut class) = receiver.ty.clone() else {
             bail!(
                 "{loc}: error CSXX2017: '{}' has no instance method '{name}'",
                 receiver.ty
@@ -861,6 +949,17 @@ impl Checker<'_> {
         };
         if self.contracts.is_com_type(&class) {
             return self.invoke_com(loc, receiver, &class, name, args, explicit);
+        }
+        let mut receiver = receiver;
+        if self.contracts.is_interface(&class)
+            && !self.symbols.contains_key(&(class.as_str(), name))
+            && let Some(bases) = self.contracts.bases.get(&class)
+            && let Some(super_iface) = bases
+                .iter()
+                .find(|b| self.symbols.contains_key(&(b.as_str(), name)))
+        {
+            class = super_iface.clone();
+            receiver = self.convert(loc, receiver, Type::Class(class.clone()))?;
         }
         let (index, method, mut args, prefix) = self.resolve_generic_call_ordered(
             loc,

@@ -299,13 +299,41 @@ earlier duplicates. The writer counts each object and array toward the same
 64-level limit as the reader. A cyclic graph or excessive nesting raises
 `JsonException`. The format does not preserve shared object identity.
 
-`Deserialize<T>` reports `CSXX2023` for ordinary classes and structs,
+`Deserialize<T>` reports `CSXX2023` for unregistered ordinary classes and structs,
 multidimensional arrays, and records with unsupported properties such as
 `byte`, `uint`, `ulong` or `float`. This check includes nested properties and
 public computed getters. A single unsupported property excludes the entire
 containing record and its array from automatic binding. Use
-`JsonElement` and construct the target type explicitly for those shapes.
-The preview has no property naming policies or attribute-based customization.
+`JsonElement` and construct the target type explicitly for those shapes, or register supported value `struct`s explicitly on a `JsonSerializerContext` (below).
+
+## Source-generated `JsonSerializerContext` and `<SourceGenerator>` modules
+
+Starting in `0.37`, CSharpX supports .NET Native AOT-compatible `System.Text.Json.Serialization.JsonSerializerContext` declarations alongside user-defined `<SourceGenerator>` plugins:
+
+```csharp
+using System;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+var metric = new MetricPoint { Timestamp = 1700000000L, Value = 42.5 };
+string wire = JsonSerializer.Serialize(metric, AppJsonContext.Default.MetricPoint);
+var roundTrip = JsonSerializer.Deserialize(wire, AppJsonContext.Default.MetricPoint);
+Console.WriteLine(roundTrip.Value);
+
+public struct MetricPoint
+{
+    public long Timestamp;
+    public double Value;
+}
+
+[JsonSerializable(typeof(MetricPoint))]
+public partial class AppJsonContext : JsonSerializerContext
+{
+}
+```
+
+- **`[JsonSerializable(typeof(T))]`**: Generates strongly typed `JsonTypeInfo<T>` properties on `ContextName.Default` with zero reflection, enabling AOT JSON serialization and deserialization for both positional `record`s and explicitly registered value `struct`s.
+- **Deterministic `<SourceGenerator>` items**: Add `<SourceGenerator Include="Gen.csxx" />` (or a precompiled `wasm32-wasip1` `.wasm` generator) to `.csxxproj`. During compilation, `csxx` passes project AST and declaration metadata as JSON on standard input, caches generated `.g.csxx` outputs by SHA-256 digest under `obj/generated/`, and compiles them alongside project sources without requiring a .NET SDK or CLR.
 
 ## Validation and limits
 

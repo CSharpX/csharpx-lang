@@ -1,20 +1,21 @@
-# Scalar spans and binary views
+# Spans, `ref struct`, and binary views
 
 Use `System.Span<T>` for writing and `System.ReadOnlySpan<T>` for reading.
-Both describe a range in an array or bounded stack buffer. A slice shares
+Both describe a contiguous range in a managed array, `NativeBuffer<T>`, `NativeArena`, `MemoryMappedFile`, `[InlineArray(N)]` struct, or bounded `stackalloc` buffer. A slice shares
 the original storage. A read-only view observes writes through other aliases.
 
-| Element types | Bytes per element |
+| Element types | Layout |
 | --- | --- |
-| `byte`, `bool` | 1 |
-| `int`, `uint`, `float` | 4 |
-| `long`, `ulong`, `double` | 8 |
+| `byte`, `sbyte`, `bool` | 1 byte per element |
+| `char`, `short`, `ushort` | 2 bytes per element |
+| `int`, `uint`, `float` | 4 bytes per element |
+| `long`, `ulong`, `double`, `IntPtr`, `UIntPtr` | 8 bytes per element (4 bytes for pointer-sized integers on `wasm32`/`thumbv7em`) |
+| `decimal` and arbitrary value `struct`s (`where T : struct`) | Target ABI stride of `T` |
 
 Lengths, indices, slice offsets and copy counts use **elements** throughout.
 A writable view of four doubles has length 4 and occupies 32 payload bytes.
 Conversions preserve the element type. Even equally wide `int` and `uint`
-views cannot alias via a cast. Enums, references and user-defined structs
-are outside this scalar subset.
+views cannot alias via a cast. Starting in `0.37`, `Span<T>` and `ReadOnlySpan<T>` support arbitrary `struct` and `enum` element types in addition to all built-in scalars, while rejecting reference elements and nested `ref struct` elements.
 
 ```csharp
 using System;
@@ -216,12 +217,13 @@ static Span<byte> Invalid()
 }
 ```
 
-No user method may return a view, even one backed by an array. Pass a
-destination into the method or return the array. Fields, arrays of views,
-boxing, captures, generic type arguments, `ref` or `out` access to views
-or their elements, and [native imports](native-abi.md) of views are
-unsupported. Many lifetime checks report `CSXX2028`. Existing conversion,
-pointer, syntax or interop diagnostics can also apply.
+### Returning spans, `scoped` parameters, and user-defined `ref struct` types
+
+Starting in `0.37`, CSharpX implements Roslyn's two-level `ref-safe-to-escape` rules and user-defined `ref struct` declarations — with **zero foreign lifetime sigils**:
+
+- **Span-returning methods**: Methods may return `Span<T>`, `ReadOnlySpan<T>`, or a user-defined `ref struct` whenever the returned view derives from caller-owned storage (such as an array parameter, `NativeArena` parameter, or an unscoped `Span<T>` / `ref struct` parameter). Returning a view derived from a local `stackalloc` buffer or a parameter marked `scoped` is rejected at compile time with `CSXX2028`.
+- **The `scoped` modifier**: Annotating a parameter (`scoped ReadOnlySpan<byte> scratch` or `scoped PacketCursor cursor`) promises the caller that the view will not escape via the return value or into an outer variable, allowing callers to pass `stackalloc`-backed temporaries safely.
+- **User-defined `ref struct` views**: Declare zero-allocation parsers, cursors, and readers such as `public ref struct PacketReader { public ReadOnlySpan<byte> Buffer; public int Offset; }` containing `Span<T>` / `ReadOnlySpan<T>` fields and methods. The compiler forbids placing any `ref struct` in a class field, array, boxed interface, closure capture, generic type argument, or across an `await` suspension (`CSXX2028`).
 
 ### Before an await
 

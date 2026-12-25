@@ -49,11 +49,73 @@ impl Expansion {
         }
     }
 
+    pub(crate) fn option_inner(&self, ty: &Type) -> Option<Type> {
+        if let Type::Struct(s) = ty {
+            self.arguments(s, crate::stdlib::OPTION)
+                .map(|args| args[0].clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn result_args(&self, ty: &Type) -> Option<(Type, Type)> {
+        if let Type::Struct(s) = ty {
+            self.arguments(s, crate::stdlib::RESULT)
+                .map(|args| (args[0].clone(), args[1].clone()))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn span_element(&self, ty: &Type) -> Option<Type> {
+        if !ty.span_view() {
+            return None;
+        }
+        match ty {
+            Type::Generic(_, args) => args.first().cloned(),
+            Type::Struct(s) => self
+                .closed_args(s)
+                .first()
+                .cloned()
+                .or_else(|| ty.view_element()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn writable_span(&self, loc: &Loc, item: &Type) -> Result<Type> {
         let Some(&id) = self.type_templates.get(crate::stdlib::SPAN) else {
             bail!("{loc}: error CSXX2028: missing System.Span<T> layout")
         };
         let key = (id, vec![item.clone()]);
+        if let Some(name) = self.method_name(&key) {
+            return Ok(Type::Struct(name.into()));
+        }
+        Err(Required(vec![(loc.clone(), id, key.1)]).into())
+    }
+
+    pub(crate) fn readonly_span(&self, loc: &Loc, item: &Type) -> Result<Type> {
+        let Some(&id) = self.type_templates.get(crate::stdlib::READONLY_SPAN) else {
+            bail!("{loc}: error CSXX2028: missing System.ReadOnlySpan<T> layout")
+        };
+        let key = (id, vec![item.clone()]);
+        if let Some(name) = self.method_name(&key) {
+            return Ok(Type::Struct(name.into()));
+        }
+        Err(Required(vec![(loc.clone(), id, key.1)]).into())
+    }
+
+    pub(crate) fn simd_vector(&self, loc: &Loc, is_256: bool, lane: &Type) -> Result<Type> {
+        let base = if is_256 {
+            crate::stdlib::VECTOR256
+        } else {
+            crate::stdlib::VECTOR128
+        };
+        let Some(&id) = self.type_templates.get(base) else {
+            bail!(
+                "{loc}: error CSXX2014: missing '{base}<T>' template (import System.Runtime.Intrinsics)"
+            )
+        };
+        let key = (id, vec![lane.clone()]);
         if let Some(name) = self.method_name(&key) {
             return Ok(Type::Struct(name.into()));
         }
@@ -282,7 +344,18 @@ impl Inference<'_> {
                     crate::stdlib::SPAN | crate::stdlib::READONLY_SPAN
                 ) =>
             {
-                if let Some(element) = formal.infer_view_element(actual, direction == Out) {
+                let element = if direction == Out
+                    && let Type::Array(item) = actual
+                {
+                    Some(*item.clone())
+                } else if formal.writable_view() == actual.writable_view()
+                    || (direction == Out && !formal.writable_view())
+                {
+                    self.expansion.span_element(actual)
+                } else {
+                    None
+                };
+                if let Some(element) = element {
                     self.collect(&params[0], &element, Invariant);
                 }
             }

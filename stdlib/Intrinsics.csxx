@@ -1,0 +1,82 @@
+namespace System.Runtime.CompilerServices
+{
+    public readonly struct InlineArrayAttribute
+    {
+        public readonly int Length;
+        public InlineArrayAttribute(int length)
+        {
+            this.Length = length;
+        }
+    }
+}
+
+namespace System.Runtime.InteropServices
+{
+    public readonly struct FieldOffsetAttribute
+    {
+        public readonly int Value;
+        public FieldOffsetAttribute(int offset)
+        {
+            this.Value = offset;
+        }
+    }
+
+    public readonly struct LinkerSectionAttribute
+    {
+        public readonly string Name;
+        public LinkerSectionAttribute(string name)
+        {
+            this.Name = name;
+        }
+    }
+
+    public readonly struct PanicHandlerAttribute
+    {
+    }
+}
+
+namespace System.Threading
+{
+    public static class Volatile
+    {
+    }
+}
+
+namespace System.Runtime.Intrinsics
+{
+    public readonly struct Vector128<T>
+    {
+        private readonly T lane0;
+    }
+
+    public readonly struct Vector256<T>
+    {
+        private readonly T lane0;
+    }
+
+    public static class Vector128
+    {
+    }
+
+    public static class Vector256
+    {
+    }
+}
+
+namespace System.Runtime.Intrinsics.X86
+{
+    public static class Sse2
+    {
+    }
+
+    public static class Avx2
+    {
+    }
+}
+
+namespace System.Runtime.Intrinsics.Arm
+{
+    public static class AdvSimd
+    {
+    }
+}

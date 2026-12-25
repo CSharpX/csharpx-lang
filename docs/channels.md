@@ -48,10 +48,8 @@ requires an explicit element type. Each channel has read-only `Reader` and
 `ChannelWriter<T>` to a static async method or capture it in `Task.Run`.
 Workers share the same channel. Each heap traces its own endpoint wrappers.
 
-Elements can be `byte`, `bool`, `int`, `long`, `float`, `double`, an enum
-or a string, including null strings. Unsupported payloads produce
-`CSXX2027`. Scalar bits and copied strings can outlive their originating
-heap. Passing an object graph or a mutable array between workers through
+Elements can be scalar primitives (`bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`, `IntPtr`, `UIntPtr`), enums, nullable `T?`, strings (including null strings), `Option<T>` / `Result<T, TError>` over sendable types, `ImmutableArray<T>`, `[MustDispose]` linear handles transferred via `.Move()` (`NativeBuffer<T>`, `NativeArena`), immutable `readonly struct` values, and deep-immutable `record` graphs. Unsupported mutable heap payloads produce
+`CSXX2027`. Passing an arbitrary mutable class graph or mutable array between workers through
 a channel is unsupported.
 
 ## Operations

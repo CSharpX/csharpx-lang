@@ -141,6 +141,76 @@ impl Emitter {
                 let right = self.value(format_args!("extractvalue {value_type} {b}, 0"));
                 self.value(format_args!("icmp eq i64 {left}, {right}"))
             }
+            Type::Struct(name) if crate::stdlib::is_simd_vector(name) => {
+                let (_, lane_ty, lanes) = crate::sema::simd::parse_simd_vector(t).unwrap();
+                let mut result = "true".to_owned();
+                for i in 0..lanes {
+                    let left = self.value(format_args!("extractelement {value_type} {a}, i32 {i}"));
+                    let right =
+                        self.value(format_args!("extractelement {value_type} {b}, i32 {i}"));
+                    let equal = self.equals(&lane_ty, &left, &right);
+                    result = self.value(format_args!("and i1 {result}, {equal}"));
+                }
+                result
+            }
+            Type::Struct(name) if self.custom_layouts.contains_key(name) => {
+                let info = self.custom_layouts[name].clone();
+                let slot_a = self.entry_alloca(&value_type, info.align);
+                let slot_b = self.entry_alloca(&value_type, info.align);
+                self.line(format_args!(
+                    "store {value_type} {a}, ptr {slot_a}, align {}",
+                    info.align
+                ));
+                self.line(format_args!(
+                    "store {value_type} {b}, ptr {slot_b}, align {}",
+                    info.align
+                ));
+                if let Some(count) = self.structs_map.get(name).and_then(|s| s.inline_array) {
+                    let elem = self.field_types[name][0].clone();
+                    let elem_ir = ty(&elem);
+                    let mut result = "true".to_owned();
+                    for i in 0..count {
+                        let pa = self.value(format_args!(
+                            "getelementptr {elem_ir}, ptr {slot_a}, i32 {i}"
+                        ));
+                        let pb = self.value(format_args!(
+                            "getelementptr {elem_ir}, ptr {slot_b}, i32 {i}"
+                        ));
+                        let la = self.value(format_args!(
+                            "load {elem_ir}, ptr {pa}, align {}",
+                            info.align
+                        ));
+                        let rb = self.value(format_args!(
+                            "load {elem_ir}, ptr {pb}, align {}",
+                            info.align
+                        ));
+                        let eq = self.equals(&elem, &la, &rb);
+                        result = self.value(format_args!("and i1 {result}, {eq}"));
+                    }
+                    return result;
+                }
+                let mut result = "true".to_owned();
+                for (index, field) in self.field_types[name].clone().iter().enumerate() {
+                    let off = info.field_offsets[index];
+                    let al = info.field_aligns[index];
+                    let pa = if off == 0 {
+                        slot_a.clone()
+                    } else {
+                        self.value(format_args!("getelementptr i8, ptr {slot_a}, i64 {off}"))
+                    };
+                    let pb = if off == 0 {
+                        slot_b.clone()
+                    } else {
+                        self.value(format_args!("getelementptr i8, ptr {slot_b}, i64 {off}"))
+                    };
+                    let f_ir = ty(field);
+                    let left = self.value(format_args!("load {f_ir}, ptr {pa}, align {al}"));
+                    let right = self.value(format_args!("load {f_ir}, ptr {pb}, align {al}"));
+                    let equal = self.equals(field, &left, &right);
+                    result = self.value(format_args!("and i1 {result}, {equal}"));
+                }
+                result
+            }
             Type::Struct(name) => {
                 let mut result = "true".to_owned();
                 for (index, field) in self.field_types[name].clone().iter().enumerate() {
@@ -286,6 +356,59 @@ impl Emitter {
             {
                 let ticks = self.value(format_args!("extractvalue {} {v}, 0", ty(t)));
                 self.fold_word(&ticks)
+            }
+            Type::Struct(name) if crate::stdlib::is_simd_vector(name) => {
+                let (_, lane_ty, lanes) = crate::sema::simd::parse_simd_vector(t).unwrap();
+                let vt = ty(t);
+                let mut hash = "2166136261".to_owned();
+                for i in 0..lanes {
+                    let value = self.value(format_args!("extractelement {vt} {v}, i32 {i}"));
+                    let code = self.hash_code(&lane_ty, &value, true);
+                    let mixed = self.value(format_args!("xor i32 {hash}, {code}"));
+                    hash = self.value(format_args!("mul i32 {mixed}, 16777619"));
+                }
+                hash
+            }
+            Type::Struct(name) if self.custom_layouts.contains_key(name) => {
+                let vt = ty(t);
+                let info = self.custom_layouts[name].clone();
+                let slot = self.entry_alloca(&vt, info.align);
+                self.line(format_args!(
+                    "store {vt} {v}, ptr {slot}, align {}",
+                    info.align
+                ));
+                let mut hash = "2166136261".to_owned();
+                if let Some(count) = self.structs_map.get(name).and_then(|s| s.inline_array) {
+                    let elem = self.field_types[name][0].clone();
+                    let elem_ir = ty(&elem);
+                    for i in 0..count {
+                        let p = self
+                            .value(format_args!("getelementptr {elem_ir}, ptr {slot}, i32 {i}"));
+                        let value = self.value(format_args!(
+                            "load {elem_ir}, ptr {p}, align {}",
+                            info.align
+                        ));
+                        let code = self.hash_code(&elem, &value, true);
+                        let mixed = self.value(format_args!("xor i32 {hash}, {code}"));
+                        hash = self.value(format_args!("mul i32 {mixed}, 16777619"));
+                    }
+                    return hash;
+                }
+                for (index, field) in self.field_types[name].clone().iter().enumerate() {
+                    let off = info.field_offsets[index];
+                    let al = info.field_aligns[index];
+                    let p = if off == 0 {
+                        slot.clone()
+                    } else {
+                        self.value(format_args!("getelementptr i8, ptr {slot}, i64 {off}"))
+                    };
+                    let f_ir = ty(field);
+                    let value = self.value(format_args!("load {f_ir}, ptr {p}, align {al}"));
+                    let code = self.hash_code(field, &value, true);
+                    let mixed = self.value(format_args!("xor i32 {hash}, {code}"));
+                    hash = self.value(format_args!("mul i32 {mixed}, 16777619"));
+                }
+                hash
             }
             Type::Struct(name) => {
                 let mut hash = "2166136261".to_owned();

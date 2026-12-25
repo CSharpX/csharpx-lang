@@ -133,7 +133,6 @@ impl<'a> Reader<'a> {
                 "only non-generic positional record classes and record structs ending with ';' are supported"
             }
             "lock_statement" => "lock is unsupported. Workers cannot share mutable managed objects",
-            "yield_statement" => "iterator methods are unsupported. Return an array or list",
             "local_declaration_statement"
                 if self.text(node).starts_with("using")
                     || self.text(node).starts_with("await using") =>
@@ -149,9 +148,6 @@ impl<'a> Reader<'a> {
                 "tuples are unsupported. Use a struct with named fields"
             }
             "query_expression" => "expected a from clause followed by where, orderby or select",
-            "for_each_statement" | "foreach_statement" if self.text(node).starts_with("await") => {
-                "await foreach is unsupported. Enumerate a completed array, list or dictionary"
-            }
             kind => {
                 return anyhow!(
                     "{}: error CSXX1002: unsupported C# syntax '{}'",
@@ -392,10 +388,20 @@ impl<'a> Reader<'a> {
                 return Err(self.unsupported(*item));
             }
         }
-        let ty = if ty_node.kind() == "pointer_type" {
-            Some(self.ty_or_ptr(*ty_node, false)?)
+        let (is_scoped, ty_node) = if ty_node.kind() == "scoped_type" {
+            (
+                true,
+                named(*ty_node)
+                    .last()
+                    .ok_or_else(|| self.unsupported(*ty_node))?,
+            )
         } else {
-            self.local_type(*ty_node)?
+            (false, *ty_node)
+        };
+        let ty = if ty_node.kind() == "pointer_type" {
+            Some(self.ty_or_ptr(ty_node, false)?)
+        } else {
+            self.local_type(ty_node)?
         };
         if ty.is_none() && vars.len() > 1 {
             bail!(
@@ -404,9 +410,17 @@ impl<'a> Reader<'a> {
             );
         }
         for var in vars {
+            let decl = self.local_declarator(ty.clone(), var)?;
             output.push(Stmt {
                 loc: self.loc(var),
-                kind: self.local_declarator(ty.clone(), var)?,
+                kind: if is_scoped {
+                    StmtKind::Scoped(Box::new(Stmt {
+                        loc: self.loc(var),
+                        kind: decl,
+                    }))
+                } else {
+                    decl
+                },
             });
         }
         Ok(())
@@ -461,12 +475,28 @@ impl<'a> Reader<'a> {
                 self.loc(node)
             );
         };
-        let ty = if ty.kind() == "pointer_type" {
-            Some(self.ty_or_ptr(*ty, false)?)
+        let (is_scoped, ty_node) = if ty.kind() == "scoped_type" {
+            (
+                true,
+                named(*ty).last().ok_or_else(|| self.unsupported(*ty))?,
+            )
         } else {
-            self.local_type(*ty)?
+            (false, *ty)
         };
-        self.local_declarator(ty, *var)
+        let ty = if ty_node.kind() == "pointer_type" {
+            Some(self.ty_or_ptr(ty_node, false)?)
+        } else {
+            self.local_type(ty_node)?
+        };
+        let decl = self.local_declarator(ty, *var)?;
+        if is_scoped {
+            Ok(StmtKind::Scoped(Box::new(Stmt {
+                loc: self.loc(node),
+                kind: decl,
+            })))
+        } else {
+            Ok(decl)
+        }
     }
 
     fn local_declarator(&self, ty: Option<Type>, var: Node) -> Result<StmtKind> {
@@ -565,6 +595,16 @@ impl<'a> Reader<'a> {
                         S::Block(out)
                     }
                 }
+                [mod_node, decl, _]
+                    if (mod_node.kind() == "modifier" || mod_node.kind() == "scoped")
+                        && self.text(*mod_node) == "scoped"
+                        && decl.kind() == "variable_declaration" =>
+                {
+                    S::Scoped(Box::new(Stmt {
+                        loc: self.loc(*decl),
+                        kind: self.local(*decl)?,
+                    }))
+                }
                 [kw, decl, _] if kw.kind() == "using" => self.using_local(*decl, Disposal::Sync)?,
                 [wait, kw, decl, _] if wait.kind() == "await" && kw.kind() == "using" => {
                     self.using_local(*decl, Disposal::Async)?
@@ -591,7 +631,46 @@ impl<'a> Reader<'a> {
                 self.expr(self.field(node, "condition")?)?,
                 self.embedded(self.field(node, "body")?)?,
             ),
+            "yield_statement" => match parts(node).as_slice() {
+                [y, kw, value, semi]
+                    if y.kind() == "yield" && kw.kind() == "return" && semi.kind() == ";" =>
+                {
+                    S::YieldReturn(self.expr(*value)?)
+                }
+                [y, kw, semi]
+                    if y.kind() == "yield" && kw.kind() == "break" && semi.kind() == ";" =>
+                {
+                    S::YieldBreak
+                }
+                _ => return Err(self.unsupported(node)),
+            },
             "foreach_statement" => match parts(node).as_slice() {
+                [wait, kw, _, ty, pattern, _, source, _, body]
+                    if wait.kind() == "await"
+                        && kw.kind() == "foreach"
+                        && ty.kind() == "implicit_type"
+                        && pattern.kind() == "tuple_pattern" =>
+                {
+                    self.await_foreach_unpack(node, *pattern, *source, *body)?
+                }
+                [wait, kw, _, pattern, _, source, _, body]
+                    if wait.kind() == "await"
+                        && kw.kind() == "foreach"
+                        && pattern.kind() == "tuple_expression" =>
+                {
+                    self.await_foreach_unpack(node, *pattern, *source, *body)?
+                }
+                [wait, kw, _, ty, name, _, source, _, body]
+                    if wait.kind() == "await" && kw.kind() == "foreach" =>
+                {
+                    self.await_foreach_stmt(
+                        node,
+                        self.local_type(*ty)?,
+                        self.local_name(*name)?,
+                        self.expr(*source)?,
+                        *self.embedded(*body)?,
+                    )?
+                }
                 [kw, _, ty, pattern, _, source, _, body]
                     if kw.kind() == "foreach"
                         && ty.kind() == "implicit_type"
@@ -1847,7 +1926,6 @@ mod tests {
             "a[1,] = 0;",
             "a[i,j,k] = 0;",
             "foreach (ref int v in a) v++;",
-            "await foreach (var v in a) F(v);",
             "struct S { protected int X; }",
             "struct S { public required int X; }",
             "static struct S {}",
@@ -1886,7 +1964,6 @@ mod tests {
                 "class C { void Run() { int Sum() => 1; } }",
                 "local functions",
             ),
-            ("await foreach (var n in xs) {}", "await foreach"),
         ] {
             let error = read(source).unwrap_err().to_string();
             assert!(
@@ -1894,6 +1971,8 @@ mod tests {
                 "{source}: {error}"
             );
         }
+        read("await foreach (var n in xs) {}").unwrap();
+        read("class C { System.Collections.Generic.IEnumerable<int> Seq() { yield return 1; yield break; } }").unwrap();
         read("int Sum() => 1;").unwrap();
     }
 

@@ -179,11 +179,11 @@ transfers do not provide an atomic snapshot of concurrent modifications.
 
 ## Using resources
 
-A synchronous `using` declaration disposes one reference implementing
-`System.IDisposable` at the end of its enclosing block. A parenthesized
+A synchronous `using` declaration disposes a reference or value `struct` implementing
+`System.IDisposable` (such as `FileStream`, `MemoryStream`, `NativeBuffer<T>`, `NativeArena`, or user-defined `[MustDispose]` structs) at the end of its enclosing block without boxing. A parenthesized
 statement limits the lifetime to its body. An expression resource is
 evaluated once. Declarations require an initializer and the resource binding
-is read-only. Null resources are skipped.
+is read-only. Null reference resources are skipped.
 
 ```csharp
 using System;
@@ -204,4 +204,4 @@ and `continue`. A pending `await` retains live resources. Explicit disposal
 reports close errors. The collector releases unreachable file handles as a
 fallback without propagating those errors. Use a separate declaration per
 resource. For asynchronous cleanup use [`await using`](async-disposal.md).
-Disposable value types and pattern-only disposal are outside the current subset.
+Pattern-only disposal without `IDisposable` remains outside the current subset (except `ref struct` types declaring a `Dispose()` method).

@@ -38,6 +38,7 @@ fn implicit_ctor(class: &Class) -> Method {
             loc: class.loc.clone(),
             kind: S::Empty,
         },
+        ..Default::default()
     }
 }
 
@@ -113,6 +114,7 @@ impl Contracts {
             }
             if c.interface {
                 contracts.implementors.insert(c.name.clone(), vec![]);
+                contracts.struct_implementors.insert(c.name.clone(), vec![]);
             } else if c.abstract_class {
                 contracts.abstracts.insert(c.name.clone());
             } else if !c.static_class && c.com_import.is_none() {
@@ -145,7 +147,12 @@ impl Contracts {
                     seen.insert(name),
                     "{loc}: error CSXX2018: duplicate base type '{name}'"
                 );
-                if !parent.interface {
+                if c.interface {
+                    ensure!(
+                        parent.interface,
+                        "{loc}: error CSXX2018: an interface cannot inherit from non-interface '{name}'"
+                    );
+                } else if !parent.interface {
                     ensure!(
                         index == 0
                             && !parent.sealed
@@ -180,7 +187,23 @@ impl Contracts {
                     let Type::Class(name) = ty else {
                         unreachable!()
                     };
-                    bases.insert(name.clone());
+                    let mut queue = vec![name.as_str()];
+                    while let Some(iface) = queue.pop() {
+                        if bases.insert(iface.to_owned())
+                            && let Some(iface_decl) = classes.get(iface)
+                        {
+                            ensure!(
+                                bases.len() <= 128 && iface != class.name,
+                                "{}: error CSXX2020: cyclic or excessively deep interface inheritance at '{iface}'",
+                                class.loc
+                            );
+                            for (_, super_ty) in &iface_decl.interfaces {
+                                if let Type::Class(super_name) = super_ty {
+                                    queue.push(super_name.as_str());
+                                }
+                            }
+                        }
+                    }
                 }
                 let instance_fields = current
                     .fields
@@ -205,14 +228,65 @@ impl Contracts {
                     .witness_interfaces
                     .insert(class.name.clone(), interfaces);
             }
-            for name in &bases {
-                if let Some(implementations) = contracts.implementors.get_mut(name) {
-                    implementations.push((class.loc.clone(), class.name.clone()));
+            if !class.interface {
+                for name in &bases {
+                    if let Some(implementations) = contracts.implementors.get_mut(name) {
+                        implementations.push((class.loc.clone(), class.name.clone()));
+                    }
                 }
             }
             contracts.bases.insert(class.name.clone(), bases);
             contracts.field_owners.insert(class.name.clone(), owners);
             layouts.insert(class.name.clone(), fields);
+        }
+        for s in files.iter().flat_map(|f| &f.structs) {
+            if s.interfaces.is_empty() {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            let mut ifaces = HashSet::new();
+            for (loc, ty) in &s.interfaces {
+                let Type::Class(name) = ty else {
+                    bail!("{loc}: error CSXX2018: expected an interface, found '{ty}'");
+                };
+                let Some(parent) = classes.get(name.as_str()) else {
+                    bail!("{loc}: error CSXX2018: unknown interface '{name}'");
+                };
+                ensure!(
+                    parent.interface,
+                    "{loc}: error CSXX2018: struct '{}' cannot inherit from class '{name}'",
+                    s.name
+                );
+                ensure!(
+                    parent.com_import.is_none(),
+                    "{loc}: error CSXX2032: struct '{}' cannot implement [ComImport] interface '{name}'",
+                    s.name
+                );
+                ensure!(
+                    seen.insert(name),
+                    "{loc}: error CSXX2018: duplicate interface '{name}'"
+                );
+                ifaces.insert(name.clone());
+            }
+            if s.name.starts_with('<') {
+                let mut sorted: Vec<_> = ifaces.iter().cloned().collect();
+                sorted.sort();
+                contracts.witness_interfaces.insert(s.name.clone(), sorted);
+            } else {
+                for iname in &ifaces {
+                    if let Some(list) = contracts.struct_implementors.get_mut(iname) {
+                        list.push((s.loc.clone(), s.name.clone()));
+                    }
+                }
+            }
+            contracts
+                .struct_interfaces
+                .insert(s.name.clone(), ifaces.clone());
+            contracts
+                .bases
+                .entry(ast::struct_members(&s.name))
+                .or_default()
+                .extend(ifaces);
         }
         for class in files.iter_mut().flat_map(|f| &mut f.classes) {
             let own_statics: Vec<_> = class
@@ -278,7 +352,17 @@ impl Contracts {
         &mut self,
         definitions: &[Definition],
         symbols: &Symbols,
+        statics: &objects::StaticTable,
+        consts: &consts::ConstTable,
+        const_entries: &[consts::ConstEntry],
     ) -> Result<Vec<Function>> {
+        self.validate_struct_and_static_interfaces(
+            definitions,
+            symbols,
+            statics,
+            consts,
+            const_entries,
+        )?;
         let mut wrappers = vec![];
         for (id, def) in definitions.iter().enumerate() {
             let m = &def.method;
@@ -345,13 +429,161 @@ impl Contracts {
                         def.class,
                         m.name
                     );
-                    targets.push((concrete.as_str(), target));
+                    targets.push((concrete.as_str(), target, method.is_async));
                 }
             }
             self.virtuals.insert(id, definitions.len() + wrappers.len());
             wrappers.push(interfaces::dispatch(&def.class, m, targets));
         }
         Ok(wrappers)
+    }
+
+    fn has_static_member_impl(
+        &self,
+        owner: &str,
+        im: &Method,
+        symbols: &Symbols,
+        statics: &objects::StaticTable,
+        consts: &consts::ConstTable,
+        const_entries: &[consts::ConstEntry],
+    ) -> bool {
+        for cand in self.chain(owner) {
+            if let Some(group) = symbols.get(&(cand, im.name.as_str()))
+                && group.iter().any(|(_, m)| {
+                    !m.instance
+                        && m.access == Access::Public
+                        && m.ret == im.ret
+                        && same_params(im, m)
+                })
+            {
+                return true;
+            }
+            if let Some(prop) = im.computed_property() {
+                if statics.get(cand).is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .any(|e| e.name == prop && e.access == Access::Public && e.ty == im.ret)
+                }) {
+                    return true;
+                }
+                if consts.get(cand).is_some_and(|ids| {
+                    ids.iter().any(|&cid| {
+                        let ce = &const_entries[cid];
+                        ce.name == prop && ce.access == Access::Public && ce.ty == im.ret
+                    })
+                }) {
+                    return true;
+                }
+            }
+            if let Some(prop) = im.computed_setter()
+                && im.params.len() == 1
+                && statics.get(cand).is_some_and(|entries| {
+                    entries.iter().any(|e| {
+                        e.name == prop
+                            && e.access == Access::Public
+                            && !e.readonly
+                            && e.ty == im.params[0].1
+                    })
+                })
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn validate_struct_and_static_interfaces(
+        &self,
+        definitions: &[Definition],
+        symbols: &Symbols,
+        statics: &objects::StaticTable,
+        consts: &consts::ConstTable,
+        const_entries: &[consts::ConstEntry],
+    ) -> Result<()> {
+        let mut iface_methods: HashMap<&str, Vec<&Method>> = HashMap::new();
+        for def in definitions {
+            if self.is_interface(&def.class) {
+                iface_methods
+                    .entry(def.class.as_str())
+                    .or_default()
+                    .push(&def.method);
+            }
+        }
+        for (interface, struct_list) in &self.struct_implementors {
+            let Some(methods) = iface_methods.get(interface.as_str()) else {
+                continue;
+            };
+            for (loc, s_name) in struct_list {
+                let table = ast::struct_members(s_name);
+                let self_ty = Type::Struct(s_name.clone());
+                for &im in methods {
+                    if im.instance {
+                        let implemented = symbols
+                            .get(&(table.as_str(), im.name.as_str()))
+                            .is_some_and(|group| {
+                                group.iter().any(|(_, m)| {
+                                    m.instance
+                                        && m.access == Access::Public
+                                        && m.ret == im.ret
+                                        && same_params(im, m)
+                                })
+                            })
+                            || (im.name == "Equals"
+                                && im.ret == Bool
+                                && matches!(im.params.as_slice(), [(_, ty, _)] if *ty == self_ty))
+                            || (im.name == "GetHashCode" && im.ret == Int && im.params.is_empty())
+                            || (im.name == "ToString"
+                                && im.ret == Type::String
+                                && im.params.is_empty());
+                        ensure!(
+                            implemented,
+                            "{loc}: error CSXX2018: '{s_name}' does not implement '{}'",
+                            overloads::signature(interface, im)
+                        );
+                    } else if im.dispatch == Dispatch::Abstract {
+                        ensure!(
+                            self.has_static_member_impl(
+                                &table,
+                                im,
+                                symbols,
+                                statics,
+                                consts,
+                                const_entries
+                            ),
+                            "{loc}: error CSXX2018: '{s_name}' does not implement static abstract member '{}'",
+                            overloads::signature(interface, im)
+                        );
+                    }
+                }
+            }
+        }
+        for (interface, class_list) in &self.implementors {
+            let Some(methods) = iface_methods.get(interface.as_str()) else {
+                continue;
+            };
+            for (loc, c_name) in class_list {
+                if c_name.starts_with('<') || self.abstracts.contains(c_name) {
+                    continue;
+                }
+                for &im in methods {
+                    if !im.instance && im.dispatch == Dispatch::Abstract {
+                        ensure!(
+                            self.has_static_member_impl(
+                                c_name,
+                                im,
+                                symbols,
+                                statics,
+                                consts,
+                                const_entries
+                            ),
+                            "{loc}: error CSXX2018: '{c_name}' does not implement static abstract member '{}'",
+                            overloads::signature(interface, im)
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 

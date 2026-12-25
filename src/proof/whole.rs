@@ -123,6 +123,10 @@ fn expr(x: &Expr, strict: bool) -> Result<String> {
             format!("(.un (.convert {word}) {check} {})", sub(&args[0])?)
         }
         E::Binary(op, a, b) => binary(op, sub(a)?, sub(b)?, strict)?,
+        E::Choice(c, a, Some(b)) if matches!(b.kind, E::Builtin(Builtin::UnreachableValue, _)) => {
+            let _ = sub(c)?;
+            sub(a)?
+        }
         E::Choice(c, a, Some(b)) => format!("(.choose {} {} {})", sub(c)?, sub(a)?, sub(b)?),
         E::Call(id, args) => {
             let args = args.iter().map(sub).collect::<Result<Vec<_>>>()?;

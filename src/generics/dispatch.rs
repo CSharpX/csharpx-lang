@@ -78,6 +78,12 @@ impl Expansion {
             .flat_map(|f| &f.classes)
             .map(|c| (c.name.as_str(), c))
             .collect();
+        let struct_interfaces: HashMap<_, _> = files
+            .iter()
+            .flat_map(|f| &f.structs)
+            .filter(|s| !s.interfaces.is_empty())
+            .map(|s| (s.name.as_str(), s.interfaces.as_slice()))
+            .collect();
         let mut links = vec![];
         for class in files
             .iter()
@@ -86,6 +92,18 @@ impl Expansion {
         {
             let mut chain = vec![class];
             let mut interfaces = vec![];
+            if let Some(owner) = crate::ast::struct_owner(&class.name)
+                && let Some(&ifaces) = struct_interfaces.get(owner.as_str())
+            {
+                for (_, t) in ifaces {
+                    if let Type::Class(name) = t
+                        && let Some(&base) = classes.get(name.as_str())
+                        && base.interface
+                    {
+                        interfaces.push(base);
+                    }
+                }
+            }
             let mut current = class;
             for _ in 0..128 {
                 let mut parent = None;
@@ -117,7 +135,9 @@ impl Expansion {
                 for (name, methods) in &scope.generic {
                     for &method in methods {
                         let ancestor = self.templates[method].method();
-                        if !ancestor.instance || ancestor.access == Access::Private {
+                        if (!ancestor.instance && ancestor.dispatch == Dispatch::Normal)
+                            || ancestor.access == Access::Private
+                        {
                             continue;
                         }
                         let found = chain

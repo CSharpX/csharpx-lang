@@ -45,24 +45,33 @@ fn check_type(
     ty: &Type,
     context: &str,
     contracts: &super::interfaces::Contracts,
+    is_kernel: bool,
 ) -> Result<()> {
+    let profile_label = if is_kernel {
+        "Kernel (--bare-metal)"
+    } else {
+        "Freestanding (--no-gc)"
+    };
     match ty {
+        Type::Decimal if is_kernel => bail!(
+            "{loc}: error CSXX2031: 'decimal' software arithmetic runtime is unavailable in {profile_label} memory profile; use integer or IEEE-754 floating-point types"
+        ),
         Type::Array(_) | Type::Matrix(_) => bail!(
-            "{loc}: error CSXX2031: managed array type '{ty}' in {context} requires the GC runtime and is unavailable in Freestanding (--no-gc) memory profile; use stackalloc Span<T>, NativeBuffer<T>, or NativeMemory"
+            "{loc}: error CSXX2031: managed array type '{ty}' in {context} requires the GC runtime and is unavailable in {profile_label} memory profile; use stackalloc Span<T>, [InlineArray], NativeBuffer<T>, or NativeMemory"
         ),
         Type::Task(_) => bail!(
-            "{loc}: error CSXX2031: async task type '{ty}' in {context} requires the managed task/GC runtime and is unavailable in Freestanding (--no-gc) memory profile"
+            "{loc}: error CSXX2031: async task type '{ty}' in {context} requires the managed task/GC runtime and is unavailable in {profile_label} memory profile"
         ),
-        Type::Class(name) if contracts.is_com_type(name) => Ok(()),
+        Type::Class(name) if !is_kernel && contracts.is_com_type(name) => Ok(()),
         Type::Class(name) => bail!(
-            "{loc}: error CSXX2031: managed reference type '{name}' in {context} requires the GC runtime and is unavailable in Freestanding (--no-gc) memory profile; use struct, readonly struct, or record struct"
+            "{loc}: error CSXX2031: managed reference type '{name}' in {context} requires the GC runtime and is unavailable in {profile_label} memory profile; use struct, readonly struct, or record struct"
         ),
         Type::ByRef(inner, _) | Type::Pointer(inner) | Type::Annotated(inner) => {
-            check_type(loc, inner, context, contracts)
+            check_type(loc, inner, context, contracts, is_kernel)
         }
         Type::Generic(_, args) => {
             for arg in args {
-                check_type(loc, arg, context, contracts)?;
+                check_type(loc, arg, context, contracts, is_kernel)?;
             }
             Ok(())
         }
@@ -74,10 +83,49 @@ fn is_allowed_freestanding_builtin(
     op: &Builtin,
     args: &[Expr],
     contracts: &super::interfaces::Contracts,
+    is_kernel: bool,
 ) -> Option<&'static str> {
     use Builtin::*;
+    if is_kernel {
+        match op {
+            Print { .. } => return Some("Console stdio output (requires OS/libc)"),
+            Timestamp | UtcNowTicks | LocalOffsetMinutes => {
+                return Some("OS clock and timezone APIs (requires OS/libc)");
+            }
+            EnvInfo(_) | EnvExit => return Some("OS Environment APIs (requires OS/libc)"),
+            Math1(_) | Math2(_) | MathRound => {
+                return Some(
+                    "libm transcendental math functions (unavailable in zero-libc Kernel)",
+                );
+            }
+            MarshalAlloc
+            | MarshalFree
+            | MarshalStrToUtf8
+            | MarshalStrToUtf16 { .. }
+            | MarshalFreeCoTaskMem
+            | MarshalFreeBstr
+            | MarshalGetLastError
+            | MarshalSetLastError
+            | MarshalGetSystemError
+            | MarshalSetSystemError => {
+                return Some("OS/libc Marshal heap or errno helpers (use NativeMemory in Kernel)");
+            }
+            ComCreate { .. }
+            | ComQueryInterface { .. }
+            | ComCall(_)
+            | ComRelease { .. }
+            | ComGetIUnknown
+            | ComWrapIUnknown { .. }
+            | ComRawAddRef
+            | ComRawRelease
+            | ComRawQueryInterface
+            | ComRegisterFactory => return Some("COM interop runtime (unavailable in Kernel)"),
+            _ => {}
+        }
+    }
     match op {
         DefaultValue
+        | UnreachableValue
         | DeconstructValue
         | Equal
         | HasFlag
@@ -90,6 +138,11 @@ fn is_allowed_freestanding_builtin(
         | CharOp(_)
         | StringChar
         | StackBytes(_)
+        | InlineArraySpan { .. }
+        | InlineArrayIndex { .. }
+        | VolatileRead
+        | VolatileWrite
+        | Simd(_)
         | ViewCast
         | ViewCopy
         | ViewFill
@@ -132,6 +185,7 @@ fn is_allowed_freestanding_builtin(
         | NativeMemClear
         | NativeMemFill
         | NativeMemCopy
+        | NativeMemSetAllocator
         | NativeBufAlloc
         | NativeBufLength
         | NativeBufIsDisposed
@@ -140,6 +194,15 @@ fn is_allowed_freestanding_builtin(
         | NativeBufPtr
         | NativeBufMove
         | NativeBufDispose
+        | NativeArenaCreate
+        | NativeArenaIsDisposed
+        | NativeArenaBytesUsed
+        | NativeArenaCapacityBytes
+        | NativeArenaAllocSpan
+        | NativeArenaAllocAligned
+        | NativeArenaReset
+        | NativeArenaMove
+        | NativeArenaDispose
         | Interlocked(_)
         | Timestamp
         | UtcNowTicks
@@ -308,7 +371,13 @@ fn is_allowed_freestanding_builtin(
     }
 }
 
-pub(super) fn validate_classes(files: &[File]) -> Result<()> {
+pub(super) fn validate_classes(files: &[File], profile: ast::MemoryProfile) -> Result<()> {
+    let is_kernel = profile == ast::MemoryProfile::Kernel;
+    let profile_label = if is_kernel {
+        "Kernel (--bare-metal)"
+    } else {
+        "Freestanding (--no-gc)"
+    };
     for file in files {
         if is_stdlib_loc(&file.loc) {
             continue;
@@ -317,13 +386,14 @@ pub(super) fn validate_classes(files: &[File]) -> Result<()> {
             if c.name == ast::TOP_LEVEL_CLASS
                 || ast::struct_owner(&c.name).is_some()
                 || c.static_class
-                || c.com_import.is_some()
+                || c.interface
+                || (!is_kernel && c.com_import.is_some())
             {
                 continue;
             }
             if c.name.contains('#') {
                 bail!(
-                    "{}: error CSXX2031: delegates and heap closures require the managed GC runtime and are unavailable in Freestanding (--no-gc) memory profile",
+                    "{}: error CSXX2031: delegates and heap closures require the managed GC runtime and are unavailable in {profile_label} memory profile",
                     c.loc
                 );
             }
@@ -335,7 +405,7 @@ pub(super) fn validate_classes(files: &[File]) -> Result<()> {
                 "class"
             };
             bail!(
-                "{}: error CSXX2031: {kind} '{}' requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile; use struct, readonly struct, record struct, or static class",
+                "{}: error CSXX2031: {kind} '{}' requires the managed GC runtime and is unavailable in {profile_label} memory profile; use struct, readonly struct, record struct, or static class",
                 c.loc,
                 c.name
             );
@@ -344,20 +414,38 @@ pub(super) fn validate_classes(files: &[File]) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn validate(
+    profile: ast::MemoryProfile,
     structs: &[Struct],
     definitions: &[Definition],
     functions: &[Function],
     entry: Option<usize>,
+    panic_handler: Option<usize>,
     cctors: &[usize],
     contracts: &super::interfaces::Contracts,
 ) -> Result<()> {
+    let is_kernel = profile == ast::MemoryProfile::Kernel;
+    let profile_label = if is_kernel {
+        "Kernel (--bare-metal)"
+    } else {
+        "Freestanding (--no-gc)"
+    };
     for s in structs {
-        if is_stdlib_loc(&s.loc) || Type::span_layout(&s.name) || contracts.is_com_type(&s.name) {
+        if is_stdlib_loc(&s.loc)
+            || Type::span_layout(&s.name)
+            || (!is_kernel && contracts.is_com_type(&s.name))
+        {
             continue;
         }
         for (floc, fty, fname) in &s.fields {
-            check_type(floc, fty, &format!("field '{}.{fname}'", s.name), contracts)?;
+            check_type(
+                floc,
+                fty,
+                &format!("field '{}.{fname}'", s.name),
+                contracts,
+                is_kernel,
+            )?;
         }
     }
 
@@ -371,13 +459,11 @@ pub(super) fn validate(
             .unwrap_or_else(|| definitions[entry_id].method.loc.clone());
         ensure!(
             entry_fn.param_count == 0,
-            "{loc}: error CSXX2031: command-line 'string[] args' requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile; use top-level statements without 'args' or 'static void/int Main()'"
+            "{loc}: error CSXX2031: command-line 'string[] args' requires the managed GC runtime and is unavailable in {profile_label} memory profile; use top-level statements without 'args' or 'static void/int Main()'"
         );
     }
 
-    // 3. Collect all functions to validate:
-    //    - Every user-written function (excluding synthesized record struct ToString/PrintMembers unless called)
-    //    - Every stdlib/synthesized function transitively reachable from entry, cctors, or [UnmanagedCallersOnly] exports.
+    // 3. Collect all functions to validate.
     let mut queue: VecDeque<(usize, Loc)> = VecDeque::new();
     let mut visited: HashSet<usize> = HashSet::new();
 
@@ -392,10 +478,13 @@ pub(super) fn validate(
                 column: 1,
             });
         let is_root = Some(id) == entry
+            || Some(id) == panic_handler
             || cctors.contains(&id)
+            || func.linker_section.is_some()
             || matches!(func.ffi, Some(ast::FfiAttr::Export { .. }))
             || def.is_some_and(|d| {
                 !is_stdlib_def(d)
+                    && !contracts.is_interface(&d.class)
                     && !contracts.is_com_type(&d.class)
                     && !is_synthesized_record_string_helper(d, structs)
             });
@@ -411,10 +500,19 @@ pub(super) fn validate(
             }
             ensure!(
                 !def.method.is_async,
-                "{}: error CSXX2031: async method '{}' requires the managed task/GC runtime and is unavailable in Freestanding (--no-gc) memory profile",
+                "{}: error CSXX2031: async method '{}' requires the managed task/GC runtime and is unavailable in {profile_label} memory profile",
                 report_loc,
                 def.method.name
             );
+            if is_kernel
+                && let Some(ast::FfiAttr::Import { library, .. }) = &def.method.ffi
+                && library != "__Internal"
+            {
+                bail!(
+                    "{}: error CSXX2031: dynamic [DllImport(\"{library}\")] requires OS dynamic loading (dlopen/LoadLibrary) and is unavailable in Kernel (--bare-metal) profile; use [DllImport(\"__Internal\")]",
+                    report_loc
+                );
+            }
         }
         let func = &functions[fn_id];
         let fn_loc = definitions
@@ -423,9 +521,15 @@ pub(super) fn validate(
             .map(|d| d.method.loc.clone())
             .unwrap_or_else(|| report_loc.clone());
 
-        check_type(&fn_loc, &func.ret, "return type", contracts)?;
+        check_type(&fn_loc, &func.ret, "return type", contracts, is_kernel)?;
         for local_ty in &func.locals {
-            check_type(&fn_loc, local_ty, "local or parameter", contracts)?;
+            check_type(
+                &fn_loc,
+                local_ty,
+                "local or parameter",
+                contracts,
+                is_kernel,
+            )?;
         }
 
         let in_stdlib = definitions.get(fn_id).is_some_and(is_stdlib_def);
@@ -436,6 +540,7 @@ pub(super) fn validate(
             &mut line_loc,
             definitions,
             contracts,
+            is_kernel,
             &mut visited,
             &mut queue,
         )?;
@@ -444,12 +549,14 @@ pub(super) fn validate(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn check_stmt(
     stmt: &Stmt,
     in_stdlib: bool,
     loc: &mut Loc,
     definitions: &[Definition],
     contracts: &super::interfaces::Contracts,
+    is_kernel: bool,
     visited: &mut HashSet<usize>,
     queue: &mut VecDeque<(usize, Loc)>,
 ) -> Result<()> {
@@ -465,6 +572,7 @@ fn check_stmt(
                 loc,
                 definitions,
                 contracts,
+                is_kernel,
                 visited,
                 queue,
             );
@@ -473,7 +581,16 @@ fn check_stmt(
         }
         Stmt::Block(items) => {
             for item in items {
-                check_stmt(item, in_stdlib, loc, definitions, contracts, visited, queue)?;
+                check_stmt(
+                    item,
+                    in_stdlib,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
             }
             Ok(())
         }
@@ -482,7 +599,7 @@ fn check_stmt(
                 return Ok(());
             }
             bail!(
-                "{loc}: error CSXX2031: 'throw' requires managed exception objects and is unavailable in Freestanding (--no-gc) memory profile"
+                "{loc}: error CSXX2031: 'throw' requires managed exception objects and is unavailable in Freestanding/Kernel memory profile"
             )
         }
         Stmt::Try {
@@ -492,40 +609,127 @@ fn check_stmt(
         } => {
             ensure!(
                 catches.is_empty(),
-                "{loc}: error CSXX2031: 'try/catch' exception handling requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile (deterministic 'using' and 'try/finally' are supported)"
+                "{loc}: error CSXX2031: 'try/catch' exception handling requires the managed GC runtime and is unavailable in Freestanding/Kernel memory profile (deterministic 'using' and 'try/finally' are supported)"
             );
-            check_stmt(body, in_stdlib, loc, definitions, contracts, visited, queue)?;
+            check_stmt(
+                body,
+                in_stdlib,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )?;
             if let Some(fin) = finally {
-                check_stmt(fin, in_stdlib, loc, definitions, contracts, visited, queue)?;
+                check_stmt(
+                    fin,
+                    in_stdlib,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
             }
             Ok(())
         }
         Stmt::Expr(e) | Stmt::Return(Some(e)) => {
-            check_expr(e, loc, definitions, contracts, visited, queue)
+            check_expr(e, loc, definitions, contracts, is_kernel, visited, queue)
         }
         Stmt::If(cond, yes, no) => {
-            check_expr(cond, loc, definitions, contracts, visited, queue)?;
-            check_stmt(yes, in_stdlib, loc, definitions, contracts, visited, queue)?;
+            check_expr(cond, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_stmt(
+                yes,
+                in_stdlib,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )?;
             if let Some(alt) = no {
-                check_stmt(alt, in_stdlib, loc, definitions, contracts, visited, queue)?;
+                check_stmt(
+                    alt,
+                    in_stdlib,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
             }
             Ok(())
         }
         Stmt::While(cond, body) | Stmt::Do(cond, body) => {
-            check_expr(cond, loc, definitions, contracts, visited, queue)?;
-            check_stmt(body, in_stdlib, loc, definitions, contracts, visited, queue)
+            check_expr(cond, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_stmt(
+                body,
+                in_stdlib,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )
         }
         Stmt::For(init, cond, step, body) => {
             if let Some(i) = init {
-                check_stmt(i, in_stdlib, loc, definitions, contracts, visited, queue)?;
+                check_stmt(
+                    i,
+                    in_stdlib,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
             }
             if let Some(c) = cond {
-                check_expr(c, loc, definitions, contracts, visited, queue)?;
+                check_expr(c, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             if let Some(s) = step {
-                check_expr(s, loc, definitions, contracts, visited, queue)?;
+                check_expr(s, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
-            check_stmt(body, in_stdlib, loc, definitions, contracts, visited, queue)
+            check_stmt(
+                body,
+                in_stdlib,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )
+        }
+        Stmt::TypeSwitch { receiver, cases } => {
+            check_expr(
+                receiver,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )?;
+            for (_, body) in cases {
+                check_stmt(
+                    body,
+                    in_stdlib,
+                    loc,
+                    definitions,
+                    contracts,
+                    is_kernel,
+                    visited,
+                    queue,
+                )?;
+            }
+            Ok(())
         }
         Stmt::Break | Stmt::Continue | Stmt::Return(None) | Stmt::Unreachable => Ok(()),
     }
@@ -536,10 +740,16 @@ fn check_expr(
     loc: &Loc,
     definitions: &[Definition],
     contracts: &super::interfaces::Contracts,
+    is_kernel: bool,
     visited: &mut HashSet<usize>,
     queue: &mut VecDeque<(usize, Loc)>,
 ) -> Result<()> {
-    check_type(loc, &expr.ty, "expression", contracts)?;
+    let profile_label = if is_kernel {
+        "Kernel (--bare-metal)"
+    } else {
+        "Freestanding (--no-gc)"
+    };
+    check_type(loc, &expr.ty, "expression", contracts, is_kernel)?;
     match &expr.kind {
         E::Load(_)
         | E::Static(_)
@@ -550,7 +760,7 @@ fn check_expr(
         | E::String(_)
         | E::Null => Ok(()),
         E::Array(..) | E::Matrix(..) => bail!(
-            "{loc}: error CSXX2031: heap array allocation requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile; use stackalloc Span<T> or NativeBuffer<T>"
+            "{loc}: error CSXX2031: heap array allocation requires the managed GC runtime and is unavailable in {profile_label} memory profile; use stackalloc Span<T> or NativeBuffer<T>"
         ),
         E::NewObject { .. }
         | E::RecordCopy(..)
@@ -560,68 +770,84 @@ fn check_expr(
         | E::InstanceCall(..)
         | E::CollectionInit(..)
         | E::Item { .. } => bail!(
-            "{loc}: error CSXX2031: managed object allocation or dispatch requires the GC runtime and is unavailable in Freestanding (--no-gc) memory profile"
+            "{loc}: error CSXX2031: managed object allocation or dispatch requires the GC runtime and is unavailable in {profile_label} memory profile"
         ),
         E::Borrow(x) | E::Deref(x) | E::Widen(x) | E::Unary(_, x) | E::Field(x, _) => {
-            check_expr(x, loc, definitions, contracts, visited, queue)
+            check_expr(x, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Length(x) => {
             if matches!(x.ty, Type::Array(_) | Type::Matrix(_)) {
                 bail!(
-                    "{loc}: error CSXX2031: managed array operations are unavailable in Freestanding (--no-gc) memory profile"
+                    "{loc}: error CSXX2031: managed array operations are unavailable in {profile_label} memory profile"
                 );
             }
-            check_expr(x, loc, definitions, contracts, visited, queue)
+            check_expr(x, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Binary(op, a, b) => {
             if op == "+" && expr.ty == Type::String {
                 bail!(
-                    "{loc}: error CSXX2031: runtime string concatenation/interpolation allocates on the managed heap and is unavailable in Freestanding (--no-gc) memory profile"
+                    "{loc}: error CSXX2031: runtime string concatenation/interpolation allocates on the managed heap and is unavailable in {profile_label} memory profile"
                 );
             }
-            check_expr(a, loc, definitions, contracts, visited, queue)?;
-            check_expr(b, loc, definitions, contracts, visited, queue)
+            check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Assign {
             op, target, value, ..
         } => {
             if op.is_some() && expr.ty == Type::String {
                 bail!(
-                    "{loc}: error CSXX2031: runtime string concatenation allocates on the managed heap and is unavailable in Freestanding (--no-gc) memory profile"
+                    "{loc}: error CSXX2031: runtime string concatenation allocates on the managed heap and is unavailable in {profile_label} memory profile"
                 );
             }
-            check_expr(target, loc, definitions, contracts, visited, queue)?;
-            check_expr(value, loc, definitions, contracts, visited, queue)
+            check_expr(
+                target,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )?;
+            check_expr(
+                value,
+                loc,
+                definitions,
+                contracts,
+                is_kernel,
+                visited,
+                queue,
+            )
         }
         E::Sequence(a, b) | E::Index(a, b) => {
-            check_expr(a, loc, definitions, contracts, visited, queue)?;
-            check_expr(b, loc, definitions, contracts, visited, queue)
+            check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Cell(a, b, c) => {
-            check_expr(a, loc, definitions, contracts, visited, queue)?;
-            check_expr(b, loc, definitions, contracts, visited, queue)?;
-            check_expr(c, loc, definitions, contracts, visited, queue)
+            check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_expr(c, loc, definitions, contracts, is_kernel, visited, queue)
         }
         E::Choice(a, b, c) => {
-            check_expr(a, loc, definitions, contracts, visited, queue)?;
-            check_expr(b, loc, definitions, contracts, visited, queue)?;
+            check_expr(a, loc, definitions, contracts, is_kernel, visited, queue)?;
+            check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)?;
             if let Some(alt) = c {
-                check_expr(alt, loc, definitions, contracts, visited, queue)?;
+                check_expr(alt, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             Ok(())
         }
         E::Struct(base, fields) => {
             if let Some(b) = base {
-                check_expr(b, loc, definitions, contracts, visited, queue)?;
+                check_expr(b, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             for (_, v) in fields {
-                check_expr(v, loc, definitions, contracts, visited, queue)?;
+                check_expr(v, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             Ok(())
         }
         E::Call(callee_id, args) => {
             for arg in args {
-                check_expr(arg, loc, definitions, contracts, visited, queue)?;
+                check_expr(arg, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             if let Some(def) = definitions.get(*callee_id)
                 && is_inline_span_slice_helper(def)
@@ -634,22 +860,24 @@ fn check_expr(
             Ok(())
         }
         E::Builtin(op, args) => {
-            if let Some(reason) = is_allowed_freestanding_builtin(op, args, contracts) {
+            if let Some(reason) = is_allowed_freestanding_builtin(op, args, contracts, is_kernel) {
                 bail!(
-                    "{loc}: error CSXX2031: {reason} requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile"
+                    "{loc}: error CSXX2031: {reason} is unavailable in {profile_label} memory profile"
                 );
             }
-            if matches!(op, Builtin::Interlocked(_))
-                && args.first().is_some_and(
-                    |a| matches!(&a.ty, Type::ByRef(inner, _) if **inner == Type::String),
-                )
+            if matches!(
+                op,
+                Builtin::Interlocked(_) | Builtin::VolatileRead | Builtin::VolatileWrite
+            ) && args
+                .first()
+                .is_some_and(|a| matches!(&a.ty, Type::ByRef(inner, _) if **inner == Type::String))
             {
                 bail!(
-                    "{loc}: error CSXX2031: Interlocked string exchange requires the managed GC runtime and is unavailable in Freestanding (--no-gc) memory profile"
+                    "{loc}: error CSXX2031: atomic/volatile string access requires the managed GC runtime and is unavailable in {profile_label} memory profile"
                 );
             }
             for arg in args {
-                check_expr(arg, loc, definitions, contracts, visited, queue)?;
+                check_expr(arg, loc, definitions, contracts, is_kernel, visited, queue)?;
             }
             Ok(())
         }

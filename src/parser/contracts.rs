@@ -21,13 +21,18 @@ impl Reader<'_> {
     // Check placement before lowering. A proof attribute on a parameter or
     // local function must never disappear when we consume selected fields.
     pub(super) fn check_contract_target(&self, attribute: Node) -> Result<()> {
-        if self.contract_kind(attribute).is_some() {
-            let method = attribute.parent().and_then(|n| n.parent());
-            let owner = method.and_then(|n| n.parent()).and_then(|n| n.parent());
+        if let Some(kind) = self.contract_kind(attribute) {
+            let target = attribute.parent().and_then(|n| n.parent());
+            let owner = target.and_then(|n| n.parent()).and_then(|n| n.parent());
+            let on_method = target.is_some_and(|n| n.kind() == "method_declaration")
+                && owner.is_some_and(|n| {
+                    matches!(n.kind(), "class_declaration" | "struct_declaration")
+                });
+            let on_struct = kind == ContractKind::Invariant
+                && target.is_some_and(|n| n.kind() == "struct_declaration");
             ensure!(
-                method.is_some_and(|n| n.kind() == "method_declaration")
-                    && owner.is_some_and(|n| n.kind() == "class_declaration"),
-                "{}: error CSXX1005: proof attributes belong on static methods in a class",
+                on_method || on_struct,
+                "{}: error CSXX1005: proof attributes belong on static methods in a class/struct, or [Invariant] on a struct",
                 self.loc(attribute)
             );
         }
@@ -164,6 +169,50 @@ pub(super) fn check(methods: &[Method], generic_class: bool) -> Result<()> {
                 ),
             }
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_struct_invariants(
+    struct_name: &str,
+    contracts: &[Contract],
+    methods: &[Method],
+    generic_struct: bool,
+) -> Result<()> {
+    if contracts.is_empty() {
+        return Ok(());
+    }
+    for contract in contracts {
+        let Contract {
+            loc,
+            kind,
+            predicate,
+        } = contract;
+        ensure!(
+            !generic_struct && *kind == ContractKind::Invariant,
+            "{loc}: error CSXX1005: struct [Invariant] requires a non-generic struct"
+        );
+        let mut candidates = methods.iter().filter(|m| m.name == *predicate);
+        let function = candidates.next().ok_or_else(|| {
+            anyhow!("{loc}: error CSXX2031: struct Invariant predicate '{predicate}' must be declared as a static method on '{struct_name}'")
+        })?;
+        ensure!(
+            candidates.next().is_none(),
+            "{loc}: error CSXX2031: ambiguous struct Invariant predicate '{predicate}', use a unique method name"
+        );
+        ensure!(
+            ordinary(function) && function.contracts.is_empty(),
+            "{loc}: error CSXX2031: predicate '{predicate}' must be an unannotated, non-generic, synchronous static method"
+        );
+        let takes_self = function.params.len() == 1
+            && matches!(
+                &function.params[0].1,
+                Type::Struct(n) if n == struct_name || n.ends_with(&format!(".{struct_name}"))
+            );
+        ensure!(
+            function.ret == Type::Bool && takes_self,
+            "{loc}: error CSXX2031: struct Invariant predicate '{predicate}' must return bool and take one '{struct_name}' parameter"
+        );
     }
     Ok(())
 }

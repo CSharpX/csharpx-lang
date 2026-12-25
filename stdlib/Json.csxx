@@ -510,4 +510,18 @@ public static class JsonSerializer
         }
         return Join("{", parts, "}");
     }
+
+    public static string Serialize<T>(T value, System.Text.Json.Serialization.JsonTypeInfo<T> jsonTypeInfo)
+    {
+        if (jsonTypeInfo == null)
+            throw new System.ArgumentNullException("jsonTypeInfo");
+        return jsonTypeInfo.Serialize(value);
+    }
+
+    public static T Deserialize<T>(string json, System.Text.Json.Serialization.JsonTypeInfo<T> jsonTypeInfo)
+    {
+        if (jsonTypeInfo == null)
+            throw new System.ArgumentNullException("jsonTypeInfo");
+        return jsonTypeInfo.Deserialize(json);
+    }
 }

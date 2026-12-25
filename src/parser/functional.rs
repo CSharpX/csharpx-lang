@@ -56,6 +56,7 @@ impl Reader<'_> {
                 loc: loc.clone(),
                 kind: StmtKind::Empty,
             },
+            ..Default::default()
         };
         ensure!(
             !invoke
@@ -79,6 +80,7 @@ impl Reader<'_> {
             interfaces: vec![],
             fields: vec![],
             methods: vec![invoke],
+            ..Default::default()
         })
     }
 

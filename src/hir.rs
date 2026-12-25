@@ -7,6 +7,7 @@ pub(crate) mod walk;
 pub struct StaticField {
     pub ty: Type,
     pub cctor: Option<usize>,
+    pub linker_section: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -28,6 +29,7 @@ pub struct Program {
     pub com_calls: Vec<ComCallSpec>,
     pub tasks: bool,
     pub entry: Option<usize>,
+    pub panic_handler: Option<(usize, bool)>,
     pub cctors: Vec<usize>,
     pub statics: Vec<StaticField>,
     pub functions: Vec<Function>,
@@ -42,6 +44,8 @@ pub struct Function {
     pub external: Option<String>,
     #[serde(default)]
     pub ffi: Option<crate::ast::FfiAttr>,
+    #[serde(default)]
+    pub linker_section: Option<String>,
     pub separate_frame: bool, // synchronous stack region before suspension
     pub ret: Type,
     pub param_count: usize, // params occupy the first N local slots
@@ -74,6 +78,10 @@ pub enum Stmt {
     Do(Expr, Box<Stmt>),
     For(Option<Box<Stmt>>, Option<Expr>, Option<Expr>, Box<Stmt>),
     Return(Option<Expr>),
+    TypeSwitch {
+        receiver: Expr,
+        cases: Vec<(String, Stmt)>,
+    },
     Break,
     Continue,
     Unreachable,
@@ -230,6 +238,7 @@ pub enum Builtin {
     Equal,
     Compare,
     DefaultValue,
+    UnreachableValue,
     PathFull,
     PathTemp,
     PathTempFile,
@@ -314,6 +323,15 @@ pub enum Builtin {
     NativeBufPtr,
     NativeBufMove,
     NativeBufDispose,
+    NativeArenaCreate,
+    NativeArenaIsDisposed,
+    NativeArenaBytesUsed,
+    NativeArenaCapacityBytes,
+    NativeArenaAllocSpan,
+    NativeArenaAllocAligned,
+    NativeArenaReset,
+    NativeArenaMove,
+    NativeArenaDispose,
     Require(Requirement),
     Print { newline: bool, stderr: bool },
     ReadLine,
@@ -416,6 +434,7 @@ pub enum Builtin {
     ListenStreamChunk,
     ListenStreamChunkAsync,
     ListenStreamStartAsync,
+    ListenSendFileAsync,
     ListenCloseConn,
     ListenIsOpen,
     ListenWsKey,
@@ -480,6 +499,52 @@ pub enum Builtin {
     StringEdit { op: u8 },
     StringSplitEx,
     Align(i32),
+    NativeMemSetAllocator,
+    VolatileRead,
+    VolatileWrite,
+    InlineArraySpan { count: u32 },
+    InlineArrayIndex { count: u32 },
+    Simd(SimdIntrinsic),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdIntrinsic {
+    Zero,
+    AllBitsSet,
+    Count,
+    IsHardwareAccelerated,
+    CreateBroadcast,
+    CreateScalar,
+    CreateLanes,
+    GetElement,
+    WithElement,
+    Load,
+    Store,
+    AsVector,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    And,
+    Or,
+    Xor,
+    AndNot,
+    Not,
+    Neg,
+    Equals,
+    CompareEqual,
+    GreaterThan,
+    LessThan,
+    Min,
+    Max,
+    Abs,
+    Sqrt,
+    Sum,
+    Dot,
+    ShiftLeftLogical,
+    ShiftRightLogical,
+    ShiftRightArithmetic,
+    ExtractMostSignificantBits,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]

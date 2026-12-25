@@ -180,6 +180,15 @@ impl Emitter {
             );
             return slot;
         }
+        if let Type::Struct(name) = body
+            && let Some(info) = self.custom_layouts.get(name)
+        {
+            let off = info.field_offsets[field];
+            if off == 0 {
+                return data.to_owned();
+            }
+            return self.value(format_args!("getelementptr i8, ptr {data}, i64 {off}"));
+        }
         self.value(format_args!(
             "getelementptr {}, ptr {data}, i32 0, i32 {field}",
             ty(body)

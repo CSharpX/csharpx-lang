@@ -1,14 +1,15 @@
 # Memory management in CSharpX
 
-All CSharpX 0.36 public beta applications use the native runtime (`Managed`, `Hybrid`, or `Freestanding --no-gc`). LLVM compiles the program ahead of time without a CLR.
+All CSharpX 0.37 public beta applications compile ahead of time through LLVM without a CLR across four selectable memory and runtime profiles (`Managed`, `Hybrid`, `Freestanding --no-gc`, and `Kernel --bare-metal`):
 
-| Profile | Audience | 0.36 beta status |
+| Profile | Audience | 0.37 beta status |
 | --- | --- | --- |
-| Managed | C# application developers | Default profile (`<MemoryProfile>Managed</MemoryProfile>`). Per-task non-moving tracing collector owns strings, arrays, objects and async continuations. |
-| Hybrid | Applications combining managed code with deterministic off-GC native buffers | Supported (`<MemoryProfile>Hybrid</MemoryProfile>` or `--memory-profile hybrid`). Provides `NativeMemory` and 64-byte-aligned generational `NativeBuffer<T>` with `using` RAII cleanup, scoped `Span<T>` escape diagnostics and O(1) zero-copy cross-task `Move()`. |
-| Freestanding | Embedded, bare-metal and zero-GC native tools | Supported (`<MemoryProfile>Freestanding</MemoryProfile>`, `--memory-profile freestanding`, or `--no-gc`). Rejects GC-dependent operations at compile time (`CSXX2031`) and links a standalone GC-free runtime (`runtime/freestanding.c`) with zero hosted collector symbols. |
+| `Managed` | C# application & web developers | Default profile (`<MemoryProfile>Managed</MemoryProfile>`). Per-task non-moving tracing collector owns strings, arrays, objects, and async continuations with zero cross-thread stop-the-world pauses. |
+| `Hybrid` | High-throughput services combining managed code with deterministic off-GC buffers & arenas | Supported (`<MemoryProfile>Hybrid</MemoryProfile>` or `--memory-profile hybrid`). Provides `NativeMemory`, 64-byte-aligned `NativeBuffer<T>`, bump-allocated `NativeArena`, compile-time `[MustDispose]` linear RAII (`CSXX2034`/`CSXX2035`), and `O(1)` zero-copy cross-task `Move()`. |
+| `Freestanding` | Hosted zero-GC CLI tools, libraries, and game/DSP loops | Supported (`<MemoryProfile>Freestanding</MemoryProfile>`, `--memory-profile freestanding`, or `--no-gc`). Rejects GC-dependent operations at compile time (`CSXX2031`) and links a standalone GC-free runtime (`runtime/freestanding.c` + `runtime/native_mem.c`). |
+| `Kernel` | Bare-metal kernels, UEFI bootloaders, and embedded firmware | Supported (`<RuntimeProfile>Kernel</RuntimeProfile>`, `<MemoryProfile>Kernel</MemoryProfile>`, `--memory-profile kernel`, or `--bare-metal`). Enforces a strict zero-`libc` hardware subset (`CSXX2038`), links only `runtime/kernel.c` with zero OS/libc symbols, and supports `[LinkerSection]`, `[PanicHandler]`, and `NativeMemory.SetAllocator`. |
 
-Select a profile in `.csxxproj` via `<MemoryProfile>Managed|Hybrid|Freestanding</MemoryProfile>`, or override per invocation with `--memory-profile <managed|hybrid|freestanding>` or `--no-gc` on `csxx check`, `build`, `run`, `publish`, `test` and `emit-ir`.
+Select a profile in `.csxxproj` via `<MemoryProfile>Managed|Hybrid|Freestanding|Kernel</MemoryProfile>` (or `<RuntimeProfile>`), or override per invocation with `--memory-profile <managed|hybrid|freestanding|kernel>`, `--no-gc`, or `--bare-metal` on `csxx check`, `build`, `run`, `publish`, `test`, `prove`, and `emit-ir`.
 
 See [managed heap profiles](gc-profile.md) for per-heap reuse limits,
 trimming before a wait and the bounded summary format. Check [process
@@ -35,18 +36,23 @@ Each active task has an isolated heap. Its roots follow its continuation, and th
 
 Run `CSXX_GC_STATS=1 csxx run examples/Async --release` on Unix to print collection counts and peak managed bytes for the initial heap. Worker peaks, native allocations and process RSS are separate measurements. Use `CSXX_GC_STRESS=1` for correctness testing. It requests collection at the next safepoint after each allocation. See [performance](performance.md) for the task workload and [soak testing](soak.md) for long-running checks.
 
-## Hybrid native buffers and zero-copy cross-task ownership
+## Hybrid native buffers, `NativeArena`, and `[MustDispose]` linear RAII
 
-Use `System.Buffers.NativeBuffer<T>` for deterministic off-GC scalar buffers (`bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`) with 64-byte alignment:
+Use `System.Buffers.NativeBuffer<T>` and `System.Buffers.NativeArena` for deterministic off-GC memory:
 
-- Allocate with `using var buf = NativeBuffer<int>.Allocate(length);` (zero-initialized) or `AllocateUninitialized(length)`.
-- Borrow zero-copy views with `buf.AsSpan()` or `buf.AsReadOnlySpan()`. The compiler enforces the same scoped escape and `await`-boundary diagnostics (`CSXX2028`) as `stackalloc` views.
-- Transfer exclusive ownership across `Task.Run`, `async` methods, or `Channel<NativeBuffer<T>>` in O(1) without copying bytes or creating GC roots via `var moved = buf.Move();`. Moving atomically advances the slot generation so stale handles immediately report `IsDisposed == true`, trap with `ObjectDisposedException` on access, and safely no-op when an outer `using` scope exits.
-- For low-level unmanaged pointers in `unsafe` code, use `System.Runtime.InteropServices.NativeMemory` (`Alloc`, `AllocZeroed`, `AlignedAlloc`, `Free`, `AlignedFree`, `Clear`, `Fill`, `Copy`).
+- **Generational `NativeBuffer<T>`**: Allocate 64-byte-aligned buffers with `using var buf = NativeBuffer<int>.Allocate(length);` or `AllocateUninitialized(length)`, borrow views via `buf.AsSpan()` / `buf.AsReadOnlySpan()`, and transfer ownership across `Task.Run`, `async` methods, or `Channel<NativeBuffer<T>>` in `O(1)` via `var moved = buf.Move();`. When the compiler proves a local `NativeBuffer<T>` is unmoved and unaliased, it elides runtime generational table lookups in favor of direct pointer indexing.
+- **Bump-allocated `NativeArena`**: Create fast region allocators with `using var arena = NativeArena.Create(65536);`, slice typed spans via `Span<MyStruct> items = arena.AllocSpan<MyStruct>(count);` or aligned pointers via `arena.AllocAligned(bytes, alignment)`, bulk-rewind in `O(1)` with `arena.Reset()`, or hand off the entire arena to another worker task with `arena.Move()`.
+- **Compile-time `[MustDispose]` linear RAII**: `NativeArena` and user-defined `struct`s annotated with `[System.MustDispose]` are tracked across all branches and early returns by definite-disposal dataflow. Forgetting `using` or `.Dispose()` reports `CSXX2034`, and accessing or re-disposing a handle after `.Move()` reports `CSXX2035`.
+- **Pluggable `NativeMemory`**: `System.Runtime.InteropServices.NativeMemory` provides `Alloc`, `AllocZeroed`, `AlignedAlloc`, `Free`, `AlignedFree`, `Clear`, `Fill`, `Copy`, and **`NativeMemory.SetAllocator(&MyAlloc, &MyFree)`** to route native allocations through a custom `[UnmanagedCallersOnly]` allocator.
 
-## Freestanding (`--no-gc`) profile
+## Freestanding (`--no-gc`) and zero-`libc` Kernel (`--bare-metal`) profiles
 
-In `Freestanding` mode, the compiler enforces a strict GC-free subset (`CSXX2031`) and links only `runtime/freestanding.c` + `runtime/native_mem.c` with zero `csxx_gc_*` collector symbols:
+In `Freestanding` (`--no-gc`) mode, the compiler enforces a strict GC-free subset (`CSXX2031`) and links only `runtime/freestanding.c` + `runtime/native_mem.c` with zero `csxx_gc_*` collector symbols:
 
-- Supported: all scalar primitives, `decimal`, `enum`, `T?` (`Nullable<T>`), `struct` / `readonly struct` / `record struct` (including value-type generics, `with`, equality and deconstruction), `const` and `static` value fields with static constructors, `Span<T>` / `ReadOnlySpan<T>` over `stackalloc` and `NativeBuffer<T>`, `using var buf = NativeBuffer<T>.Allocate(...)` deterministic cleanup, `NativeMemory`, `unsafe` pointers, C FFI (`[DllImport]` and `[UnmanagedCallersOnly]`), `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, `Console.Write`/`WriteLine` of string literals and scalars, and `[Requires]`/`[Ensures]` formal contracts.
-- Rejected (`CSXX2031`): instantiable `class` / `record` class / `interface` declarations, managed `T[]` / `T[,]` arrays (including `Main(string[] args)`), `async` / `Task`, `throw` / `try-catch` of managed exceptions, closures/delegates, and runtime heap string concatenation or managed I/O collections.
+- Supported: all scalar primitives, `decimal`, `enum`, `T?`, **`Option<T>` and `Result<T, TError>`** (with exhaustive `switch` `CSXX2036` for typed zero-GC error propagation), `struct` / `readonly struct` / `record struct` / `ref struct` (including **`struct : IInterface` and `static abstract` generics**), `[InlineArray(N)]`, `[StructLayout(LayoutKind.Explicit)]`, `Volatile`, `Vector128<T>` / `Vector256<T>` SIMD, `Span<T>` / `ReadOnlySpan<T>` over `stackalloc` and `NativeBuffer<T>` / `NativeArena`, `[MustDispose]`, `NativeMemory`, `unsafe` pointers, C FFI & COM Interop, `BinaryPrimitives`, `XxHash32`, `Utf8Parser`, `Console.Write`/`WriteLine` of string literals and scalars, and `[Requires]`/`[Ensures]`/`[Invariant]` formal contracts.
+- Rejected (`CSXX2031`): instantiable `class` / `record` class declarations, managed `T[]` / `T[,]` arrays, `async` / `Task`, `throw` / `try-catch` of managed exceptions, heap closures/delegates, and runtime heap string concatenation.
+
+In **`Kernel` (`--bare-metal`)** mode (`<RuntimeProfile>Kernel</RuntimeProfile>`), CSharpX goes one step further for OS kernels, hypervisors, UEFI applications, and microcontrollers:
+
+- Rejects hosted `libc` / OS dependencies (`Console`, `NativeBuffer`, `DllImport` to dynamic OS libraries) at compile time with `CSXX2038` and links only the freestanding `runtime/kernel.c` core (`memcpy`/`memmove`/`memset` + hardware trap intrinsics) with **zero `libc` imports**.
+- Pair with bare-metal or UEFI targets (`--target aarch64-unknown-none`, `x86_64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv7em-none-eabihf`, `x86_64-unknown-uefi`, `aarch64-unknown-uefi`), custom linker scripts (`--linker-script kernel.ld` or `<LinkerScript>`), `[LinkerSection(".text.boot")]` symbol placement, and a custom `[PanicHandler]` static method called on bounds or arithmetic traps.

@@ -71,3 +71,21 @@ csxx restore App --locked
 - Format 1 and Format 2 are deterministic UTF-8 JSON archives with `format`, `name`, `version`, optional `dependencies` (`name` and `version` range pairs), and an ordered `sources` array of `path` and `source` pairs.
 - Package names use ASCII letters, digits, periods, underscores and hyphens.
 - Library packages accept 1–512 portable `.csxx` paths and at most 8 MiB of encoded JSON, rejecting absolute or parent paths, case collisions, and platform device names.
+
+## Precompiled `.csxxlib` bitcode libraries
+
+When separating large multi-project builds or shipping pre-lowered native modules for a target triple and memory profile, compile a library project into a `.csxxlib` bundle containing exported type/method signatures and LLVM bitcode (`.bc`):
+
+```sh
+csxx build MathKit --release --emit-csxxlib
+```
+
+Reference the resulting artifact in a consumer `.csxxproj`:
+
+```xml
+<ItemGroup>
+  <CsxxLibReference Include="../MathKit/bin/Release/MathKit.csxxlib" />
+</ItemGroup>
+```
+
+The consumer type-checks calls against the embedded `.csxxlib` symbol metadata without recompiling the library's C# bodies, and Clang links the embedded LLVM bitcode directly (combining seamlessly with `--lto=thin` or `--lto=full` for cross-library inlining).

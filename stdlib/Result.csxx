@@ -1,0 +1,70 @@
+namespace System;
+
+public readonly struct Result<T, TError>
+{
+    private readonly T value;
+    private readonly TError error;
+    public readonly bool IsOk;
+
+    private Result(T value, TError error, bool isOk)
+    {
+        this.value = value;
+        this.error = error;
+        this.IsOk = isOk;
+    }
+
+    public bool IsError => !this.IsOk;
+
+    public static Result<T, TError> Ok(T value) => new Result<T, TError>(value, default(TError), true);
+
+    public static Result<T, TError> Fail(TError error) => new Result<T, TError>(default(T), error, false);
+
+    public static Result<T, TError> Err(TError error) => new Result<T, TError>(default(T), error, false);
+
+    public T Value
+    {
+        get
+        {
+            if (!this.IsOk)
+            {
+                throw new InvalidOperationException("Result<T, TError> does not contain an Ok value.");
+            }
+            return this.value;
+        }
+    }
+
+    public TError Error
+    {
+        get
+        {
+            if (this.IsOk)
+            {
+                throw new InvalidOperationException("Result<T, TError> does not contain an Error value.");
+            }
+            return this.error;
+        }
+    }
+
+    public bool TryGetValue(out T value)
+    {
+        value = this.value;
+        return this.IsOk;
+    }
+
+    public bool TryGetError(out TError error)
+    {
+        error = this.error;
+        return !this.IsOk;
+    }
+
+    public T UnwrapOr(T defaultValue) => this.IsOk ? this.value : defaultValue;
+}
+
+public static class Result
+{
+    public static Result<T, TError> Ok<T, TError>(T value) => Result<T, TError>.Ok(value);
+
+    public static Result<T, TError> Fail<T, TError>(TError error) => Result<T, TError>.Fail(error);
+
+    public static Result<T, TError> Err<T, TError>(TError error) => Result<T, TError>.Err(error);
+}

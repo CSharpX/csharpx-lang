@@ -626,10 +626,12 @@ impl Reader<'_> {
         let [guard] = named(node).collect::<Vec<_>>()[..] else {
             return Err(self.unsupported(node));
         };
-        Ok(self.at(
+        let mut expr = self.at(
             node,
             E::Binary("&&".into(), Box::new(test), self.operand(guard)?),
-        ))
+        );
+        expr.qualifier = Some(crate::ast::Qualifier::CaseGuard);
+        Ok(expr)
     }
 
     pub(super) fn switch_expression(&self, node: Node) -> Result<E> {
@@ -637,6 +639,11 @@ impl Reader<'_> {
         let [input, arms @ ..] = nodes.as_slice() else {
             return Err(self.unsupported(node));
         };
+        ensure!(
+            !arms.is_empty(),
+            "{}: error CSXX1003: switch expression requires at least one arm",
+            self.loc(node)
+        );
         ensure!(
             arms.len() <= 64,
             "{}: error CSXX1002: switch expressions support at most 64 arms",
@@ -664,7 +671,7 @@ impl Reader<'_> {
                     "{}: error CSXX1003: place the discard arm last",
                     self.loc(*pat)
                 );
-                let result = self.at(node, E::Switch(cases, Box::new(value)));
+                let result = self.at(node, E::Switch(cases, Some(Box::new(value))));
                 return Ok(E::Bind(
                     name,
                     self.operand(*input)?,
@@ -699,10 +706,13 @@ impl Reader<'_> {
             }
             cases.push((test, value));
         }
-        bail!(
-            "{}: error CSXX1002: end a switch expression with a discard arm (_ => value)",
-            self.loc(node)
-        )
+        let result = self.at(node, E::Switch(cases, None));
+        Ok(E::Bind(
+            name,
+            self.operand(*input)?,
+            Box::new(result),
+            properties.flags().collect(),
+        ))
     }
 
     pub(super) fn switch_statement(&self, node: Node) -> Result<S> {

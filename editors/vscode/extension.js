@@ -3,6 +3,7 @@
 const path = require('node:path');
 const { Editor, Snapshot } = require('./documents');
 const { targetFor } = require('./checks');
+const { SEMANTIC_LEGEND } = require('./semantic');
 
 function isProjectFile(doc) {
     return doc?.uri.scheme === 'file' && /\.csxx(proj)?$/.test(doc.fileName);
@@ -85,7 +86,8 @@ function activate(context, vscode = require('vscode')) {
             const { compiler, root, config } = options(doc);
             if (config.get('checkOnSave', true)) project = { compiler, root };
         }
-        const result = await editor.lookup(value, doc.offsetAt(position), method, project, token, extra);
+        const offset = ['semanticTokens', 'inlayHint', 'codeAction'].includes(method) ? 0 : doc.offsetAt(position);
+        const result = await editor.lookup(value, offset, method, project, token, extra);
         if (!doc.isClosed && value.version === doc.version && !token?.isCancellationRequested) return result;
     }
 
@@ -162,11 +164,55 @@ function activate(context, vscode = require('vscode')) {
             return result;
         }
     }, '(', ',', '[');
+    const legend = vscode.SemanticTokensLegend
+        ? new vscode.SemanticTokensLegend(SEMANTIC_LEGEND.tokenTypes, SEMANTIC_LEGEND.tokenModifiers)
+        : SEMANTIC_LEGEND;
+    const semantics = languages.registerDocumentSemanticTokensProvider?.(selector, {
+        async provideDocumentSemanticTokens(doc, token) {
+            const tokens = await lookup(doc, null, token, 'semanticTokens');
+            if (!tokens) return;
+            return vscode.SemanticTokens ? new vscode.SemanticTokens(new Uint32Array(tokens.data)) : tokens;
+        }
+    }, legend);
+    const inlays = languages.registerInlayHintsProvider?.(selector, {
+        async provideInlayHints(doc, range, token) {
+            const items = await lookup(doc, null, token, 'inlayHint', { range });
+            return items?.map(({ position, label, kind, paddingLeft, paddingRight }) => {
+                const pos = vscode.Position ? new vscode.Position(position.line, position.character) : position;
+                const hint = vscode.InlayHint ? new vscode.InlayHint(pos, label, kind) : { position: pos, label, kind };
+                if (paddingLeft) hint.paddingLeft = true;
+                if (paddingRight) hint.paddingRight = true;
+                return hint;
+            });
+        }
+    });
+    const quickFixKind = vscode.CodeActionKind?.QuickFix ?? 'quickfix';
+    const actions = languages.registerCodeActionsProvider?.(selector, {
+        async provideCodeActions(doc, range, context, token) {
+            const items = await lookup(doc, null, token, 'codeAction', { range, context });
+            return items?.map(item => {
+                const action = vscode.CodeAction
+                    ? new vscode.CodeAction(item.title, quickFixKind)
+                    : { title: item.title, kind: quickFixKind };
+                const edit = new vscode.WorkspaceEdit();
+                for (const { file, edits } of item.changes) {
+                    const uri = vscode.Uri.file(file);
+                    for (const { range: { start, end }, newText } of edits) {
+                        edit.replace(uri, new vscode.Range(start.line, start.character, end.line, end.character), newText);
+                    }
+                }
+                action.edit = edit;
+                action.diagnostics = item.diagnostics;
+                action.isPreferred = Boolean(item.isPreferred);
+                return action;
+            });
+        }
+    }, { providedCodeActionKinds: [quickFixKind] });
 
     const watcher = workspace.createFileSystemWatcher('**/*.{csxx,csxxproj}');
     context.subscriptions.push(
         diagnostics, editor, completions, definitions, hovers, signatures,
-        ...[references, renames].filter(Boolean),
+        ...[references, renames, semantics, inlays, actions].filter(Boolean),
         watcher,
         watcher.onDidChange(uri => editor.watched([{ file: uri.fsPath, type: 2 }])),
         watcher.onDidCreate(uri => editor.watched([{ file: uri.fsPath, type: 1 }])),

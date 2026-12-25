@@ -14,6 +14,9 @@ const { targetFor } = require('../checks');
 const { frame, responses } = require('./client');
 const { Editor, Snapshot } = require('../documents');
 const { activate } = require('../extension');
+const { SEMANTIC_LEGEND, semanticTokens } = require('../semantic');
+const { inlayHints } = require('../inlay');
+const { codeActions } = require('../actions');
 
 function labels(text) {
     return complete(text, text.length).map(item => item.label);
@@ -1463,7 +1466,7 @@ test('collection members, element types and built-in declaration locations', asy
     ].join('\n');
     const entries = suffix => complete(prefix + suffix, prefix.length + suffix.length);
     assert.deepEqual(labels('System.Collections.Generic.'),
-        ['List', 'Queue', 'Stack', 'PriorityQueue', 'Dictionary', 'KeyValuePair', 'KeyNotFoundException', 'IEnumerable', 'IEnumerator']);
+        ['List', 'Queue', 'Stack', 'PriorityQueue', 'Dictionary', 'KeyValuePair', 'KeyNotFoundException', 'IAsyncEnumerable', 'IAsyncEnumerator', 'IEnumerable', 'IEnumerator']);
     assert.deepEqual(labels('Lis'), []);
     assert.deepEqual(entries('books.').map(e => e.label), [
         'Count', 'Capacity', 'EnsureCapacity', 'Add', 'AddRange', 'Insert', 'InsertRange',
@@ -2934,7 +2937,7 @@ test('pool completion distinguishes rentals and disposable owners', () => {
     const source = 'using System.Buffers; var arrays = ArrayPool<byte>.Shared; var pool = MemoryPool<byte>.Shared; ';
     assert.deepEqual(labels('using System; ArrayP'), []);
     assert.deepEqual(labels('using System.Bu'), ['Buffers']);
-    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'NativeBuffer', 'Text', 'Binary']);
+    assert.deepEqual(labels('System.Buffers.'), ['ArrayPool', 'MemoryPool', 'IMemoryOwner', 'NativeBuffer', 'NativeArena', 'Text', 'Binary']);
     assert.deepEqual(labels(source + 'using IMe'), ['IMemoryOwner']);
     assert.deepEqual(labels(source + 'new MemoryP'), []);
     assert.deepEqual(labels(source + 'new ArrayP'), []);
@@ -4034,4 +4037,682 @@ test('native OS systems pack and C# preprocessor directives preserve editor comp
 
     const def = definition(preproc + 'Registry.CurrentUser', (preproc + 'Registry.').length + 3);
     assert.equal(path.basename(def.file), 'OsSystems.txt');
+});
+
+function decodeSemanticTokens(text, data, legend = SEMANTIC_LEGEND) {
+    const lines = text.split(/\r?\n/);
+    const out = [];
+    let line = 0, character = 0;
+    for (let i = 0; i < data.length; i += 5) {
+        const deltaLine = data[i];
+        const deltaStart = data[i + 1];
+        const length = data[i + 2];
+        const typeIdx = data[i + 3];
+        const modMask = data[i + 4];
+        line += deltaLine;
+        character = deltaLine === 0 ? character + deltaStart : deltaStart;
+        const slice = (lines[line] || '').slice(character, character + length);
+        const modifiers = legend.tokenModifiers.filter((_, bit) => (modMask & (1 << bit)) !== 0);
+        out.push({
+            line,
+            character,
+            length,
+            slice,
+            type: legend.tokenTypes[typeIdx],
+            modifiers
+        });
+    }
+    return out;
+}
+
+test('0.37-1.0 BCL APIs resolve completions, generics, await ValueTask, SIMD intrinsics and attributes', async () => {
+    // 1. Option<T> and Result<T, TError>
+    const alg = [
+        'using System;',
+        'var some = Option<string>.Some("ready");',
+        'var ok = Result<string, int>.Ok("done");',
+        ''
+    ].join('\n');
+    assert.ok(labels(alg + 'Option<int>.').includes('Some'));
+    assert.ok(labels(alg + 'Option<int>.').includes('None'));
+    assert.ok(labels(alg + 'some.').includes('IsSome'));
+    assert.ok(labels(alg + 'some.').includes('UnwrapOr'));
+    assert.deepEqual(labels(alg + 'some.Unwrap().'), stringMembers);
+    assert.deepEqual(labels(alg + 'some.Value.'), stringMembers);
+    assert.ok(labels(alg + 'Result<string, int>.').includes('Ok'));
+    assert.ok(labels(alg + 'Result<string, int>.').includes('Err'));
+    assert.deepEqual(labels(alg + 'ok.Unwrap().'), stringMembers);
+    assert.deepEqual(labels(alg + 'ok.UnwrapErr().'), ['ToString']);
+    assert.ok(labels(alg + 'ok.OkOption().').includes('IsSome'));
+    assert.equal(path.basename(definition(alg + 'some.Unwrap()', alg.length + 5).file), 'System.txt');
+
+    // 2. ValueTask, ValueTask<T>, IAsyncEnumerable<T>, and Volatile
+    const asyncSrc = [
+        'using System.Collections.Generic;',
+        'using System.Threading;',
+        'using System.Threading.Tasks;',
+        'class Streamer {',
+        '    public static ValueTask PingAsync() => ValueTask.CompletedTask;',
+        '    public static ValueTask<string> ReadAsync() => ValueTask.FromResult("chunk");',
+        '}',
+        'IAsyncEnumerable<string> seq = null;',
+        'int flag = 0;',
+        ''
+    ].join('\n');
+    assert.ok(labels(asyncSrc + 'Volatile.').includes('Read'));
+    assert.ok(labels(asyncSrc + 'Volatile.').includes('Write'));
+    assert.ok(!labels(asyncSrc + 'Streamer.PingAsync().').includes('Result'));
+    assert.ok(labels(asyncSrc + 'Streamer.PingAsync().').includes('IsCompletedSuccessfully'));
+    assert.ok(labels(asyncSrc + 'Streamer.ReadAsync().').includes('Result'));
+    assert.deepEqual(labels(asyncSrc + '(await Streamer.ReadAsync()).'), stringMembers);
+    assert.deepEqual(labels(asyncSrc + 'var text = await ValueTask.FromResult("hi"); text.'), stringMembers);
+    assert.deepEqual(labels(asyncSrc + 'foreach (var item in seq) { item.'), stringMembers);
+    assert.ok(labels(asyncSrc + 'seq.GetAsyncEnumerator().').includes('MoveNextAsync'));
+    assert.equal(path.basename(definition(asyncSrc + 'Volatile.Read(ref flag)', asyncSrc.length + 9).file), 'Tasks.txt');
+
+    // 3. Vector128<T>, Vector256<T>, Sse2, Avx2, AdvSimd
+    const simd = [
+        'using System.Runtime.Intrinsics;',
+        'var v128 = Vector128.Create(1, 2, 3, 4);',
+        'var v256 = Vector256.Create(1.0f);',
+        ''
+    ].join('\n');
+    assert.deepEqual(labels('System.Runtime.Intrinsics.').sort(),
+        ['AdvSimd', 'Avx2', 'Sse2', 'Vector128', 'Vector256']);
+    assert.ok(labels(simd + 'v128.').includes('GetElement'));
+    assert.ok(labels(simd + 'v128.').includes('ToScalar'));
+    assert.ok(labels(simd + 'v256.').includes('GetLower'));
+    assert.ok(labels(simd + 'v256.GetLower().').includes('WithElement'));
+    assert.ok(labels(simd + 'Sse2.').includes('IsSupported'));
+    assert.ok(labels(simd + 'Sse2.').includes('MoveMask'));
+    assert.ok(labels(simd + 'Avx2.').includes('MultiplyLow'));
+    assert.ok(labels(simd + 'AdvSimd.').includes('CompareEqual'));
+    assert.equal(path.basename(definition(simd + 'Sse2.Add(v128, v128)', simd.length + 5).file), 'Intrinsics.txt');
+
+    // 4. NativeArena & ImmutableArray<T>
+    const mem = [
+        'using System;',
+        'using System.Buffers;',
+        'using System.Collections.Immutable;',
+        'using var arena = new NativeArena(1024);',
+        'var arr = ImmutableArray.Create("a", "b");',
+        ''
+    ].join('\n');
+    assert.ok(labels(mem + 'arena.').includes('Allocate'));
+    assert.ok(labels(mem + 'arena.').includes('AllocateBytes'));
+    assert.ok(labels(mem + 'arena.').includes('Reset'));
+    assert.ok(labels(mem + 'arena.Allocate<int>(8).').includes('Fill'));
+    assert.ok(labels(mem + 'arr.').includes('Length'));
+    assert.ok(labels(mem + 'arr.').includes('Add'));
+    assert.deepEqual(labels(mem + 'arr[0].'), stringMembers);
+    assert.deepEqual(labels(mem + 'foreach (var s in arr) { s.'), stringMembers);
+    assert.equal(path.basename(definition(mem + 'arena.Reset()', mem.length + 6).file), 'Buffers.txt');
+    assert.equal(path.basename(definition(mem + 'arr.Add("c")', mem.length + 4).file), 'Collections.txt');
+
+    // 5. Phase 4 Attributes
+    const attrs = [
+        'using System;',
+        'using System.Runtime.CompilerServices;',
+        'using System.Runtime.InteropServices;',
+        'using System.Text.Json.Serialization;',
+        ''
+    ].join('\n');
+    for (const name of [
+        'InlineArrayAttribute', 'MustDisposeAttribute', 'LinkerSectionAttribute',
+        'PanicHandlerAttribute', 'FuzzTargetAttribute', 'JsonSerializableAttribute'
+    ]) {
+        assert.ok(labels(attrs + name.slice(0, 8)).includes(name), name);
+    }
+});
+
+test('build_vsix.py packages every runtime file in editors/vscode', async () => {
+    const vscodeDir = path.resolve(__dirname, '..');
+    const script = await fs.readFile(path.join(vscodeDir, 'build_vsix.py'), 'utf8');
+    const block = /FILES\s*=\s*\(([\s\S]*?)\)/.exec(script);
+    assert.ok(block, 'FILES tuple missing in build_vsix.py');
+    const listed = new Set([...block[1].matchAll(/"([^"]+)"/g)].map(m => m[1]));
+
+    for (const rel of listed) {
+        await fs.access(path.join(vscodeDir, rel));
+    }
+
+    const entries = await fs.readdir(vscodeDir, { withFileTypes: true });
+    for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (entry.name === 'build_vsix.py' || entry.name.startsWith('.')) continue;
+        if (/\.(?:js|txt|json|md)$/.test(entry.name)) {
+            assert.ok(listed.has(entry.name), `build_vsix.py is missing ${entry.name}`);
+        }
+    }
+});
+
+test('semanticTokens classifies UTF-16 emojis, CJK, raw and interpolated strings, preprocessor macros, types and modifiers', () => {
+    const source = [
+        '#define FAST_PATH // 🚀 macro comment',
+        '#region Engine',
+        'using System;',
+        'namespace Demo.Core;',
+        '#if FAST_PATH && !LEGACY',
+        'public interface IWorker<TItem> {',
+        '    TItem Process(TItem input);',
+        '}',
+        'public enum Stage { Draft, Ready }',
+        'public readonly struct Packet<T> {',
+        '    public readonly T Payload;',
+        '}',
+        'public class Runner : IWorker<string> {',
+        '    public const int Limit = 0x10;',
+        '    public string 名称 { get; set; }',
+        '    public static async System.Threading.Tasks.Task<string> LoadAsync(int count) {',
+        '        /* multi-line 🌎',
+        '           block comment */',
+        '        const int step = 2;',
+        '        var raw = """',
+        '            raw 🚀 line',
+        '            """;',
+        '        var interp = $"🚀 {count + step:X4} {raw.Trim()}";',
+        '        var rawInterp = $"""',
+        '            item={count}',
+        '            """;',
+        '        return interp;',
+        '    }',
+        '    public string Process(string input) => input;',
+        '}',
+        '#else',
+        '#endif',
+        '#endregion',
+        'int TopHelper(int seed) => seed + Runner.Limit;',
+        'var stage = Stage.Ready;',
+        'Console.WriteLine(TopHelper(seed: 5));'
+    ].join('\n');
+
+    const doc = new Snapshot('/tmp/Semantic.csxx', source, 1);
+    const result = semanticTokens(doc, []);
+    assert.ok(Array.isArray(result.data) && result.data.length > 0 && result.data.length % 5 === 0);
+
+    const decoded = decodeSemanticTokens(source, result.data);
+    // Every emitted token slice must match exact non-empty single-line UTF-16 text!
+    for (const tok of decoded) {
+        assert.ok(tok.length > 0);
+        assert.equal(tok.slice.length, tok.length);
+        assert.ok(!tok.slice.includes('\n') && !tok.slice.includes('\r'));
+    }
+
+    const findToken = (line, slice, type) =>
+        decoded.find(t => t.line === line && t.slice === slice && (!type || t.type === type));
+
+    // Line 0: `#define FAST_PATH // 🚀 macro comment`
+    assert.ok(findToken(0, '#define', 'macro'));
+    const fastPathDef = findToken(0, 'FAST_PATH', 'macro');
+    assert.ok(fastPathDef && fastPathDef.modifiers.includes('declaration'));
+    assert.ok(findToken(0, '// 🚀 macro comment', 'comment'));
+
+    // Preprocessor `#region`, `#if`, `#else`, `#endif`, `#endregion`
+    assert.ok(findToken(1, '#region', 'macro'));
+    assert.ok(findToken(4, '#if', 'macro'));
+    assert.ok(findToken(4, 'FAST_PATH', 'macro'));
+    assert.ok(findToken(4, '&&', 'operator'));
+    assert.ok(findToken(4, '!', 'operator'));
+    assert.ok(findToken(4, 'LEGACY', 'macro'));
+    assert.ok(findToken(30, '#else', 'macro'));
+    assert.ok(findToken(31, '#endif', 'macro'));
+    assert.ok(findToken(32, '#endregion', 'macro'));
+
+    // Namespace & stdlib using
+    const sysUsing = findToken(2, 'System', 'namespace');
+    assert.ok(sysUsing && sysUsing.modifiers.includes('defaultLibrary'));
+    const demoNs = findToken(3, 'Demo', 'namespace');
+    const coreNs = findToken(3, 'Core', 'namespace');
+    assert.ok(demoNs?.modifiers.includes('declaration') && coreNs?.modifiers.includes('declaration'));
+
+    // Interface + TypeParameter declaration & usage
+    assert.ok(findToken(5, 'public', 'modifier'));
+    assert.ok(findToken(5, 'interface', 'keyword'));
+    assert.ok(findToken(5, 'IWorker', 'interface')?.modifiers.includes('declaration'));
+    assert.ok(findToken(5, 'TItem', 'typeParameter')?.modifiers.includes('declaration'));
+    assert.ok(findToken(6, 'TItem', 'typeParameter'));
+    assert.ok(findToken(6, 'Process', 'method')?.modifiers.includes('declaration'));
+    assert.ok(findToken(6, 'input', 'parameter')?.modifiers.includes('declaration'));
+
+    // Enum & EnumMember, Readonly Struct
+    assert.ok(findToken(8, 'Stage', 'enum')?.modifiers.includes('declaration'));
+    const readyDecl = findToken(8, 'Ready', 'enumMember');
+    assert.ok(readyDecl && readyDecl.modifiers.includes('declaration') && readyDecl.modifiers.includes('readonly'));
+    const packetStruct = findToken(9, 'Packet', 'struct');
+    assert.ok(packetStruct && packetStruct.modifiers.includes('declaration') && packetStruct.modifiers.includes('readonly'));
+
+    // Class, CJK property, static async method, multi-line comment, raw & interpolated strings
+    assert.ok(findToken(12, 'Runner', 'class')?.modifiers.includes('declaration'));
+    assert.ok(findToken(12, 'IWorker', 'interface'));
+    const limitDecl = findToken(13, 'Limit', 'property');
+    assert.ok(limitDecl && limitDecl.modifiers.includes('static') && limitDecl.modifiers.includes('readonly'));
+    assert.ok(findToken(13, '0x10', 'number'));
+    const cjkProp = findToken(14, '名称', 'property');
+    assert.ok(cjkProp && cjkProp.modifiers.includes('declaration'));
+
+    const loadMethod = findToken(15, 'LoadAsync', 'method');
+    assert.ok(loadMethod && loadMethod.modifiers.includes('declaration') &&
+        loadMethod.modifiers.includes('static') && loadMethod.modifiers.includes('async'));
+    assert.ok(findToken(15, 'count', 'parameter')?.modifiers.includes('declaration'));
+
+    // Multi-line block comment with emoji split cleanly across lines 16 and 17
+    assert.ok(findToken(16, '/* multi-line 🌎', 'comment'));
+    assert.ok(findToken(17, '           block comment */', 'comment'));
+
+    // const local has readonly + declaration
+    const stepVar = findToken(18, 'step', 'variable');
+    assert.ok(stepVar && stepVar.modifiers.includes('declaration') && stepVar.modifiers.includes('readonly'));
+
+    // Raw string lines 19..21
+    assert.ok(findToken(19, '"""', 'string'));
+    assert.ok(findToken(20, '            raw 🚀 line', 'string'));
+    assert.ok(findToken(21, '            """', 'string'));
+
+    // Interpolated string on line 22: UTF-16 offsets after `🚀` (surrogate pair) align accurately!
+    assert.ok(findToken(22, '$"🚀 ', 'string'));
+    assert.ok(findToken(22, 'count', 'parameter'));
+    assert.ok(findToken(22, '+', 'operator'));
+    assert.ok(findToken(22, 'step', 'variable'));
+    assert.ok(findToken(22, 'X4', 'string'));
+    assert.ok(findToken(22, 'raw', 'variable'));
+    const trimCall = findToken(22, 'Trim', 'method');
+    assert.ok(trimCall && trimCall.modifiers.includes('defaultLibrary'));
+
+    // Interpolated raw string on lines 23..25 exposes `{count}` as parameter!
+    assert.ok(findToken(24, 'count', 'parameter'));
+
+    // Top-level function, enumMember usage, stdlib Console.WriteLine, named argument `seed:`
+    assert.ok(findToken(33, 'TopHelper', 'function')?.modifiers.includes('declaration'));
+    assert.ok(findToken(34, 'Stage', 'enum'));
+    assert.ok(findToken(34, 'Ready', 'enumMember'));
+    const consoleTok = findToken(35, 'Console', 'class');
+    assert.ok(consoleTok && consoleTok.modifiers.includes('defaultLibrary') && consoleTok.modifiers.includes('static'));
+    const writeLineTok = findToken(35, 'WriteLine', 'method');
+    assert.ok(writeLineTok && writeLineTok.modifiers.includes('defaultLibrary') && writeLineTok.modifiers.includes('static'));
+    assert.ok(findToken(35, 'TopHelper', 'function'));
+    assert.ok(findToken(35, 'seed', 'parameter'));
+    assert.ok(findToken(35, '5', 'number'));
+});
+
+test('inlayHints provides parameter hints for non-obvious arguments, inferred var types and respects range', () => {
+    const source = [
+        'using System;',
+        'using System.Linq;',
+        'using System.Runtime.Intrinsics;',
+        'record Ticket(int Id, string Title, bool Open);',
+        'class Calc {',
+        '    public static int Clamp(int value, int min, int max) => value;',
+        '}',
+        'var count = 42;',
+        'var title = "Launch";',
+        'var ticket = new Ticket(7, title, true);',
+        'var sub = title.Substring(1, 3);',
+        'var clamped = Calc.Clamp(count + 1, min: 0, 100);',
+        'var vec = Vector128.Create(1.5f);',
+        'var opt = Option<string>.Some("ok");',
+        'var ok = count > 0;',
+        'var filtered = args.Where(x => x.Length > 0);',
+        'Console.WriteLine("silent");'
+    ].join('\n');
+
+    const doc = new Snapshot('/tmp/Inlay.csxx', source, 1);
+    const all = inlayHints(doc, {
+        start: { line: 0, character: 0 },
+        end: { line: 30, character: 0 }
+    }, []);
+
+    const byLine = line => all.filter(h => h.position.line === line);
+
+    // Line 7: `var count = 42;` -> `: int`
+    assert.deepEqual(byLine(7).map(h => h.label), [': int']);
+    assert.equal(byLine(7)[0].kind, 1);
+    assert.equal(byLine(7)[0].position.character, 'var count'.length);
+
+    // Line 8: `var title = "Launch";` -> `: string`
+    assert.deepEqual(byLine(8).map(h => h.label), [': string']);
+
+    // Line 9: `var ticket = new Ticket(7, title, true);`
+    // `title` matches parameter `Title` (case-insensitive) -> suppressed! `7` and `true` get `Id:` and `Open:`!
+    assert.deepEqual(byLine(9).map(h => h.label), [': Ticket', 'Id:', 'Open:']);
+    assert.equal(byLine(9)[1].kind, 2);
+    assert.equal(byLine(9)[1].paddingRight, true);
+
+    // Line 10: `var sub = title.Substring(1, 3);`
+    assert.deepEqual(byLine(10).map(h => h.label), [': string', 'startIndex:', 'length:']);
+
+    // Line 11: `var clamped = Calc.Clamp(count + 1, min: 0, 100);`
+    // `count + 1` -> `value:`, `min: 0` already named -> suppressed, `100` -> `max:`
+    assert.deepEqual(byLine(11).map(h => h.label), [': int', 'value:', 'max:']);
+
+    // Line 12..14: SIMD, Option<T>, boolean comparison
+    assert.deepEqual(byLine(12).map(h => h.label), [': Vector128<float>', 'value:']);
+    assert.deepEqual(byLine(13).map(h => h.label), [': Option<string>', 'value:']);
+    assert.deepEqual(byLine(14).map(h => h.label), [': bool']);
+
+    // Line 15: lambda `x => x.Length > 0` does not emit noisy `predicate:` parameter hint
+    assert.deepEqual(byLine(15).filter(h => h.kind === 2), []);
+
+    // Line 16: `Console.WriteLine("silent")` single `value` argument suppressed
+    assert.deepEqual(byLine(16), []);
+
+    // Range filtering: requesting only lines 10..11 returns strictly hints on lines 10 and 11.
+    const scoped = inlayHints(doc, {
+        start: { line: 10, character: 0 },
+        end: { line: 11, character: 100 }
+    }, []);
+    assert.ok(scoped.length > 0);
+    assert.ok(scoped.every(h => h.position.line === 10 || h.position.line === 11));
+});
+
+test('codeActions offers quick-fixes for missing System/BCL usings, CSXX2034 MustDispose and CSXX2036 switch arms', () => {
+    // 1. Missing `using System;` (CSXX2028 / CSXX2030 / Console / Span / Option / Result)
+    for (const [text, code, message] of [
+        ['Span<int> buf = stackalloc int[4];\n', 'CSXX2028', 'import System to use Span<int>'],
+        ['Console.WriteLine(1);\n', 'CSXX2030', "unresolved name 'Console'"],
+        ['var x = Math.Max(1, 2);\n', 'CSXX2001', "unresolved identifier 'Math'"],
+        ['var opt = Option<int>.Some(1);\n', 'CSXX2002', "unknown type 'Option<int>'"],
+        ['var res = Result<int, string>.Ok(1);\n', 'CSXX2002', "unknown type 'Result<int, string>'"]
+    ]) {
+        const doc = new Snapshot('/tmp/FixSystem.csxx', text, 1);
+        const diag = {
+            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } },
+            code,
+            message
+        };
+        const fixes = codeActions(doc, diag.range, { diagnostics: [diag] }, []);
+        assert.equal(fixes.length, 1, text);
+        assert.equal(fixes[0].title, 'Add using System;');
+        assert.equal(fixes[0].kind, 'quickfix');
+        const patched = applyTextEdits(text, fixes[0].changes[0].edits);
+        assert.equal(patched, 'using System;\n' + text);
+    }
+
+    // Duplicate `using System;` is never suggested when already imported.
+    const alreadyImported = new Snapshot('/tmp/Already.csxx', 'using System;\nSpan<int> s;\n', 1);
+    assert.deepEqual(codeActions(alreadyImported, {
+        start: { line: 1, character: 0 }, end: { line: 1, character: 4 }
+    }, {
+        diagnostics: [{ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 4 } }, code: 'CSXX2028', message: 'import System to use Span' }]
+    }, []), []);
+
+    // 2. Known BCL types map to their exact namespaces.
+    for (const [snippet, typeName, expectedNs] of [
+        ['var v = Vector128.Create(1);\n', 'Vector128', 'System.Runtime.Intrinsics'],
+        ['var v = Vector256.Create(1);\n', 'Vector256', 'System.Runtime.Intrinsics'],
+        ['var ok = Sse2.IsSupported;\n', 'Sse2', 'System.Runtime.Intrinsics'],
+        ['var ok = Avx2.IsSupported;\n', 'Avx2', 'System.Runtime.Intrinsics'],
+        ['var ok = AdvSimd.IsSupported;\n', 'AdvSimd', 'System.Runtime.Intrinsics'],
+        ['using var b = NativeBuffer<int>.Allocate(4);\n', 'NativeBuffer', 'System.Buffers'],
+        ['using var a = new NativeArena(64);\n', 'NativeArena', 'System.Buffers'],
+        ['unsafe { void* p = NativeMemory.Alloc((nuint)8); }\n', 'NativeMemory', 'System.Runtime.InteropServices'],
+        ['[StructLayout(LayoutKind.Sequential)]\nstruct S { public int X; }\n', 'StructLayout', 'System.Runtime.InteropServices'],
+        ['var arr = ImmutableArray.Create(1, 2);\n', 'ImmutableArray', 'System.Collections.Immutable']
+    ]) {
+        const doc = new Snapshot('/tmp/BclFix.csxx', snippet, 1);
+        const diag = {
+            range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+            code: 'CSXX2002',
+            message: `unknown type '${typeName}'`
+        };
+        const fixes = codeActions(doc, diag.range, { diagnostics: [diag] }, []);
+        assert.ok(fixes.some(f => f.title === `Add using ${expectedNs};`), typeName);
+        const fix = fixes.find(f => f.title === `Add using ${expectedNs};`);
+        assert.equal(applyTextEdits(snippet, fix.changes[0].edits), `using ${expectedNs};\n` + snippet);
+    }
+
+    // 3. CSXX2034: undisposed [MustDispose] / linear handle -> prefix local declaration with `using `.
+    const mustDisposeSrc = [
+        'void Work() {',
+        '    var handle = OpenHandle();',
+        '    Use(handle);',
+        '}'
+    ].join('\n');
+    const mdDoc = new Snapshot('/tmp/Dispose.csxx', mustDisposeSrc, 1);
+    // Both direct-line diagnostic and scope-exit diagnostic naming 'handle':
+    for (const diagLine of [1, 3]) {
+        const diag = {
+            range: { start: { line: diagLine, character: 4 }, end: { line: diagLine, character: 5 } },
+            code: 'CSXX2034',
+            message: "undisposed [MustDispose] resource 'handle'"
+        };
+        const fixes = codeActions(mdDoc, diag.range, {}, [diag]);
+        assert.equal(fixes.length, 1);
+        const patched = applyTextEdits(mustDisposeSrc, fixes[0].changes[0].edits);
+        assert.equal(patched.split('\n')[1], '    using var handle = OpenHandle();');
+    }
+
+    // 4. CSXX2036: non-exhaustive `switch` expression missing discard arm -> insert `_ => default`.
+    const singleSwitch = 'var label = code switch { 200 => "OK", 404 => "Missing" };';
+    const singleDoc = new Snapshot('/tmp/Switch1.csxx', singleSwitch, 1);
+    const singleDiag = {
+        range: { start: { line: 0, character: 17 }, end: { line: 0, character: 23 } },
+        code: 'CSXX2036',
+        message: 'non-exhaustive switch expression'
+    };
+    const singleFix = codeActions(singleDoc, singleDiag.range, { diagnostics: [singleDiag] }, []);
+    assert.equal(singleFix.length, 1);
+    assert.equal(
+        applyTextEdits(singleSwitch, singleFix[0].changes[0].edits),
+        'var label = code switch { 200 => "OK", 404 => "Missing", _ => default };'
+    );
+
+    const multiSwitch = [
+        'var label = code switch',
+        '{',
+        '    200 => "OK",',
+        '    404 => "Not Found" // comment with } brace',
+        '};'
+    ].join('\n');
+    const multiDoc = new Snapshot('/tmp/Switch2.csxx', multiSwitch, 1);
+    const multiDiag = {
+        range: { start: { line: 0, character: 17 }, end: { line: 0, character: 23 } },
+        code: 'CSXX2036',
+        message: 'non-exhaustive switch expression'
+    };
+    const multiFix = codeActions(multiDoc, multiDiag.range, {}, [multiDiag]);
+    assert.equal(multiFix.length, 1);
+    assert.equal(applyTextEdits(multiSwitch, multiFix[0].changes[0].edits), [
+        'var label = code switch',
+        '{',
+        '    200 => "OK",',
+        '    404 => "Not Found", // comment with } brace',
+        '    _ => default',
+        '};'
+    ].join('\n'));
+});
+
+test('stdio LSP and VS Code adapter serve semanticTokens/full, inlayHint and cached diagnostic codeAction', { timeout: 15000 }, async t => {
+    const root = await workspace(t);
+    const mainFile = path.join(root, 'Program.csxx');
+    const mainUri = pathToFileURL(mainFile).href;
+    await fs.writeFile(path.join(root, 'App.csxxproj'), '<Project Sdk="CSharpX.Sdk"></Project>');
+
+    const fakeCompilerDir = path.join(root, 'fake');
+    await fs.mkdir(fakeCompilerDir);
+    await fs.writeFile(path.join(root, 'symbols'), 'console.log("[]")');
+    await fs.writeFile(path.join(root, 'check'), String.raw`
+        const fs = require('node:fs');
+        const path = require('node:path');
+        const prog = path.join(path.dirname(process.argv[2]), 'Program.csxx');
+        const text = fs.readFileSync(prog, 'utf8');
+        if (!text.includes('using System;') && text.includes('Span<int>')) {
+            console.error('csxx: ' + prog + ':1:1: error CSXX2028: import System to use Span<int>');
+            process.exit(1);
+        }
+        if (text.includes('OpenLinear()') && !text.includes('using var handle')) {
+            const ln = text.split(/\r?\n/).findIndex(l => l.includes('OpenLinear()')) + 1;
+            console.error('csxx: ' + prog + ':' + ln + ':5: error CSXX2034: undisposed [MustDispose] local \'handle\'');
+            process.exit(1);
+        }
+        if (text.includes('switch { 1 => 10 }')) {
+            const ln = text.split(/\r?\n/).findIndex(l => l.includes('switch { 1 => 10 }')) + 1;
+            console.error('csxx: ' + prog + ':' + ln + ':9: error CSXX2036: non-exhaustive switch expression');
+            process.exit(1);
+        }
+    `);
+
+    const initialText = [
+        'Span<int> data = stackalloc int[2];',
+        '#if DEBUG',
+        '/*🚀*/ var title = "hello";',
+        'var sub = title.Substring(0, 2);',
+        '#endif'
+    ].join('\n');
+    await fs.writeFile(mainFile, initialText);
+
+    const server = spawn(process.execPath, [path.resolve(__dirname, '../server.js')], {
+        stdio: ['pipe', 'pipe', 'inherit']
+    });
+    t.after(() => server.kill());
+    const output = responses(server.stdout);
+    const receive = async () => {
+        const { value } = await output.next();
+        assert(value, 'Server exited unexpectedly');
+        return value;
+    };
+
+    server.stdin.write(frame(1, 'initialize', {
+        rootUri: pathToFileURL(root).href,
+        initializationOptions: { compilerPath: process.execPath, checkDebounceMs: 25 }
+    }));
+    const init = await receive();
+    assert.deepEqual(init.result.capabilities.semanticTokensProvider, {
+        legend: SEMANTIC_LEGEND,
+        full: true
+    });
+    assert.equal(init.result.capabilities.inlayHintProvider, true);
+    assert.deepEqual(init.result.capabilities.codeActionProvider, { codeActionKinds: ['quickfix'] });
+
+    server.stdin.write(Buffer.concat([
+        frame(undefined, 'initialized', {}),
+        frame(undefined, 'textDocument/didOpen', {
+            textDocument: { uri: mainUri, version: 1, languageId: 'csharpx', text: initialText }
+        })
+    ]));
+    const published = await receive();
+    assert.equal(published.method, 'textDocument/publishDiagnostics');
+    assert.equal(published.params.diagnostics[0].code, 'CSXX2028');
+
+    // 1. Cached diagnostic quick-fix via textDocument/codeAction (even with empty context.diagnostics!).
+    server.stdin.write(frame(2, 'textDocument/codeAction', {
+        textDocument: { uri: mainUri },
+        range: { start: { line: 0, character: 2 }, end: { line: 0, character: 2 } },
+        context: { diagnostics: [] }
+    }));
+    const actionsReply = await receive();
+    assert.equal(actionsReply.result.length, 1);
+    assert.equal(actionsReply.result[0].title, 'Add using System;');
+    assert.equal(actionsReply.result[0].kind, 'quickfix');
+    assert.deepEqual(actionsReply.result[0].edit.changes[mainUri], [{
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+        newText: 'using System;\n'
+    }]);
+
+    // Apply the quick-fix edit in memory via didChange!
+    const fixedText = applyTextEdits(initialText, actionsReply.result[0].edit.changes[mainUri]);
+    server.stdin.write(frame(undefined, 'textDocument/didChange', {
+        textDocument: { uri: mainUri, version: 2 },
+        contentChanges: [{ text: fixedText }]
+    }));
+    const cleared = await receive();
+    assert.deepEqual(cleared.params.diagnostics, []);
+
+    // 2. textDocument/semanticTokens/full over UTF-16 emoji & `#if` macro.
+    server.stdin.write(frame(3, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: mainUri }
+    }));
+    const semReply = await receive();
+    const semTokens = decodeSemanticTokens(fixedText, semReply.result.data);
+    assert.ok(semTokens.some(tok => tok.line === 0 && tok.slice === 'System' && tok.type === 'namespace'));
+    assert.ok(semTokens.some(tok => tok.line === 1 && tok.slice === 'Span' && tok.type === 'struct'));
+    assert.ok(semTokens.some(tok => tok.line === 2 && tok.slice === '#if' && tok.type === 'macro'));
+    assert.ok(semTokens.some(tok => tok.line === 3 && tok.slice === '/*🚀*/' && tok.type === 'comment'));
+    assert.ok(semTokens.some(tok => tok.line === 3 && tok.slice === 'title' && tok.type === 'variable'));
+
+    // 3. textDocument/inlayHint over fixedText.
+    server.stdin.write(frame(4, 'textDocument/inlayHint', {
+        textDocument: { uri: mainUri },
+        range: { start: { line: 3, character: 0 }, end: { line: 4, character: 50 } }
+    }));
+    const inlayReply = await receive();
+    assert.deepEqual(inlayReply.result.map(h => h.label), [': string', ': string', 'startIndex:', 'length:']);
+
+    // 4. VS Code extension host registration for semanticTokens, inlayHints and codeActions.
+    let vsSemantic, vsInlay, vsActions;
+    const noop = () => {};
+    const snap = new Snapshot(mainFile, fixedText, 2, false);
+    const vsDoc = {
+        uri: { scheme: 'file', fsPath: mainFile },
+        fileName: mainFile,
+        version: 2,
+        isDirty: false,
+        isClosed: false,
+        getText: () => fixedText,
+        offsetAt: pos => snap.offsetAt(pos)
+    };
+    activate({ subscriptions: [] }, {
+        workspace: {
+            isTrusted: false,
+            textDocuments: [vsDoc],
+            getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
+            getConfiguration: () => ({ get: (_, fb) => fb }),
+            createFileSystemWatcher: () => ({ onDidCreate: noop, onDidChange: noop, onDidDelete: noop }),
+            onDidChangeWorkspaceFolders: noop, onDidChangeTextDocument: noop, onDidRenameFiles: noop,
+            onDidOpenTextDocument: noop, onDidSaveTextDocument: noop, onDidCloseTextDocument: noop,
+            onDidGrantWorkspaceTrust: noop, onDidChangeConfiguration: noop
+        },
+        window: { showErrorMessage: assert.fail },
+        languages: {
+            createDiagnosticCollection: () => ({ clear: noop, set: noop }),
+            registerCompletionItemProvider: noop,
+            registerDefinitionProvider: noop,
+            registerHoverProvider: noop,
+            registerSignatureHelpProvider: noop,
+            registerDocumentSemanticTokensProvider: (_, p) => { vsSemantic = p; return {}; },
+            registerInlayHintsProvider: (_, p) => { vsInlay = p; return {}; },
+            registerCodeActionsProvider: (_, p) => { vsActions = p; return {}; }
+        },
+        CompletionItemKind: {},
+        CompletionItem: class {},
+        MarkdownString: class { appendText(v) { this.value = v; return this; } },
+        Hover: class {},
+        SignatureHelp: class {},
+        SignatureInformation: class {},
+        ParameterInformation: class {},
+        CodeActionKind: { QuickFix: 'quickfix' },
+        CodeAction: class { constructor(title, kind) { Object.assign(this, { title, kind }); } },
+        Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+        InlayHint: class { constructor(position, label, kind) { Object.assign(this, { position, label, kind }); } },
+        SemanticTokensLegend: class { constructor(tokenTypes, tokenModifiers) { Object.assign(this, { tokenTypes, tokenModifiers }); } },
+        SemanticTokens: class { constructor(data) { this.data = data; } },
+        Uri: { file: v => v },
+        Range: class { constructor(sl, sc, el, ec) { this.start = { line: sl, character: sc }; this.end = { line: el, character: ec }; } },
+        Location: class {},
+        WorkspaceEdit: class {
+            constructor() { this.edits = []; }
+            replace(uri, range, newText) { this.edits.push({ uri, range, newText }); }
+        },
+        commands: { registerCommand: noop },
+        tasks: { executeTask: noop },
+        ProcessExecution: class {},
+        Task: class {}
+    });
+
+    assert.ok(vsSemantic && vsInlay && vsActions);
+    const extTokens = await vsSemantic.provideDocumentSemanticTokens(vsDoc);
+    assert.ok(extTokens.data instanceof Uint32Array && extTokens.data.length > 0);
+    const extHints = await vsInlay.provideInlayHints(vsDoc, { start: { line: 3, character: 0 }, end: { line: 4, character: 50 } });
+    assert.deepEqual(extHints.map(h => h.label), [': string', ': string', 'startIndex:', 'length:']);
+    const extFixes = await vsActions.provideCodeActions(
+        vsDoc,
+        { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+        { diagnostics: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }, code: 'CSXX2002', message: "unknown type 'Vector128'" }] }
+    );
+    assert.equal(extFixes[0].title, 'Add using System.Runtime.Intrinsics;');
+
+    server.stdin.write(frame(99, 'shutdown', null));
+    assert.equal((await receive()).id, 99);
+    const exit = once(server, 'exit');
+    server.stdin.end(frame(undefined, 'exit'));
+    assert.deepEqual(await exit, [0, null]);
 });

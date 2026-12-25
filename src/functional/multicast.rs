@@ -54,7 +54,10 @@ pub(super) fn finish(files: &mut [File]) {
     let enabled = files.iter().flat_map(|f| &f.classes).any(|c| c.name == OPS);
     for c in files.iter_mut().flat_map(|f| &mut f.classes) {
         if !enabled {
-            if c.name.contains("#lambda") {
+            if c.name.contains("#lambda")
+                && !c.name.ends_with("#iter")
+                && !c.name.ends_with("#worker")
+            {
                 c.methods.truncate(1);
             }
         } else if c.delegate {

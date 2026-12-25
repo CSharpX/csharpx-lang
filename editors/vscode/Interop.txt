@@ -215,4 +215,35 @@ namespace System.Runtime.InteropServices
         public static void RegisterComFactory(System.Guid clsid, System.IntPtr createFn);
         public static void UnregisterComFactory(System.Guid clsid);
     }
+
+    public sealed class StructLayoutAttribute : System.Attribute
+    {
+        public StructLayoutAttribute(LayoutKind layoutKind);
+        public LayoutKind Value { get; }
+        public int Pack;
+        public int Size;
+    }
+
+    public sealed class FieldOffsetAttribute : System.Attribute
+    {
+        public FieldOffsetAttribute(int offset);
+        public int Value { get; }
+    }
+
+    public sealed class UnmanagedCallersOnlyAttribute : System.Attribute
+    {
+        public UnmanagedCallersOnlyAttribute();
+        public string? EntryPoint;
+    }
+
+    public sealed class LinkerSectionAttribute : System.Attribute
+    {
+        public LinkerSectionAttribute(string name);
+        public string Name { get; }
+    }
+
+    public sealed class PanicHandlerAttribute : System.Attribute
+    {
+        public PanicHandlerAttribute();
+    }
 }

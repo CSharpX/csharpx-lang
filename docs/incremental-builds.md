@@ -34,15 +34,13 @@ remains available to programs, `symbols` and `emit-ir`.
   snapshot to reduce filesystem operations. Each entry must still match
   its individual digest. The compiler reruns namespace resolution,
   closure lowering, overload registration and generic expansion.
-- **Method bodies** can reuse typed HIR at the same position in the
-  same ordered declaration graph. The key covers signatures, locations,
-  access, layouts, enum values, top-level statements, open generic
-  templates and closed instances. Each body must separately match its
-  previous syntax. A private expression edit can leave other methods
-  reusable. A changed overload, generic body, enum constant or declaration
-  position can invalidate the entire group. Incomplete specialization
-  rounds are discarded. Validation against generic constraints still runs.
+- **Method bodies** reuse typed HIR through an **order-independent, line-shift-resilient semantic key**. Each method is keyed by its stable semantic identity (qualified owner, name, parameter/return types, and referenced callee signature digests) and line-normalized body syntax rather than raw declaration ordinal or line number. Inserting a new helper method or shifting lines above an unchanged method preserves HIR cache hits for sibling methods and restores exact diagnostic spans on reuse. Incomplete specialization
+  rounds are discarded, and validation against generic constraints still runs.
   Reused HIR precedes whole-program optimizations and code generation.
+- **Precompiled `.csxxlib` LLVM bitcode, ThinLTO, PGO, sanitizers, and `csxx fuzz`**:
+  - Build standalone libraries once into self-contained bitcode + declaration bundles via `csxx build Lib --release --emit-csxxlib` and link them into downstream projects via `<CsxxLibReference Include="../Lib/bin/Release/Lib.csxxlib" />` without reparsing or re-lowering the library's `.csxx` sources.
+  - Pass `--lto=thin` or `--lto=full` for cross-module LLVM Link-Time Optimization, and `--pgo-generate[=path]` / `--pgo-use=merged.profdata` for Profile-Guided Optimization.
+  - Pass `--sanitize=address|thread|undefined` on `build`, `run`, `test`, or `fuzz` to enable Clang ASan, TSan, or UBSan instrumentation, and run `csxx fuzz` against `[FuzzTarget]` static methods (`ReadOnlySpan<byte>` or `byte[]`) for built-in SanitizerCoverage (`trace-pc-guard` + `trace-cmp`) evolutionary fuzzing and crash reproduction (`--repro`).
 - **Native objects** are separate for the LLVM program and embedded C
   runtime. The driver fingerprints the Clang plan, tool location and
   metadata, target, flags and environment. It preprocesses the runtime
@@ -123,7 +121,7 @@ the cost of populating an empty cache. Timing the Rust compiler build
 is a separate experiment.
 
 The [editor](https://github.com/CSharpX/csharpx-lang/tree/main/editors/vscode)
-tracks UTF-16 edits and document versions in memory. Completion and
-navigation can use unsaved text. Compiler diagnostics still use saved
-project files and report the first error. A session does not keep a
-resident semantic compiler or incrementally link individual functions.
+tracks UTF-16 edits and document versions in memory, providing Semantic Tokens,
+Inlay Hints, Quick-Fix Code Actions, and debounced live unsaved diagnostics by
+overlaying dirty buffers into an isolated temporary workspace without mutating
+on-disk source files.

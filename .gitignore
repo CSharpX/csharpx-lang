@@ -1,4 +1,5 @@
 /target/
+/promo-video/
 **/bin/
 **/obj/
 .DS_Store
@@ -8,3 +9,4 @@
 *.db-shm
 *.db-journal
 __pycache__/
+*.pyc

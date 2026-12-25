@@ -319,6 +319,7 @@ fn helper(
         source: None,
         external: None,
         ffi: None,
+        linker_section: None,
         separate_frame: false,
         ret,
         param_count: if equal { 2 } else { 1 },

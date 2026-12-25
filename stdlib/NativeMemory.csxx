@@ -31,4 +31,10 @@ public static class NativeMemory
 
     public static unsafe void Copy(void* source, void* destination, System.UIntPtr byteCount)
         => Intrinsic.Copy(source, destination, byteCount.ToUInt64());
+
+    public static unsafe void SetAllocator(void* allocCallback, void* freeCallback)
+        => Intrinsic.SetAllocator(allocCallback, freeCallback);
+
+    public static unsafe void SetAllocator(System.IntPtr allocCallback, System.IntPtr freeCallback)
+        => Intrinsic.SetAllocator((void*)allocCallback.ToInt64(), (void*)freeCallback.ToInt64());
 }

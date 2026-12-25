@@ -269,9 +269,9 @@ fn views_cannot_escape_into_storage_or_lambdas() {
         "CSXX2028",
         "returning",
         &[
-            "static class Leaks { public static ReadOnlySpan<byte> Read(byte[] b) => b; }",
+            "static class Leaks { public static ReadOnlySpan<byte> Read() { ReadOnlySpan<byte> b = stackalloc byte[4]; return b; } }",
             "interface Leaks { ReadOnlySpan<byte> Read(); }",
-            "class Holder { public ReadOnlySpan<byte> Read(byte[] data) => data; }",
+            "class Holder { public ReadOnlySpan<byte> Read(scoped ReadOnlySpan<byte> data) => data; }",
         ],
     );
     reject(

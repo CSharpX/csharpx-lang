@@ -13,6 +13,8 @@ pub(super) struct Contracts {
     adapted: HashMap<String, HashMap<String, String>>,
     pub(super) witness_interfaces: HashMap<String, Vec<String>>,
     pub(super) implementors: HashMap<String, Vec<(Loc, String)>>,
+    pub(super) struct_implementors: HashMap<String, Vec<(Loc, String)>>,
+    pub(super) struct_interfaces: HashMap<String, HashSet<String>>,
     pub(super) concrete: Vec<(Loc, String)>,
     pub(super) parents: HashMap<String, String>,
     pub(super) bases: HashMap<String, HashSet<String>>,
@@ -121,13 +123,33 @@ impl Checker<'_> {
         if ty.memory_of(&value.ty) {
             return self.convert_memory(loc, value, ty);
         }
-        if ty.view_of(&value.ty) {
+        if self.view_of(&ty, &value.ty) {
             if value.ty.span_view() {
                 return Ok(spans::cast_view(value, ty));
             }
-            let item = ty.view_element().expect("array to span conversion");
+            if let Some((_, count, _)) = self.inline_array_info(&value.ty) {
+                return self.convert_inline_array_to_span(loc, value, ty, count);
+            }
+            let item = self.span_element(&ty).expect("array to span conversion");
             let array = convert(loc, value, Type::Array(Box::new(item)))?;
             return Ok(spans::array_view(array, ty));
+        }
+        if let Type::Pointer(target_elem) = &ty
+            && let Some((buf_elem, _, true)) = self.inline_array_info(&value.ty)
+            && buf_elem == **target_elem
+        {
+            ensure!(
+                self.unsafe_depth > 0,
+                "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an unsafe block"
+            );
+            ensure!(
+                self.is_addressable_for_in(&value),
+                "{loc}: error CSXX2015: fixed size buffer pointer conversion requires an addressable variable"
+            );
+            return Ok(Expr {
+                ty,
+                kind: E::Borrow(Box::new(value)),
+            });
         }
         if self.contracts.accepts(&ty, &value.ty) {
             return Ok(Expr {
@@ -312,7 +334,9 @@ impl Checker<'_> {
                 };
                 return binary_with(loc, op, left_raw, right_raw, self.overflow);
             }
-            if name == stdlib::GUID && matches!(op, "==" | "!=") {
+            if (name == stdlib::GUID || stdlib::is_option(name) || stdlib::is_result(name))
+                && matches!(op, "==" | "!=")
+            {
                 let equal = Expr {
                     ty: Bool,
                     kind: E::Builtin(crate::hir::Builtin::Equal, vec![lhs, rhs]),
@@ -559,51 +583,72 @@ impl Checker<'_> {
                 overloads::signature(interface, method)
             );
             if !self.contracts.abstracts.contains(class) {
-                targets.push((class.as_str(), id));
+                targets.push((class.as_str(), id, implementation.is_async));
             }
         }
         Ok(dispatch(interface, method, targets))
     }
 }
 
-pub(super) fn dispatch(owner: &str, method: &Method, targets: Vec<(&str, usize)>) -> Function {
+pub(super) fn dispatch(
+    owner: &str,
+    method: &Method,
+    targets: Vec<(&str, usize, bool)>,
+) -> Function {
     let mut locals = vec![Type::Class(owner.into())];
     locals.extend(method.params.iter().map(|(_, ty, _)| ty.clone()));
-    let mut body = vec![];
-    for (class, id) in targets {
-        let receiver = || Box::new(local(0, locals[0].clone()));
-        let test = Expr {
-            ty: Bool,
-            kind: E::IsInstance(receiver(), class.to_owned()),
-        };
-        let args = locals
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(i, t)| local(i, t.clone()))
-            .collect();
-        let call = Expr {
-            ty: method.ret.clone(),
-            kind: E::InstanceCall(id, receiver(), args),
+    let receiver = local(0, locals[0].clone());
+    let mut cases = Vec::with_capacity(targets.len());
+    for (class, id, is_async) in targets {
+        let call = if is_async {
+            let mut spawn_args = Vec::with_capacity(locals.len());
+            spawn_args.push(Expr {
+                ty: Type::Class(class.to_owned()),
+                kind: E::AsInterface(Box::new(local(0, locals[0].clone()))),
+            });
+            spawn_args.extend(
+                locals
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(i, t)| local(i, t.clone())),
+            );
+            Expr {
+                ty: method.ret.clone(),
+                kind: E::Builtin(
+                    crate::hir::Builtin::Spawn { id, instance: true },
+                    spawn_args,
+                ),
+            }
+        } else {
+            let args = locals
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(i, t)| local(i, t.clone()))
+                .collect();
+            Expr {
+                ty: method.ret.clone(),
+                kind: E::InstanceCall(id, Box::new(local(0, locals[0].clone())), args),
+            }
         };
         let branch = if method.ret == Void {
             Stmt::Block(vec![Stmt::Expr(call), Stmt::Return(None)])
         } else {
             Stmt::Return(Some(call))
         };
-        body.push(Stmt::If(test, Box::new(branch), None));
+        cases.push((class.to_owned(), branch));
     }
-    // All possible non-null receivers are known at compile time.
-    body.push(Stmt::Unreachable);
     Function {
         source: None,
         external: None,
         ffi: None,
+        linker_section: None,
         separate_frame: false,
         ret: method.ret.clone(),
         param_count: locals.len(),
         locals,
         local_names: vec![],
-        body: Stmt::Block(body),
+        body: Stmt::TypeSwitch { receiver, cases },
     }
 }

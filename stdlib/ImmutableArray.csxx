@@ -1,0 +1,75 @@
+namespace System.Collections.Immutable;
+
+public readonly struct ImmutableArray<T>
+{
+    public readonly T[] items;
+
+    public ImmutableArray(T[] backing, bool clone)
+    {
+        if (backing == null)
+        {
+            this.items = new T[0];
+        }
+        else if (clone)
+        {
+            var copy = new T[backing.Length];
+            for (int i = 0; i < backing.Length; i++)
+                copy[i] = backing[i];
+            this.items = copy;
+        }
+        else
+        {
+            this.items = backing;
+        }
+    }
+
+    public static ImmutableArray<T> Empty => new ImmutableArray<T>(new T[0], false);
+
+    public bool IsDefault => this.items == null;
+
+    public int Length => this.items == null ? 0 : this.items.Length;
+
+    public bool IsEmpty => this.Length == 0;
+
+    public bool IsDefaultOrEmpty => this.items == null || this.items.Length == 0;
+
+    public T GetItem(int index)
+    {
+        if (this.items == null)
+            throw new System.InvalidOperationException("ImmutableArray is uninitialized.");
+        return this.items[index];
+    }
+
+    public T[] ToArray()
+    {
+        if (this.items == null || this.items.Length == 0)
+            return new T[0];
+        var copy = new T[this.items.Length];
+        for (int i = 0; i < this.items.Length; i++)
+            copy[i] = this.items[i];
+        return copy;
+    }
+}
+
+public static class ImmutableArray
+{
+    public static ImmutableArray<T> Create<T>(params T[] items) => new ImmutableArray<T>(items, true);
+
+    public static ImmutableArray<T> CreateFromSpan<T>(System.ReadOnlySpan<T> items) where T : struct
+    {
+        var copy = new T[items.Length];
+        for (int i = 0; i < items.Length; i++)
+            copy[i] = items[i];
+        return new ImmutableArray<T>(copy, false);
+    }
+
+    public static ImmutableArray<T> ToImmutableArray<T>(System.Collections.Generic.List<T> items)
+    {
+        if (items == null)
+            throw new System.ArgumentNullException("items");
+        var copy = new T[items.Count];
+        for (int i = 0; i < items.Count; i++)
+            copy[i] = items[i];
+        return new ImmutableArray<T>(copy, false);
+    }
+}

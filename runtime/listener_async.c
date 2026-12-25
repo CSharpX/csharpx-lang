@@ -18,7 +18,7 @@ typedef struct pollfd ListenerPoll;
 #define LISTENER_OUT POLLOUT
 #endif
 
-typedef enum { ACCEPTING, HEADERS, CONTINUE_WRITE, BODY, REPLY, SSE_WRITE, WS_READ } ListenerPhase;
+typedef enum { ACCEPTING, HEADERS, CONTINUE_WRITE, BODY, CHUNKED_BODY, REPLY, SSE_WRITE, SEND_FILE, WS_READ } ListenerPhase;
 typedef struct ListenerOp ListenerOp;
 struct ListenerOp {
     ListenerOp *next;
@@ -35,9 +35,15 @@ struct ListenerOp {
     int used, end, received, sent;
     ListenerRequest request;
     ListenerHeaderList req_headers;
+    ChunkDecoder chunk;
     char *headers, *body;
-    int charged, budget_denied, response_bytes;
+    long long charged;
+    int budget_denied, response_bytes;
     char *wire;
+    FILE *file_fp;
+    char *file_buf;
+    int file_buf_len, file_buf_sent;
+    int64_t file_rem;
     uint8_t *ws_raw;
     int ws_raw_len, ws_raw_cap;
     uint8_t *ws_msg;
@@ -281,6 +287,39 @@ static void listener_ws_progress(ListenerOp *op) {
 }
 
 static void listener_progress(ListenerOp *op) {
+    if (op->phase == SEND_FILE) {
+        if (op->trace && !op->trace->writing) op->trace->writing = profile_now();
+        if (op->sent < op->used) {
+            if (!listener_send_some(op, op->headers, op->used)) return;
+        }
+        for (;;) {
+            if (op->file_buf_sent < op->file_buf_len) {
+                int prev = op->sent;
+                op->sent = op->file_buf_sent;
+                int ok = listener_send_some(op, op->file_buf, op->file_buf_len);
+                int delta = op->sent - op->file_buf_sent;
+                op->file_buf_sent = op->sent;
+                op->sent = prev;
+                if (delta > 0) op->response_bytes += delta;
+                if (op->error || !ok) return;
+                op->file_buf_len = 0;
+                op->file_buf_sent = 0;
+            }
+            if (op->file_rem <= 0) {
+                op->done = 1;
+                return;
+            }
+            size_t want = op->file_rem > 65536 ? 65536 : (size_t)op->file_rem;
+            size_t got = fread(op->file_buf, 1, want, op->file_fp);
+            if (!got) {
+                op->error = "Incomplete file read during HTTP SendFileAsync.";
+                return;
+            }
+            op->file_rem -= (int64_t)got;
+            op->file_buf_len = (int)got;
+            op->file_buf_sent = 0;
+        }
+    }
     if (op->phase == REPLY || op->phase == SSE_WRITE) {
         if (op->trace && !op->trace->writing) op->trace->writing = profile_now();
         op->done = listener_send_some(op, op->headers, op->used + op->request.length);
@@ -340,46 +379,82 @@ static void listener_progress(ListenerOp *op) {
         ++op->end;
         op->error = listener_headers_ex(op->headers, op->end, &op->request, &op->req_headers);
         if (op->error) return;
-        if (op->request.length > op->sockets->max_body) {
-            op->error = "HTTP body exceeds MaxRequestBodyBytes.";
-            return;
-        }
         op->received = op->used - op->end;
-        if (op->received > op->request.length) {
-            op->error = "Unexpected bytes after HTTP request.";
-            return;
-        }
-        if (!listener_charge(op->sockets, op->request.length)) {
-            op->budget_denied = 1;
-            op->error = listener_budget_error;
-            return;
-        }
-        op->charged = op->request.length;
-        if (op->received == op->request.length) {
-            op->done = 1;
-            return;
-        }
-        size_t capacity = op->headers == op->small ? sizeof op->small : HEADER_LIMIT;
-        if ((size_t)(op->end + op->request.length) > capacity) {
-            op->body = malloc((size_t)op->request.length);
-            if (!op->body) {
-                op->error = "Cannot allocate HTTP request body.";
+        if (op->request.chunked) {
+            if (op->received > 0) {
+                op->error = listener_chunk_feed(&op->chunk, op->sockets,
+                                                op->headers + op->end, op->received,
+                                                &op->budget_denied);
+                if (op->error) return;
+                if (op->chunk.state == CHUNK_DONE) {
+                    op->body = (char *)op->chunk.out;
+                    op->chunk.out = NULL;
+                    op->request.length = op->chunk.out_len;
+                    op->charged = op->chunk.charged;
+                    op->chunk.charged = 0;
+                    if (op->trace) op->trace->read_buffer_bytes += op->request.length;
+                    op->done = 1;
+                    return;
+                }
+            }
+            op->phase = !op->received && op->request.expect_continue ? CONTINUE_WRITE : CHUNKED_BODY;
+        } else {
+            if (op->request.length > op->sockets->max_body) {
+                op->error = listener_body_limit_error(op->sockets->max_body, 0);
                 return;
             }
-            if (op->trace) op->trace->read_buffer_bytes += op->request.length;
-            memcpy(op->body, op->headers + op->end, (size_t)op->received);
+            if (op->received > op->request.length) {
+                op->error = "Unexpected bytes after HTTP request.";
+                return;
+            }
+            if (!listener_charge(op->sockets, op->request.length)) {
+                op->budget_denied = 1;
+                op->error = listener_budget_error;
+                return;
+            }
+            op->charged = op->request.length;
+            if (op->received == op->request.length) {
+                op->done = 1;
+                return;
+            }
+            size_t capacity = op->headers == op->small ? sizeof op->small : HEADER_LIMIT;
+            if ((size_t)(op->end + op->request.length) > capacity) {
+                op->body = malloc((size_t)op->request.length);
+                if (!op->body) {
+                    op->error = "Cannot allocate HTTP request body.";
+                    return;
+                }
+                if (op->trace) op->trace->read_buffer_bytes += op->request.length;
+                memcpy(op->body, op->headers + op->end, (size_t)op->received);
+            }
+            op->phase = !op->received && op->request.expect_continue ? CONTINUE_WRITE : BODY;
         }
-        op->phase = !op->received && op->request.expect_continue ? CONTINUE_WRITE : BODY;
     }
     if (op->phase == CONTINUE_WRITE) {
         static const char interim[] = "HTTP/1.1 100 Continue\r\n\r\n";
         if (!listener_send_some(op, interim, sizeof interim - 1)) return;
-        op->phase = BODY;
+        op->phase = op->request.chunked ? CHUNKED_BODY : BODY;
     }
     if (op->phase == BODY) {
         char *body = op->body ? op->body : op->headers + op->end;
         if (listener_receive_some(op, body, op->request.length, &op->received))
             op->done = op->received == op->request.length;
+    }
+    if (op->phase == CHUNKED_BODY) {
+        int got = 0;
+        if (listener_receive_some(op, listener_loop.scratch, HEADER_LIMIT, &got)) {
+            op->error = listener_chunk_feed(&op->chunk, op->sockets, listener_loop.scratch, got,
+                                            &op->budget_denied);
+            if (!op->error && op->chunk.state == CHUNK_DONE) {
+                op->body = (char *)op->chunk.out;
+                op->chunk.out = NULL;
+                op->request.length = op->chunk.out_len;
+                op->charged = op->chunk.charged;
+                op->chunk.charged = 0;
+                if (op->trace) op->trace->read_buffer_bytes += op->request.length;
+                op->done = 1;
+            }
+        }
     }
 }
 
@@ -482,8 +557,16 @@ static void listener_dispatch(ListenerOp *op, int ready) {
 }
 
 static void listener_release_buffers(ListenerOp *op) {
-    char *buffer = (op->phase == REPLY || op->phase == SSE_WRITE) ? op->wire : op->headers;
+    char *buffer = (op->phase == REPLY || op->phase == SSE_WRITE || op->phase == SEND_FILE)
+        ? op->wire : op->headers;
     if (buffer && buffer != op->small) free(buffer);
+    if (op->file_fp) {
+        fclose(op->file_fp);
+        op->file_fp = NULL;
+    }
+    free(op->file_buf);
+    op->file_buf = NULL;
+    listener_chunk_reset(&op->chunk, op->sockets);
     free(op->body);
     free(op->ws_raw);
     if (op->error || op->canceled) {
@@ -523,7 +606,7 @@ static void listener_trace_publish(ListenerOp *op) {
 
 static void listener_publish(ListenerOp *op) {
     ListenerSockets *sockets = op->sockets;
-    int is_stream = (op->phase == SSE_WRITE || op->phase == WS_READ);
+    int is_stream = (op->phase == SSE_WRITE || op->phase == SEND_FILE || op->phase == WS_READ);
     if (op->phase == REPLY || is_stream || op->error || op->canceled)
         listener_release_buffers(op);
     if (op->slot >= 0) {
@@ -722,7 +805,8 @@ static void *listener_reactor(void *context) {
         tail = &active;
         while (*tail) {
             ListenerOp *op = *tail;
-            int in_flight = (op->phase == REPLY || op->phase == SSE_WRITE || op->phase == WS_READ);
+            int in_flight = (op->phase == REPLY || op->phase == SSE_WRITE ||
+                             op->phase == SEND_FILE || op->phase == WS_READ);
             if (!op->error) {
                 if (op->token && csxx_cancelled(op->token)) op->canceled = 1;
                 else if (op->sockets->stopped || listener_exiting)
@@ -764,7 +848,7 @@ static void *listener_reactor(void *context) {
                 fd = s->server;
             }
             short events = (op->phase == REPLY || op->phase == SSE_WRITE ||
-                            op->phase == CONTINUE_WRITE ||
+                            op->phase == SEND_FILE || op->phase == CONTINUE_WRITE ||
                             (op->phase == WS_READ && op->ws_pong_len > 0))
                 ? LISTENER_OUT : LISTENER_IN;
             if (op->ssl) {
@@ -1035,7 +1119,8 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
     int size = 0;
     if (!client || client->object.kind != GC_LISTENER || !client->requests)
         allow &= ~REUSE_RESPONSE;
-    const char *error = response_headers(status, media, body, allow, headers, sizeof headers, &size);
+    int32_t max_resp = (owner && owner->sockets) ? owner->sockets->max_response_body : PAYLOAD_LIMIT;
+    const char *error = response_headers(status, media, body, allow, max_resp, headers, sizeof headers, &size);
     uint64_t args[] = {(uintptr_t)token, fault, canceled};
     Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
     if (!task) return NULL;
@@ -1090,6 +1175,7 @@ void *csxx_listener_reply_async(void *handle, void *connection, int32_t status,
                 op->requests = client->requests;
             } else {
                 op->error = response_headers(status, media, body, allow & ~REUSE_RESPONSE,
+                                              s->max_response_body,
                                               op->headers, (size_t)size, &op->used);
                 if (!op->error) {
                     op->headers = op->wire + (size - op->used);
@@ -1124,8 +1210,9 @@ void *csxx_listener_reply_v2_async(void *handle, void *connection, int32_t statu
     int size = 0;
     if (!client || client->object.kind != GC_LISTENER || !client->requests)
         allow &= ~REUSE_RESPONSE;
+    int32_t max_resp = (owner && owner->sockets) ? owner->sockets->max_response_body : PAYLOAD_LIMIT;
     const char *error = response_headers_v2(status, media, body_len, extra_hdrs, allow,
-                                            headers, sizeof headers, &size);
+                                            max_resp, headers, sizeof headers, &size);
     uint64_t args[] = {(uintptr_t)token, fault, canceled};
     Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
     if (!task) return NULL;
@@ -1171,7 +1258,8 @@ void *csxx_listener_reply_v2_async(void *handle, void *connection, int32_t statu
                 op->requests = client->requests;
             } else {
                 op->error = response_headers_v2(status, media, body_len, extra_hdrs,
-                                                allow & ~REUSE_RESPONSE, op->headers, (size_t)size, &op->used);
+                                                allow & ~REUSE_RESPONSE, s->max_response_body,
+                                                op->headers, (size_t)size, &op->used);
                 if (!op->error) {
                     op->headers = op->wire + (size - op->used);
                     memmove(op->headers, op->wire, (size_t)op->used);
@@ -1264,6 +1352,78 @@ void *csxx_listener_stream_start_async(void *handle, void *connection, void *wir
                                        void *scope, uint64_t fault, uint64_t canceled) {
     Task *task = csxx_listener_stream_chunk_async(handle, connection, wire_arr, 0, NULL, fault, canceled);
     if (task) task->owner_result = scope;
+    return task;
+}
+
+void *csxx_listener_send_file_async(void *handle, void *connection, void *headers_arr,
+                                    void *path_obj, int64_t file_length, void *token,
+                                    uint64_t fault, uint64_t canceled) {
+    Listener *client = connection;
+    Listener *owner = live_listener(handle);
+    Array *arr = headers_arr ? array_storage(headers_arr) : NULL;
+    int32_t hdr_len = arr ? arr->length : 0;
+    uint64_t args[] = {(uintptr_t)token, fault, canceled};
+    Task *task = start_job(listener_finish_write, 3, args, 0, 1, 0, 0, 1);
+    if (!task) return NULL;
+    ListenerOp *op = calloc(1, sizeof *op);
+    if (!op) FAIL("cannot allocate HTTP SendFileAsync");
+    op->job = task->job;
+    op->phase = SEND_FILE;
+    op->close_after = 1;
+    op->slot = -1;
+    op->fd = NO_SOCKET;
+    op->token = (CancelToken *)(uintptr_t)op->job->args[0];
+    int valid = owner && client && client->object.kind == GC_LISTENER &&
+                client->sockets == owner->sockets && client->slot != LISTENER_SERVER;
+    const char *error = NULL;
+    if (valid && (!token || !csxx_cancelled(token))) {
+        FILE *fp = open_binary(path_obj, 'r', 0);
+        if (!fp) {
+            csxx_pending = NULL;
+            error = "Cannot open file for HTTP SendFileAsync.";
+        } else {
+            op->file_fp = fp;
+            op->file_rem = file_length > 0 ? file_length : 0;
+            if (op->file_rem > 0) {
+                op->file_buf = malloc(65536);
+                if (!op->file_buf) error = "Cannot allocate HTTP SendFileAsync buffer.";
+            }
+            if (!error) {
+                op->wire = (size_t)hdr_len <= sizeof op->small ? op->small : malloc((size_t)hdr_len);
+                if (!op->wire) {
+                    error = "Cannot allocate HTTP response headers.";
+                } else {
+                    op->headers = op->wire;
+                    op->used = hdr_len;
+                    if (hdr_len) memcpy(op->wire, arr->data, (size_t)hdr_len);
+                }
+            }
+        }
+    }
+    op->error = error;
+    lock_pool();
+    if (valid && client->sockets->clients[client->slot] != NO_SOCKET) {
+        op->deadline = task_now() + client->timeout;
+        op->sockets = client->sockets;
+        op->slot = client->slot;
+        op->fd = op->sockets->clients[client->slot];
+        op->sockets->clients[op->slot] = NO_SOCKET;
+        if (!client->streaming) {
+            listener_set_nodelay(op->fd);
+            client->streaming = 1;
+        }
+        if (op->sockets->sessions) {
+            op->ssl = op->sockets->sessions[op->slot];
+            op->sockets->sessions[op->slot] = NULL;
+            if (!op->ssl) op->error = "HTTPS stream is no longer active.";
+        }
+        op->sockets->reserved[op->slot] = 1;
+        client->sockets = NULL;
+    } else if (!op->error) {
+        op->error = "HTTP stream is no longer active.";
+    }
+    listener_submit(op);
+    unlock_pool();
     return task;
 }
 

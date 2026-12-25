@@ -36,11 +36,13 @@ long elapsed = Stopwatch.GetTimestamp() - start;
 Console.WriteLine(elapsed * 1000.0 / Stopwatch.Frequency);
 ```
 
-This subset exposes only `GetTimestamp()` and the read-only `long` value
-`Frequency`. Both use a monotonic clock. One second is 1,000,000,000 ticks.
-Clock precision and scheduling can be coarser. Use differences on one host.
-Do not persist absolute readings, use them for UTC or compare them across
-restarts. Instance methods and `StartNew()` are unsupported.
+`Stopwatch` supplies both static `GetTimestamp()`, `GetElapsedTime(...)`,
+`StartNew()`, and the read-only `long` value `Frequency` (fixed at
+1,000,000,000 ticks per second, `IsHighResolution == true`) as well as
+instance `Start()`, `Stop()`, `Reset()`, `Restart()`, `IsRunning`,
+`Elapsed`, `ElapsedMilliseconds`, and `ElapsedTicks`. All readings use a
+monotonic clock. Use differences on one host; do not persist absolute
+readings, use them for UTC, or compare them across restarts.
 
 Delays retain the fractional part of their start time. A positive delay
 becomes eligible after its deadline, with no upper bound on scheduling
@@ -394,13 +396,23 @@ application throughput or the latency of network requests.
 - A null task raises `NullReferenceException`. Negative durations raise
   `ArgumentOutOfRangeException` synchronously for `Thread.Sleep` and on the
   timer task for `Task.Delay`. See [runtime faults](runtime-faults.md).
-- Instance `async` methods, `async void`, shared arbitrary object graphs
-  and general synchronization primitives such as `lock` are outside the subset.
+- Instance `async` methods are supported on `struct` values and immutable receivers. `async void`, shared arbitrary mutable object graphs, and general monitor `lock` blocks remain outside the subset.
   Files, consoles and native C libraries remain process resources. Only call
   thread-safe native code from concurrent workers.
 
 For example, `static async Task Edit(int[] items)` fails type checking.
-Use `Task.Run(() => items[0] = 42)` to update a captured scalar array.
+Use `Task.Run(() => items[0] = 42)` to update a captured scalar array, `ImmutableArray<int>` for zero-copy read-only sharing, or `Task.RunScoped` for structured borrows.
+
+## Zero-allocation `ValueTask<T>`, async streams (`IAsyncEnumerable<T>`), and zero-copy worker transfer
+
+Starting in `0.37`, CSharpX adds zero-allocation synchronous-completion tasks, async streams, and structured zero-copy worker primitives:
+
+- **`ValueTask` and `ValueTask<T>`**: Declare `async ValueTask` or `async ValueTask<T>` methods (or return `ValueTask.CompletedTask` / `new ValueTask<T>(result)` / `ValueTask.FromResult(result)`). When a call completes synchronously without suspending, the result travels inline as a stack value struct with **zero heap allocation**. For non-escaping `async` helper calls whose lifetime is bounded by the caller, the LLVM backend fuses coroutine frame storage directly into the caller frame.
+- **Async streams (`IAsyncEnumerable<T>` & `await foreach`)**: Combine `await` and `yield return` / `yield break` inside `async IAsyncEnumerable<T>` methods and consume items incrementally via `await foreach (var item in stream)` (see also synchronous `yield return` `IEnumerable<T>` iterators in the [language guide](language.md)).
+- **`ImmutableArray<T>`, `NativeArena.Move()`, and `Task.RunScoped`**:
+  - `System.Collections.Immutable.ImmutableArray<T>` wraps deeply immutable payloads that transfer across `Task.Run`, `async` parameters, and `Channel<ImmutableArray<T>>` without deep-cloning elements.
+  - `[MustDispose]` linear handles (`NativeBuffer<T>` and `NativeArena`) transfer exclusive ownership across workers in `O(1)` via `.Move()` (enforced at compile time via `CSXX2034` / `CSXX2035`).
+  - `await Task.RunScoped(...)` runs one or more worker lambdas within a joined lexical scope so workers can read parent `ReadOnlyMemory<T>` and `ImmutableArray<T>` slices directly with zero heap copying while guaranteeing every worker completes before the caller frame exits.
 
 ## Cooperative cancellation
 

@@ -29,6 +29,18 @@ fn method_label(class: &str, name: &str) -> String {
         _ if class == crate::stdlib::CHANNEL_FACTORY => {
             format!("{}.{name}", crate::stdlib::CHANNEL)
         }
+        _ if class == crate::stdlib::OPTION_FACTORY => {
+            format!("{}.{name}", crate::stdlib::OPTION)
+        }
+        _ if class == crate::stdlib::RESULT_FACTORY => {
+            format!("{}.{name}", crate::stdlib::RESULT)
+        }
+        _ if class == crate::stdlib::IMMUTABLE_ARRAY_FACTORY => {
+            format!("{}.{name}", crate::stdlib::IMMUTABLE_ARRAY)
+        }
+        _ if class == crate::stdlib::VALUE_TASK_VOID => {
+            format!("{}.{name}", crate::stdlib::VALUE_TASK)
+        }
         _ => format!("{class}.{name}"),
     }
 }
@@ -245,7 +257,7 @@ impl Argument {
 impl<'a> Checker<'a> {
     pub(super) fn implicit(&self, source: &Type, target: &Type) -> bool {
         source == target
-            || target.view_of(source)
+            || self.view_of(target, source)
             || target.memory_of(source)
             || widens(source, target)
             || (matches!(target, Type::Struct(n) if n == crate::stdlib::INT_PTR)
@@ -320,8 +332,8 @@ impl<'a> Checker<'a> {
             (Argument::Items(items), _, Type::Array(ty)) => {
                 items.iter().flatten().all(|v| accepts(v, ty))
             }
-            (Argument::Items(items), _, ty) if ty.span_view() => ty
-                .view_element()
+            (Argument::Items(items), _, ty) if ty.span_view() => self
+                .span_element(ty)
                 .is_some_and(|elem| items.iter().flatten().all(|v| accepts(v, &elem))),
             (Argument::Items(items), _, Type::Class(name))
                 if matches!(
@@ -452,7 +464,7 @@ impl<'a> Checker<'a> {
                 return false;
             }
         }
-        if let Some(prefer) = a.prefers_view(b, value.map(|v| &v.ty)) {
+        if let Some(prefer) = self.prefers_view(a, b, value.map(|v| &v.ty)) {
             return prefer;
         }
         // Signed targets win ties against an unsigned target of equal or greater width.
@@ -509,7 +521,7 @@ impl<'a> Checker<'a> {
                     }
                     continue;
                 }
-                if let Some(pref) = a.prefers_view(b, None) {
+                if let Some(pref) = self.prefers_view(a, b, None) {
                     if !pref {
                         return false;
                     }
@@ -658,8 +670,9 @@ impl<'a> Checker<'a> {
         let ty = expr.ty.clone();
         let slot = self.locals.len();
         self.locals.push(ty.clone());
-        if ty.span_view() {
-            self.stack_budget.initialize(slot, loc, &expr);
+        if spans::is_ref_like_type(&ty, self.layouts) {
+            self.stack_budget
+                .initialize(slot, loc, &expr, self.definitions, self.layouts);
         }
         steps.push(store(slot, expr));
         local(slot, ty)
@@ -717,13 +730,15 @@ impl<'a> Checker<'a> {
             }
         } else {
             let mut env = consts::ConstEnv {
-                current_class: declaring_class,
+                current_class: declaring_class.to_owned(),
                 entries: self.const_entries,
                 table: self.consts,
                 evaluated: Some(self.const_values),
                 cache: None,
                 visiting: None,
                 local_consts: None,
+                fn_locals: Vec::new(),
+                fuel: 10_000,
                 contracts: self.contracts,
                 layouts: self.layouts,
                 objects: self.objects,
@@ -888,6 +903,14 @@ impl<'a> Checker<'a> {
             {
                 found = true;
                 for &(index, method) in group {
+                    ensure!(
+                        !self.contracts.is_interface(class)
+                            || method.instance
+                            || method.dispatch != ast::Dispatch::Abstract,
+                        "{loc}: error CSXX2018: cannot call static abstract interface member '{}.{}' directly on an interface",
+                        class,
+                        name
+                    );
                     if !matches!(
                         method.dispatch,
                         ast::Dispatch::Override | ast::Dispatch::SealedOverride
@@ -919,6 +942,58 @@ impl<'a> Checker<'a> {
                     !open.instance || matches!(receiver, Receiver::Base),
                 ) {
                     raw_templates.push((depth, owner, id, open));
+                }
+            }
+        }
+        if !found {
+            let is_witness = class.starts_with('<');
+            let struct_ifaces = ast::struct_owner(class)
+                .and_then(|s| self.contracts.struct_interfaces.get(&s))
+                .or_else(|| self.contracts.struct_interfaces.get(class));
+            let iface_set = self.contracts.bases.get(class).or(struct_ifaces);
+            if (is_witness || matches!(receiver, Receiver::Static))
+                && let Some(bases) = iface_set
+            {
+                let mut sorted_ifaces: Vec<&str> = bases
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|b| self.contracts.is_interface(b))
+                    .collect();
+                sorted_ifaces.sort_unstable();
+                for owner in sorted_ifaces {
+                    if explicit.is_none()
+                        && let Some(group) = self.symbols.get(&(owner, name))
+                    {
+                        for &(index, method) in group {
+                            let ok = if is_witness {
+                                match receiver {
+                                    Receiver::Static => !method.instance,
+                                    _ => method.instance,
+                                }
+                            } else {
+                                !method.instance && method.dispatch == ast::Dispatch::Virtual
+                            };
+                            if ok {
+                                found = true;
+                                raw_candidates.push((128, index, method));
+                            }
+                        }
+                    }
+                    for (id, open) in self.expansion.methods(owner, name) {
+                        let ok = if is_witness {
+                            match receiver {
+                                Receiver::Static => !open.instance,
+                                _ => open.instance,
+                            }
+                        } else {
+                            !open.instance && open.dispatch == ast::Dispatch::Virtual
+                        };
+                        if ok && !explicit.is_some_and(|args| args.len() != open.type_params.len())
+                        {
+                            found = true;
+                            raw_templates.push((128, owner, id, open));
+                        }
+                    }
                 }
             }
         }

@@ -50,12 +50,44 @@ public sealed class StringContent
     }
 }
 
+public sealed class ByteArrayContent
+{
+    public byte[] Data { get; }
+    public string MediaType { get; }
+
+    public ByteArrayContent(byte[] content)
+    {
+        if (content == null)
+        {
+            throw new HttpRequestException("Binary content cannot be null.");
+        }
+        Data = content;
+        MediaType = "application/octet-stream";
+    }
+
+    public ByteArrayContent(byte[] content, string mediaType)
+    {
+        if (content == null)
+        {
+            throw new HttpRequestException("Binary content cannot be null.");
+        }
+        if (mediaType == null || mediaType.Trim() == "")
+        {
+            throw new HttpRequestException("A media type is required.");
+        }
+        Data = content;
+        MediaType = mediaType;
+    }
+}
+
 public sealed class HttpRequestMessage
 {
     public HttpMethod Method { get; }
     public string RequestUri { get; }
     public StringContent Content { get; set; }
+    public ByteArrayContent BinaryContent { get; set; }
     public string BearerToken { get; set; }
+    public bool AllowBinaryResponse { get; set; }
 
     public HttpRequestMessage(HttpMethod method, string requestUri)
     {
@@ -68,12 +100,14 @@ public sealed class HttpResponseMessage
 {
     public int StatusCode { get; }
     public string Body { get; }
+    public byte[] RawBody { get; }
     public bool IsSuccessStatusCode { get; }
 
-    internal HttpResponseMessage(int code, string body)
+    internal HttpResponseMessage(int code, string body, byte[] rawBody)
     {
         StatusCode = code;
         Body = body;
+        RawBody = rawBody ?? new byte[0];
         IsSuccessStatusCode = code >= 200 && code <= 299;
     }
 
@@ -90,15 +124,24 @@ public sealed class HttpResponseMessage
 public sealed class HttpClient
 {
     public int TimeoutMilliseconds { get; set; }
+    public int MaxResponseContentBufferSize { get; set; }
+    public bool AllowBinaryResponse { get; set; }
 
     public HttpClient()
     {
         TimeoutMilliseconds = 30000;
+        MaxResponseContentBufferSize = 8388608;
+        AllowBinaryResponse = false;
     }
 
     public HttpResponseMessage Get(string url)
     {
         return Send(new HttpRequestMessage(HttpMethod.Get, url));
+    }
+
+    public byte[] GetBytes(string url)
+    {
+        return GetBytesAsync(url, null).Result;
     }
 
     public HttpResponseMessage Post(string url, StringContent content)
@@ -118,6 +161,36 @@ public sealed class HttpClient
         return SendAsync(new HttpRequestMessage(HttpMethod.Get, url), cancellationToken);
     }
 
+    public Task<byte[]> GetBytesAsync(string url)
+    {
+        return GetBytesAsync(url, null);
+    }
+
+    public Task<byte[]> GetBytesAsync(string url, CancellationToken cancellationToken)
+    {
+        if (url == null)
+        {
+            throw new HttpRequestException("A method and an absolute URL are required.");
+        }
+        if (TimeoutMilliseconds <= 0)
+        {
+            throw new HttpRequestException("TimeoutMilliseconds must be positive.");
+        }
+        if (MaxResponseContentBufferSize <= 0)
+        {
+            throw new HttpRequestException("MaxResponseContentBufferSize must be positive.");
+        }
+        return GetBytesCoreAsync(url, TimeoutMilliseconds, MaxResponseContentBufferSize, cancellationToken);
+    }
+
+    private static async Task<byte[]> GetBytesCoreAsync(
+        string url, int timeout, int maxBody, CancellationToken cancellationToken)
+    {
+        var response = await SendCoreAsync("GET", url, null, null, null, null, timeout, maxBody, 1, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return response.RawBody;
+    }
+
     public Task<HttpResponseMessage> PostAsync(string url, StringContent content)
     {
         return PostAsync(url, content, null);
@@ -130,6 +203,19 @@ public sealed class HttpClient
         return SendAsync(request, cancellationToken);
     }
 
+    public Task<HttpResponseMessage> PostBytesAsync(string url, ByteArrayContent content)
+    {
+        return PostBytesAsync(url, content, null);
+    }
+
+    public Task<HttpResponseMessage> PostBytesAsync(string url, ByteArrayContent content, CancellationToken cancellationToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.BinaryContent = content;
+        request.AllowBinaryResponse = AllowBinaryResponse;
+        return SendAsync(request, cancellationToken);
+    }
+
     public Task<HttpResponseMessage> PutAsync(string url, StringContent content)
     {
         return PutAsync(url, content, null);
@@ -139,6 +225,19 @@ public sealed class HttpClient
     {
         var request = new HttpRequestMessage(HttpMethod.Put, url);
         request.Content = content;
+        return SendAsync(request, cancellationToken);
+    }
+
+    public Task<HttpResponseMessage> PutBytesAsync(string url, ByteArrayContent content)
+    {
+        return PutBytesAsync(url, content, null);
+    }
+
+    public Task<HttpResponseMessage> PutBytesAsync(string url, ByteArrayContent content, CancellationToken cancellationToken)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Put, url);
+        request.BinaryContent = content;
+        request.AllowBinaryResponse = AllowBinaryResponse;
         return SendAsync(request, cancellationToken);
     }
 
@@ -159,11 +258,12 @@ public sealed class HttpClient
 
     public Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        GetContent(request, out string payload, out string media);
+        GetContent(request, out string payload, out byte[] binaryPayload, out string media);
+        int allowBinary = (AllowBinaryResponse || request.AllowBinaryResponse) ? 1 : 0;
         // Snapshot the request at submission. The transport owns a private
         // job until a response, timeout or cancellation makes it runnable.
-        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, media,
-            request.BearerToken, TimeoutMilliseconds, cancellationToken);
+        return SendCoreAsync(request.Method.Method, request.RequestUri, payload, binaryPayload, media,
+            request.BearerToken, TimeoutMilliseconds, MaxResponseContentBufferSize, allowBinary, cancellationToken);
     }
 
     public HttpResponseMessage Send(HttpRequestMessage request)
@@ -171,7 +271,7 @@ public sealed class HttpClient
         return SendAsync(request).Result;
     }
 
-    private void GetContent(HttpRequestMessage request, out string payload, out string media)
+    private void GetContent(HttpRequestMessage request, out string payload, out byte[] binaryPayload, out string media)
     {
         if (request == null || request.Method == null || request.RequestUri == null)
         {
@@ -181,19 +281,36 @@ public sealed class HttpClient
         {
             throw new HttpRequestException("TimeoutMilliseconds must be positive.");
         }
+        if (MaxResponseContentBufferSize <= 0)
+        {
+            throw new HttpRequestException("MaxResponseContentBufferSize must be positive.");
+        }
 
         payload = null;
+        binaryPayload = null;
         media = null;
         if (request.Method.Method == "POST" || request.Method.Method == "PUT")
         {
-            if (request.Content == null || request.Content.Body == null)
+            if (request.Content != null && request.BinaryContent != null)
             {
-                throw new HttpRequestException(request.Method.Method + " requires string content.");
+                throw new HttpRequestException("Specify either Content or BinaryContent, not both.");
             }
-            payload = request.Content.Body;
-            media = request.Content.MediaType + "; charset=utf-8";
+            if (request.BinaryContent != null)
+            {
+                binaryPayload = request.BinaryContent.Data;
+                media = request.BinaryContent.MediaType;
+            }
+            else if (request.Content != null && request.Content.Body != null)
+            {
+                payload = request.Content.Body;
+                media = request.Content.MediaType + "; charset=utf-8";
+            }
+            else
+            {
+                throw new HttpRequestException(request.Method.Method + " requires string or binary content.");
+            }
         }
-        else if (request.Content != null)
+        else if (request.Content != null || request.BinaryContent != null)
         {
             throw new HttpRequestException(request.Method.Method + " does not accept a request body.");
         }
@@ -202,20 +319,22 @@ public sealed class HttpClient
     // This private entry's parameters form the native HTTP request packet.
     // It runs only once the reactor has released every transport handle.
     private static async Task<HttpResponseMessage> SendCoreAsync(
-        string method, string url, string payload, string media, string bearer, int timeout, CancellationToken token)
+        string method, string url, string payload, byte[] binaryPayload, string media,
+        string bearer, int timeout, int maxBody, int allowBinary, CancellationToken token)
     {
-        string[] result = Intrinsic.TakeResponse();
+        byte[] raw;
+        string[] result = Intrinsic.TakeResponse(out raw);
         if (result.Length == 0) throw new System.OperationCanceledException();
-        return Decode(result);
+        return Decode(result, raw);
     }
 
-    private static HttpResponseMessage Decode(string[] result)
+    private static HttpResponseMessage Decode(string[] result, byte[] raw)
     {
         // HTTP error responses remain readable until the caller opts to throw.
         if (result[2] != null)
         {
             throw new HttpRequestException(result[2]);
         }
-        return new HttpResponseMessage(int.Parse(result[0]), result[1]);
+        return new HttpResponseMessage(int.Parse(result[0]), result[1], raw);
     }
 }

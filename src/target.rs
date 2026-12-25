@@ -12,6 +12,8 @@ pub enum TargetOs {
     Android,
     Wasm,
     Wasi,
+    None,
+    Uefi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +74,26 @@ pub const SUPPORTED_TARGETS: &[TargetSpec] = &[
         os: TargetOs::Android,
         arch: TargetArch::AArch64,
     },
+    TargetSpec {
+        triple: "aarch64-unknown-none",
+        os: TargetOs::None,
+        arch: TargetArch::AArch64,
+    },
+    TargetSpec {
+        triple: "x86_64-unknown-none",
+        os: TargetOs::None,
+        arch: TargetArch::X86_64SysV,
+    },
+    TargetSpec {
+        triple: "x86_64-unknown-uefi",
+        os: TargetOs::Uefi,
+        arch: TargetArch::X86_64Win64,
+    },
+    TargetSpec {
+        triple: "riscv64gc-unknown-none-elf",
+        os: TargetOs::None,
+        arch: TargetArch::RiscV64,
+    },
 ];
 
 impl TargetSpec {
@@ -107,6 +129,10 @@ impl TargetSpec {
             "android" | "android-arm64" | "aarch64-linux-android28" | "aarch64-linux-android24" => {
                 "aarch64-linux-android"
             }
+            "arm64-none" | "aarch64-none" | "aarch64-none-elf" => "aarch64-unknown-none",
+            "x64-none" | "x86_64-none" | "x86_64-none-elf" => "x86_64-unknown-none",
+            "uefi" | "uefi-x64" | "x86_64-uefi" => "x86_64-unknown-uefi",
+            "riscv64" | "riscv64-none" | "riscv64-unknown-none-elf" => "riscv64gc-unknown-none-elf",
             other => other,
         };
         if let Some(&spec) = SUPPORTED_TARGETS.iter().find(|t| t.triple == normalized) {
@@ -148,9 +174,19 @@ impl TargetSpec {
         matches!(self.os, TargetOs::Linux | TargetOs::Android)
     }
 
+    pub fn is_bare_metal(self) -> bool {
+        matches!(self.os, TargetOs::None | TargetOs::Uefi)
+    }
+
+    pub fn is_uefi(self) -> bool {
+        self.os == TargetOs::Uefi
+    }
+
     pub fn exe_suffix(self) -> &'static str {
         if self.is_wasm() {
             ".wasm"
+        } else if self.is_uefi() {
+            ".efi"
         } else if self.is_windows() {
             ".exe"
         } else {
@@ -159,7 +195,18 @@ impl TargetSpec {
     }
 
     pub fn obj_ext(self) -> &'static str {
-        if self.is_windows() { "obj" } else { "o" }
+        if self.is_windows() || self.is_uefi() {
+            "obj"
+        } else {
+            "o"
+        }
+    }
+
+    pub fn llvm_triple(self) -> &'static str {
+        match self.triple {
+            "riscv64gc-unknown-none-elf" => "riscv64-unknown-none-elf",
+            other => other,
+        }
     }
 
     pub fn rid(self) -> &'static str {
@@ -187,6 +234,8 @@ impl TargetSpec {
             TargetOs::Android => 4,
             TargetOs::Wasm => 5,
             TargetOs::Wasi => 6,
+            TargetOs::None => 7,
+            TargetOs::Uefi => 8,
         }
     }
 
@@ -196,6 +245,7 @@ impl TargetSpec {
             TargetArch::X86_64SysV | TargetArch::X86_64Win64 => 1,
             TargetArch::AArch64 | TargetArch::AArch64Win64 => 3,
             TargetArch::Wasm32 => 4,
+            TargetArch::RiscV64 => 9,
         }
     }
 
@@ -209,6 +259,8 @@ impl TargetSpec {
             TargetOs::Android => out.extend_from_slice(&["ANDROID", "LINUX", "UNIX", "POSIX"]),
             TargetOs::Wasm => out.push("WASM"),
             TargetOs::Wasi => out.extend_from_slice(&["WASI", "WASM"]),
+            TargetOs::None => out.push("BARE_METAL"),
+            TargetOs::Uefi => out.extend_from_slice(&["UEFI", "BARE_METAL"]),
         }
         match self.arch {
             TargetArch::X86_64SysV | TargetArch::X86_64Win64 => {
@@ -218,12 +270,16 @@ impl TargetSpec {
                 out.extend_from_slice(&["ARM64", "AARCH64"]);
             }
             TargetArch::Wasm32 => out.push("WASM32"),
+            TargetArch::RiscV64 => out.push("RISCV64"),
         }
         match profile {
             crate::ast::MemoryProfile::Managed => out.push("MANAGED"),
             crate::ast::MemoryProfile::Hybrid => out.push("HYBRID"),
             crate::ast::MemoryProfile::Freestanding => {
                 out.extend_from_slice(&["FREESTANDING", "NO_GC"]);
+            }
+            crate::ast::MemoryProfile::Kernel => {
+                out.extend_from_slice(&["KERNEL", "FREESTANDING", "NO_GC", "BARE_METAL"]);
             }
         }
         out

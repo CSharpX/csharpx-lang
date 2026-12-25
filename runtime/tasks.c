@@ -1299,7 +1299,26 @@ static uint64_t copy_shared(Job *job, void *value) {
     }
     if (object->kind == GC_ARRAY) {
         Array *source = value;
-        if (source->layout || source->stride > 8) FAIL("expected a scalar array");
+        if (source->layout) {
+            if (source->rank != 1 || source->stride != (int32_t)sizeof(void *))
+                FAIL("expected a 1D reference or unmanaged array");
+            size_t payload = (size_t)(uint32_t)source->length * sizeof(void *);
+            Array *copy = job_allocate(job, sizeof(Array) + payload, GC_ARRAY);
+            copy->object.identity = source->object.identity;
+            copy->length = source->length;
+            copy->stride = source->stride;
+            copy->columns = source->columns;
+            copy->rank = source->rank;
+            copy->layout = source->layout;
+            unsigned char *src_bytes = array_storage(source)->data;
+            for (int32_t idx = 0; idx < source->length; ++idx) {
+                void *elem = NULL;
+                memcpy(&elem, src_bytes + (size_t)idx * sizeof(void *), sizeof elem);
+                void *cloned = (void *)(uintptr_t)copy_shared(job, elem);
+                memcpy(copy->data + (size_t)idx * sizeof(void *), &cloned, sizeof cloned);
+            }
+            return (uint64_t)(uintptr_t)copy;
+        }
         Array *copy = job_allocate(job, sizeof(Array), GC_ARRAY);
         copy->object.identity = source->object.identity;
         copy->length = source->length;

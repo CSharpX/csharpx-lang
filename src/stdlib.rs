@@ -5,6 +5,35 @@ use anyhow::Result;
 use std::{collections::HashSet, path::Path};
 
 pub const NULLABLE: &str = "System.Nullable";
+pub const OPTION: &str = "System.Option";
+pub const OPTION_FACTORY: &str = "System.Option#factory";
+pub const RESULT: &str = "System.Result";
+pub const RESULT_FACTORY: &str = "System.Result#factory";
+pub const MUST_DISPOSE_ATTR: &str = "System.MustDisposeAttribute";
+pub const INLINE_ARRAY_ATTR: &str = "System.Runtime.CompilerServices.InlineArrayAttribute";
+pub const FIELD_OFFSET_ATTR: &str = "System.Runtime.InteropServices.FieldOffsetAttribute";
+pub const LINKER_SECTION_ATTR: &str = "System.Runtime.InteropServices.LinkerSectionAttribute";
+pub const PANIC_HANDLER_ATTR: &str = "System.Runtime.InteropServices.PanicHandlerAttribute";
+pub const VOLATILE: &str = "System.Threading.Volatile";
+pub const VECTOR128: &str = "System.Runtime.Intrinsics.Vector128";
+pub const VECTOR128_FACTORY: &str = "System.Runtime.Intrinsics.Vector128#factory";
+pub const VECTOR256: &str = "System.Runtime.Intrinsics.Vector256";
+pub const VECTOR256_FACTORY: &str = "System.Runtime.Intrinsics.Vector256#factory";
+pub const SSE2: &str = "System.Runtime.Intrinsics.X86.Sse2";
+pub const AVX2: &str = "System.Runtime.Intrinsics.X86.Avx2";
+pub const ADVSIMD: &str = "System.Runtime.Intrinsics.Arm.AdvSimd";
+const INTRINSICS_TYPES: &[&str] = &[
+    INLINE_ARRAY_ATTR,
+    FIELD_OFFSET_ATTR,
+    LINKER_SECTION_ATTR,
+    PANIC_HANDLER_ATTR,
+    VOLATILE,
+    VECTOR128,
+    VECTOR256,
+    SSE2,
+    AVX2,
+    ADVSIMD,
+];
 pub const TIME_SPAN: &str = "System.TimeSpan";
 pub const DATE_TIME: &str = "System.DateTime";
 pub const DATE_TIME_OFFSET: &str = "System.DateTimeOffset";
@@ -33,6 +62,7 @@ pub const OS_PLATFORM: &str = "System.Runtime.InteropServices.OSPlatform";
 pub const RUNTIME_INFORMATION: &str = "System.Runtime.InteropServices.RuntimeInformation";
 pub const INVALID_CAST_EXCEPTION: &str = "System.InvalidCastException";
 pub const NATIVE_BUFFER: &str = "System.Buffers.NativeBuffer";
+pub const NATIVE_ARENA: &str = "System.Buffers.NativeArena";
 pub const MATHF: &str = "System.MathF";
 pub const BIT_CONVERTER: &str = "System.BitConverter";
 pub const STRING_COMPARISON: &str = "System.StringComparison";
@@ -79,6 +109,34 @@ pub fn is_native_buffer(name: &str) -> bool {
     name.split('<').next() == Some(NATIVE_BUFFER)
 }
 
+pub fn is_generic_value_task(name: &str) -> bool {
+    name.contains('<') && name.split('<').next() == Some(VALUE_TASK)
+}
+
+pub fn is_immutable_array(name: &str) -> bool {
+    name.split('<').next() == Some(IMMUTABLE_ARRAY)
+}
+
+pub fn is_option(name: &str) -> bool {
+    name.split('<').next() == Some(OPTION)
+}
+
+pub fn is_result(name: &str) -> bool {
+    name.split('<').next() == Some(RESULT)
+}
+
+pub fn is_vector128(name: &str) -> bool {
+    name.split('<').next() == Some(VECTOR128)
+}
+
+pub fn is_vector256(name: &str) -> bool {
+    name.split('<').next() == Some(VECTOR256)
+}
+
+pub fn is_simd_vector(name: &str) -> bool {
+    is_vector128(name) || is_vector256(name)
+}
+
 pub const SPAN: &str = "System.Span";
 pub const WRITABLE_VIEW: &str = "System.Span<byte>";
 pub const READONLY_SPAN: &str = "System.ReadOnlySpan";
@@ -92,8 +150,14 @@ pub const ORDERED: &str = "System.Linq.IOrderedEnumerable";
 pub const GROUPING: &str = "System.Linq.IGrouping";
 pub const SEQUENCE: &str = "System.Collections.Generic.IEnumerable";
 pub const ITERATOR: &str = "System.Collections.Generic.IEnumerator";
+pub const ASYNC_SEQUENCE: &str = "System.Collections.Generic.IAsyncEnumerable";
+pub const ASYNC_ITERATOR: &str = "System.Collections.Generic.IAsyncEnumerator";
+pub const IMMUTABLE_ARRAY: &str = "System.Collections.Immutable.ImmutableArray";
+pub const IMMUTABLE_ARRAY_FACTORY: &str = "System.Collections.Immutable.ImmutableArray#factory";
 pub const STOPWATCH: &str = "System.Diagnostics.Stopwatch";
 pub const TASK: &str = "System.Threading.Tasks.Task";
+pub const VALUE_TASK: &str = "System.Threading.Tasks.ValueTask";
+pub const VALUE_TASK_VOID: &str = "System.Threading.Tasks.ValueTask#0";
 pub const TOKEN: &str = "System.Threading.CancellationToken";
 pub const TOKEN_SOURCE: &str = "System.Threading.CancellationTokenSource";
 pub const CANCELED: &str = "System.OperationCanceledException";
@@ -101,11 +165,16 @@ pub const INTERLOCKED: &str = "System.Threading.Interlocked";
 pub const THREAD: &str = "System.Threading.Thread";
 pub const JSON_ELEMENT: &str = "System.Text.Json.JsonElement";
 pub const JSON_SERIALIZER: &str = "System.Text.Json.JsonSerializer";
+pub const JSON_TYPE_INFO: &str = "System.Text.Json.Serialization.JsonTypeInfo";
+pub const JSON_SERIALIZER_CONTEXT: &str = "System.Text.Json.Serialization.JsonSerializerContext";
 const JSON_TYPES: &[&str] = &[
     JSON_ELEMENT,
     JSON_SERIALIZER,
+    JSON_TYPE_INFO,
+    JSON_SERIALIZER_CONTEXT,
     "System.Text.Json.JsonDocument",
     "System.Text.Json.JsonException",
+    "System.Text.Json.Serialization.JsonSerializableAttribute",
 ];
 pub const ASYNC_DISPOSABLE: &str = "System.IAsyncDisposable";
 pub const DISPOSABLE: &str = "System.IDisposable";
@@ -135,6 +204,7 @@ pub const LISTENER_HANDLE: &str = "System.Net.ListenerHandle";
 pub const LISTENER_RESPONSE: &str = "System.Net.HttpListenerResponse";
 pub const LISTENER_CONTEXT: &str = "System.Net.HttpListenerContext";
 pub const EVENT_STREAM: &str = "System.Net.HttpEventStream";
+pub const RESPONSE_STREAM: &str = "System.Net.HttpResponseStream";
 pub const WEBSOCKET: &str = "System.Net.HttpWebSocket";
 pub const WEBSOCKET_MESSAGE: &str = "System.Net.WebSocketMessage";
 pub const WEBSOCKET_MESSAGE_TYPE: &str = "System.Net.WebSocketMessageType";
@@ -148,6 +218,7 @@ const LISTENER_TYPES: &[&str] = &[
     LISTENER_RESPONSE,
     LISTENER_CONTEXT,
     EVENT_STREAM,
+    RESPONSE_STREAM,
     WEBSOCKET,
     WEBSOCKET_MESSAGE,
     WEBSOCKET_MESSAGE_TYPE,
@@ -165,6 +236,7 @@ const HTTP_TYPES: &[&str] = &[
     HTTP_CLIENT,
     HTTP_METHOD,
     "System.Net.Http.StringContent",
+    "System.Net.Http.ByteArrayContent",
     "System.Net.Http.HttpRequestMessage",
     "System.Net.Http.HttpResponseMessage",
     "System.Net.Http.HttpRequestException",
@@ -230,6 +302,15 @@ const FAULT_TYPES: &[&str] = &[
 pub fn value_types() -> HashSet<String> {
     [
         NULLABLE,
+        OPTION,
+        RESULT,
+        MUST_DISPOSE_ATTR,
+        INLINE_ARRAY_ATTR,
+        FIELD_OFFSET_ATTR,
+        LINKER_SECTION_ATTR,
+        PANIC_HANDLER_ATTR,
+        VECTOR128,
+        VECTOR256,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -238,6 +319,12 @@ pub fn value_types() -> HashSet<String> {
         UINT_PTR,
         OS_PLATFORM,
         NATIVE_BUFFER,
+        NATIVE_ARENA,
+        VALUE_TASK,
+        VALUE_TASK_VOID,
+        IMMUTABLE_ARRAY,
+        OPTION,
+        RESULT,
         PAIR,
         SPAN,
         READONLY_SPAN,
@@ -269,6 +356,15 @@ pub fn types() -> HashSet<String> {
         "System.Decimal",
         "System.String",
         NULLABLE,
+        OPTION,
+        RESULT,
+        MUST_DISPOSE_ATTR,
+        INLINE_ARRAY_ATTR,
+        FIELD_OFFSET_ATTR,
+        LINKER_SECTION_ATTR,
+        PANIC_HANDLER_ATTR,
+        VECTOR128,
+        VECTOR256,
         TIME_SPAN,
         DATE_TIME,
         DATE_TIME_OFFSET,
@@ -335,6 +431,12 @@ pub fn types() -> HashSet<String> {
         "System.Linq.QueryPair",
         SEQUENCE,
         ITERATOR,
+        ASYNC_SEQUENCE,
+        ASYNC_ITERATOR,
+        IMMUTABLE_ARRAY,
+        NATIVE_ARENA,
+        VALUE_TASK,
+        VALUE_TASK_VOID,
         "System.Linq.RangeIterator",
         "System.Linq.Source",
         "System.Linq.Filter",
@@ -395,6 +497,7 @@ pub fn types() -> HashSet<String> {
             .chain(MMF_TYPES)
             .chain(REGISTRY_TYPES)
             .chain(FAULT_TYPES)
+            .chain(INTRINSICS_TYPES)
             .copied(),
     )
     .map(str::to_owned)
@@ -734,14 +837,15 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
     let postgres = POSTGRES_TYPES.iter().any(|name| required.contains(*name));
     let sockets = SOCKET_TYPES.iter().any(|name| required.contains(*name));
     let pipes = PIPE_TYPES.iter().any(|name| required.contains(*name));
-    let streams = sockets || pipes || STREAM_TYPES.iter().any(|name| required.contains(*name));
+    let access = ACCESS_TYPES.iter().any(|name| required.contains(*name));
+    let listener = access || LISTENER_TYPES.iter().any(|name| required.contains(*name));
+    let streams =
+        sockets || pipes || listener || STREAM_TYPES.iter().any(|name| required.contains(*name));
     let pools = [ARRAY_POOL, MEMORY_POOL, MEMORY_OWNER]
         .iter()
         .any(|name| required.contains(*name));
     let memory =
         pools || streams || required.contains(MEMORY) || required.contains(READONLY_MEMORY);
-    let access = ACCESS_TYPES.iter().any(|name| required.contains(*name));
-    let listener = access || LISTENER_TYPES.iter().any(|name| required.contains(*name));
     let linq = [LINQ, GROUPING, ORDERED, LOOKUP, SEQUENCE, ITERATOR]
         .iter()
         .any(|name| required.contains(*name));
@@ -803,9 +907,13 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         .any(|name| required.contains(*name));
     let json = access || JSON_TYPES.iter().any(|name| required.contains(*name));
     let http = HTTP_TYPES.iter().any(|name| required.contains(*name));
-    let channels = [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
-        .iter()
-        .any(|name| required.contains(*name));
+    let async_seq = required.contains(ASYNC_SEQUENCE) || required.contains(ASYNC_ITERATOR);
+    let channels = async_seq
+        || [CHANNEL, CHANNEL_READER, CHANNEL_WRITER, CHANNEL_CLOSED]
+            .iter()
+            .any(|name| required.contains(*name));
+    let value_task =
+        async_seq || required.contains(VALUE_TASK) || required.contains(VALUE_TASK_VOID);
     let tasks = http
         || proc
         || postgres
@@ -813,6 +921,8 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         || channels
         || required.contains(BLOCKING)
         || streams
+        || async_seq
+        || value_task
         || required.contains(ASYNC_DISPOSABLE)
         || [TASK, THREAD, TOKEN, TOKEN_SOURCE, CANCELED]
             .iter()
@@ -822,6 +932,16 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             NULLABLE,
             "stdlib/Nullable.csxx",
             include_str!("../stdlib/Nullable.csxx"),
+        ),
+        (
+            OPTION,
+            "stdlib/Option.csxx",
+            include_str!("../stdlib/Option.csxx"),
+        ),
+        (
+            RESULT,
+            "stdlib/Result.csxx",
+            include_str!("../stdlib/Result.csxx"),
         ),
         (
             TIME_SPAN,
@@ -862,6 +982,31 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             NATIVE_BUFFER,
             "stdlib/NativeBuffer.csxx",
             include_str!("../stdlib/NativeBuffer.csxx"),
+        ),
+        (
+            NATIVE_ARENA,
+            "stdlib/NativeArena.csxx",
+            include_str!("../stdlib/NativeArena.csxx"),
+        ),
+        (
+            IMMUTABLE_ARRAY,
+            "stdlib/ImmutableArray.csxx",
+            include_str!("../stdlib/ImmutableArray.csxx"),
+        ),
+        (
+            VALUE_TASK,
+            "stdlib/ValueTask.csxx",
+            include_str!("../stdlib/ValueTask.csxx"),
+        ),
+        (
+            ASYNC_SEQUENCE,
+            "stdlib/AsyncEnumerable.csxx",
+            include_str!("../stdlib/AsyncEnumerable.csxx"),
+        ),
+        (
+            JSON_TYPE_INFO,
+            "stdlib/JsonContext.csxx",
+            include_str!("../stdlib/JsonContext.csxx"),
         ),
         (
             MATHF,
@@ -999,6 +1144,11 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             include_str!("../stdlib/Encoding.csxx"),
         ),
         (
+            VECTOR128,
+            "stdlib/Intrinsics.csxx",
+            include_str!("../stdlib/Intrinsics.csxx"),
+        ),
+        (
             LISTENER,
             "stdlib/Listener.csxx",
             include_str!("../stdlib/Listener.csxx"),
@@ -1068,6 +1218,7 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
         let views = memory
             || sockets
             || mmf
+            || fs_ext
             || required.contains(BINARY_PRIMITIVES)
             || required.contains(BIT_CONVERTER)
             || required.contains(CONVERT)
@@ -1075,9 +1226,13 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || required.contains(XXHASH32)
             || required.contains(UTF8_PARSER)
             || required.contains(NATIVE_BUFFER)
+            || required.contains(NATIVE_ARENA)
+            || required.contains(IMMUTABLE_ARRAY)
             || required.contains(READONLY_SPAN)
             || required.contains(SPAN);
+        let simd = INTRINSICS_TYPES.iter().any(|ty| required.contains(*ty));
         if !(required.contains(name)
+            || name == VECTOR128 && simd
             || name == MATHF && math_ext
             || name == PATH && fs_ext
             || fs_ext && matches!(name, RANDOM | LIST | ARRAY_CLASS | EXCEPTION)
@@ -1094,6 +1249,8 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                     || interop
                     || math_ext
                     || required.contains(NULLABLE)
+                    || required.contains(OPTION)
+                    || required.contains(RESULT)
                     || required.contains(STRING_BUILDER)
                     || required.contains(HASH_SET)
                     || required.contains(GENERIC_QUEUE)
@@ -1131,7 +1288,15 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
             || tasks && matches!(name, TASK | TOKEN | EXCEPTION)
             || name == PAIR && required.contains(DICTIONARY)
             || required.contains(BLOCKING) && matches!(name, DISPOSABLE | EXCEPTION)
-            || json && matches!(name, JSON_ELEMENT | EXCEPTION | PAIR | DICTIONARY)
+            || value_task && name == VALUE_TASK
+            || async_seq && matches!(name, ASYNC_SEQUENCE | ASYNC_DISPOSABLE)
+            || required.contains(NATIVE_ARENA) && matches!(name, DISPOSABLE | EXCEPTION)
+            || required.contains(IMMUTABLE_ARRAY) && matches!(name, LIST | EXCEPTION)
+            || json
+                && matches!(
+                    name,
+                    JSON_ELEMENT | JSON_TYPE_INFO | EXCEPTION | PAIR | DICTIONARY
+                )
             || http && matches!(name, HTTP_CLIENT | ENCODING)
             || sockets && name == SOCKET
             || pipes && name == NAMED_PIPE_SERVER
@@ -1167,6 +1332,48 @@ pub fn append(files: &mut Vec<File>, required: &HashSet<String>) -> Result<()> {
                 for class in &mut file.classes {
                     if class.static_class && class.name == "Channel" {
                         class.name.push_str("#factory");
+                    }
+                }
+            }
+            if name == OPTION {
+                for class in &mut file.classes {
+                    if class.static_class && class.name == "Option" {
+                        class.name.push_str("#factory");
+                    }
+                }
+            }
+            if name == RESULT {
+                for class in &mut file.classes {
+                    if class.static_class && class.name == "Result" {
+                        class.name.push_str("#factory");
+                    }
+                }
+            }
+            if name == VECTOR128 {
+                for class in &mut file.classes {
+                    if class.static_class
+                        && matches!(class.name.as_str(), "Vector128" | "Vector256")
+                    {
+                        class.name.push_str("#factory");
+                    }
+                }
+            }
+            if name == IMMUTABLE_ARRAY {
+                for class in &mut file.classes {
+                    if class.static_class && class.name == "ImmutableArray" {
+                        class.name.push_str("#factory");
+                    }
+                }
+            }
+            if name == VALUE_TASK {
+                for s in &mut file.structs {
+                    if s.name == "ValueTask" && s.type_params.is_empty() {
+                        s.name.push_str("#0");
+                    }
+                }
+                for class in &mut file.classes {
+                    if class.name == "ValueTask#members" && class.type_params.is_empty() {
+                        class.name = "ValueTask#0#members".into();
                     }
                 }
             }

@@ -77,24 +77,34 @@ fn probe_ios_sdk() -> Option<String> {
 
 struct Flags {
     compile: Vec<String>,
+    ir_extra: Vec<String>,
     link: Vec<String>,
     target: Option<TargetSpec>,
+    pgo_stamp: Option<[u8; 32]>,
 }
 
 impl Flags {
     #[allow(dead_code)]
     fn new(release: bool, native: bool, features: Runtime) -> Self {
-        Self::for_target(release, native, features, None)
+        Self::for_options(
+            &BuildOptions {
+                release,
+                ..Default::default()
+            },
+            native,
+            features,
+        )
     }
 
-    fn for_target(
-        release: bool,
-        native: bool,
-        features: Runtime,
-        target: Option<TargetSpec>,
-    ) -> Self {
+    fn for_options(options: &BuildOptions, native: bool, features: Runtime) -> Self {
+        let release = options.release;
+        let target = options.target;
+        let linker_script = options.linker_script.as_deref();
+        let target_cpu = options.target_cpu.as_deref();
         let spec = target.unwrap_or_else(TargetSpec::host);
         let is_wasm = spec.is_wasm();
+        let is_bare_metal = spec.is_bare_metal();
+        let is_kernel = features.memory_profile == crate::ast::MemoryProfile::Kernel;
         let is_windows = spec.is_windows();
         let is_macos = spec.is_macos();
         let is_ios = spec.is_ios();
@@ -103,11 +113,44 @@ impl Flags {
 
         let mut compile = vec![if release { "-O2" } else { "-O0" }.to_owned()];
         if let Some(explicit) = target {
-            compile.push(format!("--target={}", explicit.triple));
+            compile.push(format!("--target={}", explicit.llvm_triple()));
         }
-        if is_wasm {
+        if is_wasm || is_bare_metal || is_kernel {
             compile.push("-ffreestanding".into());
             compile.push("-fno-builtin".into());
+        }
+        if is_bare_metal || is_kernel {
+            compile.push("-fno-stack-protector".into());
+        }
+        if is_bare_metal {
+            match spec.arch {
+                crate::llvm::ffi::TargetArch::X86_64SysV
+                | crate::llvm::ffi::TargetArch::X86_64Win64 => {
+                    compile.push("-mno-red-zone".into());
+                }
+                crate::llvm::ffi::TargetArch::RiscV64 => {
+                    compile.extend([
+                        "-march=rv64gc".into(),
+                        "-mabi=lp64d".into(),
+                        "-mcmodel=medany".into(),
+                    ]);
+                }
+                _ => {}
+            }
+        }
+        if let Some(cpu) = target_cpu.filter(|s| !s.is_empty()) {
+            match spec.arch {
+                crate::llvm::ffi::TargetArch::X86_64SysV
+                | crate::llvm::ffi::TargetArch::X86_64Win64 => {
+                    compile.push(format!("-march={cpu}"));
+                }
+                crate::llvm::ffi::TargetArch::AArch64
+                | crate::llvm::ffi::TargetArch::AArch64Win64
+                | crate::llvm::ffi::TargetArch::RiscV64 => {
+                    compile.push(format!("-mcpu={cpu}"));
+                }
+                crate::llvm::ffi::TargetArch::Wasm32 => {}
+            }
         }
         if let Some(sysroot) = env::var("CSXX_SYSROOT").ok().filter(|s| !s.is_empty()) {
             if is_macos || is_ios {
@@ -127,9 +170,50 @@ impl Flags {
         {
             compile.push("-pthread".into());
         }
+        if let Some(lto) = options.lto
+            && !is_wasm
+        {
+            compile.push(lto.clang_flag().into());
+        }
+        if let Some(pgo_gen) = &options.pgo_generate {
+            if pgo_gen.is_empty() {
+                compile.push("-fprofile-instr-generate".into());
+            } else {
+                compile.push(format!("-fprofile-instr-generate={pgo_gen}"));
+            }
+        }
+        let mut pgo_stamp = None;
+        if let Some(pgo_path) = &options.pgo_use {
+            compile.push(format!("-fprofile-instr-use={}", pgo_path.display()));
+            if let Ok(bytes) = fs::read(pgo_path) {
+                pgo_stamp = Some(cache::digest(&[&bytes]));
+            }
+        }
+        if !options.sanitizers.is_empty() {
+            let joined = options.sanitizers.join(",");
+            compile.push(format!("-fsanitize={joined}"));
+            compile.push("-fno-omit-frame-pointer".into());
+            compile.push("-fno-sanitize-recover=all".into());
+        }
+        let mut ir_extra = Vec::new();
+        if options.fuzz_coverage {
+            ir_extra.push("-fsanitize-coverage=trace-pc-guard,trace-cmp".into());
+        }
         let mut link = compile.clone();
         if let Some(linker) = env::var("CSXX_LINKER").ok().filter(|s| !s.is_empty()) {
             link.push(format!("-fuse-ld={linker}"));
+        }
+        if is_bare_metal {
+            link.push("-nostdlib".into());
+            if spec.is_uefi() {
+                link.extend([
+                    "-Wl,-entry:efi_main".into(),
+                    "-Wl,-subsystem:efi_application".into(),
+                ]);
+            }
+        }
+        if let Some(script) = linker_script {
+            link.push(format!("-Wl,-T,{}", script.display()));
         }
         let mingw = target.is_none()
             && cfg!(windows)
@@ -191,8 +275,10 @@ impl Flags {
         }
         Self {
             compile,
+            ir_extra,
             link,
             target,
+            pgo_stamp,
         }
     }
 
@@ -201,7 +287,11 @@ impl Flags {
         // Both generated units are stdin snapshots. Their source locations
         // already live in DIFile nodes or preprocessor markers. Keep the
         // project cwd out of otherwise identical runtime objects.
-        command.args(&self.compile).args([
+        command.args(&self.compile);
+        if language == "ir" {
+            command.args(&self.ir_extra);
+        }
+        command.args([
             "-ffile-compilation-dir=.",
             "-Wno-override-module",
             "-c",
@@ -271,10 +361,13 @@ impl Flags {
             }
         }
         let identity = format!(
-            "{inputs:?} {} {:?} {:?}",
+            "{inputs:?} {} {:?} {:?} {:?} {:?} {:?}",
             metadata.len(),
             metadata.modified().ok()?,
-            self.compile
+            self.compile,
+            self.ir_extra,
+            self.link,
+            self.pgo_stamp
         );
         Some(cache::key(&[
             identity.as_bytes(),
@@ -485,7 +578,7 @@ impl Build<'_> {
             }
             let mut command = clang();
             command
-                .arg(format!("--target={}", spec.triple))
+                .arg(format!("--target={}", spec.llvm_triple()))
                 .arg("-nostdlib");
             if spec.is_wasi() {
                 command.args([
@@ -554,7 +647,12 @@ impl Build<'_> {
         };
         let quiet = check(result, self.reserve_stdout)?;
         #[cfg(target_os = "macos")]
-        let quiet = if !_release && self.flags.target.is_none_or(|t| t.is_macos() || t.is_ios()) {
+        let quiet = if !_release
+            && self
+                .flags
+                .target
+                .is_none_or(|t| (t.is_macos() || t.is_ios()) && !t.is_bare_metal())
+        {
             // The driver runs dsymutil implicitly only when it owns the
             // temporary objects. Materialize line tables before deleting ours.
             let dsymutil = probe(clang().arg("--print-prog-name=dsymutil"))?;
@@ -580,18 +678,71 @@ impl Build<'_> {
     }
 }
 
+pub(super) fn compile_bitcode(
+    ir: &str,
+    release: bool,
+    target: Option<TargetSpec>,
+    memory_profile: crate::ast::MemoryProfile,
+    target_cpu: Option<&str>,
+    reserve_stdout: bool,
+) -> Result<Vec<u8>> {
+    let work = tempfile::tempdir()?;
+    let out = work.path().join("module.bc");
+    let opts = BuildOptions {
+        release,
+        reserve_stdout,
+        target,
+        target_cpu: target_cpu.map(str::to_owned),
+        ..Default::default()
+    };
+    let features = Runtime {
+        memory_profile,
+        ..Default::default()
+    };
+    let flags = Flags::for_options(&opts, false, features);
+    let mut cmd = clang();
+    cmd.args(&flags.compile)
+        .args([
+            "-ffile-compilation-dir=.",
+            "-Wno-override-module",
+            "-c",
+            "-emit-llvm",
+            "-x",
+            "ir",
+            "-",
+            "-o",
+        ])
+        .arg(&out);
+    check(pipe(&mut cmd, ir.as_bytes())?, reserve_stdout)?;
+    fs::read(&out).context("reading emitted LLVM bitcode")
+}
+
 pub(super) fn build(
     ir: &str,
     staged: &Path,
     installed: &Path,
-    options: BuildOptions,
+    options: &BuildOptions,
     sources: &[PathBuf],
     features: Runtime,
     include: Option<&Path>,
 ) -> Result<bool> {
+    if !options.sanitizers.is_empty() {
+        let spec = options.target.unwrap_or_else(TargetSpec::host);
+        ensure!(
+            !spec.is_bare_metal() && !spec.is_wasm(),
+            "--sanitize is not supported on bare-metal or WebAssembly targets"
+        );
+    }
+    if let Some(pgo_path) = &options.pgo_use {
+        ensure!(
+            pgo_path.is_file(),
+            "--pgo-use profile data file '{}' does not exist",
+            pgo_path.display()
+        );
+    }
     let work = tempdir_in(staged.parent().unwrap())?;
     let native = !sources.is_empty();
-    let flags = Flags::for_target(options.release, native, features, options.target);
+    let flags = Flags::for_options(options, native, features);
     if options.emit_obj {
         let start = Instant::now();
         let toolchain = cache::enabled().then(|| flags.toolchain()).flatten();
@@ -612,6 +763,7 @@ pub(super) fn build(
     let cross_needs_sysroot = options.target.is_some_and(|spec| {
         !spec.is_host()
             && !spec.is_wasm()
+            && !spec.is_bare_metal()
             && !(cfg!(target_os = "macos") && (spec.is_macos() || spec.is_ios()))
             && env::var_os("CSXX_SYSROOT").is_none()
     });

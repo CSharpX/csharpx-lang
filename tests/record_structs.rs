@@ -200,10 +200,7 @@ fn reject_invalid_mutation_aliasing_and_unsupported_shapes() {
         ("return; record struct R(int Clone);", "CSXX2002"),
         ("return; record struct R(ref int X);", "CSXX1002"),
         ("return; record struct R(int[,] Data);", "CSXX1002"),
-        (
-            "return; record struct R(int X) : I; interface I {}",
-            "CSXX1002",
-        ),
+        ("return; record struct R(int X) : B; class B {}", "CSXX2018"),
         (
             "return; readonly record struct R(int X) { public int Y; }",
             "CSXX2017",

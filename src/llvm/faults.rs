@@ -69,7 +69,7 @@ impl Emitter {
     pub(super) fn fault_if(&mut self, cond: &str, class: &str, message: &str) {
         let failed = self.label("check.fail");
         let ok = self.label("check.ok");
-        self.branch(cond, failed, ok);
+        self.branch_cold_yes(cond, failed, ok);
         self.start(failed);
         if self.gc.recover {
             let tag = self.class_tags[class];

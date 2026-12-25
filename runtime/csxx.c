@@ -61,7 +61,14 @@
 #endif
 #endif
 
+#ifdef CSXX_FUZZ
+void csxx_fuzz_report_crash(const char *reason);
+#endif
+
 static _Noreturn void terminate_runtime(void) {
+#ifdef CSXX_FUZZ
+    csxx_fuzz_report_crash("runtime fault");
+#endif
 #ifdef CSXX_TASKS
     // A fatal error can occur on a worker, even while the main thread is
     // joining it at exit. Never run the main heap's exit handler from here.
@@ -4452,6 +4459,12 @@ void *csxx_span_words(Array *owner, int32_t width) {
     if (!owner || owner->rank != 1 || owner->layout || owner->stride != width ||
         (width != 4 && width != 8))
         FAIL("expected a scalar array with matching element size");
+    return array_storage(owner)->data;
+}
+
+void *csxx_span_elements(Array *owner, int64_t stride) {
+    if (!owner || owner->rank != 1 || owner->stride != stride)
+        FAIL("expected a single-dimensional array with matching element stride");
     return array_storage(owner)->data;
 }
 

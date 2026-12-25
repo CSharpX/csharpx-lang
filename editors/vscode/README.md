@@ -1,6 +1,6 @@
 # CSharpX editor support
 
-The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, hover, Go to Definition, Find References (`textDocument/references`), Cross-File Rename (`textDocument/prepareRename` & `textDocument/rename`), Signature Help, and live unsaved multi-file compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
+The VS Code extension and the standalone [Language Server Protocol](https://microsoft.github.io/language-server-protocol/) server share completion, hover, Go to Definition, Find References (`textDocument/references`), Cross-File Rename (`textDocument/prepareRename` & `textDocument/rename`), Signature Help, Semantic Tokens (`textDocument/semanticTokens/full`), Inlay Hints (`textDocument/inlayHint`), Quick-Fix Code Actions (`textDocument/codeAction`), and live unsaved multi-file compiler diagnostics. Both use only built-in Node.js modules. VS Code runs the engine in its extension host. Other editors can start the stdio server.
 
 ## Install the VS Code extension
 
@@ -8,7 +8,7 @@ From the repository root, package the extension using Python 3 and install the l
 
 ```sh
 python3 editors/vscode/build_vsix.py
-code --install-extension target/sdk/csharpx-0.36.0.vsix
+code --install-extension target/sdk/csharpx-0.37.0.vsix
 ```
 
 If you already have the VSIX, use **Extensions: Install from VSIX...** in the Command Palette and select the file. The extension ships separately from the compiler. Put `csxx` on `PATH` or configure the executable path in the extension settings.
@@ -21,7 +21,7 @@ For development without installing the VSIX, start an Extension Development Host
 code --new-window --extensionDevelopmentPath="$PWD/editors/vscode" "$PWD/examples/Taskbook"
 ```
 
-Open `Program.csxx` with a matching CSharpX 0.36 compiler on your path. Try the following actions.
+Open `Program.csxx` with a matching CSharpX 0.37 compiler on your path. Try the following actions.
 
 - Press **F12** on `Commands.Run` to visit the implementation in `Commands.csxx`. Follow `item.Display()` to `Book.csxx`.
 - In `Journal.csxx`, trigger suggestions after `lines[i].`. The editor recognizes each array element as a string. Press **F12** on `Split` to open its declaration in `System.txt`.
@@ -457,7 +457,7 @@ Use Node.js 18 or newer. Configure your editor to launch the following command f
 node editors/vscode/server.js
 ```
 
-The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full text or incremental UTF-16 range edits, `textDocument/completion`, `textDocument/definition`, `textDocument/hover`, `textDocument/signatureHelp`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
+The server speaks JSON-RPC over standard input and output with LSP `Content-Length` framing. It accepts full text or incremental UTF-16 range edits, `textDocument/completion`, `textDocument/definition`, `textDocument/hover`, `textDocument/signatureHelp`, `textDocument/references`, `textDocument/prepareRename`, `textDocument/rename`, `textDocument/semanticTokens/full`, `textDocument/inlayHint`, `textDocument/codeAction`, and open, save and close notifications. The optional `initializationOptions` object accepts `compilerPath` and `checkOnSave`. Pass an absolute path or command name directly. Standalone clients choose their own trust policy. Set `checkOnSave` to `false` to disable compiler execution.
 
 Send a strictly increasing version on each `didChange`. Within one notification, ranges apply in sequence to the edited text. The server ignores old or duplicate versions. It reports the current version on diagnostics for open documents. A client can cancel a pending lookup with `$/cancelRequest`. A cancelled request returns error `-32800` and a superseded request returns `-32801`. Retry the latter at the current cursor position.
 
@@ -470,6 +470,7 @@ Both adapters use `csxx symbols` to find declarations in saved sibling files and
 - A save or watched source or manifest change clears the shared project cache. VS Code watches the workspace. Standalone clients can send `workspace/didChangeWatchedFiles` or `workspace/didRenameFiles`. External changes and renames also refresh previously enabled checks for saved files. Discovery and query results expire after five seconds even when there is no watcher. Each cache holds at most 64 entries. Invalidation is conservative across projects because references can cross workspace roots.
 - Live unsaved diagnostics overlay dirty open buffers into an isolated temporary workspace and remap compiler file locations back to the live editor URIs after a short debounce (`csharpx.checkOnChange`, enabled by default), so multi-file type errors and fixes update as you type without requiring a disk save first.
 - Semantic **Find All References** (**Shift+F12**) and **Rename Symbol** (**F2**) resolve types, constructors, methods, fields, properties, parameters, and scoped locals across all project files while respecting comments, string literals, and lexical shadowing.
+- Full **Semantic Tokens** (`textDocument/semanticTokens/full`), **Inlay Hints** (`textDocument/inlayHint`) for inferred `var` types and non-obvious call arguments, and **Quick-Fix Code Actions** (`textDocument/codeAction`) for missing `using` directives, undisposed `[MustDispose]` resources (`CSXX2034`), and non-exhaustive `switch` expressions (`CSXX2036`) work offline and across project symbols. Bundled 0.37 BCL metadata covers `Option<T>`, `Result<T, TError>`, `ValueTask`, `ValueTask<T>`, `IAsyncEnumerable<T>`, `Vector128<T>`, `Vector256<T>`, `Sse2`, `Avx2`, `AdvSimd`, `NativeArena`, `ImmutableArray<T>`, `Volatile`, `InlineArrayAttribute`, `MustDisposeAttribute`, `LinkerSectionAttribute`, `PanicHandlerAttribute`, `FuzzTargetAttribute`, and `JsonSerializableAttribute`.
 
 The active buffer is scanned locally so edits affect suggestions immediately, even when a statement is incomplete or the compiler is unavailable. Local type inference covers parameters, `this`, `base`, catch variables, `out var`, constructors, simple calls, member chains, collection indexers and iteration. Signature Help ranks overloads by argument count and simple argument types. Conversions, complex expressions and ambiguous names may yield incomplete or incorrect suggestions.
 

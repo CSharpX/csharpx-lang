@@ -243,6 +243,14 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                     .first()
                     .is_some_and(|a| a.ty == Type::Decimal && !e.ty.floating())
         }
+        Builtin(Op::Simd(simd_op), _) => matches!(
+            simd_op,
+            crate::hir::SimdIntrinsic::GetElement
+                | crate::hir::SimdIntrinsic::WithElement
+                | crate::hir::SimdIntrinsic::Load
+                | crate::hir::SimdIntrinsic::Store
+        ),
+        Builtin(Op::InlineArrayIndex { .. }, _) => true,
         Builtin(Op::ViewCopy, _) => e.ty == Type::Void,
         Builtin(op, _) => matches!(
             op,
@@ -354,6 +362,13 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
                 | Op::NativeBufSpan
                 | Op::NativeBufPtr
                 | Op::NativeBufMove
+                | Op::NativeArenaCreate
+                | Op::NativeArenaBytesUsed
+                | Op::NativeArenaCapacityBytes
+                | Op::NativeArenaAllocSpan
+                | Op::NativeArenaAllocAligned
+                | Op::NativeArenaReset
+                | Op::NativeArenaMove
                 | Op::SocketBindIp
                 | Op::SocketBindUnix
                 | Op::SocketListen
@@ -610,6 +625,11 @@ fn statement(s: &Stmt, calls: &mut Calls<'_>) -> Effects {
             init.as_ref()
                 .map_or(effects, |s| effects.combine(statement(s, calls)))
         }
+        Stmt::TypeSwitch { receiver, cases } => cases
+            .iter()
+            .fold(expression(receiver, calls), |all, (_, b)| {
+                all.combine(statement(b, calls))
+            }),
         Stmt::Return(None) | Stmt::Unreachable | Stmt::Break | Stmt::Continue => Effects::default(),
     }
 }
@@ -642,7 +662,7 @@ impl Collector {
         self.effects
             .resize(program.functions.len(), Effects::default());
         self.static_cctors = program.statics.iter().map(|s| s.cctor).collect();
-        if program.memory_profile == crate::ast::MemoryProfile::Freestanding {
+        if program.memory_profile.is_no_gc() {
             self.recover = false;
             return;
         }

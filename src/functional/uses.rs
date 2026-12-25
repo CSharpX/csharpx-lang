@@ -178,7 +178,7 @@ impl Uses {
                 self.expr(e);
                 self.stmt(body);
             }
-            S::Unsafe(s) | S::Overflow(_, s) => self.stmt(s),
+            S::Unsafe(s) | S::Scoped(s) | S::Overflow(_, s) => self.stmt(s),
             S::Local(_, id, e) | S::Using(_, id, e, _) => {
                 self.declare(&stmt.loc, id);
                 let worker = usize::from(
@@ -193,7 +193,7 @@ impl Uses {
                 self.expr(e);
                 self.declare_const(&stmt.loc, id);
             }
-            S::Expr(e) | S::Return(Some(e)) | S::Throw(Some(e)) => self.expr(e),
+            S::Expr(e) | S::Return(Some(e)) | S::YieldReturn(e) | S::Throw(Some(e)) => self.expr(e),
             _ => {}
         }
     }
@@ -277,7 +277,9 @@ impl Uses {
                     self.expr(v);
                     self.scopes.pop();
                 }
-                self.expr(other);
+                if let Some(other) = other {
+                    self.expr(other);
+                }
             }
             E::NewArray(_, size, items) => {
                 if let Some(n) = size {
@@ -334,8 +336,10 @@ impl Uses {
             }
             E::NameOf(..) | E::SizeOf(..) => {}
             E::Call(n, args)
-                if n == "System.Threading.Tasks.Task.Run"
-                    && matches!(expr.qualifier, Some(Qualifier::Type(_))) =>
+                if matches!(
+                    n.as_str(),
+                    "System.Threading.Tasks.Task.Run" | "System.Threading.Tasks.Task.RunScoped"
+                ) && matches!(expr.qualifier, Some(Qualifier::Type(_))) =>
             {
                 if let [
                     Expr {

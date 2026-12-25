@@ -61,6 +61,7 @@ fn has_loop(s: &Stmt) -> bool {
         }
         Stmt::Block(stmts) => stmts.iter().any(has_loop),
         Stmt::If(_, yes, no) => has_loop(yes) || no.as_deref().is_some_and(has_loop),
+        Stmt::TypeSwitch { cases, .. } => cases.iter().any(|(_, b)| has_loop(b)),
         Stmt::Located(_, inner) => has_loop(inner),
         _ => false,
     }

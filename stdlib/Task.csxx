@@ -4,6 +4,8 @@ public static class Task
 {
     public static Task CompletedTask => Intrinsic.CompletedTask();
 
+    public static async Task<TResult> FromResult<TResult>(TResult result) => result;
+
     public static async Task Delay(int milliseconds)
     {
         Intrinsic.Delay(milliseconds);

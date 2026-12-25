@@ -33,12 +33,27 @@ impl Checker<'_> {
                 kind: E::Choice(Box::new(test), Box::new(yes_expr), Some(Box::new(no_expr))),
             });
         }
+        let all_contextual_switch = |arms: &[(ast::Expr, ast::Expr)], other: Option<&ast::Expr>| {
+            !arms.is_empty()
+                && arms.iter().all(|(_, v)| {
+                    matches!(v.kind, A::Throw(_) | A::Default(None) | A::TargetNew(..))
+                })
+                && other.is_none_or(|o| {
+                    matches!(o.kind, A::Throw(_) | A::Default(None) | A::TargetNew(..))
+                })
+        };
         if let A::Switch(arms, other) = &node.kind
-            && arms.iter().all(|(_, v)| matches!(v.kind, A::Throw(_)))
-            && matches!(other.kind, A::Throw(_))
+            && all_contextual_switch(arms, other.as_deref())
         {
             self.validate_type(&node.loc, &ty)?;
-            return self.switch_value_as(&node.loc, arms, other, Some(ty));
+            return self.switch_value_as(&node.loc, arms, other.as_deref(), Some(ty));
+        }
+        if let A::Bind(name, init, body, flags) = &node.kind
+            && let A::Switch(arms, other) = &body.kind
+            && all_contextual_switch(arms, other.as_deref())
+        {
+            self.validate_type(&node.loc, &ty)?;
+            return self.bind_pattern_as(&node.loc, name, init, body, flags, Some(ty));
         }
         if let A::TargetNew(args, fields, inits) = &node.kind {
             return self.target_new_as(&node.loc, args, fields, inits.as_ref(), ty);
@@ -52,7 +67,7 @@ impl Checker<'_> {
                 return self.array(&node.loc, Some(item), None, values);
             }
             if ty.span_view()
-                && let Some(item) = ty.view_element()
+                && let Some(item) = self.span_element(&ty)
             {
                 let arr = self.array(&node.loc, Some(&item), None, values)?;
                 return self.convert(&node.loc, arr, ty);
@@ -149,7 +164,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_addressable_for_in(&self, target: &Expr) -> bool {
-        if target.ty.span_view()
+        if spans::is_ref_like_type(&target.ty, self.layouts)
             || matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer())
             || matches!(target.kind, E::Item { .. })
         {
@@ -183,9 +198,9 @@ impl Checker<'_> {
 
     pub(super) fn borrow_in(&self, loc: &Loc, target: Expr) -> Result<Expr> {
         ensure!(
-            !target.ty.span_view()
+            !spans::is_ref_like_type(&target.ty, self.layouts)
                 && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer()),
-            "{loc}: error CSXX2028: pass spans and native buffer elements by value, without in, ref or out"
+            "{loc}: error CSXX2028: pass spans, ref structs and native buffer elements by value, without in, ref or out"
         );
         ensure!(
             self.is_addressable_for_in(&target),
@@ -199,9 +214,9 @@ impl Checker<'_> {
 
     fn borrow(&self, loc: &Loc, target: Expr, out: bool) -> Result<Expr> {
         ensure!(
-            !target.ty.span_view()
+            !spans::is_ref_like_type(&target.ty, self.layouts)
                 && !matches!(&target.kind, E::Index(base, _) if base.ty.span_view() || base.ty.native_buffer()),
-            "{loc}: error CSXX2028: pass spans and native buffer elements by value, without ref or out"
+            "{loc}: error CSXX2028: pass spans, ref structs and native buffer elements by value, without ref or out"
         );
         ensure!(
             !matches!(target.kind, E::Item { .. }),

@@ -622,6 +622,84 @@ namespace System
         public static bool IsWasi();
         public static bool IsOSPlatform(string platform);
     }
+
+    public abstract class Attribute
+    {
+    }
+
+    public abstract class Type
+    {
+        public string Name { get; }
+        public string? FullName { get; }
+    }
+
+    public sealed class MustDisposeAttribute : Attribute
+    {
+        public MustDisposeAttribute();
+    }
+
+    public sealed class FuzzTargetAttribute : Attribute
+    {
+        public FuzzTargetAttribute();
+    }
+
+    public readonly struct Option<T>
+    {
+        public static Option<T> None { get; }
+        public static Option<T> Some(T value);
+        public bool IsSome { get; }
+        public bool IsNone { get; }
+        public bool HasValue { get; }
+        public T Value { get; }
+        public T Unwrap();
+        public T Expect(string message);
+        public T UnwrapOr(T defaultValue);
+        public T UnwrapOrDefault();
+        public T UnwrapOrElse(Func<T> fallback);
+        public bool TryGetValue(out T value);
+        public Option<TResult> Map<TResult>(Func<T, TResult> selector);
+        public Option<TResult> AndThen<TResult>(Func<T, Option<TResult>> binder);
+        public TResult Match<TResult>(Func<T, TResult> some, Func<TResult> none);
+        public bool Equals(Option<T> other);
+        public int GetHashCode();
+        public string ToString();
+    }
+
+    public readonly struct Result<T, TError>
+    {
+        public static Result<T, TError> Ok(T value);
+        public static Result<T, TError> Err(TError error);
+        public bool IsOk { get; }
+        public bool IsErr { get; }
+        public T Value { get; }
+        public TError Error { get; }
+        public T Unwrap();
+        public TError UnwrapErr();
+        public T Expect(string message);
+        public T UnwrapOr(T defaultValue);
+        public T UnwrapOrDefault();
+        public T UnwrapOrElse(Func<TError, T> fallback);
+        public bool TryGetValue(out T value);
+        public bool TryGetError(out TError error);
+        public Option<T> OkOption();
+        public Option<TError> ErrOption();
+        public Result<TResult, TError> Map<TResult>(Func<T, TResult> selector);
+        public Result<T, TNewError> MapErr<TNewError>(Func<TError, TNewError> selector);
+        public Result<TResult, TError> AndThen<TResult>(Func<T, Result<TResult, TError>> binder);
+        public TResult Match<TResult>(Func<T, TResult> ok, Func<TError, TResult> err);
+        public bool Equals(Result<T, TError> other);
+        public int GetHashCode();
+        public string ToString();
+    }
+}
+
+namespace System.Runtime.CompilerServices
+{
+    public sealed class InlineArrayAttribute : System.Attribute
+    {
+        public InlineArrayAttribute(int length);
+        public int Length { get; }
+    }
 }
 
 namespace System.Numerics

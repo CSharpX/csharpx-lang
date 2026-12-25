@@ -203,11 +203,21 @@ async function diagnostic(error, fallback, documents, liveContext) {
 class ProjectChecks {
     constructor(publish, documents = new Map()) {
         this.documents = documents;
-        this.publish = (file, issues) => publish(file, issues, documents.get(file)?.version);
+        this.diagnostics = new Map();
+        this.publish = (file, issues) => {
+            const key = keyOf(file);
+            if (issues.length) this.diagnostics.set(key, issues);
+            else this.diagnostics.delete(key);
+            publish(file, issues, documents.get(file)?.version);
+        };
         this.open = new Map();
         this.jobs = new Map();
         this.timers = new Map();
         this.sequence = 0;
+    }
+
+    diagnosticsFor(file) {
+        return file ? (this.diagnostics.get(keyOf(file)) || []) : [];
     }
 
     clearTimer(file) {
@@ -347,6 +357,7 @@ class ProjectChecks {
 
     close(file) {
         this.clearTimer(file);
+        this.diagnostics.delete(keyOf(file));
         const { target, failed } = this.open.get(file) || {};
         if (failed) this.publish(file, []);
         this.open.delete(file);
@@ -363,6 +374,7 @@ class ProjectChecks {
         for (const job of this.jobs.values()) job.controller.abort();
         this.jobs.clear();
         this.open.clear();
+        this.diagnostics.clear();
     }
 }
 

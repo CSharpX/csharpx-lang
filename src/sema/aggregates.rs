@@ -11,7 +11,7 @@ pub(super) fn validate_field_type(loc: &Loc, ty: &Type, layouts: &Layouts) -> Re
 
 fn validate(loc: &Loc, ty: &Type, layouts: &Layouts) -> Result<()> {
     ensure!(
-        ty.span_view() || !ty.contains_span_view(),
+        spans::is_ref_like_type(ty, layouts) || !spans::contains_ref_like_type(ty, layouts),
         "{loc}: error CSXX2028: '{ty}' cannot be stored in arrays, tasks or indirect storage"
     );
     match ty {
@@ -60,6 +60,14 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
     // otherwise grow exponentially even though no source type is recursive.
     let mut done: HashMap<&str, (usize, usize)> = HashMap::new();
     for s in structs {
+        if let Some(count) = s.inline_array {
+            ensure!(
+                count > 0 && s.fields.len() == 1 && !s.is_ref && s.layout.is_none(),
+                "{}: error CSXX2038: [InlineArray] struct '{}' must declare positive length and exactly one instance field",
+                s.loc,
+                s.name
+            );
+        }
         let mut names = HashSet::new();
         let base = s
             .name
@@ -75,7 +83,7 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
                 "{loc}: error CSXX2002: conflicting field '{name}'"
             );
             ensure!(
-                !ty.span_view(),
+                s.is_ref || !spans::is_ref_like_type(ty, &layouts),
                 "{loc}: error CSXX2028: a field cannot store or capture '{ty}'"
             );
             validate(loc, ty, &layouts)?;
@@ -118,10 +126,120 @@ pub(super) fn validate_layouts(structs: &[Struct]) -> Result<Layouts<'_>> {
             s.name
         );
     }
+    fn field_byte_extent(ty: &Type, layouts: &Layouts) -> (usize, bool) {
+        let unmanaged = crate::native_abi::is_unmanaged_value(ty, layouts, &mut HashSet::new());
+        let size = match ty {
+            Bool | Byte | SByte => 1,
+            Short | UShort | Char => 2,
+            Int | UInt | Float => 4,
+            Long | ULong | Double => 8,
+            Decimal => 16,
+            Type::Enum(def) => {
+                if def.wide {
+                    8
+                } else {
+                    4
+                }
+            }
+            Type::Pointer(_)
+            | Type::ByRef(..)
+            | Type::Class(_)
+            | Type::String
+            | Type::Array(_)
+            | Type::Matrix(_)
+            | Type::Task(_) => 8,
+            Type::Struct(name) if stdlib::is_vector128(name) => 16,
+            Type::Struct(name) if stdlib::is_vector256(name) => 32,
+            Type::Struct(name) => {
+                let Some(s) = layouts.get(name.as_str()) else {
+                    return (8, unmanaged);
+                };
+                if let Some(count) = s.inline_array {
+                    let (sub_sz, _) = field_byte_extent(&s.fields[0].1, layouts);
+                    return (sub_sz.saturating_mul(count as usize).max(1), unmanaged);
+                }
+                if s.layout
+                    .is_some_and(|l| l.kind == ast::StructLayoutKind::Explicit)
+                {
+                    let mut max_end = s.layout.and_then(|l| l.size).unwrap_or(0) as usize;
+                    for (idx, (_, ft, _)) in s.fields.iter().enumerate() {
+                        let off = s.field_offsets.get(idx).and_then(|o| *o).unwrap_or(0) as usize;
+                        let (sz, _) = field_byte_extent(ft, layouts);
+                        max_end = max_end.max(off.saturating_add(sz));
+                    }
+                    return (max_end.max(1), unmanaged);
+                }
+                let sum = s
+                    .fields
+                    .iter()
+                    .map(|(_, ft, _)| field_byte_extent(ft, layouts).0)
+                    .fold(0usize, usize::saturating_add);
+                sum.max(s.layout.and_then(|l| l.size).unwrap_or(0) as usize)
+                    .max(1)
+            }
+            _ => 8,
+        };
+        (size, unmanaged)
+    }
+    for s in structs {
+        let (total_sz, _) = field_byte_extent(&Type::Struct(s.name.clone()), &layouts);
+        ensure!(
+            total_sz <= 64 * 1024 * 1024,
+            "{}: error CSXX2010: '{}' exceeds the 64 MiB value layout limit",
+            s.loc,
+            s.name
+        );
+        if s.layout
+            .is_some_and(|l| l.kind == ast::StructLayoutKind::Explicit)
+        {
+            ensure!(
+                s.field_offsets.len() == s.fields.len()
+                    && s.field_offsets.iter().all(Option::is_some),
+                "{}: error CSXX1003: every instance field in Explicit layout struct '{}' must carry [FieldOffset]",
+                s.loc,
+                s.name
+            );
+            let extents: Vec<(usize, usize, bool)> = s
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(idx, (_, ft, _))| {
+                    let off = s.field_offsets[idx].unwrap() as usize;
+                    let (sz, unm) = field_byte_extent(ft, &layouts);
+                    (off, off.saturating_add(sz.max(1)), unm)
+                })
+                .collect();
+            for i in 0..extents.len() {
+                for j in (i + 1)..extents.len() {
+                    let (lo_a, hi_a, unm_a) = extents[i];
+                    let (lo_b, hi_b, unm_b) = extents[j];
+                    if lo_a < hi_b && lo_b < hi_a && (!unm_a || !unm_b) {
+                        bail!(
+                            "{}: error CSXX2037: overlapping fields '{}' and '{}' in Explicit layout struct '{}' cannot contain managed references",
+                            s.fields[j].0,
+                            s.fields[i].2,
+                            s.fields[j].2,
+                            s.name
+                        );
+                    }
+                }
+            }
+        }
+    }
     Ok(layouts)
 }
 
 impl Checker<'_> {
+    pub(super) fn inline_array_info(&self, ty: &Type) -> Option<(Type, u32, bool)> {
+        let Type::Struct(name) = ty else {
+            return None;
+        };
+        let s = self.layouts.get(name.as_str())?;
+        let count = s.inline_array?;
+        let elem = s.fields.first()?.1.clone();
+        Some((elem, count, s.fixed_buffer.is_some()))
+    }
+
     pub(super) fn nullable_inner(&self, ty: &Type) -> Option<Type> {
         self.expansion.nullable_inner(ty)
     }
@@ -156,6 +274,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn member(&mut self, loc: &Loc, base: Expr, name: &str) -> Result<Expr> {
+        if let Some(simd_prop) = self.simd_instance_property(loc, base.clone(), name)? {
+            return Ok(simd_prop);
+        }
         if base.ty.byte_memory()
             && !matches!(
                 self.definition.class.as_str(),
@@ -218,23 +339,48 @@ impl Checker<'_> {
         let prop_owner = match &base.ty {
             Type::Class(class) => Some(class.clone()),
             Type::Struct(owner) => {
-                let table = ast::struct_members(owner);
-                self.objects.contains_key(&table).then_some(table)
+                if self.contracts.witness_interfaces.contains_key(owner) {
+                    Some(owner.clone())
+                } else {
+                    let table = ast::struct_members(owner);
+                    self.objects.contains_key(&table).then_some(table)
+                }
             }
             _ => None,
         };
         if let Some(prop_owner) = prop_owner {
             let getter_id = ast::getter_name(name);
+            if name == "Current"
+                && !self
+                    .symbols
+                    .contains_key(&(prop_owner.as_str(), getter_id.as_str()))
+                && self.symbols.contains_key(&(prop_owner.as_str(), "Current"))
+            {
+                return self.invoke(loc, base, "Current", &[], false, None);
+            }
             let is_base = matches!(
                 &base.kind,
                 E::AsInterface(inner)
                     if matches!(inner.kind, E::Load(0)) && self.definition.method.instance
             );
-            let found = self.contracts.chain(&prop_owner).find_map(|cand| {
-                let group = self.symbols.get(&(cand, getter_id.as_str()))?;
-                let &(index, getter) = group.iter().find(|(_, m)| m.instance)?;
-                Some((cand, index, getter))
-            });
+            let found = self
+                .contracts
+                .chain(&prop_owner)
+                .find_map(|cand| {
+                    let group = self.symbols.get(&(cand, getter_id.as_str()))?;
+                    let &(index, getter) = group.iter().find(|(_, m)| m.instance)?;
+                    Some((cand, index, getter))
+                })
+                .or_else(|| {
+                    let ifaces = self.contracts.witness_interfaces.get(&prop_owner)?;
+                    ifaces.iter().find_map(|iface| {
+                        self.contracts.chain(iface).find_map(|cand| {
+                            let group = self.symbols.get(&(cand, getter_id.as_str()))?;
+                            let &(index, getter) = group.iter().find(|(_, m)| m.instance)?;
+                            Some((cand, index, getter))
+                        })
+                    })
+                });
             if let Some((decl_owner, index, getter)) = found {
                 ensure!(
                     self.accessible(getter.access, decl_owner, &prop_owner, is_base),
@@ -344,6 +490,23 @@ impl Checker<'_> {
                 self.resolve_call_ordered(loc, key, Receiver::Instance, args)?;
             let slot = self.locals.len();
             self.locals.push(ty.clone());
+            if layout.is_ref {
+                for (p_idx, arg_expr) in arguments.iter().enumerate() {
+                    if !method.is_scoped_param(p_idx)
+                        && let Some((orig_loc, kind)) =
+                            self.stack_budget
+                                .expr_origin(arg_expr, self.definitions, self.layouts)
+                    {
+                        let at = if orig_loc.line == 0 {
+                            loc.clone()
+                        } else {
+                            orig_loc
+                        };
+                        self.stack_budget.set_origin(slot, (at, kind));
+                        break;
+                    }
+                }
+            }
             let init = Expr {
                 ty: ty.clone(),
                 kind: E::Struct(None, vec![]),
@@ -607,7 +770,7 @@ impl Checker<'_> {
             "{loc}: error CSXX2015: pointers cannot escape into arrays"
         );
         ensure!(
-            !element.span_view(),
+            !spans::is_ref_like_type(&element, self.layouts),
             "{loc}: error CSXX2028: arrays cannot contain '{element}'"
         );
         self.validate_type(loc, &element)?;
@@ -667,9 +830,20 @@ impl Checker<'_> {
 
     pub(super) fn index(&mut self, loc: &Loc, base: &ast::Expr, index: &ast::Expr) -> Result<Expr> {
         let base = self.expr(base)?;
+        if let Some(simd_elem) = self.simd_index(loc, base.clone(), index)? {
+            return Ok(simd_elem);
+        }
+        if let Some((elem, _, _)) = self.inline_array_info(&base.ty) {
+            let ix = self.value_as(index, Int)?;
+            return Ok(Expr {
+                ty: elem,
+                kind: E::Index(Box::new(base), Box::new(ix)),
+            });
+        }
         if base.ty.span_view() {
+            let elem = self.span_element(&base.ty).expect("span index");
             let index = self.value_as(index, Int)?;
-            return Ok(spans::index(base, index));
+            return Ok(spans::index(base, index, elem));
         }
         if base.ty == Type::String {
             let ix = self.value_as(index, Int)?;
@@ -710,6 +884,18 @@ impl Checker<'_> {
                 ty: elem,
                 kind: E::Index(Box::new(base), Box::new(ix)),
             });
+        }
+        if let Type::Struct(s_name) = &base.ty
+            && stdlib::is_immutable_array(s_name)
+        {
+            return self.invoke(
+                loc,
+                base,
+                "GetItem",
+                std::slice::from_ref(index),
+                false,
+                None,
+            );
         }
         let Type::Array(elem) = &base.ty else {
             let index = self.expr(index)?;
@@ -786,7 +972,16 @@ impl Checker<'_> {
             return Ok(target);
         }
         let mut base = &target;
-        while let E::Field(object, index) = &base.kind {
+        loop {
+            if let E::Index(arr, _) = &base.kind
+                && self.inline_array_info(&arr.ty).is_some()
+            {
+                base = arr;
+                continue;
+            }
+            let E::Field(object, index) = &base.kind else {
+                break;
+            };
             ensure!(
                 !object.ty.byte_memory(),
                 "{}: error CSXX2030: memory properties are read-only",
@@ -918,11 +1113,62 @@ impl Checker<'_> {
             Ok((item, 0, cond, Some(step)))
         };
         let mut statements = vec![Stmt::Expr(store(source_slot, collection))];
+        let mut iter_disposable_slot: Option<(usize, Type)> = None;
         let (item, first, cond, step) = match &ty_source {
+            Type::Struct(s_name) if stdlib::is_immutable_array(s_name) => {
+                let Some(layout) = self.layouts.get(s_name.as_str()) else {
+                    unreachable!()
+                };
+                let Some((_, Type::Array(elem), _)) = layout.fields.first() else {
+                    unreachable!()
+                };
+                let elem_ty = (**elem).clone();
+                let arr_ty = Type::Array(Box::new(elem_ty.clone()));
+                let arr = || Expr {
+                    ty: arr_ty.clone(),
+                    kind: E::Field(Box::new(receiver()), 0),
+                };
+                let is_null = Expr {
+                    ty: Bool,
+                    kind: E::Binary(
+                        "==".into(),
+                        Box::new(arr()),
+                        Box::new(Expr {
+                            ty: Null,
+                            kind: E::Null,
+                        }),
+                    ),
+                };
+                let length = Expr {
+                    ty: Int,
+                    kind: E::Choice(
+                        Box::new(is_null),
+                        Box::new(constant(Int, 0)),
+                        Some(Box::new(Expr {
+                            ty: Int,
+                            kind: E::Length(Box::new(arr())),
+                        })),
+                    ),
+                };
+                let item = Expr {
+                    ty: elem_ty,
+                    kind: E::Index(Box::new(arr()), Box::new(index())),
+                };
+                indexed(item, length)?
+            }
             ty if ty.span_view() => {
-                let item = spans::index(receiver(), index());
+                let elem = self.span_element(ty).expect("span foreach");
+                let item = spans::index(receiver(), index(), elem);
                 let length = self.view_property(loc, receiver(), "Length")?;
                 indexed(item, length)?
+            }
+            ty if self.inline_array_info(ty).is_some() => {
+                let (elem, count, _) = self.inline_array_info(ty).unwrap();
+                let item = Expr {
+                    ty: elem,
+                    kind: E::Index(Box::new(receiver()), Box::new(index())),
+                };
+                indexed(item, constant(Int, i64::from(count)))?
             }
             Type::String => {
                 let item = Expr {
@@ -950,16 +1196,27 @@ impl Checker<'_> {
                 if matches!(
                     name.split('<').next(),
                     Some(stdlib::SEQUENCE | stdlib::GROUPING | stdlib::ORDERED | stdlib::LOOKUP)
-                ) =>
+                ) || self.symbols.contains_key(&(name.as_str(), "GetEnumerator")) =>
             {
                 let iter = self.invoke(loc, receiver(), "GetEnumerator", &[], false, None)?;
                 let slot = self.locals.len();
                 let iter_type = iter.ty.clone();
                 self.locals.push(iter_type.clone());
                 statements.push(Stmt::Expr(store(slot, iter)));
+                iter_disposable_slot = Some((slot, iter_type.clone()));
                 let iter = || local(slot, iter_type.clone());
                 let cond = self.invoke(loc, iter(), "MoveNext", &[], false, None)?;
-                let item = self.invoke(loc, iter(), "Current", &[], false, None)?;
+                let item = if self.symbols.contains_key(&(
+                    match &iter_type {
+                        Type::Class(c) => c.as_str(),
+                        _ => "",
+                    },
+                    "#get_Current",
+                )) {
+                    self.invoke(loc, iter(), "#get_Current", &[], false, None)?
+                } else {
+                    self.invoke(loc, iter(), "Current", &[], false, None)?
+                };
                 (item, 0, cond, None)
             }
             Type::Class(name) if stdlib::collection(name) => {
@@ -988,12 +1245,68 @@ impl Checker<'_> {
         let init = Stmt::Expr(store(slot, self.convert(loc, item, ty)?));
         let block = Stmt::Block(vec![init, *self.loop_body(body)?]);
         self.scopes.pop();
-        statements.push(Stmt::For(
+        let for_stmt = Stmt::For(
             Some(Box::new(Stmt::Expr(store(ix, constant(Int, first))))),
             Some(cond),
             step,
             Box::new(block),
-        ));
+        );
+        if let Some((iter_slot, Type::Class(src_cls))) = iter_disposable_slot
+            && let Some(&[(disp_idx, _)]) = self
+                .symbols
+                .get(&(stdlib::DISPOSABLE, "Dispose"))
+                .map(Vec::as_slice)
+        {
+            let iter_ty = Type::Class(src_cls.clone());
+            let disp_ty = Type::Class(stdlib::DISPOSABLE.into());
+            let mut matching = Vec::new();
+            for (_, concrete) in &self.contracts.concrete {
+                let concrete_ty = Type::Class(concrete.clone());
+                let fits_src =
+                    *concrete == src_cls || self.contracts.accepts(&iter_ty, &concrete_ty);
+                let fits_disp = concrete == stdlib::DISPOSABLE
+                    || self.contracts.accepts(&disp_ty, &concrete_ty);
+                if fits_src && fits_disp {
+                    matching.push(concrete.clone());
+                }
+            }
+            if !matching.is_empty() {
+                let mut iter_m = matching.into_iter();
+                let first_c = iter_m.next().unwrap();
+                let mut is_disp = Expr {
+                    ty: Bool,
+                    kind: E::IsInstance(Box::new(local(iter_slot, iter_ty.clone())), first_c),
+                };
+                for next_c in iter_m {
+                    let rhs = Expr {
+                        ty: Bool,
+                        kind: E::IsInstance(Box::new(local(iter_slot, iter_ty.clone())), next_c),
+                    };
+                    is_disp = Expr {
+                        ty: Bool,
+                        kind: E::Binary("||".into(), Box::new(is_disp), Box::new(rhs)),
+                    };
+                }
+                let cast_disp = Expr {
+                    ty: disp_ty,
+                    kind: E::AsInterface(Box::new(local(iter_slot, iter_ty))),
+                };
+                let call_disp = Stmt::Expr(Expr {
+                    ty: Void,
+                    kind: E::InstanceCall(disp_idx, Box::new(cast_disp), vec![]),
+                });
+                let cleanup = Stmt::If(is_disp, Box::new(call_disp), None);
+                statements.push(Stmt::Try {
+                    body: Box::new(for_stmt),
+                    catches: vec![],
+                    finally: Some(Box::new(cleanup)),
+                });
+            } else {
+                statements.push(for_stmt);
+            }
+        } else {
+            statements.push(for_stmt);
+        }
         Ok(Stmt::Block(statements))
     }
 }

@@ -891,6 +891,7 @@ impl Checker<'_> {
                     Int,
                     Int,
                     Int,
+                    Long,
                     Int,
                     Int,
                     Type::String,
@@ -999,7 +1000,10 @@ impl Checker<'_> {
                 ],
             )),
             (
-                LISTENER_RESPONSE | crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                LISTENER_RESPONSE
+                | crate::stdlib::EVENT_STREAM
+                | crate::stdlib::RESPONSE_STREAM
+                | crate::stdlib::WEBSOCKET,
                 "Intrinsic.StreamChunk",
             ) => Some((
                 B::ListenStreamChunk,
@@ -1007,7 +1011,9 @@ impl Checker<'_> {
                 vec![handle(), handle(), bytes(), Bool],
             )),
             (
-                crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                crate::stdlib::EVENT_STREAM
+                | crate::stdlib::RESPONSE_STREAM
+                | crate::stdlib::WEBSOCKET,
                 "Intrinsic.StreamChunkAsync",
             ) => Some((
                 B::ListenStreamChunkAsync,
@@ -1016,10 +1022,14 @@ impl Checker<'_> {
             )),
             (
                 LISTENER_RESPONSE,
-                "Intrinsic.StartEventStreamAsync" | "Intrinsic.StartWebSocketAsync",
+                "Intrinsic.StartEventStreamAsync"
+                | "Intrinsic.StartResponseStreamAsync"
+                | "Intrinsic.StartWebSocketAsync",
             ) => {
                 let target = if name == "Intrinsic.StartEventStreamAsync" {
                     Type::Class(crate::stdlib::EVENT_STREAM.into())
+                } else if name == "Intrinsic.StartResponseStreamAsync" {
+                    Type::Class(crate::stdlib::RESPONSE_STREAM.into())
                 } else {
                     Type::Class(crate::stdlib::WEBSOCKET.into())
                 };
@@ -1029,16 +1039,33 @@ impl Checker<'_> {
                     vec![handle(), handle(), bytes(), target],
                 ))
             }
+            (LISTENER_RESPONSE, "Intrinsic.SendFileAsync") => Some((
+                B::ListenSendFileAsync,
+                Type::Task(Box::new(Void)),
+                vec![
+                    handle(),
+                    handle(),
+                    bytes(),
+                    string.clone(),
+                    Long,
+                    Type::Class(TOKEN.into()),
+                ],
+            )),
             (LISTENER_RESPONSE, "Intrinsic.WsAcceptKey") => {
                 Some((B::ListenWsKey, string.clone(), vec![string]))
             }
             (
-                crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET,
+                crate::stdlib::EVENT_STREAM
+                | crate::stdlib::RESPONSE_STREAM
+                | crate::stdlib::WEBSOCKET,
                 "Intrinsic.CloseConnection",
             ) => Some((B::ListenCloseConn, Void, vec![handle(), handle()])),
-            (crate::stdlib::EVENT_STREAM | crate::stdlib::WEBSOCKET, "Intrinsic.IsOpen") => {
-                Some((B::ListenIsOpen, Bool, vec![handle(), handle()]))
-            }
+            (
+                crate::stdlib::EVENT_STREAM
+                | crate::stdlib::RESPONSE_STREAM
+                | crate::stdlib::WEBSOCKET,
+                "Intrinsic.IsOpen",
+            ) => Some((B::ListenIsOpen, Bool, vec![handle(), handle()])),
             (crate::stdlib::WEBSOCKET, "Intrinsic.WsReceive") => {
                 Some((B::ListenWsRecv, bytes(), vec![handle(), handle()]))
             }
@@ -1049,9 +1076,11 @@ impl Checker<'_> {
                 ))),
                 vec![handle(), handle(), Type::Class(TOKEN.into())],
             )),
-            (HTTP_CLIENT, "Intrinsic.TakeResponse") => {
-                Some((B::HttpReceive, Type::Array(Box::new(string)), vec![]))
-            }
+            (HTTP_CLIENT, "Intrinsic.TakeResponse") => Some((
+                B::HttpReceive,
+                Type::Array(Box::new(string)),
+                vec![Type::ByRef(Box::new(bytes()), true)],
+            )),
             (crate::stdlib::XXHASH32, "Intrinsic.XxHash32") => Some((
                 B::XxHash32,
                 UInt,
@@ -1766,6 +1795,11 @@ impl Checker<'_> {
                     ULong,
                 ],
             )),
+            (crate::stdlib::NATIVE_MEMORY, "Intrinsic.SetAllocator") => Some((
+                B::NativeMemSetAllocator,
+                Void,
+                vec![Type::Pointer(Box::new(Void)), Type::Pointer(Box::new(Void))],
+            )),
             (owner, "Intrinsic.Alloc") if crate::stdlib::is_native_buffer(owner) => {
                 let len = self.value_as(&args[0], Int)?;
                 let sample = self.expr(&args[1])?;
@@ -1807,6 +1841,57 @@ impl Checker<'_> {
             }
             (owner, "Intrinsic.Dispose") if crate::stdlib::is_native_buffer(owner) => {
                 Some((B::NativeBufDispose, Void, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaCreate") if owner == crate::stdlib::NATIVE_ARENA => {
+                let cap = self.value_as(&args[0], Int)?;
+                let out_arg = self.argument(&args[1])?;
+                let out_gen =
+                    self.finish_argument(&args[1], out_arg, &Type::ByRef(Box::new(Long), true))?;
+                return Ok(Some(Expr {
+                    ty: Long,
+                    kind: E::Builtin(B::NativeArenaCreate, vec![cap, out_gen]),
+                }));
+            }
+            (owner, "Intrinsic.ArenaIsDisposed") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaIsDisposed, Bool, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaBytesUsed") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaBytesUsed, Long, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaCapacityBytes") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaCapacityBytes, Long, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaAllocSpan") if owner == crate::stdlib::NATIVE_ARENA => {
+                let h = self.value_as(&args[0], Long)?;
+                let g = self.value_as(&args[1], Long)?;
+                let len = self.value_as(&args[2], Int)?;
+                let sample = self.expr(&args[3])?;
+                ensure!(
+                    self.expansion.is_valid_span_element(&sample.ty),
+                    "{loc}: error CSXX2028: NativeArena.AllocSpan<{}> requires an unmanaged value type",
+                    sample.ty
+                );
+                let zeroed = self.value_as(&args[4], Bool)?;
+                return Ok(Some(Expr {
+                    ty: self.definition.method.ret.clone(),
+                    kind: E::Builtin(B::NativeArenaAllocSpan, vec![h, g, len, sample, zeroed]),
+                }));
+            }
+            (owner, "Intrinsic.ArenaAllocAligned") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((
+                    B::NativeArenaAllocAligned,
+                    Type::Pointer(Box::new(Void)),
+                    vec![Long, Long, Int, Int, Bool],
+                ))
+            }
+            (owner, "Intrinsic.ArenaReset") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaReset, Void, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaMove") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaMove, Long, vec![Long, Long]))
+            }
+            (owner, "Intrinsic.ArenaDispose") if owner == crate::stdlib::NATIVE_ARENA => {
+                Some((B::NativeArenaDispose, Void, vec![Long, Long]))
             }
             (JSON_ELEMENT | JSON_SERIALIZER, "Intrinsic.JsonScan") => {
                 Some((B::JsonScan, Type::Array(Box::new(Int)), vec![string]))

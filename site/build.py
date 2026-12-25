@@ -58,6 +58,8 @@ DOC_KINDS = {
     "docs/first-run.md": "getting-started",
     "docs/packages.md": "getting-started",
     "docs/incremental-builds.md": "getting-started",
+    "docs/first-use-trials.md": "getting-started",
+    "docs/CONTRIBUTING.md": "getting-started",
     "editors/vscode/README.md": "getting-started",
     "docs/language.md": "language",
     "docs/compatibility.md": "language",
@@ -97,6 +99,17 @@ DOC_KINDS = {
     "docs/codegen33.md": "compiler-gc",
     "docs/gc-profile.md": "compiler-gc",
     "docs/gc-pause.md": "compiler-gc",
+    "docs/roadmap.md": "compiler-gc",
+    "docs/systems-roadmap.md": "compiler-gc",
+    "docs/backend-stability.md": "benchmarks-ops",
+    "docs/latency.md": "benchmarks-ops",
+    "docs/listener-capacity.md": "benchmarks-ops",
+    "docs/listener-profile.md": "benchmarks-ops",
+    "docs/log-performance.md": "benchmarks-ops",
+    "docs/performance.md": "benchmarks-ops",
+    "docs/soak.md": "benchmarks-ops",
+    "docs/windows-store-0291.md": "benchmarks-ops",
+    "docs/windows-store-030.md": "benchmarks-ops",
 }
 
 
@@ -302,7 +315,7 @@ def downloads(preview):
         <p>Check your downloaded archive against <code>SHA256SUMS</code> with <code>shasum -a 256</code> on macOS,
         <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. Public beta builds do not carry a separate publisher code signature.</p>
         <p class="downloads">{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")}
-        {link("../contribute/", "Build 0.36 from source")}
+        {link("../contribute/", "Build 0.37 from source")}
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
@@ -424,19 +437,21 @@ def compatibility(preview):
             )
     counts = " · ".join(f"{len(cases[k])} {v.lower()}" for k, v in labels.items())
     return f"""<p class="provenance">{preview.provenance()}</p>
-        <p>CSharpX implements an expanded subset of C# 14 source syntax across three selectable memory profiles
-        (<code>Managed</code>, <code>Hybrid</code> with <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeMemory</code>, and <code>Freestanding --no-gc</code>).
-        Applications compile directly to native code (or freestanding WebAssembly via <code>--target wasm32-unknown-unknown</code>)
+        <p>CSharpX implements an expanded subset of C# 14/15 source syntax across four selectable memory and runtime profiles
+        (<code>Managed</code>, <code>Hybrid</code> with <code>NativeBuffer&lt;T&gt;</code>, <code>NativeArena</code> &amp; <code>[MustDispose]</code> linear RAII,
+        <code>Freestanding --no-gc</code>, and zero-<code>libc</code> <code>Kernel --bare-metal</code>).
+        Applications compile directly to native machine code, freestanding WebAssembly, or bare-metal/UEFI images across 16 targets
         and cannot load CLR assemblies or NuGet packages. Positional record classes and structs support fields, delegating constructors,
-        <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Target-aware <code>#if</code> conditional compilation,
-        <code>const</code>, <code>static T()</code>, <code>in</code>/<code>params</code>/optional parameters, raw string literals, reference downcasts and <code>as</code>,
-        nullable value types <code>T?</code>, 128-bit <code>decimal</code>,
-        <code>Random.Shared</code>, <code>BitOperations</code>, <code>Convert</code>, <code>BitConverter</code>, <code>Queue&lt;T&gt;</code>/<code>Stack&lt;T&gt;</code>/<code>PriorityQueue&lt;TElement, TPriority&gt;</code>,
-        C FFI 2.0 with <code>SetLastError = true</code>, Native AOT Windows COM Interop (<code>[ComImport]</code> &amp; <code>new IComInterface()</code>),
-        raw TCP/UDP/Unix <code>System.Net.Sockets</code>, cross-platform <code>System.IO.Pipes</code>, interactive streaming <code>Process.Start</code>,
-        zero-copy <code>MemoryMappedFile</code>, <code>FileInfo</code>/symlinks/<code>UnixFileMode</code>/<code>FileStream.Lock</code>,
-        <code>Microsoft.Win32.Registry</code>, <code>kqueue</code>/<code>epoll</code> HTTP/SSE/WebSocket services, scalar <code>Span&lt;T&gt;</code>,
-        <code>Utf8Parser</code>, and bounded <code>BlockingCollection&lt;T&gt;</code> waits are available. Record inheritance and culture selection remain unsupported.
+        <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Value types support zero-boxing
+        <code>struct : IInterface</code> and <code>static abstract</code> monomorphization, <code>O(1)</code> fat-pointer vtables, stack sum types
+        <code>Option&lt;T&gt;</code> and <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code> (<code>CSXX2036</code>), generalized
+        <code>Span&lt;T&gt;</code> and user <code>ref struct</code> views with two-level <code>scoped</code> escape checks, <code>[InlineArray(N)]</code>,
+        explicit <code>StructLayout</code>, <code>Volatile</code>, and hardware <code>Vector128&lt;T&gt;</code>/<code>Vector256&lt;T&gt;</code> SIMD.
+        Zero-allocation <code>ValueTask&lt;T&gt;</code>, <code>yield return</code> iterators, <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>),
+        <code>ImmutableArray&lt;T&gt;</code>, <code>Task.RunScoped</code>, <code>&lt;SourceGenerator&gt;</code>, <code>[JsonSerializable]</code> <code>JsonSerializerContext</code>,
+        C FFI 2.0, Native AOT Windows COM Interop, raw OS sockets/pipes/processes/mmap/Registry, and <code>kqueue</code>/<code>epoll</code> HTTP/HTTPS/SSE/WebSockets
+        with up to 2 GiB (<code>int.MaxValue</code>) bodies, incoming chunked uploads, and zero-buffering <code>HttpResponseStream</code> / <code>SendFileAsync</code>
+        are available. Record inheritance and culture selection remain unsupported.
         See the {link(preview.source + "/docs/compatibility.md", "language and library matrix")}.</p>
         <h2>Roslyn differential suite</h2>
         <p>{len(rows)} cases · {counts}</p>
@@ -544,6 +559,44 @@ def releases(preview):
         <div class="changelog">
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
+            <div>
+                <h2>Public beta 0.37: Rust-grade systems capabilities, &gt;8 MiB chunked HTTP streaming, bare-metal Kernel &amp; SIMD, zero-alloc async, and ThinLTO / fuzzing</h2>
+                <p><strong>Production &gt;8 MiB HTTP payloads &amp; zero-buffering chunked streaming:</strong> Removed the fixed 8 MiB HTTP body limit across
+                {link(preview.source + "/docs/http-server.md", "HttpListener")} and {link(preview.source + "/docs/http-async.md", "HttpClient")}.
+                <code>MaxRequestBodyBytes</code>, <code>MaxResponseBodyBytes</code>, and <code>HttpClient.MaxResponseContentBufferSize</code> now scale up to
+                <code>int.MaxValue</code> (~2 GiB), <code>HttpListener</code> reassembles incoming <code>Transfer-Encoding: chunked</code> uploads,
+                <code>HttpResponseStream</code> (<code>StartChunked[Async]</code>, <code>StartStream[Async]</code>, <code>SendStream[Async]</code>, <code>SendFile[Async]</code>)
+                streams arbitrary gigabyte payloads in 64 KiB chunks over HTTP and OpenSSL 3 HTTPS with zero whole-file buffering, and <code>HttpClient</code> adds
+                <code>ByteArrayContent</code>, <code>GetBytes[Async]</code>, <code>PostBytesAsync</code>, and <code>PutBytesAsync</code>.</p>
+                <p><strong>Zero-cost value traits, stack sum types, generalized spans &amp; linear RAII:</strong> <code>struct</code>, <code>readonly struct</code>, and
+                <code>record struct</code> types implement interfaces with zero boxing via generic monomorphization (<code>where T : struct, IInterface</code>),
+                C# 11 <code>static abstract</code> / <code>static virtual</code> members, and stack-backed <code>O(1)</code> fat-pointer vtables.
+                Added stack-allocated <code>Option&lt;T&gt;</code> and <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code> checking (<code>CSXX2036</code>),
+                generalized {link(preview.source + "/docs/byte-views.md", "Span<T> and ReadOnlySpan<T>")} over arbitrary structs, user-defined <code>ref struct</code> views
+                with Roslyn two-level <code>scoped</code> escape analysis, and compile-time <code>[MustDispose]</code> linear RAII tracking (<code>CSXX2034</code> / <code>CSXX2035</code>).</p>
+                <p><strong>Zero-<code>libc</code> <code>Kernel (--bare-metal)</code> profile, hardware layout &amp; SIMD:</strong> Added a fourth runtime profile
+                (<code>&lt;RuntimeProfile&gt;Kernel&lt;/RuntimeProfile&gt;</code> or <code>--bare-metal</code>, {link(preview.source + "/docs/memory.md", "memory profiles")})
+                linking zero <code>libc</code>/OS symbols across bare-metal (<code>aarch64-unknown-none</code>, <code>x86_64-unknown-none</code>,
+                <code>riscv64gc-unknown-none-elf</code>, <code>thumbv7em-none-eabihf</code>) and UEFI (<code>x86_64-unknown-uefi</code>, <code>aarch64-unknown-uefi</code>)
+                targets with <code>--linker-script</code>, <code>[LinkerSection]</code>, <code>[PanicHandler]</code>, and <code>NativeMemory.SetAllocator</code>.
+                Added <code>[StructLayout(LayoutKind.Explicit, Pack, Size)]</code> / <code>[FieldOffset]</code>, <code>[InlineArray(N)]</code>, <code>unsafe fixed</code>,
+                <code>System.Threading.Volatile</code>, and LLVM-lowered <code>Vector128&lt;T&gt;</code> / <code>Vector256&lt;T&gt;</code> SIMD intrinsics
+                (<code>Sse2</code>, <code>Avx2</code>, <code>AdvSimd</code> with <code>--cpu</code> / <code>&lt;TargetCpu&gt;</code>).</p>
+                <p><strong>Zero-alloc async, Source Generators, <code>.csxxlib</code> ThinLTO/PGO, <code>csxx fuzz</code>, LSP &amp; Z3 struct/span proofs:</strong>
+                Added <code>ValueTask</code> / <code>ValueTask&lt;T&gt;</code>, caller-frame coroutine fusion, <code>yield return</code> iterators,
+                <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>), <code>ImmutableArray&lt;T&gt;</code>, <code>NativeArena</code> with <code>O(1)</code> <code>Move()</code>,
+                <code>Task.RunScoped</code> ({link(preview.source + "/docs/tasks.md", "native tasks")}), deterministic <code>&lt;SourceGenerator&gt;</code> modules
+                (<code>.csxx</code> &amp; <code>wasm32-wasip1</code>), <code>[JsonSerializable]</code> <code>JsonSerializerContext</code> ({link(preview.source + "/docs/json.md", "JSON guide")}),
+                and pure <code>const</code> functions. Upgraded incremental HIR caching to survive declaration reordering and line shifts, added precompiled
+                <code>.csxxlib</code> LLVM bitcode bundles (<code>--emit-csxxlib</code> &amp; <code>&lt;CsxxLibReference&gt;</code>), <code>--lto=thin|full</code>,
+                <code>--pgo-generate</code>/<code>--pgo-use</code>, <code>--sanitize=address|thread|undefined</code>, coverage-guided <code>csxx fuzz</code> (<code>[FuzzTarget]</code>),
+                LSP Semantic Tokens, Inlay Hints, and Quick-Fix Code Actions ({link(preview.source + "/editors/vscode/README.md", "editor guide")}), and extended
+                {link(preview.source + "/docs/proofs.md", "csxx prove")} to value <code>struct</code>s, struct <code>[Invariant]</code>, <code>Span&lt;T&gt;</code> bounds/slices, and <code>--bare-metal</code>.</p>
+            </div>
+        </article>
+
+        <article>
+            <div class="ver-col"><strong>0.36.0</strong><span>Public beta</span></div>
             <div>
                 <h2>Public beta 0.36: Native OS systems pack, 3 memory profiles (Managed / Hybrid / --no-gc), Native AOT COM Interop, and expanded C# 14 &amp; BCL</h2>
                 <p><strong>Native OS &amp; systems programming across Linux, macOS, and Windows:</strong> Added target- and profile-aware C# conditional compilation

@@ -48,6 +48,10 @@ pub struct Project {
     pub native_sources: Vec<PathBuf>,
     /// Project-level `<DefineConstants>` preprocessor symbols.
     pub defines: Vec<String>,
+    /// Optional custom linker script (`<LinkerScript>`) for bare-metal builds.
+    pub linker_script: Option<PathBuf>,
+    /// Optional CPU tuning (`<TargetCpu>`, e.g. `native`, `x86-64-v3`, `apple-m1`).
+    pub target_cpu: Option<String>,
 }
 
 #[derive(Debug)]
@@ -57,6 +61,9 @@ struct Manifest {
     memory_profile: MemoryProfile,
     implicit_usings: bool,
     defines: Vec<String>,
+    linker_script: Option<PathBuf>,
+    target_cpu: Option<String>,
+    source_generators: Vec<PathBuf>,
     registry: Option<String>,
     items: Vec<Item>,
 }
@@ -155,6 +162,9 @@ impl Project {
                 memory_profile: MemoryProfile::Managed,
                 implicit_usings: false,
                 defines: vec![],
+                linker_script: None,
+                target_cpu: None,
+                source_generators: vec![],
                 registry: None,
                 items: vec![],
             },
@@ -170,11 +180,34 @@ impl Project {
             .context("missing project directory")?
             .to_owned();
         let is_script = input.extension().is_some_and(|ext| ext == "csxx");
-        let own_files = if is_script {
+        let mut own_files = if is_script {
             vec![input.to_owned()]
         } else {
             source_files(input)?
         };
+        if !manifest.source_generators.is_empty() {
+            let excluded: HashSet<PathBuf> = manifest
+                .source_generators
+                .iter()
+                .filter_map(|rel| directory.join(rel).canonicalize().ok())
+                .collect();
+            own_files.retain(|f| {
+                f.canonicalize()
+                    .ok()
+                    .is_none_or(|canon| !excluded.contains(&canon))
+            });
+            if !matches!(mode, PackageMode::Restore { .. }) {
+                let generated = crate::cache::measured("generators", || {
+                    crate::generators::run_project_generators(
+                        &directory,
+                        &manifest.source_generators,
+                        &own_files,
+                    )
+                })?;
+                own_files.extend(generated);
+                own_files.sort_unstable();
+            }
+        }
         let has_references = manifest
             .items
             .iter()
@@ -241,6 +274,8 @@ impl Project {
             }
         };
 
+        let linker_script = manifest.linker_script.map(|rel| directory.join(rel));
+
         Ok(Self {
             name: manifest.name,
             is_library: manifest.is_library,
@@ -254,6 +289,8 @@ impl Project {
             file_owners,
             native_sources,
             defines: manifest.defines,
+            linker_script,
+            target_cpu: manifest.target_cpu,
         })
     }
 
@@ -539,6 +576,30 @@ fn collect_graph(root: &Path, root_dir: &Path, items: Vec<Item>) -> Result<Colle
                 include.display()
             );
             native_sources.push(path);
+            continue;
+        }
+        if include.extension().is_some_and(|ext| ext == "csxxlib") {
+            ensure!(
+                frame.references.insert(path.clone()),
+                "{at}: duplicate CsxxLibReference '{}'",
+                include.display()
+            );
+            if loaded.insert(path.clone()) {
+                let unpacked =
+                    crate::csxxlib::unpack_sources(&path, &root_dir.join("obj").join("csxxlib"))
+                        .with_context(|| {
+                            format!("{at}: invalid CsxxLibReference '{}'", include.display())
+                        })?;
+                let owner_id = next_owner;
+                next_owner += 1;
+                for (file, use_implicit) in unpacked {
+                    extra_owners.insert(file.clone(), owner_id);
+                    if use_implicit {
+                        extra_implicit.insert(file.clone());
+                    }
+                    extra_files.push(file);
+                }
+            }
             continue;
         }
         ensure!(
@@ -855,8 +916,12 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
     let mut name = None;
     let mut is_library = false;
     let mut memory_profile = MemoryProfile::Managed;
+    let mut memory_profile_explicit = false;
     let mut implicit_usings = false;
     let mut defines = Vec::new();
+    let mut linker_script = None;
+    let mut target_cpu = None;
+    let mut source_generators = Vec::new();
     let mut registry = None;
     let mut items = vec![];
     for node in doc.descendants().skip(1) {
@@ -880,7 +945,10 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                                 | "RootNamespace"
                                 | "InvariantGlobalization"
                                 | "MemoryProfile"
+                                | "RuntimeProfile"
                                 | "DefineConstants"
+                                | "LinkerScript"
+                                | "TargetCpu"
                         )
                     ),
                 "{at}: unexpected text"
@@ -897,8 +965,13 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
             ensure!(
                 attr.namespace().is_none()
                     && ((node == root && attr.name() == "Sdk")
-                        || (matches!(tag, "ProjectReference" | "NativeCompile")
-                            && attr.name() == "Include")
+                        || (matches!(
+                            tag,
+                            "ProjectReference"
+                                | "CsxxLibReference"
+                                | "NativeCompile"
+                                | "SourceGenerator"
+                        ) && attr.name() == "Include")
                         || (tag == "PackageReference"
                             && matches!(attr.name(), "Include" | "Source" | "Version" | "Sha256"))),
                 "{}: unsupported attribute '{}' on <{tag}>",
@@ -908,7 +981,12 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
         }
         if !matches!(
             tag,
-            "ItemGroup" | "ProjectReference" | "NativeCompile" | "PackageReference"
+            "ItemGroup"
+                | "ProjectReference"
+                | "CsxxLibReference"
+                | "NativeCompile"
+                | "PackageReference"
+                | "SourceGenerator"
         ) {
             ensure!(seen.insert(tag), "{at}: duplicate <{tag}>");
         }
@@ -929,17 +1007,34 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                     .with_context(|| format!("{at}: invalid PackageReference"))?;
                 items.push(Item::Package { at, dependency });
             }
-            (Some("ItemGroup"), "ProjectReference" | "NativeCompile") => {
+            (Some("ItemGroup"), "SourceGenerator") => {
+                let raw = node
+                    .attribute("Include")
+                    .with_context(|| format!("{at}: missing Include on <SourceGenerator>"))?;
+                let include = PathBuf::from(raw.replace('\\', "/"));
+                ensure!(
+                    !include.has_root()
+                        && !raw.contains([':', '*', '?', ';'])
+                        && !["$(", "%(", "@("].iter().any(|token| raw.contains(token))
+                        && !raw.ends_with(['/', '\\'])
+                        && include
+                            .extension()
+                            .is_some_and(|ext| ext == "csxx" || ext == "wasm"),
+                    "{at}: <SourceGenerator> expects a literal relative .csxx or .wasm path, got '{raw}'"
+                );
+                source_generators.push(include);
+            }
+            (Some("ItemGroup"), "ProjectReference" | "CsxxLibReference" | "NativeCompile") => {
                 let raw = node
                     .attribute("Include")
                     .with_context(|| format!("{at}: missing Include on <{tag}>"))?;
                 // Accept both path separators. This loader never evaluates MSBuild,
                 // wildcard expressions, environment variables or shell commands.
                 let include = PathBuf::from(raw.replace('\\', "/"));
-                let extension = if tag == "ProjectReference" {
-                    "csxxproj"
-                } else {
-                    "c"
+                let extension = match tag {
+                    "ProjectReference" => "csxxproj",
+                    "CsxxLibReference" => "csxxlib",
+                    _ => "c",
                 };
                 ensure!(
                     !include.has_root()
@@ -962,7 +1057,10 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                 | "RootNamespace"
                 | "InvariantGlobalization"
                 | "MemoryProfile"
-                | "DefineConstants",
+                | "RuntimeProfile"
+                | "DefineConstants"
+                | "LinkerScript"
+                | "TargetCpu",
             ) => {
                 let text = node
                     .children()
@@ -1016,12 +1114,38 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
                             "{at}: invalid InvariantGlobalization '{value}'"
                         );
                     }
-                    "MemoryProfile" => {
+                    "MemoryProfile" | "RuntimeProfile" => {
+                        ensure!(
+                            !memory_profile_explicit,
+                            "{at}: duplicate MemoryProfile / RuntimeProfile"
+                        );
+                        memory_profile_explicit = true;
                         memory_profile = MemoryProfile::parse(value).with_context(|| {
                             format!(
-                                "{at}: invalid MemoryProfile '{value}' (expected Managed, Hybrid, or Freestanding)"
+                                "{at}: invalid {tag} '{value}' (expected Managed, Hybrid, Freestanding, or Kernel)"
                             )
                         })?;
+                    }
+                    "LinkerScript" => {
+                        let rel = PathBuf::from(value.replace('\\', "/"));
+                        ensure!(
+                            !value.is_empty()
+                                && !rel.has_root()
+                                && !value.contains([':', '*', '?', ';'])
+                                && !["$(", "%(", "@("].iter().any(|token| value.contains(token)),
+                            "{at}: <LinkerScript> expects a literal relative path, got '{value}'"
+                        );
+                        linker_script = Some(rel);
+                    }
+                    "TargetCpu" => {
+                        ensure!(
+                            !value.is_empty()
+                                && value.chars().all(|c| {
+                                    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '+' | '.')
+                                }),
+                            "{at}: invalid TargetCpu '{value}'"
+                        );
+                        target_cpu = Some(value.to_owned());
                     }
                     "DefineConstants" => {
                         for raw_sym in value.split([';', ',', ' ', '\t', '\r', '\n']) {
@@ -1068,6 +1192,9 @@ fn parse_project(path: &Path, xml: &str, expected: Option<&str>) -> Result<Manif
         memory_profile,
         implicit_usings,
         defines,
+        linker_script,
+        target_cpu,
+        source_generators,
         registry,
         items,
     })

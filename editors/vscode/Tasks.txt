@@ -65,6 +65,38 @@ namespace System.Threading
     {
         public static void Sleep(int milliseconds);
     }
+
+    public static class Volatile
+    {
+        public static bool Read(ref bool location);
+        public static byte Read(ref byte location);
+        public static sbyte Read(ref sbyte location);
+        public static short Read(ref short location);
+        public static ushort Read(ref ushort location);
+        public static int Read(ref int location);
+        public static uint Read(ref uint location);
+        public static long Read(ref long location);
+        public static ulong Read(ref ulong location);
+        public static float Read(ref float location);
+        public static double Read(ref double location);
+        public static System.IntPtr Read(ref System.IntPtr location);
+        public static System.UIntPtr Read(ref System.UIntPtr location);
+        public static T Read<T>(ref T location);
+        public static void Write(ref bool location, bool value);
+        public static void Write(ref byte location, byte value);
+        public static void Write(ref sbyte location, sbyte value);
+        public static void Write(ref short location, short value);
+        public static void Write(ref ushort location, ushort value);
+        public static void Write(ref int location, int value);
+        public static void Write(ref uint location, uint value);
+        public static void Write(ref long location, long value);
+        public static void Write(ref ulong location, ulong value);
+        public static void Write(ref float location, float value);
+        public static void Write(ref double location, double value);
+        public static void Write(ref System.IntPtr location, System.IntPtr value);
+        public static void Write(ref System.UIntPtr location, System.UIntPtr value);
+        public static void Write<T>(ref T location, T value);
+    }
 }
 
 namespace System.Threading.Tasks
@@ -93,6 +125,23 @@ namespace System.Threading.Tasks
         public bool IsCompleted { get; }
         public T Result { get; }
         public void Wait();
+    }
+
+    // ValueTask and ValueTask<T> share completion checks. Only ValueTask<T> has Result.
+    public readonly struct ValueTask<T>
+    {
+        public ValueTask();
+        public ValueTask(T result);
+        public ValueTask(Task<T> task);
+        public static ValueTask CompletedTask { get; }
+        public static ValueTask<TResult> FromResult<TResult>(TResult result);
+        public bool IsCompleted { get; }
+        public bool IsCompletedSuccessfully { get; }
+        public bool IsFaulted { get; }
+        public bool IsCanceled { get; }
+        public T Result { get; }
+        public Task<T> AsTask();
+        public ValueTask<T> Preserve();
     }
 }
 namespace System.Threading.Channels

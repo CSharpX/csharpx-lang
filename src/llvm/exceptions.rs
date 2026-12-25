@@ -38,6 +38,7 @@ fn has_finally(s: &Stmt) -> bool {
         Stmt::For(init, _, _, body) => {
             init.as_deref().is_some_and(has_finally) || has_finally(body)
         }
+        Stmt::TypeSwitch { cases, .. } => cases.iter().any(|(_, b)| has_finally(b)),
         _ => false,
     }
 }

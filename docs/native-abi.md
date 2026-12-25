@@ -141,8 +141,18 @@ CSharpX compiles classic Windows COM vtable contracts directly to zero-reflectio
   - `[MarshalAs(UnmanagedType.LPWStr | BStr | LPStr | LPUTF8Str | Bool | VariantBool | Interface | IUnknown)]` (on parameters and `[return: MarshalAs(...)]`) marshals UTF-16 `CoTaskMem` strings, length-prefixed `BSTR`s, UTF-8 strings, 32-bit `BOOL`s, 16-bit `VARIANT_BOOL` (`-1` / `0`), and `out IChildCom` interface pointers automatically.
 - **Deterministic lifetime and `Marshal` COM helpers**:
   - Every `[ComImport]` RCW implicitly implements `IDisposable`, so `using var link = new IShellLinkW();` deterministically releases its owned COM reference at scope exit. Accessing a released RCW deterministically throws `COMException` (`0x80131527`, `COR_E_INVALIDCOMOBJECT`).
-  - `Marshal` also provides `IsComObject`, `ReleaseComObject`, `FinalReleaseComObject`, `GetIUnknownForObject`, `GetObjectForIUnknown<T>`, `AddRef`, `Release`, and `QueryInterface`.
+- **`Marshal` COM helpers**: `Marshal` also provides `IsComObject`, `ReleaseComObject`, `FinalReleaseComObject`, `GetIUnknownForObject`, `GetObjectForIUnknown<T>`, `AddRef`, `Release`, and `QueryInterface`.
+
+## Explicit hardware layout, `[InlineArray(N)]`, `Volatile`, bare-metal targets, and SIMD intrinsics
+
+In `0.37`, CSharpX adds direct hardware layout control, bare-metal linking, and LLVM vector intrinsics using standard C# 12–14 attributes and namespaces:
+
+- **Explicit layout & unions (`[StructLayout(LayoutKind.Explicit)]`)**: Combine `LayoutKind.Sequential` or `LayoutKind.Explicit` (`Pack = 1|2|4|8|16`, `Size = N`) with `[FieldOffset(bytes)]` to model exact C protocol headers, hardware registers, and zero-overhead overlapped tagged unions directly in LLVM struct types.
+- **Inline fixed-size buffers (`[InlineArray(N)]` & `unsafe fixed`)**: Mark a single-field struct with `[System.Runtime.CompilerServices.InlineArray(N)]` for safe bounds-checked indexing and `Span<T>` slicing without heap allocation, or declare `unsafe fixed byte Header[16];` inside an `unsafe struct`.
+- **MMIO & lock-free memory ordering (`System.Threading.Volatile`)**: `Volatile.Read(ref field)` and `Volatile.Write(ref field, value)` lower to LLVM `load atomic ... acquire` and `store atomic ... release` (or volatile MMIO operations on pointers).
+- **Bare-metal & UEFI targets**: Cross-compile `--bare-metal` (`<RuntimeProfile>Kernel</RuntimeProfile>`) images for `aarch64-unknown-none`, `x86_64-unknown-none`, `riscv64gc-unknown-none-elf`, `thumbv7em-none-eabihf`, `x86_64-unknown-uefi`, and `aarch64-unknown-uefi` with `--linker-script path.ld` (`<LinkerScript>`), `[LinkerSection(".text.boot")]`, and `[PanicHandler]`.
+- **Hardware SIMD (`System.Runtime.Intrinsics`)**: `Vector128<T>` and `Vector256<T>` (`Create`, `LoadUnsafe`, `StoreUnsafe`, `ExtractMostSignificantBits`, lane access, `+`, `-`, `*`, `&`, `|`, `^`, `~`, `Equals`) plus `System.Runtime.Intrinsics.X86` (`Sse2`, `Avx2`) and `System.Runtime.Intrinsics.Arm` (`AdvSimd`) lower directly to `<16 x i8>`, `<4 x i32>`, `<4 x float>`, `<8 x i32>`, etc. LLVM vector instructions and target intrinsics (tunable via `--cpu native` / `--cpu x86-64-v3` or `<TargetCpu>`), with deterministic software fallbacks on other targets.
 
 ## Scope and verification
 
-Run `cargo test --locked --test native_abi --test ffi2 --test com_interop` in a source checkout to verify C header generation, host struct layout probes, dynamic `dlopen` loading, struct-by-value coercion, re-entrant C callbacks, and Native AOT COM Interop under both `CSXX_GC_STRESS=1` and `Freestanding (--no-gc)`.
+Run `cargo test --locked --test native_abi --test ffi2 --test com_interop --test phase2_baremetal_simd` in a source checkout to verify C header generation, host struct layout probes, dynamic `dlopen` loading, struct-by-value coercion, re-entrant C callbacks, explicit/inline layouts, hardware SIMD lowering, zero-`libc` bare-metal objects, and Native AOT COM Interop.

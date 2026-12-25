@@ -285,6 +285,7 @@ fn make_loop(
         source: Some((FUSED.into(), test.loc.clone())),
         external: None,
         ffi: None,
+        linker_section: None,
         separate_frame: false,
         ret: map.result.clone(),
         param_count: args.len(),

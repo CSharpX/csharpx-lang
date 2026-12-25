@@ -45,18 +45,20 @@ function isValidIdentifier(name) {
     return name.startsWith('@') || !RESERVED_KEYWORDS.has(name);
 }
 
-// Mask comments, character literals, and string text while leaving every
-// interpolated expression hole unmasked at its original UTF-16 offsets.
+// Mask preprocessor lines, comments, character literals, and string text while
+// leaving every interpolated expression hole unmasked at its original UTF-16 offsets.
 function unmaskedCode(source) {
-    const token = /\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|$)|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
+    const token = /(?:^|(?<=[\r\n]))[ \t]*#[ \t]*(?:if|elif|else|endif|define|undef|region|endregion|error|warning)\b[^\r\n]*|\/\/[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:\\[^\r\n]|[^'\\\r\n])*(?:'|$)|\$*"""+|(?:\$@?|@\$)"|@"(?:""|[^"])*(?:"|$)|"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r|\n|$))|[{}]/gu;
     const code = source.split('');
 
     function hide(start, end, quote = false) {
-        code.fill(' ', start, end);
+        for (let i = start; i < end; i++) {
+            if (code[i] !== '\r' && code[i] !== '\n') code[i] = ' ';
+        }
         if (quote && start < end) code[start] = '"';
     }
 
-    function hole(start, depth) {
+    function hole(start, depth, closeBraces = 1) {
         if (depth > 128) return source.length;
         let braces = 0, parens = 0, ternary = 0, formatStart = -1;
         token.lastIndex = start;
@@ -81,23 +83,72 @@ function unmaskedCode(source) {
                 start = token.lastIndex;
             } else if (text === '}') {
                 if (!braces) {
-                    if (formatStart >= 0) code.fill(' ', formatStart, index);
-                    code[index] = ' ';
-                    return index + 1;
+                    if (closeBraces > 1) {
+                        let run = 1;
+                        while (source[index + run] === '}' && run < closeBraces) run++;
+                        if (run < closeBraces) {
+                            start = token.lastIndex;
+                            continue;
+                        }
+                    }
+                    if (formatStart >= 0) hide(formatStart, index, false);
+                    hide(index, index + closeBraces, false);
+                    return index + closeBraces;
                 }
                 braces--;
                 start = token.lastIndex;
+            } else if (text.includes('"""')) {
+                start = rawString(index, text, depth + 1);
+                token.lastIndex = start;
             } else if (text.startsWith('$') || text.startsWith('@$')) {
                 start = interpolation(index, text, depth + 1);
                 token.lastIndex = start;
             } else {
-                const commentOrChar = text.startsWith('/') || text.startsWith("'");
-                hide(index, token.lastIndex, !commentOrChar);
+                const nonString = text.trimStart().startsWith('#') || text.startsWith('/') || text.startsWith("'");
+                hide(index, token.lastIndex, !nonString);
                 start = token.lastIndex;
             }
         }
-        if (formatStart >= 0) code.fill(' ', formatStart, source.length);
+        if (formatStart >= 0) hide(formatStart, source.length, false);
         return source.length;
+    }
+
+    function rawString(start, prefix, depth) {
+        let dollars = 0;
+        while (prefix[dollars] === '$') dollars++;
+        const quotes = prefix.length - dollars;
+        const closePat = '"'.repeat(quotes);
+        hide(start, start + prefix.length, true);
+        let i = start + prefix.length;
+        while (i < source.length) {
+            if (source.startsWith(closePat, i)) {
+                let q = quotes;
+                while (source[i + q] === '"') q++;
+                if (q === quotes) {
+                    hide(i, i + quotes, false);
+                    i += quotes;
+                    break;
+                }
+                hide(i, i + q, false);
+                i += q;
+                continue;
+            }
+            if (dollars > 0 && source[i] === '{') {
+                let b = 0;
+                while (source[i + b] === '{') b++;
+                if (b >= dollars && b < 2 * dollars) {
+                    hide(i, i + b, false);
+                    i = hole(i + b, depth, dollars);
+                    continue;
+                }
+                hide(i, i + b, false);
+                i += b;
+                continue;
+            }
+            if (code[i] !== '\r' && code[i] !== '\n') code[i] = ' ';
+            i++;
+        }
+        return Math.min(i, source.length);
     }
 
     function interpolation(start, prefix, depth) {
@@ -109,8 +160,8 @@ function unmaskedCode(source) {
             if (!verbatim && (c === '\n' || c === '\r')) break;
             if ((!verbatim && c === '\\') || (verbatim && c === '"' && source[i + 1] === '"')
                 || (c === '{' && source[i + 1] === '{')) {
-                code[i] = ' ';
-                if (i + 1 < source.length) code[i + 1] = ' ';
+                if (code[i] !== '\r' && code[i] !== '\n') code[i] = ' ';
+                if (i + 1 < source.length && code[i + 1] !== '\r' && code[i + 1] !== '\n') code[i + 1] = ' ';
                 i += 2;
                 continue;
             }
@@ -121,10 +172,10 @@ function unmaskedCode(source) {
             }
             if (c === '{') {
                 code[i] = ' ';
-                i = hole(i + 1, depth);
+                i = hole(i + 1, depth, 1);
                 continue;
             }
-            code[i] = ' ';
+            if (code[i] !== '\r' && code[i] !== '\n') code[i] = ' ';
             i++;
         }
         return i;
@@ -134,11 +185,13 @@ function unmaskedCode(source) {
     while ((match = token.exec(source))) {
         const text = match[0];
         if (text === '{' || text === '}') continue;
-        if (text.startsWith('$') || text.startsWith('@$')) {
+        if (text.includes('"""')) {
+            token.lastIndex = rawString(match.index, text, 0);
+        } else if (text.startsWith('$') || text.startsWith('@$')) {
             token.lastIndex = interpolation(match.index, text, 0);
         } else {
-            const commentOrChar = text.startsWith('/') || text.startsWith("'");
-            hide(match.index, token.lastIndex, !commentOrChar);
+            const nonString = text.trimStart().startsWith('#') || text.startsWith('/') || text.startsWith("'");
+            hide(match.index, token.lastIndex, !nonString);
         }
     }
     return code.join('');
@@ -457,9 +510,9 @@ function localBindings(doc) {
         return /\bswitch\s*$/u.test(code.slice(0, braceIndex));
     }
 
-    function addBinding(name, declStart, declEnd, scopes) {
+    function addBinding(name, declStart, declEnd, scopes, kind = 'variable', readonly = false) {
         if (!name || name === '_') return;
-        bindings.push({ name, declStart, declEnd, scopes, ownerType: enclosingType(declStart) });
+        bindings.push({ name, declStart, declEnd, scopes, ownerType: enclosingType(declStart), kind, readonly });
     }
 
     function blockEndAt(pos, regionStart, regionEnd, fallbackEnd) {
@@ -495,14 +548,14 @@ function localBindings(doc) {
                 const name = stripAt(raw);
                 if (!raw.startsWith('@') && RESERVED_KEYWORDS.has(name)) continue;
                 const at = absStart + match[0].indexOf(raw);
-                addBinding(name, at, at + raw.length, [[at, bodyEnd]]);
+                addBinding(name, at, at + raw.length, [[at, bodyEnd]], 'parameter');
             } else if (match[2]) {
                 const openParen = absStart + match[0].indexOf('(');
                 const closeParen = openParen + match[2].length - 1;
                 handledParens.add(openParen);
                 for (const seg of splitTopLevelCommas(code, openParen + 1, closeParen)) {
                     const param = extractParamBinding(code, seg.start, seg.end);
-                    if (param) addBinding(param.name, param.declStart, param.declEnd, [[openParen, bodyEnd]]);
+                    if (param) addBinding(param.name, param.declStart, param.declEnd, [[openParen, bodyEnd]], 'parameter');
                 }
             }
         }
@@ -710,11 +763,44 @@ function localBindings(doc) {
             if (afterName < 0) continue;
             if (code[afterName] === '=' && (code[afterName + 1] === '=' || code[afterName + 1] === '>')) continue;
             if (typeText.endsWith('?') && code[afterName] === ':') continue;
+            const isConst = /\bconst\b/.test(match[1]);
             const semi = findTopLevelChar(code, abs, end, ';', closeOf);
             const stmtLimit = semi >= 0 ? semi : end;
             const scopeEnd = blockEndAt(abs, start, end, outerEnd);
             for (const item of extractDeclaratorList(code, abs, stmtLimit)) {
-                addBinding(item.name, item.declStart, item.declEnd, [[item.declStart, scopeEnd]]);
+                addBinding(item.name, item.declStart, item.declEnd, [[item.declStart, scopeEnd]], 'variable', isConst);
+            }
+        }
+
+        // 7. Top-level / local function parameters: ReturnType FuncName(<params>) { ... } | => ...;
+        const localFuncRe = new RegExp(
+            String.raw`(?<![@.\p{L}\p{N}_])(?:(?:static|async|unsafe|extern)\s+)*(${TYPE_SRC})\s+(${IDENT_SRC})(?:\s*${GENERIC_SRC})?\s*\(`,
+            'gu'
+        );
+        for (const match of slice.matchAll(localFuncRe)) {
+            const abs = start + match.index;
+            const openParen = abs + match[0].length - 1;
+            if (handledParens.has(openParen)) continue;
+            const closeParen = closeOf.get(openParen);
+            if (closeParen === undefined || closeParen >= end) continue;
+            const typeWord = /^@?[\p{L}_][\p{L}\p{N}_]*/u.exec(match[1].trim())?.[0];
+            const fnName = stripAt(match[2]);
+            if (!typeWord || NON_TYPE_WORDS.has(typeWord) || RESERVED_KEYWORDS.has(fnName)) continue;
+            const afterParen = nextNonSpace(code, closeParen + 1);
+            if (afterParen < 0 || afterParen >= end) continue;
+            let bodyEnd = -1;
+            if (code[afterParen] === '{') {
+                const cb = closeOf.get(afterParen);
+                bodyEnd = cb !== undefined ? cb + 1 : end;
+            } else if (code[afterParen] === '=' && code[afterParen + 1] === '>') {
+                const semi = findTopLevelChar(code, afterParen + 2, end, ';', closeOf);
+                bodyEnd = semi >= 0 ? semi + 1 : end;
+            }
+            if (bodyEnd < 0) continue;
+            handledParens.add(openParen);
+            for (const seg of splitTopLevelCommas(code, openParen + 1, closeParen)) {
+                const param = extractParamBinding(code, seg.start, seg.end);
+                if (param) addBinding(param.name, param.declStart, param.declEnd, [[openParen, bodyEnd]], 'parameter');
             }
         }
     }
@@ -840,7 +926,7 @@ function localBindings(doc) {
                 }
                 for (const seg of splitTopLevelCommas(code, openGroup + 1, closeGroup)) {
                     const param = extractParamBinding(code, seg.start, seg.end);
-                    if (param) addBinding(param.name, param.declStart, param.declEnd, [[openGroup, bodyEnd]]);
+                    if (param) addBinding(param.name, param.declStart, param.declEnd, [[openGroup, bodyEnd]], 'parameter');
                 }
                 continue;
             }
@@ -893,14 +979,14 @@ function localBindings(doc) {
             if (match[2] === '{') {
                 const closeAcc = closeOf.get(delim) ?? closeBrace;
                 if (kind === 'set' || kind === 'init') {
-                    addBinding('value', delim, delim, [[delim + 1, closeAcc + 1]]);
+                    addBinding('value', delim, delim, [[delim + 1, closeAcc + 1]], 'parameter');
                 }
                 scanExecutable(delim + 1, closeAcc, closeAcc + 1, true);
             } else {
                 const semi = findTopLevelChar(code, delim + 2, closeBrace, ';', closeOf);
                 const endAcc = semi >= 0 ? semi + 1 : closeBrace;
                 if (kind === 'set' || kind === 'init') {
-                    addBinding('value', delim, delim, [[delim + 2, endAcc]]);
+                    addBinding('value', delim, delim, [[delim + 2, endAcc]], 'parameter');
                 }
                 scanExecutable(delim + 2, endAcc, endAcc, false);
             }
@@ -1016,6 +1102,7 @@ function localBindings(doc) {
 
     scanContainer(0, code.length);
     doc._typeSpans = typeSpans;
+    doc._handledParens = handledParens;
     doc._localBindings = bindings;
     return bindings;
 }
@@ -1618,8 +1705,21 @@ async function renameSymbol(doc, offset, newName, project, documents, symbolsRea
 }
 
 module.exports = {
+    RESERVED_KEYWORDS,
+    NON_TYPE_WORDS,
+    TYPE_KINDS,
+    stripAt,
     isValidIdentifier,
     unmaskedCode,
+    buildDelimiters,
+    prevNonSpace,
+    nextNonSpace,
+    enclosingBrace,
+    findTopLevelChar,
+    memberSlotContext,
+    localBindings,
+    findEnclosingLocal,
+    declarationAt,
     findReferences,
     prepareRename,
     renameSymbol

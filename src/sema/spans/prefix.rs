@@ -11,6 +11,7 @@ fn can_move(s: &Stmt) -> bool {
         Stmt::Located(_, child) | Stmt::While(_, child) | Stmt::Do(_, child) => can_move(child),
         Stmt::For(init, _, _, body) => init.as_deref().is_none_or(can_move) && can_move(body),
         Stmt::If(_, yes, no) => can_move(yes) && no.as_deref().is_none_or(can_move),
+        Stmt::TypeSwitch { cases, .. } => cases.iter().all(|(_, b)| can_move(b)),
         Stmt::Block(items) => items.iter().all(can_move),
         Stmt::Throw(_) | Stmt::Expr(_) | Stmt::Break | Stmt::Continue | Stmt::Unreachable => true,
     }
@@ -30,6 +31,7 @@ pub(in crate::sema) fn outline(
     def: &Definition,
     f: &mut Function,
     id: usize,
+    layouts: &aggregates::Layouts,
 ) -> Result<Option<Function>> {
     let method = &def.method;
     if !method.is_async && method.name != "<entry>" {
@@ -47,7 +49,7 @@ pub(in crate::sema) fn outline(
             if matches!(e.kind, E::Address(_)) || matches!(e.ty, Type::Pointer(_)) {
                 first_pointer.get_or_insert(i);
             }
-            if e.ty.span_view() {
+            if is_ref_like_type(&e.ty, layouts) {
                 end = i + 1;
             }
             if matches!(e.kind, E::Builtin(Builtin::Await | Builtin::Delay, _)) {
@@ -93,7 +95,10 @@ pub(in crate::sema) fn outline(
             "{loc}: error CSXX2028: {message} (pointer in prefix)"
         );
         if i < f.param_count || later.contains(&i) {
-            ensure!(!ty.span_view(), "{loc}: error CSXX2028: {message}");
+            ensure!(
+                !is_ref_like_type(ty, layouts),
+                "{loc}: error CSXX2028: {message}"
+            );
             map.insert(i, locals.len());
             let borrow = Type::ByRef(Box::new(ty.clone()), false);
             locals.push(borrow.clone());
@@ -146,6 +151,7 @@ pub(in crate::sema) fn outline(
             .map(|(name, loc)| (format!("{name}.#beforeAwait"), loc.clone())),
         external: None,
         ffi: None,
+        linker_section: None,
         separate_frame: true,
         ret: Void,
         param_count,

@@ -1,6 +1,7 @@
 """Synthetic, offline tests for release checks. Never persist test observations or signing keys."""
 
 import argparse
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -241,6 +242,73 @@ class FirstUse(unittest.TestCase):
         self.rows[0].update(greeting_seconds=123, sdk_sha256="different")
         with self.assertRaises(ValueError):
             self.score()
+
+
+class CITransfers(unittest.TestCase):
+    def test_partial_download_is_replaced_and_redirect_is_private(self):
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "fixture.zip"
+            with ZipFile(src, "x") as fixture:
+                fixture.writestr("report.json", b'{"ok":true}')
+            data = src.read_bytes()
+            meta = dict(id=7, size_in_bytes=len(data), digest="sha256:" + digest(src))
+            out = Path(tmp) / "received"
+
+            def respond(command, *, stdout, stderr, timeout):
+                self.assertEqual((command[-1], stderr, timeout),
+                                 (f"repos/{verify_ci.REPO}/actions/artifacts/7/zip", subprocess.PIPE, 300))
+                if run.call_count == 1:
+                    stdout.write(b"x" * (len(data) + 30))
+                    return subprocess.CompletedProcess(command, 1, stderr=b'Get "https://example.invalid/?sig=private": '
+                                                        b'net/http: TLS handshake timeout')
+                stdout.write(data)
+                return subprocess.CompletedProcess(command, 0)
+
+            with patch.object(verify_ci.subprocess, "run", side_effect=respond) as run, \
+                    patch.object(verify_ci, "sleep") as pause, patch("sys.stderr", new_callable=StringIO) as log:
+                verify_ci.download(out, meta)
+            self.assertEqual(run.call_count, 2)
+            pause.assert_called_once_with(1)
+            self.assertNotIn("private", log.getvalue())
+            self.assertEqual((out / "report.json").read_bytes(), b'{"ok":true}')
+
+    def test_api_retry_budget_covers_gh_timeout_and_temporary_http_errors(self):
+        responses = [subprocess.TimeoutExpired("gh", 60), subprocess.CompletedProcess([], 1, stderr=b"gh: HTTP 503"),
+                     subprocess.CompletedProcess([], 0, stdout=b'{"id":7}')]
+        with patch.object(verify_ci.subprocess, "run", side_effect=responses) as run, \
+                patch.object(verify_ci, "sleep") as pause, patch("sys.stderr", new_callable=StringIO):
+            self.assertEqual(verify_ci.api("runs/7"), {"id": 7})
+        self.assertEqual([c.args[0] for c in pause.call_args_list], [1, 2])
+        self.assertEqual(run.call_count, 3)
+        self.assertTrue(all(c.kwargs["timeout"] == 60 and c.kwargs["stdout"] == subprocess.PIPE
+                            for c in run.call_args_list))
+
+    def test_permanent_and_exhausted_download_errors_stop(self):
+        for message, attempts in [(b"gh: access denied (HTTP 403)", 1), (b"missing (HTTP 404)", 1),
+                                  (b"SSL certificate check failed", 1), (b"unexpected EOF", 3)]:
+            with self.subTest(message=message):
+                failure = subprocess.CompletedProcess([], 1, stderr=message + b" https://example.invalid/?sig=private")
+                with patch.object(verify_ci.subprocess, "run", return_value=failure) as run, \
+                        patch.object(verify_ci, "sleep") as pause, patch("sys.stderr", new_callable=StringIO) as log, \
+                        self.assertRaises(RuntimeError) as caught:
+                    verify_ci.api("runs/7")
+                self.assertEqual(run.call_count, attempts)
+                self.assertEqual(pause.call_count, attempts - 1)
+                self.assertNotIn("private", str(caught.exception) + log.getvalue())
+
+    def test_changed_artifact_and_invalid_json_do_not_retry(self):
+        with TemporaryDirectory() as tmp, patch.object(verify_ci, "sleep") as pause:
+            out = Path(tmp) / "received"
+            with patch.object(verify_ci.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                with self.assertRaisesRegex(ValueError, "Changed CI archive"):
+                    verify_ci.download(out, dict(id=8, size_in_bytes=0, digest="sha256:" + "0" * 64))
+                self.assertFalse(out.exists())
+                run.assert_called_once()
+            with patch.object(verify_ci.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"{")) as run:
+                with self.assertRaises(json.JSONDecodeError):
+                    verify_ci.api("runs/8")
+                run.assert_called_once()
+            pause.assert_not_called()
 
 
 class CIReview(unittest.TestCase):

@@ -1,11 +1,15 @@
 """Verify a completed CI run and reconstruct the release report without executing downloads."""
 
 import argparse
+from contextlib import nullcontext
 from itertools import product
 import json
 from pathlib import Path
+import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from time import sleep
 
 import check_release
 import rc_metadata
@@ -22,9 +26,45 @@ RUNNERS = {"ubuntu-24.04": "linux", "windows-2025": "windows",
 GROUPS = ("native", "upgrade")
 
 
+def _transfer_error(result):
+    # gh may include a temporary signed redirect URL in stderr. Keep only
+    # a status code or a known transport error in logs.
+    message = result.stderr.lower()
+    status = re.search(rb"\bhttp (\d{3})\b", message)
+    if status:
+        code = int(status[1])
+        return code in (500, 502, 503, 504), f"HTTP {code}"
+    transient = (b"tls handshake timeout", b"i/o timeout", b"connection reset by peer",
+                 b"unexpected eof", b"context deadline exceeded")
+    if any(s in message for s in transient):
+        return True, "interrupted transfer"
+    return False, f"gh exited with status {result.returncode}"
+
+
+def _github_get(path, *, archive=None):
+    """Retry transient read failures. Validate the resulting bytes only once."""
+    command = ["gh", "api", f"repos/{REPO}/actions/{path}"]
+    for attempt in range(1, 4):
+        # Only a fresh private scratch path is passed here. A partial response
+        # must never be concatenated with, or survive, the next download.
+        with (archive.open("wb") if archive is not None else nullcontext(subprocess.PIPE)) as output:
+            try:
+                result = subprocess.run(command, stdout=output, stderr=subprocess.PIPE,
+                                        timeout=300 if archive is not None else 60)
+            except subprocess.TimeoutExpired:
+                retry, reason = True, "request timed out"
+            else:
+                if result.returncode == 0:
+                    return result.stdout
+                retry, reason = _transfer_error(result)
+        if not retry or attempt == 3:
+            raise RuntimeError(f"GitHub Actions GET {path} failed on attempt {attempt} ({reason})")
+        print(f"Retrying GitHub Actions GET {path} ({reason})", file=sys.stderr, flush=True)
+        sleep(attempt)
+
+
 def api(path):
-    return json.loads(subprocess.check_output(
-        ["gh", "api", f"repos/{REPO}/actions/{path}"], timeout=60))
+    return json.loads(_github_get(path))
 
 
 def select(run, entries, run_id, revision, branch="main", *, transition=False):
@@ -60,9 +100,7 @@ def select(run, entries, run_id, revision, branch="main", *, transition=False):
 def download(path, entry):
     with TemporaryDirectory(dir=path.parent) as temp:
         archive = Path(temp) / "artifact.zip"
-        with archive.open("xb") as output:
-            subprocess.run(["gh", "api", f"repos/{REPO}/actions/artifacts/{entry['id']}/zip"],
-                           stdout=output, timeout=300, check=True)
+        _github_get(f"artifacts/{entry['id']}/zip", archive=archive)
         require(archive.stat().st_size == entry["size_in_bytes"]
                 and "sha256:" + digest(archive) == entry["digest"], f"Changed CI archive {path.name}")
         extract(archive, path)

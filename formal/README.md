@@ -1,6 +1,6 @@
 # Contract rules, runtime proofs and native replay
 
-Lean checks 263 named theorems about scalar contracts, closed programs,
+Lean checks 270 named theorems about scalar contracts, closed programs,
 restricted ELF images, typed views, loop bounds, vector scans, dictionary
 lookup, decimal conversion, heap collection, bounded queues, integer
 flags, worker startup, task handoffs, thread-local access, log partitioning
@@ -21,6 +21,12 @@ are part of this check. The compiler retains its native LLVM pipeline.
   must be negative.
 * [Task publication](RattleWords.md) uses the word machine and its FIFO
   proofs. It includes a concrete stale read when the store order is reversed.
+* [Native handle transfer](NativeTransfer.lean) models a single generation
+  moving from admission to a queue, an unclaimed result or a receiver. The
+  seven proofs bound successful claims and releases by one, show that collection after a claim has
+  no effect and require a cleanup event from the eventual owner for exactly
+  one release. The model assumes serialized events. The [C tests](../tests/native/channel_lifetime.c)
+  independently inspect live handles during actual admission and collection.
 * [Task registration](TaskState.md) and [task heap adoption](TaskHeap.md)
   use the finite-run theorems to connect replayable steps to reachable states.
 * [Integer flags](RattleScalar.md) relate Rattle's scalar operations to

@@ -1,5 +1,10 @@
 {
   "match": {
+    "systems_async_cancel": { "stdout": "returned\ncanceled\nclosed\nTrue\nfault\n" },
+    "systems_immutable": { "stdout": "1\n6\n" },
+    "systems_interface_constraint": { "stdout": "42\n" },
+    "systems_async_faults": { "stdout": "True\ndivide\nfinally\nreturned\nearly\nreturned\nlate\nreturned\nok\n21\n" },
+    "systems_async_throw": { "stdout": "returned\ncaught\n" },
     "binary_u64_le": { "stdout": "17279655951921914625\n17279655951921914625\n18446744073709551615\n9223372036854775808\n8\n" },
     "span_byte_range": { "stdout": "15\n12\n17\n0\n-1\n-1\n32\n" },
     "utf8_span_parse": { "stdout": "3\n-42\n12345678\nTrue\nFalse\n0\nTrue\n-42 3\n-72\nFalse\n0 0\n255\nFalse\n0\n-1\nTrue\nempty\n" },
@@ -196,6 +201,8 @@
     "record_struct_receiver": { "stdout": "True\nFalse\nTrue\n1\nTrue\nFalse\nTrue\n8 written\n" }
   },
   "reject": {
+    "systems_immutable_write": { "roslyn": "CS0200", "csxx": "CSXX2010" },
+    "systems_fault_type": { "roslyn": "CS1503", "csxx": "CSXX2003" },
     "pattern_subsumed": { "roslyn": "CS8510", "csxx": "CSXX1003" },
     "pattern_arm_scope": { "roslyn": "CS0103", "csxx": "CSXX2005" },
     "pattern_or_binding": { "roslyn": "CS8780", "csxx": "CSXX1003" },
@@ -346,5 +353,7 @@
     "record_struct_copy": { "roslyn": "CS1612", "csxx": "CSXX2017" },
     "record_struct_nominal": { "roslyn": "CS0019", "csxx": "CSXX2007" }
   },
-  "unsupported": {}
+  "unsupported": {
+    "systems_interface_value": { "csxx": "CSXX2003", "stdout": "42\n" }
+  }
 }

@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = "127.0.0.1"
 
 
-def build(compiler, work):
+def build(compiler, work, examples=ROOT / "examples"):
     for name in ("OrdersApi", "CSharpX.Routing"):
-        shutil.copytree(ROOT / "examples" / name, work / name, ignore=shutil.ignore_patterns("bin", "obj"))
+        shutil.copytree(examples / name, work / name, ignore=shutil.ignore_patterns("bin", "obj"))
     subprocess.run([compiler.resolve(), "build", work / "OrdersApi", "--release", "--no-cache"],
                    cwd=work, check=True, timeout=150)
     return work / "OrdersApi/bin/Release" / ("OrdersApi" + EXE)

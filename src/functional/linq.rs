@@ -105,6 +105,9 @@ pub(crate) fn is_linq_method(method: &str) -> bool {
 }
 
 pub(super) fn extension(ty: &Type, method: &str) -> bool {
+    if matches!(parts(ty), Some((stdlib::IMMUTABLE_ARRAY, _))) && method == "ToArray" {
+        return false;
+    }
     if matches!(parts(ty), Some((stdlib::LOOKUP, _))) && method == "Contains" {
         return false;
     }

@@ -132,3 +132,87 @@ fn portable_package_example_is_reproducible_and_executable() {
         b"tea = 3\ncoffee = 5\nTotal = 8\n"
     );
 }
+
+#[test]
+fn format_one_preserves_project_constants_and_package_wide_imports() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    run(dir, &["new", "--lib", "Kit"], true);
+    run(dir, &["new", "App"], true);
+    let manifest = dir.join("Kit/Kit.csxxproj");
+    let xml = fs::read_to_string(&manifest)?;
+    fs::write(
+        &manifest,
+        xml.replace(
+            "</PropertyGroup>",
+            "<DefineConstants>LIB;SECOND</DefineConstants></PropertyGroup>",
+        ),
+    )?;
+    fs::create_dir(dir.join("Kit/src"))?;
+    fs::write(
+        dir.join("Kit/Library.csxx"),
+        "global using Demo;\npublic static class Api { public static int Read() => Data.Value(); }",
+    )?;
+    fs::write(
+        dir.join("Kit/src/Data.csxx"),
+        r#"#undef SECOND
+namespace Demo;
+public static class Data {
+#if LIB && !APP_ONLY && !SECOND
+    public static int Value() => 42;
+#else
+    public static int Value() => -1;
+#endif
+}"#,
+    )?;
+    fs::write(
+        dir.join("Kit/src/Use.csxx"),
+        "public static class More { public static int Read() => Data.Value(); }",
+    )?;
+    let app = dir.join("App/App.csxxproj");
+    let xml = fs::read_to_string(&app)?;
+    fs::write(
+        &app,
+        xml.replace(
+            "</PropertyGroup>",
+            "<DefineConstants>APP_ONLY</DefineConstants></PropertyGroup>",
+        ),
+    )?;
+    fs::write(
+        dir.join("App/Program.csxx"),
+        "#if LIB\n#error library define leaked into the consumer\n#endif\nSystem.Console.WriteLine(Api.Read()+More.Read());",
+    )?;
+    let pack = ["pack", "Kit", "--version", "1.0.0", "-o", "packages"];
+    let first = run(dir, &pack, true);
+    assert_eq!(first.stdout, run(dir, &pack, true).stdout);
+    let package = "packages/Kit.1.0.0.csxxpkg";
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(dir.join(package))?)?;
+    assert_eq!(json["format"], 1);
+    assert!(json["sources"].as_array().unwrap().iter().all(|item| {
+        item["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("#define LIB\n#define SECOND\n")
+    }));
+    run(dir, &["add", package, "--project", "App"], true);
+    run(dir, &["restore", "App", "--locked"], true);
+    for flags in [
+        &["run", "App"][..],
+        &["run", "App", "--release", "--no-cache"],
+    ] {
+        let out = run(dir, flags, true);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "84");
+    }
+    fs::rename(dir.join("App/csxx.lock"), dir.join("saved.lock"))?;
+    run(dir, &["check", "App"], true);
+    fs::write(
+        dir.join("Kit/Library.csxx"),
+        "global using Demo;\npublic static class Api { public static void Show() => Console.WriteLine(42); }",
+    )?;
+    let out = run(dir, &["pack", "Kit", "--version", "2.0.0"], false);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("ImplicitUsings"),
+        "{out:?}"
+    );
+    Ok(())
+}

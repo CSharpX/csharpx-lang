@@ -107,6 +107,10 @@ namespace System.Threading.Tasks
     public sealed class Task<T>
     {
         private Task();
+        public static Task CompletedTask { get; }
+        public static Task<TResult> FromResult<TResult>(TResult result);
+        public static Task FromException(System.Exception exception);
+        public static Task<TResult> FromException<TResult>(System.Exception exception);
         public static async Task Delay(int milliseconds);
         public static async Task Delay(int milliseconds, CancellationToken token);
 

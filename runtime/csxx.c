@@ -102,7 +102,8 @@ _Noreturn void csxx_fail(const char *message) {
 // The header is part of each object, including read-only string constants.
 // The collector never reads before an object or writes to a literal.
 enum { GC_LITERAL, GC_STRING, GC_ARRAY, GC_INSTANCE, GC_TASK, GC_TOKEN, GC_LISTENER,
-       GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE, GC_POSTGRES };
+       GC_STREAM, GC_SHARED, GC_QUEUE, GC_SQLITE, GC_POSTGRES,
+       GC_NATIVE_TRANSFER, GC_NATIVE_CLAIMED };
 typedef struct Object {
     struct Object *next, *pending;
     uint64_t size;
@@ -139,6 +140,10 @@ typedef struct {
     uint64_t class_tag;
     _Alignas(int64_t) unsigned char data[];
 } Instance;
+
+#ifdef CSXX_NATIVE_TRANSFERS
+static void release_native_payload(int kind, const unsigned char *data);
+#endif
 
 typedef struct {
     Object object;
@@ -606,6 +611,12 @@ static void dispose_objects(Object *list) {
         }
 #ifdef CSXX_QUEUE
         if (object->kind == GC_QUEUE) release_queue(object);
+#endif
+#ifdef CSXX_NATIVE_TRANSFERS
+        if (object->kind == GC_NATIVE_TRANSFER) {
+            Instance *box = (Instance *)object;
+            release_native_payload((int)box->class_tag, box->data);
+        }
 #endif
 #ifdef CSXX_SQLITE
         if (object->kind == GC_SQLITE) csxx_sqlite_close(object);

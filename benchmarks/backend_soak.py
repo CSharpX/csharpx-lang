@@ -833,7 +833,7 @@ def bench(args, result, progress):
         work = Path(directory).resolve()
         hashes = {}
         for project in ("StoreApi", "CSharpX.Routing"):
-            source = args.store_project if project == "StoreApi" and args.store_project else ROOT / "examples" / project
+            source = args.store_project if project == "StoreApi" and args.store_project else args.examples / project
             shutil.copytree(source, work / project, ignore=shutil.ignore_patterns("bin", "obj"))
             for path in sorted((work / project).glob("*.csxx*")):
                 hashes[path.relative_to(work).as_posix()] = digest(path)
@@ -862,6 +862,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/release" / ("csxx" + EXE))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--examples", type=Path, default=ROOT / "examples",
+                        help="Use StoreApi and CSharpX.Routing from an extracted SDK")
     parser.add_argument("--database-dir", type=Path,
                         help="Create a private database subdirectory under this existing directory")
     parser.add_argument("--store-project", type=Path,

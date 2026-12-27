@@ -128,13 +128,16 @@ def exercise(args, status, work, s):
     check(s.sql("SELECT count(*),min(id),max(id),bool_and(cancelled AND quantity=4) FROM csxx_orders"),
           f"{args.seconds}|1|{args.seconds}|t")
     check(s.sql("SELECT available FROM csxx_stock"), "64")
-    status.update(orders_checked=args.seconds, restart_verified=True, logged_responses=count + 3)
+    status.update(orders_checked=args.seconds, restart_verified=True, logged_responses=count + 3,
+                  sql_audit={"cancelled": args.seconds, "available": 64, "quantity": 4})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--bindir", type=Path)
+    parser.add_argument("--examples", type=Path, default=ROOT / "examples",
+                        help="Use examples from an extracted SDK")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--max-rss-mib", type=int, default=128)
@@ -145,7 +148,9 @@ def main():
         parser.error("Use 4..86400 seconds and positive limits")
     args.out.mkdir(parents=True, exist_ok=False)
     status = dict(schema=1, state="running", verified=False, phase="build", runner_pid=os.getpid(),
-                  checked_requests=0, updated_utc=now(), driver_sha256=digest(Path(__file__)))
+                  checked_requests=0, updated_utc=now(), driver_sha256=digest(Path(__file__)),
+                  limits=dict(rss_mib=args.max_rss_mib, growth_mib=args.max_growth_mib,
+                              handles=args.max_handle_growth, sessions=8))
     publish(args.out, "status", status)
 
     def stop(signum, frame):
@@ -155,7 +160,7 @@ def main():
     try:
         with TemporaryDirectory(prefix="CSharpX orders soak ") as directory:
             work = Path(directory)
-            exe = build(args.compiler, work)
+            exe = build(args.compiler, work, args.examples)
             files = credentials(work)
             status.update(compiler=subprocess.check_output([args.compiler, "--version"], text=True).strip(),
                           compiler_sha256=digest(args.compiler), binary_sha256=digest(exe),

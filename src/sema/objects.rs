@@ -573,6 +573,16 @@ impl Checker<'_> {
         base: bool,
         explicit: Option<&[Type]>,
     ) -> Result<Expr> {
+        if matches!(name, "TryPeek" | "ToArray")
+            && let Type::Class(owner) = &receiver.ty
+            && crate::stdlib::is_queue(owner)
+            && let [item] = self.expansion.closed_args(owner)
+            && (item.native_arena() || item.native_buffer())
+        {
+            bail!(
+                "{loc}: error CSXX2035: {name} would copy a native owner. Remove the item to transfer ownership"
+            );
+        }
         if let Some(simd_res) =
             self.simd_instance_call(loc, receiver.clone(), name, explicit, args)?
         {

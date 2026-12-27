@@ -696,9 +696,10 @@ impl StackBudget {
             E::Call(fn_id, args) => {
                 let callee = definitions.get(*fn_id).map(|d| &d.method);
                 let recv_native = args.first().is_some_and(|first| match &first.ty {
-                    Type::ByRef(inner, _) => inner.native_buffer(),
+                    Type::ByRef(inner, _) => inner.native_buffer() || inner.native_arena(),
                     other => {
                         other.native_buffer()
+                            || other.native_arena()
                             || matches!(other, Type::Class(n) if n == stdlib::MMF_VIEW_ACCESSOR)
                     }
                 });

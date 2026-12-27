@@ -28,7 +28,7 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     runtime = directory / "runtime.c"
     # Keep optional transports out of unrelated sanitizer fixtures.
     listener = store or name == "listener_async"
-    channels = store or name == "channels"
+    channels = store or name in ("channels", "ownership", "immutable_graph")
     sqlite = store or name == "sqlite"
     extras = ("#define CSXX_LISTENER 1\n" if listener else "") + (
         "#define CSXX_CHANNELS 1\n" if channels else "")
@@ -37,8 +37,11 @@ def verify_generated(args, sources, directory, flags, env, name, expected):
     runtime.write_text(extras + """#define CSXX_TASKS 1
 #define CSXX_FILES 1
 #define CSXX_QUEUE 1
+#define CSXX_NATIVE_TRANSFERS 1
 #define CSXX_STREAMS 1
 #include "csxx.c"
+#include "native_mem.c"
+#include "transfer.c"
 #ifdef CSXX_SQLITE
 #include "sqlite.c"
 #endif
@@ -167,6 +170,8 @@ def main():
                 ("blocking_queue", b"blocking OK\n"),
                 ("listener_async", b"recovered\n"),
                 ("channels", b"channels OK\n"),
+                ("ownership", b"28:20:48:48\n"),
+                ("immutable_graph", b"copied\n"),
                 ("sqlite", b"sqlite OK\n"),
                 ("StoreApi", None),
                 ("InventoryApi", None),

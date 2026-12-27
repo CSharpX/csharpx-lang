@@ -165,6 +165,7 @@ pub enum QueueProperty {
     Completed = 3,
     Supported = 4,
     Completion = 5,
+    Unsupported = 6,
 }
 
 // Operations in runtime/channels.c. Read and Write reserve an item or slot.
@@ -340,6 +341,7 @@ pub enum Builtin {
     DecodeUtf8,
     EncodeUtf8,
     TaskCompleted,
+    TaskFaulted,
     JsonScan,
     JsonInteger,
     JsonEquals,

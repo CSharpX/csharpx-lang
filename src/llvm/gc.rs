@@ -450,6 +450,8 @@ fn expression(e: &Expr, calls: &mut Calls<'_>) -> Effects {
         Assign { op: Some(_), .. } => e.ty == Type::String,
         Builtin(
             Op::ScalarText
+            | Op::TaskCompleted
+            | Op::TaskFaulted
             | Op::PoolRent
             | Op::NewToken
             | Op::ChannelAsync(_)

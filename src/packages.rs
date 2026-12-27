@@ -442,7 +442,7 @@ pub(crate) fn resolve_project_packages(
     manifest_registry: Option<&str>,
     declared: &[DeclaredPackage],
     mode: PackageMode<'_>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<Vec<PathBuf>>> {
     let lock_path = project_dir.join(LOCKFILE_NAME);
     let has_lock = lock_path.try_exists()?;
 
@@ -548,7 +548,7 @@ fn load_from_lockfile(
     declared: &[DeclaredPackage],
     restore: bool,
     fallback_registry: Option<&Registry>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<Vec<PathBuf>>> {
     let ordered = lock.topological_order()?;
     let mut files = Vec::new();
 
@@ -587,7 +587,7 @@ fn load_from_lockfile(
         let (archive, pkg_files) =
             verify_cached_folder(cache_root, &pkg.name, &pkg.version, &pkg.sha256)?;
         lock.verify_archive_dependencies(pkg, &archive)?;
-        files.extend(pkg_files);
+        files.push(pkg_files);
     }
 
     Ok(files)
@@ -618,7 +618,10 @@ fn fetch_locked_package(
     fetch(project_dir, &pkg.source)
 }
 
-fn load_legacy_unlocked(project_dir: &Path, declared: &[DeclaredPackage]) -> Result<Vec<PathBuf>> {
+fn load_legacy_unlocked(
+    project_dir: &Path,
+    declared: &[DeclaredPackage],
+) -> Result<Vec<Vec<PathBuf>>> {
     struct CachedEntry {
         name: String,
         version: String,
@@ -773,7 +776,7 @@ fn load_legacy_unlocked(project_dir: &Path, declared: &[DeclaredPackage]) -> Res
     let mut all_files = Vec::new();
     for pkg in synthetic.topological_order()? {
         if let Some(entry) = entries.remove(&pkg.name.to_ascii_lowercase()) {
-            all_files.extend(entry.files);
+            all_files.push(entry.files);
         }
     }
     Ok(all_files)

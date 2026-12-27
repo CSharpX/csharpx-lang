@@ -41,7 +41,7 @@ Latency is measured by the client. Use the scheduled HTTP test for open-loop
 capacity. Do not compare timing inside profiling or sanitizer runs.
 
 Pushes to main run 120 seconds per backend GC mode on Linux x64, macOS
-arm64 and x64, and Windows x64. Pull requests use the short smoke workload.
+arm64 and x64, and Windows x64. Pull requests use ten seconds per mode.
 Both retain bounded SQLite intervals for the paced passes and run
 a separate GC summary pass and a short full-lifetime
 instrumented workload with an 8 KiB aggregate small-object cache budget.
@@ -52,6 +52,17 @@ client. The backend JSON is attached separately from the SDKs. Select
 **both** soak tests. Allow over two hours for the longer selection.
 
 ## OrdersApi endurance
+
+For the full trial on Ubuntu 24.04 x64, use the same trusted ZIP as the
+[other native checks](soak.md#qualify-a-packaged-sdk) in a separate job
+with enough time for startup, 86,400 paced waves, shutdown and auditing.
+The trial uses the packaged OrdersApi and routing sources. Keep the
+progress file, samples, GC summary and final report together.
+
+```sh
+python3 -u -B tools/qualify_sdk.py target/candidate/csharpx-sdk-*.zip \
+  --out target/native-day --only orders --orders-seconds 86400
+```
 
 Follow [the service setup](../examples/OrdersApi/README.md). From a source
 checkout, use a new output directory for every run. Use `--bindir PATH`
@@ -126,8 +137,9 @@ python3 -B benchmarks/backend_soak.py --seconds 1800 --profile-load --process-re
 
 ## Rehearse an SDK rollback
 
-Main-branch CI checks the published 0.29.1 archive against a pinned hash
-for each native host before testing rollback from the newly built SDK.
+CI checks the pinned public 0.37 SDK and VSIX against both packaged
+compilers as described in the [migration guide](stability.md).
+Main-branch CI also retains the archived 0.29.1 rollback check.
 The test uses isolated databases and runs both binaries on the same host.
 
 Use two trusted, extracted SDKs for the current host with executable

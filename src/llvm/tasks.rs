@@ -38,6 +38,18 @@ impl Emitter {
         }
     }
 
+    pub(super) fn worker_packet(&mut self, t: &Type, value: String, returning: bool) -> String {
+        let bits = self.pack(t, value);
+        if !t.native_buffer() && !t.native_arena() {
+            return bits;
+        }
+        let kind = super::library::payload_kind(t);
+        self.value(format_args!(
+            "call i64 @csxx_worker_transfer(i64 {bits}, i32 {kind}, i32 {})",
+            i32::from(returning)
+        ))
+    }
+
     pub(super) fn unpack(&mut self, t: &Type, bits: String) -> String {
         match t {
             Type::Void => String::new(),
@@ -126,7 +138,7 @@ impl Emitter {
                 {
                     shared |= 1u64 << i;
                 }
-                let bits = self.pack(&vt, format!("%a{i}"));
+                let bits = self.worker_packet(&vt, format!("%a{i}"), false);
                 let slot = self.value(format_args!("getelementptr i64, ptr {packet}, i64 {i}"));
                 self.line(format_args!("store i64 {bits}, ptr {slot}"));
             }
@@ -205,7 +217,7 @@ impl Emitter {
                 "0".into()
             } else {
                 let result = self.value(call);
-                self.pack(&f.ret, result)
+                self.worker_packet(&f.ret, result, true)
             };
             self.end(format_args!("ret i64 {bits}"));
             self.code.push_str("}\n");

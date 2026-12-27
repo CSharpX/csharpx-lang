@@ -74,6 +74,8 @@ def main():
     parser.add_argument("previous", type=Path, help="Previous SDK root containing bin and examples")
     parser.add_argument("candidate", type=Path, help="Candidate SDK root containing bin and examples")
     parser.add_argument("--bindir", type=Path, help="PostgreSQL server tools directory (or set PGBIN)")
+    parser.add_argument("--replays", type=Path,
+                        help="Also exercise trusted previous sources built by verify_upgrade.py")
     args = parser.parse_args()
     # Never send a test profile to a caller's configured output file.
     os.environ.pop("CSXX_GC_PROFILE", None)
@@ -85,6 +87,14 @@ def main():
             parser.error("Use two SDKs with different compiler versions")
         store(previous["StoreApi"], candidate["StoreApi"], root / "notes.db")
         orders(previous["OrdersApi"], candidate["OrdersApi"], root, args.bindir)
+        if args.replays:
+            for mode in ("cold", "warm", "uncached"):
+                work = root / mode
+                work.mkdir()
+                old, new = (args.replays.resolve() / directory / mode for directory in ("r0", "r1"))
+                store(old / ("StoreApi" + EXE), new / ("StoreApi" + EXE), work / "notes.db")
+                orders(old / ("OrdersApi" + EXE), new / ("OrdersApi" + EXE), work, args.bindir)
+                print(f"Unchanged previous sources passed rollback in {mode} mode.", flush=True)
 
 
 if __name__ == "__main__":

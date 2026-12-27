@@ -662,6 +662,14 @@ impl Expansion {
                 "{loc}: error CSXX2028: unsupported NativeBuffer element '{item}'. Use bool, char, sbyte, byte, short, ushort, int, uint, long, ulong, float, double or decimal"
             );
         }
+        if base == crate::stdlib::VALUE_TASK
+            && let Some(item) = key.1.first()
+        {
+            ensure!(
+                !(item.native_buffer() || item.native_arena()),
+                "{loc}: error CSXX2024: inline ValueTask<{item}> would copy a native owner. Use Task<{item}> and take its result once"
+            );
+        }
         if let Some(reason) = self.violation(id, &key.1) {
             bail!("{loc}: error CSXX2014: {reason}");
         }
@@ -670,7 +678,9 @@ impl Expansion {
             // types. The actual element is rechecked at specialization.
             let item = &key.1[0];
             ensure!(
-                self.is_immutable_payload(item, &mut HashSet::new()),
+                item.native_buffer()
+                    || item.native_arena()
+                    || self.is_immutable_payload(item, &mut HashSet::new()),
                 "{loc}: error CSXX2027: {base}<{item}> requires a scalar, enum, string, T?, readonly struct or immutable record element"
             );
         }
@@ -964,7 +974,7 @@ impl Expansion {
     }
 
     pub(crate) fn is_immutable_payload(&self, ty: &Type, visited: &mut HashSet<String>) -> bool {
-        if self.contains_ref_like(ty) {
+        if self.contains_ref_like(ty) || ty.native_arena() || ty.native_buffer() {
             return false;
         }
         if ty.shareable_element()

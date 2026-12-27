@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 FORMAL = Path(__file__).resolve().parents[1] / "formal"
 LEAN_COMMIT = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b"
-MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "Contracts", "ScalarSpan",
+MODELS = ("ByteView", "Collector", "TaskHeap", "TaskState", "NativeTransfer", "Contracts", "ScalarSpan",
           "ByteRange", "Decimal", "Packed", "PackedPrefix", "Dictionary", "Fifo",
           "RattleScalar", "RattleWords", "CommitBatch", "Program", "Elf", "PauseBudget",
           "WorkerStart", "FastSlice", "ThreadSlots", "BurstGate", "DrainGate", "ArrayCache",
@@ -69,7 +69,7 @@ def check_models(directory, lean):
     for name in MODELS:
         run(directory, *command, "-o", f"{name}.olean", f"{name}.lean", env=env)
     report = run(directory, *command, "Audit.lean", env=env).strip()
-    if report != "Audited 263 theorems":
+    if report != "Audited 270 theorems":
         raise SystemExit(f"Missing expected theorem audit. Received {report!r}")
     print(report)
     cases = []

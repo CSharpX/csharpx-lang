@@ -1,0 +1,26 @@
+using System;
+using System.Threading.Tasks;
+
+public static class Program
+{
+    static async ValueTask<int> ReadAsync(bool fail)
+    {
+        if (fail) throw new InvalidOperationException("bad request");
+        await Task.Delay(1);
+        return 42;
+    }
+
+    public static async Task Main()
+    {
+        try
+        {
+            var task = ReadAsync(true);
+            Console.WriteLine("returned");
+            Console.WriteLine(await task);
+        }
+        catch (InvalidOperationException)
+        {
+            Console.WriteLine("caught");
+        }
+    }
+}

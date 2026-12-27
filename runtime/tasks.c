@@ -1259,6 +1259,27 @@ void csxx_shared_write_text(void *value, void *text) {
 static uint64_t copy_queue(Job *job, void *value);
 #endif
 
+#ifdef CSXX_NATIVE_TRANSFERS
+// Pack only direct native worker arguments and results. The boxed
+// generation owns its cleanup until a worker or a typed waiter takes it.
+uint64_t csxx_worker_transfer(uint64_t bits, int32_t kind, int32_t returning) {
+    if (returning && csxx_pending) return 0;
+    if (!take_native_input(bits, kind)) return 0;
+    own_native_result(bits, kind);
+    return bits;
+}
+
+static void reject_native_inputs(int32_t argc, const uint64_t *args, uint64_t shared) {
+    for (int32_t i = 0; i < argc; ++i) {
+        if (!(shared & (UINT64_C(1) << i)) || !args[i]) continue;
+        Instance *box = (Instance *)(uintptr_t)args[i];
+        if (box->object.kind != GC_NATIVE_TRANSFER) continue;
+        release_native_payload((int)box->class_tag, box->data);
+        box->object.kind = GC_NATIVE_CLAIMED;
+    }
+}
+#endif
+
 static uint64_t copy_shared(Job *job, void *value) {
     if (!value) return 0;
     Object *object = value;
@@ -1268,6 +1289,15 @@ static uint64_t copy_shared(Job *job, void *value) {
         return copy_token(job, value);
 #ifdef CSXX_QUEUE
     if (object->kind == GC_QUEUE) return copy_queue(job, value);
+#endif
+#ifdef CSXX_NATIVE_TRANSFERS
+    if (object->kind == GC_NATIVE_TRANSFER) {
+        Instance *source = value;
+        Instance *copy = job_allocate(job, object->size, GC_INSTANCE);
+        memcpy(copy->data, source->data, sizeof(int64_t) * 2);
+        source->object.kind = GC_NATIVE_CLAIMED;
+        return (uintptr_t)copy;
+    }
 #endif
     if (object->kind == GC_INSTANCE) {
         Instance *source = value;
@@ -1300,9 +1330,8 @@ static uint64_t copy_shared(Job *job, void *value) {
     if (object->kind == GC_ARRAY) {
         Array *source = value;
         if (source->layout) {
-            if (source->rank != 1 || source->stride != (int32_t)sizeof(void *))
-                FAIL("expected a 1D reference or unmanaged array");
-            size_t payload = (size_t)(uint32_t)source->length * sizeof(void *);
+            if (source->rank != 1) FAIL("expected a 1D reference array");
+            size_t payload = (size_t)source->length * (size_t)source->stride;
             Array *copy = job_allocate(job, sizeof(Array) + payload, GC_ARRAY);
             copy->object.identity = source->object.identity;
             copy->length = source->length;
@@ -1310,12 +1339,16 @@ static uint64_t copy_shared(Job *job, void *value) {
             copy->columns = source->columns;
             copy->rank = source->rank;
             copy->layout = source->layout;
-            unsigned char *src_bytes = array_storage(source)->data;
+            atomic_init(&copy->owners, 1);
+            if (payload) memcpy(copy->data, array_storage(source)->data, payload);
             for (int32_t idx = 0; idx < source->length; ++idx) {
-                void *elem = NULL;
-                memcpy(&elem, src_bytes + (size_t)idx * sizeof(void *), sizeof elem);
-                void *cloned = (void *)(uintptr_t)copy_shared(job, elem);
-                memcpy(copy->data + (size_t)idx * sizeof(void *), &cloned, sizeof cloned);
+                for (int64_t k = 1; k <= source->layout[0]; ++k) {
+                    size_t at = (size_t)idx * (size_t)source->stride + (size_t)source->layout[k];
+                    void *elem = NULL;
+                    memcpy(&elem, copy->data + at, sizeof elem);
+                    void *cloned = (void *)(uintptr_t)copy_shared(job, elem);
+                    memcpy(copy->data + at, &cloned, sizeof cloned);
+                }
             }
             return (uint64_t)(uintptr_t)copy;
         }
@@ -1364,7 +1397,12 @@ static void *start_job(TaskEntry entry, int32_t argc, const uint64_t *args,
         (text_mask & token_mask) || (shared_mask & (text_mask | token_mask)) ||
         (argc < MAX_TASK_ARGS && ((text_mask | token_mask | shared_mask) >> argc)))
         FAIL("invalid task arguments");
-    if (!reserve_job(io)) return NULL;
+    if (csxx_pending || !reserve_job(io)) {
+#ifdef CSXX_NATIVE_TRANSFERS
+        reject_native_inputs(argc, args, shared_mask);
+#endif
+        return NULL;
+    }
     Task *task = allocate(sizeof(Task), GC_TASK);
     Job *job = calloc(1, sizeof(Job) + (size_t)argc * sizeof(uint64_t));
     if (!job) FAIL("out of memory");
@@ -1428,6 +1466,14 @@ void *csxx_task_completed(void) {
     return allocate(sizeof(Task), GC_TASK);
 }
 
+// An inline async failure already belongs to the caller's heap. Retain it
+// through the same GC edge as a joined worker fault, without enqueueing work.
+void *csxx_task_faulted(void *error) {
+    Task *task = csxx_task_completed();
+    task->error = error;
+    return task;
+}
+
 int32_t csxx_task_ready(void *value) {
     return task_ready(checked_task(value)->job);
 }
@@ -1441,6 +1487,23 @@ uint64_t csxx_task_wait(void *value) {
     else if (task->listener_trace) listener_deliver(&task->listener_trace, "wait");
 #endif
     return task->result;
+}
+
+// Only a typed read takes ownership. Waiting for completion, checking
+// readiness or observing a WhenAny winner must leave it available. The
+// owner's heap serializes joins. These two-word boxes have no GC edges.
+uint64_t csxx_task_take_native(void *value) {
+    uint64_t bits = csxx_task_wait(value);
+    if (!bits || csxx_pending) return 0;
+    Instance *box = (Instance *)(uintptr_t)bits;
+    if (box->object.kind == GC_NATIVE_CLAIMED) {
+        runtime_fault(FAULT_DISPOSED, "Native task result has already been taken");
+        return 0;
+    }
+    // A channel's unclaimed result must no longer be disposed by GC.
+    box->object.kind = GC_NATIVE_CLAIMED;
+    box->class_tag = 0;
+    return bits;
 }
 
 void csxx_sleep(int32_t ms) {

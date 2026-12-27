@@ -2,9 +2,10 @@
 use std::{
     env::{self, consts::EXE_SUFFIX},
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -78,7 +79,7 @@ fn lone_carriage_return_completes_a_read_on_an_open_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let app = compile(
         dir.path(),
-        "using System; Console.WriteLine(Console.ReadLine());",
+        r#"using System; Console.WriteLine("ready"); Console.WriteLine(Console.ReadLine());"#,
         true,
     );
     let mut child = Command::new(app)
@@ -86,6 +87,23 @@ fn lone_carriage_return_completes_a_read_on_an_open_pipe() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
+    // A fresh native executable can take seconds to start on a busy host.
+    // Bound startup separately, then keep the pipe open for the entire CR test.
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut marker = [0; 6];
+        if stdout.read_exact(&mut marker).is_ok() && &marker == b"ready\n" {
+            let _ = tx.send(stdout);
+        }
+    });
+    let Ok(stdout) = rx.recv_timeout(Duration::from_secs(30)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("ReadLine test program failed to signal readiness");
+    };
+    reader.join().unwrap();
+    child.stdout = Some(stdout);
     let mut writer = child.stdin.take().unwrap();
     writer.write_all(b"first\r").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

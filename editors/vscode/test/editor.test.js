@@ -936,7 +936,8 @@ test('task completion infers awaited values, separates plain tasks and limits me
     assert.deepEqual(labels('asyn'), ['async']);
     assert.deepEqual(labels('awa'), ['await']);
     assert.deepEqual(labels('Task.'), []);
-    assert.deepEqual(labels('System.Threading.Tasks.Task.'), ['Delay', 'Run', 'WhenAll', 'WhenAny']);
+    assert.deepEqual(labels('System.Threading.Tasks.Task.'),
+        ['CompletedTask', 'FromResult', 'FromException', 'Delay', 'Run', 'WhenAll', 'WhenAny']);
     assert.deepEqual(labels(workers + 'Thread.'), ['Sleep']);
     const cancel = workers + 'var source = new CancellationTokenSource(); ';
     assert.deepEqual(labels(cancel + 'source.'), ['Token', 'IsCancellationRequested', 'Cancel']);
@@ -4134,20 +4135,23 @@ test('0.37-1.0 BCL APIs resolve completions, generics, await ValueTask, SIMD int
         'using System;',
         'using System.Buffers;',
         'using System.Collections.Immutable;',
-        'using var arena = new NativeArena(1024);',
+        'using var arena = NativeArena.Create(1024);',
         'var arr = ImmutableArray.Create("a", "b");',
         ''
     ].join('\n');
-    assert.ok(labels(mem + 'arena.').includes('Allocate'));
-    assert.ok(labels(mem + 'arena.').includes('AllocateBytes'));
+    assert.ok(labels(mem + 'arena.').includes('AllocSpan'));
+    assert.ok(labels(mem + 'arena.').includes('Move'));
     assert.ok(labels(mem + 'arena.').includes('Reset'));
-    assert.ok(labels(mem + 'arena.Allocate<int>(8).').includes('Fill'));
+    assert.ok(labels(mem + 'arena.AllocSpan<int>(8).').includes('Fill'));
     assert.ok(labels(mem + 'arr.').includes('Length'));
-    assert.ok(labels(mem + 'arr.').includes('Add'));
+    assert.ok(labels(mem + 'arr.').includes('ToArray'));
+    assert.ok(!labels(mem + 'arr.').includes('Add'));
+    assert.ok(!labels(mem + 'arr.').includes('items'));
+    assert.ok(labels('using System.Threading.Tasks;\nTask.').includes('FromException'));
     assert.deepEqual(labels(mem + 'arr[0].'), stringMembers);
     assert.deepEqual(labels(mem + 'foreach (var s in arr) { s.'), stringMembers);
     assert.equal(path.basename(definition(mem + 'arena.Reset()', mem.length + 6).file), 'Buffers.txt');
-    assert.equal(path.basename(definition(mem + 'arr.Add("c")', mem.length + 4).file), 'Collections.txt');
+    assert.equal(path.basename(definition(mem + 'arr.ToArray()', mem.length + 4).file), 'Collections.txt');
 
     // 5. Phase 4 Attributes
     const attrs = [
@@ -4443,7 +4447,7 @@ test('codeActions offers quick-fixes for missing System/BCL usings, CSXX2034 Mus
         ['var ok = Avx2.IsSupported;\n', 'Avx2', 'System.Runtime.Intrinsics'],
         ['var ok = AdvSimd.IsSupported;\n', 'AdvSimd', 'System.Runtime.Intrinsics'],
         ['using var b = NativeBuffer<int>.Allocate(4);\n', 'NativeBuffer', 'System.Buffers'],
-        ['using var a = new NativeArena(64);\n', 'NativeArena', 'System.Buffers'],
+        ['using var a = NativeArena.Create(64);\n', 'NativeArena', 'System.Buffers'],
         ['unsafe { void* p = NativeMemory.Alloc((nuint)8); }\n', 'NativeMemory', 'System.Runtime.InteropServices'],
         ['[StructLayout(LayoutKind.Sequential)]\nstruct S { public int X; }\n', 'StructLayout', 'System.Runtime.InteropServices'],
         ['var arr = ImmutableArray.Create(1, 2);\n', 'ImmutableArray', 'System.Collections.Immutable']

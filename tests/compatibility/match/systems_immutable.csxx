@@ -1,0 +1,10 @@
+using System;
+using System.Collections.Immutable;
+
+int[] source = new int[] {1, 2, 3};
+var values = ImmutableArray.Create<int>(source);
+source[0] = 9;
+Console.WriteLine(values[0]);
+var sum = 0;
+foreach (var n in values) sum += n;
+Console.WriteLine(sum);

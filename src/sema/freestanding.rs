@@ -277,6 +277,7 @@ fn is_allowed_freestanding_builtin(
         | Ready
         | Sleep
         | TaskCompleted
+        | TaskFaulted
         | NewToken
         | Cancel
         | Cancelled => Some("async/Task concurrency"),

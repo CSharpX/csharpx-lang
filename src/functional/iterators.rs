@@ -180,6 +180,7 @@ pub(super) fn lower(files: &mut [File]) -> Result<()> {
                     if let Some(helper) = lower_async_value_task_method(method, serial) {
                         extra_methods.push(helper);
                     }
+                    capture_value_task_faults(method);
                 }
             }
             class.methods.extend(extra_methods);
@@ -187,6 +188,43 @@ pub(super) fn lower(files: &mut [File]) -> Result<()> {
         file.classes.extend(iter_classes);
     }
     Ok(())
+}
+
+// The synchronous prefix is part of an async method. A thrown exception,
+// including an implicit runtime fault, must be observed by awaiting its
+// result. The normal inline path still needs no Task allocation.
+fn capture_value_task_faults(method: &mut Method) {
+    let at = &method.loc;
+    let error = "#vtError";
+    let args = vec![name(at, error)];
+    let factory = format!("{}.FromException", stdlib::TASK);
+    let call = match &method.ret {
+        Type::Generic(_, types) => E::GenericCall(factory, types.clone(), args),
+        _ => E::Call(factory, args),
+    };
+    let mut fault = expr(at, call);
+    fault.qualifier = Some(Qualifier::Type("Task".into()));
+    let result = wrap_value_task_return(at, &method.ret, Some(fault));
+    let body = std::mem::replace(
+        &mut method.body,
+        Stmt {
+            loc: at.clone(),
+            kind: S::Empty,
+        },
+    );
+    method.body.kind = S::Try {
+        body: Box::new(body),
+        catches: vec![Catch {
+            loc: at.clone(),
+            ty: Some(Type::Class(stdlib::EXCEPTION.into())),
+            name: Some(error.into()),
+            body: Stmt {
+                loc: at.clone(),
+                kind: S::Return(Some(result)),
+            },
+        }],
+        finally: None,
+    };
 }
 
 fn is_value_task_ret(ty: &Type) -> bool {

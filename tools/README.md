@@ -8,6 +8,13 @@ Automation scripts for SDK packaging, release staging, formal proof checking, ru
 - `package_managers.py` — Validate installer pins and generate Homebrew formula (`csharpx.rb`) and WinGet manifests.
 - `package_pypi.py` — Assemble PEP 427 binary wheels and source distributions bundling `csxx`.
 - `prepare_release.py` — Verify all four host SDKs, VSIX, routing package, installers, and manifests, then write `SHA256SUMS`.
+- `fetch_baseline.py` and `verify_upgrade.py` — Fetch the pinned prior release and replay its sources, cache, CLI, C ABI, editor and database recovery.
+- `verify_bundles.py` — Read previous and current SDK source bundles in Debug and Release. Check project symbols on first use, on repeat and with caching disabled.
+- `qualify_sdk.py` — Run the host SDK on task, service, database and HTTP workloads. Validate raw reports with `release_evidence.py`.
+- `rehearse_install.py` — Install, upgrade, revert and remove both SDKs and wheels in isolation. Use `--code code` for the VSIX cycle.
+- `verify_publisher.py` — Verify an authenticated release manifest, then optionally compare live downloads and the tap.
+- `first_use.py` — Generate an empty private worksheet for five participants.
+- `check_release.py` — Recalculate the [release decision](../docs/release-rehearsal.md) from evidence tied to specific SDKs. Promotion also requires a clean Git checkout and matching clean revisions in all native reports. Source archives and local edits can still be used to rehearse individual checks. `test_release.py` checks the tools with offline fixtures.
 - `site_release.py` — Verify GitHub Release, CI, and benchmark provenance metadata for `site/build.py`.
 - `verify_sdk.py` — Smoke-test an extracted SDK archive end-to-end (examples, docs links, proofs, incremental builds, and packages).
 - `verify_install.py` — Exercise clean installation, upgrade, and removal paths for `install.sh` / `install.ps1`.

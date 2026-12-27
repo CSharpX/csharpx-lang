@@ -56,7 +56,11 @@ fn cleanup(loc: &Loc, name: &str, mode: Disposal, rest: Vec<Stmt>) -> Stmt {
     let target = || Box::new(expr(E::Name(name.into())));
     let mut test = expr(E::Binary("!=".into(), target(), Box::new(expr(E::Null))));
     test.qualifier = Some(crate::ast::Qualifier::UsingGuard);
-    let invoke = |method: &str| expr(E::Invoke(target(), method.into(), vec![]));
+    let invoke = |method: &str| {
+        let mut call = expr(E::Invoke(target(), method.into(), vec![]));
+        call.qualifier = Some(crate::ast::Qualifier::UsingGuard);
+        call
+    };
     let call = match mode {
         Disposal::Sync => invoke("Dispose"),
         Disposal::Async => expr(E::Unary("await".into(), Box::new(invoke("DisposeAsync")))),

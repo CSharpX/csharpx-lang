@@ -63,18 +63,19 @@ csxx restore App --locked
 ```
 
 - **SemVer ranges**: `PackageReference` accepts exact versions (`1.2.3`) as well as caret (`^1.2.0`), tilde (`~1.2.0`), wildcard (`1.*`), and comparator ranges (`>=1.0.0 <2.0.0`).
-- **Deterministic DAG solver & `csxx.lock`**: `csxx restore` resolves transitive package dependencies (recorded in Format 2 `.csxxpkg` archives when packing libraries with `PackageReference` items), unifies diamond dependencies to the highest compatible version via backtracking, verifies every archive SHA-256 digest, and writes a topologically ordered `csxx.lock`.
+- `csxx restore` resolves transitive package dependencies, unifies diamond dependencies via backtracking and verifies archive digests. Format 1 of `csxx.lock` sorts packages by name and each dependency list by `Name@Version`. The loader visits dependencies before their consumers.
 - **CI lock enforcement**: Passing `--locked` to `csxx restore` fails immediately if `csxx.lock` is missing or out of sync with `.csxxproj`, without mutating the lockfile.
 
 ## Format and limits
 
-- Format 1 and Format 2 are deterministic UTF-8 JSON archives with `format`, `name`, `version`, optional `dependencies` (`name` and `version` range pairs), and an ordered `sources` array of `path` and `source` pairs.
+- The reader and writer use format 1. A deterministic UTF-8 JSON archive has `format`, `name`, `version`, optional `dependencies` and an ordered `sources` array of `path` and `source` pairs. A dependency has a name and version range. Direct sources also require a SHA-256 pin.
+- Starting with 0.40, `pack` includes the library's project symbols as file-local `#define` directives. Imports declared with `global using` apply across that package's subdirectories. Consumer symbols and imports remain separate. Use explicit imports in portable sources. If a library depends on `ImplicitUsings` from its manifest, `pack` checks it without those imports and reports the missing ones. Repack old archives if the original build depended on unrecorded project settings.
 - Package names use ASCII letters, digits, periods, underscores and hyphens.
 - Library packages accept 1–512 portable `.csxx` paths and at most 8 MiB of encoded JSON, rejecting absolute or parent paths, case collisions, and platform device names.
 
-## Precompiled `.csxxlib` bitcode libraries
+## Preview library bundles (`.csxxlib`)
 
-When separating large multi-project builds or shipping pre-lowered native modules for a target triple and memory profile, compile a library project into a `.csxxlib` bundle containing exported type/method signatures and LLVM bitcode (`.bc`):
+`--emit-csxxlib` packages the full source text, conditional symbols, imports and LLVM bitcode for one target and memory profile. The archive exposes implementation source. Use [source packages](#source-packages) for versioned distribution.
 
 ```sh
 csxx build MathKit --release --emit-csxxlib
@@ -88,4 +89,14 @@ Reference the resulting artifact in a consumer `.csxxproj`:
 </ItemGroup>
 ```
 
-The consumer type-checks calls against the embedded `.csxxlib` symbol metadata without recompiling the library's C# bodies, and Clang links the embedded LLVM bitcode directly (combining seamlessly with `--lto=thin` or `--lto=full` for cross-library inlining).
+On import the compiler checks the bitcode digest, extracts the bundled sources
+and runs the source pipeline, including normal cache lookup. Linking from bitcode
+alone remains experimental and is unavailable through this reference. Rebuild
+the library if the target or memory profile differs (`CSXX2012`).
+
+Each project's `<DefineConstants>` applies to its own files, including when
+reached through a `ProjectReference`. A source package receives platform and
+memory profile symbols. A schema 2 bundle preserves the symbols and global
+imports of each original project, including transitive references. The reader
+also accepts schema 1 as a single unit with the archive's symbol list. Rebuild
+a schema 1 bundle with nested projects to recover their separate scopes.

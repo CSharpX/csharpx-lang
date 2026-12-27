@@ -1,0 +1,29 @@
+using System;
+using System.Threading;
+using System.Threading.Tasks;
+
+public static class Program
+{
+    static async ValueTask<int> Read(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        await Task.Delay(1, token);
+        return 42;
+    }
+
+    public static async Task Main()
+    {
+        var source = new CancellationTokenSource();
+        source.Cancel();
+        var result = Read(source.Token);
+        Console.WriteLine("returned");
+        try { Console.WriteLine(await result); }
+        catch (OperationCanceledException) { Console.WriteLine("canceled"); }
+        finally { Console.WriteLine("closed"); }
+
+        var task = Task.FromException<int>(new InvalidOperationException("fault"));
+        Console.WriteLine(task.IsCompleted);
+        try { Console.WriteLine(await task); }
+        catch (InvalidOperationException ex) { Console.WriteLine(ex.Message); }
+    }
+}

@@ -1042,8 +1042,17 @@ fn execute() -> Result<ExitCode> {
             version,
             output,
         } => {
-            let project = Project::load_for_check(input.path.as_deref())?;
-            Snapshot::load(&project)?.analyze(sema::Mode::Library)?;
+            let mut project = Project::load_for_check(input.path.as_deref())?;
+            // A format 1 package cannot describe the manifest's implicit
+            // imports. Check the same source environment a consumer sees.
+            let implicit = !project.implicit_usings_files.is_empty();
+            project.implicit_usings_files.clear();
+            let checked = Snapshot::load(&project)?.analyze(sema::Mode::Library);
+            if implicit {
+                checked.context("checking portable sources for pack. Add explicit using directives for namespaces supplied by ImplicitUsings")?;
+            } else {
+                checked?;
+            }
             packages::pack(&project, &version, output.as_deref())?;
         }
         Action::Restore {

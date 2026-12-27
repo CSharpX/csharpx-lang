@@ -1,0 +1,18 @@
+using System;
+
+public interface IMetric { int Measure(); }
+public readonly struct Distance : IMetric
+{
+    public readonly int Meters;
+    public Distance(int meters) { Meters = meters; }
+    public int Measure() => Meters;
+}
+public static class Program
+{
+    static int Read(IMetric m) => m.Measure();
+    public static void Main()
+    {
+        IMetric d = new Distance(42);
+        Console.WriteLine(Read(d));
+    }
+}

@@ -1,6 +1,10 @@
 # Systems architecture plan (0.37–1.0)
 
-This plan defines the engineering path from CSharpX `0.36.0-beta.1` to Rust-grade systems capability across releases `0.37` through `1.0`. Every milestone preserves one hard constraint: **100% standard C# 14/15 source affinity**.
+This document retains the original engineering targets and version windows
+for systems programming with standard C# syntax. See the
+[proposed release plan](roadmap.md#proposed-path-to-10) for a narrower first
+stable release and the [effort comparison](roadmap.md#effort-and-alternatives)
+for the cost of keeping all the systems milestones before 1.0.
 
 ## Design principles and C# syntax invariant
 
@@ -16,7 +20,11 @@ CSharpX will not introduce foreign keywords, explicit lifetime sigils such as `'
 | Zero-allocation async & concurrency | `ValueTask`, `IAsyncEnumerable<T>`, `Task.RunScoped`, `ImmutableArray<T>` | Caller-frame coroutine fusion and compile-time sendability checks |
 | Extensible metaprogramming | `<SourceGenerator>` C# & WASI generators, `[JsonSerializable]` `JsonSerializerContext`, pure `const` helpers | Deterministic `.csxx` and `wasm32-wasip1` generators emitting SHA-256-cached `.g.csxx` sources |
 
-See [C# source compatibility](compatibility.md) and [memory profiles](memory.md) for the `0.37` implementation status. All Phase 1, Phase 2, and Phase 3 language/runtime deliverables — along with Phase 4's order-independent HIR body cache, `.csxxlib` bitcode bundles, `--lto` / `--pgo-*` / `--sanitize`, `csxx fuzz`, LSP semantic tokens/inlay hints/code actions, and `csxx prove` struct/span/kernel verification — are implemented and verified in `0.37.0-beta.1`.
+The mechanisms in this table are design targets. The [0.38 work queue](roadmap.md#038-work-queue)
+records where the 0.37 beta still needs changes or evidence, including interface
+conversion, result layout, async behavior, immutable storage and library loading.
+See [C# source compatibility](compatibility.md) and [memory profiles](memory.md)
+for the current API inventory.
 
 ## Phase 1 (0.37–0.38): Zero-cost value polymorphism, stack sum types and linear RAII
 
@@ -95,6 +103,6 @@ See [C# source compatibility](compatibility.md) and [memory profiles](memory.md)
 
 | Release | Key deliverables | Status & acceptance gates |
 | --- | --- | --- |
-| `0.37` | Phase 1–3 complete (`struct : IInterface`, `static abstract`, `O(1)` fat-pointer vtables, `Option<T>`/`Result<T, TError>`, generalized `Span<T>`/`ref struct`/`scoped`, `[MustDispose]` linear RAII, zero-`libc` `Kernel --bare-metal`, `[InlineArray]`/`[FieldOffset]`/`Volatile`, `Vector128`/`Vector256` SIMD, `ValueTask<T>`, `yield` & `IAsyncEnumerable<T>`, `NativeArena`, `ImmutableArray<T>`, `Task.RunScoped`, `<SourceGenerator>`, `JsonSerializerContext`), plus >8 MiB HTTP streaming, `.csxxlib`, ThinLTO/PGO, `--sanitize`, `csxx fuzz`, LSP semantic tokens/inlay hints/code actions, and `struct`/`Span<T>`/`--bare-metal` Z3 proofs | **Shipped in `0.37.0-beta.1`** — Verified across unit, integration, LSP, Roslyn differential, and Z3/Lean suites |
+| `0.37` | Beta implementations across Phases 1–3, large HTTP transfers, library bundles, ThinLTO/PGO, sanitizers, fuzzing, editor services and contract checks | [Published beta](https://github.com/CSharpX/csharpx-lang/releases/tag/v0.37.0-beta.1) with [open qualification items](roadmap.md#038-work-queue) |
 | `0.38`–`0.42` | Hardening & ecosystem libraries built on the `0.37` systems foundation (`FrozenDictionary<TKey, TValue>`, additional ARM/x86 SIMD families, broader source-generator packages, Lean 4 mechanized linear ownership models) | Differential benchmarks, Lean 4 ownership proofs, and multi-OS soak runs |
 | `0.43`–`1.0` | Hand-written fault-tolerant C# parser, DWARF/SEH zero-cost exception unwinding, LLVM stack maps for `Managed` mode, signed central `.csxxpkg` registry, and publisher code signing | Signed releases; `first-use-trials.md` completed; zero-overhead unwind & stack-map suites green |

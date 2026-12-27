@@ -145,6 +145,19 @@ def wait_for_timers(control, count):
         sleep(0.01)
 
 
+def verify_disconnects(exe):
+    # No sleeps or guessed races. The 100 response confirms each upload
+    # reached the listener. Drop it mid-body and check the next exchange.
+    with serve(exe, 2, True, 1, True) as port, closing(client(port)) as conn:
+        for _ in range(16):
+            with pending_upload(port) as broken:
+                broken.sendall(b"[4,")
+            request(conn, "/health", b"ok", persistent=True)
+        request(conn, "/sum", b'{"count":2,"sum":42}', data=b"[40,2]",
+                media="application/json", close=True)
+        stop(port)
+
+
 def verify_overload(exe, slots):
     with serve(exe, slots, True, 1, True) as port, ExitStack() as resources:
         control = resources.enter_context(closing(client(port)))
@@ -177,9 +190,10 @@ def verify_capacity_api(executable):
             raise RuntimeError(f"Invalid CLI behavior {result!r}")
     verify_bodies(exe)
     verify_slow_client(exe)
+    verify_disconnects(exe)
     for slots in (1, 2, 4, 8, 16):
         verify_overload(exe, slots)
-    print("Verified CapacityApi bodies, connection reuse, slow clients, overload, recovery and shutdown.")
+    print("Verified CapacityApi bodies, reuse, slow clients, disconnects, overload, recovery and shutdown.")
 
 
 if __name__ == "__main__":

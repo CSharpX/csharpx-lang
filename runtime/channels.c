@@ -94,6 +94,7 @@ static void channel_finish(ChannelWait *node, uint64_t result, int error) {
     if (error && node->text) free_queue_payload(node->bits, node->text);
     if (job->abandoned) {
         // No heap is attached to a promise before completion.
+        if (job->result_ref) drop_queue_input(result, node->text);
         free_job(job);
         free(node);
         return;
@@ -112,6 +113,7 @@ static void channel_finish(ChannelWait *node, uint64_t result, int error) {
         job->tail = &text->object;
     } else if (job->result_ref) {
         job->result = copy_shared(job, (void *)(uintptr_t)result);
+        own_native_result(job->result, node->text);
     } else {
         job->result = result;
     }
@@ -310,7 +312,9 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
     if ((unsigned)op >= CHANNEL_DONE || !q->channel) FAIL("invalid channel operation");
     CancelState *cancel = token ? checked_token(token)->state : NULL;
     Task *task = allocate(sizeof(Task), GC_TASK);
-    task->result_ref = op == CHANNEL_READ && text != 0;
+    // Task groups distinguish object results from boxed value payloads.
+    if (op == CHANNEL_READ) task->result_ref = text >= QUEUE_STRUCT ? 2 : text != 0;
+    if (op == CHANNEL_WRITE && !take_native_input(bits, text)) return task;
     // Keep native text out of the managed task result until decoded.
     uint64_t received = 0;
     int owned_text = 0;
@@ -339,10 +343,11 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
             // Bound unobserved operations even when the application neither
             // cancels nor closes. A matching operation always gets through.
             unlock_pool();
+            if (op == CHANNEL_WRITE) drop_queue_input(bits, text);
             return NULL;
         } else {
             task->job = channel_park(q->channel, op, cancel, cancelled_tag, closed_tag,
-                                     bits, op == CHANNEL_WRITE ? text : 0, task->result_ref);
+                                     bits, text, task->result_ref);
             if (!q->capacity) {
                 if (op == CHANNEL_READ) channel_notify(&waiters[CHANNEL_WRITABLE], 1, CHANNEL_OK);
                 if (op == CHANNEL_WRITE) channel_notify(&waiters[CHANNEL_READABLE], 1, CHANNEL_OK);
@@ -350,8 +355,12 @@ void *csxx_channel_async(void *value, int op, uint64_t bits, int text,
         }
     }
     unlock_pool();
-    if (op == CHANNEL_READ) task->result = queue_decode(received, owned_text, 1);
+    if (op == CHANNEL_READ) {
+        task->result = queue_decode(received, owned_text, 1);
+        own_native_result(task->result, owned_text);
+    }
     if (error) {
+        if (op == CHANNEL_WRITE) drop_queue_input(bits, text);
         void *saved = csxx_pending;
         const char *message = channel_message(error);
         csxx_raise(error == CHANNEL_CLOSED ? closed_tag : cancelled_tag,

@@ -1,6 +1,10 @@
 // A queue has one GC wrapper per owning heap. All shared storage is native.
 // Segments hold scalar bits or owned UTF-8 copies, never managed pointers.
 enum { QUEUE_SLOTS = 64 };
+static void drop_queue_input(uint64_t bits, int kind) {
+    if (bits && native_payload(kind))
+        release_native_payload(kind, ((Instance *)(uintptr_t)bits)->data);
+}
 // Keep these values in sync with the LLVM queue intrinsics. A completed
 // collection still permits reads until the queue is empty.
 enum { QUEUE_UNAVAILABLE = -4, QUEUE_CANCELED = -3, QUEUE_DISPOSED = -2, QUEUE_CLOSED = -1 };
@@ -18,13 +22,14 @@ typedef struct {
 
 typedef struct QueueGraph {
     uint8_t kind; // 1 = string, 2 = instance, 3 = array
-    int32_t bytes, units;
-    int32_t arr_len, arr_stride;
+    size_t bytes;
+    int32_t units, arr_len;
+    int64_t arr_stride;
     uint32_t identity;
     uint64_t class_tag;
     const int64_t *layout;
     Array *shared_array;
-    int32_t child_count;
+    size_t child_count;
     struct QueueGraph **children;
     unsigned char data[];
 } QueueGraph;
@@ -38,7 +43,7 @@ static void free_queue_graph(QueueGraph *g) {
         }
     }
 #endif
-    for (int32_t i = 0; i < g->child_count; ++i) free_queue_graph(g->children[i]);
+    for (size_t i = 0; i < g->child_count; ++i) free_queue_graph(g->children[i]);
     free(g->children);
     free(g);
 }
@@ -61,21 +66,33 @@ static QueueGraph *encode_queue_graph(const void *obj_ptr) {
         if (arr->rank != 1) FAIL("unsupported multi-dimensional array in queue payload");
         const Array *storage = array_storage((Array *)arr);
         if (arr->layout) {
-            QueueGraph *g = calloc(1, sizeof *g);
+            // Each element may be a mixed struct. Preserve scalar bytes and
+            // recursively copy every pointer at the GC layout's offsets.
+            size_t payload = (size_t)arr->length * (size_t)arr->stride;
+            if (payload > SIZE_MAX - sizeof(QueueGraph)) FAIL("queue payload too large");
+            QueueGraph *g = calloc(1, sizeof *g + payload);
             if (!g) FAIL("out of memory");
             g->kind = 3;
             g->identity = obj->identity;
             g->arr_len = arr->length;
             g->arr_stride = arr->stride;
             g->layout = arr->layout;
-            g->child_count = arr->length;
-            if (arr->length > 0) {
-                g->children = calloc((size_t)arr->length, sizeof(QueueGraph *));
+            g->bytes = payload;
+            size_t refs = (size_t)arr->layout[0];
+            g->child_count = (size_t)arr->length * refs;
+            if (payload) memcpy(g->data, storage->data, payload);
+            if (g->child_count) {
+                g->children = calloc(g->child_count, sizeof(QueueGraph *));
                 if (!g->children) FAIL("out of memory");
-                for (int32_t k = 0; k < arr->length; ++k) {
-                    void *elem = NULL;
-                    memcpy(&elem, storage->data + (size_t)k * sizeof(void *), sizeof elem);
-                    g->children[k] = encode_queue_graph(elem);
+                size_t child = 0;
+                for (int32_t i = 0; i < arr->length; ++i) {
+                    for (size_t k = 1; k <= refs; ++k) {
+                        void *elem = NULL;
+                        size_t at = (size_t)i * (size_t)arr->stride + (size_t)arr->layout[k];
+                        memcpy(&elem, g->data + at, sizeof elem);
+                        memset(g->data + at, 0, sizeof elem);
+                        g->children[child++] = encode_queue_graph(elem);
+                    }
                 }
             }
             return g;
@@ -98,7 +115,7 @@ static QueueGraph *encode_queue_graph(const void *obj_ptr) {
         g->identity = obj->identity;
         g->arr_len = arr->length;
         g->arr_stride = arr->stride;
-        g->bytes = (int32_t)payload;
+        g->bytes = payload;
         if (payload) memcpy(g->data, storage->data, payload);
         return g;
 #endif
@@ -109,7 +126,7 @@ static QueueGraph *encode_queue_graph(const void *obj_ptr) {
     QueueGraph *g = calloc(1, sizeof *g + payload);
     if (!g) FAIL("out of memory");
     g->kind = 2;
-    g->bytes = (int32_t)payload;
+    g->bytes = payload;
     g->identity = obj->identity;
     g->class_tag = inst->class_tag;
     g->layout = inst->layout;
@@ -149,20 +166,23 @@ static void *decode_queue_graph(const QueueGraph *g) {
 #endif
         Array *copy = new_array(g->arr_len, g->arr_stride, g->layout, 0);
         copy->object.identity = g->identity;
+        if (g->bytes) memcpy(copy->data, g->data, g->bytes);
         if (g->layout) {
-            for (int32_t k = 0; k < g->child_count; ++k) {
-                void *elem = decode_queue_graph(g->children[k]);
-                memcpy(copy->data + (size_t)k * sizeof(void *), &elem, sizeof elem);
+            size_t child = 0;
+            for (int32_t i = 0; i < g->arr_len; ++i) {
+                for (int64_t k = 1; k <= g->layout[0]; ++k) {
+                    size_t at = (size_t)i * (size_t)g->arr_stride + (size_t)g->layout[k];
+                    void *elem = decode_queue_graph(g->children[child++]);
+                    memcpy(copy->data + at, &elem, sizeof elem);
+                }
             }
-        } else if (g->bytes) {
-            memcpy(copy->data, g->data, (size_t)g->bytes);
         }
         return copy;
     }
     Instance *inst = csxx_object(g->bytes ? g->bytes : 1, g->layout, g->class_tag);
     inst->object.identity = g->identity;
     if (g->bytes) memcpy(inst->data, g->data, (size_t)g->bytes);
-    for (int32_t k = 0; k < g->child_count; ++k) {
+    for (size_t k = 0; k < g->child_count; ++k) {
         size_t at = (size_t)g->layout[k + 1];
         void *child = decode_queue_graph(g->children[k]);
         memcpy(inst->data + at, &child, sizeof child);
@@ -173,7 +193,11 @@ static void *decode_queue_graph(const QueueGraph *g) {
 static void free_queue_payload(uint64_t bits, int text) {
     if (!bits || !text) return;
     if (text == 1) free((void *)(uintptr_t)bits);
-    else free_queue_graph((QueueGraph *)(uintptr_t)bits);
+    else {
+        QueueGraph *graph = (QueueGraph *)(uintptr_t)bits;
+        release_native_payload(text, graph->data);
+        free_queue_graph(graph);
+    }
 }
 
 typedef struct {
@@ -515,8 +539,13 @@ static uint64_t queue_decode(uint64_t bits, int32_t is_text, int32_t remove) {
 
 int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
     QueueState *q = queue_state(value);
+    if (!take_native_input(bits, text)) return 0;
 #ifdef CSXX_CHANNELS
-    if (q->channel) return channel_push(q, bits, text);
+    if (q->channel) {
+        int success = channel_push(q, bits, text);
+        if (!success) drop_queue_input(bits, text);
+        return success;
+    }
 #endif
     // Admission and publication use the same lock as completion. A failed
     // TryAdd never allocates a block or copies a rejected string.
@@ -524,6 +553,7 @@ int32_t csxx_queue_push(void *value, uint64_t bits, int32_t text) {
     if (q->disposed || q->closed || q->count == q->capacity) {
         int32_t status = q->disposed ? QUEUE_DISPOSED : q->closed ? QUEUE_CLOSED : 0;
         unlock_queue(q);
+        drop_queue_input(bits, text);
         return status;
     }
     queue_append(q, queue_encode(bits, text), text);
@@ -559,6 +589,7 @@ int32_t csxx_queue_read(void *value, int32_t remove, uint64_t *result) {
 #ifdef CSXX_TASKS
 int32_t csxx_queue_wait_push(void *value, uint64_t bits, int32_t text, int32_t ms, void *token) {
     QueueState *q = queue_state(value);
+    if (!take_native_input(bits, text)) return 0;
     lock_queue(q);
     int status = queue_wait(q, 1, ms, token);
     if (status == 1) {
@@ -566,6 +597,7 @@ int32_t csxx_queue_wait_push(void *value, uint64_t bits, int32_t text, int32_t m
         queue_changed(q);
     }
     unlock_queue(q);
+    if (status != 1) drop_queue_input(bits, text);
     return status;
 }
 
@@ -604,7 +636,7 @@ void *csxx_queue_snapshot(void *value, int64_t stride, const int64_t *layout) {
                 bits = (uintptr_t)copy_text(text->data, text->bytes, text->units);
             } else if (q->text == 2 && bits) {
                 bits = (uintptr_t)decode_queue_graph((const QueueGraph *)(uintptr_t)bits);
-            } else if (q->text == 3) {
+            } else if (q->text >= QUEUE_STRUCT) {
                 if (bits) {
                     const Instance *boxed = decode_queue_graph((const QueueGraph *)(uintptr_t)bits);
                     memcpy(slot, boxed->data, (size_t)stride);

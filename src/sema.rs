@@ -1974,7 +1974,7 @@ impl<'a> Checker<'a> {
                     return self.method_call(loc, (owner, name), Receiver::Static, args, explicit);
                 }
                 let receiver = self.expr(base)?;
-                spans::check_extension(loc, &receiver.ty, name, node.qualifier.as_ref())?;
+                self.check_receiver(loc, &receiver, name, args, node.qualifier.as_ref())?;
                 let call = self.invoke(
                     loc,
                     receiver,
@@ -2380,6 +2380,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    // Both a dotted name and a parenthesized receiver can denote a using
+    // variable. Only the compiler's own cleanup may explicitly dispose it.
+    fn check_receiver(
+        &self,
+        loc: &Loc,
+        receiver: &Expr,
+        name: &str,
+        args: &[ast::Expr],
+        qualifier: Option<&ast::Qualifier>,
+    ) -> Result<()> {
+        if name == "Dispose"
+            && args.is_empty()
+            && !matches!(qualifier, Some(ast::Qualifier::UsingGuard))
+            && let E::Load(slot) = receiver.kind
+            && self.using_slots.contains(&slot)
+            && flow::is_must_dispose(&receiver.ty, self.layouts)
+        {
+            bail!(
+                "{loc}: error CSXX2035: cannot dispose a 'using' variable explicitly because it is disposed at scope exit"
+            );
+        }
+        spans::check_extension(loc, &receiver.ty, name, qualifier)
+    }
+
     fn call(
         &mut self,
         loc: &Loc,
@@ -2425,7 +2449,7 @@ impl<'a> Checker<'a> {
                 "{loc}: error CSXX2008: '{first}' refers to a local variable or member of type '{}' with no callable method '{method}'",
                 receiver.ty
             );
-            spans::check_extension(loc, &receiver.ty, method, qualifier)?;
+            self.check_receiver(loc, &receiver, method, args, qualifier)?;
             return self.invoke(loc, receiver, method, args, false, type_args);
         }
         ensure!(

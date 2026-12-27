@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       soak_seconds:
-        description: Duration per GC mode for native and backend tests (10 uses backend smoke)
+        description: Seconds per GC mode for packaged task and backend checks
         type: choice
         options: ['10', '120', '1800']
         default: '10'
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26-intel, windows-2025]
+        os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 75 }}
     defaults:
@@ -73,15 +73,12 @@ jobs:
             export RUST_TEST_THREADS=2
           fi
           cargo test --locked
-      - name: Exercise workers and GC in a long-lived native process
-        env:
-          SOAK_SECONDS: ${{ inputs.soak_seconds || '10' }}
+      - name: Exercise cancellation and worker deadlines
         run: |
           python=python3
           compiler=target/debug/csxx
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; compiler=target/debug/csxx.exe; fi
           "$python" -B tools/verify_deadlines.py --compiler "$compiler"
-          "$python" tools/verify_soak.py --compiler "$compiler" --seconds "$SOAK_SECONDS"
       - name: Check native heaps, listener and tasks under ASan and UBSan
         if: runner.os == 'Linux'
         run: python3 tools/verify_tasks.py --sanitize address --compiler target/debug/csxx
@@ -150,12 +147,44 @@ jobs:
           "$python" -B tools/verify_orders_service.py --compiler "$compiler"
           "$python" -B tools/test_public_orders.py
           "$python" -B tools/verify_public_orders.py --compiler "$compiler"
-          "$python" -B benchmarks/orders_soak.py --compiler "$compiler" --seconds 8 --out target/orders-report
+      - name: Verify the native SDK under load, including HTTP, task GC, SQLite and PostgreSQL
+        env:
+          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -u -B tools/qualify_sdk.py target/sdk/csharpx-sdk-*.zip --out target/native \
+            --seconds "$SOAK_SECONDS" --orders-seconds 8
       - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('target/orders-report/*.json') != ''
+        if: always() && hashFiles('target/native/**/*.json') != ''
         with:
-          name: orders-soak-${{ matrix.os }}
-          path: target/orders-report/*.json
+          name: native-${{ matrix.os }}
+          path: target/native/
+          if-no-files-found: error
+      - name: Replay the pinned public beta with both packaged compilers and both VSIX files
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -B tools/test_release.py
+          "$python" -B tools/fetch_baseline.py target/baseline --installation
+          "$python" -B editors/vscode/build_vsix.py
+          "$python" -B tools/verify_upgrade.py target/baseline/csharpx-sdk-*.zip target/sdk/csharpx-sdk-*.zip \
+            --previous-editor target/baseline/*.vsix --editor target/sdk/*.vsix \
+            --rollback --output target/upgrade.json
+          "$python" -B tools/verify_bundles.py target/sdk/csharpx-sdk-*.zip \
+            target/baseline/csharpx-sdk-*.zip --output target/bundles.json
+          "$python" -B tools/rehearse_install.py target/baseline target/sdk \
+            --render --stage-wheel target/sdk --output target/install.json
+          # Only Linux contributes the shared VSIX to the release directory.
+          if [[ "$RUNNER_OS" != Linux ]]; then mv target/sdk/*.vsix target/; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-${{ matrix.os }}
+          path: |
+            target/upgrade.json
+            target/bundles.json
+            target/install.json
+          if-no-files-found: error
       - name: Rehearse StoreApi and OrdersApi rollback to the published 0.29.1 SDK
         if: github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'
         run: |
@@ -184,9 +213,7 @@ jobs:
           "$python" -m zipfile -e "$candidate" target/rollback/current
           if [[ "$RUNNER_OS" != Windows ]]; then chmod +x target/rollback/*/*/bin/csxx; fi
           "$python" -B tools/verify_backend_rollback.py target/rollback/previous/* target/rollback/current/*
-      - name: Check persistent SQLite traffic, process memory and GC on loopback
-        env:
-          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+      - name: Check SQLite benchmark accounting and bounded lifetime profiles
         run: |
           python=python3
           compiler=target/release/csxx
@@ -214,11 +241,6 @@ jobs:
           "$python" -B benchmarks/store-arrivals/wal-window/test_probe.py --compiler "$compiler"
           "$python" -B benchmarks/store-arrivals/checkpoint-window/test_stage.py --compiler "$compiler"
           "$python" -B benchmarks/test_store_phases.py
-          duration=(--smoke)
-          if [[ "$SOAK_SECONDS" != 10 ]]; then duration=(--seconds "$SOAK_SECONDS"); fi
-          "$python" -B benchmarks/backend_soak.py --compiler "$compiler" "${duration[@]}" --sqlite-tail --summary \
-            --max-wal-mib 32 --deadline-seconds "$((300 + 4 * SOAK_SECONDS))" \
-            --progress target/backend-status.json --output target/backend-soak.json
           # Independently check bounded diagnostics throughout a whole service lifetime.
           "$python" -B benchmarks/backend_soak.py --compiler "$compiler" --smoke --profile-load --check-sqlite-profile \
             --process-reuse-bytes 8192 --max-wal-mib 32 --deadline-seconds 90 \
@@ -383,12 +405,6 @@ jobs:
           else
             python3 tools/verify_install.py target/sdk/csharpx-sdk-*.zip
           fi
-      - name: Cross-package Apple Silicon macOS SDK via universal Xcode SDK
-        if: matrix.os == 'macos-26-intel'
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo fetch --locked --target aarch64-apple-darwin
-          python3 tools/package_sdk.py --build --target aarch64-apple-darwin
       - name: Verify the website, examples and log benchmark
         if: runner.os == 'Linux'
         run: |
@@ -412,10 +428,9 @@ jobs:
           python3 -B benchmarks/store_compare.py --baseline . --rounds 2 --records 16 --clients 4 --output target/store-smoke.json
           python3 -B benchmarks/test_listener_capacity.py
           python3 -B benchmarks/listener_capacity.py --compiler target/release/csxx --smoke --output target/listener-smoke.json
-      - name: Package the VS Code extension and routing library
+      - name: Package the routing library alongside the tested extension
         if: runner.os == 'Linux'
         run: |
-          python3 editors/vscode/build_vsix.py
           target/release/csxx pack examples/CSharpX.Routing --version "$(target/release/csxx --version | cut -d ' ' -f2)" --output target/sdk
           python3 tools/verify_packages.py
       - uses: actions/upload-artifact@v7
@@ -524,11 +539,29 @@ jobs:
           pattern: csharpx-*
           merge-multiple: true
           path: target/downloads
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: native-*
+          path: target/qualification
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: upgrade-*
+          path: target/qualification
       - name: Check host binaries, stage direct downloads and validate package metadata
+        env:
+          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
         run: |
           python3 tools/prepare_release.py target/downloads target/release-assets
           python3 tools/verify_packages.py --assets target/release-assets
           (cd target/release-assets && sha256sum -c SHA256SUMS)
+          python3 -B tools/check_release.py target/release-assets --ci-seconds "$SOAK_SECONDS" \
+            --native target/qualification/native-* --upgrade target/qualification/upgrade-*/upgrade.json \
+            --install target/qualification/upgrade-*/install.json --output target/beta-evidence.json
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/beta-evidence.json') != ''
+        with:
+          name: beta-evidence
+          path: target/beta-evidence.json
       - uses: actions/upload-artifact@v7
         with:
           name: preview-release

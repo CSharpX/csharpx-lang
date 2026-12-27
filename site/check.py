@@ -70,6 +70,11 @@ def fixtures(folder):
     assert draft["CNAME"] == "csharpx.org\n"
     assert "/releases/download/" not in draft["index.html"] + draft["download/index.html"]
     assert "Development" in draft["releases/index.html"]
+    assert "brew install" not in draft["download/index.html"]
+    assert "winget install" not in draft["download/index.html"]
+    assert "SHA256SUMS.sig" not in draft["download/index.html"]
+    assert f"Browse all {len(build.guide_paths())} guides" in draft["index.html"]
+    assert "release-rehearsal.md" in draft["releases/index.html"]
     assert '<article id="InventoryApi">' in draft["examples/index.html"]
     assert "InventoryClient --release -- 8091 7 3" in draft["examples/index.html"]
     assert 'CSXX_GC_PROFILE_MODE=summary' in draft["releases/index.html"]
@@ -91,11 +96,27 @@ def fixtures(folder):
     manifest.write_text(json.dumps(data))
     first = build.build(manifest)
     assert "brew install" not in first["index.html"]
+    assert "brew install" not in first["download/index.html"]
+    assert "SHA256SUMS.sig" not in first["download/index.html"]
     assert "Unverified" in first["compatibility/index.html"]
     assert f"curl -fsSLO {build.DOWNLOAD}/install.sh" in first["index.html"]
     assert f"Invoke-WebRequest -UseBasicParsing {build.DOWNLOAD}/install.ps1" in first["index.html"]
     assert f'/blob/{data["commit"]}/install.' not in first["index.html"]
     assert "/releases/download/" not in first["index.html"].replace(build.DOWNLOAD, "")
+
+    # A published fallback must never label the current checkout a public release.
+    published = build.packages.public_version()
+    fallback = folder / "fallback.json"
+    fallback.write_text(json.dumps(dict(data, version=published, assets=[])))
+    fallback_files = build.build(public_manifest=fallback)
+    assert f"<strong>{build.TAG}</strong><span>Development</span>" in fallback_files["releases/index.html"]
+    assert f"SDK v{published}" in fallback_files["index.html"]
+    assert 'href="https://github.com/CSharpX/csharpx-lang/releases/download/' not in fallback_files["index.html"]
+
+    signature = dict(name="SHA256SUMS.sig", size=256, sha256="f" * 64)
+    manifest.write_text(json.dumps(dict(data, assets=[*data["assets"], signature])))
+    page = build.build(manifest)["download/index.html"]
+    assert build.DOWNLOAD + "/SHA256SUMS.sig" in page and "independently trusted" in page
 
     manifest.write_text(json.dumps({**data, "version": "0.0.0-stale"}))
     expect_error(build.build, manifest)
@@ -114,9 +135,11 @@ def fixtures(folder):
     manifest.write_text(json.dumps(data))
     files = build.build(manifest)
     assert "brew install" in files["index.html"]
+    assert "brew install" in files["download/index.html"]
     assert "Verified" in files["compatibility/index.html"]
     cases = json.loads((build.ROOT / "tests/compatibility/cases.json").read_bytes())
     assert f"{sum(map(len, cases.values()))} cases" in files["compatibility/index.html"]
+    assert f"{sum(map(len, cases.values()))}-case" in files["index.html"]
     assert 'id="OrdersApi"' in files["examples/index.html"]
     assert "/blob/main/docs/install.md" in files["download/index.html"]
     assert all(build.DOWNLOAD + "/" + name in files["download/index.html"] for name in names)

@@ -121,10 +121,15 @@ redacted `csxx doctor` output. Remove personal details, secrets and private code
 
 ## Release gate checks
 
-The CI release gate requires every host test job and the separate Roslyn
-compatibility job to succeed. A skipped, failed or canceled prerequisite
+The CI release gate requires the four native test jobs, the Roslyn
+compatibility job and the formal verification job to succeed. A skipped, failed or canceled prerequisite
 keeps the gate closed. The workflow uploads staged release artifacts for testing.
 It does not publish releases or change repository branch protection.
+
+Use the [release rehearsal](release-rehearsal.md) to repeat the packaged
+checks, validate a real publisher signature and compare public downloads.
+A passing CI workload covers the selected durations. Promotion also needs
+full native runs, the Linux endurance trial and independent onboarding.
 
 - Every host runs `cargo test --locked`, including task transfer, HTTP,
   cancellation, GC and exception regressions in native programs. The

@@ -204,6 +204,14 @@ impl Archive {
         archive.validate()?;
         let root = project.directory.canonicalize()?;
         let mut remaining = MAX_BYTES;
+        // Format 1 carries source only. These are validated identifier tokens.
+        // Put them ahead of user directives so a file can still #undef one.
+        let mut prefix = String::new();
+        for symbol in &project.defines {
+            prefix.push_str("#define ");
+            prefix.push_str(symbol);
+            prefix.push('\n');
+        }
         for ((_, source), file) in archive.sources.iter_mut().zip(&project.own_files) {
             ensure!(
                 fs::symlink_metadata(file)?.is_file() && file.canonicalize()?.starts_with(&root),
@@ -216,7 +224,12 @@ impl Archive {
                 .with_context(|| format!("reading UTF-8 package source {}", file.display()))?;
             remaining = remaining
                 .checked_sub(size)
+                .and_then(|n| n.checked_sub(prefix.len()))
                 .context("package exceeds 8 MiB")?;
+            if !prefix.is_empty() {
+                let offset = if source.starts_with('\u{feff}') { 3 } else { 0 };
+                source.insert_str(offset, &prefix);
+            }
         }
         archive.sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         // Include JSON quoting and metadata in the on-disk byte limit.

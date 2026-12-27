@@ -1,0 +1,19 @@
+using System;
+using System.Threading.Tasks;
+
+static class Program
+{
+    static async ValueTask<int> Inline(int n) => n + 1;
+
+    public static void Main(string[] args)
+    {
+        int count = int.Parse(args[0]);
+        int sum = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var next = Inline(i);
+            sum += next.Result;
+        }
+        Console.WriteLine(sum);
+    }
+}

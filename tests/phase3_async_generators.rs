@@ -611,3 +611,57 @@ static class BadConst
         "expected CSXX2009 10000 steps diagnostic, got: {stderr}"
     );
 }
+
+#[test]
+fn immutable_array_rejects_backing_writes_and_keeps_owned_storage() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("Immutable.csxx");
+    let declaration = "using System;\nusing System.Collections.Immutable;\nvar a = ImmutableArray.Create(1,2,3);\n";
+    for write in ["a.items[0] = 9;", "a[0] = 9;", "a.AsSpan()[0] = 9;"] {
+        fs::write(&path, format!("{declaration}{write}")).unwrap();
+        let out = csxx().arg("check").arg(&path).output().unwrap();
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("error CSXX"),
+            "{write}: {out:?}"
+        );
+    }
+    fs::write(
+        &path,
+        r#"using System;
+using System.Collections.Immutable;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+int[] data = new int[] {1, 2, 3};
+var values = new ImmutableArray<int>(data, false);
+var ch = Channel.CreateUnbounded<ImmutableArray<int>>();
+await ch.Writer.WriteAsync(values);
+data[0] = 9;
+var copy = values.ToArray();
+copy[0] = 12;
+var received = await ch.Reader.ReadAsync();
+ch.Writer.Complete();
+int sum = 0;
+Task.RunScoped(4, id => { Interlocked.Add(ref sum, values[0]); });
+Console.WriteLine(values[0]);
+Console.WriteLine(received[0]);
+Console.WriteLine(sum);
+"#,
+    )
+    .unwrap();
+    for flags in [vec![], vec!["--release"]] {
+        let out = csxx()
+            .env("CSXX_GC_STRESS", "1")
+            .arg("run")
+            .arg(&path)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace('\r', ""),
+            "1\n1\n4\n"
+        );
+    }
+}

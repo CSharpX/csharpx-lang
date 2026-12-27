@@ -71,7 +71,10 @@ impl Emitter {
         if let Some(state) = &self.coroutine {
             let exit = state.exit;
             let ret = state.result.clone();
-            let bits = result.map_or_else(|| "0".to_owned(), |(_, value)| self.pack(&ret, value));
+            let bits = result.map_or_else(
+                || "0".to_owned(),
+                |(_, value)| self.worker_packet(&ret, value, true),
+            );
             self.line(format_args!(
                 "call void @csxx_coro_result(ptr %coro.frame, i64 {bits})"
             ));

@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
     thread,
     time::Instant,
 };
@@ -19,30 +20,44 @@ pub struct Source<'a> {
     pub text: String,
     own: bool,
     implicit_usings: bool,
-    owner_id: usize,
+    pub owner_id: usize,
+    pub defines: Arc<[String]>,
     stamp: Stamp,
 }
 
 type Units = Vec<ast::File>;
 type Stamp = [u8; 32];
 
+struct Symbols {
+    platform: Arc<[String]>,
+    projects: HashMap<usize, Arc<[String]>>,
+}
+
 fn read<'a>(
     paths: &'a [PathBuf],
     owned: &HashSet<&PathBuf>,
     implicit: &HashSet<PathBuf>,
     owners: &HashMap<PathBuf, usize>,
-    defines_blob: &[u8],
+    configs: &Symbols,
 ) -> Result<Vec<Source<'a>>> {
     paths
         .iter()
         .map(|path| {
             let text =
                 fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+            let owner_id = owners.get(path).copied().unwrap_or(0);
+            // Source packages use only the platform symbols. Project-defined
+            // constants never flow into an imported compilation unit.
+            let defines = configs
+                .projects
+                .get(&owner_id)
+                .unwrap_or(&configs.platform)
+                .clone();
             let stamp = if cache::enabled() {
                 cache::digest(&[
                     path.as_os_str().as_encoded_bytes(),
                     text.as_bytes(),
-                    defines_blob,
+                    defines.join(";").as_bytes(),
                 ])
             } else {
                 [0; 32]
@@ -53,7 +68,8 @@ fn read<'a>(
                 stamp,
                 own: owned.contains(path),
                 implicit_usings: implicit.contains(path),
-                owner_id: owners.get(path).copied().unwrap_or(0),
+                owner_id,
+                defines,
             })
         })
         .collect()
@@ -120,34 +136,55 @@ impl<'a> Snapshot<'a> {
     ) -> Result<Self> {
         cache::measured("sources", || {
             let effective_target = target.unwrap_or_else(crate::target::TargetSpec::host);
-            let mut defines: Vec<String> = effective_target
+            let platform: Vec<String> = effective_target
                 .preproc_symbols(project.memory_profile)
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
-            for extra in &project.defines {
-                if !defines.iter().any(|d| d == extra) {
-                    defines.push(extra.clone());
+            let symbols = |extras: &[String]| {
+                let mut defined = platform.clone();
+                for extra in extras {
+                    if !defined.contains(extra) {
+                        defined.push(extra.clone());
+                    }
                 }
+                defined
+            };
+            let defines = symbols(&project.defines);
+            let mut projects = HashMap::from([(0, Arc::from(defines.clone()))]);
+            for (owner, options) in &project.reference_options {
+                let set = if let Some((target, profile)) = &options.bundle {
+                    anyhow::ensure!(
+                        target == effective_target.triple
+                            && profile == project.memory_profile.as_str(),
+                        "error CSXX2012: .csxxlib requires {target}/{profile}, building for {}/{}. Rebuild the library for this target and memory profile.",
+                        effective_target.triple,
+                        project.memory_profile.as_str()
+                    );
+                    options.defines.clone()
+                } else {
+                    symbols(&options.defines)
+                };
+                projects.insert(*owner, Arc::from(set));
             }
+            let configs = Symbols {
+                platform: platform.into(),
+                projects,
+            };
             let defines_blob = defines.join(";");
             let owned: HashSet<_> = project.own_files.iter().collect();
             let implicit = &project.implicit_usings_files;
             let owners = &project.file_owners;
             let paths = &project.files;
             let sources = if paths.len() < 128 {
-                read(paths, &owned, implicit, owners, defines_blob.as_bytes())?
+                read(paths, &owned, implicit, owners, &configs)?
             } else {
                 // Bound parallel I/O. Join in discovery order so scheduling
                 // never determines source positions or diagnostic priority.
                 thread::scope(|scope| -> Result<Vec<_>> {
                     let workers: Vec<_> = paths
                         .chunks(paths.len().div_ceil(4))
-                        .map(|part| {
-                            scope.spawn(|| {
-                                read(part, &owned, implicit, owners, defines_blob.as_bytes())
-                            })
-                        })
+                        .map(|part| scope.spawn(|| read(part, &owned, implicit, owners, &configs)))
                         .collect();
                     let mut sources = Vec::with_capacity(paths.len());
                     for worker in workers {
@@ -194,7 +231,7 @@ impl<'a> Snapshot<'a> {
             return self
                 .sources
                 .iter()
-                .map(|s| parse_with_defines(s.path, &s.text, &s.stamp, &self.defines))
+                .map(|s| parse_with_defines(s.path, &s.text, &s.stamp, &s.defines))
                 .collect();
         }
         let mut old: HashMap<_, _> = cache::measured("unpack", || {
@@ -215,7 +252,7 @@ impl<'a> Snapshot<'a> {
                 }
                 changed = true;
                 let result =
-                    parser::parse_uncached_with_defines(source.path, &source.text, &self.defines);
+                    parser::parse_uncached_with_defines(source.path, &source.text, &source.defines);
                 cache::trace_file("miss", source.path, start);
                 result
             })

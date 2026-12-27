@@ -4,7 +4,7 @@ use crate::{
     hir::{Builtin, Expr, ExprKind as E, Function, Stmt as S},
 };
 use anyhow::{Result, bail, ensure};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 // One flag per local slot. Each declaration has a unique slot, including
 // declarations nested in loops. None denotes an unreachable control edge.
@@ -452,10 +452,14 @@ impl Flow<'_> {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct LinearSlot {
     may_be_live: bool,
     may_be_moved: bool,
+    // Native handles and the views borrowed from them share origin IDs.
+    // Joining conditional expressions must retain all possible owners.
+    origins: BTreeSet<usize>,
+    stale_view: bool,
 }
 
 type LinearState = Vec<LinearSlot>;
@@ -466,12 +470,18 @@ fn join_linear(into: &mut LinearEdge, edge: LinearEdge) {
         match into {
             None => *into = Some(other),
             Some(state) => {
-                for (slot, rhs) in state.iter_mut().zip(other) {
-                    slot.may_be_live |= rhs.may_be_live;
-                    slot.may_be_moved |= rhs.may_be_moved;
-                }
+                merge_slots(state, other);
             }
         }
+    }
+}
+
+fn merge_slots(state: &mut LinearState, other: LinearState) {
+    for (slot, rhs) in state.iter_mut().zip(other) {
+        slot.may_be_live |= rhs.may_be_live;
+        slot.may_be_moved |= rhs.may_be_moved;
+        slot.origins.extend(rhs.origins);
+        slot.stale_view |= rhs.stale_view;
     }
 }
 
@@ -481,18 +491,32 @@ struct LinearExits {
     returns: LinearEdge,
     breaks: LinearEdge,
     continues: LinearEdge,
+    // Empty class name denotes a dynamic exception type (including rethrow).
+    throws: BTreeMap<String, LinearState>,
 }
 
 impl LinearExits {
+    fn throw(&mut self, name: String, state: LinearState) {
+        match self.throws.entry(name) {
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert(state);
+            }
+            std::collections::btree_map::Entry::Occupied(mut e) => merge_slots(e.get_mut(), state),
+        }
+    }
+
     fn merge(&mut self, other: Self) {
         join_linear(&mut self.next, other.next);
         join_linear(&mut self.returns, other.returns);
         join_linear(&mut self.breaks, other.breaks);
         join_linear(&mut self.continues, other.continues);
+        for (class, state) in other.throws {
+            self.throw(class, state);
+        }
     }
 }
 
-fn is_must_dispose(ty: &Type, layouts: &super::aggregates::Layouts) -> bool {
+pub(super) fn is_must_dispose(ty: &Type, layouts: &super::aggregates::Layouts) -> bool {
     matches!(ty, Type::Struct(name) if layouts.get(name.as_str()).is_some_and(|s| s.must_dispose))
 }
 
@@ -515,8 +539,12 @@ pub(super) fn check_linear(
     if method.external || method.dispatch == crate::ast::Dispatch::Abstract {
         return Ok(());
     }
-    let has_any_must_dispose = layouts.values().any(|s| s.must_dispose);
-    if !has_any_must_dispose {
+    if !function
+        .locals
+        .iter()
+        .any(|ty| ty.native_buffer() || is_must_dispose(ty, layouts))
+        && !layouts.values().any(|s| s.must_dispose)
+    {
         return Ok(());
     }
     let mut tracked = vec![false; function.locals.len()];
@@ -548,6 +576,9 @@ pub(super) fn check_linear(
         if is_tracked {
             state[slot].may_be_live = true;
         }
+        if function.locals[slot].native_buffer() || function.locals[slot].native_arena() {
+            state[slot].origins.insert(slot);
+        }
     }
     let mut checker = LinearFlow {
         tracked: &tracked,
@@ -556,11 +587,14 @@ pub(super) fn check_linear(
         definitions,
         layouts,
         using_slots,
-        in_finally_depth: 0,
+        handlers: Vec::new(),
         loc: method.loc.clone(),
     };
     let mut exits = checker.stmt(&function.body, state)?;
     join_linear(&mut exits.returns, exits.next);
+    for (_, thrown) in exits.throws {
+        join_linear(&mut exits.returns, Some(thrown));
+    }
     if let Some(final_state) = exits.returns {
         for (slot, s) in final_state.iter().enumerate() {
             if tracked[slot] && s.may_be_live {
@@ -584,22 +618,120 @@ struct LinearFlow<'a> {
     definitions: &'a [super::Definition],
     layouts: &'a super::aggregates::Layouts<'a>,
     using_slots: &'a HashSet<usize>,
-    in_finally_depth: usize,
+    handlers: Vec<LinearState>,
     loc: Loc,
 }
 
 impl LinearFlow<'_> {
-    fn borrowed_tracked_slot(&self, expr: &Expr) -> Option<usize> {
+    fn local(expr: &Expr) -> Option<usize> {
         match &expr.kind {
-            E::Borrow(inner) => match &inner.kind {
-                E::Load(slot) if self.tracked.get(*slot).copied().unwrap_or(false) => Some(*slot),
-                _ => None,
-            },
+            E::Borrow(value) | E::Deref(value) => Self::local(value),
+            E::Load(slot) | E::Address(slot) => Some(*slot),
             _ => None,
         }
     }
 
+    // Track view copies, slices, native handle aliases and ref struct fields.
+    // An ordinary scalar computation cannot extend the lifetime of a view.
+    fn origins(&self, expr: &Expr, state: &LinearState, out: &mut BTreeSet<usize>) {
+        let mut add = |arg: &Expr| self.origins(arg, state, out);
+        match &expr.kind {
+            E::Load(id) | E::Address(id) => out.extend(&state[*id].origins),
+            E::Deref(v)
+            | E::Borrow(v)
+            | E::Field(v, _)
+            | E::Widen(v)
+            | E::Sequence(_, v)
+            | E::Assign { value: v, .. } => add(v),
+            E::Choice(_, yes, no) => {
+                add(yes);
+                if let Some(no) = no {
+                    add(no);
+                }
+            }
+            E::Struct(base, fields) => {
+                if let Some(base) = base {
+                    add(base);
+                }
+                for (_, field) in fields {
+                    add(field);
+                }
+            }
+            E::Call(_, args) | E::Builtin(_, args)
+                if super::spans::is_ref_like_type(&expr.ty, self.layouts) =>
+            {
+                for arg in args {
+                    add(arg);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn invalidate_views(&self, owner: usize, state: &mut LinearState) {
+        self.invalidate_origins(&state[owner].origins.clone(), state);
+    }
+
+    fn invalidate_origins(&self, origins: &BTreeSet<usize>, state: &mut LinearState) {
+        if origins.is_empty() {
+            return;
+        }
+        for (ty, slot) in self.locals.iter().zip(state) {
+            if !slot.origins.is_disjoint(origins)
+                && super::spans::is_ref_like_type(ty, self.layouts)
+            {
+                slot.stale_view = true;
+            }
+        }
+    }
+
+    fn transfer_argument(&self, id: usize, args: &[Expr], state: &mut LinearState) {
+        if let Some(def) = self.definitions.get(id)
+            && crate::stdlib::is_queue(&def.class)
+            && matches!(
+                def.method.name.as_str(),
+                "WriteAsync" | "TryWrite" | "Enqueue" | "Add" | "TryAdd"
+            )
+            && let Some(item) = args.first()
+            && item.ty.native_buffer()
+        {
+            let mut origins = BTreeSet::new();
+            self.origins(item, state, &mut origins);
+            self.invalidate_origins(&origins, state);
+        }
+    }
+
+    // A call can fail between two writes, even if the normal path later
+    // reassigns the local or returns. Only track invalidations of outer
+    // resources. Locals declared inside the try do not escape into a catch.
+    fn potential_fault(&mut self, state: &LinearState) {
+        for input in &mut self.handlers {
+            for (outer, current) in input.iter_mut().zip(state) {
+                if outer.may_be_live {
+                    outer.may_be_moved |= current.may_be_moved;
+                }
+                if !outer.origins.is_empty() {
+                    outer.stale_view |= current.stale_view;
+                }
+            }
+        }
+    }
+
+    fn consume(&self, slot: usize, state: &mut LinearState) {
+        self.invalidate_views(slot, state);
+        state[slot] = LinearSlot {
+            may_be_moved: true,
+            ..LinearSlot::default()
+        };
+    }
+
     fn require_usable(&self, slot: usize, state: &LinearState) -> Result<()> {
+        if state[slot].stale_view {
+            bail!(
+                "{}: error CSXX2028: native-backed view cannot be used after the owner was moved, reset or disposed",
+                self.loc
+            );
+        }
         if self.tracked[slot] && state[slot].may_be_moved {
             bail!(
                 "{}: error CSXX2035: use of moved or disposed '[MustDispose]' variable '{}'",
@@ -651,6 +783,15 @@ impl LinearFlow<'_> {
             }
             S::Throw(value) => {
                 self.value(value, &mut state, false)?;
+                let mut thrown = value;
+                while let E::AsInterface(inner) | E::Widen(inner) = &thrown.kind {
+                    thrown = inner;
+                }
+                let class = match (&thrown.ty, &thrown.kind) {
+                    (Type::Class(name), E::NewObject { .. }) => name.clone(),
+                    _ => String::new(),
+                };
+                result.throw(class, state);
             }
             S::Break => result.breaks = Some(state),
             S::Continue => result.continues = Some(state),
@@ -678,20 +819,29 @@ impl LinearFlow<'_> {
             }
             S::Do(cond, body) => {
                 let mut entry = state;
-                for _ in 0..2 {
+                loop {
+                    let before = entry.clone();
                     let exits = self.stmt(body, entry.clone())?;
                     let mut test = exits.next;
                     join_linear(&mut test, exits.continues);
                     let mut next = exits.breaks;
                     if let Some(mut input) = test {
                         self.value(cond, &mut input, false)?;
-                        let mut back = Some(entry);
-                        join_linear(&mut back, Some(input.clone()));
-                        entry = back.unwrap();
-                        join_linear(&mut next, Some(input));
+                        if !matches!(cond.kind, E::Const(0)) {
+                            merge_slots(&mut entry, input.clone());
+                        }
+                        if !matches!(cond.kind, E::Const(n) if n != 0) {
+                            join_linear(&mut next, Some(input));
+                        }
                     }
                     result.next = next;
                     join_linear(&mut result.returns, exits.returns);
+                    for (class, state) in exits.throws {
+                        result.throw(class, state);
+                    }
+                    if before == entry {
+                        break;
+                    }
                 }
             }
             S::While(cond, body) => {
@@ -712,36 +862,73 @@ impl LinearFlow<'_> {
                 catches,
                 finally,
             } => {
+                // A runtime fault can enter finally before a later assignment
+                // repairs an invalidated borrow. Keep this handler active
+                // through catch bodies as those can also raise a new fault.
+                if finally.is_some() {
+                    self.handlers.push(state.clone());
+                }
+                if !catches.is_empty() {
+                    self.handlers.push(state.clone());
+                }
                 result = self.stmt(body, state.clone())?;
-                let mut catch_entry = Some(state.clone());
-                join_linear(&mut catch_entry, result.next.clone());
-                let catch_in = catch_entry.unwrap();
+                let mut implicit = if catches.is_empty() {
+                    None
+                } else {
+                    self.handlers.pop()
+                };
+                join_linear(&mut implicit, result.next.clone());
+                let mut thrown = std::mem::take(&mut result.throws);
                 for catch in catches {
-                    result.merge(self.stmt(&catch.body, catch_in.clone())?);
+                    let mut input = implicit.clone();
+                    thrown.retain(|class, edge| {
+                        let exact = catch.classes.is_empty() || catch.classes.contains(class);
+                        if exact || class.is_empty() {
+                            join_linear(&mut input, Some(edge.clone()));
+                        }
+                        !exact
+                    });
+                    result.merge(self.stmt(&catch.body, input.unwrap())?);
+                }
+                for (class, edge) in thrown {
+                    result.throw(class, edge);
                 }
                 if let Some(block) = finally {
-                    self.in_finally_depth += 1;
-                    let apply_finally = |this: &mut Self, edge: LinearEdge| -> Result<LinearEdge> {
+                    let interrupted = self.handlers.pop().unwrap();
+                    if interrupted != state {
+                        // Check uses in the cleanup. Only normal and explicit
+                        // throw exits carry disposal obligations out of it.
+                        self.stmt(block, interrupted)?;
+                    }
+                    let pending = std::mem::take(&mut result.throws);
+                    let mut cleanup_faults = LinearExits::default();
+                    let mut apply = |edge: LinearEdge| -> Result<LinearEdge> {
                         let Some(s) = edge else {
                             return Ok(None);
                         };
-                        Ok(this.stmt(block, s)?.next)
+                        let mut cleanup = self.stmt(block, s)?;
+                        let normal = cleanup.next.take();
+                        cleanup_faults.merge(cleanup);
+                        Ok(normal)
                     };
-                    // Validate finally on an untaken/early-fault entry only if catches exist,
-                    // otherwise apply directly to each outgoing edge from try.
                     if result.next.is_none()
                         && result.returns.is_none()
                         && result.breaks.is_none()
                         && result.continues.is_none()
+                        && pending.is_empty()
                     {
-                        let _ = self.stmt(block, state)?;
-                    } else {
-                        result.next = apply_finally(self, result.next)?;
-                        result.returns = apply_finally(self, result.returns)?;
-                        result.breaks = apply_finally(self, result.breaks)?;
-                        result.continues = apply_finally(self, result.continues)?;
+                        apply(Some(state))?;
                     }
-                    self.in_finally_depth -= 1;
+                    result.next = apply(result.next)?;
+                    result.returns = apply(result.returns)?;
+                    result.breaks = apply(result.breaks)?;
+                    result.continues = apply(result.continues)?;
+                    for (class, edge) in pending {
+                        if let Some(cleaned) = apply(Some(edge))? {
+                            result.throw(class, cleaned);
+                        }
+                    }
+                    result.merge(cleanup_faults);
                 }
             }
         }
@@ -756,7 +943,8 @@ impl LinearFlow<'_> {
         body: &S,
     ) -> Result<LinearExits> {
         let mut result = LinearExits::default();
-        for _ in 0..2 {
+        loop {
+            let before = entry.clone();
             let mut after_cond = entry.clone();
             if let Some(cond) = cond {
                 self.value(cond, &mut after_cond, false)?;
@@ -778,6 +966,9 @@ impl LinearFlow<'_> {
                 let mut inner = self.stmt(body, after_cond)?;
                 join_linear(&mut next, inner.breaks);
                 join_linear(&mut result.returns, inner.returns);
+                for (class, state) in inner.throws {
+                    result.throw(class, state);
+                }
                 join_linear(&mut inner.next, inner.continues);
                 if let Some(mut back_state) = inner.next {
                     if let Some(update) = update {
@@ -789,38 +980,56 @@ impl LinearFlow<'_> {
                 }
             }
             result.next = next;
+            if before == entry {
+                break;
+            }
         }
         Ok(result)
     }
 
-    fn value(&self, expr: &Expr, state: &mut LinearState, non_consuming_read: bool) -> Result<()> {
+    fn value(
+        &mut self,
+        expr: &Expr,
+        state: &mut LinearState,
+        non_consuming_read: bool,
+    ) -> Result<()> {
+        let fallible = !self.handlers.is_empty()
+            && matches!(
+                expr.kind,
+                E::Call(..)
+                    | E::Builtin(..)
+                    | E::InstanceCall(..)
+                    | E::Index(..)
+                    | E::Cell(..)
+                    | E::Item { .. }
+                    | E::Binary(..)
+                    | E::NewObject { .. }
+                    | E::Array(..)
+                    | E::Matrix(..)
+                    | E::ObjectField(..)
+                    | E::Length(..)
+            );
+        if fallible {
+            self.potential_fault(state);
+        }
         match &expr.kind {
             E::Const(_) | E::Float(_) | E::Decimal(_) | E::Null | E::String(_) | E::Static(_) => {}
             E::Load(slot) => {
-                if self.tracked.get(*slot).copied().unwrap_or(false) {
-                    self.require_usable(*slot, state)?;
-                    if !non_consuming_read {
-                        if self.using_slots.contains(slot) {
-                            bail!(
-                                "{}: error CSXX2035: cannot move 'using' variable '{}' by value because it is disposed at scope exit; call '.Move()' or remove 'using'",
-                                self.loc,
-                                self.names[*slot]
-                            );
-                        }
-                        if state[*slot].may_be_live {
-                            state[*slot] = LinearSlot {
-                                may_be_live: false,
-                                may_be_moved: true,
-                            };
-                        }
+                self.require_usable(*slot, state)?;
+                if self.tracked[*slot] && !non_consuming_read {
+                    if self.using_slots.contains(slot) {
+                        bail!(
+                            "{}: error CSXX2035: cannot move 'using' variable '{}' by value because it is disposed at scope exit; call '.Move()' or remove 'using'",
+                            self.loc,
+                            self.names[*slot]
+                        );
+                    }
+                    if state[*slot].may_be_live {
+                        self.consume(*slot, state);
                     }
                 }
             }
-            E::Address(slot) => {
-                if self.tracked.get(*slot).copied().unwrap_or(false) {
-                    self.require_usable(*slot, state)?;
-                }
-            }
+            E::Address(slot) => self.require_usable(*slot, state)?,
             E::Field(inner, _) => {
                 if let E::Load(slot) = inner.kind
                     && self.tracked.get(slot).copied().unwrap_or(false)
@@ -842,8 +1051,11 @@ impl LinearFlow<'_> {
                         }
                         state[*slot] = LinearSlot {
                             may_be_live: true,
-                            may_be_moved: false,
+                            ..LinearSlot::default()
                         };
+                        if self.locals[*slot].native_arena() {
+                            state[*slot].origins.insert(*slot);
+                        }
                     } else {
                         self.require_usable(*slot, state)?;
                     }
@@ -853,6 +1065,23 @@ impl LinearFlow<'_> {
             E::Assign {
                 target, op, value, ..
             } => {
+                if op.is_none()
+                    && let E::Load(slot) = target.kind
+                    && (self.locals[slot].native_buffer()
+                        || super::spans::is_ref_like_type(&self.locals[slot], self.layouts))
+                {
+                    let mut origins = BTreeSet::new();
+                    self.origins(value, state, &mut origins);
+                    self.value(value, state, false)?;
+                    if self.locals[slot].native_buffer() && origins.is_empty() {
+                        origins.insert(slot);
+                    }
+                    state[slot] = LinearSlot {
+                        origins,
+                        ..LinearSlot::default()
+                    };
+                    return Ok(());
+                }
                 if op.is_none()
                     && let E::Load(slot) = target.kind
                     && self.tracked.get(slot).copied().unwrap_or(false)
@@ -870,9 +1099,12 @@ impl LinearFlow<'_> {
                     } else {
                         LinearSlot {
                             may_be_live: true,
-                            may_be_moved: false,
+                            ..LinearSlot::default()
                         }
                     };
+                    if self.locals[slot].native_arena() {
+                        state[slot].origins.insert(slot);
+                    }
                     return Ok(());
                 }
                 self.value(target, state, true)?;
@@ -883,36 +1115,29 @@ impl LinearFlow<'_> {
                 if let Some(m) = callee
                     && m.instance
                     && let Some(first) = args.first()
-                    && let Some(slot) = self.borrowed_tracked_slot(first)
+                    && let Some(slot) = Self::local(first)
+                    && m.params.is_empty()
                 {
-                    if m.name == "Dispose" && m.params.is_empty() {
-                        for arg in &args[1..] {
-                            self.value(arg, state, false)?;
+                    let native =
+                        self.locals[slot].native_buffer() || self.locals[slot].native_arena();
+                    if native && matches!(m.name.as_str(), "Move" | "Reset" | "Dispose") {
+                        self.invalidate_views(slot, state);
+                    }
+                    if self.tracked[slot] && m.name == "Dispose" {
+                        // Binding already rejected explicit Dispose on a using
+                        // variable, even inside a user-written finally.
+                        let automatic = self.using_slots.contains(&slot);
+                        if !automatic && (state[slot].may_be_moved || !state[slot].may_be_live) {
+                            bail!(
+                                "{}: error CSXX2035: cannot dispose '[MustDispose]' variable '{}' after it was already moved or disposed",
+                                self.loc,
+                                self.names[slot]
+                            );
                         }
-                        if self.in_finally_depth > 0 && self.using_slots.contains(&slot) {
-                            state[slot] = LinearSlot {
-                                may_be_live: false,
-                                may_be_moved: true,
-                            };
-                        } else {
-                            if state[slot].may_be_moved || !state[slot].may_be_live {
-                                bail!(
-                                    "{}: error CSXX2035: cannot dispose '[MustDispose]' variable '{}' after it was already moved or disposed",
-                                    self.loc,
-                                    self.names[slot]
-                                );
-                            }
-                            state[slot] = LinearSlot {
-                                may_be_live: false,
-                                may_be_moved: true,
-                            };
-                        }
+                        self.consume(slot, state);
                         return Ok(());
                     }
-                    if m.name == "Move" && m.params.is_empty() && m.ret == self.locals[slot] {
-                        for arg in &args[1..] {
-                            self.value(arg, state, false)?;
-                        }
+                    if self.tracked[slot] && m.name == "Move" && m.ret == self.locals[slot] {
                         if state[slot].may_be_moved || !state[slot].may_be_live {
                             bail!(
                                 "{}: error CSXX2035: cannot move '[MustDispose]' variable '{}' after it was already moved or disposed",
@@ -920,10 +1145,7 @@ impl LinearFlow<'_> {
                                 self.names[slot]
                             );
                         }
-                        state[slot] = LinearSlot {
-                            may_be_live: false,
-                            may_be_moved: true,
-                        };
+                        self.consume(slot, state);
                         return Ok(());
                     }
                 }
@@ -935,6 +1157,18 @@ impl LinearFlow<'_> {
                 for arg in args {
                     self.value(arg, state, true)?;
                 }
+            }
+            E::Builtin(Builtin::Spawn { .. }, args) => {
+                let mut sent = BTreeSet::new();
+                for arg in args {
+                    if arg.ty.native_buffer() {
+                        self.origins(arg, state, &mut sent);
+                    }
+                    self.value(arg, state, false)?;
+                }
+                // The launch packet takes a new generation after argument
+                // evaluation, before a worker may see the value.
+                self.invalidate_origins(&sent, state);
             }
             E::Builtin(_, args) => {
                 for arg in args {
@@ -1030,18 +1264,26 @@ impl LinearFlow<'_> {
             }
             E::CollectionInit(base, calls) => {
                 self.value(base, state, false)?;
-                for (_, args) in calls {
+                for (id, args) in calls {
                     for a in args {
                         self.value(a, state, false)?;
                     }
+                    self.transfer_argument(*id, args, state);
+                    self.potential_fault(state);
                 }
             }
-            E::InstanceCall(_, receiver, args) => {
+            E::InstanceCall(id, receiver, args) => {
                 self.value(receiver, state, false)?;
                 for a in args {
                     self.value(a, state, false)?;
                 }
+                self.transfer_argument(*id, args, state);
             }
+        }
+        // The callee can throw after evaluating a consuming argument.
+        // Move and Dispose themselves return early above.
+        if fallible {
+            self.potential_fault(state);
         }
         Ok(())
     }

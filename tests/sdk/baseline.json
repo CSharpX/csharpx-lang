@@ -1,0 +1,18 @@
+{
+  "version": "0.37.0-beta.1",
+  "assets": {
+    "csharpx-0.37.0.vsix": "eddf685070ebcc0132276d1c1a28a338ae41c38ea42840ed969b7a6f65504c32",
+    "csharpx-0.37.0b1-py3-none-macosx_10_15_x86_64.whl": "fc3eae637dcc4e14238b80a8f61dfd90796c0b90671dd33c3c58ea59e3dd79c0",
+    "csharpx-0.37.0b1-py3-none-macosx_11_0_arm64.whl": "c5f456c6bbbff0c0ff5839d9345e16033f6e6707d7c0520fba23dfba6c805272",
+    "csharpx-0.37.0b1-py3-none-manylinux_2_35_x86_64.whl": "0f3ef988af365f2e10b4a5e0c91b5b3ba4f50955c9355b046986797f592e3f48",
+    "csharpx-0.37.0b1-py3-none-win_amd64.whl": "18ad0ca368cc12e13825314c22aefe3348e9356a24b46f80a23aca47b53a6c9d",
+    "csharpx-sdk-0.37.0-beta.1-aarch64-apple-darwin.zip": "0bb235f2ae4714d3b4af2cb1e629efce0200cbb4a20ad0b668432c8221ba2acb",
+    "csharpx-sdk-0.37.0-beta.1-x86_64-apple-darwin.zip": "6d3eff92c1a1902f9126a8e7d50c6f8242ef466617a3bc495059927dd678f4f5",
+    "csharpx-sdk-0.37.0-beta.1-x86_64-pc-windows-msvc.zip": "7e08b8c635ce6f2a132eee40c7ce22a5ad5dc1bfec5a8511cd7b7daa68a97a6b",
+    "csharpx-sdk-0.37.0-beta.1-x86_64-unknown-linux-gnu.zip": "c17dfddcde6ac5330d2f1344bc6f8b5f3a135bc17c7339a9143cf1f0996621b2",
+    "SHA256SUMS": "df73d49977da06d6e240d9f40a5ed61326370b12f992ff78380563401a911d16",
+    "csharpx.rb": "ecdd8940b6f24c3911b8d142ca4b05660796e19753eea16c5a618da82119af18",
+    "install.ps1": "fcd53d1feea12a9d945f94651af3178488db0c01d2924279ebb6bc834f5880d2",
+    "install.sh": "0b1b585d27911761ae186bb469983c032cffdccdd2711f618fc9046e2e062e1e"
+  }
+}

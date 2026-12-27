@@ -293,8 +293,14 @@ impl Checker<'_> {
             return self.view_property(loc, base, name);
         }
         if let Type::Class(class) = &base.ty
-            && let Some((property, ty)) = stdlib::queue_property(class, name)
+            && let Some((mut property, ty)) = stdlib::queue_property(class, name)
         {
+            if name == "CanPeek"
+                && let [item] = self.expansion.closed_args(class)
+                && (item.native_arena() || item.native_buffer())
+            {
+                property = crate::hir::QueueProperty::Unsupported;
+            }
             return Ok(Expr {
                 ty,
                 kind: E::Builtin(crate::hir::Builtin::QueueQuery(property), vec![base]),

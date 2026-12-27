@@ -1,0 +1,32 @@
+using System;
+using System.Threading.Tasks;
+
+public static class Program
+{
+    static async ValueTask<int> Divide(int n) => 42 / n;
+
+    static async ValueTask Ping(int n)
+    {
+        if (n == 0) throw new InvalidOperationException("early");
+        await Task.Delay(1);
+        if (n == 1) throw new InvalidOperationException("late");
+    }
+
+    public static async Task Main()
+    {
+        var value = Divide(0);
+        Console.WriteLine(value.IsCompleted);
+        try { Console.WriteLine(await value); }
+        catch (DivideByZeroException) { Console.WriteLine("divide"); }
+        finally { Console.WriteLine("finally"); }
+
+        for (int i = 0; i < 3; i++)
+        {
+            var op = Ping(i);
+            Console.WriteLine("returned");
+            try { await op.AsTask(); Console.WriteLine("ok"); }
+            catch (InvalidOperationException ex) { Console.WriteLine(ex.Message); }
+        }
+        Console.WriteLine(await Divide(2));
+    }
+}

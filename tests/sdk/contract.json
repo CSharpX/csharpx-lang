@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "commands": {
+    "new": ["--lib", "--name", "--output", "--list", "--use-program-main"],
+    "restore": ["--locked", "--registry"],
+    "check": ["--memory-profile", "--no-cache"],
+    "build": ["--configuration", "--release", "--memory-profile", "--output", "--print-path", "--json", "--no-cache"],
+    "run": ["--configuration", "--release", "--memory-profile", "--no-cache"],
+    "test": ["--configuration", "--release", "--memory-profile", "--no-cache"],
+    "pack": ["--version", "--output"],
+    "publish": ["--configuration", "--release", "--memory-profile", "--output", "--print-path", "--json", "--no-cache"]
+  },
+  "diagnostics": {
+    "CSXX1001": "int x =",
+    "CSXX2003": "int x = \"str\";",
+    "CSXX2005": "System.Console.WriteLine(noSuch);",
+    "CSXX2007": "var x = 1 + true;",
+    "CSXX2028": "using System; class P { public static Span<int> Bad() { Span<int> t = stackalloc int[2]; return t; } static void Main() {} }",
+    "CSXX2034": "using System.Buffers; var a = NativeArena.Create();",
+    "CSXX2035": "using System.Buffers; using var a = NativeArena.Create(); using var b = a.Move(); a.Reset();"
+  },
+  "symbols": ["name", "namespace", "owner", "kind", "type", "params", "file", "line", "column"],
+  "frame": "1920 x 1080\nIHDR CRC32 E8D3C143\nRGBA16 buffer 16588800 bytes\n",
+  "packet": {
+    "alignment": 8,
+    "name": "Packet",
+    "size": 32,
+    "fields": [
+      {"name":"Tag","offset":0,"type":"byte"},
+      {"name":"Sequence","offset":4,"type":"uint"},
+      {"name":"Elapsed","offset":8,"type":"double"},
+      {"name":"Gain","offset":16,"type":"float"},
+      {"name":"Delta","offset":20,"type":"int"},
+      {"name":"Bytes","offset":24,"type":"ulong"}
+    ]
+  }
+}

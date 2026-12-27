@@ -2,6 +2,19 @@
 use super::{Emitter, Expr, ExprKind, Type, ty};
 use crate::hir::Builtin;
 
+// Payload codes used by transfer.c. Owning handles need a
+// destructor when a queued transfer is canceled or never observed.
+pub(super) fn payload_kind(item: &Type) -> i32 {
+    match item {
+        Type::String => 1,
+        Type::Class(_) => 2,
+        t if t.native_buffer() => 4,
+        t if t.native_arena() => 5,
+        Type::Decimal | Type::Struct(_) => 3,
+        _ => 0,
+    }
+}
+
 pub(super) const DECLARATIONS: &str = r#"
 %csxx.object = type { ptr, ptr, i64, i16, i16, i32 }
 %csxx.instance = type { %csxx.object, ptr, i64, [0 x i8] }
@@ -224,6 +237,8 @@ declare ptr @csxx_task_start_http(ptr, i32, ptr, i64, i32)
 declare ptr @csxx_when(ptr, i32, i64, ptr, i64)
 declare ptr @csxx_file_async(i32, ptr, ptr, ptr, i64)
 declare i64 @csxx_task_wait(ptr)
+declare i64 @csxx_task_take_native(ptr)
+declare i64 @csxx_worker_transfer(i64, i32, i32)
 declare i32 @csxx_task_ready(ptr)
 declare void @csxx_sleep(i32)
 declare ptr @csxx_json_scan(ptr)
@@ -275,6 +290,7 @@ declare ptr @csxx_listener_stream_start_async(ptr, ptr, ptr, ptr, i64, i64)
 declare ptr @csxx_listener_send_file_async(ptr, ptr, ptr, ptr, i64, ptr, i64, i64)
 declare ptr @csxx_listener_ws_recv_async(ptr, ptr, ptr, i64, i64, i64)
 declare ptr @csxx_task_completed()
+declare ptr @csxx_task_faulted(ptr)
 declare ptr @csxx_encode_utf8(ptr)
 declare ptr @csxx_http_receive(ptr)
 declare i64 @csxx_parse_i64(ptr, i32)
@@ -1119,6 +1135,9 @@ impl Emitter {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let task = self.value(format_args!("call ptr @csxx.spawn.{id}({params})"));
+                if args.iter().any(|a| a.ty.native_buffer() || a.ty.native_arena()) {
+                    self.check_exception();
+                }
                 self.check_null(
                     &task,
                     "System.InvalidOperationException",
@@ -1135,7 +1154,12 @@ impl Emitter {
                 if matches!(op, Await) {
                     self.suspend(&values[0], None);
                 }
-                let bits = self.value(format_args!("call i64 @csxx_task_wait(ptr {})", values[0]));
+                let wait = if result.native_arena() || result.native_buffer() {
+                    "csxx_task_take_native"
+                } else {
+                    "csxx_task_wait"
+                };
+                let bits = self.value(format_args!("call i64 @{wait}(ptr {})", values[0]));
                 self.check_exception();
                 self.unpack(result, bits)
             }
@@ -1166,25 +1190,17 @@ impl Emitter {
                 self.value(format_args!("icmp ne i32 {status}, 0"))
             }
             ChannelAsync(op) => {
-                let queue_kind = |item: &Type| -> i32 {
-                    match item {
-                        Type::String => 1,
-                        Type::Class(_) => 2,
-                        Type::Decimal | Type::Struct(_) => 3,
-                        _ => 0,
-                    }
-                };
                 let (bits, kind, token_index) = if op == crate::hir::ChannelOp::Write {
                     (
                         self.pack(&args[1].ty, values[1].clone()),
-                        queue_kind(&args[1].ty),
+                        payload_kind(&args[1].ty),
                         2,
                     )
                 } else {
                     (
                         "0".to_owned(),
                         match result {
-                            Type::Task(t) => queue_kind(t),
+                            Type::Task(t) => payload_kind(t),
                             _ => 0,
                         },
                         1,
@@ -1216,6 +1232,10 @@ impl Emitter {
             QueueQuery(crate::hir::QueueProperty::Supported) => {
                 self.check_receiver(&values[0]);
                 "true".to_owned()
+            }
+            QueueQuery(crate::hir::QueueProperty::Unsupported) => {
+                self.check_receiver(&values[0]);
+                "false".to_owned()
             }
             QueueQuery(crate::hir::QueueProperty::Completion) => {
                 self.check_receiver(&values[0]);
@@ -1269,12 +1289,7 @@ impl Emitter {
             }
             QueuePush => {
                 let bits = self.pack(&args[1].ty, values[1].clone());
-                let text = match &args[1].ty {
-                    Type::String => 1,
-                    Type::Class(_) => 2,
-                    Type::Decimal | Type::Struct(_) => 3,
-                    _ => 0,
-                };
+                let text = payload_kind(&args[1].ty);
                 let status = if values.len() > 2 {
                     let options = self.queue_wait_options(&values);
                     let status = self.value(format_args!(
@@ -1948,6 +1963,7 @@ impl Emitter {
             )),
             EncodeUtf8 => self.value(format_args!("call ptr @csxx_encode_utf8(ptr {})", values[0])),
             TaskCompleted => self.value("call ptr @csxx_task_completed()"),
+            TaskFaulted => self.value(format_args!("call ptr @csxx_task_faulted(ptr {})",values[0])),
             JsonScan => self.value(format_args!("call ptr @csxx_json_scan(ptr {})", values[0])),
             JsonInteger => {
                 let Type::ByRef(output, true) = &args[3].ty else {

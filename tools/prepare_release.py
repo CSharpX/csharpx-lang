@@ -11,6 +11,7 @@ from zipfile import ZipFile
 import package_managers as packages
 import package_pypi as pypi
 from package_sdk import sdk_document, verify_proof_assets
+from sdk_artifacts import verify_architecture
 
 ROOT = packages.ROOT
 
@@ -40,23 +41,13 @@ def verify_sdk(path, host):
                      "examples/RewardPoints/Program.csxx", "stdlib/Linq.csxx",
                      "docs/functions.md", "docs/generic-inference.md", "docs/incremental-builds.md",
                      "docs/listener-capacity.md", "docs/listener-profile.md",
-                     "docs/memory.md", "Cargo.lock"):
+                     "docs/memory.md", "docs/stability.md", "docs/release-rehearsal.md", "Cargo.lock"):
             data = archive.read(f"{path.stem}/{file}")
             # SDK guides point to source-only trees in the checked-out repository.
             if not data or data != sdk_document(file):
                 raise ValueError(f"Unexpected {file} in {path}")
         binary = archive.read(f"{path.stem}/bin/{exe}")
-    # Check the actual host architecture before advertising a download.
-    if host == "windows":
-        offset = int.from_bytes(binary[60:64], "little")
-        valid = binary.startswith(b"MZ") and binary[offset:offset + 6] == b"PE\0\0\x64\x86"
-    elif host == "linux":
-        valid = binary.startswith(b"\x7fELF\x02\x01") and binary[18:20] == b"\x3e\0"
-    else:
-        cpu = b"\x0c" if host == "mac_arm" else b"\x07"
-        valid = binary.startswith(b"\xcf\xfa\xed\xfe" + cpu + b"\0\0\x01")
-    if not valid:
-        raise ValueError(f"Unexpected architecture in {path}")
+    verify_architecture(binary, packages.TARGETS[host])
 
 
 def prepare(inputs, output):
@@ -87,6 +78,14 @@ def prepare(inputs, output):
         files.extend(packages.installers(Path(directory) / "installers"))
         formula, _, local_manifest = packages.generate(inputs, Path(directory) / "packages")
         pypi_files = pypi.generate(inputs, Path(directory) / "pypi")
+        # Preserve the bytes installed on each host. Recompressing in the
+        # staging job can change their digests across zlib versions.
+        if any(inputs.glob("*.whl")):
+            for i, built in enumerate(pypi_files):
+                if built.suffix == ".whl":
+                    tested = inputs / built.name
+                    pypi.check_wheel(tested, built)
+                    pypi_files[i] = tested
         files.extend([formula, local_manifest, *pypi_files])
         checksums = []
         for file in sorted(files, key=lambda path: path.name):

@@ -126,6 +126,9 @@ fn runtime_for_target(
     if features.queue {
         runtime.extend_from_slice(b"#define CSXX_QUEUE 1\n");
     }
+    if features.tasks || features.queue {
+        runtime.extend_from_slice(b"#define CSXX_NATIVE_TRANSFERS 1\n");
+    }
     if features.streams {
         runtime.extend_from_slice(b"#define CSXX_STREAMS 1\n");
     }
@@ -148,6 +151,10 @@ fn runtime_for_target(
     runtime.extend_from_slice(include_bytes!("../runtime/csxx.c"));
     runtime.extend_from_slice(b"\n");
     runtime.extend_from_slice(include_bytes!("../runtime/native_mem.c"));
+    if features.tasks || features.queue {
+        runtime.extend_from_slice(b"\n");
+        runtime.extend_from_slice(include_bytes!("../runtime/transfer.c"));
+    }
     runtime.extend_from_slice(b"\n");
     runtime.extend_from_slice(include_bytes!("../runtime/com.c"));
     if features.ffi {

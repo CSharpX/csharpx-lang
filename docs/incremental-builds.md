@@ -37,8 +37,8 @@ remains available to programs, `symbols` and `emit-ir`.
 - **Method bodies** reuse typed HIR through an **order-independent, line-shift-resilient semantic key**. Each method is keyed by its stable semantic identity (qualified owner, name, parameter/return types, and referenced callee signature digests) and line-normalized body syntax rather than raw declaration ordinal or line number. Inserting a new helper method or shifting lines above an unchanged method preserves HIR cache hits for sibling methods and restores exact diagnostic spans on reuse. Incomplete specialization
   rounds are discarded, and validation against generic constraints still runs.
   Reused HIR precedes whole-program optimizations and code generation.
-- **Precompiled `.csxxlib` LLVM bitcode, ThinLTO, PGO, sanitizers, and `csxx fuzz`**:
-  - Build standalone libraries once into self-contained bitcode + declaration bundles via `csxx build Lib --release --emit-csxxlib` and link them into downstream projects via `<CsxxLibReference Include="../Lib/bin/Release/Lib.csxxlib" />` without reparsing or re-lowering the library's `.csxx` sources.
+- **Preview `.csxxlib` bundles, ThinLTO, PGO, sanitizers, and `csxx fuzz`**:
+  - Build a [source and bitcode bundle](packages.md#preview-library-bundles-csxxlib) with `csxx build Lib --release --emit-csxxlib`. Consumers recheck the embedded sources. Syntax cache keys include the symbols of the project that owns each file.
   - Pass `--lto=thin` or `--lto=full` for cross-module LLVM Link-Time Optimization, and `--pgo-generate[=path]` / `--pgo-use=merged.profdata` for Profile-Guided Optimization.
   - Pass `--sanitize=address|thread|undefined` on `build`, `run`, `test`, or `fuzz` to enable Clang ASan, TSan, or UBSan instrumentation, and run `csxx fuzz` against `[FuzzTarget]` static methods (`ReadOnlySpan<byte>` or `byte[]`) for built-in SanitizerCoverage (`trace-pc-guard` + `trace-cmp`) evolutionary fuzzing and crash reproduction (`--repro`).
 - **Native objects** are separate for the LLVM program and embedded C

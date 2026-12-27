@@ -1,0 +1,165 @@
+using System;
+using System.Buffers;
+using System.Collections.Immutable;
+using System.Threading;
+using System.Threading.Channels;
+using System.Threading.Tasks;
+
+static class Work
+{
+    static int Use(NativeArena input, bool fail)
+    {
+        using var owner = input;
+        var numbers = owner.AllocSpan<int>(4);
+        numbers[1] = 42;
+        if (fail) throw new InvalidOperationException("worker");
+        return numbers[1];
+    }
+
+    static async ValueTask<int> Read(CancellationToken token, int mode)
+    {
+        token.ThrowIfCancellationRequested();
+        if (mode == 0) return 42;
+        await Task.Delay(1, token);
+        if (mode == 1) throw new InvalidOperationException("after");
+        return 42;
+    }
+
+    static async Task<NativeBuffer<int>> Pass(NativeBuffer<int> input)
+    {
+        using var b = input;
+        await Task.Delay(1);
+        b[0] += 1;
+        return b.Move();
+    }
+
+    static async Task<int> Pair(NativeBuffer<int> a, NativeBuffer<int> b)
+    {
+        using var first = a;
+        using var second = b;
+        return first[0] + second[0];
+    }
+
+    static int Clean(bool fail)
+    {
+        var owner = NativeArena.Create(128);
+        try
+        {
+            if (fail) throw new InvalidOperationException("clean");
+            owner.Reset();
+            return (int)owner.BytesUsed;
+        }
+        finally { owner.Dispose(); }
+    }
+
+    public static async Task<int> Main()
+    {
+        int completed = 0;
+        int canceled = 0;
+        int failed = 0;
+        int cleaned = 0;
+        for (int round = 0; round < 24; round++)
+        {
+            var channel = Channel.CreateBounded<NativeBuffer<int>>(1);
+            if (channel.Reader.CanPeek || !channel.Reader.CanCount) return 13;
+            using var buffer = NativeBuffer<int>.Allocate(16);
+            buffer[1] = round;
+            var read = channel.Reader.ReadAsync();
+            await channel.Writer.WriteAsync(buffer.Move());
+            using var received = await read;
+            if (!buffer.IsDisposed || received[1] != round) return 1;
+            try { using var duplicate = await read; return 14; }
+            catch (ObjectDisposedException) { }
+            if (received[1] != round) return 15;
+            using var first = NativeBuffer<int>.Allocate(16);
+            first[0] = 42;
+            await channel.Writer.WriteAsync(first.Move());
+            using var second = NativeBuffer<int>.Allocate(16);
+            var stop = new CancellationTokenSource();
+            var write = channel.Writer.WriteAsync(second.Move(), stop.Token);
+            stop.Cancel();
+            try { await write; return 2; }
+            catch (OperationCanceledException) { canceled++; }
+            using var kept = await channel.Reader.ReadAsync();
+            if (kept[0] != 42 || channel.Reader.Count != 0) return 3;
+            channel.Writer.Complete();
+
+            var arenas = Channel.CreateBounded<NativeArena>(1);
+            using var arena = NativeArena.Create(128);
+            await arenas.Writer.WriteAsync(arena.Move());
+            var ready = arenas.Reader.ReadAsync();
+            if (!ready.IsCompleted) return 16;
+            using var borrowed = await ready;
+            try { using var duplicate = await ready; return 17; }
+            catch (ObjectDisposedException) { }
+            if (borrowed.BytesUsed != 0) return 18;
+            arenas.Writer.Complete();
+            bool fail = round % 2 == 0;
+            var input = borrowed.Move();
+            var job = Task.Run(() => Use(input, fail));
+            try
+            {
+                int n = await job;
+                if (n != 42 || fail) return 4;
+                completed++;
+            }
+            catch (InvalidOperationException e)
+            {
+                if (!fail || e.Message != "worker") return 5;
+                failed++;
+            }
+
+            var source = new CancellationTokenSource();
+            var early = Read(stop.Token, 0);
+            if (!early.IsCompleted) return 6;
+            try { int value = await early; return 7; }
+            catch (OperationCanceledException) { canceled++; }
+            finally { cleaned++; }
+            try
+            {
+                if (await Read(source.Token, round % 3) != 42) return 8;
+                completed++;
+            }
+            catch (InvalidOperationException e)
+            {
+                if (e.Message != "after") return 9;
+                failed++;
+            }
+            finally { cleaned++; }
+            try { if (Clean(fail) != 0) return 10; }
+            catch (InvalidOperationException e) { if (e.Message != "clean") return 11; }
+
+            int[] data = new int[] { 1, 2, 3, 4 };
+            var values = new ImmutableArray<int>(data, false);
+            data[0] = -1;
+            int sum = 0;
+            Task.RunScoped(4, id => { Interlocked.Add(ref sum, values[id]); });
+            if (sum != 10) return 12;
+
+            using var local = NativeBuffer<int>.Allocate(1);
+            local[0] = round;
+            var task = Task.FromResult(local.Move());
+            task.Wait();
+            using var once = await task;
+            try { using var duplicate = task.Result; return 19; }
+            catch (ObjectDisposedException) { }
+            if (once[0] != round) return 20;
+            var scalar = Task.FromResult(round);
+            if (await scalar != round || await scalar != round) return 21;
+
+            using var sent = NativeBuffer<int>.Allocate(1);
+            sent[0] = round;
+            var reply = Pass(sent);
+            if (!sent.IsDisposed) return 22;
+            using var returned = await reply;
+            if (returned[0] != round + 1) return 23;
+            using var alias = NativeBuffer<int>.Allocate(1);
+            var copy = alias;
+            try { var rejected = Pair(alias, copy); return 24; }
+            catch (ObjectDisposedException) { }
+            if (!copy.IsDisposed) return 25;
+        }
+        Console.WriteLine($"{completed}:{failed}:{canceled}:{cleaned}");
+        return 0;
+    }
+}

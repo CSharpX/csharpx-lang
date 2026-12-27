@@ -48,7 +48,7 @@ requires an explicit element type. Each channel has read-only `Reader` and
 `ChannelWriter<T>` to a static async method or capture it in `Task.Run`.
 Workers share the same channel. Each heap traces its own endpoint wrappers.
 
-Elements can be scalar primitives (`bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`, `IntPtr`, `UIntPtr`), enums, nullable `T?`, strings (including null strings), `Option<T>` / `Result<T, TError>` over sendable types, `ImmutableArray<T>`, `[MustDispose]` linear handles transferred via `.Move()` (`NativeBuffer<T>`, `NativeArena`), immutable `readonly struct` values, and deep-immutable `record` graphs. Unsupported mutable heap payloads produce
+Elements can be scalar primitives (`bool`, `char`, `sbyte`, `byte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`, `float`, `double`, `decimal`, `IntPtr`, `UIntPtr`), enums, nullable `T?`, strings (including null strings), `Option<T>` / `Result<T, TError>` over sendable types, `ImmutableArray<T>`, `NativeBuffer<T>` and `NativeArena` handles transferred via `.Move()`, immutable `readonly struct` values, and deep-immutable `record` graphs. Unsupported mutable heap payloads produce
 `CSXX2027`. Passing an arbitrary mutable class graph or mutable array between workers through
 a channel is unsupported.
 
@@ -56,7 +56,7 @@ a channel is unsupported.
 
 | Member | Behavior |
 | --- | --- |
-| `Reader.Count` | Current buffered item count. `CanCount` and `CanPeek` are true. |
+| `Reader.Count` | Current buffered item count. `CanCount` is true. `CanPeek` is false for native owners. |
 | `Reader.TryPeek(out T item)` | Observes the next value without removing it. |
 | `Reader.TryRead(out T item)` | Takes one value immediately. Both try methods write the default value and return false when empty. |
 | `Reader.ReadAsync()` | Returns a `Task<T>`. Waits for and consumes one value. |
@@ -137,3 +137,35 @@ six measured rounds in rotating order. Timing includes startup and exit.
 The results measure these waiting policies at a chosen capacity. They
 depend on timer granularity and contention. Use `--output results.json`
 to save raw timings.
+
+
+## Native ownership
+
+Starting with the 0.39 beta, a write of a direct `NativeBuffer<T>` or
+`NativeArena` element consumes the submitted generation on entry. The queue
+or channel owns it until delivery. A rejected write, cancellation before
+delivery, discarded queue or unclaimed channel read releases that generation.
+A canceled read that loses the race to delivery must still be awaited.
+Use a valid receiver and token. Exceptions while evaluating arguments occur
+before admission.
+
+```csharp
+using System.Buffers;
+using System.Threading.Channels;
+var channel = Channel.CreateBounded<NativeBuffer<int>>(1);
+using var source = NativeBuffer<int>.Allocate(4);
+source[0] = 42;
+await channel.Writer.WriteAsync(source.Move());
+using var received = await channel.Reader.ReadAsync();
+System.Console.WriteLine(received[0]);
+channel.Writer.Complete();
+```
+
+Wait for capacity before moving if you need to retry. A false
+`TryWrite` still consumes its native argument. After a successful read
+use `using` or a `finally` block. Take a native task result once. A second
+attempt throws `ObjectDisposedException` and leaves the first owner intact.
+Checking readiness does not consume a result. Peeking, taking
+a queue snapshot and gathering these handles with a typed `Task.WhenAll`
+would duplicate ownership and are rejected. Do not wrap owners inside a
+shared immutable graph. See the [failure and cancellation tests](../tests/native/ownership.csxx).

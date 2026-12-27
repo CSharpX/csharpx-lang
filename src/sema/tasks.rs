@@ -22,6 +22,14 @@ fn valid_result(
     if ty.span_view() || ty.byte_memory() || matches!(ty, Type::Task(_)) {
         return false;
     }
+    if ty.native_buffer() || ty.native_arena() {
+        return visited.is_empty();
+    }
+    if let Type::Array(t) | Type::Matrix(t) = ty
+        && (t.native_buffer() || t.native_arena())
+    {
+        return false;
+    }
     if ty.numeric()
         || matches!(
             ty,
@@ -64,7 +72,7 @@ impl TaskEnv<'_> {
             return false;
         }
         if ty.native_arena() || ty.native_buffer() {
-            return true;
+            return visited.is_empty();
         }
         if worker && matches!(ty, Type::Struct(n) if n == crate::stdlib::BYTE_MEMORY) {
             return true;
@@ -111,6 +119,8 @@ impl TaskEnv<'_> {
         };
         fields.iter().all(|f| {
             matches!(f.setter, ast::Setter::Constructor | ast::Setter::Init)
+                && !f.ty.native_buffer()
+                && !f.ty.native_arena()
                 && self.allowed(&f.ty, true)
         })
     }
@@ -387,6 +397,10 @@ impl Checker<'_> {
             });
         }
         let result = explicit.or(inferred).cloned().unwrap_or(Void);
+        ensure!(
+            method != "WhenAll" || !(result.native_buffer() || result.native_arena()),
+            "{loc}: error CSXX2035: Task.WhenAll would copy native owners into an array. Await and dispose each result separately"
+        );
         let item = Type::Task(Box::new(result.clone()));
         let array = Type::Array(Box::new(item.clone()));
         let input = if vector {

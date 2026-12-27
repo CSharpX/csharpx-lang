@@ -656,7 +656,7 @@ pub enum Qualifier {
     IterationDiscard, // A bare '_' in a foreach pattern must be a discard.
     CaseGuard,        // Pattern names belong to this switch section and its guard.
     IterationElement, // Read-only local extracted from a foreach item.
-    UsingGuard,       // Compiler-synthesized null check in using cleanup.
+    UsingGuard,       // Compiler-synthesized guard or call in using cleanup.
     TaskLambda,       // Parser marker until the enclosing Task.Run has been resolved.
     Collection,       // A target-typed collection argument, not an inferred new[].
     Value,

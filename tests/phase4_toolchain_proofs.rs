@@ -678,3 +678,174 @@ static class BadSpan
         "csxx prove --bare-metal failed: {bare_ok:?}"
     );
 }
+
+#[test]
+fn references_use_their_own_conditional_symbols_even_on_cache_hits() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Lib", "App"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    fs::write(root.join("Lib/Lib.csxxproj"), r#"<Project Sdk="CSharpX.Sdk">
+<PropertyGroup><OutputType>Library</OutputType><DefineConstants>LIB_RELEASE</DefineConstants></PropertyGroup>
+</Project>"#).unwrap();
+    fs::write(
+        root.join("Lib/Api.csxx"),
+        r#"public static class Api {
+    public static int Version() {
+#if LIB_RELEASE && !APP_ONLY
+        return 37;
+#else
+        return 38;
+#endif
+    }
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("App/Program.csxx"),
+        r#"using System;
+#if LIB_RELEASE
+#error library symbols leaked into the consumer
+#endif
+Console.WriteLine(Api.Version());"#,
+    )
+    .unwrap();
+    for release in [false, true] {
+        let flags = if release { vec!["--release"] } else { vec![] };
+        let profile = if release { "Release" } else { "Debug" };
+        let build = Command::new(csxx_bin())
+            .current_dir(root)
+            .args(["build", "Lib", "--emit-csxxlib"])
+            .args(&flags)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{build:?}");
+        for (kind, include) in [
+            (
+                "CsxxLibReference",
+                format!("../Lib/bin/{profile}/Lib.csxxlib"),
+            ),
+            ("ProjectReference", "../Lib/Lib.csxxproj".to_string()),
+        ] {
+            for symbols in ["", "APP_ONLY"] {
+                fs::write(root.join("App/App.csxxproj"),format!(r#"<Project Sdk="CSharpX.Sdk">
+<PropertyGroup><OutputType>Exe</OutputType><DefineConstants>{symbols}</DefineConstants></PropertyGroup>
+<ItemGroup><{kind} Include="{include}" /></ItemGroup></Project>"#)).unwrap();
+                for extra in [None, None, Some("--no-cache")] {
+                    let out = Command::new(csxx_bin())
+                        .current_dir(root)
+                        .args(["run", "App"])
+                        .args(&flags)
+                        .args(extra)
+                        .output()
+                        .unwrap();
+                    assert!(out.status.success(), "{out:?}");
+                    assert_eq!(
+                        String::from_utf8_lossy(&out.stdout).trim(),
+                        "37",
+                        "{kind} {profile} {symbols} {extra:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_project_and_bundle_keep_separate_defines_in_packed_syntax_trees() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    for name in ["Outer", "Inner", "App"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let write_inner = |symbol: &str| {
+        fs::write(root.join("Inner/Inner.csxxproj"), format!(r#"<Project Sdk="CSharpX.Sdk">
+<PropertyGroup><OutputType>Library</OutputType><DefineConstants>{symbol}</DefineConstants></PropertyGroup>
+</Project>"#)).unwrap();
+    };
+    write_inner("INNER");
+    fs::write(
+        root.join("Inner/Inner.csxx"),
+        r#"public static class Inner {
+#if INNER && !OUTER
+    public static int Answer() => 42;
+#else
+    public static int Answer() => 0;
+#endif
+}"#,
+    )
+    .unwrap();
+    fs::write(root.join("Outer/Outer.csxxproj"), r#"<Project Sdk="CSharpX.Sdk">
+<PropertyGroup><OutputType>Library</OutputType><DefineConstants>OUTER</DefineConstants></PropertyGroup>
+<ItemGroup><ProjectReference Include="../Inner/Inner.csxxproj" /></ItemGroup>
+</Project>"#).unwrap();
+    fs::write(
+        root.join("Outer/Outer.csxx"),
+        r#"public static class Outer {
+#if OUTER && !INNER
+    public static int Answer() => Inner.Answer();
+#else
+    public static int Answer() => -1;
+#endif
+}"#,
+    )
+    .unwrap();
+    for i in 0..8 {
+        fs::write(
+            root.join(format!("Outer/P{i}.csxx")),
+            format!("public static class P{i} {{}}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("App/Main.csxx"),
+        "using System; Console.WriteLine(Outer.Answer());",
+    )
+    .unwrap();
+    let app = |reference: &str, profile: &str| {
+        fs::write(
+            root.join("App/App.csxxproj"),
+            format!(
+                r#"<Project Sdk="CSharpX.Sdk">
+<PropertyGroup><MemoryProfile>{profile}</MemoryProfile></PropertyGroup>
+<ItemGroup>{reference}</ItemGroup>
+</Project>"#
+            ),
+        )
+        .unwrap();
+    };
+    let compile = |args: &[&str]| {
+        Command::new(csxx_bin())
+            .current_dir(root)
+            .env("CSXX_CACHE_DIR", root.join("cache"))
+            .env("CSXX_BUILD_TRACE", "1")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let run = |expected: &str| {
+        let out = compile(&["run", "App"]);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    };
+    app(
+        r#"<ProjectReference Include="../Outer/Outer.csxxproj" />"#,
+        "Managed",
+    );
+    run("42");
+    let build = compile(&["build", "Outer", "--emit-csxxlib"]);
+    assert!(build.status.success(), "{build:?}");
+    write_inner("DIFFERENT");
+    run("0");
+    let bundle = r#"<CsxxLibReference Include="../Outer/bin/Debug/Outer.csxxlib" />"#;
+    app(bundle, "Managed");
+    run("42");
+    app(bundle, "Hybrid");
+    let mismatch = compile(&["check", "App"]);
+    assert!(
+        !mismatch.status.success()
+            && String::from_utf8_lossy(&mismatch.stderr).contains("CSXX2012"),
+        "{mismatch:?}"
+    );
+}

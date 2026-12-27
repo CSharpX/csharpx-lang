@@ -44,6 +44,8 @@ pub struct Project {
     pub implicit_usings_files: HashSet<PathBuf>,
     /// Compilation-unit owner ID per source file (for scoping `global using`).
     pub file_owners: HashMap<PathBuf, usize>,
+    /// Referenced projects own their symbols. Bundles also pin the compilation target.
+    pub reference_options: HashMap<usize, ReferenceOptions>,
     /// Explicitly requested C sources from the same graph.
     pub native_sources: Vec<PathBuf>,
     /// Project-level `<DefineConstants>` preprocessor symbols.
@@ -52,6 +54,12 @@ pub struct Project {
     pub linker_script: Option<PathBuf>,
     /// Optional CPU tuning (`<TargetCpu>`, e.g. `native`, `x86-64-v3`, `apple-m1`).
     pub target_cpu: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ReferenceOptions {
+    pub defines: Vec<String>,
+    pub bundle: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -232,10 +240,11 @@ impl Project {
         }
         let mut native_sources = Vec::new();
         let mut declared_packages = Vec::new();
+        let mut reference_options = HashMap::new();
 
         if !manifest.items.is_empty() {
             let (extra_files, extra_implicit, extra_owners, extra_native, pkgs) =
-                collect_graph(input, &directory, manifest.items)?;
+                collect_graph(input, &directory, manifest.items, &mut reference_options)?;
             local_files.extend(extra_files);
             implicit_usings_files.extend(extra_implicit);
             file_owners.extend(extra_owners);
@@ -252,19 +261,21 @@ impl Project {
             }
             local_files
         } else {
-            let mut package_files = crate::packages::resolve_project_packages(
+            let packages = crate::packages::resolve_project_packages(
                 &directory,
                 manifest.registry.as_deref(),
                 &declared_packages,
                 mode,
             )?;
             let next_owner = file_owners.values().copied().max().unwrap_or(0) + 1;
-            let mut pkg_owners: HashMap<PathBuf, usize> = HashMap::new();
-            for pkg_file in &package_files {
-                let pkg_root = pkg_file.parent().unwrap_or(Path::new("")).to_path_buf();
-                let next_id = next_owner + pkg_owners.len();
-                let id = *pkg_owners.entry(pkg_root).or_insert(next_id);
-                file_owners.insert(pkg_file.clone(), id);
+            // A package remains one compilation unit even when its sources
+            // occupy several subdirectories or use an alternate cache root.
+            let mut package_files = Vec::new();
+            for (offset, group) in packages.into_iter().enumerate() {
+                for file in group {
+                    file_owners.insert(file.clone(), next_owner + offset);
+                    package_files.push(file);
+                }
             }
             if package_files.is_empty() {
                 local_files
@@ -287,6 +298,7 @@ impl Project {
             own_files,
             implicit_usings_files,
             file_owners,
+            reference_options,
             native_sources,
             defines: manifest.defines,
             linker_script,
@@ -342,7 +354,8 @@ impl Project {
         let updated = insert_item(&original, &dependency.item())
             .with_context(|| format!("cannot update {}", input.display()))?;
         let proposed = parse_project(&input, &updated, None)?;
-        let (_, _, _, _, declared) = collect_graph(&input, directory, proposed.items)?;
+        let (_, _, _, _, declared) =
+            collect_graph(&input, directory, proposed.items, &mut HashMap::new())?;
         let prepared = crate::packages::finish_prepare_add(
             directory,
             proposed.registry.as_deref(),
@@ -522,7 +535,12 @@ type CollectedGraph = (
     Vec<DeclaredPackage>,
 );
 
-fn collect_graph(root: &Path, root_dir: &Path, items: Vec<Item>) -> Result<CollectedGraph> {
+fn collect_graph(
+    root: &Path,
+    root_dir: &Path,
+    items: Vec<Item>,
+    options: &mut HashMap<usize, ReferenceOptions>,
+) -> Result<CollectedGraph> {
     let root = root.canonicalize()?;
     let mut loaded = HashSet::from([root.clone()]);
     let mut source_roots = HashSet::from([root_dir.canonicalize()?]);
@@ -590,11 +608,27 @@ fn collect_graph(root: &Path, root_dir: &Path, items: Vec<Item>) -> Result<Colle
                         .with_context(|| {
                             format!("{at}: invalid CsxxLibReference '{}'", include.display())
                         })?;
-                let owner_id = next_owner;
-                next_owner += 1;
-                for (file, use_implicit) in unpacked {
+                let mut remap = HashMap::new();
+                for source in unpacked.sources {
+                    let owner_id = *remap.entry(source.owner).or_insert_with(|| {
+                        let id = next_owner;
+                        next_owner += 1;
+                        id
+                    });
+                    let config = ReferenceOptions {
+                        defines: source.defines,
+                        bundle: Some((unpacked.target.clone(), unpacked.memory_profile.clone())),
+                    };
+                    ensure!(
+                        options
+                            .get(&owner_id)
+                            .is_none_or(|existing| existing == &config),
+                        "{at}: conflicting defines within one library project"
+                    );
+                    options.insert(owner_id, config);
+                    let file = source.path;
                     extra_owners.insert(file.clone(), owner_id);
-                    if use_implicit {
+                    if source.implicit_usings {
                         extra_implicit.insert(file.clone());
                     }
                     extra_files.push(file);
@@ -620,6 +654,13 @@ fn collect_graph(root: &Path, root_dir: &Path, items: Vec<Item>) -> Result<Colle
         if source_roots.insert(path.parent().unwrap().to_owned()) {
             let owner_id = next_owner;
             next_owner += 1;
+            options.insert(
+                owner_id,
+                ReferenceOptions {
+                    defines: manifest.defines,
+                    bundle: None,
+                },
+            );
             for file in source_files(&path)? {
                 extra_owners.insert(file.clone(), owner_id);
                 if manifest.implicit_usings {

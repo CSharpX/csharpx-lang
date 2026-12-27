@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from gzip import GzipFile
 from hashlib import sha256
 import io
 from pathlib import Path
@@ -183,7 +184,10 @@ def build_sdist(output_dir: Path, ver: str | None = None) -> Path:
         f"{prefix}/csharpx/cli.py": sources["csharpx/cli.py"],
     }
 
-    with tarfile.open(sdist_path, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+    # tar entry timestamps alone do not fix the gzip header's creation time.
+    with sdist_path.open("wb") as raw, \
+            GzipFile(filename="", fileobj=raw, mode="wb", mtime=EPOCH_TAR_TIME) as stream, \
+            tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as tar:
         for name, payload in sorted(entries.items()):
             info = tarfile.TarInfo(name=name)
             info.size = len(payload)
@@ -196,6 +200,19 @@ def build_sdist(output_dir: Path, ver: str | None = None) -> Path:
             tar.addfile(info, io.BytesIO(payload))
 
     return sdist_path
+
+
+def check_wheel(tested: Path, generated: Path) -> None:
+    """Allow different DEFLATE encoders while binding every file and mode to the SDK."""
+    with ZipFile(tested) as src, ZipFile(generated) as ref:
+        if src.namelist() != ref.namelist() or src.comment:
+            raise ValueError(f"Unexpected wheel entries in {tested}")
+        for name in ref.namelist():
+            entry, expected = src.getinfo(name), ref.getinfo(name)
+            if (entry.extra or entry.comment or entry.file_size != expected.file_size
+                    or entry.external_attr != expected.external_attr or entry.create_system != expected.create_system
+                    or src.read(entry) != ref.read(expected)):
+                raise ValueError(f"Unexpected wheel payload {tested.name}/{name}")
 
 
 def generate(assets: Path, output_dir: Path) -> list[Path]:

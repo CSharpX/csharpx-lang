@@ -14,7 +14,6 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Thread
 from time import monotonic
 
-
 ROOT = Path(__file__).resolve().parents[1]
 EXE = ".exe" if os.name == "nt" else ""
 MIB = 1024 * 1024
@@ -81,7 +80,7 @@ def exercise(child, args, label):
     windows = 0
     recent = deque(maxlen=3)
     baseline = None
-    peak = growth = 0
+    peak = growth = samples = 0
     start = sample_at = monotonic()
     log_at = start + 30
     while monotonic() - start < args.seconds:
@@ -96,6 +95,7 @@ def exercise(child, args, label):
         now = monotonic()
         if now >= sample_at:
             rss = resident_bytes(child.pid)
+            samples += 1
             peak = max(peak, rss)
             if not 0 < rss <= args.max_rss_mib * MIB:
                 raise RuntimeError(f"RSS outside budget at window {windows}: {rss} bytes")
@@ -112,13 +112,14 @@ def exercise(child, args, label):
                   f"rss={rss / MIB:.2f} MiB", flush=True)
             log_at = now + 30
 
+    elapsed = monotonic() - start
     child.stdin.close()
     if child.wait(timeout=args.timeout) or replies.get(timeout=args.timeout) is not None:
         raise RuntimeError("Unexpected exit code or trailing output")
     if baseline is None:
         raise RuntimeError("Insufficient RSS samples. Increase --seconds")
-    return (f"elapsed={monotonic() - start:.1f}s windows={windows} rounds={4 * windows} "
-            f"peak_sample={peak / MIB:.2f} MiB growth={growth / MIB:.2f} MiB")
+    return dict(seconds=elapsed, windows=windows, rounds=4 * windows, samples=samples,
+                peak_bytes=peak, growth_bytes=growth, baseline_bytes=baseline)
 
 
 def run(binary, args, workers, stress):
@@ -151,10 +152,20 @@ def run(binary, args, workers, stress):
         stats = STATS.fullmatch(output)
         if not stats or not int(stats[1]) or not int(stats[2]):
             raise SystemExit(f"{label} missing GC activity or unexpected stderr: {output!r}")
-        print(f"Passed {label} {summary} main_collections={stats[1]}", flush=True)
+        summary.update(workers=workers, stress=bool(stress), main_collections=int(stats[1]),
+                       reclaimed_bytes=int(stats[2]), heap_peak_bytes=int(stats[3]),
+                       heap_final_bytes=int(stats[4]))
+        print(f"Passed {label} elapsed={summary['seconds']:.1f}s windows={summary['windows']} "
+              f"rounds={summary['rounds']} peak_sample={summary['peak_bytes'] / MIB:.2f} MiB "
+              f"growth={summary['growth_bytes'] / MIB:.2f} MiB main_collections={stats[1]}", flush=True)
+        return summary
 
 
 def main():
+    # Frozen StoreApi experiments copy this module for process measurements
+    # without the release tooling. Only the standalone runner writes reports.
+    from sdk_artifacts import digest, write_json
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/debug" / f"csxx{EXE}")
     parser.add_argument("--seconds", type=int, default=5, help="Duration per mode")
@@ -163,7 +174,10 @@ def main():
     parser.add_argument("--stress-workers", type=int, default=4)
     parser.add_argument("--max-rss-mib", type=int, default=256)
     parser.add_argument("--max-growth-mib", type=int, default=32)
+    parser.add_argument("--output", type=Path, help="Write progress and final results at a fresh path")
     args = parser.parse_args()
+    if args.output and args.output.exists():
+        parser.error("Use a new report path")
     if min(args.seconds, args.timeout, args.max_rss_mib, args.max_growth_mib) <= 0:
         parser.error("Duration, timeout and memory limits must be positive")
     if any(not 1 <= count <= 128 for count in (args.normal_workers, args.stress_workers)):
@@ -175,8 +189,17 @@ def main():
         subprocess.run([args.compiler.resolve(), "build", "Soak.csxx", "--release"],
                        cwd=root, timeout=120, check=True)
         binary = root / "bin/Release" / f"Soak{EXE}"
-        run(binary, args, args.normal_workers, 0)
-        run(binary, args, args.stress_workers, 1)
+        report = dict(schema=1, verified=False, compiler_sha256=digest(args.compiler),
+                      source_sha256=digest(root / "Soak.csxx"), binary_sha256=digest(binary),
+                      seconds=args.seconds, max_rss_mib=args.max_rss_mib,
+                      max_growth_mib=args.max_growth_mib, runs=[])
+        for workers, stress in ((args.normal_workers, 0), (args.stress_workers, 1)):
+            if args.output:
+                write_json(args.output, report)
+            report["runs"].append(run(binary, args, workers, stress))
+        report["verified"] = True
+        if args.output:
+            write_json(args.output, report)
 
 
 if __name__ == "__main__":

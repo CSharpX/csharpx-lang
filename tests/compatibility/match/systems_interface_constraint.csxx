@@ -1,0 +1,21 @@
+using System;
+
+public interface IMeter
+{
+    int Read();
+    static abstract int Shift(int value);
+}
+
+public readonly struct Distance : IMeter
+{
+    public readonly int Meters;
+    public Distance(int meters) { Meters = meters; }
+    public int Read() => Meters;
+    public static int Shift(int value) => value + 1;
+}
+
+public static class Program
+{
+    static int Measure<T>(T item) where T : struct, IMeter => T.Shift(item.Read());
+    public static void Main() => Console.WriteLine(Measure(new Distance(41)));
+}

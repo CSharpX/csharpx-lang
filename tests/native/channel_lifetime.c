@@ -1,8 +1,11 @@
 #define CSXX_TEST_TASKS 1
 #define CSXX_TASKS 1
 #define CSXX_QUEUE 1
+#define CSXX_NATIVE_TRANSFERS 1
 #define CSXX_CHANNELS 1
 #include "../../runtime/csxx.c"
+#include "../../runtime/native_mem.c"
+#include "../../runtime/transfer.c"
 #include "../../runtime/tasks.c"
 #include "../../runtime/groups.c"
 #include "../../runtime/queue.c"
@@ -269,9 +272,115 @@ static void grouped_publication(Frame *roots, int cancel_first) {
 
 // Explicit GC roots allow the test to retain exactly the reader, the token
 // or the completion promise. No other operation may keep native jobs alive.
+// Validate the handle table itself. Process exit and a clean managed heap
+// cannot show whether a canceled native transfer released the allocation.
+static int disposed(int kind, int64_t pair[2]) {
+    return kind == QUEUE_NATIVE_BUFFER ? csxx_native_buf_is_disposed(pair[0], pair[1])
+                                       : csxx_native_arena_is_disposed(pair[0], pair[1]);
+}
+
+static void owner_lifetime(Frame *roots, int kind, int mode) {
+    int64_t pair[2];
+    pair[0] = kind == QUEUE_NATIVE_BUFFER ? csxx_native_buf_alloc(32, 4, 1, &pair[1])
+                                          : csxx_native_arena_create(128, &pair[1]);
+    assert(!disposed(kind, pair));
+    roots->count = 2;
+    void *r = roots->roots[0] = csxx_queue_new(100);
+    void *w = roots->roots[1] = csxx_queue_new(101);
+    csxx_channel_init(r, mode >= 5 && mode <= 7 ? 1 : 0);
+    csxx_channel_bind(w, r);
+    Instance *box = csxx_object(sizeof pair, NULL, 0);
+    memcpy(box->data, pair, sizeof pair);
+    void *token = csxx_cancel_new(102);
+    Task *read = NULL;
+    if (mode == 0) csxx_cancel(token);
+    if (mode == 1) csxx_channel_complete(w);
+    if (mode >= 8) {
+        read = csxx_channel_async(r, CHANNEL_READ, 0, kind, NULL, 42, 43);
+        if (mode == 10) {
+            // The reader disappears while the operation is parked.
+            roots->roots[2] = box;
+            roots->roots[3] = token;
+            roots->count = 4;
+            csxx_gc_collect(roots);
+            read = NULL;
+        }
+    }
+    if (mode == 2) {
+        assert(!csxx_queue_push(w, (uintptr_t)box, kind));
+    } else {
+        assert(csxx_channel_async(w, CHANNEL_WRITE, (uintptr_t)box, kind, token, 42, 43));
+    }
+    assert(disposed(kind, pair));
+    memcpy(pair, box->data, sizeof pair);
+    if (mode == 3) csxx_cancel(token);
+    if (mode == 4) csxx_channel_complete(w);
+    if (mode == 6 || mode == 7)
+        read = csxx_channel_async(r, CHANNEL_READ, 0, kind, NULL, 42, 43);
+    int claimed = mode == 7 || mode == 9;
+    if (claimed) {
+        Instance *received = (Instance *)(uintptr_t)csxx_task_wait(read);
+        assert(!csxx_pending && received && received->object.kind == GC_NATIVE_TRANSFER);
+        assert(!memcmp(received->data, pair, sizeof pair));
+        assert(csxx_task_take_native(read) == (uintptr_t)received);
+        assert(received->object.kind == GC_NATIVE_CLAIMED);
+    }
+    if (mode <= 4 || mode == 10) assert(disposed(kind, pair));
+    else assert(!disposed(kind, pair));
+    csxx_gc_collect(NULL);
+    csxx_gc_collect(NULL);
+    assert(!channels && !bytes && !atomic_load(&live_jobs));
+    assert(disposed(kind, pair) == !claimed);
+    if (claimed) release_native_payload(kind, (const unsigned char *)pair);
+    assert(disposed(kind, pair));
+}
+
+static uint64_t send_back(const uint64_t *args) {
+    return csxx_worker_transfer(args[0], (int32_t)args[1], 1);
+}
+
+// Inspect the actual generations after worker admission and GC. An
+// unobserved result or rejected launch must not strand native storage.
+static void worker_lifetime(int kind, int mode) {
+    int64_t pair[2];
+    pair[0] = kind == QUEUE_NATIVE_BUFFER ? csxx_native_buf_alloc(32, 4, 1, &pair[1])
+                                          : csxx_native_arena_create(128, &pair[1]);
+    Instance *box = csxx_object(sizeof pair, NULL, 0);
+    memcpy(box->data, pair, sizeof pair);
+    uint64_t args[] = {csxx_worker_transfer((uintptr_t)box, kind, 0), (uint64_t)kind};
+    assert(disposed(kind, pair));
+    memcpy(pair, box->data, sizeof pair);
+    assert(!disposed(kind, pair));
+    lock_pool();
+    int saved = pool.max_jobs;
+    if (mode == 2) pool.max_jobs = 0;
+    unlock_pool();
+    Task *task = csxx_task_start_shared(send_back, 2, args, 0, 0, 1, 2);
+    if (mode == 2) {
+        lock_pool();
+        pool.max_jobs = saved;
+        unlock_pool();
+        assert(!task && disposed(kind, pair));
+    } else {
+        assert(task);
+        Instance *received = (Instance *)(uintptr_t)csxx_task_wait(task);
+        assert(received && !csxx_pending && disposed(kind, pair));
+        memcpy(pair, received->data, sizeof pair);
+        assert(!disposed(kind, pair));
+        if (mode == 1) assert(csxx_task_take_native(task) == (uintptr_t)received);
+    }
+    csxx_gc_collect(NULL);
+    assert(!bytes && !atomic_load(&live_jobs));
+    assert(disposed(kind, pair) == (mode != 1));
+    if (mode == 1) release_native_payload(kind, (const unsigned char *)pair);
+    assert(disposed(kind, pair));
+}
+
 int main(void) {
     Frame *roots = calloc(1, sizeof(Frame) + 5 * sizeof(void *));
     assert(roots);
+    for (int kind = QUEUE_NATIVE_BUFFER; kind <= QUEUE_NATIVE_ARENA; ++kind)
+        for (int mode = 0; mode <= 10; ++mode) owner_lifetime(roots, kind, mode);
     reuse_bounded_storage();
     string_result_pressure(roots);
     readiness_pressure(roots, CHANNEL_READABLE);
@@ -314,6 +423,8 @@ int main(void) {
         assert(!atomic_load(&live_jobs));
         assert(!atomic_load(&live_cancel_states));
     }
+    for (int kind = QUEUE_NATIVE_BUFFER; kind <= QUEUE_NATIVE_ARENA; ++kind)
+        for (int mode = 0; mode < 3; ++mode) worker_lifetime(kind, mode);
     free(roots);
     return 0;
 }

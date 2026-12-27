@@ -871,6 +871,11 @@ impl Checker<'_> {
             (crate::stdlib::TASK, "Intrinsic.CompletedTask") => {
                 Some((B::TaskCompleted, Type::Task(Box::new(Void)), vec![]))
             }
+            (crate::stdlib::TASK, "Intrinsic.Faulted") => Some((
+                B::TaskFaulted,
+                self.definition.method.ret.clone(),
+                vec![Type::Class(crate::stdlib::EXCEPTION.into())],
+            )),
             (crate::stdlib::TASK, "Intrinsic.Delay") if args.len() == 2 => {
                 Some((B::Delay, Void, vec![Int, Type::Class(TOKEN.into())]))
             }

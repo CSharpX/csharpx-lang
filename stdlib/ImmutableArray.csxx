@@ -2,24 +2,22 @@ namespace System.Collections.Immutable;
 
 public readonly struct ImmutableArray<T>
 {
-    public readonly T[] items;
+    private readonly T[] items;
 
+    // Retain the beta constructor signature. Even clone=false cannot grant
+    // exclusive ownership of an array that the caller can still mutate.
     public ImmutableArray(T[] backing, bool clone)
     {
         if (backing == null)
         {
             this.items = new T[0];
         }
-        else if (clone)
+        else
         {
             var copy = new T[backing.Length];
             for (int i = 0; i < backing.Length; i++)
                 copy[i] = backing[i];
             this.items = copy;
-        }
-        else
-        {
-            this.items = backing;
         }
     }
 

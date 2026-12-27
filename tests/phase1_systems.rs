@@ -7,6 +7,10 @@ fn csxx() -> &'static str {
 }
 
 fn run_source(source: &str, extra_flags: &[&str]) -> String {
+    run_with_env(source, extra_flags, &[])
+}
+
+fn run_with_env(source: &str, extra_flags: &[&str], vars: &[(&str, &str)]) -> String {
     let dir = tempdir().unwrap();
     let src = dir.path().join("app.csxx");
     fs::write(&src, source).unwrap();
@@ -22,7 +26,10 @@ fn run_source(source: &str, extra_flags: &[&str]) -> String {
         String::from_utf8_lossy(&build.stderr)
     );
     let bin = String::from_utf8_lossy(&build.stdout).trim().to_owned();
-    let run = Command::new(&bin).output().unwrap();
+    let run = Command::new(&bin)
+        .envs(vars.iter().copied())
+        .output()
+        .unwrap();
     assert!(
         run.status.success(),
         "run failed (code {:?}):\nstdout: {}\nstderr: {}",
@@ -683,4 +690,36 @@ public static class P
         "CSXX2035",
         "cannot dispose",
     );
+}
+
+#[test]
+fn result_payloads_survive_copies_and_gc_without_a_public_layout_contract() {
+    let source = r#"using System;
+class Program {
+    static Result<string, string> Make(int x)
+    {
+        if (x == 0) return Result.Ok<string, string>("ok:" + x);
+        return Result.Err<string, string>("error:" + x);
+    }
+    static string Render(Result<string, string> item) => item switch
+    {
+        { IsOk: true, Value: var v } => v,
+        { IsError: true, Error: var e } => e
+    };
+    static void Main() {
+        var ok = Make(0);
+        var err = Make(1);
+        var copy = err;
+        for (int i = 0; i < 500; i++) { err = Make(i); }
+        Console.WriteLine(Render(ok));
+        Console.WriteLine(Render(copy));
+        Console.WriteLine(err.Error);
+    }
+}"#;
+    for flags in [vec![], vec!["--release"]] {
+        assert_eq!(
+            run_with_env(source, &flags, &[("CSXX_GC_STRESS", "1")]),
+            "ok:0\nerror:1\nerror:499\n"
+        );
+    }
 }

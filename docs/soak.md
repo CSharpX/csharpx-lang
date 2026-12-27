@@ -11,11 +11,45 @@ restarts and descriptor budgets, see [backend stability](backend-stability.md).
 
 ## Run in CI
 
-Pushes and pull requests run ten seconds per mode on macOS, Linux and
-Windows. An unsuccessful check fails the native job and blocks the
+Pull requests run ten seconds per mode. Pushes to main use 120 seconds.
+Each job runs the native SDK ZIP on its matching host. The matrix covers
+Ubuntu 24.04 x64, Windows x64 and both
+[macOS runner architectures](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+An unsuccessful check fails the native job and blocks the
 release gate. For a longer trial, choose **Run workflow** in the CI
 workflow and select 120 or 1,800 seconds per mode. Inspect the worker
 counts, round counts, collection totals and RSS summaries in each host log.
+
+## Qualify a packaged SDK
+
+From the matching checkout, pass a single trusted SDK ZIP to
+[qualify_sdk.py](../tools/qualify_sdk.py). The full suite uses Clang,
+OpenSSL 3 and PostgreSQL server tools. Use a new report directory for
+every run. Set `PGBIN` when necessary. The command uses temporary install,
+cache and database directories and communicates over IPv4 loopback.
+
+```sh
+python3 -u -B tools/qualify_sdk.py target/candidate/csharpx-sdk-*.zip \
+  --out target/native --seconds 1800 --orders-seconds 8
+```
+
+The host check compares the archive name, executable header and compiler
+version. The report records the SDK and compiler digests, checkout, tool
+versions, commands and hashes of each completed check. A failed attempt
+keeps the reports already written. Preserve these alongside the job log.
+The driver can also run one suite with `--only tasks`, `--only http`,
+`--only backend` or `--only orders`. Use the same archive for each part.
+Separate resource tests from throughput measurements.
+
+The [HTTP fixture](../tests/native/large_http.csxx) compares the bytes in
+a 20 MiB chunked download, an 18 MiB plus 321 byte file, a 12 MiB plus
+19 byte binary echo and a 10 MiB plus 7 byte chunked upload in both GC
+modes. CapacityApi exercises 16 partial uploads that disconnect after
+HTTP 100 and checks admission, rejection, recovery and shutdown at
+1, 2, 4, 8 and 16 slots. StoreApi checks the SQLite WAL, recovery and SQL
+contents. The short OrdersApi run checks the harness. The separate
+[24-hour run](backend-stability.md#ordersapi-endurance) remains required
+on Ubuntu x64. A passing short run cannot qualify a longer duration.
 
 ## Run locally
 

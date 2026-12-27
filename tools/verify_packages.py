@@ -78,6 +78,10 @@ def verify_pypi(assets, output):
     for key in packages.TARGETS:
         whl = output / packages.wheel_name(key)
         require(whl.is_file(), f"Missing wheel {whl.name}")
+        if any(assets.glob("*.whl")):
+            staged = assets / whl.name
+            pypi.check_wheel(staged, whl)
+            whl = staged
         exe = "csxx.exe" if key == "windows" else "csxx"
         sdk_zip = assets / packages.sdk_name(key)
         with ZipFile(sdk_zip) as src:

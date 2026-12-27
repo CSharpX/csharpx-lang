@@ -6,6 +6,18 @@ public static class Task
 
     public static async Task<TResult> FromResult<TResult>(TResult result) => result;
 
+    public static Task FromException(System.Exception exception)
+    {
+        if (exception == null) throw new System.ArgumentNullException("exception");
+        return Intrinsic.Faulted(exception);
+    }
+
+    public static Task<TResult> FromException<TResult>(System.Exception exception)
+    {
+        if (exception == null) throw new System.ArgumentNullException("exception");
+        return Intrinsic.Faulted(exception);
+    }
+
     public static async Task Delay(int milliseconds)
     {
         Intrinsic.Delay(milliseconds);

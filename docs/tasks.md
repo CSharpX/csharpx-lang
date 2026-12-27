@@ -403,16 +403,57 @@ application throughput or the latency of network requests.
 For example, `static async Task Edit(int[] items)` fails type checking.
 Use `Task.Run(() => items[0] = 42)` to update a captured scalar array, `ImmutableArray<int>` for zero-copy read-only sharing, or `Task.RunScoped` for structured borrows.
 
-## Zero-allocation `ValueTask<T>`, async streams (`IAsyncEnumerable<T>`), and zero-copy worker transfer
+## ValueTask, async streams and worker transfer
 
-Starting in `0.37`, CSharpX adds zero-allocation synchronous-completion tasks, async streams, and structured zero-copy worker primitives:
+An `async ValueTask<T>` method can return a synchronous result inline.
+Creating the value does not require a separate task object. Work performed
+by the method, suspension, fault storage and `AsTask()` can allocate.
 
-- **`ValueTask` and `ValueTask<T>`**: Declare `async ValueTask` or `async ValueTask<T>` methods (or return `ValueTask.CompletedTask` / `new ValueTask<T>(result)` / `ValueTask.FromResult(result)`). When a call completes synchronously without suspending, the result travels inline as a stack value struct with **zero heap allocation**. For non-escaping `async` helper calls whose lifetime is bounded by the caller, the LLVM backend fuses coroutine frame storage directly into the caller frame.
+A throw in the method, including before its first suspension, returns a
+faulted value. The caller can run its next statement before `await` observes
+the error. This also applies to cancellation raised by the method. Exceptions
+in the caller's argument expressions still propagate immediately.
+`Task.FromException(ex)` and `Task.FromException<T>(ex)` create completed
+faulted tasks. A null exception raises `ArgumentNullException` at the call.
+
+### Native task results
+
+For a direct `NativeBuffer<T>` or `NativeArena` argument, launching a
+worker transfers a generation. This also applies to a worker capture and
+to `Task.FromResult`. End any outstanding borrows before submission. If
+admission fails the packet releases its native arguments. A worker that
+accepts a handle should use `using` and return a new generation with `Move()`.
+
+```csharp
+using System;
+using System.Buffers;
+using System.Threading.Tasks;
+
+using var source = NativeBuffer<int>.Allocate(1);
+source[0] = 42;
+var pending = Task.FromResult(source.Move());
+using var result = await pending;
+Console.WriteLine(result[0]);
+```
+
+`IsCompleted`, `Wait()` and `WhenAny` leave the result available.
+The first typed `await` or `.Result` takes it. Another retrieval raises
+`ObjectDisposedException` and leaves that handle intact. Collection of an
+unclaimed result releases the native allocation. Dispose the received handle
+explicitly. Ordinary task results remain repeatable.
+
+A copyable `ValueTask<T>` cannot store one of these native owners inline
+(`CSXX2024`). Return `Task<T>` instead. Await each native result separately
+instead of collecting owners in a typed `Task.WhenAll` array (`CSXX2035`).
+For a pipeline see [native channel ownership](channels.md#native-ownership).
+
+### Streams and worker inputs
+
 - **Async streams (`IAsyncEnumerable<T>` & `await foreach`)**: Combine `await` and `yield return` / `yield break` inside `async IAsyncEnumerable<T>` methods and consume items incrementally via `await foreach (var item in stream)` (see also synchronous `yield return` `IEnumerable<T>` iterators in the [language guide](language.md)).
 - **`ImmutableArray<T>`, `NativeArena.Move()`, and `Task.RunScoped`**:
-  - `System.Collections.Immutable.ImmutableArray<T>` wraps deeply immutable payloads that transfer across `Task.Run`, `async` parameters, and `Channel<ImmutableArray<T>>` without deep-cloning elements.
-  - `[MustDispose]` linear handles (`NativeBuffer<T>` and `NativeArena`) transfer exclusive ownership across workers in `O(1)` via `.Move()` (enforced at compile time via `CSXX2034` / `CSXX2035`).
-  - `await Task.RunScoped(...)` runs one or more worker lambdas within a joined lexical scope so workers can read parent `ReadOnlyMemory<T>` and `ImmutableArray<T>` slices directly with zero heap copying while guaranteeing every worker completes before the caller frame exits.
+  - `System.Collections.Immutable.ImmutableArray<T>` snapshots input arrays, including the legacy `clone = false` constructor. `ToArray()` returns a separate copy. This is a shallow snapshot. Use immutable elements for worker and channel transfer. The backing field is private.
+  - Move `NativeBuffer<T>` and `NativeArena` handles via `.Move()`. [Generation checks](memory.md#hybrid-native-buffers-nativearena-and-mustdispose-linear-raii) protect both types. `NativeArena` also has compile-time disposal checks. See [channel ownership](channels.md#native-ownership) for canceled and failed transfers.
+  - `Task.RunScoped(...)` runs one or more worker lambdas within a joined lexical scope so workers can read parent `ReadOnlyMemory<T>` and `ImmutableArray<T>` slices directly with zero heap copying while guaranteeing every worker completes before the caller frame exits.
 
 ## Cooperative cancellation
 

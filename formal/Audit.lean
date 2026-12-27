@@ -23,6 +23,7 @@ import RattleScalar
 import RattleWords
 import TaskHeap
 import TaskState
+import NativeTransfer
 import Program
 import Elf
 import X86.Proofs.Reachable
@@ -34,6 +35,10 @@ open Lean CSharpX
 -- including definitions and auxiliary lemmas introduced by tactics.
 run_cmd do
   let results := [
+    ``NativeTransfer.conserve_step, ``NativeTransfer.conserve,
+    ``NativeTransfer.at_most_once, ``NativeTransfer.claim_disarms_collector,
+    ``NativeTransfer.single_receiver,
+    ``NativeTransfer.delivered_keeps_ownership, ``NativeTransfer.cleanup_exact,
     ``X86.Lts.Reachable.trans, ``X86.Lts.Reachable.head, ``X86.Lts.Steps.snoc,
     ``X86.Lts.Steps.reaches, ``X86.Lts.Reachable.steps,
     ``PauseBudget.tune_exact, ``PauseBudget.tune_valid, ``PauseBudget.direction,

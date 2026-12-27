@@ -263,7 +263,9 @@ def home(preview, summary):
         version = f'<a class="version external" href="{preview.release_url}">CSharpX {TAG} · SDK {preview.release_tag}</a>'
     else:
         version = f'<span class="version">CSharpX {TAG} · Development</span>'
+    cases = json.loads(read(ROOT / "tests/compatibility/cases.json"))
     return template("index.html", version=version, source=preview.source, platforms=platforms,
+                    guide_count=len(guide_paths()), cases=sum(map(len, cases.values())),
                     install=install, quickstart=code(HELLO), greeting=h(OUTPUT), performance=summary)
 
 
@@ -284,6 +286,22 @@ def downloads(preview):
                   "Python source package": f"csharpx-{py_ver}.tar.gz",
                   "Unix installer": "install.sh", "PowerShell installer": "install.ps1",
                   "Checksum list": "SHA256SUMS"})
+    signature = ""
+    if {"SHA256SUMS", "SHA256SUMS.sig"} <= assets.keys():
+        names["Detached manifest signature"] = "SHA256SUMS.sig"
+        signature = (f'<p>Use an independently trusted publisher key to '
+                     f'{link(preview.source + "/docs/release-rehearsal.md#staging-and-authentication", "verify the signature")} '
+                     'on the checksum list before checking the archive.</p>')
+    managers = []
+    if preview.homebrew:
+        managers.append('<p><strong>Homebrew (macOS and Linux x64)</strong> <code>brew install csharpx/tap/csharpx</code></p>')
+    if any(packages.wheel_name(key, sdk_ver) in assets for key in packages.TARGETS):
+        managers.append('<p><strong>Python</strong> Install the matching platform wheel with '
+                        '<code>pip install &lt;wheel-url&gt;</code> or '
+                        '<code>uv tool install --from &lt;wheel-url&gt; csharpx</code>.</p>')
+    if f"csharpx-winget-{sdk_ver}.zip" in assets:
+        managers.append(f'<p><strong>WinGet (Windows x64)</strong> Extract <code>csharpx-winget-{h(sdk_ver)}.zip</code> and run '
+                        '<code>winget install --manifest .\\csharpx-manifest --dependency-source winget</code>.</p>')
     for label, name in names.items():
         if name in assets:
             item = assets[name]
@@ -300,12 +318,7 @@ def downloads(preview):
         Manual ZIP archives require Clang 15+, system headers, and a host linker. Extract the archive,
         add its <code>bin</code> folder to <code>PATH</code>, and continue with <a href="../start/">Get Started</a>.</p>
         <section class="cards">{"".join(cards)}</section>
-        <h2>Package managers</h2>
-        <p><strong>Homebrew (macOS &amp; Linux x64):</strong> <code>brew install csharpx/tap/csharpx</code></p>
-        <p><strong>Python <code>pip</code> / <code>uv</code>:</strong> Install the matching platform <code>.whl</code> above directly with
-        <code>pip install &lt;wheel-url&gt;</code> or <code>uv tool install --from &lt;wheel-url&gt; csharpx</code>.</p>
-        <p><strong>WinGet (Windows x64):</strong> Extract <code>csharpx-winget-{h(sdk_ver)}.zip</code> and run
-        <code>winget install --manifest .\\csharpx-manifest --dependency-source winget</code>.</p>
+        {"<h2>Package managers</h2>" if managers else ""}{"".join(managers)}
         <h2>Host requirements</h2>
         <p>macOS uses the Xcode Command Line Tools. On Ubuntu 24.04, install <code>clang build-essential</code>,
         along with <code>libcurl4-openssl-dev</code> for HTTP clients and <code>libsqlite3-dev</code> for SQLite.
@@ -313,9 +326,10 @@ def downloads(preview):
         or run the PowerShell installer with <code>-WithLLVM</code>.</p>
         <h2>Verify checksums</h2>
         <p>Check your downloaded archive against <code>SHA256SUMS</code> with <code>shasum -a 256</code> on macOS,
-        <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. Public beta builds do not carry a separate publisher code signature.</p>
+        <code>sha256sum</code> on Linux, or <code>Get-FileHash</code> on Windows. A checksum alone cannot identify the publisher.</p>
+        {signature}
         <p class="downloads">{link(REPO + "/blob/main/docs/install.md", "Offline setup and removal")}
-        {link("../contribute/", "Build 0.37 from source")}
+        {link("../contribute/", "Build from source")}
         {link("../releases/", "Upgrade and rollback")}</p>"""
 
 
@@ -366,11 +380,15 @@ def controls(label, options=None):
             f'{select}<output aria-live="polite"></output></div>')
 
 
-def guides(preview):
-    cards = []
+def guide_paths():
     paths = [p for p in sorted((ROOT / "docs").glob("*.md")) if p.name != "README.md"]
     paths.append(ROOT / "editors/vscode/README.md")
-    for path in paths:
+    return paths
+
+
+def guides(preview):
+    cards = []
+    for path in guide_paths():
         doc = read(path)
         title = re.search(r"^# (.+)$", doc, re.M)[1].strip(" `")
         topics = re.findall(r"^## (.+)$", doc, re.M)
@@ -443,11 +461,11 @@ def compatibility(preview):
         Applications compile directly to native machine code, freestanding WebAssembly, or bare-metal/UEFI images across 14 targets
         and cannot load CLR assemblies or NuGet packages. Positional record classes and structs support fields, delegating constructors,
         <code>with</code> copies, nested property patterns, typed equality, and cross-thread channel transfer. Value types support zero-boxing
-        <code>struct : IInterface</code> and <code>static abstract</code> monomorphization, <code>O(1)</code> fat-pointer vtables, stack sum types
+        <code>struct : IInterface</code> and <code>static abstract</code> monomorphization, class interface dispatch, stack sum types
         <code>Option&lt;T&gt;</code> and <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code> (<code>CSXX2036</code>), generalized
         <code>Span&lt;T&gt;</code> and user <code>ref struct</code> views with two-level <code>scoped</code> escape checks, <code>[InlineArray(N)]</code>,
         explicit <code>StructLayout</code>, <code>Volatile</code>, and hardware <code>Vector128&lt;T&gt;</code>/<code>Vector256&lt;T&gt;</code> SIMD.
-        Zero-allocation <code>ValueTask&lt;T&gt;</code>, <code>yield return</code> iterators, <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>),
+        Inline <code>ValueTask&lt;T&gt;</code> completion, <code>yield return</code> iterators, <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>),
         <code>ImmutableArray&lt;T&gt;</code>, <code>Task.RunScoped</code>, <code>&lt;SourceGenerator&gt;</code>, <code>[JsonSerializable]</code> <code>JsonSerializerContext</code>,
         C FFI 2.0, Native AOT Windows COM Interop, raw OS sockets/pipes/processes/mmap/Registry, and <code>kqueue</code>/<code>epoll</code> HTTP/HTTPS/SSE/WebSockets
         with up to 2 GiB (<code>int.MaxValue</code>) bodies, incoming chunked uploads, and zero-buffering <code>HttpResponseStream</code> / <code>SendFileAsync</code>
@@ -545,7 +563,7 @@ def examples(preview):
 
 def releases(preview):
     vsix_version = h(json.loads(read(ROOT / "editors/vscode/package.json"))["version"])
-    if not preview.published:
+    if not preview.published or preview.public_fallback:
         stage = "Development"
     elif "-beta." in preview.sdk_version:
         stage = "Public beta"
@@ -560,7 +578,18 @@ def releases(preview):
         <article>
             <div class="ver-col"><strong>{TAG}</strong><span>{stage}</span></div>
             <div>
-                <h2>Public beta 0.37: Rust-grade systems capabilities, &gt;8 MiB chunked HTTP streaming, bare-metal Kernel &amp; SIMD, zero-alloc async, and ThinLTO / fuzzing</h2>
+                <h2>0.38–0.42 compatibility and release checks</h2>
+                <p>Source bundles retain their build settings. Immutable arrays snapshot external inputs.
+                Synchronous async faults surface at await, and direct native task results have a single owner.</p>
+                <p>{link(preview.source + "/docs/stability.md", "Review migration steps")} before switching compilers.
+                The {link(preview.source + "/docs/release-rehearsal.md", "release rehearsal")} covers native runs,
+                installation, data recovery, publisher verification and independent first use.</p>
+            </div>
+        </article>
+        <article>
+            <div class="ver-col"><strong>0.37.0-beta.1</strong><span>Public beta</span></div>
+            <div>
+                <h2>Public beta 0.37: Rust-grade systems capabilities, &gt;8 MiB chunked HTTP streaming, bare-metal Kernel &amp; SIMD, inline async results, and ThinLTO / fuzzing</h2>
                 <p><strong>Production &gt;8 MiB HTTP payloads &amp; zero-buffering chunked streaming:</strong> Removed the fixed 8 MiB HTTP body limit across
                 {link(preview.source + "/docs/http-server.md", "HttpListener")} and {link(preview.source + "/docs/http-async.md", "HttpClient")}.
                 <code>MaxRequestBodyBytes</code>, <code>MaxResponseBodyBytes</code>, and <code>HttpClient.MaxResponseContentBufferSize</code> now scale up to
@@ -570,7 +599,7 @@ def releases(preview):
                 <code>ByteArrayContent</code>, <code>GetBytes[Async]</code>, <code>PostBytesAsync</code>, and <code>PutBytesAsync</code>.</p>
                 <p><strong>Zero-cost value traits, stack sum types, generalized spans &amp; linear RAII:</strong> <code>struct</code>, <code>readonly struct</code>, and
                 <code>record struct</code> types implement interfaces with zero boxing via generic monomorphization (<code>where T : struct, IInterface</code>),
-                C# 11 <code>static abstract</code> / <code>static virtual</code> members, and stack-backed <code>O(1)</code> fat-pointer vtables.
+                including C# 11 <code>static abstract</code> / <code>static virtual</code> members. Assigning a struct to an interface variable requires boxing and reports <code>CSXX2003</code>.
                 Added stack-allocated <code>Option&lt;T&gt;</code> and <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code> checking (<code>CSXX2036</code>),
                 generalized {link(preview.source + "/docs/byte-views.md", "Span<T> and ReadOnlySpan<T>")} over arbitrary structs, user-defined <code>ref struct</code> views
                 with Roslyn two-level <code>scoped</code> escape analysis, and compile-time <code>[MustDispose]</code> linear RAII tracking (<code>CSXX2034</code> / <code>CSXX2035</code>).</p>
@@ -582,13 +611,13 @@ def releases(preview):
                 Added <code>[StructLayout(LayoutKind.Explicit, Pack, Size)]</code> / <code>[FieldOffset]</code>, <code>[InlineArray(N)]</code>, <code>unsafe fixed</code>,
                 <code>System.Threading.Volatile</code>, and LLVM-lowered <code>Vector128&lt;T&gt;</code> / <code>Vector256&lt;T&gt;</code> SIMD intrinsics
                 (<code>Sse2</code>, <code>Avx2</code>, <code>AdvSimd</code> with <code>--cpu</code> / <code>&lt;TargetCpu&gt;</code>).</p>
-                <p><strong>Zero-alloc async, Source Generators, <code>.csxxlib</code> ThinLTO/PGO, <code>csxx fuzz</code>, LSP &amp; Z3 struct/span proofs:</strong>
+                <p><strong>Inline async results, Source Generators, <code>.csxxlib</code> ThinLTO/PGO, <code>csxx fuzz</code>, LSP &amp; Z3 struct/span proofs:</strong>
                 Added <code>ValueTask</code> / <code>ValueTask&lt;T&gt;</code>, caller-frame coroutine fusion, <code>yield return</code> iterators,
                 <code>IAsyncEnumerable&lt;T&gt;</code> (<code>await foreach</code>), <code>ImmutableArray&lt;T&gt;</code>, <code>NativeArena</code> with <code>O(1)</code> <code>Move()</code>,
                 <code>Task.RunScoped</code> ({link(preview.source + "/docs/tasks.md", "native tasks")}), deterministic <code>&lt;SourceGenerator&gt;</code> modules
                 (<code>.csxx</code> &amp; <code>wasm32-wasip1</code>), <code>[JsonSerializable]</code> <code>JsonSerializerContext</code> ({link(preview.source + "/docs/json.md", "JSON guide")}),
-                and pure <code>const</code> functions. Upgraded incremental HIR caching to survive declaration reordering and line shifts, added precompiled
-                <code>.csxxlib</code> LLVM bitcode bundles (<code>--emit-csxxlib</code> &amp; <code>&lt;CsxxLibReference&gt;</code>), <code>--lto=thin|full</code>,
+                and pure <code>const</code> functions. Upgraded incremental HIR caching to survive declaration reordering and line shifts, added preview
+                <code>.csxxlib</code> source and bitcode bundles (<code>--emit-csxxlib</code> &amp; <code>&lt;CsxxLibReference&gt;</code>), <code>--lto=thin|full</code>,
                 <code>--pgo-generate</code>/<code>--pgo-use</code>, <code>--sanitize=address|thread|undefined</code>, coverage-guided <code>csxx fuzz</code> (<code>[FuzzTarget]</code>),
                 LSP Semantic Tokens, Inlay Hints, and Quick-Fix Code Actions ({link(preview.source + "/editors/vscode/README.md", "editor guide")}), and extended
                 {link(preview.source + "/docs/proofs.md", "csxx prove")} to value <code>struct</code>s, struct <code>[Invariant]</code>, <code>Span&lt;T&gt;</code> bounds/slices, and <code>--bare-metal</code>.</p>

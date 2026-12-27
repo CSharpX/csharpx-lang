@@ -134,12 +134,17 @@ public interface IAsyncEnumerator<T> : System.IAsyncDisposable
 
 namespace System.Collections.Immutable
 {
+    public static class ImmutableArray
+    {
+        public static ImmutableArray<T> Create<T>(params T[] items);
+        public static ImmutableArray<T> CreateFromSpan<T>(System.ReadOnlySpan<T> items) where T : struct;
+        public static ImmutableArray<T> ToImmutableArray<T>(System.Collections.Generic.List<T> items);
+    }
+
     public readonly struct ImmutableArray<T>
     {
+        public ImmutableArray(T[] backing, bool clone);
         public static ImmutableArray<T> Empty { get; }
-        public static ImmutableArray<TItem> Create<TItem>();
-        public static ImmutableArray<TItem> Create<TItem>(params TItem[] items);
-        public static ImmutableArray<TItem> Create<TItem>(System.ReadOnlySpan<TItem> items);
         public int Length { get; }
         public bool IsEmpty { get; }
         public bool IsDefault { get; }
@@ -147,15 +152,7 @@ namespace System.Collections.Immutable
         public T this[int index] { get; }
         public System.ReadOnlySpan<T> AsSpan();
         public System.ReadOnlySpan<T> AsSpan(int start, int length);
-        public ImmutableArray<T> Slice(int start, int length);
-        public ImmutableArray<T> Add(T item);
-        public ImmutableArray<T> AddRange(ImmutableArray<T> items);
-        public ImmutableArray<T> Insert(int index, T item);
-        public ImmutableArray<T> RemoveAt(int index);
-        public ImmutableArray<T> SetItem(int index, T item);
-        public ImmutableArray<T> Clear();
-        public bool Contains(T item);
-        public int IndexOf(T item);
+        public T GetItem(int index);
         public T[] ToArray();
     }
 }

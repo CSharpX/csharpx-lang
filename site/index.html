@@ -2,7 +2,7 @@
             <div class="wrap hero-center">
                 <p class="hero-version">$version</p>
                 <h1 id="title">Familiar C#.<br><span>Native machine code.</span></h1>
-                <p class="hero-lead">CSharpX compiles an expanded C# 14/15 subset straight through LLVM IR to standalone native executables, WebAssembly, and zero-<code>libc</code> bare-metal images — with Managed, Hybrid, Freestanding (<code>--no-gc</code>), and Kernel (<code>--bare-metal</code>) profiles, zero-boxing <code>struct : IInterface</code> &amp; <code>Option</code>/<code>Result</code>, generalized <code>Span&lt;T&gt;</code>/<code>ref struct</code> &amp; hardware SIMD, &gt;8 MiB chunked HTTP streaming, ThinLTO &amp; <code>csxx fuzz</code>, and Z3 &amp; Lean 4 proofs.</p>
+                <p class="hero-lead">CSharpX compiles an expanded C# 14/15 subset straight through LLVM IR to standalone native executables, WebAssembly, and zero-<code>libc</code> bare-metal images — with Managed, Hybrid, Freestanding (<code>--no-gc</code>), and Kernel (<code>--bare-metal</code>) profiles, constrained generic calls on <code>struct : IInterface</code> &amp; <code>Option</code>/<code>Result</code>, generalized <code>Span&lt;T&gt;</code>/<code>ref struct</code> &amp; hardware SIMD, &gt;8 MiB chunked HTTP streaming, ThinLTO &amp; <code>csxx fuzz</code>, and Z3 &amp; Lean 4 proofs.</p>
                 <div class="actions">
                     <a href="download/" class="cta">Download SDK</a>
                     <a href="start/" class="chevron-link">Get started <span aria-hidden="true">›</span></a>
@@ -120,7 +120,7 @@ Console.WriteLine(total);</code></pre>
                     <a href="download/">All downloads and checksums <span aria-hidden="true">›</span></a>
                     <a href="start/">First-run guide <span aria-hidden="true">›</span></a>
                     <a href="examples/">Browse 21 runnable projects <span aria-hidden="true">›</span></a>
-                    <a href="contribute/">Build 0.37 from source <span aria-hidden="true">›</span></a>
+                    <a href="contribute/">Build from source <span aria-hidden="true">›</span></a>
                 </div>
             </div>
         </section>
@@ -148,13 +148,13 @@ Console.WriteLine(total);</code></pre>
 
                 <article class="tile-gray">
                     <h3>4 profiles: Managed, Hybrid, <code>--no-gc</code> &amp; <code>--bare-metal</code></h3>
-                    <p>Choose per-thread nonmoving GC heaps with zero stop-the-world pauses, <code>Hybrid</code> <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeArena</code> with <code>[MustDispose]</code> linear RAII and <code>O(1)</code> <code>Move()</code>, <code>Freestanding (--no-gc)</code>, or zero-<code>libc</code> <code>Kernel (--bare-metal)</code>.</p>
+                    <p>Choose per-thread nonmoving GC heaps without a cross-thread pause, <code>Hybrid</code> <code>NativeBuffer&lt;T&gt;</code> &amp; <code>NativeArena</code> with <code>[MustDispose]</code> linear RAII and <code>O(1)</code> <code>Move()</code>, <code>Freestanding (--no-gc)</code>, or zero-<code>libc</code> <code>Kernel (--bare-metal)</code>.</p>
                     <a class="chevron-link" href="$source/docs/memory.md">Memory profiles <span aria-hidden="true">›</span></a>
                 </article>
 
                 <article class="tile-gray">
-                    <h3>Zero-cost value traits, <code>Option</code>/<code>Result</code> &amp; async streams</h3>
-                    <p>Zero-boxing <code>struct : IInterface</code> &amp; <code>static abstract</code> monomorphization, <code>O(1)</code> fat-pointer vtables, stack <code>Option&lt;T&gt;</code> &amp; <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code>, <code>ValueTask&lt;T&gt;</code>, <code>yield</code> &amp; <code>IAsyncEnumerable&lt;T&gt;</code>, <code>&lt;SourceGenerator&gt;</code>, and <code>JsonSerializerContext</code>.</p>
+                    <h3>Struct interfaces, <code>Option</code>/<code>Result</code> &amp; async streams</h3>
+                    <p>Constrained struct calls without boxing, <code>static abstract</code> generic dispatch, stack <code>Option&lt;T&gt;</code> &amp; <code>Result&lt;T, TError&gt;</code> with exhaustive <code>switch</code>, <code>ValueTask&lt;T&gt;</code>, <code>yield</code> &amp; <code>IAsyncEnumerable&lt;T&gt;</code>, <code>&lt;SourceGenerator&gt;</code>, and <code>JsonSerializerContext</code>.</p>
                     <a class="chevron-link" href="$source/docs/language.md">Language guide <span aria-hidden="true">›</span></a>
                 </article>
 
@@ -196,13 +196,13 @@ Console.WriteLine(total);</code></pre>
             <div>
                 <h2 id="learn">Documentation.</h2>
                 <p class="section-sub">CSharpX is a public beta native toolchain. Projects compile from source and cannot load CLR assemblies or NuGet binaries.</p>
-                <p>Review the <a href="compatibility/">337-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
+                <p>Review the <a href="compatibility/">$cases-case Roslyn comparison suite</a> for exact syntax and library boundaries.</p>
             </div>
             <div class="guides">
-                <a href="docs/"><span>Browse all 54 guides and CLI commands</span><span aria-hidden="true">›</span></a>
+                <a href="docs/"><span>Browse all $guide_count guides and CLI commands</span><span aria-hidden="true">›</span></a>
                 <a class="external" href="$source/docs/language.md"><span>CSharpX language guide</span></a>
                 <a class="external" href="$source/docs/proofs.md"><span>Proving contracts with Z3 and Lean 4</span></a>
                 <a class="external" href="$source/editors/vscode/README.md"><span>VS Code extension and LSP server</span></a>
-                <a href="releases/"><span>0.37 public beta and release history</span><span aria-hidden="true">›</span></a>
+                <a href="releases/"><span>Development status and release history</span><span aria-hidden="true">›</span></a>
             </div>
         </section>

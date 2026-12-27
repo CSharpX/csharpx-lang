@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-__version__ = "0.42.0b1"
-SDK_VERSION = "0.42.0-beta.1"
+__version__ = "1.0.0rc3"
+SDK_VERSION = "1.0.0-rc.3"
 REPOSITORY = "https://github.com/CSharpX/csharpx-lang"
 
 

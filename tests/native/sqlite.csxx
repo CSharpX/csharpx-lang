@@ -1,5 +1,6 @@
 using System;
 using System.Data.Sqlite;
+using System.Diagnostics;
 using System.Threading.Tasks;
 
 // Keep one connection open throughout the WAL lifetime. No live
@@ -7,20 +8,28 @@ using System.Threading.Tasks;
 string path = "parallel ★.db";
 using var owner = new SqliteConnection(path);
 owner.Open();
+if (owner.BusyTimeoutMilliseconds != 5000 || owner.ExecuteScalar("PRAGMA busy_timeout") != "5000") return 12;
 if (owner.ExecuteScalar("PRAGMA journal_mode=WAL") != "wal") return 1;
 owner.Execute("CREATE TABLE notes(id INTEGER PRIMARY KEY, label TEXT UNIQUE)");
 owner.Execute("CREATE TABLE audit(note INTEGER NOT NULL REFERENCES notes(id))");
 
-// A second writer with no retry budget reports SQLITE_BUSY. Closing the
-// competitor and rolling back must release the lock for the next batch.
+// Force contention independent of worker scheduling. A busy attempt can
+// yield, but the last attempt must still expose the original SQLite error.
 using (var other = new SqliteConnection(path))
 {
     other.BusyTimeoutMilliseconds = 0;
     other.Open();
+    if (other.ExecuteScalar("PRAGMA busy_timeout") != "0") return 17;
     owner.Execute("BEGIN IMMEDIATE");
-    try { other.Execute("BEGIN IMMEDIATE"); return 9; }
+    if (Writer.TryBegin(other, true)) return 13;
+    try { Writer.TryBegin(other, false); return 9; }
     catch (SqliteException error) { if (error.SqliteErrorCode != 5) return 10; }
     owner.Execute("ROLLBACK");
+    if (!Writer.TryBegin(other, true)) return 14;
+    // A nested BEGIN is a SQL error, even with time left to retry.
+    try { Writer.TryBegin(other, true); return 15; }
+    catch (SqliteException error) { if (error.SqliteErrorCode != 1) return 16; }
+    other.Execute("ROLLBACK");
 }
 
 var tasks = new Task<long>[32];
@@ -53,12 +62,31 @@ return 0;
 
 static class Writer
 {
+    public static bool TryBegin(SqliteConnection db, bool canRetry)
+    {
+        try { db.Execute("BEGIN IMMEDIATE"); return true; }
+        catch (SqliteException error)
+        {
+            if (!canRetry || error.SqliteErrorCode != 5) throw;
+            return false;
+        }
+    }
+
     public static async Task<long> Save(string path, string label)
     {
         using var db = new SqliteConnection(path);
+        db.BusyTimeoutMilliseconds = 0;
         db.Open();
         await Task.Delay(1);
-        db.Execute("BEGIN IMMEDIATE");
+        // Leave the worker available to the lock holder. Only a failed
+        // BEGIN may be retried. Never suspend or replay writes after it.
+        long start = Stopwatch.GetTimestamp();
+        int delay = 1;
+        while (!TryBegin(db, Stopwatch.GetTimestamp() - start < 5 * Stopwatch.Frequency))
+        {
+            await Task.Delay(delay);
+            if (delay < 16) delay *= 2;
+        }
         db.Execute("INSERT INTO notes(label) VALUES (?)", new string[] { label });
         long id = db.LastInsertRowId;
         db.Execute("INSERT INTO audit(note) VALUES (?)", new string[] { $"{id}" });

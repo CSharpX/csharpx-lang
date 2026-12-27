@@ -27,9 +27,13 @@ fn run(binary: &Path, dir: &Path, workers: &str, args: &[&str], expected: &str) 
         .unwrap();
     assert!(
         result.status.success() && result.stderr.is_empty(),
-        "{binary:?}: {result:?}"
+        "{binary:?} CSXX_WORKERS={workers} CSXX_GC_STRESS=1: {result:?}"
     );
-    assert_eq!(result.stdout, expected.as_bytes());
+    assert_eq!(
+        result.stdout,
+        expected.as_bytes(),
+        "{binary:?} CSXX_WORKERS={workers} CSXX_GC_STRESS=1"
+    );
 }
 
 #[test]

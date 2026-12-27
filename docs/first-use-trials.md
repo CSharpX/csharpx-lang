@@ -12,7 +12,8 @@ development builds.
 Generate an empty private worksheet in a checkout with
 `python3 -B tools/first_use.py target/private/first-use.json`. Fill in the
 published site commit, VSIX digest and the SHA-256 of each participant's
-SDK archive. Use the full host triple in its filename. Record seconds as
+SDK archive. The site revision must match the release checkout. Use
+the full host triple in its filename. Record seconds as
 numbers, booleans as `true` or `false` and missing times as `null`. Set
 `independent` only for a genuine first encounter. The four follow-up keys
 correspond to the tasks below in order. Use `passed`, `failed` or `skipped`

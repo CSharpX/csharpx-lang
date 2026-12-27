@@ -32,9 +32,9 @@ def check_bundle(folder):
     series = ".".join(version.split(".")[:2])
     names = [f"{slug}-{series}-final.json" for slug, _, _ in metrics.REPORTS]
 
-    def bundle(sdk=version, files=names):
+    def bundle(sdk=version, files=names, **metadata):
         with ZipFile(archive, "w") as output:
-            output.writestr("source.json", json.dumps(dict(commit=commit, version=sdk)))
+            output.writestr("source.json", json.dumps(dict(commit=commit, version=sdk, **metadata)))
             for name in files:
                 output.writestr(name, "{}")
         return sha256(archive.read_bytes()).hexdigest()
@@ -52,7 +52,11 @@ def check_bundle(folder):
     reject("commit", digest, "b" * 40)
     reject("version", bundle("0.0.0-stale"))
     reject(names[-1], bundle(files=names[:-1]))
-    extract_reports(archive, reports, bundle(), commit, version)
+    checksums = {name: sha256(b"{}").hexdigest() for name in names}
+    reject("report hashes", bundle(reports_sha256={}))
+    reject("report hashes", bundle(reports_sha256={**checksums, names[0]: "0" * 64}))
+    extract_reports(archive, folder / "legacy", bundle(), commit, version)
+    extract_reports(archive, reports, bundle(reports_sha256=checksums), commit, version)
     assert {f.name for f in reports.iterdir()} == {"source.json", *names}
 
 

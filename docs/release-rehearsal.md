@@ -1,7 +1,7 @@
-# Rehearsing a beta release
+# Rehearsing a release
 
-The development build is `0.42.0-beta.1`. The [pinned comparison
-release](../tests/sdk/baseline.json) is `0.37.0-beta.1`. A build, a passing
+Use the candidate version from the checkout and the [pinned comparison
+release](../tests/sdk/baseline.json). A build, a passing
 CI job and a public release have different evidence. These tools do not
 publish anything. Leave the public download links and installer pins on
 the last published release until the new downloads have been verified.
@@ -19,7 +19,8 @@ cargo build --locked
 python3 -B tools/test_release.py
 python3 -B tools/package_sdk.py --build target/candidate
 python3 -B editors/vscode/build_vsix.py
-cp target/sdk/csharpx-0.42.0.vsix target/candidate/
+version=$(target/release/csxx --version | cut -d ' ' -f2)
+cp "target/sdk/csharpx-${version%%-*}.vsix" target/candidate/
 python3 -B tools/verify_sdk.py target/candidate/csharpx-sdk-*.zip
 python3 -B tools/fetch_baseline.py target/baseline --installation
 python3 -B tools/verify_upgrade.py target/baseline/csharpx-sdk-*.zip target/candidate/csharpx-sdk-*.zip \
@@ -92,12 +93,92 @@ Short runs and results from other hosts can exercise the harness. Only the
 full Linux trial counts toward the endurance requirement. Check the SQL
 audit, restart and resource data before accepting any result.
 
+## Check the CI downloads
+
+Use the CI workflow on `main` with 1,800 seconds per GC mode. For an
+additional hour of Linux OrdersApi traffic, set `linux_orders_seconds`
+to `3600`. The other three hosts each run eight waves. Keep the full
+24-hour Linux trial on a dedicated host. Several short runs cannot
+show that one process survives for a day.
+
+To review a finished run, use an authenticated GitHub CLI and a clean
+checkout of its exact commit. Set `CI_RUN` to the numeric run ID and
+start with an unused output directory under the ignored `target` tree.
+
+```sh
+python3 -B tools/verify_ci.py --run "$CI_RUN" --seconds 1800 --linux-orders 3600 \
+  --out "target/review-$CI_RUN"
+```
+
+For a push run use `--seconds 120` and omit `--linux-orders`.
+The [review tool](../tools/verify_ci.py) checks the source revision, run
+and workflow, verifies each downloaded archive against GitHub's size
+and digest, and checks the four packaged SDKs and their bundle fixtures.
+It verifies the linked proof files and recalculates the CI decision
+from the raw measurements. It never executes the downloaded programs.
+Keep `review.json` with the extracted directories. The `preview-release`
+folder contains the staged downloads. GitHub's artifact digests identify
+the CI output. A publisher signature is still required.
+
+Use the same reviewed CI directory to [measure the five website
+workloads](../site/README.md#performance-inputs) on Apple Silicon.
+The measurements ZIP accompanies the release separately. Keep its
+digest with the CI review and examine the reports before publication.
+
+## Rehearse the RC
+
+Start a separate branch at the exact beta commit tested on `main`. Use
+`ci/rehearse-1.0.0-rc.N` with the intended candidate number. The following
+example prepares the first rehearsal. Leave the public version pins alone.
+
+```sh
+git switch -c ci/rehearse-1.0.0-rc.1
+python3 -B tools/rc_metadata.py --prepare 1.0.0-rc.1
+git diff --check
+git diff
+```
+
+Review and commit the five version files together. Run
+`python3 -B tools/rc_metadata.py` to check the single parent and all
+changed bytes and modes. The tool rejects any other changes. If code
+needs fixing, test a corrected beta first and use a fresh rehearsal branch.
+
+Run [CI](../.github/workflows/ci.yml) manually on the pushed rehearsal
+branch with `soak_seconds=1800` and `linux_orders_seconds=3600`. Like the
+beta, this tests against the actual public SDK. After success, run
+[RC upgrade rehearsal](../.github/workflows/rc-rehearsal.yml) on the
+same branch with `beta_run` and `rc_run` set to the two CI run IDs.
+This separate comparison exercises the beta-to-RC upgrade. It requires
+at least the push workload on the parent and the long run on the RC.
+The four jobs verify the downloaded archives before executing the
+installers, SDKs and wheels, then record CLI, lock, cache, editor, source
+bundle and database rollback results in `transition-*` artifacts.
+
+On a trusted desktop, use the complete beta review directory from the
+parent checkout as `BETA_REVIEW`. Check out the RC commit with its
+parent and repeat the native comparison with VS Code installed.
+
+```sh
+python3 -B tools/verify_ci.py --rehearsal --run "$RC_RUN" --seconds 1800 --linux-orders 3600 \
+  --out target/rc-review
+python3 -B tools/replay_rc.py "$BETA_REVIEW" target/rc-review --out target/transition --code code
+```
+
+Keep both reviews and the four host reports. The test uses the same
+reference projects on each host. It does not replace independent projects,
+signing, the 24-hour trial, publication or the candidate observation period.
+
 ## Staging and authentication
 
 Collect the four tested SDK ZIPs and four tested wheels, the common VSIX
 and the matching `CSharpX.Routing` package in `target/downloads`. CI produces
-this set. To build the routing package locally use
-`target/release/csxx pack examples/CSharpX.Routing --version 0.42.0-beta.1 --output target/downloads`.
+this set. To build the routing package locally, use the version from the
+release compiler that produced the candidate SDK.
+
+```sh
+version=$(target/release/csxx --version | cut -d ' ' -f2)
+target/release/csxx pack examples/CSharpX.Routing --version "$version" --output target/downloads
+```
 
 ```sh
 python3 -B tools/prepare_release.py target/downloads target/release-assets
@@ -155,10 +236,13 @@ The [checker](../tools/check_release.py) binds reports to SDK and editor bytes,
 checks the runner and driver digests, recomputes budgets from the measurements
 and records missing evidence. The private participant notes stay out of the
 summary. Keep the source revision, build logs and reports with each release.
+Each native run must start and finish on that clean revision. A source
+archive nested inside a different repository cannot inherit its revision.
 
-CI uses `--ci-seconds 10`, `120` or `1800` to require the selected native
-workload on all four hosts, eight or more order waves per host, and all
-host installation and upgrade checks. This option changes only the CI exit
-criterion. A green CI result can still have `qualified: false`. The
+CI uses `--ci-seconds 10`, `120` or `1800` to require one clean revision,
+the selected native workload on all four hosts, eight or more order waves
+per host, and all host installation and upgrade checks. `--ci-linux-orders 3600` raises the
+minimum to 3,600 waves for that Linux job. These options change only the
+CI exit criterion. A green CI result can still have `qualified: false`. The
 [roadmap](roadmap.md#release-decision) also requires release-owner review,
 resolution of blocking issues and the later 1.0 candidate observation period.

@@ -11,6 +11,11 @@ on:
         type: choice
         options: ['10', '120', '1800']
         default: '10'
+      linux_orders_seconds:
+        description: Seconds of continuous Linux OrdersApi load, including restart and SQL audit
+        type: choice
+        options: ['8', '3600']
+        default: '8'
 
 permissions:
   contents: read
@@ -26,7 +31,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || 75 }}
+    # Intel Macs now run both native GC modes and the full upgrade path.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 270 || (matrix.os == 'macos-26-intel' && 105 || 75) }}
     defaults:
       run:
         shell: bash
@@ -34,6 +40,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Check release evidence and archive handling on this host
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -B tools/test_release.py
       - name: Set up stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
@@ -97,43 +108,9 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" tools/package_sdk.py --build
           "$python" tools/verify_sdk.py target/sdk/csharpx-sdk-*.zip
-      - name: Cache compiled loopback PostgreSQL 17 on Intel macOS
-        if: runner.os == 'macOS' && runner.arch == 'X64'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/csxx-pg-17.12
-          key: csxx-pg-17.12-macos-x64
       - name: Provide PostgreSQL tools and OpenSSL 3 on macOS
         if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: |
-          if ! test -f "$(brew --prefix openssl@3)/lib/libssl.3.dylib"; then
-            brew install openssl@3
-          fi
-          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          pg="$(brew --prefix postgresql@17)"
-          if [[ ! -x "$pg/bin/initdb" && "$RUNNER_ARCH" == X64 ]]; then
-            # Avoid a source build of the entire Homebrew dependency tree
-            # on Intel runners without bottles. This is a loopback test server.
-            pg="$HOME/.cache/csxx-pg-17.12"
-            if [[ ! -x "$pg/bin/initdb" ]]; then
-              rm -rf "$pg"
-              cd "$RUNNER_TEMP"
-              curl -fsSL --retry 3 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o pg.tar.bz2
-              echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  pg.tar.bz2" | shasum -a 256 -c -
-              tar -xjf pg.tar.bz2
-              cd postgresql-17.12
-              ./configure --quiet --prefix="$pg" --without-icu --without-readline --without-zlib --without-llvm
-              jobs=$(( $(sysctl -n hw.ncpu) > 2 ? $(sysctl -n hw.ncpu) - 1 : 1 ))
-              make -s -j "$jobs"
-              make -s install
-            fi
-          elif [[ ! -x "$pg/bin/initdb" ]]; then
-            brew install postgresql@17
-          fi
-          echo "PGBIN=$pg/bin" >> "$GITHUB_ENV"
+        uses: ./.github/actions/macos-postgres
       - name: Verify native PostgreSQL transactions, authenticated HTTPS and order recovery
         run: |
           python=python3
@@ -150,11 +127,12 @@ jobs:
       - name: Verify the native SDK under load, including HTTP, task GC, SQLite and PostgreSQL
         env:
           SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+          ORDERS_SECONDS: ${{ runner.os == 'Linux' && inputs.linux_orders_seconds || '8' }}
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
           "$python" -u -B tools/qualify_sdk.py target/sdk/csharpx-sdk-*.zip --out target/native \
-            --seconds "$SOAK_SECONDS" --orders-seconds 8
+            --seconds "$SOAK_SECONDS" --orders-seconds "$ORDERS_SECONDS"
       - uses: actions/upload-artifact@v7
         if: always() && hashFiles('target/native/**/*.json') != ''
         with:
@@ -165,7 +143,6 @@ jobs:
         run: |
           python=python3
           if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          "$python" -B tools/test_release.py
           "$python" -B tools/fetch_baseline.py target/baseline --installation
           "$python" -B editors/vscode/build_vsix.py
           "$python" -B tools/verify_upgrade.py target/baseline/csharpx-sdk-*.zip target/sdk/csharpx-sdk-*.zip \
@@ -550,11 +527,13 @@ jobs:
       - name: Check host binaries, stage direct downloads and validate package metadata
         env:
           SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+          LINUX_ORDERS_SECONDS: ${{ inputs.linux_orders_seconds || '8' }}
         run: |
           python3 tools/prepare_release.py target/downloads target/release-assets
           python3 tools/verify_packages.py --assets target/release-assets
           (cd target/release-assets && sha256sum -c SHA256SUMS)
           python3 -B tools/check_release.py target/release-assets --ci-seconds "$SOAK_SECONDS" \
+            --ci-linux-orders "$LINUX_ORDERS_SECONDS" \
             --native target/qualification/native-* --upgrade target/qualification/upgrade-*/upgrade.json \
             --install target/qualification/upgrade-*/install.json --output target/beta-evidence.json
       - uses: actions/upload-artifact@v7

@@ -1,9 +1,10 @@
 # 0.42 development build qualification
 
 **Local build of `0.42.0-beta.1`, 27 December 2026. Public release pending.**
-The checkout started at `0f0f0208f775fb52c260645142fc0b9f864b00dd`
-and includes uncommitted changes. That commit alone does not reproduce
-these results. The public comparison build is the
+The original local run used changes on top of `0f0f020`, subsequently
+committed as [254469b](https://github.com/CSharpX/csharpx-lang/commit/254469bc18c7e96b4722fb0e1a1c2a518b59b16d).
+Keep its measurements separate from the [native CI run](https://github.com/CSharpX/csharpx-lang/actions/runs/52081812192)
+and from any subsequent rebuilds. The public comparison build is the
 [pinned 0.37 beta](../tests/sdk/baseline.json). Its downloads and checksums
 are separate from this development build.
 
@@ -193,7 +194,27 @@ timer paths.
 These are supplemental observations. They do not count as native Intel Mac,
 Ubuntu 24.04 x64 or Windows MSVC evidence.
 
-## Promotion requirements
+### First native CI attempt at 254469b
+
+The [Windows job](https://github.com/CSharpX/csharpx-lang/actions/runs/52081812192/job/161040140720)
+passed both 120-second modes for tasks and StoreApi, HTTP recovery
+and eight OrdersApi waves. It failed before the upgrade test. The ZIP
+fixture used a backslash, which Python normalized on Windows when writing
+the archive. The [correction](https://github.com/CSharpX/csharpx-lang/commit/fec233c35b2099e8e0491174c03dbaea253c3624)
+preserves the exact test bytes and checks the stored names before any
+extraction. This failed attempt cannot qualify a release. Recheck all
+platforms on the same corrected revision.
+
+The separate [hosted Windows comparison](https://github.com/CSharpX/csharpx-lang/actions/runs/52082324270)
+completed all six captures and four WAL traces at the original revision.
+The eight-client write p99.9 rose 108.7% between identical control
+builds. The candidate comparisons exceeded the 10% budget for GET p99.9
+in one pair (+62.9%) and write p99.9 in the other (+83.6%). Each WAL
+trace covered 30,000 writes. The measurements do not establish a stable
+latency benefit. Retain the default writer and repeat the
+[physical-volume checks](latency.md) before changing the policy.
+
+## Original local release decision
 
 The [release checker](../tools/check_release.py) returned **6 passed,
 19 missing, 0 invalid reports**. The local SDK passed tasks, HTTP, StoreApi,
@@ -205,7 +226,7 @@ public downloads and first-use trials.
 The final decision also checks source provenance separately from the 25
 workload and distribution requirements. Every native report must identify
 the same clean Git revision as the checkout running the checker. This
-development tree and its native runs contain local changes, so the report
+development tree had local changes at measurement time, so the report
 records `source.verified: false`. A source archive without Git metadata can
 rehearse the tests but cannot establish the release revision.
 

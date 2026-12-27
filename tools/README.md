@@ -8,6 +8,9 @@ Automation scripts for SDK packaging, release staging, formal proof checking, ru
 - `package_managers.py` — Validate installer pins and generate Homebrew formula (`csharpx.rb`) and WinGet manifests.
 - `package_pypi.py` — Assemble PEP 427 binary wheels and source distributions bundling `csxx`.
 - `prepare_release.py` — Verify all four host SDKs, VSIX, routing package, installers, and manifests, then write `SHA256SUMS`.
+- `verify_ci.py` — [Review a CI run](../docs/release-rehearsal.md#check-the-ci-downloads) using GitHub CLI. Download artifacts with digest checks and recompute the recorded decision against the matching clean revision.
+- `rc_metadata.py` and `replay_rc.py` — [Rehearse the RC](../docs/release-rehearsal.md#rehearse-the-rc) with a version-only commit and replay the two reviewed CI previews on a native host.
+- `measure_release.py` — Run the five [website workloads](../site/README.md#performance-inputs) on Apple Silicon with a reviewed SDK and package the measured JSON files for the site.
 - `fetch_baseline.py` and `verify_upgrade.py` — Fetch the pinned prior release and replay its sources, cache, CLI, C ABI, editor and database recovery.
 - `verify_bundles.py` — Read previous and current SDK source bundles in Debug and Release. Check project symbols on first use, on repeat and with caching disabled.
 - `qualify_sdk.py` — Run the host SDK on task, service, database and HTTP workloads. Validate raw reports with `release_evidence.py`.

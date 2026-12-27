@@ -22,6 +22,27 @@ Without a release manifest, the site shows development docs and suppresses previ
 
 ## Performance inputs
 
+Use a native Apple Silicon Mac with Clang, Rust and .NET 10 including
+Native AOT. Start from the clean checkout reviewed by
+[`verify_ci.py`](../docs/release-rehearsal.md#check-the-ci-downloads).
+Use a quiet host and run one workload at a time. `BETA_REVIEW` is the
+directory with `review.json` and `preview-release/`. Fetch the pinned
+public SDK for the Task GC comparison if it is not already available.
+
+```sh
+python3 -B tools/fetch_baseline.py target/baseline
+python3 -B tools/measure_release.py "$BETA_REVIEW" target/baseline --out target/measurements
+python3 -B site/build.py --benchmarks target/measurements/reports --output target/site-preview
+```
+
+For an RC rehearsal, pass its own review directory and add
+`--rehearsal`. The tool runs the two log benchmarks, StoreApi with
+64 and eight clients and the task comparison. It checks samples,
+compiler versions, report digests and extraction with the same site
+reader used by Pages. The resulting ZIP records the Git revision,
+CI run, manifest digest and both SDK identities. Review the files
+before distributing them. This command does not upload or publish.
+
 Optionally pass `--benchmarks DIR` to a local build. Include `source.json` with the full Git `commit`, exact Cargo `version` and optional `platform`. Keep one measured SDK per directory. Only results matching both the release commit and SDK version can appear on the home page. Earlier measurements remain visible on the benchmarks page with their original version and revision. Old local inputs without a version can only supply historical 0.19 reports.
 
 Release publication checks the SHA-256 of `csharpx-measurements-<version>.zip` against GitHub and requires the exact release commit and version in `source.json`. The ZIP must also contain one report for each of the five workloads in [metrics.py](metrics.py). Name each report `<workload>-<major>.<minor>-final.json`, for example `log-ab-0.19-final.json` for the 0.19 measurements. Reproduction commands use the measured SDK's filenames. A new release needs fresh measurements from that revision.

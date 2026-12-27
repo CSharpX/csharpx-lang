@@ -1,0 +1,68 @@
+name: RC upgrade rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      beta_run:
+        description: Successful main CI run for the beta parent
+        required: true
+        type: string
+      rc_run:
+        description: Successful long CI run on this version-only rehearsal branch
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  replay:
+    if: github.repository == 'CSharpX/csharpx-lang' && startsWith(github.ref, 'refs/heads/ci/rehearse-1.0.0-rc.')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26-intel, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the candidate diff and verify both sets of CI artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BETA_RUN: ${{ inputs.beta_run }}
+          RC_RUN: ${{ inputs.rc_run }}
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -B tools/rc_metadata.py
+          git worktree add --detach target/parent HEAD^
+          (cd target/parent && "$python" -B tools/verify_ci.py --run "$BETA_RUN" --seconds 120 --out target/review)
+          "$python" -B tools/verify_ci.py --run "$RC_RUN" --rehearsal --seconds 1800 --linux-orders 3600 --out target/review
+      - name: Provide native development files on Linux
+        if: runner.os == 'Linux'
+        run: |
+          if ! pkg-config --exists libcurl sqlite3; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev
+          fi
+      - name: Provide PostgreSQL tools and OpenSSL 3 on macOS
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/macos-postgres
+      - name: Replay real SDKs, editors, installers, wheels, source bundles and databases
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -B tools/replay_rc.py target/parent/target/review target/review --out target/replay
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/replay/*.json') != ''
+        with:
+          name: transition-${{ matrix.os }}
+          path: target/replay/*.json
+          if-no-files-found: error

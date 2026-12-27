@@ -37,6 +37,9 @@ def extract_reports(path, reports, digest, sha, sdk):
         source = json.loads(archive.read("source.json"))
         require(source.get("commit") == sha, "Benchmark commit does not match the release")
         require(source.get("version") == sdk, "Benchmark SDK version does not match the release")
+        if "reports_sha256" in source:
+            actual = {name: hashlib.sha256(archive.read(name)).hexdigest() for name in names[1:]}
+            require(source["reports_sha256"] == actual, "Benchmark report hashes differ from source.json")
         reports.mkdir()
         for name in names:
             (reports / name).write_bytes(archive.read(name))

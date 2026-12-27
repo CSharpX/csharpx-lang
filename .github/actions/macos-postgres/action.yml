@@ -1,0 +1,42 @@
+name: macOS database tools
+description: Provide PostgreSQL 17 and OpenSSL 3 for native loopback tests on macOS
+runs:
+  using: composite
+  steps:
+    - name: Cache compiled loopback PostgreSQL 17 on Intel macOS
+      if: runner.arch == 'X64'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/csxx-pg-17.12
+        key: csxx-pg-17.12-macos-x64
+    - name: Provide PostgreSQL tools and OpenSSL 3 on macOS
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+        HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      shell: bash
+      run: |
+        if ! test -f "$(brew --prefix openssl@3)/lib/libssl.3.dylib"; then
+          brew install openssl@3
+        fi
+        echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+        pg="$(brew --prefix postgresql@17)"
+        if [[ ! -x "$pg/bin/initdb" && "$RUNNER_ARCH" == X64 ]]; then
+          # Avoid a source build of the entire Homebrew dependency tree
+          # on Intel runners without bottles. This is a loopback test server.
+          pg="$HOME/.cache/csxx-pg-17.12"
+          if [[ ! -x "$pg/bin/initdb" ]]; then
+            rm -rf "$pg"
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2 -o pg.tar.bz2
+            echo "9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55  pg.tar.bz2" | shasum -a 256 -c -
+            tar -xjf pg.tar.bz2
+            cd postgresql-17.12
+            ./configure --quiet --prefix="$pg" --without-icu --without-readline --without-zlib --without-llvm
+            jobs=$(( $(sysctl -n hw.ncpu) > 2 ? $(sysctl -n hw.ncpu) - 1 : 1 ))
+            make -s -j "$jobs"
+            make -s install
+          fi
+        elif [[ ! -x "$pg/bin/initdb" ]]; then
+          brew install postgresql@17
+        fi
+        echo "PGBIN=$pg/bin" >> "$GITHUB_ENV"

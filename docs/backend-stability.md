@@ -50,6 +50,9 @@ the packaged InventoryApi with 64 concurrent uploads and runs its native
 client. The backend JSON is attached separately from the SDKs. Select
 120 or 1,800 seconds in the CI workflow to extend **each** GC mode in
 **both** soak tests. Allow over two hours for the longer selection.
+The separate `linux_orders_seconds` input can extend the Linux OrdersApi
+pass from eight waves to a one-hour rehearsal on that same SDK.
+Allow over three hours when combining both long selections.
 
 ## OrdersApi endurance
 

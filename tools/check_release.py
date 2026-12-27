@@ -16,8 +16,8 @@ from sdk_artifacts import ROOT, digest, require, write_json
 BASELINE = read(ROOT / "tests/sdk/baseline.json")
 
 
-def compare(report, expected, assets, installation):
-    original = BASELINE["version"]
+def compare(report, expected, assets, installation, baseline=BASELINE):
+    original = baseline["version"]
     new = expected["version"]
     before = report["previous"]
     after = report["candidate"]
@@ -25,8 +25,8 @@ def compare(report, expected, assets, installation):
             "Candidate archive or compiler digest differs")
     old_name = f"csharpx-sdk-{original}-{report['host']}.zip"
     require(before["version"] == original and before["file"] == old_name
-            and before["sha256"] == BASELINE["assets"][old_name], "Expected the pinned public beta")
-    old_editor = BASELINE["assets"][f"csharpx-{original.split('-')[0]}.vsix"]
+            and before["sha256"] == baseline["assets"][old_name], "Expected the pinned previous SDK")
+    old_editor = baseline["assets"][f"csharpx-{original.split('-')[0]}.vsix"]
     editor = digest(assets / f"csharpx-{new.split('-')[0]}.vsix")
     if installation:
         key = next(k for k, v in packages.TARGETS.items() if v == report["host"])
@@ -34,9 +34,9 @@ def compare(report, expected, assets, installation):
         path = assets / script
         if not path.exists():
             path = assets / "installers" / script
-        require(after["script_sha256"] == digest(path) and before["script_sha256"] == BASELINE["assets"][script]
+        require(after["script_sha256"] == digest(path) and before["script_sha256"] == baseline["assets"][script]
                 and after["wheel_sha256"] == digest(assets / packages.wheel_name(key, new))
-                and before["wheel_sha256"] == BASELINE["assets"][packages.wheel_name(key, original)]
+                and before["wheel_sha256"] == baseline["assets"][packages.wheel_name(key, original)]
                 and after["vsix_sha256"] == editor and before["vsix_sha256"] == old_editor,
                 "Selected distribution differs from tested installer, editor or wheel")
         require(all(report[k] is True for k in ("native", "pip", "removed", "verified")),
@@ -125,6 +125,11 @@ def assess(args):
         for path in getattr(args, kind):
             attempt(f"{kind}/{path.name}", lambda: record(kind, path))
 
+    # A shell can sort "macos-26-intel/upgrade.json" before
+    # "macos-26/upgrade.json" even when it lists the host directories
+    # in the opposite order. The same evidence must yield one report.
+    result["observations"].sort(key=lambda row: (row["host"], row["kind"], row["report_sha256"], row["source"]))
+
     def publisher():
         result["signature"] = verify_publisher.verify(args.assets, args.public_key, args.key_sha256, sdk)
         gates["publisher"] = "pass"
@@ -139,6 +144,8 @@ def assess(args):
         pins = {target: expected(target)["sha256"] for target in targets}
         editor = digest(args.assets / f"csharpx-{sdk.split('-')[0]}.vsix")
         result["trials"] = first_use.score(rows, sdk, pins, editor)
+        require(result["trials"]["site_commit"] == checkout()["revision"],
+                "First-use trials refer to a different site revision")
         gates["first_use"] = "pass" if result["trials"]["verified"] else "failed"
 
     if args.public_key:
@@ -151,9 +158,9 @@ def assess(args):
     return result
 
 
-def ci_verified(summary, seconds):
+def ci_verified(summary, seconds, linux_orders=8):
     """Require the per-run workload on all hosts. This cannot qualify the release."""
-    if summary["errors"]:
+    if summary["errors"] or summary.get("source", {}).get("verified") is not True:
         return False
     for target in packages.TARGETS.values():
         if not all(summary["gates"][f"{target}/{name}"] == "pass"
@@ -164,7 +171,8 @@ def ci_verified(summary, seconds):
         if not all(any(checks.get(name, {}).get("seconds_per_mode", 0) >= seconds for checks in runs)
                    for name in ("tasks", "backend")):
             return False
-        if not any(checks.get("orders", {}).get("waves", 0) >= 8 for checks in runs):
+        waves = linux_orders if target == packages.TARGETS["linux"] else 8
+        if not any(checks.get("orders", {}).get("waves", 0) >= waves for checks in runs):
             return False
     return True
 
@@ -181,15 +189,19 @@ if __name__ == "__main__":
     parser.add_argument("--trials", type=Path, help="Private, completed first-use worksheet")
     parser.add_argument("--ci-seconds", type=int, choices=(10, 120, 1800),
                         help="Exit on CI workload coverage only. Does not change release qualification.")
+    parser.add_argument("--ci-linux-orders", type=int, choices=(8, 3600),
+                        help="Minimum Linux order waves for a CI run. Defaults to 8.")
     parser.add_argument("--output", required=True, type=Path)
     options = parser.parse_args()
+    if options.ci_linux_orders and not options.ci_seconds:
+        parser.error("--ci-linux-orders requires --ci-seconds")
     if bool(options.public_key) != bool(options.key_sha256):
         parser.error("Supply both the publisher public key and its trusted SHA-256")
     if options.output.exists() or options.output.resolve().is_relative_to(options.assets.resolve()):
         parser.error("Choose a new report path outside the asset directory")
     summary = assess(options)
     if options.ci_seconds:
-        summary["ci_verified"] = ci_verified(summary, options.ci_seconds)
+        summary["ci_verified"] = ci_verified(summary, options.ci_seconds, options.ci_linux_orders or 8)
     write_json(options.output, summary)
     for check, state in summary["gates"].items():
         print(f"{state:>8}  {check}")

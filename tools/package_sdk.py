@@ -225,7 +225,7 @@ and stream transfers to copy a file to a fresh path.
 HTTP responses on loopback. These examples use [streams](docs/streams.md),
 [bytes](docs/byte.md) and [concurrent queues](docs/concurrent-queue.md).
 See the [JSON guide](docs/json.md) and the [tasks guide](docs/tasks.md) for
-file inputs and the concurrency limits in this public beta.
+file inputs and concurrency limits in this SDK.
 
 ## Run a persistent REST service
 
@@ -378,8 +378,8 @@ HTTPS package downloads require curl and an explicit SHA-256 pin or verified reg
 See the [language guide](docs/language.md), [package guide](docs/packages.md),
 [native ABI & C FFI 2.0 guide](docs/native-abi.md), and [HTTP/SSE/WebSocket server guide](docs/http-server.md).
 
-This is a public beta SDK with an evolving language subset and runtime. See the
-[project guide](https://github.com/CSharpX/csharpx-lang) for details.
+Review the [compatibility contract](docs/stability.md) for the supported
+subset, preview features and migration steps before switching SDKs.
 See LICENSE and THIRD-PARTY-NOTICES.md for licensing information.
 """
 

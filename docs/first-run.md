@@ -1,7 +1,7 @@
 # Find and run a native program
 
-These instructions target the 0.36 public beta CLI. Check `csxx --version`
-and `csxx build --help` if you have an earlier [SDK](https://github.com/CSharpX/csharpx-lang/blob/main/docs/install.md).
+Run `csxx --version` to identify the active [SDK](install.md).
+If a build option is unavailable, check `csxx build --help` on that installation.
 
 ## Start in a writable folder
 

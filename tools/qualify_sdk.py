@@ -33,14 +33,19 @@ def machine():
     return result
 
 
-def checkout():
+def checkout(root=ROOT):
     def git(*argv):
-        return subprocess.check_output(["git", "-C", ROOT, *argv], text=True, timeout=20,
+        return subprocess.check_output(["git", "-C", root, *argv], text=True, timeout=20,
                                        stderr=subprocess.DEVNULL).strip()
     try:
-        return {"revision": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain"))}
+        # An archive extracted under another checkout, especially under its
+        # ignored target directory, must not inherit the parent's commit.
+        if Path(git("rev-parse", "--show-toplevel")).samefile(root):
+            return {"revision": git("rev-parse", "HEAD"),
+                    "dirty": bool(git("status", "--porcelain", "--untracked-files=normal"))}
     except (OSError, subprocess.CalledProcessError):
-        return {"revision": None, "dirty": None}
+        pass
+    return {"revision": None, "dirty": None}
 
 
 def command(name, sdk, args):
@@ -94,9 +99,10 @@ def qualify(args):
     args.out.mkdir(parents=True, exist_ok=False)
     path = args.out / "report.json"
     selected = [args.only] if args.only else list(CHECKS)
+    source = checkout()
     report = dict(schema=1, started_utc=now(), verified=False, state="running", checks={},
                   selected=selected, seconds=args.seconds, orders_seconds=args.orders_seconds,
-                  runner_sha256=digest(Path(__file__)), **machine(), **checkout())
+                  runner_sha256=digest(Path(__file__)), **machine(), **source)
     write_json(path, report)
     try:
         with TemporaryDirectory(prefix="cx-qa-") as temp:
@@ -114,6 +120,8 @@ def qualify(args):
         report.update(verified=True, state="verified", phase="complete", finished_utc=now())
         report["measurements"] = validate_native(args.out, report, report["sdk"])
         validate_recipe(report, report["measurements"])
+        if source["dirty"] is False:
+            require(checkout() == source, "Checkout changed while running native checks")
         write_json(path, report)
         print(f"Verified {', '.join(selected)}. Evidence in {path}", flush=True)
     except BaseException as error:

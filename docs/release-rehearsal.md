@@ -59,6 +59,12 @@ locked dependencies. Use `tools/package_sdk.py --build` in both trees.
 Compare the SHA-256 digests of the unsigned ZIPs, wheels, source
 distribution, routing package, VSIX and rendered installers. The compiler
 cache key normalizes the three SDK path mappings and retains custom flags.
+On Windows the packaged MSVC build uses `/Brepro` to avoid wall-clock
+timestamps and random debug identifiers. CI rebuilds in a new checkout
+with a space in its path and compares the compiler, SDK ZIP and wheel
+byte for byte. The `upgrade-windows-2025` artifact includes
+`windows-rebuild.sha256`. The CI reviewer checks those three digests
+against the installed files.
 Keep both digest lists if any file differs. A local byte comparison
 does not authenticate a publisher or cover another toolchain.
 

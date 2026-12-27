@@ -35,9 +35,8 @@ def capture(*args):
     return subprocess.check_output(args, cwd=ROOT, encoding="utf-8").strip()
 
 
-def build(target=None):
+def sdk_flags(env, host):
     # Rust panic messages otherwise include paths to registry and toolchain sources.
-    env = os.environ.copy()
     flags = env.get("CARGO_ENCODED_RUSTFLAGS")
     flags = flags.split("\x1f") if flags else env.get("RUSTFLAGS", "").split()
     for path, label in [
@@ -46,10 +45,16 @@ def build(target=None):
         (ROOT, "/csharpx"),
     ]:
         flags.append(f"--remap-path-prefix={path}={label}")
-    if os.name == "nt" and "pc-windows-msvc" in capture("rustc", "-vV"):
-        # The compiler itself must run on machines without the VS redistributable.
-        flags.extend(["-C", "target-feature=+crt-static"])
-    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
+    if host.endswith("-pc-windows-msvc"):
+        # Keep the static runtime. Make the PE timestamps and CodeView ID
+        # reproducible without rewriting the linked compiler after the build.
+        flags.extend(["-C", "target-feature=+crt-static", "-C", "link-arg=/Brepro"])
+    return "\x1f".join(flags)
+
+
+def build(target, host):
+    env = os.environ.copy()
+    env["CARGO_ENCODED_RUSTFLAGS"] = sdk_flags(env, host)
     cmd = ["cargo", "build", "--release", "--locked", "--offline"]
     if target:
         cmd.extend(["--target", target])
@@ -438,7 +443,7 @@ def main():
                        if line.startswith("host: "))
     host = args.target or native_host
     if args.build:
-        build(args.target)
+        build(args.target, host)
     metadata = json.loads(capture("cargo", "metadata", "--offline", "--locked",
                                   "--format-version", "1", "--filter-platform", host))
     root = next(p for p in metadata["packages"] if p["id"] == metadata["resolve"]["root"])

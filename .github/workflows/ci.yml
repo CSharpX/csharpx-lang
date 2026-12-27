@@ -140,6 +140,25 @@ jobs:
             --render --stage-wheel target/sdk --output target/install.json
           # Only Linux contributes the shared VSIX to the release directory.
           if [[ "$RUNNER_OS" != Linux ]]; then mv target/sdk/*.vsix target/; fi
+      - name: Rebuild the Windows compiler, SDK and wheel in a second checkout
+        if: runner.os == 'Windows'
+        run: |
+          replica="$(cygpath -u "$RUNNER_TEMP")/CSharpX SDK repeat"
+          receipt="$PWD/target/windows-rebuild.sha256"
+          git worktree add --quiet --detach "$replica" HEAD
+          (
+            cd "$replica"
+            python -B tools/package_sdk.py --build
+            python -B tools/package_pypi.py --single-sdk target/sdk/csharpx-sdk-*.zip \
+              --host windows --output target/sdk
+            sha256sum --binary target/release/csxx.exe target/sdk/csharpx-sdk-*.zip target/sdk/*.whl > "$receipt"
+          )
+          cat "$receipt"
+          if ! sha256sum --check --strict "$receipt"; then
+            sha256sum --binary target/release/csxx.exe target/sdk/csharpx-sdk-*.zip target/sdk/*.whl
+            cmp -l target/release/csxx.exe "$replica/target/release/csxx.exe" | head -40 || true
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: upgrade-${{ matrix.os }}
@@ -147,6 +166,7 @@ jobs:
             target/upgrade.json
             target/bundles.json
             target/install.json
+            target/windows-rebuild.sha256
           if-no-files-found: error
       - name: Verify the native SDK under load, including HTTP, task GC, SQLite and PostgreSQL
         env:

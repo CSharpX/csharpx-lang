@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import check_release
 import rc_metadata
-from package_managers import REPOSITORY, TARGETS, version
+from package_managers import REPOSITORY, TARGETS, sdk_name, version, wheel_name
 from prepare_release import verify_sdk
 from qualify_sdk import checkout
 from release_evidence import read
@@ -113,6 +113,17 @@ def verify_bundles(bundles, upgrade):
     require(not expected, f"Missing bundle coverage: {sorted(expected)}")
 
 
+def verify_windows_rebuild(directory, install):
+    """Bind the second checkout to the compiler, SDK and wheel actually installed."""
+    candidate = install["candidate"]
+    entries = [("target/release/csxx.exe", "compiler_sha256"),
+               ("target/sdk/" + sdk_name("windows"), "sha256"),
+               ("target/sdk/" + wheel_name("windows", version()), "wheel_sha256")]
+    expected = [f"{candidate[field]} *{path}" for path, field in entries]
+    receipt = (directory / "windows-rebuild.sha256").read_text(encoding="ascii").splitlines()
+    require(receipt == expected, "Windows rebuild differs from the installed distribution")
+
+
 def assess(folder, seconds, linux_orders):
     assets = folder / "preview-release"
     native, upgrade, install = [], [], []
@@ -122,6 +133,8 @@ def assess(folder, seconds, linux_orders):
         for name in [current / "report.json", directory / "upgrade.json", directory / "install.json"]:
             require(read(name)["host"] == TARGETS[platform], f"Unexpected host in {name}")
         verify_bundles(read(directory / "bundles.json"), read(directory / "upgrade.json"))
+        if platform == "windows":
+            verify_windows_rebuild(directory, read(directory / "install.json"))
         native.append(current)
         upgrade.append(directory / "upgrade.json")
         install.append(directory / "install.json")

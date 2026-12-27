@@ -15,9 +15,9 @@ import measure_release
 import rc_metadata
 import replay_rc
 import verify_ci
-from package_managers import TARGETS, version
+from package_managers import TARGETS, sdk_name, version, wheel_name
 from package_pypi import EPOCH_TAR_TIME, build_sdist, check_wheel
-from package_sdk import sdk_document
+from package_sdk import sdk_document, sdk_flags
 from qualify_sdk import checkout
 from release_evidence import DAY, MIB, SOAK, orders, tasks, validate_native, validate_recipe
 from sdk_artifacts import ROOT, digest, extract, verify_architecture, write_json
@@ -86,6 +86,39 @@ class Publisher(unittest.TestCase):
 
 
 class Distribution(unittest.TestCase):
+    def test_msvc_rebuild_flags_preserve_caller_options(self):
+        custom = "--cfg=profile\x1f-Lnative=C:\\SDK tools"
+        env = dict(CARGO_ENCODED_RUSTFLAGS=custom, RUSTFLAGS="--cfg=ignored")
+        flags = sdk_flags(env, TARGETS["windows"]).split("\x1f")
+        self.assertEqual(flags[:2], custom.split("\x1f"))
+        self.assertEqual(flags[-4:], ["-C", "target-feature=+crt-static", "-C", "link-arg=/Brepro"])
+        for host in (TARGETS["linux"], TARGETS["mac_arm"], TARGETS["mac_intel"], "x86_64-pc-windows-gnu"):
+            flags = sdk_flags({"RUSTFLAGS": "-C opt-level=3"}, host).split("\x1f")
+            self.assertEqual(flags[:2], ["-C", "opt-level=3"])
+            self.assertNotIn("link-arg=/Brepro", flags)
+            self.assertNotIn("target-feature=+crt-static", flags)
+
+    def test_second_windows_build_must_match_all_installed_bytes(self):
+        hashes = dict(compiler_sha256="a" * 64, sha256="b" * 64, wheel_sha256="c" * 64)
+        install = dict(candidate=hashes)
+        files = ["target/release/csxx.exe", "target/sdk/" + sdk_name("windows"),
+                 "target/sdk/" + wheel_name("windows", version())]
+        rows = [f"{value} *{name}" for name, value in zip(files, hashes.values())]
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            receipt = root / "windows-rebuild.sha256"
+            with self.assertRaises(FileNotFoundError):
+                verify_ci.verify_windows_rebuild(root, install)
+            receipt.write_bytes(("\r\n".join(rows) + "\r\n").encode("ascii"))
+            verify_ci.verify_windows_rebuild(root, install)
+            for key in hashes:
+                with self.assertRaises(ValueError):
+                    verify_ci.verify_windows_rebuild(root, dict(candidate={**hashes, key: "0" * 64}))
+            for bad in (rows[1:], rows + rows[:1], [rows[0].replace("csxx.exe", "other.exe"), *rows[1:]]):
+                receipt.write_text("\n".join(bad), encoding="ascii")
+                with self.assertRaises(ValueError):
+                    verify_ci.verify_windows_rebuild(root, install)
+
     def test_rehearsal_links_survive_sdk_extraction(self):
         guide = sdk_document("docs/release-rehearsal.md")
         for name in (b"site/README.md#performance-inputs", b".github/workflows/ci.yml",

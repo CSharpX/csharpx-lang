@@ -55,7 +55,12 @@ int32_t WriterFinish(int64_t frequency) {
     if (count > MAX_WRITES) return 1;
     int64_t overwritten = batch_count > CAPACITY ? batch_count - CAPACITY : 0;
     int64_t header[] = {1, frequency, CAPACITY, batch_count, overwritten, count};
+#ifdef _MSC_VER
+    FILE *out = NULL;
+    if (fopen_s(&out, "writer-probe.bin", "wb") != 0) return 1;
+#else
     FILE *out = fopen("writer-probe.bin", "wb");
+#endif
     if (!out) return 1;
     size_t head = (size_t)(overwritten % CAPACITY);
     size_t tail = batch_count < CAPACITY ? (size_t)batch_count : CAPACITY;

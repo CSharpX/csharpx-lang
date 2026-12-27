@@ -602,8 +602,9 @@ The baseline remains a reference. The shared CI hosts report timings
 without imposing a deployment budget.
 
 The Windows job also runs the paced workload on the baseline project.
-Compare `store-paced-baseline.json` against `backend-soak.json` from the
-**same job** for the same GC mode. To repeat from the checkout above,
+Compare `store-paced-baseline.json` against `backend.json` from the
+`native-windows-2025` artifact of the **same job** for the same GC mode.
+To repeat from the checkout above,
 run the command below, then repeat with a fresh output and no
 `--store-project` to measure the candidate.
 
@@ -759,11 +760,11 @@ shows how much of a slow window overlaps COMMIT, optional waiting and
 reply publication. These tools have separate inputs from the mixed,
 paced backend workload below.
 
-Open the `backend-soak-windows-2025` artifact. In PowerShell, inspect the
+Open the `native-windows-2025` artifact. In PowerShell, inspect the
 largest request delays in each GC mode.
 
 ```powershell
-$report = Get-Content -Raw backend-soak.json | ConvertFrom-Json
+$report = Get-Content -Raw backend.json | ConvertFrom-Json
 foreach ($run in ($report.runs | Where-Object workload -eq 'load')) {
     $run.mode
     $run.windows | Sort-Object max_us -Descending | Select-Object -First 5
@@ -774,8 +775,9 @@ Compare `max_start_skew_us` and `max_client_gap_us` against the slow
 phases. The malformed POST and health probe bypass SQL, but the probe
 runs after concurrent requests finish. A long gap outside a request
 contributes to wave time without entering that request's latency. Inspect
-the separate `backend-profile.json` for SQL duration histograms and
-statement reuse. The profile covers another process, including warmup.
+`backend-profile.json` in the separate `backend-soak-windows-2025`
+artifact for SQL duration histograms and statement reuse. The profile
+covers another process, including warmup.
 Its counters cannot identify the SQL time of a particular request in
 the timing run.
 

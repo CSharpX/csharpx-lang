@@ -50,7 +50,7 @@ void SyncEnd(void) {
 }
 int32_t SyncFinish(void) {
     if (StorageFinish() != 0) return 1;
-    FILE *f = fopen("commits.bin", "wb");
+    FILE *f = open_probe_output("commits.bin");
     if (!f) return 1;
     size_t n = (size_t)batch_count;
     int ok = fwrite(commits, sizeof commits[0], n, f) == n;

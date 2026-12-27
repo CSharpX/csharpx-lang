@@ -269,13 +269,27 @@ class Evidence(unittest.TestCase):
     def test_safe_extraction_and_host(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            for i, name in enumerate(("../file", "/root", "dir\\file", "C:drive", "FILE")):
+            names = ("../file", "/root", "dir\\file", "C:drive", "FILE", "dir\0name",
+                     "dir//bad", "dir./bad", "file ", "a?b", "dir/./file", "file/")
+            for i, name in enumerate(names):
                 path = root / "fixture.zip"
+                # ZipFile.writestr rewrites backslashes on Windows. Use an
+                # equal-size marker in the local and central headers instead.
+                marker = "_" * len(name)
                 with ZipFile(path, "w") as archive:
                     archive.writestr("file", "")
-                    archive.writestr(name, "")
-                with self.assertRaises(ValueError):
+                    archive.writestr(marker, "")
+                data = path.read_bytes()
+                self.assertEqual(data.count(marker.encode()), 2)
+                path.write_bytes(data.replace(marker.encode(), name.encode()))
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Invalid archive entry"):
                     extract(path, root / str(i))
+                self.assertFalse((root / str(i)).exists())
+            with ZipFile(path, "w") as archive:
+                archive.writestr("bin/", "")
+                archive.writestr("bin/tool", b"content")
+            extract(path, root / "ok")
+            self.assertEqual((root / "ok/bin/tool").read_bytes(), b"content")
             with self.assertRaises(ValueError):
                 verify_architecture(b"\xcf\xfa\xed\xfe\x07\0\0\x01", TARGETS["mac_arm"])
 

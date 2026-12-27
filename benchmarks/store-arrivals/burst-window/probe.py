@@ -28,7 +28,7 @@ void ObserveWait(int32_t mode, int64_t start) {
 }
 static int WriteWaits(void) {
     if (wait_count > MAX_WRITES) return 1;
-    FILE *f = fopen("admissions.bin", "wb");
+    FILE *f = open_probe_output("admissions.bin");
     if (!f) return 1;
     size_t n = (size_t)wait_count;
     int ok = fwrite(waits, sizeof waits[0], n, f) == n;

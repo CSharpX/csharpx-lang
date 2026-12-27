@@ -84,17 +84,22 @@ def clean_env(home):
 
 def extract(archive, folder):
     """Extract into a new directory. The caller authenticates archives before use."""
-    folder.mkdir(parents=True)
     seen = set()
     with ZipFile(archive) as package:
+        # ZipInfo normalizes backslashes on Windows and truncates names at NUL.
+        # Check the stored names before extracting even the first file.
         for entry in package.infolist():
-            name = entry.filename
-            parts = name.rstrip("/").split("/")
-            require(not any(s in ("", ".", "..") for s in parts) and ":" not in name
+            name = entry.orig_filename
+            key = name.removesuffix("/")
+            parts = key.split("/")
+            require(name == entry.filename and all(s and s == s.rstrip(". ") for s in parts)
+                    and not any(c in name for c in ':<>|"?*')
                     and "\\" not in name and not PurePosixPath(name).is_absolute()
                     and not stat.S_ISLNK(entry.external_attr >> 16)
-                    and name.casefold() not in seen, f"Invalid archive entry {name}")
-            seen.add(name.casefold())
+                    and key.casefold() not in seen, f"Invalid archive entry {name!r}")
+            seen.add(key.casefold())
+        folder.mkdir(parents=True)
+        for entry in package.infolist():
             dest = Path(package.extract(entry, folder))
             if entry.external_attr >> 16 & 0o111 and not entry.is_dir():
                 dest.chmod(0o755)

@@ -154,9 +154,19 @@ void StorageEnd(void) {
     active_commit = NULL;
 }
 
+static FILE *open_probe_output(const char *path) {
+#ifdef _MSC_VER
+    FILE *file = NULL;
+    if (fopen_s(&file, path, "wb") != 0) return NULL;
+    return file;
+#else
+    return fopen(path, "wb");
+#endif
+}
+
 int32_t StorageFinish(void) {
     if (storage_count != batch_count) return 1;
-    FILE *file = fopen("storage-probe.bin", "wb");
+    FILE *file = open_probe_output("storage-probe.bin");
     if (!file) return 1;
     size_t count = (size_t)storage_count;
     int ok = fwrite(storage, sizeof storage[0], count, file) == count;

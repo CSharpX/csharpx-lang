@@ -38,7 +38,12 @@ projects and locked dependencies with both compilers. It compares the
 language server with each compiler. The [rollback test](../tools/verify_backend_rollback.py)
 checks acknowledged SQLite writes and committed PostgreSQL orders after
 restarting the old application. It repeats with clean, warm and disabled
-caches. See [migration guidance](stability.md).
+caches. The report records frontend, object, runtime and link status in
+each mode. Warm builds on every host must reuse the frontend and both
+objects. The macOS and Linux runners must also reuse the linked output.
+Windows always relinks and must explicitly report a disabled link cache.
+Uncached builds must disable all four stages. See [incremental builds](incremental-builds.md)
+and [migration guidance](stability.md).
 
 The separate [source bundle test](../tools/verify_bundles.py) builds a
 library with each producer, removes the original project and consumes its

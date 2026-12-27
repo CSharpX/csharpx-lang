@@ -124,21 +124,7 @@ jobs:
           "$python" -B tools/verify_orders_service.py --compiler "$compiler"
           "$python" -B tools/test_public_orders.py
           "$python" -B tools/verify_public_orders.py --compiler "$compiler"
-      - name: Verify the native SDK under load, including HTTP, task GC, SQLite and PostgreSQL
-        env:
-          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
-          ORDERS_SECONDS: ${{ runner.os == 'Linux' && inputs.linux_orders_seconds || '8' }}
-        run: |
-          python=python3
-          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
-          "$python" -u -B tools/qualify_sdk.py target/sdk/csharpx-sdk-*.zip --out target/native \
-            --seconds "$SOAK_SECONDS" --orders-seconds "$ORDERS_SECONDS"
-      - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('target/native/**/*.json') != ''
-        with:
-          name: native-${{ matrix.os }}
-          path: target/native/
-          if-no-files-found: error
+      # Exercise upgrade and rollback before starting the multi-hour soak.
       - name: Replay the pinned public beta with both packaged compilers and both VSIX files
         run: |
           python=python3
@@ -161,6 +147,21 @@ jobs:
             target/upgrade.json
             target/bundles.json
             target/install.json
+          if-no-files-found: error
+      - name: Verify the native SDK under load, including HTTP, task GC, SQLite and PostgreSQL
+        env:
+          SOAK_SECONDS: ${{ inputs.soak_seconds || (github.event_name == 'push' && '120' || '10') }}
+          ORDERS_SECONDS: ${{ runner.os == 'Linux' && inputs.linux_orders_seconds || '8' }}
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -u -B tools/qualify_sdk.py target/sdk/csharpx-sdk-*.zip --out target/native \
+            --seconds "$SOAK_SECONDS" --orders-seconds "$ORDERS_SECONDS"
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/native/**/*.json') != ''
+        with:
+          name: native-${{ matrix.os }}
+          path: target/native/
           if-no-files-found: error
       - name: Rehearse StoreApi and OrdersApi rollback to the published 0.29.1 SDK
         if: github.event_name == 'push' && github.repository == 'CSharpX/csharpx-lang'

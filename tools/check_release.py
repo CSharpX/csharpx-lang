@@ -12,6 +12,7 @@ import verify_publisher
 from qualify_sdk import checkout
 from release_evidence import identity, read, validate_native, validate_recipe
 from sdk_artifacts import ROOT, digest, require, write_json
+from verify_upgrade import CACHE_MODES, validate_cache
 
 BASELINE = read(ROOT / "tests/sdk/baseline.json")
 
@@ -56,9 +57,9 @@ def compare(report, expected, assets, installation, baseline=BASELINE):
                 and replay["commands"] == sorted(contract["commands"]), "Incomplete CLI contract")
         for name in ("FrameInspector", "StoreApi", "OrdersApi"):
             cache = replay["cache"][name]
-            require(not cache["uncached"] and set(cache["cold"]) <= {"parse"}
-                    and {"frontend", "link"} <= set(cache["warm"]), f"Invalid cache replay for {name}")
-    for mode in ("cold", "warm", "uncached"):
+            for mode in CACHE_MODES:
+                validate_cache(report["host"], name, mode, cache[mode], cache["stages"][mode])
+    for mode in CACHE_MODES:
         require(f"Unchanged previous sources passed rollback in {mode} mode." in report["rollback"],
                 f"Missing {mode} service rollback")
 

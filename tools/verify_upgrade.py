@@ -9,12 +9,15 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from package_managers import TARGETS
 from sdk_artifacts import (ROOT, clean_env, digest, host, require, unpack_editor, unpack_sdk,
                            write_json)
 
 CONTRACT = json.loads((ROOT / "tests/sdk/contract.json").read_bytes())
 EXAMPLES = ("FrameInspector", "StoreApi", "OrdersApi", "CSharpX.Routing", "AbiProbe")
 IGNORE = shutil.ignore_patterns("bin", "obj")
+CACHE_STAGES = ("frontend", "object", "runtime", "link")
+CACHE_MODES = {"cold": "miss", "warm": "hit", "uncached": "disabled"}
 
 
 def run(cwd, env, *args, status=0, timeout=180):
@@ -143,6 +146,42 @@ def verify_lock(sdk, root, env):
     return digest(lock)
 
 
+def validate_cache(triple, name, mode, hits, stages):
+    """Check the host that produced the report, even when reviewing it elsewhere."""
+    require(triple in TARGETS.values(), f"Unknown cache host {triple}")
+    expected = dict.fromkeys(CACHE_STAGES, CACHE_MODES[mode])
+    # Windows has no linker dependency manifest. Object caching is still required.
+    if triple == TARGETS["windows"]:
+        expected["link"] = "disabled"
+    require(stages == expected, f"{name} {mode} on {triple}: expected {expected}, got {stages}")
+    required = {key for key, value in expected.items() if value == "hit"}
+    require(isinstance(hits, list) and hits == sorted(set(hits))
+            and (set(hits) <= {"parse"} if mode == "cold" else set(hits) == required),
+            f"Invalid {mode} cache hits for {name} on {triple}: {hits}")
+
+
+def cache_step(entries, triple, name, mode):
+    parsed, hits, stages = set(), set(), {}
+    for row in entries:
+        stage, status = row["stage"], row["status"]
+        require(status != "write_failed", f"Cache write failed for {name}: {row}")
+        if stage in CACHE_STAGES:
+            require(stage not in stages, f"Duplicate {stage} record for {name} in {mode} build")
+            stages[stage] = status
+        # Discovery may request one standard library file twice. Only count
+        # parse hits following a miss for that same file in this invocation.
+        if stage == "parse" and status == "miss":
+            parsed.add(row["file"])
+        if status == "hit":
+            if mode == "cold":
+                require(stage == "parse" and row["file"] in parsed,
+                        f"Unexpected external hit in cold build: {row}")
+            hits.add(stage)
+    hits = sorted(hits)
+    validate_cache(triple, name, mode, hits, stages)
+    return hits, stages
+
+
 def replay(sdk, work, seed_root, original):
     root = work / "source"
     shutil.copytree(seed_root, root, ignore=IGNORE)
@@ -151,42 +190,24 @@ def replay(sdk, work, seed_root, original):
     report = verify_cli(sdk, root, env)
     report["lock_sha256"] = verify_lock(sdk, root, env)
     report["cache"] = {}
+    triple = host()
     for name in ("FrameInspector", "StoreApi", "OrdersApi"):
-        steps = {}
+        steps = {"stages": {}}
         cache = work / f"{name}-cache"
         trace_env = dict(env, CSXX_BUILD_TRACE="1", CSXX_CACHE_DIR=str(cache))
-        for mode in ("cold", "warm", "uncached"):
+        for mode in CACHE_MODES:
             options = ["--no-cache"] if mode == "uncached" else []
             result = run(root, trace_env, csxx, "build", name, "--json", "--release", *options)
             binary = executable(result, "Release")
             entries = [json.loads(line[len("csxx-trace "):]) for line in result.stderr.splitlines()
                        if line.startswith("csxx-trace ")]
-            require(not any(row["status"] == "write_failed" for row in entries), "Cache write failed")
-            hits = {row["stage"] for row in entries if row["status"] == "hit"}
-            if mode == "warm":
-                require({"frontend", "link"} <= hits, f"{name} missed cache: {entries}")
-            elif mode == "cold":
-                # The same standard library file can be requested twice during
-                # discovery. Only allow re-use after a miss in this invocation.
-                parsed = set()
-                for row in entries:
-                    if row["stage"] == "parse" and row["status"] == "miss":
-                        parsed.add(row["file"])
-                    if row["status"] == "hit":
-                        require(row["stage"] == "parse" and row["file"] in parsed,
-                                f"Unexpected external hit in cold build: {row}")
-                require({"frontend", "link"} <= {row["stage"] for row in entries
-                                                if row["status"] == "miss"},
-                        f"No cold build recorded for {name}")
-            else:
-                require(not hits, f"Unexpected {mode} hits for {name}: {hits}")
+            steps[mode], steps["stages"][mode] = cache_step(entries, triple, name, mode)
             if name == "FrameInspector":
                 require(run(root, env, binary).stdout == CONTRACT["frame"], "Frame output changed")
             else:
                 dest = work / mode / binary.name
                 dest.parent.mkdir(exist_ok=True)
                 shutil.copy2(binary, dest)
-            steps[mode] = sorted(hits)
         report["cache"][name] = steps
     tests = run(root, env, csxx, "test", "FrameInspector").stdout.splitlines()
     require(len(tests) >= 5 and all(line.startswith("PASS ") for line in tests), "Frame tests failed")

@@ -22,7 +22,7 @@ from qualify_sdk import checkout
 from release_evidence import DAY, MIB, SOAK, orders, tasks, validate_native, validate_recipe
 from sdk_artifacts import ROOT, digest, extract, verify_architecture, write_json
 from verify_publisher import MANIFEST, SIGNATURE, assets, checksums, verify
-from verify_upgrade import subset
+from verify_upgrade import cache_step, subset
 
 
 class Publisher(unittest.TestCase):
@@ -108,6 +108,48 @@ class Distribution(unittest.TestCase):
             a, b = (build_sdist(Path(folder) / sub) for sub in ("a", "b"))
             self.assertEqual(int.from_bytes(a.read_bytes()[4:8], "little"), EPOCH_TAR_TIME)
             self.assertEqual(digest(a), digest(b))
+
+
+class UpgradeCache(unittest.TestCase):
+    def test_native_trace_and_cross_host_review(self):
+        for key, triple in TARGETS.items():
+            for mode, status in (("cold", "miss"), ("warm", "hit"), ("uncached", "disabled")):
+                with self.subTest(host=key, mode=mode):
+                    trace = [dict(stage=s, status=status) for s in ("frontend", "object", "runtime")]
+                    trace.append(dict(stage="link", status="disabled" if key == "windows" else status))
+                    hits, stages = cache_step(trace, triple, "FrameInspector", mode)
+                    self.assertEqual(hits, sorted(s["stage"] for s in trace if s["status"] == "hit"))
+                    check_release.validate_cache(triple, "FrameInspector", mode, hits, stages)
+                    for bad in (trace[:-1], trace + trace[:1], trace + [dict(stage="parse", status="write_failed")]):
+                        with self.assertRaises(ValueError):
+                            cache_step(bad, triple, "FrameInspector", mode)
+                    if mode != "uncached":
+                        other = TARGETS["linux" if key == "windows" else "windows"]
+                        with self.assertRaises(ValueError):
+                            check_release.validate_cache(other, "FrameInspector", mode, hits, stages)
+
+    def test_no_implicit_fallback_or_inconsistent_hit_list(self):
+        triple = TARGETS["windows"]
+        warm = dict(frontend="hit", object="hit", runtime="hit", link="disabled")
+        hits = ["frontend", "object", "runtime"]
+        for stage in hits:
+            with self.assertRaises(ValueError):
+                check_release.validate_cache(triple, "OrdersApi", "warm", hits, {**warm, stage: "miss"})
+        for wrong in (hits[1:], sorted(hits + ["link"]), hits + hits):
+            with self.assertRaises(ValueError):
+                check_release.validate_cache(triple, "OrdersApi", "warm", wrong, warm)
+        with self.assertRaises(ValueError):
+            check_release.validate_cache(triple, "OrdersApi", "uncached", [], warm)
+
+    def test_only_in_process_parse_reuse_is_cold(self):
+        cold = [dict(stage=s, status="miss") for s in ("frontend", "object", "runtime", "link")]
+        miss = dict(stage="parse", status="miss", file="a")
+        hit = dict(miss, status="hit")
+        host = TARGETS["linux"]
+        self.assertEqual(cache_step([miss, hit] + cold, host, "StoreApi", "cold")[0], ["parse"])
+        for trace in ([hit, miss], [miss, dict(hit, file="b")]):
+            with self.assertRaisesRegex(ValueError, "external hit"):
+                cache_step(trace + cold, host, "StoreApi", "cold")
 
 
 class FirstUse(unittest.TestCase):

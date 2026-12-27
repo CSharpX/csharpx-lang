@@ -5,9 +5,15 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   compare:
+    name: Compare pinned SDKs (${{ matrix.trial }})
+    strategy:
+      fail-fast: false
+      matrix:
+        trial: [1, 2, 3]
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -17,18 +23,32 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Build the native compiler and verify both private writers
+      - name: Select the same pinned 0.28 control as the main workflow
+        uses: actions/checkout@v6
+        with:
+          ref: 345729d56dae1ed51b44c3b73cae6020f18134bb
+          sparse-checkout: examples/StoreApi
+          path: target/store-baseline
+          persist-credentials: false
+      - name: Download the exact Windows beta from the 7f47814 push
+        uses: actions/download-artifact@v8
+        with:
+          name: csharpx-windows-2025
+          path: target/candidate
+          github-token: ${{ github.token }}
+          run-id: 52170594674
+      - name: Use a common router and fetch the verified public SDK
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          cargo build --locked --release
-          python -B benchmarks/store-arrivals/append-window/test_stage.py --compiler target/release/csxx.exe
-      - name: Compare a same-source control and two rate-window pairs, then trace WAL calls
+          cp -R examples/CSharpX.Routing target/store-baseline/examples/
+          python -B tools/fetch_baseline.py target/previous
+      - name: Compare both applications under both SDKs and replay all raw observations
         run: |
-          python -Bu benchmarks/store-arrivals/append-window/diagnose.py target/diagnostic --compiler target/release/csxx.exe
+          compare=(python -Bu benchmarks/store_sdk_crossover.py target/previous target/candidate target/store-baseline)
+          "${compare[@]}" --out target/diagnostic/sdk-crossover.json
+          "${compare[@]}" --verify target/diagnostic/sdk-crossover.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-store-diagnostics
+          name: windows-sdk-crossover-${{ matrix.trial }}
           path: target/diagnostic/*.json
           if-no-files-found: error

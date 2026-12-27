@@ -159,13 +159,24 @@ The four jobs verify the downloaded archives before executing the
 installers, SDKs and wheels, then record CLI, lock, cache, editor, source
 bundle and database rollback results in `transition-*` artifacts.
 
-On a trusted desktop, use the complete beta review directory from the
-parent checkout as `BETA_REVIEW`. Check out the RC commit with its
-parent and repeat the native comparison with VS Code installed.
+Use the complete beta review directory from the parent checkout as
+`BETA_REVIEW`. Check out the RC commit with its parent and set
+`TRANSITION_RUN` to the completed upgrade workflow run ID. Verify the
+two CI runs and the upgrade workflow using separate output directories.
+The second command checks the four report archives and recomputes
+each decision against the exact previous and candidate downloads.
+Neither command executes downloaded programs.
 
 ```sh
 python3 -B tools/verify_ci.py --rehearsal --run "$RC_RUN" --seconds 1800 --linux-orders 3600 \
   --out target/rc-review
+python3 -B tools/replay_rc.py "$BETA_REVIEW" target/rc-review --out target/host-reviews \
+  --review-run "$TRANSITION_RUN"
+```
+
+On a trusted desktop, repeat the native comparison with VS Code installed.
+
+```sh
 python3 -B tools/replay_rc.py "$BETA_REVIEW" target/rc-review --out target/transition --code code
 ```
 

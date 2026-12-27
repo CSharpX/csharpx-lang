@@ -27,15 +27,21 @@ def api(path):
         ["gh", "api", f"repos/{REPO}/actions/{path}"], timeout=60))
 
 
-def select(run, entries, run_id, revision, branch="main"):
+def select(run, entries, run_id, revision, branch="main", *, transition=False):
+    workflow = "rc-rehearsal.yml" if transition else "ci.yml"
+    if transition:
+        require(branch.startswith("ci/rehearse-1.0.0-rc."), "Expected an RC rehearsal branch")
     require(run["id"] == run_id and run["head_sha"] == revision
-            and run["head_branch"] == branch and run["path"] == ".github/workflows/ci.yml"
+            and run["head_branch"] == branch and run["path"] == f".github/workflows/{workflow}"
             and run["repository"]["full_name"] == run["head_repository"]["full_name"] == REPO
             and (run["event"] == "workflow_dispatch" or (branch == "main" and run["event"] == "push"))
             and run["status"] == "completed" and run["conclusion"] == "success",
-            f"Expected successful {branch} CI for the current commit")
-    expected = {"preview-release", "beta-evidence", "proof-evidence"}
-    expected.update(f"{group}-{os}" for group in GROUPS for os in RUNNERS)
+            f"Expected successful {workflow} on {branch} for the current commit")
+    if transition:
+        expected = {f"transition-{runner}" for runner in RUNNERS}
+    else:
+        expected = {"preview-release", "beta-evidence", "proof-evidence"}
+        expected.update(f"{group}-{runner}" for group in GROUPS for runner in RUNNERS)
     chosen = {}
     for artifact in entries:
         name = artifact["name"]
@@ -133,20 +139,25 @@ def assess(folder, seconds, linux_orders):
     return result
 
 
-def verify(run_id, seconds, linux_orders, folder, rehearsal=False):
-    source = checkout()
-    require(source["revision"] and source["dirty"] is False, "Run from a clean checkout")
+def fetch(run_id, revision, branch, folder, *, transition=False):
     require(not folder.exists(), "Use a fresh output directory")
-    metadata = rc_metadata.verify() if rehearsal else None
-    branch = metadata["branch"] if metadata else "main"
     run = api(f"runs/{run_id}")
     response = api(f"runs/{run_id}/artifacts?per_page=100")
     require(response["total_count"] == len(response["artifacts"]), "Incomplete artifact listing")
-    artifacts = select(run, response["artifacts"], run_id, source["revision"], branch)
+    artifacts = select(run, response["artifacts"], run_id, revision, branch, transition=transition)
     folder.mkdir(parents=True)
     for name, entry in sorted(artifacts.items()):
         print(f"Checking {name}", flush=True)
         download(folder / name, entry)
+    return run, artifacts
+
+
+def verify(run_id, seconds, linux_orders, folder, rehearsal=False):
+    source = checkout()
+    require(source["revision"] and source["dirty"] is False, "Run from a clean checkout")
+    metadata = rc_metadata.verify() if rehearsal else None
+    branch = metadata["branch"] if metadata else "main"
+    run, artifacts = fetch(run_id, source["revision"], branch, folder)
     manifest = verify_assets(folder / "preview-release")
     verify_proofs(folder / "proof-evidence")
     summary = assess(folder, seconds, linux_orders)

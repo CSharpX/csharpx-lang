@@ -274,6 +274,49 @@ class CIReview(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_ci.select(dict(run, event="push"), forks, 5, self.revision, branch)
 
+    def test_upgrade_review_requires_the_other_workflow_and_all_hosts(self):
+        branch = rc_metadata.branch("1.0.0-rc.1")
+        run = dict(self.run, head_branch=branch, path=".github/workflows/rc-rehearsal.yml")
+        records = [dict(e, name=f"transition-{runner}", workflow_run=dict(e["workflow_run"], head_branch=branch))
+                   for runner, e in zip(verify_ci.RUNNERS, self.entries)]
+        self.assertEqual(len(verify_ci.select(run, records, 5, self.revision, branch, transition=True)), 4)
+        for bad, entries in ((dict(run, path=self.run["path"]), records),
+                             (dict(run, event="push"), records), (run, records[1:]),
+                             (run, records + records[:1]), (run, self.entries)):
+            with self.assertRaises(ValueError):
+                verify_ci.select(bad, entries, 5, self.revision, branch, transition=True)
+
+    def test_upgrade_review_recomputes_each_uploaded_decision(self):
+        base = (None, None, dict(run=3, version="0.42.0-beta.1"))
+        rc = (None, None, dict(run=4, version="1.0.0-rc.1", revision=self.revision))
+        run = dict(self.run, run_attempt=1, html_url="fixture")
+        files = {name: "fixture" for name in ("install.json", "upgrade.json", "bundles.json")}
+
+        def result(old, new, folder, target):
+            return dict(host=target, verified=True, previous=old[2], candidate=new[2], files=files)
+
+        with TemporaryDirectory() as temp, patch.object(replay_rc, "pair", return_value=(base, rc)), \
+                patch.object(replay_rc, "fetch", return_value=(run, {})), \
+                patch.object(replay_rc, "evidence", side_effect=result), patch("builtins.print"):
+            args = argparse.Namespace(out=Path(temp), previous=None, candidate=None, review_run=5)
+            for runner, platform in verify_ci.RUNNERS.items():
+                folder = args.out / f"transition-{runner}"
+                folder.mkdir()
+                for name in files:
+                    write_json(folder / name, {})
+                path = folder / "transition.json"
+                record = result(base, rc, folder, TARGETS[platform])
+                write_json(path, record)
+            for change in (dict(verified=1), dict(host="wrong"), dict(candidate=dict(rc[2], run=6))):
+                write_json(path, dict(record, **change))
+                with self.assertRaisesRegex(ValueError, "Recomputed transition"):
+                    replay_rc.review(args)
+                self.assertFalse((args.out / "review.json").exists())
+            write_json(path, record)
+            replay_rc.review(args)
+            hosts = json.loads((args.out / "review.json").read_bytes())["hosts"]
+            self.assertEqual(set(hosts), set(TARGETS.values()))
+
     def test_versions_are_consistent_and_pins_unchanged(self):
         cargo = b'name = "csxx"\nversion = "0.42.0-beta.1"\n'
         paths = rc_metadata.FILES
@@ -311,6 +354,10 @@ class CIReview(unittest.TestCase):
                        decision=dict(ci_verified=True, errors=[], source=source)))
             args = (root, self.revision, version(), "main")
             self.assertEqual(replay_rc.preview(*args)[2]["run"], 5)
+            with patch.object(check_release, "ci_verified", return_value=False) as workload:
+                with self.assertRaisesRegex(ValueError, "too short"):
+                    replay_rc.preview(*args, minimum=(1800, 3600))
+                self.assertEqual(workload.call_args.args[1:], (1800, 3600))
             with self.assertRaises(ValueError):
                 replay_rc.preview(root, "b" * 40, version(), "main")
             path.write_bytes(b"changed")

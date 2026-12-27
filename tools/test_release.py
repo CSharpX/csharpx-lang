@@ -17,6 +17,7 @@ import replay_rc
 import verify_ci
 from package_managers import TARGETS, version
 from package_pypi import EPOCH_TAR_TIME, build_sdist, check_wheel
+from package_sdk import sdk_document
 from qualify_sdk import checkout
 from release_evidence import DAY, MIB, SOAK, orders, tasks, validate_native, validate_recipe
 from sdk_artifacts import ROOT, digest, extract, verify_architecture, write_json
@@ -85,6 +86,13 @@ class Publisher(unittest.TestCase):
 
 
 class Distribution(unittest.TestCase):
+    def test_rehearsal_links_survive_sdk_extraction(self):
+        guide = sdk_document("docs/release-rehearsal.md")
+        for name in (b"site/README.md#performance-inputs", b".github/workflows/ci.yml",
+                     b".github/workflows/rc-rehearsal.yml"):
+            self.assertIn(b"](https://github.com/CSharpX/csharpx-lang/blob/main/" + name + b")", guide)
+        self.assertIn(b"](stability.md)", guide)
+
     def test_wheel_compression_and_changed_payload(self):
         with TemporaryDirectory() as folder:
             tested, generated, altered = (Path(folder) / name for name in ("a.whl", "b.whl", "c.whl"))

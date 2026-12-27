@@ -395,7 +395,7 @@ def sdk_document(name):
         view = "tree" if path.is_dir() else "blob"
         return f"](https://github.com/CSharpX/csharpx-lang/{view}/main/{target}".encode()
 
-    content = re.sub(rb"\]\(\.\./((?:benchmarks|editors|formal|runtime|src|tests|tools)/[^)#\s]+)",
+    content = re.sub(rb"\]\(\.\./((?:\.github|benchmarks|editors|formal|runtime|site|src|tests|tools)/[^)#\s]+)",
                      repository_link, (ROOT / name).read_bytes())
     return re.sub(rb"\]\((CONTRIBUTING\.md|install\.md)(?=[)#])",
                   rb"](https://github.com/CSharpX/csharpx-lang/blob/main/docs/\1", content)

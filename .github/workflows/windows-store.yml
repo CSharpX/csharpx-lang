@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   compare:
-    name: Compare pinned SDKs (${{ matrix.trial }})
+    name: Repeat identical executables (${{ matrix.trial }})
     strategy:
       fail-fast: false
       matrix:
@@ -41,14 +41,14 @@ jobs:
         run: |
           cp -R examples/CSharpX.Routing target/store-baseline/examples/
           python -B tools/fetch_baseline.py target/previous
-      - name: Compare both applications under both SDKs and replay all raw observations
+      - name: Repeat identical executables and replay all SQL and timing observations
         run: |
-          compare=(python -Bu benchmarks/store_sdk_crossover.py target/previous target/candidate target/store-baseline)
-          "${compare[@]}" --out target/diagnostic/sdk-crossover.json
-          "${compare[@]}" --verify target/diagnostic/sdk-crossover.json
+          compare=(python -Bu benchmarks/store_sdk_repeat.py target/previous target/candidate target/store-baseline --trial ${{ matrix.trial }})
+          "${compare[@]}" --out target/diagnostic/sdk-repeat.json
+          "${compare[@]}" --verify target/diagnostic/sdk-repeat.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-sdk-crossover-${{ matrix.trial }}
+          name: windows-sdk-repeat-${{ matrix.trial }}
           path: target/diagnostic/*.json
           if-no-files-found: error

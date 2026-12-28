@@ -17,6 +17,59 @@ permissions:
   actions: read
 
 jobs:
+  portable:
+    if: >-
+      github.repository == 'CSharpX/csharpx-lang' &&
+      github.ref == 'refs/heads/ci/verify-rc4-trial-kits' &&
+      inputs.beta_run == '52205120934' && inputs.rc_run == '52205258719'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch pinned 0.37 and both checked SDK distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: tools
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          "$python" -Bu tools/fetch_baseline.py target/public
+          "$python" -B - <<'PY'
+          from pathlib import Path
+          from verify_ci import download
+          # The two artifact IDs, byte lengths and SHA-256 are from the reviewed runs above.
+          for name, item, length, fingerprint in [
+              ("beta", 18017561252, 39766218, "5083c62ce2d8496bed18e53c6d26e5994b284406dd12067c4b9e6a5df7882e3c"),
+              ("rc", 18033793615, 39756344, "588e8b94ead427960852950d1e5028e5880fa21b47d95ad2edcf9743c8b41a68"),
+          ]:
+              download(Path("target") / name, dict(id=item, size_in_bytes=length, digest="sha256:" + fingerprint))
+          PY
+      - name: Check LF and CRLF package graphs through all nine producer and consumer pairs
+        env:
+          PYTHONPATH: tools
+        run: |
+          python=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python=python; fi
+          triple=$("$python" -B -c 'from sdk_artifacts import host; print(host())')
+          triple=${triple%$'\r'}
+          "$python" -Bu tools/trial-kits/portable_graph.py \
+            target/public/csharpx-sdk-*-"$triple".zip target/beta/csharpx-sdk-*-"$triple".zip \
+            target/rc/csharpx-sdk-*-"$triple".zip --out target/graph.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: graph-${{ matrix.os }}
+          path: target/graph.json
+          if-no-files-found: error
+
   kit:
     if: >-
       github.repository == 'CSharpX/csharpx-lang' &&

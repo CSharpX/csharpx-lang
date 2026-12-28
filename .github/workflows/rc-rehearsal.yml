@@ -17,6 +17,48 @@ permissions:
   actions: read
 
 jobs:
+  kit:
+    if: >-
+      github.repository == 'CSharpX/csharpx-lang' &&
+      github.ref == 'refs/heads/ci/verify-rc4-trial-kits' &&
+      inputs.beta_run == '52213945357' && inputs.rc_run == '52205258719'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { trial: linux-beta, os: ubuntu-24.04, python: python3 }
+          - { trial: linux-rc, os: ubuntu-24.04, python: python3 }
+          - { trial: windows, os: windows-2025, python: python }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Retrieve checked SDKs and exact trial inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ${{ matrix.python }} -Bu tools/trial-kits/check_trial.py fetch ${{ matrix.trial }}
+      - name: Provide native development files on Linux
+        if: runner.os == 'Linux'
+        run: |
+          if ! pkg-config --exists libcurl sqlite3; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev libsqlite3-dev
+          fi
+      - name: Run short native trials and reject them as full qualification
+        run: ${{ matrix.python }} -Bu tools/trial-kits/check_trial.py smoke ${{ matrix.trial }}
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('target/result/**/*.json') != ''
+        with:
+          name: smoke-${{ matrix.trial }}
+          path: target/result/**/*.json
+          if-no-files-found: error
+
   replay:
     if: github.repository == 'CSharpX/csharpx-lang' && startsWith(github.ref, 'refs/heads/ci/rehearse-1.0.0-rc.')
     strategy:

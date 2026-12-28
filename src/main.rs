@@ -240,7 +240,7 @@ enum Action {
         /// Write only the absolute published executable path to stdout.
         #[arg(long, conflicts_with = "json")]
         print_path: bool,
-        /// Write the published executable path, output folder, and profile as JSON.
+        /// Write the absolute executable path, absolute output folder, and profile as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -1218,7 +1218,7 @@ fn execute() -> Result<ExitCode> {
             let target_triple = build.effective_target()?.map(|t| t.triple);
             if print_path || json {
                 let profile = tools::profile(release);
-                let path = compile(build, BuildMode::Report, gate)?;
+                let path = std::path::absolute(compile(build, BuildMode::Report, gate)?)?;
                 let executable = path
                     .to_str()
                     .context("the executable path cannot be represented as UTF-8")?;
@@ -1295,6 +1295,7 @@ fn execute() -> Result<ExitCode> {
                 && !parsed_target.is_some_and(|t| t.is_wasm());
             let published = stage_output(&built, &publish_dir, release, can_strip)?;
             if print_path || json {
+                let published = std::path::absolute(published)?;
                 let executable = published
                     .to_str()
                     .context("the published path cannot be represented as UTF-8")?;
@@ -1302,7 +1303,7 @@ fn execute() -> Result<ExitCode> {
                     let mut report = serde_json::json!({
                         "schema": 1,
                         "profile": profile,
-                        "output": publish_dir.to_string_lossy(),
+                        "output": published.parent().context("missing publish directory")?,
                         "executable": executable,
                     });
                     if let Some(spec) = parsed_target {

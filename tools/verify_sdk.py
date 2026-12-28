@@ -22,6 +22,24 @@ from verify_connections import exercise as verify_connections
 SDK_DIR = Path(__file__).resolve().parents[1] / "target" / "sdk"
 
 
+def verify_output_paths(root, consumer, run):
+    for action in ("build", "publish"):
+        folder = f"custom {action} 目录"
+        args = (action, str(consumer), "--release", "--output", folder)
+        report = json.loads(run(*args, "--json"))
+        printed = run(*args, "--print-path").removesuffix("\n")
+        path = Path(printed)
+        if (not path.is_absolute() or report["executable"] != printed
+                or not path.parent.samefile(root / folder)
+                or (action == "publish" and Path(report["output"]) != path.parent)):
+            raise SystemExit(f"Unexpected {action} output paths {report!r} and {printed!r}")
+        result = subprocess.run([path], cwd=consumer, capture_output=True,
+                                encoding="utf-8", check=True, timeout=30)
+        if result.stdout != "Hello, World!\n":
+            raise SystemExit(f"Unexpected {action} output {result!r}")
+    print("Verified absolute build and publish paths from relative output directories.")
+
+
 def verify_batch_totals(consumer, run):
     project = "examples/BatchTotals"
     run("run", project, "--release", expected="1,595.50 kg, 1 rejected\n")
@@ -189,6 +207,7 @@ def verify(root):
     subprocess.run([compiler, "new", "console", "-o", consumer.name], cwd=root.parent, check=True, timeout=30)
     run("run", str(consumer), expected="Hello, World!\n")
     verify_incremental(compiler, consumer)
+    verify_output_paths(root, consumer, run)
     greeting = "Hello, World!\n"
     run("run", "examples/Hello", expected=greeting)
     run("run", "examples/VerifiedArithmetic", "--release",

@@ -63,7 +63,12 @@ major version. Re-run the previous release on every proposed patch.
    Direct native worker arguments transfer even on a rejected launch. Replace
    `ValueTask<NativeArena>` and `ValueTask<NativeBuffer<T>>` with `Task` of the
    corresponding type so the result can have one owner.
-7. Run `csxx doctor --json`, `csxx restore App --locked`, `csxx check App`
+7. With `build` and `publish`, a relative `--output` directory used to
+   produce relative paths in `--json` and `--print-path`. Starting with
+   0.42, use the reported absolute paths directly. For example,
+   `csxx publish App -o dist --print-path` returns a path you can launch
+   after changing directories. With 0.37, pass an absolute directory.
+8. Run `csxx doctor --json`, `csxx restore App --locked`, `csxx check App`
    and `csxx test App`. Compare clean, repeated and `--no-cache` builds
    before switching traffic. Validate a write after restarting with the
    previous executable. Retain the previous deployment for recovery.

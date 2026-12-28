@@ -297,6 +297,38 @@ fn build_reports_the_installed_binary_on_cold_and_warm_builds() -> std::io::Resu
 }
 
 #[test]
+fn relative_output_reports_can_be_launched_from_another_directory() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let outside = tempfile::tempdir()?;
+    success(root, &["new", "Hello"]);
+    for action in ["build", "publish"] {
+        let dir = format!("outputs/{action} 目录");
+        let result = success(root, &[action, "Hello", "-o", &dir, "--json"]);
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        let path = Path::new(report["executable"].as_str().unwrap());
+        assert!(path.is_absolute(), "{action}: {report}");
+        assert_eq!(
+            path.parent().unwrap().canonicalize()?,
+            root.join(&dir).canonicalize()?
+        );
+        if action == "publish" {
+            let output = Path::new(report["output"].as_str().unwrap());
+            assert_eq!(path.parent(), Some(output));
+        }
+        let printed = success(root, &[action, "Hello", "--output", &dir, "--print-path"]);
+        assert_eq!(
+            String::from_utf8_lossy(&printed.stdout),
+            format!("{}\n", path.display())
+        );
+        let launched = Command::new(path).current_dir(outside.path()).output()?;
+        assert!(launched.status.success(), "{launched:?}");
+        assert_eq!(launched.stdout, b"Hello, World!\n");
+    }
+    Ok(())
+}
+
+#[test]
 fn failed_build_reports_never_return_stale_paths() -> std::io::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
